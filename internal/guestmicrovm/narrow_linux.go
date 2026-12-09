@@ -399,13 +399,14 @@ func narrowThread(cred Credential, keep []uintptr, last uintptr) error {
 	return installFilter(seccompFilter(cred))
 }
 
-// CloseInheritedOnExec marks every descriptor above standard error close-on-exec, which a
-// process the agent started does first: the agent hands it descriptors (the engine's
-// listeners, the forwarder's socket, a pack to restore) that are not, and Go's fork closes
-// nothing that is not, so without it every child (Chrome, Xvfb, a helper) would hold the
-// engine's listeners (measured in a MicroVM, 2026-12-09) and could answer the node as the
-// engine. One close_range call, so a descriptor opened meanwhile by another thread is no
-// matter: the caller runs it before anything else.
+// CloseInheritedOnExec marks every descriptor above standard error close-on-exec: the first act
+// of the program NarrowAndExec execs (the engine), since NarrowAndExec's own exec would carry
+// them. The agent hands that program descriptors (the engine's listeners, the forwarder's
+// socket, a pack to restore) that are not close-on-exec, and Go's fork closes nothing that is
+// not, so without it every child (Chrome, Xvfb, a helper) would hold the engine's listeners
+// (measured in a MicroVM, 2026-12-09) and could answer the node as the engine. A descriptor
+// the program opens itself is close-on-exec already, as Go opens every one, and nothing of it
+// execs before this runs.
 func CloseInheritedOnExec() error {
 	if err := unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
 		return fmt.Errorf("mark inherited descriptors close-on-exec: %w", err)

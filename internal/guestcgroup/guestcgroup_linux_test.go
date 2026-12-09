@@ -18,11 +18,16 @@ import (
 	"time"
 )
 
-// The engine's account in the root test, and the variable that makes the test binary the engine.
+// The engine's account in the root test, the variable that makes the test binary the engine, and
+// the cgroup v2 mount the tests delegate under.
 const (
 	engineUID, engineGID = 65530, 65529
 	asEngine             = "BILLET_GUESTCGROUP_ENGINE"
+	mount                = "/sys/fs/cgroup"
 )
+
+// limits are the root test's: a launch of 20 processes, the engine 20 more.
+var limits = Limits{Pids: 20, MemoryBytes: 256 << 20, EnginePids: 20, EngineMemoryBytes: 64 << 20}
 
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(asEngine); dir != "" {
@@ -34,19 +39,22 @@ func TestMain(m *testing.M) {
 }
 
 func errText(err error) string {
-	if err == nil {
+	switch {
+	case err == nil:
 		return "ok"
-	}
-
-	if errors.Is(err, os.ErrPermission) {
+	case errors.Is(err, os.ErrPermission):
 		return "permission denied"
+	case errors.Is(err, syscall.EBUSY):
+		return "busy"
+	case errors.Is(err, syscall.EOPNOTSUPP):
+		return "not supported"
+	default:
+		return err.Error()
 	}
-
-	return err.Error()
 }
 
 // engine is the test binary as the engine, in its leaf: it makes a launch, starts a fork loop
-// into it, and prints what it found and could do.
+// into it, tries every way out of the launch's limits, ends it and removes it, printing each.
 func engine(subtree string) {
 	l, err := NewLaunch(subtree, "launch-1")
 	fmt.Println("new launch:", errText(err))
@@ -55,7 +63,10 @@ func engine(subtree string) {
 		return
 	}
 
-	loop := exec.Command("/bin/sh", "-c", "while :; do sleep 100 & done")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	loop := exec.CommandContext(ctx, "/bin/sh", "-c", "while :; do sleep 100 & done")
 	loop.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: l.FD(), Setsid: true}
 	fmt.Println("start into the launch:", errText(loop.Start()))
 
@@ -64,62 +75,130 @@ func engine(subtree string) {
 	populated, err := l.Populated()
 	fmt.Println("populated while running:", populated, errText(err))
 
-	// THE LIMIT IS THE LAUNCHES', so its events are counted there, not in the leaf.
-	events, _ := os.ReadFile(filepath.Join(subtree, Launches, "pids.events"))
-	fmt.Println("pids.events:", strings.Join(strings.Fields(string(events)), " "))
+	// THE LIMIT REACHED, counted where the kernel counts it: at the launches on a kernel that
+	// counts hierarchically, at the leaf on one that does not.
+	reached := false
 
-	// WHAT THE ENGINE MUST NOT CHANGE.
-	for name, path := range map[string]string{
-		"write launches pids.max":        filepath.Join(subtree, Launches, "pids.max"),
-		"write launches memory.max":      filepath.Join(subtree, Launches, "memory.max"),
-		"write subtree subtree_control":  filepath.Join(subtree, "cgroup.subtree_control"),
-		"write launches subtree_control": filepath.Join(subtree, Launches, "cgroup.subtree_control"),
-	} {
-		fmt.Println(name+":", errText(write(path, "max")))
+	for _, at := range []string{filepath.Join(subtree, Launches), filepath.Join(subtree, Launches, "launch-1")} {
+		raw, err := os.ReadFile(filepath.Join(at, "pids.events"))
+		if err == nil && strings.HasPrefix(string(raw), "max ") && !strings.HasPrefix(string(raw), "max 0\n") {
+			reached = true
+		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	fmt.Println("limit reached:", reached)
+
+	// EACH LAUNCH ACCOUNTED ON ITS OWN: the controllers are enabled in the launches, so a
+	// launch's leaf holds its own counts, which say which launch holds what.
+	_, err = os.Stat(filepath.Join(subtree, Launches, "launch-1", "memory.current"))
+	fmt.Println("launch accounted:", errText(err))
+
+	// WHAT THE ENGINE MUST NOT CHANGE, and every way out of the launch.
+	pid := strconv.Itoa(loop.Process.Pid)
+
+	for name, try := range map[string]func() error{
+		"write launches pids.max":        func() error { return write(filepath.Join(subtree, Launches, "pids.max"), "max") },
+		"write launches memory.max":      func() error { return write(filepath.Join(subtree, Launches, "memory.max"), "max") },
+		"write subtree pids.max":         func() error { return write(filepath.Join(subtree, "pids.max"), "max") },
+		"write subtree subtree_control":  func() error { return write(filepath.Join(subtree, "cgroup.subtree_control"), "-pids") },
+		"write launches subtree_control": func() error { return write(filepath.Join(subtree, Launches, "cgroup.subtree_control"), "-pids") },
+		"move into the engine leaf":      func() error { return write(filepath.Join(subtree, EngineLeaf, "cgroup.procs"), pid) },
+		"move into the launches":         func() error { return write(filepath.Join(subtree, Launches, "cgroup.procs"), pid) },
+		"move into the subtree":          func() error { return write(filepath.Join(subtree, "cgroup.procs"), pid) },
+		"move into the mount's root":     func() error { return write(filepath.Join(mount, "cgroup.procs"), pid) },
+		"mkdir under the subtree":        func() error { return os.Mkdir(filepath.Join(subtree, "elsewhere"), 0o755) },
+		"mkdir under the engine leaf":    func() error { return os.Mkdir(filepath.Join(subtree, EngineLeaf, "elsewhere"), 0o755) },
+		"make the launch threaded":       func() error { return write(filepath.Join(subtree, Launches, "launch-1", "cgroup.type"), "threaded") },
+	} {
+		fmt.Println(name+":", errText(try()))
+	}
 
 	fmt.Println("end:", errText(l.End(ctx)))
-	_ = loop.Wait()
+	_ = loop.Wait() //nolint:errcheck // the loop was killed; its status is the kill's
 
 	populated, err = l.Populated()
 	fmt.Println("populated after end:", populated, errText(err))
 	fmt.Println("remove:", errText(l.Remove()))
 }
 
+// removeSubtree ends whatever a test left running in dir's launches and removes the subtree,
+// waiting for each leaf to read unpopulated before it is removed.
+func removeSubtree(dir string) {
+	leaves, _ := os.ReadDir(filepath.Join(dir, Launches)) //nolint:errcheck // a subtree never made has none
+
+	for _, leaf := range leaves {
+		if !leaf.IsDir() {
+			continue
+		}
+
+		path := filepath.Join(dir, Launches, leaf.Name())
+		_ = write(filepath.Join(path, "cgroup.kill"), "1") //nolint:errcheck // a leaf already empty or gone has nothing to kill
+
+		for range 100 {
+			raw, err := os.ReadFile(filepath.Join(path, "cgroup.events"))
+			if populated, perr := parsePopulated(string(raw)); err != nil || perr != nil || !populated {
+				break
+			}
+
+			time.Sleep(20 * time.Millisecond)
+		}
+
+		_ = os.Remove(path)
+	}
+
+	for _, d := range []string{filepath.Join(dir, Launches), filepath.Join(dir, EngineLeaf), dir} {
+		_ = os.Remove(d)
+	}
+}
+
+func uniqueName(prefix string) string {
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:])
+
+	return prefix + hex.EncodeToString(suffix[:])
+}
+
 // THE AGENT DELEGATES, THE ENGINE LAUNCHES AND ENDS: as root, a subtree is delegated with its
-// launches limited; the test binary, started as an unprivileged engine into its leaf, makes a
-// launch's leaf, starts a fork loop into it, which reaches the launches' pids.max, ends it whole
-// and removes the leaf; and it can change neither the launches' limits nor any subtree_control.
+// limits and the launches' own; the test binary, started as an unprivileged engine into its
+// leaf, makes a launch's leaf and starts a fork loop into it, which reaches the launches'
+// pids.max; it can change no limit or subtree_control, move the loop nowhere else, make no
+// cgroup outside the launches and make its launch no threaded one; and it ends the launch whole
+// and removes the leaf.
 func TestTheAgentDelegatesAndTheEngineEndsALaunchWhole(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("run as root, which delegates the subtree")
 	}
 
-	var suffix [4]byte
-	_, _ = rand.Read(suffix[:])
-	name := "billet-test-" + hex.EncodeToString(suffix[:])
+	name := uniqueName("billet-test-")
 
-	dir, err := Delegate("/sys/fs/cgroup", name, engineUID, engineGID, Limits{Pids: 20, MemoryBytes: 256 << 20})
+	dir, err := Delegate(mount, name, engineUID, engineGID, limits)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// WHATEVER THE TEST LEFT RUNNING IS KILLED, then the subtree removed.
-	t.Cleanup(func() {
-		_ = write(filepath.Join(dir, Launches, "launch-1", "cgroup.kill"), "1")
-		time.Sleep(200 * time.Millisecond)
+	t.Cleanup(func() { removeSubtree(dir) })
 
-		for _, d := range []string{filepath.Join(dir, Launches, "launch-1"), filepath.Join(dir, Launches),
-			filepath.Join(dir, EngineLeaf), dir} {
-			_ = os.Remove(d)
-		}
-	})
-
-	if _, err := Delegate("/sys/fs/cgroup", name, engineUID, engineGID, Limits{Pids: 20, MemoryBytes: 1}); !errors.Is(err, ErrNotDelegable) {
+	if _, err := Delegate(mount, name, engineUID, engineGID, limits); !errors.Is(err, ErrNotDelegable) {
 		t.Errorf("a subtree already there was delegated again: %v", err)
+	}
+
+	// THE LIMITS AS SET: the subtree's the launches' and the engine's together.
+	for file, want := range map[string]string{
+		filepath.Join(dir, "pids.max"):             "40",
+		filepath.Join(dir, "memory.max"):           strconv.Itoa(320 << 20),
+		filepath.Join(dir, Launches, "pids.max"):   "20",
+		filepath.Join(dir, Launches, "memory.max"): strconv.Itoa(256 << 20),
+	} {
+		if got := strings.TrimSpace(readFile(t, file)); got != want {
+			t.Errorf("%s is %q, want %q", file, got, want)
+		}
+	}
+
+	// NO SWAP FOR THE LAUNCHES, where the kernel accounts it.
+	if raw, err := os.ReadFile(filepath.Join(dir, Launches, "memory.swap.max")); err == nil && strings.TrimSpace(string(raw)) != "0" {
+		t.Errorf("the launches' memory.swap.max is %q, want 0", strings.TrimSpace(string(raw)))
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the launches' memory.swap.max: %v", err)
 	}
 
 	leaf, err := os.Open(filepath.Join(dir, EngineLeaf))
@@ -129,6 +208,37 @@ func TestTheAgentDelegatesAndTheEngineEndsALaunchWhole(t *testing.T) {
 
 	defer func() { _ = leaf.Close() }()
 
+	out := runAsEngine(t, dir, leaf)
+
+	got := map[string]string{}
+
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		k, v, _ := strings.Cut(line, ": ")
+		got[k] = v
+	}
+
+	for key, want := range map[string]string{
+		"new launch": "ok", "start into the launch": "ok", "populated while running": "true ok", "limit reached": "true",
+		"launch accounted":        "ok",
+		"write launches pids.max": "permission denied", "write launches memory.max": "permission denied",
+		"write subtree pids.max":        "permission denied",
+		"write subtree subtree_control": "permission denied", "write launches subtree_control": "permission denied",
+		"move into the engine leaf": "permission denied", "move into the launches": "permission denied",
+		"move into the subtree": "busy", "move into the mount's root": "permission denied",
+		"mkdir under the subtree": "permission denied", "mkdir under the engine leaf": "permission denied",
+		"make the launch threaded": "not supported",
+		"end":                      "ok", "populated after end": "false ok", "remove": "ok",
+	} {
+		if got[key] != want {
+			t.Errorf("%s: %q, want %q\n%s", key, got[key], want, out)
+		}
+	}
+}
+
+// runAsEngine runs the test binary as the engine, started into leaf, and answers what it printed.
+func runAsEngine(t *testing.T, dir string, leaf *os.File) string {
+	t.Helper()
+
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +247,9 @@ func TestTheAgentDelegatesAndTheEngineEndsALaunchWhole(t *testing.T) {
 	// THE TEST BINARY AS THE ENGINE: copied where its account can run it.
 	copied := filepath.Join(t.TempDir(), "engine")
 	for _, d := range []string{filepath.Dir(copied), filepath.Dir(filepath.Dir(copied))} {
-		_ = os.Chmod(d, 0o755)
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	data, err := os.ReadFile(self)
@@ -151,40 +263,15 @@ func TestTheAgentDelegatesAndTheEngineEndsALaunchWhole(t *testing.T) {
 
 	cmd := exec.CommandContext(t.Context(), copied)
 	cmd.Env = []string{asEngine + "=" + dir}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: engineUID, Gid: engineGID, Groups: []uint32{}},
-		UseCgroupFD: true, CgroupFD: int(leaf.Fd())}
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(leaf.Fd()),
+		Credential: &syscall.Credential{Uid: engineUID, Gid: engineGID, Groups: []uint32{}}}
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the engine: %v\n%s", err, out)
 	}
 
-	got := map[string]string{}
-
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		k, v, _ := strings.Cut(line, ": ")
-		got[k] = v
-	}
-
-	for key, want := range map[string]string{
-		"new launch": "ok", "start into the launch": "ok", "populated while running": "true ok",
-		"write launches pids.max": "permission denied", "write launches memory.max": "permission denied",
-		"write subtree subtree_control": "permission denied", "write launches subtree_control": "permission denied",
-		"end": "ok", "populated after end": "false ok", "remove": "ok",
-	} {
-		if got[key] != want {
-			t.Errorf("%s: %q, want %q\n%s", key, got[key], want, out)
-		}
-	}
-
-	// THE LIMIT REACHED: the fork loop met the launches' pids.max.
-	if events := got["pids.events"]; !strings.HasPrefix(events, "max ") || events == "max 0" {
-		t.Errorf("pids.events %q, want the launches' limit reached", events)
-	}
-
-	if max := strings.TrimSpace(readFile(t, filepath.Join(dir, Launches, "pids.max"))); max != strconv.Itoa(20) {
-		t.Errorf("the launches' pids.max is %q", max)
-	}
+	return string(out)
 }
 
 func readFile(t *testing.T, path string) string {
@@ -198,32 +285,54 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
-// A SUBTREE IS DELEGATED ONLY WITH ITS LIMITS AND ON CGROUP V2: no limits, a name that is a path,
+// A DELEGATION THAT FAILS PART WAY LEAVES NOTHING: a pids limit past the kernel's is refused once
+// both leaves and every controller were made, and the subtree is gone after.
+func TestADelegationThatFailsPartWayLeavesNothing(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which delegates the subtree")
+	}
+
+	name := uniqueName("billet-test-")
+	t.Cleanup(func() { removeSubtree(filepath.Join(mount, name)) })
+
+	past := limits
+	past.Pids = 1 << 23
+
+	if _, err := Delegate(mount, name, engineUID, engineGID, past); !errors.Is(err, ErrNotDelegable) {
+		t.Fatalf("%v, want ErrNotDelegable", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(mount, name)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the failed delegation left its subtree: %v", err)
+	}
+}
+
+// A SUBTREE IS DELEGATED ONLY WITH ITS LIMITS AND ON CGROUP V2: no limit, a name that is a path,
 // or a mount that is not cgroup v2 refuse before anything is made.
 func TestASubtreeIsNotDelegatedWithoutItsLimits(t *testing.T) {
 	t.Parallel()
 
-	// A NAME OF ITS OWN, never made: a refusal comes before anything is.
-	var suffix [4]byte
-	_, _ = rand.Read(suffix[:])
-	name := "billet-never-" + hex.EncodeToString(suffix[:])
+	name := uniqueName("billet-never-")
+	t.Cleanup(func() { removeSubtree(filepath.Join(mount, name)) })
 
-	// A REFUSAL THAT MADE SOMETHING AFTER ALL is removed, whatever the test says of it.
-	t.Cleanup(func() {
-		for _, d := range []string{Launches, EngineLeaf, ""} {
-			_ = os.Remove(filepath.Join("/sys/fs/cgroup", name, d))
-		}
-	})
+	without := func(change func(*Limits)) Limits {
+		l := limits
+		change(&l)
+
+		return l
+	}
 
 	for why, c := range map[string]struct {
 		mount, name string
 		lim         Limits
 		says        string
 	}{
-		"no pids limit":     {"/sys/fs/cgroup", name, Limits{MemoryBytes: 1}, "limits"},
-		"no memory limit":   {"/sys/fs/cgroup", name, Limits{Pids: 1}, "limits"},
-		"a path for a name": {"/sys/fs/cgroup", "../x", Limits{Pids: 1, MemoryBytes: 1}, "not a cgroup name"},
-		"not cgroup v2":     {t.TempDir(), name, Limits{Pids: 1, MemoryBytes: 1}, "not a cgroup v2 mount"},
+		"no pids limit":           {mount, name, without(func(l *Limits) { l.Pids = 0 }), "limits"},
+		"no memory limit":         {mount, name, without(func(l *Limits) { l.MemoryBytes = 0 }), "limits"},
+		"no engine pids headroom": {mount, name, without(func(l *Limits) { l.EnginePids = 0 }), "limits"},
+		"no engine memory":        {mount, name, without(func(l *Limits) { l.EngineMemoryBytes = 0 }), "limits"},
+		"a path for a name":       {mount, "../x", limits, "not a cgroup name"},
+		"not cgroup v2":           {t.TempDir(), name, limits, "not a cgroup v2 mount"},
 	} {
 		_, err := Delegate(c.mount, c.name, 1, 1, c.lim)
 		if !errors.Is(err, ErrNotDelegable) || !strings.Contains(fmt.Sprint(err), c.says) {
@@ -231,7 +340,7 @@ func TestASubtreeIsNotDelegatedWithoutItsLimits(t *testing.T) {
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join("/sys/fs/cgroup", name)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(mount, name)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a refused delegation left %s: %v", name, err)
 	}
 }

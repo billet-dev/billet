@@ -26,10 +26,14 @@ const (
 )
 
 // Limits bound every launch together: the processes and threads (pids.max; Chrome treats a
-// thread it could not create as fatal, so this is set from a measured peak), and the memory.
+// thread it could not create as fatal, so this is set from a measured peak), and the memory;
+// and the engine's headroom beside them, which the subtree's own limits add, so nothing the
+// engine starts outside a launch, nor the engine, runs unlimited.
 type Limits struct {
-	Pids        int
-	MemoryBytes int64
+	Pids              int
+	MemoryBytes       int64
+	EnginePids        int
+	EngineMemoryBytes int64
 }
 
 // ErrNotDelegable is a subtree the agent could not delegate as asked: no cgroup v2, a
