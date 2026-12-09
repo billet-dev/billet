@@ -435,7 +435,7 @@ func describeServices(t *Transcript, spec goldenspec.Spec, names []string, conta
 			own = []string{"no container"}
 		}
 
-		_, _ = fmt.Fprintf(t, "   %s (health check: %s): %s\n", name, spec.Services[name].Health.Kind, //nolint:errcheck // a transcript never refuses a write
+		_, _ = fmt.Fprintf(t, "   %s (health check: %s): %s\n", name, spec.Services[name].Health.Kind,
 			strings.Join(own, "; "))
 	}
 }

@@ -16,7 +16,7 @@ func TestGoldensShowSaysWhatAFailedBuildSaid(t *testing.T) {
 
 	var out bytes.Buffer
 
-	printBuildOutput(&out, "== running the warm-up\n\tnpm ERR!\x1b[2J missing\x7f script\u009b‮\n", "2026-12-09T09:16:38Z")
+	printBuildOutput(&out, "== running the warm-up\n\tnpm ERR!\x1b[2J missing\x7f script\u009b\u202e\n", "2026-12-09T09:16:38Z")
 
 	const want = "  build output: what its build said, its last 2 lines, kept at 2026-12-09T09:16:38Z; the guest's " +
 		"own report, not billet's:\n" +

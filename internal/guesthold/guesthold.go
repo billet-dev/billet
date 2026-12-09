@@ -453,7 +453,7 @@ func AwaitHeld(stream io.Reader) error {
 // AskClaimOrOutput is AskClaim that, on a guest answering unfit, asks on the same connection
 // what its build said: the refusal is answered as AskClaim answers it, with whatever output the
 // guest gave, none where it gave none or its answer was not one.
-func AskClaimOrOutput(stream io.ReadWriter) (commit, digest string, claimed bool, output []byte, err error) {
+func AskClaimOrOutput(stream io.ReadWriter) (string, string, bool, []byte, error) {
 	r := bufio.NewReader(stream)
 
 	first, err := ReadLine(r)
@@ -462,6 +462,8 @@ func AskClaimOrOutput(stream io.ReadWriter) (commit, digest string, claimed bool
 	}
 
 	if refusal := refusalIn(first); refusal != nil {
+		var output []byte
+
 		if errors.Is(refusal, ErrUnfit) {
 			output, _ = askOutputAfter(r, stream) //nolint:errcheck // an output not given is none; the refusal is the answer
 		}
@@ -469,7 +471,7 @@ func AskClaimOrOutput(stream io.ReadWriter) (commit, digest string, claimed bool
 		return "", "", false, output, refusal
 	}
 
-	commit, digest, claimed, err = askClaimAfter(first, r, stream)
+	commit, digest, claimed, err := askClaimAfter(first, r, stream)
 
 	return commit, digest, claimed, nil, err
 }

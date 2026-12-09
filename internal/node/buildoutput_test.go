@@ -22,7 +22,7 @@ func TestABuildUnfitAtItsHoldSaysWhatItSaid(t *testing.T) {
 		"unfit, saying lines": {
 			provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild,
 				Output: []byte("== running the warm-up\n\x1b[31mnpm ERR!\xff\n")},
-			"== running the warm-up\n�[31mnpm ERR!�\n",
+			"== running the warm-up\n\ufffd[31mnpm ERR!\ufffd\n",
 		},
 		"unfit, saying nothing": {
 			provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedUnhealthy}, "",

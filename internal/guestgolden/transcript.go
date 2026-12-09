@@ -52,7 +52,7 @@ func (t *Transcript) Write(p []byte) (int, error) {
 
 // Step marks the start of one of the build's steps.
 func (t *Transcript) Step(format string, args ...any) {
-	_, _ = fmt.Fprintf(t, "== "+format+"\n", args...) //nolint:errcheck // a transcript never refuses a write
+	_, _ = fmt.Fprintf(t, "== "+format+"\n", args...)
 }
 
 // Bytes is what the transcript keeps, marked where earlier bytes were let go.

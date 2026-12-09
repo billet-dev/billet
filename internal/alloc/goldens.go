@@ -533,8 +533,10 @@ func (a *Allocator) FailGoldenWithOutput(ctx context.Context, id string, from wo
 
 // GoldenBuildOutput is what a golden's unfit build said and when it was kept, nothing for a
 // golden that kept none.
-func (a *Allocator) GoldenBuildOutput(ctx context.Context, id string) (output, recordedAt string, err error) {
-	err = a.db.View(ctx, func(tx querier) error {
+func (a *Allocator) GoldenBuildOutput(ctx context.Context, id string) (string, string, error) {
+	var output, recordedAt string
+
+	err := a.db.View(ctx, func(tx querier) error {
 		rows, err := state.ReadQueries(tx).GetGoldenBuildOutput(ctx, id)
 		if err != nil {
 			return fmt.Errorf("alloc: read what golden %s's build said: %w", id, err)

@@ -122,7 +122,7 @@ func TestAFailedStackIsDiagnosedWhateverEndedItsBuild(t *testing.T) {
 	script := "#!/bin/sh\ncase \"$*\" in\n*' ps --all') echo 'app-db-1  exited (1)' ;;\n" +
 		"*' logs --no-color --timestamps --tail 50') echo 'db-1 | FATAL: password authentication failed' ;;\n" +
 		"*) echo \"asked $*\" >&2; exit 2 ;;\nesac\n"
-	if err := os.WriteFile(docker, []byte(script), 0o700); err != nil {
+	if err := forkSafeWriteFile(docker, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
