@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react-native";
+import { render, screen, within } from "@testing-library/react-native";
 
 import { EnergyView, type JobEnergy, kwhWords } from "../src/screens/energy";
 import { listEnergyWords } from "../src/screens/jobs";
@@ -37,8 +37,9 @@ describe("the energy page", () => {
     expect(screen.getAllByText("1.0 kWh").length).toBeGreaterThan(0);
     expect(screen.queryByText("3.0 kWh")).toBeNull();
     expect(screen.getByText("80%")).toBeTruthy();
-    expect(screen.getByText("2 jobs not measured")).toBeTruthy();
-    expect(screen.getByText("4")).toBeTruthy(); // jobs per kWh by the CPU counter's jobs: 7 of them over 2 kWh, rounded
+    expect(within(screen.getByText("Measured").parent!).getByText("2 not measured")).toBeTruthy();
+    // JOBS PER KWH by the CPU counter's jobs alone: 7 of them over 2 kWh, rounded.
+    expect(within(screen.getByText("Jobs per kWh").parent!).getByText("4")).toBeTruthy();
   });
 
   it("says a window with no job plainly", async () => {
@@ -51,6 +52,16 @@ describe("the energy page", () => {
     expect(kwhWords(3.6e14)).toBe("100 kWh");
     expect(kwhWords(5e9)).toBe("5.0 kJ");
   });
+});
+
+it("never counts an estimated job as measured", async () => {
+  await render(
+    <EnergyView
+      energy={anEnergy({ total: { name: "", jobs: 10, unmeasured: 0, sources: [source("rapl", 6, 7.2e12), source("estimate", 4, 1e9)] } })}
+    />,
+  );
+  expect(screen.getByText("60%")).toBeTruthy();
+  expect(screen.getByText("4 estimated")).toBeTruthy();
 });
 
 describe("a listed job's energy", () => {

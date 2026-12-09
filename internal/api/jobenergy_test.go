@@ -118,6 +118,45 @@ func TestAListedJobSaysItsEnergyOrAnEstimateOrNone(t *testing.T) {
 	}
 }
 
+// A BOUGHT SHAPE NO HOST MEASURED IS ESTIMATED, said as the estimate source and grouped by its
+// shape where no node is recorded; a bought shape whose host did measure keeps its measurement;
+// and the workflows are ranked by their largest single source, never a sum across sources.
+func TestEnergyEstimatesABoughtShapeNoHostMeasured(t *testing.T) {
+	t.Parallel()
+
+	bought := startedAt(1, "acme/api", now.Add(-time.Hour), time.Second, 10*time.Minute, "succeeded")
+	bought.InstanceType, bought.VCPU, bought.Tier = "c7g.xlarge", 4, "arm"
+	bought.Usage = &alloc.JobUsage{Unmeasured: []string{alloc.UsageEnergy}}
+	measuredBought := measuredEnergy(2, "acme/api", "arm", "", alloc.EnergyRAPL, 7_000, 0)
+	measuredBought.InstanceType = "c7g.xlarge"
+	jobs := &fakeJobs{facts: []alloc.JobFact{bought, measuredBought}}
+	a, _ := statsAPI(t, jobs)
+	code, body := get(t, a, grantFor(t, "acme/api"), energyPath, energyPath+"?window=24h")
+	e := energyOf(t, code, body)
+
+	var estimate, rapl *api.EnergySource
+	for i := range e.Total.Sources {
+		switch e.Total.Sources[i].Source {
+		case "estimate":
+			estimate = &e.Total.Sources[i]
+		case alloc.EnergyRAPL:
+			rapl = &e.Total.Sources[i]
+		}
+	}
+	if estimate == nil || estimate.Jobs != 1 || estimate.ActiveMicrojoules <= 0 || estimate.IdleMicrojoules != 0 {
+		t.Errorf("estimate = %+v; want the unmeasured bought job's estimate", estimate)
+	}
+	if rapl == nil || rapl.Jobs != 1 || rapl.ActiveMicrojoules != 7_000 {
+		t.Errorf("rapl = %+v; want the measured bought job's own measurement, not an estimate", rapl)
+	}
+	if e.Total.Unmeasured != 0 {
+		t.Errorf("unmeasured = %d; an estimated job is not unmeasured", e.Total.Unmeasured)
+	}
+	if len(e.Nodes) != 1 || e.Nodes[0].Name != "c7g.xlarge" || e.Nodes[0].Jobs != 2 {
+		t.Errorf("nodes = %+v; want both grouped by their shape, no node being recorded", e.Nodes)
+	}
+}
+
 // ENERGY ASKED TO COMPARE is refused: it has no window before.
 func TestEnergyRefusesACompare(t *testing.T) {
 	t.Parallel()

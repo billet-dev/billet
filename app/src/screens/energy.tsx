@@ -114,7 +114,9 @@ export function EnergyScreen({ api, ask }: { api: Api; ask: Ask }) {
 
 export function EnergyView({ energy }: { energy: JobEnergy }) {
   const total = energy.total;
-  const measuredJobs = (total.sources ?? []).reduce((n, s) => n + s.jobs, 0);
+  // AN ESTIMATE IS NOT A MEASUREMENT: its jobs are counted apart.
+  const measuredJobs = (total.sources ?? []).filter((s) => s.source !== "estimate").reduce((n, s) => n + s.jobs, 0);
+  const estimatedJobs = (total.sources ?? []).find((s) => s.source === "estimate")?.jobs ?? 0;
   const lead = (total.sources ?? [])[0];
 
   if (total.jobs === 0) {
@@ -152,24 +154,27 @@ export function EnergyView({ energy }: { energy: JobEnergy }) {
         <Tile
           title="Measured"
           value={`${Math.round((measuredJobs / total.jobs) * 100)}%`}
-          note={total.unmeasured > 0 ? `${grouped(total.unmeasured)} jobs not measured` : "every job"}
+          note={
+            [estimatedJobs > 0 ? `${grouped(estimatedJobs)} estimated` : "", total.unmeasured > 0 ? `${grouped(total.unmeasured)} not measured` : ""]
+              .filter((w) => w !== "")
+              .join(" · ") || "every job"
+          }
         />
       </View>
 
       <EnergyChart energy={energy} />
 
-      <GroupTable title="By tier" about="Each tier's jobs and their energy." groups={(energy.tiers ?? [])} total={total} link={(n) => `/jobs/stats`} />
+      <GroupTable title="By tier" about="Each tier's jobs and their energy." groups={(energy.tiers ?? [])} total={total} />
       <GroupTable
         title="Workflows that used the most"
         about="The fifteen workflows whose jobs used the most energy in the window, the most first."
         groups={(energy.workflows ?? [])}
         total={total}
-        name={(n) => n.replace(/^[^/]+\/[^/]+\//, "")}
       />
       <GroupTable title="By repository" about="Each repository's jobs and their energy." groups={(energy.repositories ?? [])} total={total} />
       <GroupTable
         title="By host"
-        about="Each machine's jobs and their energy: a host billet runs on by its node name, a bought cloud shape by its type."
+        about="Each machine's jobs and their energy: a host billet runs on by its node name, and a bought cloud shape whose job no node is recorded for by its type."
         groups={(energy.nodes ?? [])}
         total={total}
       />

@@ -167,8 +167,9 @@ func energyOf(window string, bucket time.Duration, read statsRead, seen []*alloc
 	return out
 }
 
-// energyGroupsOf is each group's energy, the most active energy first whatever its source (a
-// group's order, never a sum anyone reads), at most most of them where most is above zero.
+// energyGroupsOf is each group's energy, the group whose largest single source measured the most
+// first (never a sum across sources, which would rank a meter's whole machine against a CPU
+// counter's share), at most most of them where most is above zero.
 func energyGroupsOf(groups map[string][]*alloc.JobFact, most int) []EnergyGroup {
 	out := make([]EnergyGroup, 0, len(groups))
 	for name, facts := range groups {
@@ -177,7 +178,7 @@ func energyGroupsOf(groups map[string][]*alloc.JobFact, most int) []EnergyGroup 
 	weight := func(g EnergyGroup) int64 {
 		var w int64
 		for _, s := range g.Sources {
-			w += s.ActiveMicrojoules
+			w = max(w, s.ActiveMicrojoules)
 		}
 
 		return w

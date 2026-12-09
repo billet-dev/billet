@@ -93,8 +93,13 @@ export function OverviewScreen({ api, ask }: { api: Api; ask: Ask }) {
   const [trends, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/jobs/trends", { params: { query: { window } } })), [window]);
   // THE FLEET'S ENERGY beside its jobs, read apart: a deployment whose hosts measure none, or a read
   // that fails, shows the rest of the overview as it was.
-  const [energy] = useLoad(() => ask(api.GET("/api/v1/jobs/energy", { params: { query: { window } } })), [window]);
-  const again = useCallback(() => refresh(), [refresh]);
+  const [energy, , refreshEnergy] = useLoad(() => ask(api.GET("/api/v1/jobs/energy", { params: { query: { window } } })), [window]);
+  // THE ENERGY IS READ AGAIN WITH THE TRENDS, so the tile is never older than the charts beside it.
+  const again = useCallback(() => {
+    void refreshEnergy();
+
+    return refresh();
+  }, [refresh, refreshEnergy]);
   usePoll(trends.state === "ok", again, overviewPeriod);
   const stale = trends.state === "ok" ? trends.stale : undefined;
 
