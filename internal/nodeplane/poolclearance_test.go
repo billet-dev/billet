@@ -430,3 +430,97 @@ func TestAClearanceRoundThatCouldNotReadAListForgetsNothing(t *testing.T) {
 		t.Error("a round that read both lists kept the ask of an order neither names")
 	}
 }
+
+// AN ANSWER LISTING COMPUTE WHOSE RECORD FAILED IS NEVER RUN PAST (#1828): the next answer, though
+// empty, is recorded as not empty, ending the run that answer should have ended, and only the one
+// after it extends a run again; for a pool release's clearance and a cordoned host's alike.
+func TestAnUnrecordedAnswerListingComputeEndsItsRunFirst(t *testing.T) {
+	t.Parallel()
+
+	for name, kind := range map[string]struct {
+		key, askID string
+		target     func(s *barrierStore)
+		observed   func(s *barrierStore) []bool
+	}{
+		"a pool release": {key: "o1", askID: "pool-release-o1",
+			target: func(s *barrierStore) {
+				s.poolTargets = []alloc.PoolClearanceTarget{{Order: "o1", Node: barrierHostName}}
+			},
+			observed: func(s *barrierStore) []bool {
+				var out []bool
+				for _, o := range s.poolObservations() {
+					out = append(out, o.Empty)
+				}
+
+				return out
+			}},
+		"a cordoned host": {key: "cordon-" + barrierHostName, askID: "cordon-" + barrierHostName,
+			target: func(s *barrierStore) {
+				s.cordonTargets = []alloc.CordonClearanceTarget{{Node: barrierHostName}}
+			},
+			observed: func(s *barrierStore) []bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+
+				var out []bool
+				for _, o := range s.cordonObserved {
+					out = append(out, o.Empty)
+				}
+
+				return out
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			store := newBarrierStore()
+			store.hasBarrier = false
+			kind.target(store)
+			p, _ := barrierPlane(t, store)
+
+			asked := false
+			ask := func(instances []string) {
+				t.Helper()
+
+				if asked {
+					agePoolAsk(p, kind.key)
+				}
+
+				asked = true
+
+				p.scheduleClearanceAsks(t.Context())
+				answerPoolAsk(t, p, barrierHostName, kind.askID, instances)
+				p.poolAsks.Wait()
+			}
+
+			// COMPUTE LISTED, ITS RECORD FAILED.
+			store.mu.Lock()
+			store.recordFails = 1
+			store.mu.Unlock()
+
+			ask([]string{"l1"})
+
+			// THE NEXT ANSWER, EMPTY, ENDS THE RUN; THE ONE AFTER IT EXTENDS ONE AGAIN.
+			ask(nil)
+			ask(nil)
+
+			if got := kind.observed(store); !slices.Equal(got, []bool{false, false, true}) {
+				t.Errorf("the answers were recorded empty %v, want [false false true]: the answer after an "+
+					"unrecorded listing of compute ends its run before any extends it", got)
+			}
+
+			// AN EMPTY ANSWER WHOSE RECORD FAILED MARKS NOTHING: it could only have extended a run.
+			store.mu.Lock()
+			store.recordFails = 1
+			store.mu.Unlock()
+
+			ask(nil)
+			ask(nil)
+
+			if got := kind.observed(store); !slices.Equal(got, []bool{false, false, true, true, true}) {
+				t.Errorf("after an empty answer's failed record the answers were recorded empty %v, want both "+
+					"empty", got)
+			}
+		})
+	}
+}

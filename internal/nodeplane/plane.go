@@ -148,6 +148,10 @@ type Plane struct {
 	poolMu       sync.Mutex
 	poolAskedAt  map[string]time.Time
 	poolInFlight map[string]bool
+	// poolEndFirst names each key whose last answer that was not empty (compute listed, or no
+	// answer read) could not be recorded (#1828): its run may still stand in the ledger, so its next
+	// answer is recorded as not empty, ending that run before any later answer can extend it.
+	poolEndFirst map[string]bool
 	poolAsks     sync.WaitGroup
 
 	// deployment is the identity this control plane belongs to. A node carrying a

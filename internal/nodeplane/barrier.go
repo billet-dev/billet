@@ -435,14 +435,56 @@ func (p *Plane) askCordonClearance(ctx context.Context, n *node, target alloc.Co
 		return
 	}
 
+	key := cordonClearanceID(target.Node)
 	obs := alloc.CordonClearanceObservation{
 		Node: target.Node, CordonedAt: target.CordonedAt, Fence: fence,
-		Empty: listed == listedNothing, Running: listed == listedCompute, AskedAt: askedAt,
+		Empty: listed == listedNothing && !p.clearanceEndFirst(key), Running: listed == listedCompute,
+		AskedAt: askedAt,
 	}
-	if err := p.barriers.RecordCordonClearance(ctx, obs); err != nil && ctx.Err() == nil {
+
+	err := p.barriers.RecordCordonClearance(ctx, obs)
+	p.clearanceRecorded(key, obs.Empty, err)
+
+	if err != nil && ctx.Err() == nil {
 		p.log.Warn("could not record what a cordoned host said it is running",
 			"node", target.Node, "error", err)
 	}
+}
+
+// clearanceEndFirst says whether key's last answer that was not empty went unrecorded, so its
+// next answer, whatever it says, ends the run that answer should have ended (#1828).
+func (p *Plane) clearanceEndFirst(key string) bool {
+	p.poolMu.Lock()
+	defer p.poolMu.Unlock()
+
+	return p.poolEndFirst[key]
+}
+
+// clearanceRecorded keeps what an answer's record means for key's next one (#1828): a record that
+// failed of an answer that was not empty (compute listed, no answer read, or one already ending a
+// run) marks the key, since the run it should have ended may still stand, and whether it committed
+// cannot be told; one that committed and was not empty lets the mark go, its run ended. An empty
+// answer's record, committed or not, changes nothing: it could only have extended a run no mark
+// stands against.
+func (p *Plane) clearanceRecorded(key string, empty bool, err error) {
+	if empty {
+		return
+	}
+
+	p.poolMu.Lock()
+	defer p.poolMu.Unlock()
+
+	if p.poolEndFirst == nil {
+		p.poolEndFirst = map[string]bool{}
+	}
+
+	if err != nil {
+		p.poolEndFirst[key] = true
+
+		return
+	}
+
+	delete(p.poolEndFirst, key)
 }
 
 // cordonClearanceID is what a cordoned host's inventory asks under, which the node echoes,
@@ -488,6 +530,13 @@ func (p *Plane) forgetPoolAsks(waiting map[string]bool) {
 			delete(p.poolAskedAt, order)
 		}
 	}
+
+	// A MARK OUTLIVES NOTHING IT GUARDS: a release or a cordon no longer waiting has no run.
+	for key := range p.poolEndFirst {
+		if !waiting[key] && !p.poolInFlight[key] {
+			delete(p.poolEndFirst, key)
+		}
+	}
 }
 
 // askPoolClearance asks one release's node what it runs and records the answer.
@@ -501,12 +550,18 @@ func (p *Plane) askPoolClearance(ctx context.Context, n *node, target alloc.Pool
 		return
 	}
 
+	// AN ANSWER LISTING COMPUTE WHOSE RECORD FAILED ENDS ITS RUN FIRST (#1828): the next answer,
+	// whatever it says, is recorded as not empty, so no later empty one extends a run past it.
 	obs := alloc.PoolClearanceObservation{
 		Order: target.Order, Node: target.Node, Fence: fence,
-		Empty: listed == listedNothing, Running: listed == listedCompute,
+		Empty: listed == listedNothing && !p.clearanceEndFirst(target.Order), Running: listed == listedCompute,
 		AskedAt: askedAt, Generation: target.Generation,
 	}
-	if err := p.barriers.RecordPoolClearance(ctx, obs); err != nil && ctx.Err() == nil {
+
+	err := p.barriers.RecordPoolClearance(ctx, obs)
+	p.clearanceRecorded(target.Order, obs.Empty, err)
+
+	if err != nil && ctx.Err() == nil {
 		p.log.Warn("could not record what a pool host leaving said it is running",
 			"order", target.Order, "node", target.Node, "error", err)
 	}
