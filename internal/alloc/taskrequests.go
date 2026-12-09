@@ -266,6 +266,10 @@ func rideableTx(ctx context.Context, q state.WriteOps, workspaceID string) error
 	// until it runs.
 	case ws.ForkedFrom != "":
 		return fmt.Errorf("%w: workspace %s is a fork, whose start carries no task", ErrTaskNotRideable, ws.Name)
+	// NOR A RECOVERY'S (#1688), which taskOf carries none on either: its task waits until it runs.
+	case ws.RecoveredAt != "":
+		return fmt.Errorf("%w: workspace %s is being recovered, whose start carries no task", ErrTaskNotRideable,
+			ws.Name)
 	}
 
 	switch _, err := q.ReadWorkspaceTask(ctx, workspaceID); {

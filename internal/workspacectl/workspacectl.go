@@ -158,6 +158,11 @@ type Controller struct {
 	retryMu      sync.Mutex
 	agentRetries map[string]agentRetry
 
+	// recoveries is each workspace whose generations this process discarded for its recovery
+	// (#1688), by the epoch it was at, so a recovery waiting for room asks no discard again.
+	recoverMu  sync.Mutex
+	recoveries map[string]int64
+
 	wire       Wire
 	deployment string
 	log        *slog.Logger
@@ -1071,6 +1076,14 @@ func (c *Requests) Fork(ctx context.Context, sourceID, name, branch, by string) 
 // the workspace clones its repository and runs its setup; else none, refused naming how
 // either is made.
 func (c *Requests) newestGolden(ctx context.Context, repository string, repositoryID int64) (workspace.Golden, error) {
+	return c.newestGoldenIn(ctx, repository, repositoryID, "")
+}
+
+// newestGoldenIn is newestGolden among the goldens of store alone, any store's where it is empty:
+// a recovery's, whose checkout is in one store (#1688).
+func (c *Requests) newestGoldenIn(ctx context.Context, repository string, repositoryID int64, store string) (
+	workspace.Golden, error,
+) {
 	published, err := c.alloc.PublishedGoldens(ctx)
 	if err != nil {
 		return workspace.Golden{}, err
@@ -1080,6 +1093,9 @@ func (c *Requests) newestGolden(ctx context.Context, repository string, reposito
 
 	for i := range published {
 		g := &published[i]
+		if store != "" && g.StoreID != store {
+			continue
+		}
 
 		switch {
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID == repositoryID &&
@@ -1238,6 +1254,28 @@ func (c *Requests) Resume(ctx context.Context, id, by string) error {
 	}
 
 	return c.alloc.RequestWorkspace(ctx, id, workspace.RequestResume, by)
+}
+
+// Recover records its owner's recovery of a workspace that needs recovery (#1688, ADR-017's
+// fallback) once its owner is proved, by the ids it recorded, still able to write: a recovery
+// starts it again, minting its guest a fresh repository token, as a resume does. A workspace from
+// before the ids were recorded cannot be proved, and an operator recovers it, from the base golden
+// alone, since none of its repository's can be told its own.
+func (c *Requests) Recover(ctx context.Context, id, by string) error {
+	if c.cfg == nil {
+		return ErrNotConfigured
+	}
+
+	ws, err := c.alloc.Workspace(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	if err := c.ProveOwner(ctx, ws, "recover"); err != nil {
+		return err
+	}
+
+	return c.alloc.RequestRecover(ctx, id, by)
 }
 
 // ProveOwner proves ws's owner, by the ids it recorded, still able to write to its

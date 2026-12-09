@@ -698,6 +698,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up */
+        post: operations["recoverWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{id}/resume": {
         parameters: {
             query?: never;
@@ -1995,6 +2012,8 @@ export interface components {
             owner: string;
             /** @description Previews is each of its preview ports' URL as a browser opens it (ADR-040): the ports its recorded network names that server.workspaces.network still allows, the ones the edge serves, on the edge's previews domain; none where the edge serves no previews or its network does not read. A URL is where its preview would be, not that it answers: a workspace that is not running serves none. */
             previews: components["schemas"]["apiwire.PreviewURL"][];
+            /** @description RecoveredAt is when its last recovery was begun (#1688), empty for one never recovered: one started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up, and, restored from the base golden, its repository's setup not run over the checkout it kept. */
+            recovered_at?: string;
             /** @description Recovery says why a workspace needs recovery, which only an operator gives it. */
             recovery: string;
             /** @description Ref is the ref its checkout was asked to be cloned at, empty for the repository's default branch; Clone is what became of that clone (pending, cloned or refused, empty when none was asked, as for a fork), and CloneRefusal why a refused one was, labelled where it is the guest's word (#1150). */
@@ -7040,6 +7059,99 @@ export interface operations {
         };
         responses: {
             /** @description Record a fork of one of the caller's running workspaces */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.WorkspaceResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    recoverWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up */
             202: {
                 headers: {
                     [name: string]: unknown;

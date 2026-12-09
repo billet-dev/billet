@@ -589,6 +589,7 @@ type Workspace struct {
 	RequestEndHolders   int64
 	SuspendHolders      string
 	SuspendEndedHolders string
+	RecoveredAt         string
 }
 
 type WorkspaceCompute struct {

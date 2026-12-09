@@ -185,6 +185,13 @@ func baseRoutes() []Route {
 			Response: WorkspaceResponse{}, PathParameter: "id", Status: http.StatusAccepted,
 			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
 				http.StatusTooManyRequests}},
+		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/recover", OperationID: "recoverWorkspace",
+			Summary: "Record a request to recover one of the caller's workspaces that needs recovery: started again " +
+				"from a current golden on its old checkout, its process memory, its old system disk and its " +
+				"suspensions given up",
+			Response: WorkspaceResponse{}, PathParameter: "id", Status: http.StatusAccepted,
+			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
+				http.StatusTooManyRequests}},
 		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/agent/start", OperationID: "startWorkspaceAgent",
 			Summary: "Start the coding agent of one of the caller's running workspaces, or one shared with them as " +
 				"a collaborator, again on its conversation; with restart, end a running one's session first. Its " +
@@ -542,6 +549,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/fork", person(on(a.forkWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.suspendWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
+	handle("POST /api/v1/workspaces/{id}/recover", person(on(a.requestWorkspace(ops.Recover))))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
 	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))
 	handle("POST /api/v1/workspaces/{id}/tasks/{task}/confirm", person(on(a.confirmTask)))

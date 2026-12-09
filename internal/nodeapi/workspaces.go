@@ -252,6 +252,10 @@ type WorkspaceCommand struct {
 	Branch        string `json:"branch,omitempty"`
 	// Generations are a destroyed workspace's generations to discard.
 	Generations []string `json:"generations,omitempty"`
+	// KeepVolume, from VersionDiscardKeepVolume, says a discard discards only the generations
+	// it names and keeps the workspace's checkout (#1688): a recovery's, whose workspace
+	// starts again on it.
+	KeepVolume bool `json:"keep_volume,omitempty"`
 	// Store is the store a workspace's checkout is in, ceph:<fsid>/<pool>, on its start
 	// and its discard from VersionWorkspaceStore (#1085): a node on another refuses
 	// either.

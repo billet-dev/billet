@@ -153,6 +153,15 @@ func (e *edgeWorkspaces) Resume(ctx context.Context, id, by string) error {
 	return workspaceRefusal(e.req.Resume(ctx, id, by), ws.Repository)
 }
 
+func (e *edgeWorkspaces) Recover(ctx context.Context, id, by string) error {
+	ws, err := e.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	return workspaceRefusal(e.req.Recover(ctx, id, by), ws.Repository)
+}
+
 func (e *edgeWorkspaces) Checkout(ctx context.Context, ws workspace.Workspace) (api.Checkout, error) {
 	if e.checkout == nil {
 		return api.Checkout{}, errCheckoutUnread
