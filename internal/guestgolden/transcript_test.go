@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -89,6 +90,36 @@ func TestATranscriptIsKeptAndItsTailRead(t *testing.T) {
 	if _, err := ReadTranscriptTail(notFile, 4); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("a directory where the transcript belongs read as %v, want it refused as not a regular file", err)
 	}
+
+	// A FIFO OR A LINK WHERE IT BELONGS is refused at once, never waited on or followed: a container
+	// a failed build left running may have put either there.
+	fifo := filepath.Join(dir, "a-fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(dir, "a-link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, at := range map[string]string{"a FIFO": fifo, "a link": link} {
+		done := make(chan error, 1)
+
+		go func() {
+			_, err := ReadTranscriptTail(at, 4)
+			done <- err
+		}()
+
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s where the transcript belongs was read", name)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s where the transcript belongs held its read", name)
+		}
+	}
 }
 
 // WHAT A BUILD DID IS IN ITS TRANSCRIPT, STEP BY STEP, and where its stack failed after it came
@@ -104,11 +135,13 @@ func TestABuildsTranscriptSaysWhereItFailed(t *testing.T) {
 		says      []string
 		diagnosed bool
 	}{
+		// A WARM-UP THAT FAILED IS NOT DIAGNOSED: its own output, already in the transcript, is what
+		// its owner reads, and compose's containers' lines after it would push it out of what the
+		// hold answers.
 		"a warm-up that failed": {
-			mutate:    func(g *stackGuest) { g.warmErr = errors.New("exit status 3") },
-			why:       guesthold.RefusedBuild,
-			says:      []string{"== starting dockerd\n", "== running the warm-up\n", "== the warm-up failed: exit status 3\n"},
-			diagnosed: true,
+			mutate: func(g *stackGuest) { g.warmErr = errors.New("exit status 3") },
+			why:    guesthold.RefusedBuild,
+			says:   []string{"== starting dockerd\n", "== running the warm-up\n", "== the warm-up failed: exit status 3\n"},
 		},
 		"a service never healthy": {
 			mutate: func(g *stackGuest) { g.docker.made[0].Health = "starting" },
@@ -155,10 +188,12 @@ func TestABuildsTranscriptSaysWhereItFailed(t *testing.T) {
 				defer cancel()
 			}
 
+			// A DIAGNOSIS PAST WHAT THE HOLD ANSWERS, as three services' last 50 lines are.
 			diagnosed := false
 			steps := g.steps()
 			steps.Diagnose = func(ctx context.Context, compose goldenspec.Compose, checkout string) {
 				diagnosed = compose.Project == "app" && checkout == theCheckout && TranscriptOf(ctx) == &tr
+				_, _ = tr.Write(bytes.Repeat([]byte("db-1 | a line\n"), 1024)) //nolint:errcheck // never refuses
 			}
 
 			if why := bringUp(ctx, aStackSpec(t), theCheckout, aCommit, steps); why != c.why {
@@ -174,6 +209,14 @@ func TestABuildsTranscriptSaysWhereItFailed(t *testing.T) {
 
 			if diagnosed != c.diagnosed {
 				t.Errorf("the stack was diagnosed %t, want %t", diagnosed, c.diagnosed)
+			}
+
+			// WHAT THE HOLD ANSWERS, its last guesthold.MaxOutput bytes, still says the warm-up's failure.
+			if c.mutate != nil && g.warmErr != nil {
+				all := tr.Bytes()
+				if tail := all[max(0, len(all)-guesthold.MaxOutput):]; !bytes.Contains(tail, []byte("== the warm-up failed")) {
+					t.Errorf("what the hold answers of a failed warm-up does not say it failed:\n%s", tail)
+				}
 			}
 		})
 	}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/config"
@@ -1608,10 +1609,11 @@ func ValidOutput(s string) bool {
 	return true
 }
 
-// outputControl reports whether r is a control character an output may not hold: C0 but a
-// newline and a tab, DEL and C1.
+// outputControl reports whether r is a character an output may not hold: C0 but a newline and a
+// tab, DEL, C1, and the format characters (a bidirectional override, a zero width), which reorder
+// or hide what a line shows.
 func outputControl(r rune) bool {
-	return (r < 0x20 && r != '\n' && r != '\t') || (r >= 0x7f && r <= 0x9f)
+	return (r < 0x20 && r != '\n' && r != '\t') || (r >= 0x7f && r <= 0x9f) || unicode.Is(unicode.Cf, r)
 }
 
 // OutputText is raw, a guest's answer, as an unfit build's output may carry it: each byte that

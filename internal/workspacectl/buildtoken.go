@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/config"
@@ -301,8 +302,15 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 		bearers, unknown := mintedBearers(st), unaccounted(hold, st)
 		detail := unfitDetail(hold, bearers, unknown)
 
+		// THE WITHHOLDING IS ALWAYS SAID, the detail cut to make room at a character's start: an
+		// owner shown neither the output nor why would read it as a build that said nothing.
 		output, withheld := keptOutput(hold.Output, bearers, unknown)
-		if withheld && len(detail)+len(outputWithheld) <= maxGoldenDetail {
+		if withheld {
+			for len(detail)+len(outputWithheld) > maxGoldenDetail {
+				_, size := utf8.DecodeLastRuneInString(detail)
+				detail = detail[:len(detail)-size]
+			}
+
 			detail += outputWithheld
 		}
 

@@ -219,7 +219,12 @@ func bringUp(ctx context.Context, spec goldenspec.Spec, checkout, commit string,
 		return diagnosed(ctx, spec, checkout, s, failed(ctx))
 	}
 
-	return diagnosed(ctx, spec, checkout, s, warmUp(ctx, spec, checkout, d, s))
+	why, diagnose := warmUp(ctx, spec, checkout, d, s)
+	if !diagnose {
+		return why
+	}
+
+	return diagnosed(ctx, spec, checkout, s, why)
 }
 
 // diagnosed is why, having had the stack's state written to the build's transcript when it is
@@ -234,13 +239,16 @@ func diagnosed(ctx context.Context, spec goldenspec.Spec, checkout string, s Sta
 
 // warmUp is the rest of bringUp once the compose project is up: every service healthy, the
 // warm-up, the checkout services removed, the warm ones healthy without them, every container
-// judged, and the golden's records written.
-func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker, s StackSteps) string {
+// judged, and the golden's records written. It answers the build's reason, and whether a failure
+// is to be diagnosed: a warm-up that failed is not, since its own output, already in the
+// transcript, is what its owner reads, and what compose's containers wrote after it would push
+// it out of what the hold answers.
+func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker, s StackSteps) (string, bool) {
 	t := TranscriptOf(ctx)
 	t.Step("waiting for every service to be healthy")
 
 	if why := awaitHealthySince(ctx, spec, spec.ServiceNames(), time.Time{}, d, s); why != "" {
-		return why
+		return why, true
 	}
 
 	if len(spec.Build.WarmUp) > 0 {
@@ -249,21 +257,21 @@ func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker
 		if err := s.WarmUp(ctx, spec.Build.WarmUp, checkout); err != nil {
 			t.Step("the warm-up failed: %v", err)
 
-			return failed(ctx)
+			return failed(ctx), false
 		}
 
 		t.Step("waiting for the warm services to be healthy after the warm-up")
 
 		// STILL HEALTHY AFTER IT: a warm-up that broke a warm service leaves no golden.
 		if why := awaitHealthySince(ctx, spec, spec.WarmServices(), time.Time{}, d, s); why != "" {
-			return why
+			return why, true
 		}
 	}
 
 	t.Step("removing the checkout services")
 
 	if why := removeCheckoutServices(ctx, spec, d, s); why != "" {
-		return why
+		return why, true
 	}
 
 	// ONCE THEY ARE GONE, never as their removal begins: a probe that passed while one still
@@ -276,7 +284,7 @@ func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker
 	// went: docker's own status says what its last probe found, which may predate them. What
 	// the golden carries is judged as it will be carried.
 	if why := awaitHealthySince(ctx, spec, spec.WarmServices(), removed, d, s); why != "" {
-		return why
+		return why, true
 	}
 
 	t.Step("judging every container dockerd holds")
@@ -285,36 +293,36 @@ func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker
 	// anything.
 	containers, err := d.Containers(ctx)
 	if err != nil {
-		return failed(ctx)
+		return failed(ctx), true
 	}
 
 	record, why := judge(spec, containers, removed)
 	if why != "" {
 		t.Step("a container dockerd holds is %s for a golden", why)
 
-		return why
+		return why, true
 	}
 
 	t.Step("emptying the checkout and recording the golden")
 
 	if err := s.Empty(checkout); err != nil {
-		return failed(ctx)
+		return failed(ctx), true
 	}
 
 	if err := s.Declaration(spec); err != nil {
-		return failed(ctx)
+		return failed(ctx), true
 	}
 
 	if err := s.Record(record); err != nil {
-		return failed(ctx)
+		return failed(ctx), true
 	}
 
 	// WITHIN ITS BOUND OR NOT AT ALL: a build that ran past its timeout is never built.
 	if ctx.Err() != nil {
-		return guesthold.RefusedTimedOut
+		return guesthold.RefusedTimedOut, true
 	}
 
-	return ""
+	return "", true
 }
 
 // bringUpCommands is bringUp for a declaration of commands alone: its warm-up, the checkout

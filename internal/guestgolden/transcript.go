@@ -5,11 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"sync"
 
 	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/junioryono/billet/internal/regularfile"
 )
 
 // TranscriptPath is where a failed build's guest keeps what its build said: root's alone,
@@ -107,26 +108,21 @@ func WriteTranscript(path string, t *Transcript) error {
 }
 
 // ReadTranscriptTail answers the last n bytes recorded at path, none for a path that does not
-// exist, and anything unread an error.
+// exist, and anything unread an error. BY regularfile'S ONE OPEN, following no link at the path:
+// a container left running by a failed build may hold the guest's /var/lib/billet, and a FIFO or
+// a link it put there would otherwise hold the hold's one connection at a time in open().
 func ReadTranscriptTail(path string, n int) ([]byte, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	f, info, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
 
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case errors.Is(err, regularfile.ErrNotRegular):
+		return nil, errors.New("guestgolden: the transcript is not a regular file")
+	case err != nil:
 		return nil, fmt.Errorf("guestgolden: read the transcript: %w", err)
 	}
 	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("guestgolden: read the transcript: %w", err)
-	}
-
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("guestgolden: the transcript is not a regular file")
-	}
 
 	if size := info.Size(); size > int64(n) {
 		if _, err := f.Seek(size-int64(n), io.SeekStart); err != nil {

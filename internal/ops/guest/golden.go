@@ -111,15 +111,17 @@ func goldenBuild(ctx context.Context, env cli.Env, args []string) error {
 			return fmt.Errorf("billet guest golden build: %w", err)
 		}
 
-		// AND STILL WITHIN IT ONCE RECORDED: a record that crossed the bound is replaced.
+		// AND STILL WITHIN IT ONCE RECORDED: a record that crossed the bound is replaced, and its
+		// transcript kept only once the record says failed, so no moment holds a built record
+		// beside a transcript a capture would carry.
 		if result.State == guestgolden.Built && time.Since(started) > req.Timeout {
 			result = timedOut(result)
-
-			keepTranscript(*transcriptPath, transcript, result, log)
 
 			if err := guestgolden.WriteOutcome(*outcome, result); err != nil {
 				return fmt.Errorf("billet guest golden build: %w", err)
 			}
+
+			keepTranscript(*transcriptPath, transcript, result, log)
 		}
 
 		log.Info("the build's outcome is recorded", "state", result.State, "reason", result.Reason)

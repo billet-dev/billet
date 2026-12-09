@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/api/apiwire"
 	"github.com/junioryono/billet/internal/workspace"
 )
@@ -19,14 +20,20 @@ type outputWorkspaces struct {
 	asked   []string
 }
 
-func (o *outputWorkspaces) GoldenBuildOutput(_ context.Context, goldenID string) (string, error) {
-	o.asked = append(o.asked, goldenID)
+func (o *outputWorkspaces) GoldenBuildOutput(_ context.Context, owner api.WorkspaceOwner, r workspace.GoldenRequest,
+) (string, error) {
+	o.asked = append(o.asked, r.GoldenID)
 
-	if o.broken {
-		return "", errors.New("the ledger could not be read")
+	// THE REQUESTER, as the edge signed them in, is who the backend proves again.
+	if owner.ID != 1001 || owner.Login != "octocat" {
+		return "", errors.New("proved someone else")
 	}
 
-	return o.outputs[goldenID], nil
+	if o.broken {
+		return "", errors.New("GitHub could not say, or the ledger could not be read")
+	}
+
+	return o.outputs[r.GoldenID], nil
 }
 
 // A REQUEST WHOSE GOLDEN FAILED SAYS WHAT ITS BUILD SAID, read alone: build_output beside its
@@ -44,7 +51,7 @@ func TestAFailedRequestSaysWhatItsBuildSaid(t *testing.T) {
 		asked  bool
 	}{
 		"failed":                    {state: workspace.GoldenRequestFailed, want: "npm ERR! missing script\n", asked: true},
-		"failed, its output unread": {state: workspace.GoldenRequestFailed, broken: true, asked: true},
+		"failed, its requester not proved again": {state: workspace.GoldenRequestFailed, broken: true, asked: true},
 		"still building":            {state: workspace.GoldenRequestBuilding},
 	} {
 		ws := &outputWorkspaces{requestingWorkspaces: requesting(), outputs: map[string]string{

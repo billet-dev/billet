@@ -29,6 +29,8 @@ func TestOnlyAnUnfitBuildSaysWhatItSaid(t *testing.T) {
 		"unfit, a carriage return":     {unfit("progress\r"), false},
 		"unfit, DEL":                   {unfit("a\x7f"), false},
 		"unfit, a C1 control":          {unfit("a\u009bb"), false},
+		"unfit, a bidi override":       {unfit("a‮b"), false},
+		"unfit, a zero width":          {unfit("a​b"), false},
 		"held, saying something":       {GoldenHold{State: HoldHeld, Output: "x"}, false},
 		"not yet, saying something":    {GoldenHold{State: HoldNotYet, Output: "x"}, false},
 		"held, saying nothing, as old": {GoldenHold{State: HoldHeld}, true},
@@ -45,7 +47,7 @@ func TestOnlyAnUnfitBuildSaysWhatItSaid(t *testing.T) {
 func TestAGuestsOutputIsMadeTextTheWireCarries(t *testing.T) {
 	t.Parallel()
 
-	if got := OutputText([]byte("ok\tline\n\x1b[31mred\x00\xff\u009b")); got != "ok\tline\n�[31mred���" {
+	if got := OutputText([]byte("ok\tline\n\x1b[31mred\x00\xff\u009b‮")); got != "ok\tline\n�[31mred����" {
 		t.Errorf("OutputText = %q", got)
 	}
 

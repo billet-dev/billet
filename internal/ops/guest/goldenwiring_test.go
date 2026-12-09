@@ -60,10 +60,11 @@ func inOrder(t *testing.T, what, body string, want ...string) {
 	}
 }
 
-// A BUILD'S TRANSCRIPT IS THE ONE ITS STEPS WRITE TO, AND ONLY A FAILED BUILD'S IS KEPT, BEFORE ITS
-// OUTCOME: goldenBuild removes an earlier transcript and puts this one on the build's context
-// before the build runs, defaults its path to guestgolden.TranscriptPath, and keeps it before
-// each outcome it writes, so a hold answering unfit always finds it.
+// A BUILD'S TRANSCRIPT IS THE ONE ITS STEPS WRITE TO, AND ONLY A FAILED BUILD'S IS KEPT: goldenBuild
+// removes an earlier transcript and puts this one on the build's context before the build runs,
+// defaults its path to guestgolden.TranscriptPath, and keeps it before the outcome it writes, so a
+// hold answering unfit finds it; but a built record replaced for its bound is replaced first, so
+// no moment holds a built record beside a transcript.
 func TestABuildsTranscriptIsWiredIntoItsBuild(t *testing.T) {
 	t.Parallel()
 
@@ -76,8 +77,9 @@ func TestABuildsTranscriptIsWiredIntoItsBuild(t *testing.T) {
 		`guestgolden.Build(ctx, req, checkout, steps)`,
 		`keepTranscript(*transcriptPath, transcript, result, log)`,
 		`guestgolden.WriteOutcome(*outcome, result)`,
-		`keepTranscript(*transcriptPath, transcript, result, log)`,
+		`result = timedOut(result)`,
 		`guestgolden.WriteOutcome(*outcome, result)`,
+		`keepTranscript(*transcriptPath, transcript, result, log)`,
 		`keepTranscript(*transcriptPath, transcript, result, log)`,
 		`guestgolden.WriteOutcome(*outcome, result)`,
 	)

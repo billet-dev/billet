@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/app"
@@ -701,9 +702,13 @@ func showGolden(ctx context.Context, env cli.Env, args []string) error {
 
 	printGolden(env.Stdout, g)
 
+	// COULD-NOT-TELL IS SAID, NEVER NOTHING: a ledger older than the table, or one that could not
+	// be read, is a failed build that may have said something.
 	output, recordedAt, err := a.GoldenBuildOutput(ctx, id)
 	if err != nil {
-		return err
+		fmt.Fprintf(env.Stdout, "  build output: could not be read: %v\n", err)
+
+		return nil
 	}
 
 	printBuildOutput(env.Stdout, output, recordedAt)
@@ -729,10 +734,11 @@ func printBuildOutput(out io.Writer, output, recordedAt string) {
 	}
 }
 
-// terminalSafe is r, or U+FFFD for a control character but a tab: what a guest wrote never moves
-// the terminal it is shown on.
+// terminalSafe is r, or U+FFFD for a control character but a tab or a format character (a
+// bidirectional override, a zero width): what a guest wrote never moves the terminal it is shown
+// on, nor reorders or hides what a line shows.
 func terminalSafe(r rune) rune {
-	if (r < 0x20 && r != '\t') || (r >= 0x7f && r <= 0x9f) {
+	if (r < 0x20 && r != '\t') || (r >= 0x7f && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
 		return '\uFFFD'
 	}
 

@@ -57,6 +57,36 @@ func (c *Requests) RequestGolden(ctx context.Context, ask GoldenAsk) (workspace.
 		RequestedBy: ask.Owner, Note: ask.Note})
 }
 
+// GoldenBuildOutput is what a person's own failed request's golden build said, once GitHub
+// proves again, by ids, that they may write its repository, as their request was proved: the
+// output is that repository's commit's own, which a person who lost the repository since may not
+// read. A proof that refuses or cannot be had answers an error, and nothing is read.
+func (c *Requests) GoldenBuildOutput(ctx context.Context, login string, requesterID int64,
+	r workspace.GoldenRequest,
+) (string, error) {
+	if c.access == nil {
+		return "", ErrNoWriteProof
+	}
+
+	organisation, _, ok := config.SplitRepository(r.Scope)
+	if !ok || r.GoldenID == "" || r.RequestedByID != requesterID {
+		return "", ErrNotProved
+	}
+
+	proved, err := c.access.ProveNewOwner(ctx, login, organisation, r.Scope)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrNotProved, err)
+	}
+
+	if proved.User != requesterID || proved.Repository != r.RepositoryID {
+		return "", ErrNotProved
+	}
+
+	output, _, err := c.alloc.GoldenBuildOutput(ctx, r.GoldenID)
+
+	return output, err
+}
+
 // GoldenRequestOf is a repository's open request for its first golden, else its newest, by
 // GitHub's id for it, from the ledger alone; false for none.
 func (c *Requests) GoldenRequestOf(ctx context.Context, repositoryID int64) (workspace.GoldenRequest, bool, error) {

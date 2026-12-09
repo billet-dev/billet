@@ -1,8 +1,10 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/nodeapi"
@@ -48,6 +50,36 @@ func TestABuildUnfitAtItsHoldKeepsWhatItSaid(t *testing.T) {
 
 	if output := h.buildOutput(t, g.ID); output != said {
 		t.Errorf("the golden kept %q of what its build said, want %q", output, said)
+	}
+}
+
+// THE WITHHOLDING IS ALWAYS SAID, its failure's detail cut to make room beside a long one: an
+// owner shown neither what the build said nor why would read it as a build that said nothing.
+func TestAWithheldOutputIsSaidBesideALongDetail(t *testing.T) {
+	t.Parallel()
+
+	long := make([]string, nodeapi.MaxHoldRefused)
+	for i := range long {
+		long[i] = fmt.Sprintf("%d%s.example", i, strings.Repeat("a", 240))
+	}
+
+	h := newAppBuild(t, nodeapi.Version)
+	g, _ := h.request(t)
+
+	h.launchAndHear(t)
+	h.holdAnswers(&nodeapi.GoldenHold{State: nodeapi.HoldUnfit, Reason: nodeapi.UnfitBuild, Refused: long,
+		RefusedIncomplete: true, Output: "token: ghp_anything\n"})
+	h.pass(t)
+
+	got := h.golden(t, g.ID)
+	if !strings.HasSuffix(got.Detail, "; what its build said is withheld, since it could carry a token") ||
+		len(got.Detail) > 512 || !utf8.ValidString(got.Detail) {
+		t.Errorf("the golden says %q (%d bytes), want the withholding said within what a golden keeps", got.Detail,
+			len(got.Detail))
+	}
+
+	if output := h.buildOutput(t, g.ID); output != "" {
+		t.Errorf("the golden kept %q, want what its build said withheld", output)
 	}
 }
 
