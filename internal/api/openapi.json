@@ -1399,6 +1399,58 @@
         ],
         "type": "object"
       },
+      "api.JobTrends": {
+        "additionalProperties": false,
+        "description": "JobTrends is how the jobs the caller may see that started in a window went over it, bucket by bucket: each bucket's jobs by GitHub's result, and how long they waited and ran at p50 and p90, counted from the statistics' own read of the window, so the two say the same of it.",
+        "properties": {
+          "bucket_ms": {
+            "description": "BucketMillis is each bucket's length; the first starts at Since.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/api.TrendBucket"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "partial": {
+            "description": "Partial says the window held more jobs than one read takes, so its oldest are left out.",
+            "type": "boolean"
+          },
+          "since": {
+            "type": "string"
+          },
+          "total": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/api.TrendBucket"
+              }
+            ],
+            "description": "Total is the whole window, as one bucket starting at Since."
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC, the moment the read was made, shared with the statistics for a minute.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bucket_ms",
+          "buckets",
+          "partial",
+          "since",
+          "total",
+          "until",
+          "window"
+        ],
+        "type": "object"
+      },
       "api.JobUsageSeries": {
         "additionalProperties": false,
         "description": "JobUsageSeries is what one job's host measured it use over its run, sample by sample, as the job's usage report carried it. Every column but memory is cumulative from the first sample, so a rate is the difference of two points and a thinned series loses resolution but never a total.",
@@ -2145,6 +2197,92 @@
           "vcpu_hours",
           "vcpu_jobs",
           "wait"
+        ],
+        "type": "object"
+      },
+      "api.TrendBucket": {
+        "additionalProperties": false,
+        "description": "TrendBucket is the jobs that started in one stretch of a window. Succeeded, Failed and Cancelled are GitHub's results; Other is a job with any other result, or none yet. A percentile is null where no job of the bucket recorded that figure, never a zero.",
+        "properties": {
+          "cancelled": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "other": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_p50_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_p90_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "start": {
+            "type": "string"
+          },
+          "succeeded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait_p50_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wait_p90_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "cancelled",
+          "failed",
+          "jobs",
+          "other",
+          "run_p50_ms",
+          "run_p90_ms",
+          "start",
+          "succeeded",
+          "wait_p50_ms",
+          "wait_p90_ms"
         ],
         "type": "object"
       },
@@ -8290,6 +8428,103 @@
           }
         },
         "summary": "How long the jobs the caller may see waited and ran, tier by tier, and the slowest workflows, over the jobs that started in a window"
+      }
+    },
+    "/api/v1/jobs/trends": {
+      "get": {
+        "operationId": "getJobTrends",
+        "parameters": [
+          {
+            "description": "the jobs that started in the last 24h, 7d or 30d; default 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this tier",
+            "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobTrends"
+                }
+              }
+            },
+            "description": "How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90"
       }
     },
     "/api/v1/jobs/{lease}": {

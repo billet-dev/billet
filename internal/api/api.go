@@ -106,6 +106,10 @@ func baseRoutes() []Route {
 			Summary: "How long the jobs the caller may see waited and ran, tier by tier, and the slowest " +
 				"workflows, over the jobs that started in a window", Response: JobStats{},
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/trends", OperationID: "getJobTrends",
+			Summary: "How the jobs the caller may see that started in a window went over it, bucket by " +
+				"bucket: results, and wait and run at p50 and p90", Response: JobTrends{},
+			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/counts", OperationID: "getJobCounts",
 			Summary: "How many of the jobs the caller may see were assigned in a window, by state and " +
 				"GitHub's result", Response: JobCounts{},
@@ -355,6 +359,8 @@ type API struct {
 	// seriesAsks bounds how often one person reads jobs' series, each a decode of up to
 	// lease.MaxUsageSeriesBytes.
 	seriesAsks perPerson
+	// trendsAsks bounds how often one person asks for trends, apart from the statistics.
+	trendsAsks perPerson
 	// logs is jobs' logs (#534), nil where the edge reads none.
 	logs *jobLogs
 	// terminals decides jobs' terminals (#533), nil where no tier offers one, and
@@ -422,7 +428,8 @@ func New(jobs Jobs, ws Workspaces, secrets Secrets, apps Applications, now func(
 
 	a := &API{jobs: jobs, workspaces: NewWorkspaceOps(ws), secrets: NewSecretOps(secrets, now), applications: apps,
 		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now),
-		counts: newSharedCounts(now), seriesAsks: perPerson{now: now, span: time.Minute, limit: seriesPerMinute}}
+		counts: newSharedCounts(now), seriesAsks: perPerson{now: now, span: time.Minute, limit: seriesPerMinute},
+		trendsAsks: perPerson{now: now, span: time.Minute, limit: trendsPerMinute}}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -494,6 +501,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/jobs", jobs(func(w http.ResponseWriter, r *http.Request) { a.listJobs(w, r, grant) }))
 	handle("GET /api/v1/jobs/stats", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobStats(w, r, grant) }))
 	handle("GET /api/v1/jobs/counts", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCounts(w, r, grant) }))
+	handle("GET /api/v1/jobs/trends", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobTrends(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}/usage", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobUsage(w, r, grant, r.PathValue("lease"))
 	}))
