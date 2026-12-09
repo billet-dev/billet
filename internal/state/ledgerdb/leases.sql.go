@@ -596,12 +596,13 @@ func (q *Queries) ListExpiredLeases(ctx context.Context, arg ListExpiredLeasesPa
 
 const listLeaseIDsOnNode = `-- name: ListLeaseIDsOnNode :many
 SELECT id FROM leases
- WHERE node = $1
+ WHERE node || '' = CAST($1 AS TEXT)
    AND phase IN ($2, $3, $4, $5, $6)
+   AND phase NOT IN ('done','failed')
 `
 
 type ListLeaseIDsOnNodeParams struct {
-	Node      sql.NullString
+	Node      string
 	Launching string
 	Online    string
 	Busy      string
@@ -610,6 +611,9 @@ type ListLeaseIDsOnNodeParams struct {
 }
 
 // The leases one host is running compute for.
+//
+// `node || ”`, NOT `node`: compared bare, SQLite reads leases_node_idx, every lease
+// the host ever held. The concatenation keeps a NULL node unmatched, as it was.
 func (q *Queries) ListLeaseIDsOnNode(ctx context.Context, arg ListLeaseIDsOnNodeParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listLeaseIDsOnNode,
 		arg.Node,

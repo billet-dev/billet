@@ -379,9 +379,13 @@ SELECT leases.id FROM leases
 
 -- name: ListLeaseIDsOnNode :many
 -- The leases one host is running compute for.
+--
+-- `node || ''`, NOT `node`: compared bare, SQLite reads leases_node_idx, every lease
+-- the host ever held. The concatenation keeps a NULL node unmatched, as it was.
 SELECT id FROM leases
- WHERE node = @node
-   AND phase IN (@launching, @online, @busy, @custody, @teardown);
+ WHERE node || '' = CAST(@node AS TEXT)
+   AND phase IN (@launching, @online, @busy, @custody, @teardown)
+   AND phase NOT IN ('done','failed');
 
 -- name: CountOpenPerTier :many
 -- How much each tier already holds, for the floor arithmetic.
