@@ -42,15 +42,16 @@ func thisGuestDisksHost() guestDisksHost {
 func checkGuestDisks(env cli.Env, h guestDisksHost, maintenance bool) error {
 	var errs []error
 
-	// refused is whether a rule is installed nowhere or is not this billet's, which places this
-	// host no untrusted runner (#1761).
-	refused := false
+	// refused is whether a rule is installed nowhere or is not this billet's, and unread whether
+	// one could not be read, either of which places this host no untrusted runner (#1761).
+	refused, unread := false, false
 
 	for _, file := range h.files {
 		path, differences, err := deploy.JudgeGuestDisksRule(file)
 
 		switch {
 		case err != nil:
+			unread = true
 			fmt.Fprintf(env.Stdout, "disks    could not tell whether %s keeps guests' disks from the host's "+
 				"probe: %v\n", file.Name, err)
 		case path == "":
@@ -89,10 +90,14 @@ func checkGuestDisks(env cli.Env, h guestDisksHost, maintenance bool) error {
 	// AND WHAT IT COSTS, said in the upgrade's probe too, where it fails nothing: the plane places
 	// an untrusted tier's runner on a Firecracker host only while its node's newest registration
 	// said these rules hold (#1761), so a host a rollout left without them takes none.
-	if refused {
-		fmt.Fprintln(env.Stdout, "disks    THIS HOST TAKES NO UNTRUSTED WORK: the control plane places an untrusted "+
-			"tier's runner on it only once its node says these rules hold, which it does at its next registration "+
-			"after they are installed")
+	switch {
+	case refused:
+		fmt.Fprintln(env.Stdout, "disks    THIS HOST TAKES NO UNTRUSTED WORK from a control plane and node at wire "+
+			"106 or later: an untrusted tier's runner is placed on it only while its node says these rules hold, "+
+			"which it says on its next poll once they are installed, with no restart")
+	case unread:
+		fmt.Fprintln(env.Stdout, "disks    this host may take no untrusted work: from wire 106 its node refuses it "+
+			"while it cannot read these rules")
 	}
 
 	if failure := errors.Join(errs...); failure != nil {

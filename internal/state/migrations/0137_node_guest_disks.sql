@@ -8,10 +8,12 @@
 -- wire 106 only while this says holds.
 --
 -- EMPTY MEANS THE HOST HAS NOT SAID: every row from before this migration, a node whose
--- registration negotiated a wire below 106, a first registration of a process, which does
--- not yet know its plane's wire, and a value that is not a state. A registration always
--- overwrites it. Placement reads empty on a host at wire 106 as could-not-tell, and refuses
--- it untrusted work; a host below 106 is not judged.
+-- registration negotiated a wire below 106, a first registration of a new process, which
+-- does not yet know its plane's wire, and a value that is not a state. A registration
+-- overwrites it with what it said, except that the same process saying nothing keeps what
+-- it said before, which is a plane that forgot it registering it again (a restart, a
+-- failover). Placement reads empty on a host at wire 106 as could-not-tell, and refuses it
+-- untrusted work; a host below 106 is not judged.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.

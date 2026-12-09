@@ -2,8 +2,10 @@ package alloc
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/state"
 )
 
 // GuestDisksHost is a live Firecracker host placement either refuses an untrusted tier's
@@ -56,6 +58,27 @@ func (a *Allocator) GuestDisksHosts(ctx context.Context) ([]GuestDisksHost, erro
 				out = append(out, GuestDisksHost{Node: n.name, Judged: true, Said: n.guestDisks})
 			}
 		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// NodeGuestDisks is what the ledger records of a node's guest-disks rules (#1761): what its
+// newest registration said, or what the same process said before it (keepsGuestDisks), empty
+// where neither said. The plane holds a launch to it, so after a plane restart a launch is
+// held to what placement read, not to a word the node has yet to say again.
+func (a *Allocator) NodeGuestDisks(ctx context.Context, name string) (config.GuestDisks, error) {
+	var out config.GuestDisks
+
+	err := a.db.View(ctx, func(q querier) error {
+		row, err := state.ReadQueries(q).ReadNodeRegistration(ctx, name)
+		if err != nil {
+			return fmt.Errorf("alloc: read what node %s said of its guest-disks rules: %w", name, err)
+		}
+
+		out = guestDisksSaid(config.GuestDisks(row.GuestDisks))
 
 		return nil
 	})

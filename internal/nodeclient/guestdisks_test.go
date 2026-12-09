@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -153,8 +152,15 @@ func TestTheLoopSaysItsGuestDisksAndWhatChanges(t *testing.T) {
 	// can make the node register again.
 	r := newImagesRigOf(t, false, "ubuntu-2404-x64@20261106")
 
-	var found atomic.Value
-	found.Store(config.GuestDisksDiffers)
+	var (
+		foundMu sync.Mutex
+		found   = config.GuestDisksDiffers
+	)
+	setFound := func(g config.GuestDisks) {
+		foundMu.Lock()
+		defer foundMu.Unlock()
+		found = g
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -165,7 +171,12 @@ func TestTheLoopSaysItsGuestDisksAndWhatChanges(t *testing.T) {
 			VCPU: testNodeVCPU, Memory: testNodeMemory, Provider: config.ProviderFirecracker,
 			Architectures: []config.Arch{config.ArchX64}, GuestOS: []config.GuestOS{config.GuestLinux},
 			Deployment: deployment, Log: slog.New(slog.DiscardHandler), Backoff: 20 * time.Millisecond,
-			ReadGuestDisks: func() config.GuestDisks { return found.Load().(config.GuestDisks) },
+			ReadGuestDisks: func() config.GuestDisks {
+				foundMu.Lock()
+				defer foundMu.Unlock()
+
+				return found
+			},
 		})
 	}()
 
@@ -206,6 +217,43 @@ func TestTheLoopSaysItsGuestDisksAndWhatChanges(t *testing.T) {
 	}
 
 	// A CONVERGE INSTALLS THE RULES.
-	found.Store(config.GuestDisksHolds)
+	setFound(config.GuestDisksHolds)
 	waitUntil(t, "a registration saying the rules hold", saying("holds"))
+}
+
+// A CONTROLLER FAILED OVER TO IS NOT SENT THE GUEST DISKS (#1761): the wire the node knows is the
+// other controller's, and this one may be older, its strict decoder refusing the node.
+func TestAControllerFailedOverToIsNotSentTheGuestDisks(t *testing.T) {
+	t.Parallel()
+
+	first, second := newImagesRig(t, false), newImagesRig(t, false)
+	second.strictDisks.Store(true)
+
+	c, err := nodeclient.New(nodeclient.Options{Node: "n1", Targets: []nodeclient.Target{
+		{Base: first.srv.URL}, {Base: second.srv.URL},
+	}})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	for range 2 {
+		if err := c.Register(t.Context(), disksRegistration()); err != nil {
+			t.Fatalf("Register with the first controller: %v", err)
+		}
+	}
+	if regs := first.registered(); len(regs) != 2 || !saidDisks(regs[1].raw) {
+		t.Fatalf("the first controller saw %+v, want the guest disks said at the second registration", regs)
+	}
+
+	first.srv.Close()
+
+	if err := c.Register(t.Context(), disksRegistration()); err != nil {
+		t.Fatalf("Register with the controller failed over to: %v", err)
+	}
+	if got := second.refused.Load(); got != 0 {
+		t.Fatalf("the controller failed over to was sent the guest disks and refused them %d times", got)
+	}
+	if regs := second.registered(); len(regs) != 1 || saidDisks(regs[0].raw) {
+		t.Fatalf("the controller failed over to saw %+v, want one registration saying nothing", regs)
+	}
 }

@@ -294,9 +294,9 @@ SELECT total_vcpu, total_memory, ec2_shapes FROM nodes WHERE name = @name;
 
 -- name: ReadNodeRegistration :one
 -- The facts a re-registration has to be checked against, and what the process it last
--- recorded said of its guest images (#1544).
+-- recorded said of its guest images (#1544) and of its guest-disks rules (#1761).
 SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
-       incarnation, guest_images, guest_images_known
+       incarnation, guest_images, guest_images_known, guest_disks
   FROM nodes WHERE name = @name;
 
 -- name: ListCodeBuildRegistrationPaths :many
@@ -408,8 +408,8 @@ ON CONFLICT (name) DO UPDATE SET
    -- OVERWRITTEN, NEVER KEPT (#1555): a node downgraded to a build that does not say its
    -- guest contract reads as not said, never as the newer contract it spoke before.
    guest_contract = excluded.guest_contract,
-   -- OVERWRITTEN, NEVER KEPT (#1761): what the guest-disks rules were is not what they are,
-   -- and a node that does not say reads as not said, which placement refuses at wire 106.
+   -- WHAT THE REGISTRATION DECIDED (#1761): what its node said, or what the same process said
+   -- before when it says nothing (alloc.keepsGuestDisks), else not said.
    guest_disks  = excluded.guest_disks,
    epoch        = nodes.epoch + 1,
    decommissioned_at   = '',

@@ -125,6 +125,18 @@ func NodeGuestDisks(cfg *config.Config, files []deploy.GuestDisksRuleFile) confi
 	}
 }
 
+// nodeGuestDisksReader is what a node of cfg judges its host's guest-disks rules with at each
+// registration and each turn of its poll loop (#1761): a Firecracker node's alone, nil for any
+// other, which hands guests no host block device and so says nothing; saying not_applicable
+// would cost every such node a second registration at each start for a word nothing reads.
+func nodeGuestDisksReader(cfg *config.Config) func() config.GuestDisks {
+	if cfg.Node == nil || cfg.Node.Provider != config.ProviderFirecracker {
+		return nil
+	}
+
+	return func() config.GuestDisks { return NodeGuestDisks(cfg, deploy.GuestDisksRuleFiles()) }
+}
+
 // newDirectLoopsGate is the proof a node with direct_loops asks before each loop it makes
 // (thinroot's WithDirectLoops), judged afresh every time, so a rule removed or changed after
 // the node started stops the next loop. It says each change of its answer once: at error

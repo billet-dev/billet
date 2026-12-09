@@ -2436,6 +2436,17 @@ func recordedOwnAddress(reg NodeRegistration) string {
 	}
 }
 
+// keepsGuestDisks reports whether a registration that did not say what it found of its
+// guest-disks rules keeps what its node said before (#1761), on the guest images' terms
+// (keepsGuestImages): a Firecracker registration at GuestDisksWireVersion from the very process
+// the row last recorded, which had said a state. A new process, or one below the wire, says
+// afresh; a process that says keeps nothing, since what it found may have changed.
+func keepsGuestDisks(reg NodeRegistration, existed bool, incarnation string, saidBefore config.GuestDisks) bool {
+	return existed && saidBefore.Valid() && reg.GuestDisks == "" && reg.Provider == config.ProviderFirecracker &&
+		reg.WireVersion >= GuestDisksWireVersion && strings.TrimSpace(reg.Incarnation) != "" &&
+		strings.TrimSpace(reg.Incarnation) == incarnation
+}
+
 // keepsGuestImages reports whether a registration that did not say its guest images keeps
 // what its node said before (#1544): a Firecracker registration at GuestImagesWireVersion
 // from the very process the row last recorded, which had said. A new process, or one
@@ -3040,6 +3051,17 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			return err
 		}
 
+		// WHAT IT FOUND OF ITS GUEST-DISKS RULES, as its newest registration said (#1761); but a
+		// process that said before and registers again without saying keeps it, as its guest
+		// images are kept: its plane forgot it (a restart, a failover) and it registers before it
+		// knows its plane's wire, so it says nothing until its registration after that. Refused
+		// meanwhile, every untrusted runner of a fleet would wait at every plane restart. A new
+		// process says afresh, and is not said until it does.
+		disks := guestDisksSaid(reg.GuestDisks)
+		if keepsGuestDisks(reg, existed, existing.Incarnation, config.GuestDisks(existing.GuestDisks)) {
+			disks = config.GuestDisks(existing.GuestDisks)
+		}
+
 		registered, err := q.UpsertNodeRegistration(ctx, ledgerdb.UpsertNodeRegistrationParams{
 			Name:           name,
 			HighestRelease: highest,
@@ -3060,7 +3082,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			WireVersion:             int64(max(reg.WireVersion, 0)),
 			NodeDigest:              strings.TrimSpace(reg.Digest),
 			GuestContract:           guestContract(reg.GuestContract),
-			GuestDisks:              string(guestDisksSaid(reg.GuestDisks)),
+			GuestDisks:              string(disks),
 			CodebuildFleet:          fleet,
 			Incarnation:             strings.TrimSpace(reg.Incarnation),
 			// OVERWRITTEN ON EVERY REGISTRATION, like the release: the answer to

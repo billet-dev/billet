@@ -525,7 +525,7 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 		// WHAT IT FINDS OF ITS HOST'S GUEST-DISKS RULES (#1761), judged afresh for every
 		// registration: placement gives an untrusted runner only to a Firecracker host whose
 		// rules hold.
-		ReadGuestDisks: func() config.GuestDisks { return NodeGuestDisks(cfg, deploy.GuestDisksRuleFiles()) },
+		ReadGuestDisks: nodeGuestDisksReader(cfg),
 		ReadMemory: func() (nodeapi.MemoryReportRequest, bool) {
 			return nodeMemoryReading(runner, hostMeminfoPath, psi.MemoryPath, memorySampleBound)
 		},
