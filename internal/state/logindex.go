@@ -418,11 +418,34 @@ type LogSearch struct {
 	// Visit is told each hit, newest job first within a day and newest day first. False
 	// stops the search.
 	Visit func(LogHit) bool
-	// Leases, when not nil, are the only jobs searched: a day reads the rows of these leases'
-	// jobs and no other's, so no other job's rows count toward MaxScan, reach Visit or cost the
-	// search their reading. A reader who may see some jobs and not others searches this way,
-	// and an empty set searches nothing.
+	// Leases are the only jobs searched: a day reads the rows of these leases' jobs and no
+	// other's, so no other job's rows are read, count toward MaxScan or reach Visit. All
+	// searches every job instead, which only the operator's search on the control plane's
+	// host asks; THE ZERO VALUE SEARCHES NOTHING.
 	Leases map[string]bool
+	All    bool
+}
+
+// LogIndexFrom is the first day the index under dir holds, and false for an index holding
+// none: a search of days before it finds nothing there, which says nothing of what was
+// written, since a day is removed by the index's retention and a new index holds none of
+// the days before it (ADR-031).
+func LogIndexFrom(dir string) (time.Time, bool, error) {
+	days, err := logIndexDays(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, false, ErrLogIndexAbsent
+	}
+
+	if err != nil || len(days) == 0 {
+		return time.Time{}, false, err
+	}
+
+	day, err := time.Parse(time.DateOnly, days[0])
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("state: read the log index's first day %q: %w", days[0], err)
+	}
+
+	return day, true, nil
 }
 
 // ErrLogIndexAbsent says this host holds no log index at all, which is could-not-tell,
@@ -544,7 +567,7 @@ func searchLogDay(ctx context.Context, path string, s LogSearch, scanned *int) (
 	db.SetMaxOpenConns(2)
 
 	jobs := &logJobs{db: db, leases: map[int64]string{}, chunks: map[int64][]logChunkRow{}}
-	if s.Leases != nil {
+	if !s.All {
 		return searchLogDayLeases(ctx, path, db, s, jobs, scanned)
 	}
 
@@ -565,23 +588,51 @@ func searchLogDay(ctx context.Context, path string, s LogSearch, scanned *int) (
 	return visitLogRows(ctx, rows, s, jobs, scanned)
 }
 
-// searchLogDayLeases searches one day's rows of s.Leases' jobs alone, newest job first: a
-// row id holds its job in its high bits, so a job's rows are one range the match is held to.
+// searchLogDayLeases searches one day's rows of s.Leases' jobs alone, newest job first. A
+// row id holds its job in its high bits, so a run of jobs whose ids follow each other is one
+// range of row ids the match is held to: a reader who sees most jobs asks a few ranges a
+// day, never one a job, and none of the ranges holds another job's row.
 func searchLogDayLeases(ctx context.Context, path string, db *sql.DB, s LogSearch, jobs *logJobs, scanned *int,
 ) (bool, bool, error) {
+	if len(s.Leases) == 0 {
+		return false, false, nil
+	}
+
 	ids, found, err := logDayLeaseJobs(ctx, path, db, s.Leases, jobs)
-	if err != nil || !found {
+	if err != nil || !found || len(ids) == 0 {
 		return false, false, err
 	}
 
-	for _, job := range ids {
-		more, stopped, err := searchLogJob(ctx, db, s, job, jobs, scanned)
+	stmt, err := db.PrepareContext(ctx, `SELECT rowid FROM lines WHERE lines MATCH ? AND rowid >= ? AND rowid < ? ORDER BY rowid DESC`) //billet:ignore rawsql // the log index is not the ledger, and sqlc has no catalogue entry for a virtual table
+	if err != nil {
+		return false, false, fmt.Errorf("state: search a day's jobs in the log index: %w", err)
+	}
+	defer stmt.Close()
+
+	for _, r := range jobRuns(ids) {
+		more, stopped, err := searchLogRun(ctx, stmt, s, r, jobs, scanned)
 		if err != nil || stopped {
 			return more, stopped, err
 		}
 	}
 
 	return false, false, nil
+}
+
+// jobRuns is ids, newest first, as runs of ids that follow each other: each its newest and
+// its oldest.
+func jobRuns(ids []int64) [][2]int64 {
+	var runs [][2]int64
+	for _, id := range ids {
+		if n := len(runs); n > 0 && runs[n-1][1] == id+1 {
+			runs[n-1][1] = id
+
+			continue
+		}
+		runs = append(runs, [2]int64{id, id})
+	}
+
+	return runs
 }
 
 // logDayLeaseJobs is a day's jobs of leases, newest first, each noted in jobs; false for a day
@@ -626,12 +677,12 @@ func logDayLeaseJobs(ctx context.Context, path string, db *sql.DB, leases map[st
 	return ids, true, nil
 }
 
-// searchLogJob searches one job's rows of a day.
-func searchLogJob(ctx context.Context, db *sql.DB, s LogSearch, job int64, jobs *logJobs, scanned *int,
+// searchLogRun searches the rows of a run of jobs of a day, from its newest to its oldest.
+func searchLogRun(ctx context.Context, stmt *sql.Stmt, s LogSearch, run [2]int64, jobs *logJobs, scanned *int,
 ) (bool, bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT rowid FROM lines WHERE lines MATCH ? AND rowid >= ? AND rowid < ? ORDER BY rowid DESC`, s.Match, job<<logRowJobShift, (job+1)<<logRowJobShift) //billet:ignore rawsql // the log index is not the ledger, and sqlc has no catalogue entry for a virtual table
+	rows, err := stmt.QueryContext(ctx, s.Match, run[1]<<logRowJobShift, (run[0]+1)<<logRowJobShift)
 	if err != nil {
-		return false, false, fmt.Errorf("state: search a job's day in the log index: %w", err)
+		return false, false, fmt.Errorf("state: search a day's jobs in the log index: %w", err)
 	}
 	defer rows.Close()
 

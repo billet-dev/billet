@@ -57,7 +57,7 @@ func search(t *testing.T, dir string, must, mustNot []string, since time.Time) [
 
 	var out []LogHit
 
-	partial, err := SearchLogIndex(t.Context(), dir, LogSearch{Match: match, Since: since, MaxScan: 1000,
+	partial, err := SearchLogIndex(t.Context(), dir, LogSearch{Match: match, Since: since, MaxScan: 1000, All: true,
 		Visit: func(h LogHit) bool {
 			out = append(out, h)
 
@@ -241,7 +241,7 @@ func TestAnEmptyDayIsNotAFailedSearch(t *testing.T) {
 
 	visit := func(LogHit) bool { return true }
 
-	more, stopped, err := searchLogDay(t.Context(), gone, LogSearch{Match: `"marker"`, Visit: visit}, new(int))
+	more, stopped, err := searchLogDay(t.Context(), gone, LogSearch{Match: `"marker"`, Visit: visit, All: true}, new(int))
 	if err != nil || more || stopped {
 		t.Errorf("a day removed under the search: %t, %t, %v", more, stopped, err)
 	}
@@ -254,7 +254,7 @@ func TestAnEmptyDayIsNotAFailedSearch(t *testing.T) {
 	if err := os.WriteFile(bare, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := searchLogDay(t.Context(), bare, LogSearch{Match: `"marker"`, Visit: visit}, new(int)); err != nil {
+	if _, _, err := searchLogDay(t.Context(), bare, LogSearch{Match: `"marker"`, Visit: visit, All: true}, new(int)); err != nil {
 		t.Errorf("a day with no schema yet: %v", err)
 	}
 
@@ -274,7 +274,7 @@ func TestAnEmptyDayIsNotAFailedSearch(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := searchLogDay(t.Context(), damaged, LogSearch{Match: `"marker"`, Visit: visit}, new(int)); err == nil {
+	if _, _, err := searchLogDay(t.Context(), damaged, LogSearch{Match: `"marker"`, Visit: visit, All: true}, new(int)); err == nil {
 		t.Error("a day missing its lines table read as empty")
 	}
 
@@ -306,7 +306,7 @@ func TestAnEmptyDayIsNotAFailedSearch(t *testing.T) {
 	if err := os.WriteFile(garbage, []byte(strings.Repeat("not a database ", 100)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := searchLogDay(t.Context(), garbage, LogSearch{Match: `"marker"`, Visit: visit}, new(int)); err == nil {
+	if _, _, err := searchLogDay(t.Context(), garbage, LogSearch{Match: `"marker"`, Visit: visit, All: true}, new(int)); err == nil {
 		t.Error("a day that is no database read as empty")
 	}
 }
@@ -423,7 +423,7 @@ func TestASearchStopsAndSaysWhy(t *testing.T) {
 
 	count := 0
 
-	partial, err := SearchLogIndex(t.Context(), dir, LogSearch{Match: match, Since: logDay.Add(-time.Hour), MaxScan: 1000,
+	partial, err := SearchLogIndex(t.Context(), dir, LogSearch{Match: match, Since: logDay.Add(-time.Hour), MaxScan: 1000, All: true,
 		Visit: func(LogHit) bool {
 			count++
 
@@ -435,7 +435,7 @@ func TestASearchStopsAndSaysWhy(t *testing.T) {
 
 	count = 0
 
-	partial, err = SearchLogIndex(t.Context(), dir, LogSearch{Match: match, Since: logDay.Add(-time.Hour), MaxScan: 2,
+	partial, err = SearchLogIndex(t.Context(), dir, LogSearch{Match: match, Since: logDay.Add(-time.Hour), MaxScan: 2, All: true,
 		Visit: func(LogHit) bool {
 			count++
 
@@ -502,6 +502,82 @@ func TestASearchOfSomeLeasesReadsNoOtherJobsRows(t *testing.T) {
 
 	if got, partial := run(map[string]bool{}, 1); partial || len(got) != 0 {
 		t.Errorf("no lease found %d hits, partial %t; want none", len(got), partial)
+	}
+}
+
+// THE ZERO VALUE SEARCHES NOTHING: a search that names no lease and does not ask for every job
+// reads no row, whatever the index holds.
+func TestASearchNamingNoJobSearchesNothing(t *testing.T) {
+	t.Parallel()
+
+	x, dir := aLogIndex(t)
+	addLines(t, x, "a-lease", 0, logDay, 0, "", "marker")
+
+	match, err := BuildLogMatch([]string{"marker"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	if _, err := SearchLogIndex(t.Context(), dir, LogSearch{Match: match, Since: logDay.Add(-time.Hour), MaxScan: 10,
+		Visit: func(LogHit) bool { found++; return true }}); err != nil || found != 0 {
+		t.Errorf("a search naming no job found %d, %v; want none", found, err)
+	}
+}
+
+// A DAY'S JOBS ARE SEARCHED AS RUNS OF IDS THAT FOLLOW EACH OTHER, newest first, so a reader
+// who sees most jobs asks a few ranges a day; and the runs of a search reach exactly its jobs'
+// rows, a run's ends included, and no other job's between them.
+func TestADaysJobsAreSearchedAsRunsOfTheirIDs(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		ids  []int64
+		want [][2]int64
+	}{
+		{nil, nil},
+		{[]int64{7}, [][2]int64{{7, 7}}},
+		{[]int64{9, 8, 7, 5, 4, 1}, [][2]int64{{9, 7}, {5, 4}, {1, 1}}},
+	} {
+		if got := jobRuns(c.ids); !slices.Equal(got, c.want) {
+			t.Errorf("runs of %v = %v; want %v", c.ids, got, c.want)
+		}
+	}
+
+	x, dir := aLogIndex(t)
+	for _, lease := range []string{"first", "mine-1", "mine-2", "mine-3", "between", "mine-4", "last"} {
+		addLines(t, x, lease, 0, logDay, 0, "", "marker of "+lease)
+	}
+	match, err := BuildLogMatch([]string{"marker"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if _, err := SearchLogIndex(t.Context(), dir, LogSearch{Match: match, Since: logDay.Add(-time.Hour), MaxScan: 100,
+		Leases: map[string]bool{"mine-1": true, "mine-2": true, "mine-3": true, "mine-4": true},
+		Visit:  func(h LogHit) bool { got = append(got, h.Lease); return true }}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"mine-4", "mine-3", "mine-2", "mine-1"}; !slices.Equal(got, want) {
+		t.Errorf("found %v; want %v, newest first, and no job around or between them", got, want)
+	}
+}
+
+// THE INDEX SAYS THE FIRST DAY IT HOLDS, none for an empty one, and no index is could-not-tell.
+func TestTheIndexSaysTheFirstDayItHolds(t *testing.T) {
+	t.Parallel()
+
+	x, dir := aLogIndex(t)
+	if _, ok, err := LogIndexFrom(dir); ok || err != nil {
+		t.Errorf("an empty index holds a day: %t, %v", ok, err)
+	}
+	addLines(t, x, "a-lease", 0, logDay.AddDate(0, 0, 2), 0, "", "later")
+	addLines(t, x, "a-lease", 1, logDay, 0, "", "first")
+	from, ok, err := LogIndexFrom(dir)
+	if err != nil || !ok || !from.Equal(time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("the first day = %s (%t, %v); want 2026-11-04", from, ok, err)
+	}
+	if _, _, err := LogIndexFrom(filepath.Join(t.TempDir(), "absent")); !errors.Is(err, ErrLogIndexAbsent) {
+		t.Errorf("no index: %v", err)
 	}
 }
 

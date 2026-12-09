@@ -51,6 +51,12 @@ type JobLogs interface {
 	// Lines is the job's lines from first to last, inclusive, as its node holds them, each
 	// line once and in order; ErrLogNodeAway for a node not connected.
 	Lines(ctx context.Context, lease string, admit func(repo string) bool, first, last int64) (JobLogLines, error)
+	// LinesAt is the job's lines numbered lines, each at most once and in order, as its node
+	// holds them, in one read of the node, with the errors Lines answers.
+	LinesAt(ctx context.Context, lease string, admit func(repo string) bool, lines []int64) (JobLogLines, error)
+	// CheckQuery says whether the index can search a person's query: ErrLogQuery, wrapped
+	// with why, where it cannot. It reads nothing.
+	CheckQuery(query string) error
 	// Search searches the index for spec's query in spec's leases' rows alone, newest first,
 	// within a bound and a budget of its own, which it says cut it: ErrLogQuery, wrapped with
 	// why, for a query the index cannot search, ErrLogIndexAbsent for no index, and any other

@@ -55,8 +55,13 @@ function aControlPlane(status: number, body: unknown) {
   };
 }
 
-async function searchFor(q: string) {
+async function searchFor(q: string, asked?: URL[]) {
+  const before = asked?.length;
   await fireEvent.changeText(screen.getByLabelText("Search the logs"), q);
+  // NOTHING IS ASKED AS IT IS TYPED.
+  if (asked) {
+    expect(asked.length).toBe(before);
+  }
   await fireEvent(screen.getByLabelText("Search the logs"), "submitEditing");
 }
 
@@ -67,7 +72,7 @@ describe("the search of jobs' logs", () => {
     expect(cp.asked).toHaveLength(0);
     expect(screen.getByText("Search for a term the lines of your jobs' logs hold.")).toBeTruthy();
 
-    await searchFor('  error "exit code" ');
+    await searchFor('  error "exit code" ', cp.asked);
     await screen.findByText("error: connection reset");
     expect(cp.asked[0]!.pathname).toBe("/api/v1/logs/search");
     expect(Object.fromEntries(cp.asked[0]!.searchParams)).toEqual({ q: 'error "exit code"', window: "24h" });
@@ -125,7 +130,6 @@ describe("the search of jobs' logs", () => {
     expect(matchWords({ matches: 10000, at_least: true })).toBe("10000+ lines");
     expect(unreadWords("not_held")).toBe("text not read: its node no longer keeps this job's log");
     expect(unreadWords("not_in_time")).toBe("text not read in time");
-    expect(unreadWords("busy")).toBe("text not read: other reads of logs were under way");
     expect(unreadWords("unreadable")).toBe("text could not be read");
   });
 });

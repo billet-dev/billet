@@ -179,17 +179,29 @@ func TestASearchsLinesSayTheirTextOrWhyNot(t *testing.T) {
 		}
 	}
 
-	// LINES FAR APART are read a line a read, within the bound of one read.
+	// A JOB'S LINES ARE ASKED BY NUMBER IN ONE READ, so its byte bound is spent on them alone.
 	logs.mu.Lock()
-	asked := slices.Clone(logs.asked)
+	asked := slices.Clone(logs.askedAt[lease(1)])
 	logs.mu.Unlock()
-	for _, rg := range asked {
-		if rg[1]-rg[0] >= api.MaxLogLines {
-			t.Errorf("a read asked lines %d to %d; want each within %d", rg[0], rg[1], api.MaxLogLines)
-		}
+	if !slices.Equal(asked, []int64{3, 10, 5000}) {
+		t.Errorf("lease 1's lines were asked as %v; want 3, 10 and 5000 in one read", asked)
 	}
-	if !slices.Contains(asked, [2]int64{5000, 5000}) || !slices.Contains(asked, [2]int64{3, 3}) {
-		t.Errorf("lease 1's lines were asked as %v; want each alone, since they lie past one read's bound", asked)
+}
+
+// A LINE THE READER ANSWERED FOR A JOB NOT ASKED FOR IS NEVER ANSWERED, and a line whose job the
+// caller may no longer see when its text is read is left out.
+func TestASearchAnswersOnlyTheJobsItAskedFor(t *testing.T) {
+	t.Parallel()
+
+	jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute),
+		fact(3, "acme/api", "small", time.Second, time.Minute)}}
+	logs := &fakeLogs{leak: true,
+		repo:    map[string]string{lease(1): "acme/api", lease(2): "acme/secret", lease(3): "acme/other"},
+		indexed: []api.FoundLine{found(lease(2), 9), found(lease(1), 7), found(lease(3), 1)},
+		textOf:  map[string]map[int64]string{lease(1): {7: "mine"}, lease(2): {9: "secret"}, lease(3): {1: "moved"}}}
+	s := mustSearch(t, searchAPI(t, jobs, logs), searchPath+"?q=error")
+	if len(s.Lines) != 1 || s.Lines[0].Lease != lease(1) || s.Lines[0].Text != "mine" {
+		t.Errorf("answered %+v; want lease 1's line alone", s.Lines)
 	}
 }
 
@@ -201,24 +213,39 @@ func TestASearchsTextIsReadWithinItsTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := make(chan struct{})
 		defer close(gate)
-		facts := []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute),
-			fact(2, "acme/api", "small", time.Second, time.Minute)}
-		logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api", lease(2): "acme/api"},
-			indexed:  []api.FoundLine{found(lease(1), 1), found(lease(2), 1)},
-			textOf:   map[string]map[int64]string{lease(1): {1: "one"}, lease(2): {1: "two"}},
-			textGate: map[string]chan struct{}{lease(1): gate}}
+		var facts []alloc.JobFact
+		repo := map[string]string{}
+		var indexed []api.FoundLine
+		text := map[string]map[int64]string{}
+		gates := map[string]chan struct{}{}
+		for n := 1; n <= 5; n++ {
+			facts = append(facts, fact(n, "acme/api", "small", time.Second, time.Minute))
+			repo[lease(n)] = "acme/api"
+			indexed = append(indexed, found(lease(n), 1))
+			text[lease(n)] = map[int64]string{1: "text"}
+			if n > 1 {
+				gates[lease(n)] = gate
+			}
+		}
+		logs := &fakeLogs{repo: repo, indexed: indexed, textOf: text, textGate: gates}
 		a, err := api.New(&fakeJobs{facts: facts}, nil, nil, nil, time.Now, api.WithJobLogs(logs))
 		if err != nil {
 			t.Fatalf("api.New: %v", err)
 		}
 
+		// ONE JOB ANSWERS AT ONCE; each held job is waited for 3s, until the 8s in all run out.
 		start := time.Now()
 		s := mustSearch(t, a, searchPath+"?q=error")
-		if took := time.Since(start); took != 3*time.Second {
-			t.Errorf("answered in %s; want the 3s one job's text is waited for", took)
+		if took := time.Since(start); took != 8*time.Second {
+			t.Errorf("answered in %s; want the 8s the text is read for in all", took)
 		}
-		if s.Lines[0].Unread != "not_in_time" || s.Lines[1].Text != "two" {
-			t.Errorf("lines = %+v; want the held job not in time and the next read", s.Lines)
+		if s.Lines[0].Text != "text" {
+			t.Errorf("the job that answered = %+v", s.Lines[0])
+		}
+		for _, l := range s.Lines[1:] {
+			if l.Unread != "not_in_time" {
+				t.Errorf("a held job's line = %+v; want not in time", l)
+			}
 		}
 	})
 }
@@ -250,7 +277,25 @@ func TestASearchRefusesWhatItCannotAnswer(t *testing.T) {
 		}
 	}
 
-	a := searchAPI(t, jobs, &fakeLogs{})
+	// A QUERY THE READER REFUSES costs its caller no search of their minute.
+	refusing := &fakeLogs{queryErr: fmt.Errorf("%w: only exclusions", api.ErrLogQuery)}
+	fresh := &fakeJobs{facts: jobs.facts}
+	a := searchAPI(t, fresh, refusing)
+	for range 12 {
+		if code, _ := gotSearch(t, a, searchPath+"?q=-error"); code != http.StatusBadRequest {
+			t.Fatalf("a refused query answered %d; want 400", code)
+		}
+	}
+	if len(refusing.searched()) != 0 || len(fresh.factReads()) != 0 {
+		t.Errorf("a refused query searched %d times and read jobs %d times; want neither", len(refusing.searched()),
+			len(fresh.factReads()))
+	}
+	refusing.queryErr = nil
+	if code, _ := gotSearch(t, a, searchPath+"?q=error"); code != http.StatusOK {
+		t.Errorf("a search after twelve refused queries answered %d; want 200", code)
+	}
+
+	a = searchAPI(t, jobs, &fakeLogs{})
 	for _, q := range []string{"", "?q=", "?q=%20%20", "?q=error&window=30d", "?q=error&level=fatal", "?q=error&limit=0",
 		"?q=error&limit=101", "?q=error&repository=acme", "?q=error&tier=small", "?q=a&q=b",
 		"?q=" + strings.Repeat("a", 257)} {

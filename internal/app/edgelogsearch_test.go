@@ -3,13 +3,17 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/joblog"
+	"github.com/junioryono/billet/internal/jobrecord"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/state"
 )
 
@@ -49,7 +53,8 @@ func TestTheEdgesSearchFindsItsLeasesLinesOnce(t *testing.T) {
 
 	index, dir := searchIndex(t)
 	day := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	indexLines(t, index, "mine", 0, day.Add(-48*time.Hour), "error: before the window")
+	// ON THE WINDOW'S FIRST DAY, BEFORE ITS START: the day is read, and the line is none of it.
+	indexLines(t, index, "mine", 0, day.Add(-25*time.Hour), "error: before the window")
 	indexLines(t, index, "mine", 1, day, "error: one", "##[warning]error two", "fine")
 	indexLines(t, index, "theirs", 0, day, "error: theirs", "error: theirs")
 	// SHIPPED AGAIN THE NEXT DAY, as a node does to an index it has not reached.
@@ -104,6 +109,56 @@ func TestTheEdgesSearchFindsItsLeasesLinesOnce(t *testing.T) {
 	}
 }
 
+// A WINDOW OLDER THAN THE FIRST DAY THE INDEX HOLDS is a cut: a retention or a new index left
+// nothing of those days, which says nothing of what the jobs wrote then.
+func TestTheEdgesSearchOfDaysTheIndexHoldsNoneOfIsCut(t *testing.T) {
+	t.Parallel()
+
+	index, dir := searchIndex(t)
+	day := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	indexLines(t, index, "mine", 0, day, "error: one")
+	logs := &edgeJobLogs{dir: dir}
+	spec := api.LogSearchSpec{Query: "error", Leases: map[string]bool{"mine": true}, MaxMatches: 10, MaxHits: 10}
+
+	spec.Since = day.Add(-time.Hour)
+	if f, err := logs.Search(t.Context(), spec); err != nil || f.Cut || f.Matches != 1 {
+		t.Errorf("a window from the index's first day: %+v, %v; want it whole", f, err)
+	}
+	spec.Since = day.Add(-24 * time.Hour)
+	if f, err := logs.Search(t.Context(), spec); err != nil || !f.Cut || f.Matches != 1 {
+		t.Errorf("a window from the day before the index's first: %+v, %v; want a cut", f, err)
+	}
+}
+
+// A JOB'S LINES ARE ASKED OF ITS NODE BY NUMBER, IN ONE READ, and what it answers is held to them:
+// a line not asked for, one again and one out of order are each dropped.
+func TestTheEdgesReadOfNumberedLinesKeepsThoseAsked(t *testing.T) {
+	t.Parallel()
+
+	a, leaseID := jobOn(t)
+	if err := a.RecordJobIdentity(t.Context(), leaseID, alloc.HistoryJob{JobID: "41", Owner: "acme",
+		Repository: "api"}); err != nil {
+		t.Fatal(err)
+	}
+	plane := &fakeLogPlane{res: nodeapi.LogReadResult{Held: true, Lines: []nodeapi.LogLine{
+		{Line: 2, Text: "two"}, {Line: 3, Text: "not asked"}, {Line: 9, Text: "nine"}, {Line: 9, Text: "again"},
+		{Line: 2, Text: "out of order"}}}}
+	logs := &edgeJobLogs{jobs: a, plane: plane}
+
+	got, err := logs.LinesAt(t.Context(), leaseID, func(r string) bool { return r == "acme/api" }, []int64{2, 9})
+	if err != nil || len(got.Lines) != 2 || got.Lines[0].Text != "two" || got.Lines[1].Text != "nine" {
+		t.Fatalf("lines = %+v, %v; want 2 and 9 alone", got, err)
+	}
+	if want := fmt.Sprintf("n1 %s [{2 2} {9 9}] %d", leaseID, nodeapi.MaxLogReadBytes); len(plane.asked) != 1 ||
+		plane.asked[0] != want {
+		t.Errorf("the plane was asked %v; want %q", plane.asked, want)
+	}
+	if _, err := logs.LinesAt(t.Context(), leaseID, func(string) bool { return false }, []int64{2}); !errors.Is(err,
+		jobrecord.ErrNotAdmitted) || len(plane.asked) != 1 {
+		t.Errorf("a job not admitted: %v after %d reads; want refused before its node is asked", err, len(plane.asked))
+	}
+}
+
 // A QUERY THE INDEX CANNOT SEARCH IS ErrLogQuery IN THE API'S WORDS, with why; NO INDEX IS
 // ErrLogIndexAbsent; A CALLER GONE IS THEIR CONTEXT'S END; AND THE SEARCH'S OWN TIME RUN OUT IS A
 // CUT, never a failure.
@@ -122,6 +177,12 @@ func TestTheEdgesSearchSaysEachWayItEnds(t *testing.T) {
 		if _, err := logs.Search(t.Context(), s); !errors.Is(err, api.ErrLogQuery) || errors.Is(err, state.ErrLogQuery) {
 			t.Errorf("%q: %v; want the API's refusal of a query", q, err)
 		}
+		if err := logs.CheckQuery(q); !errors.Is(err, api.ErrLogQuery) {
+			t.Errorf("checking %q: %v; want the API's refusal of a query", q, err)
+		}
+	}
+	if err := logs.CheckQuery(`error "exit code"`); err != nil {
+		t.Errorf("checking a query it can search: %v", err)
 	}
 	if _, err := logs.Search(t.Context(), spec); err != nil {
 		t.Fatalf("a query it can search: %v", err)

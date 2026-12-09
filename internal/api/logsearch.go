@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/jobrecord"
 	"github.com/junioryono/billet/internal/webauth"
 )
 
@@ -19,10 +20,12 @@ var logSearchWindows = []string{"24h", "7d"}
 
 const defaultLogSearchWindow = "24h"
 
-// A search's bounds: how many one person asks a minute; how many run at once, one a person's;
-// the most matches it counts, past which it says at least; the lines it answers by default and
-// at most; the longest query; and how long it reads lines' text back from their nodes, in all
-// and of one job.
+// A search's bounds: how many one person asks a minute; how many run at once, one a person's,
+// each holding its place through reading its lines' text, so a search never takes a place a
+// job's own log reads wait on; the most matches it counts, at which it says at least; the
+// lines it answers by default and at most; the longest query; and how long it reads lines'
+// text back from their nodes, in all and of one job. With the shared read's 30 s, a place's
+// 5 s wait and the reader's 12 s, a search is answered inside the edge's 60 s write bound.
 const (
 	logSearchPerMinute   = 10
 	logSearchAtOnce      = 2
@@ -31,7 +34,7 @@ const (
 	logSearchDefaultHits = 50
 	logSearchMaxHits     = 100
 	logSearchMaxQuery    = 256
-	logSearchTextBudget  = 10 * time.Second
+	logSearchTextBudget  = 8 * time.Second
 	logSearchTextOfJob   = 3 * time.Second
 )
 
@@ -98,9 +101,11 @@ type LogSearch struct {
 	Since  string `json:"since"`
 	Until  string `json:"until"`
 	// Matches counts the lines that matched, past those answered; AtLeast says the search
-	// stopped counting at its bound. Partial says a bound stopped it first: the window held
-	// more jobs than one read takes, or the search read as many of their rows as one search
-	// reads, or ran out of its time.
+	// stopped counting at its bound. Partial says the search may have missed lines: the
+	// window held more of the deployment's jobs than one read takes (as the statistics say
+	// it, the deployment's), or the search matched as many of their rows as one search
+	// reads, or ran out of its time, or the index holds no day as early as the window's
+	// start.
 	Matches int             `json:"matches"`
 	AtLeast bool            `json:"at_least"`
 	Partial bool            `json:"partial"`
@@ -109,9 +114,8 @@ type LogSearch struct {
 
 // LogSearchLine is one matching line: WHAT THE JOB WROTE, as Text, or why it is not read
 // (Unread: node_away, its node cannot be asked now; not_held, its node no longer keeps the
-// job's log; unreadable; not_in_time, the search's time to read text ran out; busy, every
-// place to ask nodes was taken), and whose it is. The step's name is the runner's, which the
-// job could have written.
+// job's log; unreadable; not_in_time, the search's time to read text ran out), and whose it
+// is. The step's name is the runner's, which the job could have written.
 type LogSearchLine struct {
 	Lease      string `json:"lease"`
 	Repository string `json:"repository"`
@@ -200,8 +204,8 @@ func readLogSearchQuery(r *http.Request) (logSearchQuery, error) {
 // logSearch answers a search of the logs of the jobs the grant sees. THE CALLER'S JOBS FIRST:
 // the leases searched are those of the statistics' shared read of the window that the grant
 // sees, by the one filter the statistics count by, and the index reads their rows and no
-// other job's, so nothing of a job the caller may not see reaches a line, a count, a bound
-// or the time the search takes.
+// other job's, so nothing of a job the caller may not see reaches a line or a count, or
+// the bound on matches.
 func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	if a.logs == nil {
 		a.writeRefusal(w, refuseLogsNotOffered)
@@ -211,6 +215,13 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	q, err := readLogSearchQuery(r)
 	if err != nil {
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+
+		return
+	}
+	// A QUERY THE INDEX CANNOT SEARCH costs its caller nothing: no search of their minute, no
+	// read and no place.
+	if err := a.logs.logs.CheckQuery(q.q); err != nil {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
 
 		return
@@ -247,6 +258,7 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 		return
 	}
+	defer release()
 
 	leases := make(map[string]bool, len(jobs))
 	for lease := range jobs {
@@ -255,7 +267,6 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	found, err := a.logs.logs.Search(r.Context(), LogSearchSpec{Query: q.q, Since: read.since, Leases: leases,
 		Level: q.level, MaxMatches: LogSearchMaxMatches, MaxHits: q.limit})
-	release()
 
 	switch {
 	case r.Context().Err() != nil:
@@ -285,7 +296,7 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 			ReceivedAt: h.ReceivedAt.UTC().Format(time.RFC3339)})
 	}
 
-	a.searchText(r.Context(), g, out.Lines)
+	out.Lines = a.searchText(r.Context(), g, out.Lines)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -313,29 +324,11 @@ func (a *API) searchedJobs(ctx context.Context, g *webauth.Grant, q logSearchQue
 	return jobs, true
 }
 
-// searchText reads back each line's text, a job at a time, from the node that ran it, through
-// the reads a job's own lines take, under one place among those that ask nodes and a budget
-// in all and for each job: what is not read says why, from a closed set, and is never a line
-// that does not exist.
-func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearchLine) {
-	if len(lines) == 0 {
-		return
-	}
-
-	release, refusal := a.logs.asking.take(ctx, personKey(g))
-	if release == nil {
-		why := "busy"
-		if refusal == nil {
-			why = "not_in_time"
-		}
-		for i := range lines {
-			lines[i].Unread = why
-		}
-
-		return
-	}
-	defer release()
-
+// searchText reads back each line's text, a job at a time, from the node that ran it, the job's
+// lines in one read, within a budget in all and for each job, under the search's own place:
+// what is not read says why, from a closed set, and is never a line that does not exist. A
+// line whose job the caller may no longer see, or that the ledger no longer holds, is left out.
+func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearchLine) []LogSearchLine {
 	ctx, cancel := context.WithTimeout(ctx, logSearchTextBudget)
 	defer cancel()
 
@@ -348,6 +341,7 @@ func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearc
 		byLease[lines[i].Lease] = append(byLease[lines[i].Lease], i)
 	}
 
+	gone := map[string]bool{}
 	for _, lease := range order {
 		at := byLease[lease]
 		if ctx.Err() != nil {
@@ -357,49 +351,43 @@ func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearc
 
 			continue
 		}
-		a.leaseText(ctx, g, lease, lines, at)
+		gone[lease] = !a.leaseText(ctx, g, lease, lines, at)
 	}
+
+	return slices.DeleteFunc(lines, func(l LogSearchLine) bool { return gone[l.Lease] })
 }
 
-// leaseText reads one job's lines' text: one read where they lie within a read's bound of each
-// other, else one a line.
-func (a *API) leaseText(ctx context.Context, g *webauth.Grant, lease string, lines []LogSearchLine, at []int) {
+// leaseText reads one job's lines' text, in one read of its node; false is a job the caller
+// may no longer see, or the ledger no longer holds.
+func (a *API) leaseText(ctx context.Context, g *webauth.Grant, lease string, lines []LogSearchLine, at []int) bool {
 	ctx, cancel := context.WithTimeout(ctx, logSearchTextOfJob)
 	defer cancel()
 
-	first, last := lines[at[0]].Line, lines[at[0]].Line
+	numbers := make([]int64, 0, len(at))
 	for _, i := range at {
-		first, last = min(first, lines[i].Line), max(last, lines[i].Line)
+		numbers = append(numbers, lines[i].Line)
 	}
+	slices.Sort(numbers)
+	numbers = slices.Compact(numbers)
 
-	ranges := [][2]int64{{first, last}}
-	if last-first >= MaxLogLines {
-		ranges = ranges[:0]
-		for _, i := range at {
-			ranges = append(ranges, [2]int64{lines[i].Line, lines[i].Line})
-		}
+	got, err := a.logs.logs.LinesAt(ctx, lease, g.Scope().Sees, numbers)
+	why := ""
+	switch {
+	case errors.Is(err, alloc.ErrLeaseNotFound), errors.Is(err, jobrecord.ErrNotAdmitted):
+		return false
+	case ctx.Err() != nil:
+		why = "not_in_time"
+	case errors.Is(err, ErrLogNodeAway):
+		why = "node_away"
+	case err != nil:
+		why = "unreadable"
+	case !got.Held:
+		why = "not_held"
 	}
 
 	text := map[int64]string{}
-	why := ""
-	for _, rg := range ranges {
-		got, err := a.logs.logs.Lines(ctx, lease, g.Scope().Sees, rg[0], rg[1])
-		switch {
-		case ctx.Err() != nil:
-			why = "not_in_time"
-		case errors.Is(err, ErrLogNodeAway):
-			why = "node_away"
-		case err != nil:
-			why = "unreadable"
-		case !got.Held:
-			why = "not_held"
-		}
-		if why != "" {
-			break
-		}
-		for _, l := range got.Lines {
-			text[l.Line] = l.Text
-		}
+	for _, l := range got.Lines {
+		text[l.Line] = l.Text
 	}
 
 	for _, i := range at {
@@ -413,4 +401,6 @@ func (a *API) leaseText(ctx context.Context, g *webauth.Grant, lease string, lin
 			lines[i].Unread = "unreadable"
 		}
 	}
+
+	return true
 }

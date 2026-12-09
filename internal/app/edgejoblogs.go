@@ -21,10 +21,11 @@ import (
 // maxLogChunks is the most of a job's chunks one read of the index answers.
 const maxLogChunks = 20_000
 
-// A search's own bounds across jobs: the rows of its leases' jobs it reads, and how long.
+// A search's own bounds across jobs: the rows of its leases' jobs it matches, and how long it
+// reads the index.
 const (
 	logSearchMaxScan = 1_000_000
-	logSearchBudget  = 15 * time.Second
+	logSearchBudget  = 12 * time.Second
 )
 
 // jobLogsOption is the API's reader of jobs' logs where this control plane keeps them, and
@@ -152,18 +153,82 @@ func (l *edgeJobLogs) Lines(ctx context.Context, lease string, admit func(string
 	return out, nil
 }
 
-// Search searches the index for spec's query in spec's leases' rows alone (ADR-031), newest
-// first, counting each line once however many days hold it. ITS OWN BUDGET IS A CUT, its
-// caller's end is its caller's, and anything else the index met is could-not-tell.
-func (l *edgeJobLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.LogSearchFound, error) {
-	must, mustNot, err := state.ParseLogQuery(spec.Query)
+// CheckQuery says whether the index can search a person's query, by the parser and the match
+// a search reads it with.
+func (l *edgeJobLogs) CheckQuery(query string) error {
+	_, err := logMatch(query)
+
+	return err
+}
+
+// logMatch is a person's query as the index's match, or ErrLogQuery in the API's words.
+func logMatch(query string) (string, error) {
+	must, mustNot, err := state.ParseLogQuery(query)
 	if err != nil {
-		return api.LogSearchFound{}, logQueryRefused(err)
+		return "", logQueryRefused(err)
 	}
 
 	match, err := state.BuildLogMatch(must, mustNot)
 	if err != nil {
-		return api.LogSearchFound{}, logQueryRefused(err)
+		return "", logQueryRefused(err)
+	}
+
+	return match, nil
+}
+
+// LinesAt asks the node that ran the job for the numbered lines alone, in one read: the read's
+// byte bound is then spent on them, never on the lines between them.
+func (l *edgeJobLogs) LinesAt(ctx context.Context, lease string, admit func(string) bool, lines []int64,
+) (api.JobLogLines, error) {
+	job, err := l.admitted(ctx, lease, admit)
+	if err != nil {
+		return api.JobLogLines{}, err
+	}
+
+	if job.Node == "" {
+		return api.JobLogLines{}, api.ErrLogNodeAway
+	}
+
+	ranges := make([]nodeapi.LogLineRange, 0, len(lines))
+	asked := make(map[int64]bool, len(lines))
+	for _, n := range lines {
+		ranges = append(ranges, nodeapi.LogLineRange{First: n, Last: n})
+		asked[n] = true
+	}
+
+	res, err := l.plane.ReadJobLog(ctx, job.Node, nodeapi.LogReadSpec{Lease: lease, Ranges: ranges,
+		MaxBytes: nodeapi.MaxLogReadBytes})
+	if errors.Is(err, nodeplane.ErrNoNode) {
+		return api.JobLogLines{}, api.ErrLogNodeAway
+	}
+
+	if err != nil {
+		return api.JobLogLines{}, err
+	}
+
+	// WHAT THE NODE ANSWERED IS HELD TO WHAT WAS ASKED: lines asked for, each once and in order.
+	out := api.JobLogLines{Held: res.Held, Cut: res.Cut, Unreadable: max(res.Unreadable, 0),
+		Lines: make([]api.JobLogLine, 0, len(res.Lines))}
+	after := int64(-1)
+	for _, line := range res.Lines {
+		if !asked[line.Line] || line.Line <= after {
+			continue
+		}
+		after = line.Line
+		out.Lines = append(out.Lines, api.JobLogLine{Line: line.Line, Text: line.Text})
+	}
+
+	return out, nil
+}
+
+// Search searches the index for spec's query in spec's leases' rows alone (ADR-031), newest
+// first, counting each line once however many days hold it. ITS OWN BUDGET IS A CUT, its
+// caller's end is its caller's, and anything else the index met is could-not-tell; so is a
+// window older than the first day the index holds, which a retention or a new index leaves.
+func (l *edgeJobLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.LogSearchFound, error) {
+	match, err := logMatch(spec.Query)
+	if err != nil {
+		return api.LogSearchFound{}, err
 	}
 
 	var level *joblog.Level
@@ -220,6 +285,16 @@ func (l *edgeJobLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.L
 		return api.LogSearchFound{}, err
 	default:
 		found.Cut = cut
+	}
+
+	from, held, err := state.LogIndexFrom(l.dir)
+	switch {
+	case errors.Is(err, state.ErrLogIndexAbsent):
+		return api.LogSearchFound{}, api.ErrLogIndexAbsent
+	case err != nil:
+		return api.LogSearchFound{}, err
+	case !held || from.After(spec.Since.UTC().Truncate(24*time.Hour)):
+		found.Cut = true
 	}
 
 	return found, nil

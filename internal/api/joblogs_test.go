@@ -48,6 +48,37 @@ type fakeLogs struct {
 	notHeldOf  map[string]bool
 	errOf      map[string]bool
 	textGate   map[string]chan struct{}
+	// leak answers a search every lease's lines, asked for or not; queryErr refuses every
+	// query; askedAt is the lines LinesAt was asked, by lease.
+	leak     bool
+	queryErr error
+	askedAt  map[string][]int64
+}
+
+func (f *fakeLogs) CheckQuery(string) error { return f.queryErr }
+
+func (f *fakeLogs) LinesAt(ctx context.Context, lease string, admit func(string) bool, lines []int64,
+) (api.JobLogLines, error) {
+	f.mu.Lock()
+	if f.askedAt == nil {
+		f.askedAt = map[string][]int64{}
+	}
+	f.askedAt[lease] = append(f.askedAt[lease], lines...)
+	f.mu.Unlock()
+
+	out := api.JobLogLines{Held: true}
+	for _, n := range lines {
+		got, err := f.Lines(ctx, lease, admit, n, n)
+		if err != nil {
+			return api.JobLogLines{}, err
+		}
+		if !got.Held {
+			return got, nil
+		}
+		out.Lines = append(out.Lines, got.Lines...)
+	}
+
+	return out, nil
 }
 
 func (f *fakeLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.LogSearchFound, error) {
@@ -71,7 +102,7 @@ func (f *fakeLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.LogS
 
 	found := api.LogSearchFound{Cut: f.searchCut}
 	for _, l := range f.indexed {
-		if !spec.Leases[l.Lease] {
+		if !spec.Leases[l.Lease] && !f.leak {
 			continue
 		}
 		found.Matches++

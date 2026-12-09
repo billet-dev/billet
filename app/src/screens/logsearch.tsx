@@ -46,13 +46,9 @@ export function LogSearchScreen({ api, ask, now = systemNow }: { api: Api; ask: 
   const [draft, setDraft] = useState({ q: "", repository: "" });
   const [asked, setAsked] = useState<Search>({ q: "", repository: "", level: "", window: "24h" });
 
-  // A SEARCH ALREADY SHOWN is never asked for again: a person searches ten times a minute.
-  const apply = () => {
-    const next = { ...asked, q: draft.q.trim(), repository: draft.repository.trim() };
-    if (next.q !== asked.q || next.repository !== asked.repository) {
-      setAsked(next);
-    }
-  };
+  // A SEARCH ALREADY SHOWN is never asked for again, since its results are keyed by what was
+  // asked: a person searches ten times a minute.
+  const apply = () => setAsked((a) => ({ ...a, q: draft.q.trim(), repository: draft.repository.trim() }));
   const choose = (change: Partial<Search>) =>
     setAsked((a) => (Object.entries(change).every(([k, v]) => a[k as keyof Search] === v) ? a : { ...a, ...change }));
 
@@ -150,8 +146,6 @@ export function unreadWords(unread: string): string {
       return "text not read: its node no longer keeps this job's log";
     case "not_in_time":
       return "text not read in time";
-    case "busy":
-      return "text not read: other reads of logs were under way";
     default:
       return "text could not be read";
   }
@@ -199,7 +193,7 @@ function FoundLine({ line, now }: { line: LogSearchLine; now: Date }) {
             {line.job || line.lease.slice(0, 8)}
           </Link>
           <Text numberOfLines={1} style={styles.detail}>
-            {[line.repository, line.step_name, `line ${line.line}`, agoWords(line.received_at, now)].filter((w) => w !== "").join(" · ")}
+            {[line.repository, plainText(line.step_name), `line ${line.line}`, agoWords(line.received_at, now)].filter((w) => w !== "").join(" · ")}
           </Text>
         </View>
         {line.unread === "" ? <Text style={styles.text}>{plainText(line.text)}</Text> : <Text style={styles.unread}>{unreadWords(line.unread)}</Text>}

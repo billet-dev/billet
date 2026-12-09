@@ -313,7 +313,7 @@ func (s *search) run(ctx context.Context, match string) (Result, error) {
 	var filterErr error
 
 	partial, err := state.SearchLogIndex(ctx, app.LogIndexDir(s.cfg), state.LogSearch{
-		Match: match, Since: s.since, MaxScan: searchMaxScan,
+		Match: match, Since: s.since, MaxScan: searchMaxScan, All: true,
 		Visit: func(h state.LogHit) bool {
 			if h.ReceivedAt.Before(s.since) {
 				return true
