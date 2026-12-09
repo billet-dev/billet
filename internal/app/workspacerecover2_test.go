@@ -104,6 +104,26 @@ func TestARecoveryWhoseStartEndedIsAnswered(t *testing.T) {
 	if n := wire.count(nodeapi.CommandWorkspaceLaunch); n != asked {
 		t.Errorf("%d more launches after the recovery was answered, want none", n-asked)
 	}
+
+	// RECOVERED AGAIN, IT ASKS NO HOST TO DISCARD WHAT ITS FIRST RECOVERY GAVE UP: no generation holds
+	// anything any more.
+	discards := wire.count(nodeapi.CommandWorkspaceDiscard)
+
+	wire.mu.Lock()
+	wire.launchStopped = false
+	wire.mu.Unlock()
+
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatalf("RequestRecover again: %v", err)
+	}
+
+	if again := settleTo(t, ctl, ws.ID, a, workspace.StateRunning); again.State != workspace.StateRunning {
+		t.Fatalf("the workspace recovered again is %s, want running", again.State)
+	}
+
+	if n := wire.count(nodeapi.CommandWorkspaceDiscard) - discards; n != 0 {
+		t.Errorf("recovering it again asked %d discards, want none", n)
+	}
 }
 
 // A RECOVERY IS BEGUN ONLY WHERE IT IS OUTSTANDING AND EVERY VMM IS PROVED GONE (#1688), each refused
@@ -117,6 +137,25 @@ func TestARecoveryIsBegunOnlyOnItsProof(t *testing.T) {
 	if _, err := a.BeginRecover(ctx, ws.ID, ws.Epoch, ws.GoldenID, "", false); !errors.Is(err, alloc.ErrWorkspaceRefused) ||
 		!strings.Contains(err.Error(), "with no recovery outstanding") {
 		t.Errorf("a begin with no recovery asked: %v, want refused for that", err)
+	}
+
+	// A GOLDEN REPLACED SINCE ITS CALLER CHOSE IT IS CHOSEN AGAIN, NEVER A REFUSAL.
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatalf("RequestRecover: %v", err)
+	}
+
+	if err := a.RetireGolden(ctx, ws.GoldenID); err != nil {
+		t.Fatalf("RetireGolden: %v", err)
+	}
+
+	recovering, err := a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.BeginRecover(ctx, ws.ID, recovering.Epoch, ws.GoldenID, "", false); !errors.Is(err,
+		alloc.ErrFenced) {
+		t.Errorf("a begin from a golden retired since it was chosen: %v, want fenced", err)
 	}
 
 	ctl2, a2, _ := controllerOver(t)
