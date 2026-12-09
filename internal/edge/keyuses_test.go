@@ -418,6 +418,43 @@ func TestAKeysMinuteMakesBoundedRecords(t *testing.T) {
 	}
 }
 
+// AN EDGE THAT COUNTS NO KEY'S USES still runs its loop until it is asked to stop, writing
+// nothing: it is a background task, and one that returns early is reported as having failed.
+func TestAnEdgeWithoutKeyUsesRunsItsLoopUntilAskedToStop(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		for _, s := range []*Server{
+			{opts: Options{Now: time.Now, Log: slog.New(slog.DiscardHandler)}},
+			{opts: Options{Now: time.Now, Log: slog.New(slog.DiscardHandler),
+				Applications: &ApplicationOptions{Store: newMemKeys()}}},
+		} {
+			ctx, stop := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				s.RecordKeyUses(ctx)
+				close(done)
+			}()
+
+			time.Sleep(3 * keyUsesFlushEvery)
+			synctest.Wait()
+			select {
+			case <-done:
+				t.Fatalf("an edge without key uses returned before it was asked to stop")
+			default:
+			}
+
+			stop()
+			synctest.Wait()
+			select {
+			case <-done:
+			default:
+				t.Fatalf("an edge without key uses did not return once asked to stop")
+			}
+		}
+	})
+}
+
 // THE USES ARE WRITTEN EVERY FLUSH, EACH WITHIN ITS BUDGET; THE LAST ONCE THE EDGE SERVES
 // NOTHING MORE, on a live context of its own however the loop's ended, so what its stop
 // drained is in it; and anything counted after that is reported dropped.
