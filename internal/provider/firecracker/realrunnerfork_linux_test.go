@@ -417,7 +417,34 @@ func TestRealFirecrackerARunnersForkReachesNoHostOverVsock(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 
-	// THE HOST'S SIDE, WHILE THE GUEST PROBES: nothing a guest-initiated connection reaches.
+	// THE HOST'S SIDE: every vsock socket in the fork's jail once it is released, while the guest
+	// probes, and once it reported; only the jail's own (vsock.sock) may ever be there, and no
+	// vsock.sock_<port>, which a guest-initiated connection would reach.
+	jailSockets := func() []string {
+		t.Helper()
+
+		var found []string
+
+		err := filepath.WalkDir(g.p.jailFor(name).root(), func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+
+			if strings.HasPrefix(d.Name(), "vsock") {
+				found = append(found, strings.TrimPrefix(path, g.p.jailFor(name).root()))
+			}
+
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("list the fork's jail: %v", err)
+		}
+
+		return found
+	}
+
+	released := jailSockets()
+
 	var sockets []string
 
 	deadline := time.Now().Add(3 * time.Minute)
@@ -425,14 +452,9 @@ func TestRealFirecrackerARunnersForkReachesNoHostOverVsock(t *testing.T) {
 	report, reported := "", false
 
 	for time.Now().Before(deadline) && !reported {
-		entries, err := os.ReadDir(filepath.Join(g.p.jailFor(name).root(), "run"))
-		if err != nil {
-			t.Fatalf("list the fork's jail: %v", err)
-		}
-
-		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), "vsock.sock_") && !slices.Contains(sockets, e.Name()) {
-				sockets = append(sockets, e.Name())
+		for _, s := range jailSockets() {
+			if !slices.Contains(sockets, s) {
+				sockets = append(sockets, s)
 			}
 		}
 
@@ -447,11 +469,20 @@ func TestRealFirecrackerARunnersForkReachesNoHostOverVsock(t *testing.T) {
 		t.Fatal("the fork never reported what its vsock reached")
 	}
 
-	t.Logf("MEASURED: the fork's vsock, as root in its guest:\n%s", report)
-	t.Logf("MEASURED: sockets a guest-initiated connection could reach in its jail: %v", sockets)
+	after := jailSockets()
 
-	if len(sockets) != 0 {
-		t.Errorf("the fork's jail holds sockets a guest-initiated connection reaches: %v", sockets)
+	t.Logf("MEASURED: the fork's vsock, as root in its guest:\n%s", report)
+	t.Logf("MEASURED: vsock sockets in the fork's jail once released %v, ever while it probed %v, after %v",
+		released, sockets, after)
+
+	for _, s := range append(append(slices.Clone(released), sockets...), after...) {
+		if filepath.Base(s) != guestVsockSocket[len("run/"):] {
+			t.Errorf("the fork's jail holds a vsock socket other than its own: %s", s)
+		}
+	}
+
+	if !strings.Contains(report, "listen 5555 bound") {
+		t.Errorf("the probe did not hold a listener of its own, so it measured less than a job can do:\n%s", report)
 	}
 
 	if !strings.Contains(report, "uid=0") {
@@ -472,6 +503,19 @@ func TestRealFirecrackerARunnersForkReachesNoHostOverVsock(t *testing.T) {
 func selftestVsockProber(name string) string {
 	const probe = `import os, socket
 print("uid=%d" % os.getuid())
+# ITS OWN LISTENERS, on a port of its choosing and on ports billet's guest services use: what
+# a job can serve on its vsock, which the host's listing beside this run must show reaches
+# nothing on the host.
+held = []
+for port in (5555, 1009, 1011):
+    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    try:
+        s.bind((socket.VMADDR_CID_ANY, port))
+        s.listen(1)
+        held.append(s)
+        print("listen %d bound" % port)
+    except OSError as e:
+        print("listen %d %s errno=%s" % (port, e.__class__.__name__, e.errno))
 for cid, ports in ((2, (52, 1008, 1009, 1010, 1011, 1024, 5152, 7718, 9999, 65535)), (1, (5152, 1009)), (3, (5152,))):
     for port in ports:
         s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
@@ -482,7 +526,9 @@ for cid, ports in ((2, (52, 1008, 1009, 1010, 1011, 1024, 5152, 7718, 9999, 6553
         except OSError as e:
             print("%d:%d %s errno=%s" % (cid, port, e.__class__.__name__, e.errno))
         finally:
-            s.close()`
+            s.close()
+for s in held:
+    s.close()`
 
 	return fmt.Sprintf(`out=$(sudo -n python3 -c %q 2>&1)
 for _ in $(seq 1 60); do
