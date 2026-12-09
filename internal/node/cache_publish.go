@@ -333,13 +333,6 @@ func (s *CacheService) sessionKindPolicy(ctx context.Context, session *cacheSess
 	return s.kindPolicy(ctx, kind, owner, repository)
 }
 
-// sessionServingAllowed is sessionServingPolicy's answer as allowed or not.
-func (s *CacheService) sessionServingAllowed(ctx context.Context, session *cacheSession,
-	kind config.CacheKind,
-) bool {
-	return s.sessionServingPolicy(ctx, session, kind) == policyAllowed
-}
-
 // sessionServingPolicy is servingPolicy for the session's static scope: what
 // serving the session's job from a cache asks, never a publication.
 func (s *CacheService) sessionServingPolicy(ctx context.Context, session *cacheSession,
@@ -348,6 +341,56 @@ func (s *CacheService) sessionServingPolicy(ctx context.Context, session *cacheS
 	answer, _ := s.sessionServingPolicyAt(ctx, session, kind)
 
 	return answer
+}
+
+// oneShotPolicyWait bounds how long a decision made once for a job asks the
+// kill switch again while the plane cannot answer and nothing it allowed is
+// remembered, and oneShotPolicyPause is the pause between two asks, each of
+// which keeps its own actionsPolicyLimit (#1773). On 2026-12-08 a single ask
+// that timed out decided a job's sticky disk unavailable while the same node
+// waited up to 30 s for that job's binding; the node logged 147 timed-out asks
+// that evening, 30 of them with nothing remembered.
+const (
+	oneShotPolicyWait  = 15 * time.Second
+	oneShotPolicyPause = 2 * time.Second
+)
+
+// oneShotServingPolicy is sessionServingPolicy for a decision made once for a
+// job, a sticky disk's attach or the Docker image store's: an ask the plane
+// could not answer, with nothing it allowed remembered, is asked again while
+// the next ask would end within oneShotPolicyWait, until ctx ends. A definite answer ends it at once,
+// a remembered "allowed" serves as it does for any other serving ask, and what
+// is still could-not-tell at the end is could-not-tell. It holds no lock of the
+// session's, so it is asked before the session's lock is taken.
+func (s *CacheService) oneShotServingPolicy(ctx context.Context, session *cacheSession,
+	kind config.CacheKind,
+) policyAnswer {
+	owner, repository := session.cacheOwner(), session.cacheRepository()
+	if owner == "" || repository == "" {
+		return policyAllowed
+	}
+	started := s.now()
+	deadline := started.Add(oneShotPolicyWait)
+	for asks := 1; ; asks++ {
+		answer, err := s.askKindPolicy(ctx, kind, owner, repository)
+		if answer != policyUnknown {
+			if asks > 1 {
+				s.log.Info("the cache kill switch answered once it was asked again", "kind", kind,
+					"owner", owner, "repository", repository, "asks", asks,
+					"waited", s.now().Sub(started).Round(time.Millisecond))
+			}
+
+			return answer
+		}
+		_, remembered := s.policyMemo.standing(kind, owner, repository, s.now())
+		// ANOTHER ASK ONLY IF IT ENDS BY THE DEADLINE, its own bound included.
+		if remembered || s.now().Add(oneShotPolicyPause+actionsPolicyLimit).After(deadline) || ctx.Err() != nil ||
+			s.wait(ctx, oneShotPolicyPause) != nil {
+			answer, _ = s.rememberedPolicy(kind, owner, repository, err)
+
+			return answer
+		}
+	}
 }
 
 // sessionServingPolicyAt is sessionServingPolicy with when its answer was
