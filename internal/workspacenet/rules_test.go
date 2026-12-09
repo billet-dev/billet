@@ -420,6 +420,67 @@ func TestOnlyAReleasedGuestWithAHomeReachesItsTunnel(t *testing.T) {
 	}
 }
 
+// A RELEASED RUNNER'S FORK REACHES ITS GATEWAY'S SERVICE PORT, where the node's forwarder
+// listens, and nothing else of the namespace's; a held one, or one with no service, does
+// not, and a service on a home's port is refused.
+func TestOnlyAReleasedForkWithAServiceReachesItsForwarder(t *testing.T) {
+	t.Parallel()
+
+	b := aBinding()
+	service := "add rule " + namespaceTable + " input iifname " + strconv.Quote(b.Guest) + " ip daddr " +
+		b.Gateway.Addr().String() + " tcp dport 7718 ct state new accept"
+
+	for name, tc := range map[string]struct {
+		port uint16
+		held bool
+		want bool
+	}{
+		"released with a service": {7718, false, true},
+		"held with a service":     {7718, true, false},
+		"released, no service":    {0, false, false},
+	} {
+		b := aBinding()
+		b.Service, b.Held = tc.port, tc.held
+
+		script, err := NamespaceScript(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := strings.Count(script, service); got != map[bool]int{true: 1, false: 0}[tc.want] {
+			t.Errorf("%s: the script admits its forwarder %d times:\n%s", name, got, script)
+		}
+
+		if strings.Count(script, "dport 7718") != strings.Count(script, service) {
+			t.Errorf("%s: the script names the service other than to its gateway:\n%s", name, script)
+		}
+	}
+
+	for _, port := range []uint16{53, 67, HomePort} {
+		b.Service = port
+		if _, err := NamespaceScript(b); err == nil || !strings.Contains(err.Error(), "the namespace's own") {
+			t.Errorf("a service on port %d was rendered: %v", port, err)
+		}
+	}
+
+	// THE PROOF COUNTS IT: a listing without the rule does not hold a fork's script.
+	b.Service = 7718
+
+	withService, err := NamespaceScript(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	without, err := NamespaceScript(aBinding())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := listedOf(without).Holds(withService); err == nil || !strings.Contains(err.Error(), "input") {
+		t.Errorf("a listing without the forwarder's rule held its script: %v", err)
+	}
+}
+
 // THE HOST'S RULES REFUSE EVERY NETWORK THE HOST IS ON BESIDE THE INTERNAL RANGES (#1320), each
 // once, by the same storage mark; a network that is not IPv4 refuses the rules.
 func TestTheHostRulesRefuseTheHostsNetworks(t *testing.T) {

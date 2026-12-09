@@ -351,6 +351,12 @@ func (p *Provider) ownedByWorkspace(name, workspaceID string) error {
 		return err
 	}
 
+	// A RUNNER'S FORK IS NO WORKSPACE'S (#939), whatever its record leaves empty.
+	if res.Workspace != nil && res.Workspace.Runner {
+		return fmt.Errorf("firecracker: %s is recorded as a runner's fork, not workspace %s's microVM: %w", name,
+			bounded(workspaceID), errNotThisWorkspace)
+	}
+
 	if res.Workspace != nil && res.Workspace.WorkspaceID != "" && res.Workspace.WorkspaceID != workspaceID {
 		return fmt.Errorf("firecracker: %s is recorded as workspace %s's microVM, not %s: %w", name,
 			bounded(res.Workspace.WorkspaceID), bounded(workspaceID), errNotThisWorkspace)
@@ -525,7 +531,7 @@ func (p *Provider) attachCheckout(ctx context.Context, name, volume, workspaceID
 	}
 
 	switch {
-	case res.Workspace == nil:
+	case res.Workspace == nil || res.Workspace.Runner:
 		return fmt.Errorf("firecracker: %s is not a workspace's microVM", name)
 	case res.Browser != "":
 		// A BROWSER SESSION'S FORK IS NEVER GIVEN A CHECKOUT (#1022): it is no workspace's.
