@@ -162,7 +162,8 @@ describe("the jobs' statistics", () => {
   });
 
   it("shows no change where the windows do not compare, and says why", async () => {
-    const cp = aControlPlane(200, someStats({ before: { state: "unrecorded", since: "2026-11-23T12:00:00Z", until: "2026-11-30T12:00:00Z", tiers: [] } }));
+    const cp = aControlPlane(200, someStats({ before: { state: "unrecorded", since: "2026-11-23T12:00:00Z", until: "2026-11-30T12:00:00Z", tiers: [small({ tier: "gpu", jobs: 3 }), small({ jobs: 2 })] } }));
+    // TIERS GIVEN BESIDE A STATE THAT DOES NOT COMPARE are not compared against either.
     await render(<JobStatsScreen api={cp.api} ask={(c) => answer(c)} />);
     await screen.findByText("small");
 
