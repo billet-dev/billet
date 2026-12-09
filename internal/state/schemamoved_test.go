@@ -681,7 +681,10 @@ func TestAnOpenThroughAVersionVerifiesWhatIsPastIt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			dir := t.TempDir()
+			// MIGRATED ALREADY, as every record past the bound is written by a full open: what
+			// this test proves is what a bounded open makes of those records, not how they
+			// were written.
+			dir := seededDir(t)
 
 			db, err := Open(t.Context(), dir)
 			if err != nil {

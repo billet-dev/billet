@@ -51,7 +51,7 @@ func TestTheSubjectIndexesDropOnlyOverlongSubjects(t *testing.T) {
 			"after", newestMigration, edgeGitHubLinksVersion+48)
 	}
 
-	dir := t.TempDir()
+	dir := seededDir(t)
 	db, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
