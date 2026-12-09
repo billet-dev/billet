@@ -899,7 +899,7 @@ func TestNothingOfTheAccountMayOutliveALaunch(t *testing.T) {
 	}
 
 	pb := &browser{uid: testAccount, gid: testAccount}
-	if err := e.prepare(pb, nil); !errors.Is(err, ErrInternal) {
+	if err := e.prepare(t.Context(), pb, nil); !errors.Is(err, ErrInternal) {
 		t.Errorf("a launch while the account may run: %v, want ErrInternal", err)
 	}
 

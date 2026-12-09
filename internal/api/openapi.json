@@ -852,6 +852,100 @@
         ],
         "type": "object"
       },
+      "api.EnergyFigure": {
+        "additionalProperties": false,
+        "description": "EnergyFigure is one job's energy by one source: its active energy and the host's idle draw the source split off, zero for a source that splits none.",
+        "properties": {
+          "active_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idle_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active_uj",
+          "idle_uj",
+          "source"
+        ],
+        "type": "object"
+      },
+      "api.EnergyGroup": {
+        "additionalProperties": false,
+        "description": "EnergyGroup is one group's jobs and their energy by source. Unmeasured counts the jobs whose energy no host measured and no model estimated, which is not energy none: they are in Jobs and in no source.",
+        "properties": {
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergySource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unmeasured": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "jobs",
+          "name",
+          "sources",
+          "unmeasured"
+        ],
+        "type": "object"
+      },
+      "api.EnergySource": {
+        "additionalProperties": false,
+        "description": "EnergySource is one source's energy over a group's jobs: their active energy, the host's idle draw it split off (zero for a source that splits none), and one job's active energy at p50 and p90, nearest rank.",
+        "properties": {
+          "active_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idle_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "p50_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "p90_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active_uj",
+          "idle_uj",
+          "jobs",
+          "p50_uj",
+          "p90_uj",
+          "source"
+        ],
+        "type": "object"
+      },
       "api.ErrorBody": {
         "additionalProperties": false,
         "description": "ErrorBody is what was refused and why. Code is one word a program reads; Message is billet's own words for a person, and never quotes what a request, GitHub or a guest wrote.",
@@ -1029,6 +1123,98 @@
           "states",
           "until",
           "window"
+        ],
+        "type": "object"
+      },
+      "api.JobEnergy": {
+        "additionalProperties": false,
+        "description": "JobEnergy is the energy of the jobs the caller may see that started in a window, from the statistics' own read: the whole window, bucket by bucket, and by tier, workflow, repository and host. EACH SOURCE IS KEPT APART, never summed with another: a CPU's counter, a meter at the wall and an estimate measure different things.",
+        "properties": {
+          "bucket_ms": {
+            "description": "BucketMillis is each bucket's length; the first starts at Since.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "partial": {
+            "description": "Partial says the window held more jobs than one read takes, so its oldest are left out.",
+            "type": "boolean"
+          },
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "since": {
+            "type": "string"
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/api.EnergyGroup"
+              }
+            ],
+            "description": "Total is the whole window."
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC.",
+            "type": "string"
+          },
+          "workflows": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bucket_ms",
+          "buckets",
+          "nodes",
+          "partial",
+          "repositories",
+          "since",
+          "tiers",
+          "total",
+          "until",
+          "window",
+          "workflows"
         ],
         "type": "object"
       },
@@ -1286,6 +1472,17 @@
           "disruption": {
             "type": "string"
           },
+          "energy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api.EnergyFigure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Energy is the job's energy and where it came from: its host's measurement, or for a bought shape no host measured an estimate, said as one; null for neither, which is not energy none."
+          },
           "finished_at": {
             "type": "string"
           },
@@ -1390,6 +1587,7 @@
           "cache",
           "conclusion",
           "disruption",
+          "energy",
           "finished_at",
           "head_branch",
           "head_sha",
@@ -2491,6 +2689,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "energy_uj": {
+            "description": "EnergyMicrojoules is the job's active energy so far, as its host attributed it; zero throughout where energy is among the series' Unmeasured, never measured as none.",
+            "format": "int64",
+            "type": "integer"
+          },
           "gap": {
             "type": "string"
           },
@@ -2515,6 +2718,7 @@
           "cpu_us",
           "disk_read_bytes",
           "disk_write_bytes",
+          "energy_uj",
           "gap",
           "memory_bytes",
           "net_rx_bytes",
@@ -8605,6 +8809,103 @@
           }
         },
         "summary": "How many of the jobs the caller may see were assigned in a window, by state and GitHub's result"
+      }
+    },
+    "/api/v1/jobs/energy": {
+      "get": {
+        "operationId": "getJobEnergy",
+        "parameters": [
+          {
+            "description": "the jobs that started in the last 24h, 7d or 30d; default 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this tier",
+            "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobEnergy"
+                }
+              }
+            },
+            "description": "The energy of the jobs the caller may see that started in a window, each source apart: the whole window, bucket by bucket, and by tier, workflow, repository and host"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "The energy of the jobs the caller may see that started in a window, each source apart: the whole window, bucket by bucket, and by tier, workflow, repository and host"
       }
     },
     "/api/v1/jobs/stats": {

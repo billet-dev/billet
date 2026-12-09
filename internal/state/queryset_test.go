@@ -80,7 +80,7 @@ var sourceAnnotation = regexp.MustCompile(`(?m)^--\s*name:\s*([A-Za-z_][A-Za-z0-
 // executes nothing, which is why this needs no transaction, no rollback and no
 // discrimination between a schema error and a constraint violation.
 func TestEveryGeneratedQueryPreparesAgainstTheMigratedSchema(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 
 	for _, q := range loadGeneratedQueries(t) {
 		requirePreparable(t, db, q)

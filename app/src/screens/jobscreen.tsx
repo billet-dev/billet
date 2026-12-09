@@ -7,7 +7,7 @@ import { useId, useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
-import { bytesWords, durationWords, grouped, type JobRecord, refWords, runUrl, when, workflowOf } from "../jobs/words";
+import { bytesWords, durationWords, energySourceWords, grouped, joulesWords, type JobRecord, refWords, runUrl, when, workflowOf } from "../jobs/words";
 import { BackLink, Body, colors, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
@@ -261,9 +261,27 @@ function UsageView({ rec }: { rec: JobRecord }) {
         {measured.cpu ? `${durationWords(Math.round((u.cpu_user_us + u.cpu_system_us) / 1000))} of CPU time` : "not measured"}
       </Field>
       <Field label="Peak memory">{measured.memory ? bytesWords(u.memory_peak_bytes) : "not measured"}</Field>
+      <Field label="Energy">{energyWords(rec)}</Field>
       {recorded("Recorded", when(u.recorded_at))}
     </>
   );
+}
+
+// energyWords is a job's energy as its host measured it and from where, the idle draw beside it
+// where the source splits one off; or, for a bought shape no host measured, the API's estimate,
+// said as one.
+export function energyWords(rec: JobRecord): string {
+  const u = rec.usage;
+  if (u && u.measured?.energy) {
+    const idle = u.energy_source === "rapl" || u.energy_source === "meter" ? `, and ${joulesWords(u.energy_idle_uj)} of the host's idle draw` : "";
+    return `${joulesWords(u.energy_active_uj)} used by the job${idle}, from ${energySourceWords(u.energy_source)}`;
+  }
+  const e = rec.energy_estimate;
+  if (e) {
+    return `about ${joulesWords(e.joules * 1e6)}, estimated rather than measured: ${e.vcpu} vCPUs for ${durationWords(e.duration_seconds * 1000)} at an assumed ${Math.round(e.assumed_utilization * 100)}% CPU`;
+  }
+
+  return "not measured";
 }
 
 function TestsView({ tests }: { tests: JobRecord["tests"] }) {

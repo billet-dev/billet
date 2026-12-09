@@ -1,7 +1,9 @@
 // billet's charts (#519), drawn as SVG in the visual system's colours. Every colour is set through
 // the style property, which the app's policy does not govern; none is a style attribute.
+import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
+import { durationWords } from "../jobs/words";
 import { colors, type } from "./theme";
 
 // A Range is one measure's percentiles, in milliseconds; a figure not recorded is null.
@@ -81,16 +83,41 @@ export function WaitRunBar({
   const waited = drawable(wait);
   const w = waited ? share(figure(wait), top) : 0;
   const r = waited ? Math.min(100 - w, share(figure(run), top)) : 0;
+  const says = waitRunWords(wait, run);
+  const [pointed, setPointed] = useState(false);
 
   return (
-    <View style={styles.bar}>
-      <svg width="100%" height={8} viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden>
+    <View style={styles.bar} accessibilityLabel={says}>
+      {/* The whole bar's hover says it: a wait a few pixels wide is too small to point at. */}
+      <svg
+        width="100%"
+        height={8}
+        viewBox="0 0 100 8"
+        preserveAspectRatio="none"
+        aria-hidden
+        onMouseEnter={() => setPointed(true)}
+        onMouseLeave={() => setPointed(false)}
+      >
         <rect x={0} y={3} width={100} height={2} rx={1} style={{ fill: colors.line }} />
         {w > 0 ? <rect data-part="wait" x={0} y={2} width={w} height={4} style={{ fill: colors.warn }} /> : null}
         {r > 0 ? <rect data-part="run" x={w} y={0.5} width={r} height={7} style={{ fill: tone }} /> : null}
+        <rect x={0} y={0} width={100} height={8} style={{ fill: "transparent" }} />
       </svg>
+      {pointed ? (
+        <View role="tooltip" pointerEvents="none" style={styles.barTip}>
+          <Text style={styles.barTipText}>{says}</Text>
+        </View>
+      ) : null}
     </View>
   );
+}
+
+// waitRunWords is what a job's bar draws, in words: its wait for a machine and its run.
+export function waitRunWords(wait: number | null | undefined, run: number | null | undefined): string {
+  const waited = drawable(wait) ? `Waited ${durationWords(figure(wait))} for a machine` : "Its wait was not recorded";
+  const ran = drawable(run) ? `ran ${durationWords(figure(run))}` : "its run was not recorded";
+
+  return `${waited}, then ${ran}`;
 }
 
 // RangeKey names the bar's three shades once, beside the charts it reads.
@@ -115,6 +142,20 @@ export function RangeKey({ tone = colors.accent }: { tone?: string }) {
 
 const styles = StyleSheet.create({
   bar: { width: "100%", paddingVertical: 2 },
+  barTip: {
+    position: "absolute",
+    bottom: 14,
+    left: 0,
+    zIndex: 20,
+    width: 260,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    borderRadius: 4,
+    backgroundColor: colors.raise,
+  },
+  barTipText: { fontSize: type.small, color: colors.text },
   key: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   keyItem: { flexDirection: "row", alignItems: "center", gap: 6 },
   keyWord: { fontSize: type.small, color: colors.muted },

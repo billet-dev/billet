@@ -11,7 +11,7 @@ import (
 // and the rest of the row (the counters migration 58 added included) as it was
 // written.
 func TestAUsageRowWrittenAtVersion58ReadsBackWithoutDestinations(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	db, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

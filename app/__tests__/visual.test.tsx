@@ -175,6 +175,7 @@ describe("the sidebar", () => {
       ["/", "Overview"],
       ["/jobs/0123456789abcdef0123456789abcdef", "Jobs"],
       ["/jobs/stats", "Statistics"],
+      ["/energy", "Energy"],
       ["/alerts", "Alerts"],
       ["/logs", "Logs"],
       ["/workspaces/ws-1", "Workspaces"],
@@ -196,7 +197,7 @@ describe("the sidebar", () => {
     cases.forEach(([path, current]) => {
       const links = within(screen.getByTestId(path)).queryAllByRole("link");
       const on = links.filter((l) => l.props["aria-current"] === "page");
-      expect([path, links.length, on.length]).toEqual([path, 7, 1]);
+      expect([path, links.length, on.length]).toEqual([path, 8, 1]);
       expect(within(on[0]!).getByText(current)).toBeTruthy();
     });
   });

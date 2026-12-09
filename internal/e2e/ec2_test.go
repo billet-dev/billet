@@ -22,6 +22,7 @@ import (
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/ec2"
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 )
 
 // THE SEAM NOTHING ELSE COVERS: the node runtime driving the cloud backend.
@@ -306,7 +307,7 @@ type cloudStack struct {
 func newCloudStack(t *testing.T) *cloudStack {
 	t.Helper()
 
-	db, err := state.Open(t.Context(), t.TempDir())
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}

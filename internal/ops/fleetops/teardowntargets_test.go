@@ -36,10 +36,13 @@ targets:
     private_key_path: EXTRA_KEY
 `)
 
-	// The state directory exists, so forgetting a record can open the ledger.
+	// The state directory exists, so forgetting a record can open the ledger, and holds a
+	// migrated one, so that open migrates nothing inside the production startup budget.
 	if err := os.MkdirAll(filepath.Join(filepath.Dir(cfgPath), "server"), 0o700); err != nil {
 		t.Fatalf("state dir: %v", err)
 	}
+
+	seedLedger(t, filepath.Join(filepath.Dir(cfgPath), "server"))
 
 	var deleted []string
 

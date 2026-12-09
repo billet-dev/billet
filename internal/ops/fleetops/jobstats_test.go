@@ -652,8 +652,6 @@ func TestAReportWindowIsDaysOrADuration(t *testing.T) {
 func TestJobsStatsThroughTheCommand(t *testing.T) {
 	stateDir := t.TempDir()
 	cfg := writeJobsConfig(t, stateDir)
-	seedLedger(t, stateDir)
-
 	for _, tc := range []struct {
 		args []string
 		want string

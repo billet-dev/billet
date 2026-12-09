@@ -9,7 +9,7 @@ import (
 // A USAGE ROW WRITTEN BEFORE MIGRATION 58 READS BACK UNCOUNTED, every counter
 // NULL rather than zero, with the rest of the row as it was written.
 func TestAUsageRowWrittenAtVersion57ReadsBackUncounted(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	db, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

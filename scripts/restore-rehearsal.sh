@@ -83,7 +83,21 @@ APT="timeout -v -k 10 300 apt-get ${APT_OPTS}"
 # which apt 2.7 refuses beside a local .deb ("Internal Error, Pathname to install is
 # not absolute"), measured in ubuntu:24.04 the same day.
 APT_FETCH="timeout -v -k 10 600 apt-get ${APT_OPTS}"
-sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
+# THE HOST'S OWN MIRRORS, WHEN ITS WRAPPER HANDED A LIST OF THEM, through apt's mirror
+# method, which takes the list in its order and moves to the next mirror when one
+# fails: a runner's own mirror, then the archive. Not the first mirror listed beside
+# the archive's URIs: apt takes every package from a source whose index it fetched,
+# however slowly it then answers, and azure.archive.ubuntu.com, listed so from an AWS
+# host, served all 106 packages and was cut at 600 s with 44 fetched (2026-12-09). On
+# amd64 alone, since the list names the archive and an arm64 guest needs the ports'.
+host_mirrors=/usr/local/share/billet-host-apt-mirrors.txt
+if [ -r "${host_mirrors}" ] && [ "$(dpkg --print-architecture)" = amd64 ]; then
+    sed -i -e "s,^URIs: http://\(archive\|security\)[.]ubuntu[.]com/ubuntu/\$,URIs: mirror+file:${host_mirrors}," /etc/apt/sources.list.d/ubuntu.sources
+    echo "apt: the host's own mirrors, in order: $(cut -f1 "${host_mirrors}" | tr '\n' ' ')"
+else
+    sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
+    echo "apt: the archive and the kernel.org mirror"
+fi
 ${APT} update >/dev/null
 ls /var/lib/apt/lists/*InRelease >/dev/null
 ${APT_FETCH} install --yes --download-only /tmp/billet.deb openssl >/tmp/apt-fetch.log 2>&1 ||

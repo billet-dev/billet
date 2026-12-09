@@ -13,11 +13,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/ops/fleetops"
-
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/ops/fleetops"
 	"github.com/junioryono/billet/internal/provider/ec2"
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/wirecert"
 )
 
@@ -442,7 +442,7 @@ func TestCheckResolvesASpotNodesCertificateIdentity(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
 
-	serverCfg := writeCAConfig(t, t.TempDir())
+	serverCfg := writeCAConfig(t, ledgertest.Dir(t))
 	bundleDir := filepath.Join(t.TempDir(), "bundle")
 	if err := fleetops.CAIssue(t.Context(), processEnv(), []string{
 		"aws-1", "--config", serverCfg, "--out", bundleDir,
@@ -1102,7 +1102,7 @@ func TestPreflightAuthorizeUsesCertificateIdentity(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
 
-	serverCfg := writeCAConfig(t, t.TempDir())
+	serverCfg := writeCAConfig(t, ledgertest.Dir(t))
 	bundleDir := filepath.Join(t.TempDir(), "bundle")
 	if err := fleetops.CAIssue(t.Context(), processEnv(), []string{
 		"aws-1", "--config", serverCfg, "--out", bundleDir,

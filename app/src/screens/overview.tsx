@@ -8,7 +8,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
 import type { components } from "../api/schema";
-import { grouped, shortDuration } from "../jobs/words";
+import { energySourceShort, grouped, kwhWords, shortDuration } from "../jobs/words";
 import { Chips, colors, Hint, Loading, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
@@ -91,7 +91,15 @@ export function OverviewScreen({ api, ask }: { api: Api; ask: Ask }) {
   const [chosen, setChosen] = useState<Choice | null>(null);
   // A BACKGROUND READ THAT FAILS keeps the dashboard shown, said not live, and is read again.
   const [trends, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/jobs/trends", { params: { query: { window } } })), [window]);
-  const again = useCallback(() => refresh(), [refresh]);
+  // THE FLEET'S ENERGY beside its jobs, read apart: a deployment whose hosts measure none, or a read
+  // that fails, shows the rest of the overview as it was.
+  const [energy, , refreshEnergy] = useLoad(() => ask(api.GET("/api/v1/jobs/energy", { params: { query: { window } } })), [window]);
+  // THE ENERGY IS READ AGAIN WITH THE TRENDS, so the tile is never older than the charts beside it.
+  const again = useCallback(() => {
+    void refreshEnergy();
+
+    return refresh();
+  }, [refresh, refreshEnergy]);
   usePoll(trends.state === "ok", again, overviewPeriod);
   const stale = trends.state === "ok" ? trends.stale : undefined;
 
@@ -124,12 +132,24 @@ export function OverviewScreen({ api, ask }: { api: Api; ask: Ask }) {
       </View>
       {trends.state === "loading" ? <Loading /> : null}
       {trends.state === "refused" ? <Refused refusal={trends.refusal} retry={reload} /> : null}
-      {trends.state === "ok" ? <TrendsView trends={trends.value} chosen={chosen} onChoose={setChosen} /> : null}
+      {trends.state === "ok" ? (
+        <TrendsView trends={trends.value} chosen={chosen} onChoose={setChosen} energy={energy.state === "ok" ? energy.value : undefined} />
+      ) : null}
     </Screen>
   );
 }
 
-export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chosen: Choice | null; onChoose: (c: Choice | null) => void }) {
+export function TrendsView({
+  trends,
+  chosen,
+  onChoose,
+  energy,
+}: {
+  trends: Trends;
+  chosen: Choice | null;
+  onChoose: (c: Choice | null) => void;
+  energy?: components["schemas"]["api.JobEnergy"];
+}) {
   const buckets = trends.buckets ?? [];
   const total = trends.total;
   const share = failedShare(total);
@@ -164,6 +184,7 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
         />
         <Tile title="Wait p90" value={shortDuration(total.wait_p90_ms)} note={`p50 ${shortDuration(total.wait_p50_ms)}`} />
         <Tile title="Run p90" value={shortDuration(total.run_p90_ms)} note={`p50 ${shortDuration(total.run_p50_ms)}`} />
+        {energy ? <EnergyTile energy={energy} /> : null}
       </View>
 
       {b ? (
@@ -199,6 +220,28 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
       <Chart title="Wait" buckets={buckets} at={at} onPoint={point} onPin={pin} onLeave={leave} trends={trends} kind="wait" />
       <Chart title="Run" buckets={buckets} at={at} onPoint={point} onPin={pin} onLeave={leave} trends={trends} kind="run" />
     </View>
+  );
+}
+
+// EnergyTile is the fleet's energy by the source most of its jobs were measured by, the others
+// named beside it, never added to it; it leads to the energy page.
+function EnergyTile({ energy }: { energy: components["schemas"]["api.JobEnergy"] }) {
+  const sources = energy.total.sources ?? [];
+  const lead = sources[0];
+  if (!lead) {
+    return <Tile title="Energy" value="-" note="no host measured any" />;
+  }
+  const others = sources.length - 1;
+
+  return (
+    <Link href="/energy" style={styles.tileLink}>
+      <Tile
+        title="Energy"
+        value={kwhWords(lead.active_uj)}
+        tone={colors.ok}
+        note={`by the ${energySourceShort(lead.source)} · ${grouped(lead.jobs)} jobs${others > 0 ? ` · +${others} more ${others === 1 ? "source" : "sources"}` : ""}`}
+      />
+    </Link>
   );
 }
 
@@ -368,6 +411,7 @@ const styles = StyleSheet.create({
   body: { gap: space.l },
   empty: { fontSize: type.body, color: colors.muted },
   tiles: { flexDirection: "row", flexWrap: "wrap", gap: space.m },
+  tileLink: { flexGrow: 1, flexBasis: 150, display: "flex" },
   tile: {
     flexGrow: 1,
     flexBasis: 150,

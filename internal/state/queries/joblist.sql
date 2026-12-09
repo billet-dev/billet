@@ -33,6 +33,9 @@
 --
 -- head_sha AND head_branch ARE GITHUB'S RECORD of the run that started, empty
 -- until the queue-time sweep reads it.
+--
+-- THE ENERGY IS THE REPORT'S, its source beside it, and instance_type the shape a
+-- bought lease ran on, which an estimate is made from where no host measured.
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
        h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
@@ -45,7 +48,11 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
        CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
        CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
-       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.instance_type
   FROM job_history h
   LEFT JOIN job_usage u ON u.lease_id = h.lease_id
  WHERE h.queued_at >= CAST(@since AS TEXT)
