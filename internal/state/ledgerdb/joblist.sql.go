@@ -99,7 +99,11 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
        CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
        CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
-       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.instance_type
   FROM job_history h
   LEFT JOIN job_usage u ON u.lease_id = h.lease_id
  WHERE h.queued_at >= CAST($1 AS TEXT)
@@ -156,6 +160,10 @@ type ListJobSummariesRow struct {
 	CpuUserUs       int64
 	CpuSystemUs     int64
 	MemoryPeakBytes int64
+	EnergyActiveUj  int64
+	EnergyIdleUj    int64
+	EnergySource    string
+	InstanceType    string
 }
 
 // The jobs a list shows: the control plane's API (ADR-035) pages through them,
@@ -191,6 +199,9 @@ type ListJobSummariesRow struct {
 //
 // head_sha AND head_branch ARE GITHUB'S RECORD of the run that started, empty
 // until the queue-time sweep reads it.
+//
+// THE ENERGY IS THE REPORT'S, its source beside it, and instance_type the shape a
+// bought lease ran on, which an estimate is made from where no host measured.
 func (q *Queries) ListJobSummaries(ctx context.Context, arg ListJobSummariesParams) ([]ListJobSummariesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listJobSummaries,
 		arg.Since,
@@ -243,6 +254,10 @@ func (q *Queries) ListJobSummaries(ctx context.Context, arg ListJobSummariesPara
 			&i.CpuUserUs,
 			&i.CpuSystemUs,
 			&i.MemoryPeakBytes,
+			&i.EnergyActiveUj,
+			&i.EnergyIdleUj,
+			&i.EnergySource,
+			&i.InstanceType,
 		); err != nil {
 			return nil, err
 		}

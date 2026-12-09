@@ -22,4 +22,11 @@ type Config struct {
 	Hook LaunchHook
 	// Log receives fixed words only.
 	Log *slog.Logger
+	// Launches is the cgroup v2 subtree a Lambda MicroVM's agent delegated to the engine
+	// (guestcgroup.Delegate's answer, ADR-057): every process of the browser account starts
+	// into a leaf of it of its launch's own, and a launch is over only once that leaf reads
+	// unpopulated, is charged for no task once the engine reaped what the launch left it, and
+	// is removed. The engine must be a child subreaper (ServeOn makes it one), or no launch
+	// starts. Empty is a Firecracker guest's engine, which none of this changes.
+	Launches string
 }

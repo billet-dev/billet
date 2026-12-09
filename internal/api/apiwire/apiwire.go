@@ -52,8 +52,15 @@ type WorkspaceResponse struct {
 	// forked from.
 	Branch     string `json:"branch"`
 	ForkedFrom string `json:"forked_from"`
-	// Recovery says why a workspace needs recovery, which only an operator gives it.
+	// Recovery says why a workspace needs recovery, which its owner's or an operator's recovery, or a
+	// removal, ends.
 	Recovery string `json:"recovery"`
+	// StartWaiting is what its resume waits for, as its host keeps answering it not attempted
+	// (no room for its scratch, a host draining), once it has waited ten minutes (#1687's
+	// follow-up): asked again less often, never given up. Empty unless it is resuming now.
+	StartWaiting string `json:"start_waiting,omitempty"`
+	// StartWaitingSince is when its host began not attempting the resume StartWaiting names.
+	StartWaitingSince string `json:"start_waiting_since,omitempty"`
 	// TokenRefusal says why its running VMM has no repository token, so a push from it
 	// fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none
 	// was refused.
@@ -426,6 +433,15 @@ type CreateWorkspaceRequest struct {
 	// PermissionMode is how the agent asks for a tool's permission while it runs the task:
 	// auto (the default), acceptEdits or bypassPermissions; only beside Prompt.
 	PermissionMode string `json:"permission_mode,omitempty"`
+}
+
+// RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770).
+type RecoverWorkspaceRequest struct {
+	// AcknowledgeLoss is the owner's acknowledgement that a recovery gives up the workspace's
+	// memory, its system disk and its suspensions for good, required of every client but the
+	// owner's own hand (billet's command line and a session): a connector's call may be an
+	// agent's, reading what someone else wrote.
+	AcknowledgeLoss bool `json:"acknowledge_loss,omitempty"`
 }
 
 // SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it.

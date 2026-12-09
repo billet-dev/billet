@@ -17,6 +17,7 @@ SELECT id, tier, COALESCE(node, target_node, '') AS node, phase,
        CAST(CASE WHEN held_at = '' THEN created_at ELSE held_at END AS TEXT) AS since
   FROM leases
  WHERE phase IN ('assigned','launching','online','busy')
+   AND phase NOT IN ('done','failed')
    AND (CAST($1 AS TEXT) = '' OR tier = CAST($1 AS TEXT))
    AND (CAST($2 AS TEXT) = '' OR COALESCE(node, target_node, '') = CAST($2 AS TEXT))
  ORDER BY CASE WHEN held_at = '' THEN created_at ELSE held_at END, id
@@ -124,6 +125,7 @@ SELECT l.id, l.tier, COALESCE(l.node, l.target_node, '') AS node, l.phase,
   LEFT JOIN job_history h ON h.lease_id = l.id
  WHERE l.phase IN ('capacity','assigned','launching','online','busy',
                    'custody','teardown','quarantine')
+   AND l.phase NOT IN ('done','failed')
  ORDER BY CASE WHEN l.held_at = '' THEN l.created_at ELSE l.held_at END, l.id
 `
 

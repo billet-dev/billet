@@ -1597,6 +1597,16 @@ jobs:
           for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing TestARootHoldingProcessesIsVacatedBeforeItIsDelegated TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate TestTheHierarchysRootIsNotVacated; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestcgroup.out" || { echo "$t did not pass"; exit 1; }
           done
+          # The browser engine's launches in the subtree: a launch ended whole by its leaf, and
+          # a leaf not proved empty or not removable is no end.
+          cd ../..
+          go test -c -o "$RUNNER_TEMP/guestbrowser.test" ./internal/guestbrowser
+          cd internal/guestbrowser
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestbrowser.test" -test.count=1 -test.v -test.run '^(TestAMicroVMLaunchIsEndedWholeByItsLeaf|TestALeafNotProvedEmptyIsNoEnd|TestALeafThatCannotBeRemovedIsNoEnd|TestALeafWhoseChargeCannotBeReadIsNoEnd)$' > "$RUNNER_TEMP/guestbrowser.out" 2>&1 || { cat "$RUNNER_TEMP/guestbrowser.out"; exit 1; }
+          cat "$RUNNER_TEMP/guestbrowser.out"
+          for t in TestAMicroVMLaunchIsEndedWholeByItsLeaf TestALeafNotProvedEmptyIsNoEnd TestALeafThatCannotBeRemovedIsNoEnd TestALeafWhoseChargeCannotBeReadIsNoEnd; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestbrowser.out" || { echo "$t did not pass"; exit 1; }
+          done
 
       # Measure unit effects and command readers against disposable systemd 255.
       # Compile as the runner; run as root from each package's directory.

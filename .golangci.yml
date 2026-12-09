@@ -1634,7 +1634,8 @@ linters:
         # IT (#1021), and the control plane checks a session's identity by its own
         # decoder (#1022), so it carries nothing of any of them: the standard library,
         # x/sys/unix for its vsock listener and the processes it waits on, and the two
-        # leaves that open a file without waiting on it and install one durably. Measured
+        # leaves that open a file without waiting on it and install one durably, and, for a
+        # MicroVM's launches (#1031), the leaf of the cgroup subtree they run in. Measured
         # at zero violations when it went in.
         guestbrowser:
           list-mode: strict
@@ -1645,6 +1646,7 @@ linters:
             - $gostd
             - golang.org/x/sys/unix$
             - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/guestcgroup$
             - github.com/junioryono/billet/internal/regularfile$
 
         # A CHUNK OF A JOB'S LOG IS READ BY THE AGENT, THE NODE, THE INDEX AND THE LOGS

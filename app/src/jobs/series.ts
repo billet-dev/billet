@@ -16,7 +16,7 @@ export interface Step {
   seen: boolean;
 }
 
-type Cumulative = "cpu_us" | "disk_read_bytes" | "disk_write_bytes" | "net_rx_bytes" | "net_tx_bytes";
+type Cumulative = "cpu_us" | "disk_read_bytes" | "disk_write_bytes" | "net_rx_bytes" | "net_tx_bytes" | "energy_uj";
 
 // rateSteps is a cumulative column's rate over each interval, per second of the interval, scaled by
 // per (a CPU's microseconds by a million, to cores). An interval the host did not see, one of no
