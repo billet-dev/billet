@@ -9,8 +9,8 @@
 <style>{{.Style}}</style>
 </head>
 <body>
-{{- with .Frame.Back}}
-<nav class="site"><a href="{{.}}">All jobs on this site</a></nav>
+{{- with .Frame.Nav}}
+<nav class="site">{{range $i, $l := .}}{{if $i}} | {{end}}<a href="{{$l.Href}}">{{$l.Label}}</a>{{end}}</nav>
 {{- end}}
 {{- with .Page}}
 <header>
