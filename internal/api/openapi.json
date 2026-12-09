@@ -3878,10 +3878,11 @@
             ]
           },
           "start_waiting": {
-            "description": "StartWaiting is what its start waits for, as its host keeps answering it not attempted (a resume whose host has no room for it, a host draining), once it has waited ten minutes, and StartWaitingSince since when (#1687's follow-up): asked again less often, never given up. Empty unless it is starting now.",
+            "description": "StartWaiting is what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is resuming now.",
             "type": "string"
           },
           "start_waiting_since": {
+            "description": "StartWaitingSince is when its host began not attempting the resume StartWaiting names.",
             "type": "string"
           },
           "state": {
