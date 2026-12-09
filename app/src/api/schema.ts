@@ -385,6 +385,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{lease}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What one job's host measured it use over its run, sample by sample, thinned to a bounded number of points with every total kept */
+        get: operations["getJobUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schedules": {
         parameters: {
             query?: never;
@@ -1199,6 +1216,23 @@ export interface components {
             /** @description Attach is the path of the WebSocket the terminal is opened on, at the edge's own origin, upgraded with the billet.attach.v1 subprotocol. */
             attach: string;
         };
+        /** @description JobUsageSeries is what one job's host measured it use over its run, sample by sample, as the job's usage report carried it. Every column but memory is cumulative from the first sample, so a rate is the difference of two points and a thinned series loses resolution but never a total. */
+        "api.JobUsageSeries": {
+            /**
+             * Format: int64
+             * @description IntervalMillis is how often the host sampled the job, and Samples how many samples the series holds before it was thinned to Points.
+             */
+            interval_ms: number;
+            points: components["schemas"]["api.UsagePoint"][] | null;
+            /** Format: int64 */
+            samples: number;
+            /** @description StartedAt is the first sample's time on the host's clock, RFC 3339 in UTC; empty without a series. */
+            started_at: string;
+            /** @description Unavailable is why there is no series (no usage report yet, a report that came without one, or one retired past the deployment's retention), and empty when there is one. */
+            unavailable: string;
+            /** @description Unmeasured names the groups the host could not read (cpu, memory, io, net, and others), whose columns are zero for that reason, never measured as zero. */
+            unmeasured: string[] | null;
+        };
         /** @description KeepAliveProbeBody is a signed-in probe: a page and two CSS selectors, each of which only one of the two states shows. An answer needs one of them present and the other absent; anything else is unknown, which is tried again and never told. */
         "api.KeepAliveProbeBody": {
             /** @description SignedIn and SignedOut are CSS selectors of 1 to 1024 printable characters, different from each other. */
@@ -1419,6 +1453,24 @@ export interface components {
             vcpu_jobs: number;
             /** @description Wait is from GitHub queueing a job to its start, over the jobs with both recorded; GitHub's clock and billet's meet there, so a wait can be a little below zero. */
             wait: components["schemas"]["api.Percentiles"];
+        };
+        /** @description UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone. */
+        "api.UsagePoint": {
+            /** Format: int64 */
+            cpu_us: number;
+            /** Format: int64 */
+            disk_read_bytes: number;
+            /** Format: int64 */
+            disk_write_bytes: number;
+            gap: string;
+            /** Format: int64 */
+            memory_bytes: number;
+            /** Format: int64 */
+            net_rx_bytes: number;
+            /** Format: int64 */
+            net_tx_bytes: number;
+            /** Format: int64 */
+            offset_ms: number;
         };
         /** @description UsageSummary is the part of a job's usage report a list shows. Unmeasured names the groups the host could not read, whose figures are not zeros. */
         "api.UsageSummary": {
@@ -4828,6 +4880,81 @@ export interface operations {
             };
             /** @description this control plane does not offer what was asked */
             501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lease: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What one job's host measured it use over its run, sample by sample, thinned to a bounded number of points with every total kept */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobUsageSeries"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -7,7 +7,7 @@ import { useId, useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
-import { durationWords, refWords, runUrl, when, workflowOf, type JobRecord } from "../jobs/words";
+import { bytesWords, durationWords, refWords, runUrl, when, workflowOf, type JobRecord } from "../jobs/words";
 import { BackLink, Body, colors, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
@@ -16,6 +16,7 @@ import { tabIds, Tabs, type Tab } from "../ui/tabs";
 import { space, type } from "../ui/theme";
 import { JobLogView } from "./joblog";
 import { JobTerminalView } from "./jobterminal";
+import { JobUsageView } from "./jobusage";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
@@ -45,6 +46,17 @@ export function JobScreen({ lease, api, ask }: { lease: string; api: Api; ask: A
         <JobView
           rec={rec.value}
           log={<JobLogView lease={lease} api={api} ask={ask} />}
+          usage={
+            <JobUsageView
+              lease={lease}
+              api={api}
+              ask={ask}
+              vcpu={rec.value.vcpu}
+              memoryBytes={rec.value.memory_bytes}
+              reportedAt={rec.value.usage?.recorded_at ?? ""}
+              ended={rec.value.result !== "" || rec.value.conclusion !== ""}
+            />
+          }
           terminal={<JobTerminalView lease={lease} api={api} ask={ask} />}
         />
       );
@@ -60,18 +72,6 @@ function recorded(label: string, value: string | number | null | undefined) {
   return <Field label={label}>{String(value)}</Field>;
 }
 
-function bytesWords(n: number): string {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let v = n;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-
-  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
-}
-
 // mayHoldVM says the job has started and its lease has not ended, so its VM may still be there
 // to open a terminal in; whether it is, and whose it is, is the API's to say.
 function mayHoldVM(rec: JobRecord): boolean {
@@ -79,7 +79,7 @@ function mayHoldVM(rec: JobRecord): boolean {
 }
 
 // Part is one tab of a job's page.
-export type Part = "overview" | "log" | "tests" | "terminal";
+export type Part = "overview" | "log" | "usage" | "tests" | "terminal";
 
 // testsCount is how many of the job's test cases failed or errored by its VM's report, the count
 // its tab is marked with, and whether that is at least the true count: where its bounds left
@@ -95,7 +95,19 @@ export function testsCount(tests: JobRecord["tests"]): { n: number; atLeast: boo
   return failing > 0 ? { n: failing, atLeast: tests.results.dropped.suites > 0 } : null;
 }
 
-export function JobView({ rec, log, terminal, initial = "overview" }: { rec: JobRecord; log?: ReactNode; terminal?: ReactNode; initial?: Part }) {
+export function JobView({
+  rec,
+  log,
+  usage,
+  terminal,
+  initial = "overview",
+}: {
+  rec: JobRecord;
+  log?: ReactNode;
+  usage?: ReactNode;
+  terminal?: ReactNode;
+  initial?: Part;
+}) {
   const [part, setPart] = useState<Part>(initial);
   // KEPT ONCE SHOWN: a tab's panel stays mounted while another is shown, so leaving the terminal
   // does not close its session, and leaving the log does not let go of what was read.
@@ -114,6 +126,9 @@ export function JobView({ rec, log, terminal, initial = "overview" }: { rec: Job
   const tabs: Tab<Part>[] = [{ key: "overview", title: "Overview" }];
   if (log) {
     tabs.push({ key: "log", title: "Log" });
+  }
+  if (usage) {
+    tabs.push({ key: "usage", title: "Usage" });
   }
   tabs.push({
     key: "tests",
@@ -168,6 +183,7 @@ export function JobView({ rec, log, terminal, initial = "overview" }: { rec: Job
           <TabPanel key={t.key} name={t.key} ids={tabIds(prefix, t.key)} shown={t.key === shown}>
             {t.key === "overview" ? <OverviewView rec={rec} /> : null}
             {t.key === "log" ? log : null}
+            {t.key === "usage" ? usage : null}
             {t.key === "tests" ? <TestsView tests={rec.tests} /> : null}
             {t.key === "terminal" ? terminal : null}
           </TabPanel>
