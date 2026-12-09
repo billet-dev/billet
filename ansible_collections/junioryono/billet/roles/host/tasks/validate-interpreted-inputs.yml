@@ -56,11 +56,17 @@
   ansible.builtin.assert:
     that:
       - billet_lvm_rbd_filter is boolean
+      - billet_lvm_devices_file is boolean
+      - not billet_lvm_devices_file or billet_lvm_rbd_filter
+      - billet_lvm_devices_billet is string
+      - billet_lvm_devices_billet is match('^/[^\n]*\Z')
       - billet_lvm_system_dir is string
       - billet_lvm_system_dir is match('^/[^\n]*\Z')
     fail_msg: >-
-      billet_lvm_rbd_filter is true or false, and billet_lvm_system_dir is an absolute
-      path such as /etc/lvm.
+      billet_lvm_rbd_filter and billet_lvm_devices_file are true or false, the devices
+      file only beside the filter, whose block in lvmlocal.conf names it, and
+      billet_lvm_system_dir and billet_lvm_devices_billet are absolute paths such as
+      /etc/lvm and /usr/bin/billet.
 
 - name: Validate billet_ceph_osd_mclock_profile
   ansible.builtin.assert:

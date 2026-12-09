@@ -150,3 +150,6 @@ ansible_collections/junioryono/billet/roles/host/templates/guest-disks-dm.rules.
 ansible_collections/junioryono/billet/roles/host/templates/	deploy
 ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2	internal/store/ebss3
 deploy/billet-guest-disks.rules	internal/store/ebss3
+ansible_collections/junioryono/billet/roles/	scripts
+ansible_collections/junioryono/billet/playbooks/	scripts
+deploy/	scripts

@@ -17,6 +17,14 @@
 #   - a devices file in use that names a mapped image, root's and 0600 as LVM
 #     leaves it, under its own name or LVM's default when the setting is empty:
 #     refused;
+#   - billet_lvm_devices_file (#1760), with a fake billet that records each call and
+#     whether lvmlocal.conf named billet.devices when it ran: billet's file is built
+#     while nothing names it, then named with use_devicesfile = 1 in billet's block,
+#     which the real lvmconfig applies, then reconciled; a second converge builds
+#     nothing and reconciles again; a reconcile that refuses takes the setting back out
+#     and stops the converge; a build that refuses stops it with nothing named; an
+#     operator's own devices file is refused before billet is asked; and turning it off
+#     takes the setting out and leaves the file;
 #   - check mode on a host with no filter: nothing written, nothing refused;
 #   - two converges of a host: the second reports nothing changed;
 #   - no lvm.conf at all: nothing is created.
@@ -56,7 +64,8 @@
             path: "{{ billet_gate_tree.path }}/{{ item }}"
             state: directory
             mode: "0755"
-          loop: [plain, never, conf, local, devfile/devices, emptyname/devices, check, unread, unread-bin, notafile/lvmlocal.conf, idem]
+          loop: [plain, never, conf, local, devfile/devices, emptyname/devices, check, unread, unread-bin, notafile/lvmlocal.conf, idem,
+                 adopt/devices, adoptfail/devices, buildfail/devices, opdev/devices]
 
         - name: Write each case's configuration
           ansible.builtin.copy:
@@ -77,6 +86,12 @@
             - {path: devfile/lvm.conf, content: "devices {\n\tuse_devicesfile = 1\n}\n"}
             - {path: emptyname/lvm.conf, content: "devices {\n\tuse_devicesfile = 1\n\tdevicesfile = \"\"\n}\n"}
             - {path: check/lvm.conf, content: "{{ billet_gate_plain_conf }}"}
+            - {path: adopt/lvm.conf, content: "{{ billet_gate_plain_conf }}"}
+            - {path: adoptfail/lvm.conf, content: "{{ billet_gate_plain_conf }}"}
+            - {path: adoptfail/reconcile.fail, content: ""}
+            - {path: buildfail/lvm.conf, content: "{{ billet_gate_plain_conf }}"}
+            - {path: buildfail/build.fail, content: ""}
+            - {path: opdev/lvm.conf, content: "devices {\n\tuse_devicesfile = 1\n}\n"}
             - {path: unread/lvm.conf, content: "{{ billet_gate_plain_conf }}"}
           loop_control:
             label: "{{ item.path }}"
@@ -233,6 +248,115 @@
                   - "'Read any global filter' in (ansible_failed_task.name | default(''))"
                   - not (billet_gate_tree.path ~ '/unread/lvmlocal.conf') is exists
                 fail_msg: "{{ ansible_failed_task.name | default('') }}: {{ ansible_failed_result.msg | default('') }}"
+
+        # BILLET'S DEVICES FILE (#1760): billet's own work is a fake's here, which records
+        # each call and whether lvmlocal.conf named billet.devices as it ran; what LVM then
+        # applies is the real lvmconfig's.
+        - name: Plant a billet that records what it is asked and when
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_tree.path }}/fake-billet"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              dir=${LVM_SYSTEM_DIR:?}
+              if grep -q 'devicesfile = "billet.devices"' "$dir/lvmlocal.conf" 2>/dev/null; then named=named; else named=unnamed; fi
+              echo "$* $named" >> "$dir/billet.calls"
+              case "$1 $2 $3" in
+              "node lvm-devices build")
+                [ -e "$dir/build.fail" ] && { echo "the build refused here" >&2; exit 1; }
+                : > "$dir/devices/billet.devices"
+                echo "lvm      built" ;;
+              "node lvm-devices reconcile")
+                [ -e "$dir/reconcile.fail" ] && { echo "the reconcile refused here" >&2; exit 1; }
+                echo "lvm      $dir/devices/billet.devices lists this host's 0 PVs (; 0 added), and none of the 0 on guests' disks" ;;
+              *) echo "asked $*" >&2; exit 2 ;;
+              esac
+
+        - name: Converge a host that adopts billet's devices file
+          ansible.builtin.include_role:
+            name: junioryono.billet.host
+            tasks_from: lvm-rbd-filter
+          vars:
+            billet_lvm_system_dir: "{{ billet_gate_tree.path }}/adopt"
+            billet_lvm_devices_file: true
+            billet_lvm_devices_billet: "{{ billet_gate_tree.path }}/fake-billet"
+
+        - name: Read lvmlocal.conf after the adoption
+          ansible.builtin.slurp:
+            src: "{{ billet_gate_tree.path }}/adopt/lvmlocal.conf"
+          register: billet_gate_adopted
+
+        - name: Ask LVM what it applies after the adoption
+          ansible.builtin.command:
+            argv: [lvmconfig, --typeconfig, full, devices/use_devicesfile, devices/devicesfile, devices/global_filter]
+          environment:
+            LVM_SYSTEM_DIR: "{{ billet_gate_tree.path }}/adopt"
+          register: billet_gate_adopted_applied
+          changed_when: false
+          become: true
+
+        - name: Converge the adopted host again
+          ansible.builtin.include_role:
+            name: junioryono.billet.host
+            tasks_from: lvm-rbd-filter
+          vars:
+            billet_lvm_system_dir: "{{ billet_gate_tree.path }}/adopt"
+            billet_lvm_devices_file: true
+            billet_lvm_devices_billet: "{{ billet_gate_tree.path }}/fake-billet"
+
+        - name: Read what billet was asked across both converges, and lvmlocal.conf after them
+          ansible.builtin.slurp:
+            src: "{{ billet_gate_tree.path }}/adopt/{{ item }}"
+          loop: [billet.calls, lvmlocal.conf]
+          register: billet_gate_adopt_after
+
+        - name: Built while nothing named it, named with the filter in one block, then reconciled, and only reconciled after
+          ansible.builtin.assert:
+            that:
+              - (billet_gate_adopt_after.results[0].content | b64decode).splitlines() ==
+                ['node lvm-devices build unnamed', 'node lvm-devices reconcile named', 'node lvm-devices reconcile named']
+              - billet_gate_adopted_applied.stdout_lines | map('trim') | list ==
+                ['use_devicesfile=1', 'devicesfile="billet.devices"', 'global_filter=["r|^/dev/rbd|","r|^/dev/nbd|"]']
+              - billet_gate_adopt_after.results[1].content == billet_gate_adopted.content
+              - "'use_devicesfile = 1' in (billet_gate_adopted.content | b64decode)"
+            fail_msg: >-
+              billet was asked {{ billet_gate_adopt_after.results[0].content | b64decode }}; LVM applies
+              {{ billet_gate_adopted_applied.stdout }}; lvmlocal.conf is {{ billet_gate_adopted.content | b64decode }}
+
+        - name: Converge the adopted host with the devices file turned off
+          ansible.builtin.include_role:
+            name: junioryono.billet.host
+            tasks_from: lvm-rbd-filter
+          vars:
+            billet_lvm_system_dir: "{{ billet_gate_tree.path }}/adopt"
+            billet_lvm_devices_billet: "{{ billet_gate_tree.path }}/fake-billet"
+
+        - name: Read lvmlocal.conf and billet's calls with the devices file off
+          ansible.builtin.slurp:
+            src: "{{ billet_gate_tree.path }}/adopt/{{ item }}"
+          loop: [lvmlocal.conf, billet.calls]
+          register: billet_gate_adopt_off
+
+        - name: Off takes the setting out, leaves the file, and asks billet nothing
+          ansible.builtin.assert:
+            that:
+              - billet_gate_block in (billet_gate_adopt_off.results[0].content | b64decode)
+              - "'use_devicesfile' not in (billet_gate_adopt_off.results[0].content | b64decode)"
+              - (billet_gate_tree.path ~ '/adopt/devices/billet.devices') is file
+              - (billet_gate_adopt_off.results[1].content | b64decode).splitlines() | length == 3
+            fail_msg: "lvmlocal.conf is {{ billet_gate_adopt_off.results[0].content | b64decode }}"
+
+        - name: Converge each host whose devices file billet cannot keep
+          ansible.builtin.include_tasks: lvm-rbd-filter-devices-refused.yml
+          loop:
+            - {dir: adoptfail, says: "billet could not hold billet.devices", stderr: "the reconcile refused here",
+               calls: ['node lvm-devices build unnamed', 'node lvm-devices reconcile named'], named: false, filter: true}
+            - {dir: buildfail, says: "the build refused here", stderr: "",
+               calls: ['node lvm-devices build unnamed'], named: false, filter: false}
+            - {dir: opdev, says: "already uses a devices file", stderr: "", calls: [], named: false, filter: false}
+          loop_control:
+            loop_var: billet_gate_devrefused
+            label: "{{ billet_gate_devrefused.dir }}"
 
         # CHECK MODE on a host with no filter yet: nothing written, nothing refused.
         # A real --check run, because only that sets ansible_check_mode; a task's

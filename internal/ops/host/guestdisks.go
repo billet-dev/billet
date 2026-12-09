@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,11 +25,15 @@ type guestDisksHost struct {
 	fstab    string
 	// marks is where an EBS-attaching node marks its cache volumes; empty marks none.
 	marks string
+	// lvm is the host's LVM, whose devices file the check judges; nil judges none.
+	lvm *lvmHost
 }
 
-func thisGuestDisksHost() guestDisksHost {
+func thisGuestDisksHost(env cli.Env) guestDisksHost {
+	lvm := thisLVMHost(env)
+
 	return guestDisksHost{files: deploy.GuestDisksRuleFiles(), devDisk: "/dev/disk", sysBlock: "/sys/class/block",
-		fstab: "/etc/fstab", marks: ebss3.GuestVolumesDir}
+		fstab: "/etc/fstab", marks: ebss3.GuestVolumesDir, lvm: &lvm}
 }
 
 // checkGuestDisks judges what guests write to billet's disks against the host's storage
@@ -38,8 +43,9 @@ func thisGuestDisksHost() guestDisksHost {
 // it is said and fails nothing: a rollout replaces the binary alone and cannot install the
 // rule, so a candidate that refused a host without it would roll back every such host. A
 // rule that could not be read is said as could-not-tell. It also warns of fstab entries by a
-// name a guest could take, and that the host's LVM, asked directly, reads guests' disks.
-func checkGuestDisks(env cli.Env, h guestDisksHost, maintenance bool) error {
+// name a guest could take, and judges LVM's devices file, which keeps LVM's own scans off
+// guests' disks, failing on one that would hide a host PV or show a guest's (#1760).
+func checkGuestDisks(ctx context.Context, env cli.Env, h guestDisksHost, maintenance bool) error {
 	var errs []error
 
 	// refused is whether a rule is installed nowhere or is not this billet's, and unread whether
@@ -85,7 +91,12 @@ func checkGuestDisks(env cli.Env, h guestDisksHost, maintenance bool) error {
 	}
 
 	reportGuestNameableMounts(env, h.fstab)
-	reportHostLVMScans(env)
+
+	if h.lvm != nil {
+		if err := checkLVMDevices(ctx, env, *h.lvm); err != nil {
+			errs = append(errs, err)
+		}
+	}
 
 	// AND WHAT IT COSTS, said in the upgrade's probe too, where it fails nothing: the plane places
 	// an untrusted tier's runner on a Firecracker host only while its node's newest registration
@@ -137,7 +148,7 @@ func guestNamedLinks(devDisk, sysBlock, marks string) ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			guest, err := guestDisk(sysBlock, marks, filepath.Base(target), dir)
+			guest, err := guestDisk(sysBlock, marks, filepath.Base(target), dir == "by-uuid" || dir == "by-label")
 			if err != nil {
 				return nil, fmt.Errorf("/dev/disk/%s/%s: %w", dir, entry.Name(), err)
 			}
@@ -150,19 +161,20 @@ func guestNamedLinks(devDisk, sysBlock, marks string) ([]string, error) {
 	return out, nil
 }
 
-// guestDisk answers whether the block device name, linked from the /dev/disk directory dir,
-// carries a name a guest's bytes chose: an RBD device, a device-mapper device billet named,
-// a loop over one, an EBS cache volume its node marked in marks, or a partition of any of
-// them; and the pool's data partition, whose blocks are guests' at any offset, for a UUID or
-// a label read from them (its partuuid and partlabel are the host drive's GPT's).
-func guestDisk(sysBlock, marks, name, dir string) (bool, error) {
+// guestDisk answers whether the block device name carries what a guest's bytes chose: an RBD
+// device, a device-mapper device billet named, a loop over one, an EBS cache volume its node
+// marked in marks, or a partition of any of them; and, where fromContent says the question is
+// about something read from the device's blocks (a filesystem's UUID or label, an LVM PV's
+// label), the pool's data partition, whose blocks are guests' at any offset (its partuuid and
+// partlabel are the host drive's GPT's).
+func guestDisk(sysBlock, marks, name string, fromContent bool) (bool, error) {
 	entry := filepath.Join(sysBlock, name)
 
 	_, err := os.Stat(filepath.Join(entry, "partition"))
 
 	switch {
 	case err == nil:
-		if dir == "by-uuid" || dir == "by-label" {
+		if fromContent {
 			uevent, err := os.ReadFile(filepath.Join(entry, "uevent"))
 			if err != nil {
 				return false, err
@@ -336,14 +348,4 @@ func reportGuestNameableMounts(env cli.Env, fstab string) {
 			"guest-disks rule keeps guests' disks from taking it, so it must stay installed (or mount these by "+
 			"device path)\n", fstab, strings.Join(named, ", "))
 	}
-}
-
-// reportHostLVMScans says that the host's LVM, asked directly, still reads guests' disks:
-// the guest-disks rule keeps them from udev and so from LVM's activation at an event, but
-// `pvs`, `vgs` or an unscoped `vgchange -ay` scan every device and would list or activate a
-// volume group a guest wrote (#1719, #1760). Never a failure.
-func reportHostLVMScans(env cli.Env) {
-	fmt.Fprintf(env.Stdout, "disks    note: unless a devices file lists only this host's PVs, this host's LVM, "+
-		"asked directly, still reads guests' disks; name the volume group in every vgchange -ay here, never an "+
-		"unscoped one (#1760)\n")
 }

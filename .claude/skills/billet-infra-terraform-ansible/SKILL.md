@@ -33,6 +33,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The role holds each OSD's memory at a number the inventory states, never cephadm's autotune (#756).**
 - **The role links Firecracker only once billet says no suspension on the node would be stranded (#514).**
 - **The role keeps LVM's scans off the RBD and NBD devices the host maps (#922).**
+- **With `billet_lvm_devices_file`, LVM's own scans read the host's PVs alone, through `billet.devices`, built before it is named, never `system.devices`, and never with `use_devicesfile=0` (#1760).**
 - **The role never bootstraps a new Ceph cluster on a host whose drives hold a cluster's OSDs, or whose drives it could not read (#1574).**
 - **The role starts a restored cluster by its daemons, after catching its monitor's store up from the OSDs, and runs a node host's backup only when asked (#1574).**
 - **A converge restarts services, so never drive one from a runner billet manages.**

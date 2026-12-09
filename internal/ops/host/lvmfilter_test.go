@@ -13,9 +13,9 @@ import (
 	"github.com/junioryono/billet/internal/cli"
 )
 
-// ONLY THE ROLE'S FILTER, WITH NO DEVICES FILE, IS VOUCHED FOR: none is the warning,
-// and everything else, another filter or an answer that could not be had, is
-// could-not-tell.
+// ONLY THE ROLE'S FILTER IS VOUCHED FOR, and beside a devices file only for what the file
+// does not list, which the disks line judges (#1760): none is the warning, and everything
+// else, another filter or an answer that could not be had, is could-not-tell.
 //
 // Not parallel: it replaces the package's lvmConfig.
 func TestBilletCheckSaysWhetherLVMScansTheMappedImages(t *testing.T) {
@@ -42,7 +42,8 @@ func TestBilletCheckSaysWhetherLVMScansTheMappedImages(t *testing.T) {
 	}{
 		{name: "the role's filter and no devices file", filter: roleFilter, files: noDevicesFile, want: vouched},
 		{name: "the role's filter beside a devices file", filter: roleFilter, files: answer{out: "use_devicesfile=1\n"},
-			want: "UNCHECKED: the host role's global_filter is set, but LVM uses a devices file"},
+			want: vouched + " the RBD and NBD devices this host maps but those LVM's devices file lists, which it " +
+				"does not govern; on a Firecracker node the disks line judges"},
 		{name: "the role's filter, the devices file unreadable", filter: roleFilter,
 			files: answer{stderr: "  Failed to load config file /etc/lvm/lvm.conf\n", exit: 4},
 			want:  "could not be read: exit 4: Failed to load config file"},
@@ -89,7 +90,7 @@ func TestBilletCheckSaysWhetherLVMScansTheMappedImages(t *testing.T) {
 			if !strings.Contains(out.String(), tc.want) {
 				t.Errorf("said %q, want it to say %q", out.String(), tc.want)
 			}
-			if tc.want != vouched && strings.Contains(out.String(), vouched) {
+			if !strings.HasPrefix(tc.want, vouched) && strings.Contains(out.String(), vouched) {
 				t.Errorf("vouched for the filter on this answer: %q", out.String())
 			}
 			if tc.name != "no filter" && strings.Contains(out.String(), "WARNING") {

@@ -404,6 +404,18 @@ billet_ceph_osd_memory_target_gib: 4
 # already rejects both.
 billet_lvm_rbd_filter: true
 billet_lvm_system_dir: /etc/lvm
+# Keep LVM's own scans (pvs, vgs, an unscoped vgchange -ay) on this host's PVs alone,
+# never a volume group a guest wrote into a disk billet gives it (junioryono/billet#1760):
+# billet builds billet.devices under billet_lvm_system_dir/devices listing every PV on
+# the host's own devices, then names it in lvmlocal.conf beside the filter, with
+# use_devicesfile = 1, in one write, and adds a PV the file lacks on every converge.
+# cephadm's pvcreate, run on the host, adds a new OSD's PV itself. Off until a reboot of
+# a Ceph host has proved its OSDs activate under it; needs billet_lvm_rbd_filter, and a
+# billet that has `node lvm-devices`. Turning it off takes the setting out and leaves the
+# file, which LVM then reads no more.
+billet_lvm_devices_file: false
+# The billet the devices file's tasks ask; a scenario test points it at a fake.
+billet_lvm_devices_billet: /usr/bin/billet
 # The image a bootstrap runs the Ceph daemons from. Empty, the default, is the tag
 # of the host's own ceph-common release (quay.io/ceph/ceph:v<major.minor.patch>), so
 # the daemons and every client on the host agree; cephadm's own default is a floating
