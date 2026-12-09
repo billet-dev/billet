@@ -15,6 +15,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/server"
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 )
 
 // The whole path, over HTTP: a job GitHub OFFERS is claimed by its own request
@@ -102,7 +103,7 @@ func TestAnAvailableJobIsAcquiredByItsOwnRequestID(t *testing.T) {
 		VCPU: 4, Memory: 16 * config.GiB, Image: "ubuntu-2404-x64",
 	}}
 
-	db, err := state.Open(t.Context(), t.TempDir())
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}
@@ -259,7 +260,7 @@ func TestAdvertisedCapacityReachesTheWireAsAHeader(t *testing.T) {
 		VCPU: 4, Memory: 16 * config.GiB, Image: "ubuntu-2404-x64",
 	}}
 
-	db, err := state.Open(t.Context(), t.TempDir())
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}

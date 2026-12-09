@@ -18,6 +18,7 @@ import (
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 )
 
 const (
@@ -25,8 +26,9 @@ const (
 	sealingKeyB = "arn:aws:kms:us-west-2:123456789012:key/2222bbbb-22bb-22bb-22bb-222222222222"
 )
 
-// controllerConfig writes a control plane's config over a SQLite ledger of its own, and
-// answers its path.
+// controllerConfig writes a control plane's config over a SQLite ledger of its own, seeded
+// migrated so an open does not migrate every migration inside the production startup
+// budget, and answers its path.
 func controllerConfig(t *testing.T) string {
 	t.Helper()
 
@@ -37,7 +39,7 @@ func controllerConfig(t *testing.T) string {
   installation_id: 2
   private_key_path: /tmp/key.pem
 server:
-  state_dir: ` + t.TempDir() + `
+  state_dir: ` + ledgertest.Dir(t) + `
   max_vcpu: 4
   max_memory: 8GiB
   listen: 127.0.0.1:7717

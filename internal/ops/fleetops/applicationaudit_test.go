@@ -19,6 +19,8 @@ import (
 func auditedRows(t *testing.T, stateDir string, rows [][]string) {
 	t.Helper()
 
+	seedLedger(t, stateDir)
+
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {
 		t.Fatalf("open the ledger: %v", err)

@@ -16,6 +16,7 @@ import (
 	"github.com/junioryono/billet/internal/hostauthority"
 	"github.com/junioryono/billet/internal/lifeops"
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 )
 
 // downConfig writes a service config whose state directory is somewhere a test
@@ -37,6 +38,10 @@ func downConfig(t *testing.T, withServer bool) (cfgPath, stateDir string) {
 		if err := os.MkdirAll(stateDir, 0o700); err != nil {
 			t.Fatalf("stage the identity directory: %v", err)
 		}
+
+		// AND A MIGRATED LEDGER IN IT, so a command's open migrates nothing inside the
+		// production startup budget.
+		ledgertest.Seed(t, stateDir)
 
 		body.WriteString(`server:
   listen: 127.0.0.1:7717

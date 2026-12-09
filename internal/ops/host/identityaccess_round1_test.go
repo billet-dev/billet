@@ -12,6 +12,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/hostauthority"
 	"github.com/junioryono/billet/internal/retirement"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/wirecert"
 )
 
@@ -104,7 +105,7 @@ func TestAPreparedHostsAbsentDirectoryIsNeverRecreated(t *testing.T) {
 func TestTheLedgerFactoryBorrowsAHeldAccessAndTakesItsOwnOtherwise(t *testing.T) {
 	useRetirementRoot(t)
 
-	dir := t.TempDir()
+	dir := ledgertest.Dir(t)
 	cfg, err := config.Load(writeCAConfig(t, dir))
 	if err != nil {
 		t.Fatal(err)

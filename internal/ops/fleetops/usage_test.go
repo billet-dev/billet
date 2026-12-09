@@ -814,7 +814,7 @@ func TestUsageNeverMintsAnIdentity(t *testing.T) {
 	for name, seeded := range map[string]bool{"beside a ledger": true, "on a host that never ran one": false} {
 		t.Run(name, func(t *testing.T) {
 			stateDir := t.TempDir()
-			cfg := writeJobsConfig(t, stateDir)
+			cfg := writeJobsConfigUnseeded(t, stateDir)
 
 			if seeded {
 				seedLedger(t, stateDir)

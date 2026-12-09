@@ -49,6 +49,8 @@ func startWaitedJob(t *testing.T, a *alloc.Allocator, request int64, job alloc.H
 func waitAllocator(t *testing.T, stateDir string, now func() time.Time) *alloc.Allocator {
 	t.Helper()
 
+	seedLedger(t, stateDir)
+
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {
 		t.Fatalf("open the ledger: %v", err)

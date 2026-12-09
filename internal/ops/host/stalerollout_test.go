@@ -5,6 +5,7 @@ import (
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/rollout"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 )
 
 // ledgerWithForwardRollout is ledgerWithRollout with the ordinary policy: the
@@ -16,7 +17,7 @@ func ledgerWithForwardRollout(t *testing.T, target string) *config.Config {
 	upgradeRoot = t.TempDir()
 	t.Cleanup(func() { upgradeRoot = original })
 
-	cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: t.TempDir()}}
+	cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: ledgertest.Dir(t)}}
 
 	db, err := openStateAdmin(t.Context(), cfg)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/junioryono/billet/internal/provenance"
 	"github.com/junioryono/billet/internal/rollout"
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/version"
 )
 
@@ -30,7 +31,7 @@ func ledgerWithRollout(t *testing.T, target string) (*config.Config, *rollout.Ro
 	upgradeRoot = t.TempDir()
 	t.Cleanup(func() { upgradeRoot = original })
 
-	cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: t.TempDir()}}
+	cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: ledgertest.Dir(t)}}
 
 	db, err := openStateAdmin(t.Context(), cfg)
 	if err != nil {
