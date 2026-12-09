@@ -76,6 +76,12 @@ type BarrierStore interface {
 	// RecordPoolClearance stores one fenced answer to a release's clearance, or ends
 	// its run.
 	RecordPoolClearance(ctx context.Context, obs alloc.PoolClearanceObservation) error
+	// CordonClearanceTargets lists the cordoned hosts a drain of one host waits on
+	// (#1673): each in contact and held by nothing in the ledger.
+	CordonClearanceTargets(ctx context.Context) ([]alloc.CordonClearanceTarget, error)
+	// RecordCordonClearance stores one fenced answer to a cordoned host's clearance, or
+	// ends its run.
+	RecordCordonClearance(ctx context.Context, obs alloc.CordonClearanceObservation) error
 }
 
 // WithBarrierStore lets this plane answer a compute barrier.
@@ -300,9 +306,10 @@ func (p *Plane) askNode(ctx context.Context, n *node, barrierID string) {
 	}
 }
 
-// poolClearanceLoop asks the nodes pool releases wait on what they run (ADR-030), with
-// no seal, so a host leaving the pool proves itself idle while the deployment keeps
-// working. It returns once ctx is done and every ask it started has.
+// poolClearanceLoop asks the nodes pool releases wait on what they run (ADR-030), and
+// the hosts an operator cordoned (#1673), with no seal, so a host leaving the pool or
+// drained alone proves itself idle while the deployment keeps working. It returns once
+// ctx is done and every ask it started has.
 func (p *Plane) poolClearanceLoop(ctx context.Context) {
 	defer p.poolAsks.Wait()
 
@@ -321,7 +328,7 @@ func (p *Plane) poolClearanceLoop(ctx context.Context) {
 			}
 		}
 
-		p.schedulePoolAsks(ctx)
+		p.scheduleClearanceAsks(ctx)
 
 		wait = barrierIdle
 		if p.barrierPace > 0 {
@@ -330,17 +337,99 @@ func (p *Plane) poolClearanceLoop(ctx context.Context) {
 	}
 }
 
+// scheduleClearanceAsks starts the asks of one round, of pool releases' nodes and of
+// cordoned hosts, under one fan-out, and forgets what it knew of a key nothing waits on,
+// once both lists were read.
+func (p *Plane) scheduleClearanceAsks(ctx context.Context) {
+	waiting := map[string]bool{}
+
+	pool := p.schedulePoolAsks(ctx, waiting)
+	cordons := p.scheduleCordonAsks(ctx, waiting)
+
+	if pool && cordons {
+		p.forgetPoolAsks(waiting)
+	}
+}
+
+// scheduleCordonAsks starts an ask of each cordoned host that is due, as schedulePoolAsks
+// does a release's node, keyed apart from every order, and reports whether it read the
+// list. Each runs on its own, so one host slow to answer holds up only its own drain.
+func (p *Plane) scheduleCordonAsks(ctx context.Context, waiting map[string]bool) bool {
+	targets, err := p.barriers.CordonClearanceTargets(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			p.log.Warn("could not read which cordoned hosts a drain waits on", "error", err)
+		}
+
+		return false
+	}
+
+	p.poolMu.Lock()
+	asked := maps.Clone(p.poolAskedAt)
+	p.poolMu.Unlock()
+	slices.SortStableFunc(targets, func(x, y alloc.CordonClearanceTarget) int {
+		return asked[cordonClearanceID(x.Node)].Compare(asked[cordonClearanceID(y.Node)])
+	})
+
+	for _, target := range targets {
+		key := cordonClearanceID(target.Node)
+		waiting[key] = true
+
+		n := p.poolClearanceNode(target.Node)
+		if n == nil || !p.claimPoolAsk(key, time.Now()) {
+			continue
+		}
+
+		p.poolAsks.Add(1)
+
+		go func() {
+			defer p.poolAsks.Done()
+			defer p.finishPoolAsk(key)
+
+			p.askCordonClearance(ctx, n, target)
+		}()
+	}
+
+	return true
+}
+
+// askCordonClearance asks one cordoned host what it runs and records the answer.
+func (p *Plane) askCordonClearance(ctx context.Context, n *node, target alloc.CordonClearanceTarget) {
+	// THE TIME THE QUESTION IS PUT, before it is dispatched, is what the run is measured
+	// by, as a pool release's.
+	askedAt := time.Now()
+
+	fence, listed, asked := p.inventoryOf(ctx, n, cordonClearanceID(target.Node))
+	if !asked {
+		return
+	}
+
+	obs := alloc.CordonClearanceObservation{
+		Node: target.Node, CordonedAt: target.CordonedAt, Fence: fence,
+		Empty: listed == listedNothing, Running: listed == listedCompute, AskedAt: askedAt,
+	}
+	if err := p.barriers.RecordCordonClearance(ctx, obs); err != nil && ctx.Err() == nil {
+		p.log.Warn("could not record what a cordoned host said it is running",
+			"node", target.Node, "error", err)
+	}
+}
+
+// cordonClearanceID is what a cordoned host's inventory asks under, which the node echoes,
+// and the key its asks are counted under beside the pool's orders, which never begin so.
+func cordonClearanceID(node string) string { return "cordon-" + node }
+
 // schedulePoolAsks starts an ask of each release's connected node that is due: not
 // asked within barrierRound, no ask of it still out, and fewer than barrierFanOut out in
-// all. Each runs on its own, so one node slow to answer holds up only its own release.
-func (p *Plane) schedulePoolAsks(ctx context.Context) {
+// all, and reports whether it read the list. Each runs on its own, so one node slow to
+// answer holds up only its own release.
+func (p *Plane) schedulePoolAsks(ctx context.Context, waiting map[string]bool) bool {
 	targets, err := p.barriers.PoolClearanceTargets(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			p.log.Warn("could not read which pool releases wait on their nodes", "error", err)
 		}
 
-		return
+		return false
 	}
 
 	// THE LONGEST UNASKED FIRST, never asked before all: orders whose nodes keep failing
@@ -351,8 +440,6 @@ func (p *Plane) schedulePoolAsks(ctx context.Context) {
 	slices.SortStableFunc(targets, func(x, y alloc.PoolClearanceTarget) int {
 		return asked[x.Order].Compare(asked[y.Order])
 	})
-
-	waiting := make(map[string]bool, len(targets))
 
 	for _, target := range targets {
 		waiting[target.Order] = true
@@ -372,7 +459,7 @@ func (p *Plane) schedulePoolAsks(ctx context.Context) {
 		}()
 	}
 
-	p.forgetPoolAsks(waiting)
+	return true
 }
 
 // claimPoolAsk takes the right to ask order's node now, or says it is not due.

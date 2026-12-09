@@ -17,6 +17,10 @@ const newestMigration = 139
 
 // undoNodeCordon is what migration 139 added, taken back with its record.
 var undoNodeCordon = []string{
+	`ALTER TABLE nodes DROP COLUMN cordon_clear_observed_at`,
+	`ALTER TABLE nodes DROP COLUMN cordon_clear_since`,
+	`ALTER TABLE nodes DROP COLUMN cordon_clear_dispatch`,
+	`ALTER TABLE nodes DROP COLUMN cordon_clear_epoch`,
 	`ALTER TABLE nodes DROP COLUMN cordon_actor`,
 	`ALTER TABLE nodes DROP COLUMN cordoned_at`,
 	`DELETE FROM schema_migrations WHERE version = 139`,

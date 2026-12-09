@@ -105,11 +105,18 @@ type NodeDrain struct {
 	// Computes is every workspace compute still charged to the host, which the drain names
 	// rather than waits on.
 	Computes []NodeCompute
+	// Proved is the host's own proof that it runs nothing, under its cordon: a continuous
+	// run of empty answers spanning the absence grace under its current epoch and
+	// launch-dispatch generation (RecordCordonClearance). The ledger's word is never it.
+	Proved bool
+	// WireVersion is the wire the host registered at; below BarrierWireVersion it cannot
+	// be asked what it runs, so it is never proved.
+	WireVersion int64
 }
 
-// Empty reports whether the host is proved to hold nothing: no lease and no workspace
-// compute. A host that still holds either, whatever the reason, is never empty.
-func (d NodeDrain) Empty() bool { return d.Leases == 0 && len(d.Computes) == 0 }
+// Drained reports whether the host is drained: the ledger holds nothing on it and the
+// host itself proved it runs nothing. Anything else, could-not-tell included, is not.
+func (d NodeDrain) Drained() bool { return d.Leases == 0 && len(d.Computes) == 0 && d.Proved }
 
 // NodeDrainState reads what one host holds and whether it is cordoned, in one snapshot.
 func (a *Allocator) NodeDrainState(ctx context.Context, name string) (NodeDrain, error) {
@@ -138,7 +145,8 @@ func (a *Allocator) NodeDrainState(ctx context.Context, name string) (NodeDrain,
 		}
 
 		out = NodeDrain{Live: row.Live == 1, Cordoned: row.CordonedAt != "", CordonedAt: row.CordonedAt,
-			CordonActor: row.CordonActor, Leases: holdings.Outstanding - holdings.Workspaces}
+			CordonActor: row.CordonActor, Leases: holdings.Outstanding - holdings.Workspaces,
+			Proved: cordonClearanceProved(&row), WireVersion: row.WireVersion}
 		for _, c := range computes {
 			out.Computes = append(out.Computes, NodeCompute{ID: c.ID, Kind: c.Kind, WorkspaceID: c.WorkspaceID,
 				GoldenID: c.GoldenID, Phase: c.Phase})

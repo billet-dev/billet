@@ -231,6 +231,11 @@ type barrierStore struct {
 	poolObserved []alloc.PoolClearanceObservation
 	// poolRecorded, when a test sets it, receives each answer recorded (buffer it).
 	poolRecorded chan alloc.PoolClearanceObservation
+	// cordonTargets are the cordoned hosts a drain waits on, and cordonObserved what was
+	// recorded against them; cordonRecorded, when a test sets it, receives each (buffer it).
+	cordonTargets  []alloc.CordonClearanceTarget
+	cordonObserved []alloc.CordonClearanceObservation
+	cordonRecorded chan alloc.CordonClearanceObservation
 }
 
 func newBarrierStore() *barrierStore {
@@ -367,6 +372,26 @@ func (s *barrierStore) RecordPoolClearance(_ context.Context, obs alloc.PoolClea
 
 	if s.poolRecorded != nil {
 		s.poolRecorded <- obs
+	}
+
+	return nil
+}
+
+func (s *barrierStore) CordonClearanceTargets(context.Context) ([]alloc.CordonClearanceTarget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.cordonTargets), nil
+}
+
+func (s *barrierStore) RecordCordonClearance(_ context.Context, obs alloc.CordonClearanceObservation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.cordonObserved = append(s.cordonObserved, obs)
+
+	if s.cordonRecorded != nil {
+		s.cordonRecorded <- obs
 	}
 
 	return nil

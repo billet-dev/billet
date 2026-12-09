@@ -17,10 +17,12 @@ import (
 // waiting would end, since only an explicit request ends one (#1673).
 const exitHostHoldsWork = 3
 
-// drainNode cordons one host (#1673) and, with wait, waits until every lease on it is
-// gone: a lease closes only on its compute's proof, so the ledger's word is the proof. It
-// stops nothing and ends nothing running. A host still holding a workspace compute is
-// named and never called drained.
+// drainNode cordons one host (#1673) and, with wait, waits until it is drained: no lease
+// left on it, and the host's own proof that it runs nothing, a run of empty answers to
+// the plane's inventory spanning the absence grace (alloc.RecordCordonClearance). The
+// ledger's word alone is never drained, and could-not-tell (a host not in contact, too old
+// to be asked, or not yet proved) is never 0. It stops nothing and ends nothing running. A
+// host still holding a workspace compute is named and never called drained.
 func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool, timeout time.Duration) error {
 	db, cfg, err := OpenLedgerForAdmission(ctx, cfgPath)
 	if err != nil {
@@ -52,9 +54,16 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 	poll := time.NewTicker(drainPollInterval)
 	defer poll.Stop()
 
+	waitingOnProof := false
+
 	for {
-		held, err := a.NodeDrainState(ctx, node)
+		held, err := a.NodeDrainState(waitCtx, node)
 		if err != nil {
+			if wait && waitCtx.Err() != nil {
+				return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("stopped waiting before %s was proved drained; it "+
+					"remains cordoned", node)}
+			}
+
 			return err
 		}
 
@@ -70,13 +79,7 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 			return nil
 		}
 
-		if held.Leases == 0 {
-			if len(held.Computes) == 0 {
-				fmt.Fprintf(env.Stdout, "Drained: %s holds no lease and no workspace compute.\n", node)
-
-				return nil
-			}
-
+		if held.Leases == 0 && len(held.Computes) > 0 {
 			printNodeComputes(env.Stdout, node, held.Computes)
 
 			return &cli.ExitError{Code: exitHostHoldsWork, Msg: fmt.Sprintf("%s is cordoned and holds no lease, "+
@@ -84,17 +87,47 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 				"drained", node, len(held.Computes))}
 		}
 
+		if held.Drained() {
+			fmt.Fprintf(env.Stdout, "Drained: %s holds no lease and no workspace compute, and has said it runs "+
+				"nothing for %s without a break.\n", node, alloc.CordonProofSpan)
+
+			return nil
+		}
+
+		if held.Leases == 0 && !waitingOnProof {
+			waitingOnProof = true
+			fmt.Fprintf(env.Stdout, "No lease is left on %s; waiting for it to say it runs nothing for %s without "+
+				"a break.\n", node, alloc.CordonProofSpan)
+		}
+
 		select {
 		case <-waitCtx.Done():
 			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-				return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("%s still holds %d lease(s); it remains "+
-					"cordoned", node, held.Leases)}
+				return &cli.ExitError{Code: 2, Msg: notDrainedWhy(node, held) + "; it remains cordoned"}
 			}
 
-			return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("stopped waiting before %s finished draining; it "+
+			return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("stopped waiting before %s was proved drained; it "+
 				"remains cordoned", node)}
 		case <-poll.C:
 		}
+	}
+}
+
+// notDrainedWhy says why a host the wait ran out on is not drained: what the ledger still
+// holds there, or why the host has not proved it runs nothing, each could-not-tell.
+func notDrainedWhy(node string, held alloc.NodeDrain) string {
+	switch {
+	case held.Leases > 0:
+		return fmt.Sprintf("%s still holds %d lease(s)", node, held.Leases)
+	case !held.Live:
+		return fmt.Sprintf("%s holds no lease, but it is not in contact, so it cannot be asked what it runs; "+
+			"could not tell whether it is drained", node)
+	case held.WireVersion > 0 && held.WireVersion < alloc.BarrierWireVersion:
+		return fmt.Sprintf("%s holds no lease, but it speaks wire %d, below the %d that answers what it runs; "+
+			"could not tell whether it is drained", node, held.WireVersion, alloc.BarrierWireVersion)
+	default:
+		return fmt.Sprintf("%s holds no lease, but has not yet said it runs nothing for %s without a break; "+
+			"could not tell whether it is drained", node, alloc.CordonProofSpan)
 	}
 }
 

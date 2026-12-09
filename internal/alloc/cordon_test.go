@@ -113,7 +113,8 @@ func TestACordonNeedsAMemberAndSurvivesAForcedDecommission(t *testing.T) {
 	}
 }
 
-// A HOST'S DRAIN STATE COUNTS ITS OUTSTANDING LEASES, AND IS EMPTY ONLY WITH NONE.
+// A HOST'S DRAIN STATE COUNTS ITS OUTSTANDING LEASES, AND IS NEVER DRAINED ON THE LEDGER'S WORD:
+// a host holding nothing that has proved nothing is not drained.
 func TestANodesDrainStateCountsWhatItHolds(t *testing.T) {
 	now := time.Now().UTC()
 	a, _ := withdrawingFleet(t, &now)
@@ -122,8 +123,8 @@ func TestANodesDrainStateCountsWhatItHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !state.Empty() || state.Leases != 0 || state.Cordoned {
-		t.Fatalf("an idle host reads %+v, want empty and not cordoned", state)
+	if state.Drained() || state.Proved || state.Leases != 0 || state.Cordoned {
+		t.Fatalf("an idle host that proved nothing reads %+v, want no lease, not cordoned, and not drained", state)
 	}
 
 	if leases, err := a.Escrow(t.Context(), "small", 1); err != nil || len(leases) != 1 {
@@ -133,15 +134,21 @@ func TestANodesDrainStateCountsWhatItHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.Empty() || state.Leases != 1 {
-		t.Fatalf("a host holding a lease reads %+v, want one lease and not empty", state)
+	if state.Drained() || state.Leases != 1 {
+		t.Fatalf("a host holding a lease reads %+v, want one lease and not drained", state)
 	}
 
 	if _, err := a.NodeDrainState(t.Context(), "nobody"); err == nil {
 		t.Fatal("the drain state of a host never registered answered nothing wrong")
 	}
 
-	if (NodeDrain{Computes: []NodeCompute{{ID: "c1", Kind: "workspace"}}}).Empty() {
-		t.Fatal("a host holding a workspace compute and no lease reads empty")
+	if (NodeDrain{Proved: true, Computes: []NodeCompute{{ID: "c1", Kind: "workspace"}}}).Drained() {
+		t.Fatal("a host holding a workspace compute and no lease reads drained")
+	}
+	if (NodeDrain{Proved: true, Leases: 1}).Drained() {
+		t.Fatal("a host holding a lease reads drained")
+	}
+	if !(NodeDrain{Proved: true}).Drained() {
+		t.Fatal("a host holding nothing that proved it is not drained")
 	}
 }

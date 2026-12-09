@@ -565,11 +565,15 @@ SELECT w.node AS host, w.id, w.memory, CAST(1 AS BIGINT) AS workspace
 -- An operator's cordon of one host (#1673): out of placement for every lease kind through
 -- `drained`, which every placement read honours, kept by every registration until `billet
 -- resume --node` clears it. Written once: a host already cordoned keeps its first cordon's
--- time and actor, so a drain asked again does not move when the host was cordoned. Zero
--- rows is a host never registered or decommissioned, which the caller tells apart.
+-- time and actor, so a drain asked again does not move when the host was cordoned, and its
+-- clearance run; a new cordon starts with none, since a run says nothing of which cordon it
+-- was taken under. Zero rows is a host never registered or decommissioned, which the caller
+-- tells apart.
 UPDATE nodes
    SET cordoned_at  = CASE WHEN cordoned_at = '' THEN @cordoned_at ELSE cordoned_at END,
        cordon_actor = CASE WHEN cordoned_at = '' THEN @cordon_actor ELSE cordon_actor END,
+       cordon_clear_since       = CASE WHEN cordoned_at = '' THEN '' ELSE cordon_clear_since END,
+       cordon_clear_observed_at = CASE WHEN cordoned_at = '' THEN '' ELSE cordon_clear_observed_at END,
        drained      = 1
  WHERE name = @name AND decommissioned_at = '';
 
@@ -588,9 +592,43 @@ UPDATE nodes
  WHERE name = @name AND cordoned_at != '';
 
 -- name: ReadNodeCordon :one
--- One host's cordon and membership, for `billet drain --node` and `billet resume --node`:
--- sql.ErrNoRows is a host never registered.
-SELECT live, decommissioned_at, cordoned_at, cordon_actor FROM nodes WHERE name = @name;
+-- One host's cordon and membership, for `billet drain --node` and `billet resume --node`,
+-- with its clearance run and the fence that run is judged against: sql.ErrNoRows is a host
+-- never registered.
+SELECT live, decommissioned_at, cordoned_at, cordon_actor, wire_version, epoch, dispatch_generation,
+       cordon_clear_epoch, cordon_clear_dispatch, cordon_clear_since, cordon_clear_observed_at
+  FROM nodes WHERE name = @name;
+
+-- name: ListCordonClearanceTargets :many
+-- The cordoned hosts the plane asks what they run (#1673): in contact, not decommissioned,
+-- and held by nothing in the ledger, no lease and no workspace compute, which is the
+-- per-host stand-in for the compute barrier's quiet ledger. A host the ledger still holds
+-- is not asked: a launch to it may still be dispatched and move its fence.
+SELECT n.name, n.cordoned_at
+  FROM nodes n
+ WHERE n.cordoned_at != '' AND n.live = 1 AND n.decommissioned_at = ''
+   AND NOT EXISTS (SELECT 1 FROM leases l
+                    WHERE COALESCE(l.node, l.target_node) = n.name AND l.phase NOT IN ('done','failed'))
+   AND NOT EXISTS (SELECT 1 FROM workspace_computes w
+                    WHERE w.node = n.name AND w.phase NOT IN ('gone','refused'))
+ ORDER BY n.name;
+
+-- name: RecordCordonClearanceRun :execrows
+-- One empty answer to a cordoned host's clearance, taken against the fence it names: the
+-- run's first answer is kept only while that fence still holds, so a run is continuous
+-- across one epoch and one launch-dispatch generation or it starts again. Only under the
+-- cordon it was asked under: a resume and a new cordon is another cordon.
+UPDATE nodes
+   SET cordon_clear_since = CASE WHEN cordon_clear_epoch = @epoch AND cordon_clear_dispatch = @dispatch
+                                  AND cordon_clear_since != ''
+                                 THEN cordon_clear_since ELSE @recorded END,
+       cordon_clear_epoch = @epoch, cordon_clear_dispatch = @dispatch, cordon_clear_observed_at = @asked
+ WHERE name = @name AND cordoned_at = @cordoned_at AND cordoned_at != '';
+
+-- name: EndCordonClearanceRun :exec
+-- An answer that was not empty, or not an answer, or not taken where the run could stand:
+-- the cordoned host's run is over.
+UPDATE nodes SET cordon_clear_since = '', cordon_clear_observed_at = '' WHERE name = @name;
 
 -- name: ListCordonedNodes :many
 -- Every host an operator cordoned, for `billet status`.

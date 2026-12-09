@@ -123,7 +123,7 @@ func Drain(ctx context.Context, env cli.Env, args []string) error {
 	cutHolds := fs.Bool("cut-holds", false,
 		"end every hold on a failed job's VM now, rather than waiting for each to reach its bound")
 	node := fs.String("node", "",
-		"cordon this one host instead of sealing the deployment, and with --wait wait for its leases")
+		"cordon this one host instead of sealing the deployment, and with --wait wait until it is proved drained")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -138,8 +138,8 @@ func Drain(ctx context.Context, env cli.Env, args []string) error {
 			"wait for as long as the jobs take", *timeout)
 	}
 	if *timeout > 0 && !*wait {
-		return errors.New("--timeout only applies to --wait; without it this command seals and " +
-			"returns immediately")
+		return errors.New("--timeout only applies to --wait; without it this command seals the deployment, " +
+			"or cordons the host --node names, and returns immediately")
 	}
 
 	// REFUSED RATHER THAN IGNORED, for the same reason as --timeout: a flag
@@ -158,8 +158,8 @@ func Drain(ctx context.Context, env cli.Env, args []string) error {
 		case *reason != "":
 			return errors.New("--reason is the deployment seal's; a host's cordon records who cordoned it")
 		case *withoutProof:
-			return errors.New("--without-compute-proof is the deployment drain's; a host's drain waits on the " +
-				"ledger's word that its leases are gone, which only its compute's proof gives")
+			return errors.New("--without-compute-proof is the deployment drain's; a host's drain is drained " +
+				"only on the host's own proof that it runs nothing, which nothing waives")
 		case *cutHolds:
 			return errors.New("--cut-holds is the deployment drain's; a host's drain ends nothing running")
 		}

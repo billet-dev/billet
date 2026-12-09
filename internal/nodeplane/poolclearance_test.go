@@ -3,6 +3,7 @@ package nodeplane
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -76,7 +77,7 @@ func TestAPoolReleaseAsksItsNodeWithoutTheDeploymentsBarrier(t *testing.T) {
 	}
 	p, reg := barrierPlane(t, store)
 
-	p.schedulePoolAsks(t.Context())
+	p.scheduleClearanceAsks(t.Context())
 	answerPoolAsk(t, p, barrierHostName, "pool-release-o1", nil)
 	p.poolAsks.Wait()
 
@@ -92,14 +93,14 @@ func TestAPoolReleaseAsksItsNodeWithoutTheDeploymentsBarrier(t *testing.T) {
 		t.Fatalf("a release's answer was recorded against the deployment's barrier: %+v", got)
 	}
 
-	p.schedulePoolAsks(t.Context())
+	p.scheduleClearanceAsks(t.Context())
 	p.poolAsks.Wait()
 	if got := p.QueuedForTest(barrierHostName); got != 0 {
 		t.Fatalf("a schedule inside the round asked again: %d queued", got)
 	}
 
 	agePoolAsk(p, "o1")
-	p.schedulePoolAsks(t.Context())
+	p.scheduleClearanceAsks(t.Context())
 	answerPoolAsk(t, p, barrierHostName, "pool-release-o1", []string{"l1"})
 	p.poolAsks.Wait()
 
@@ -145,7 +146,7 @@ func TestASlowPoolNodeHoldsUpOnlyItsOwnRelease(t *testing.T) {
 		}
 	}
 
-	p.schedulePoolAsks(ctx)
+	p.scheduleClearanceAsks(ctx)
 	quick(1)
 	untilPoolAskDone(t, p, "quick")
 
@@ -165,7 +166,7 @@ func TestASlowPoolNodeHoldsUpOnlyItsOwnRelease(t *testing.T) {
 	aged := p.poolAskedAt["slow"]
 	p.poolMu.Unlock()
 
-	p.schedulePoolAsks(ctx)
+	p.scheduleClearanceAsks(ctx)
 
 	// THE CLAIM IS TAKEN BEFORE THE SCHEDULE RETURNS, so a second ask of the slow node,
 	// had one been started, would already have moved when it was last asked.
@@ -200,7 +201,7 @@ func TestAPoolNodeBelowTheBarrierProtocolIsNotAsked(t *testing.T) {
 	}
 	store.setFence("old", alloc.NodeFence{Epoch: 1, Dispatch: 1, WireVersion: nodeapi.VersionComputeBarrier - 1})
 
-	p.schedulePoolAsks(t.Context())
+	p.scheduleClearanceAsks(t.Context())
 	p.poolAsks.Wait()
 
 	if got := p.QueuedForTest("old"); got != 0 {
@@ -304,7 +305,7 @@ func TestANeverAskedReleaseIsAskedAheadOfDueOnes(t *testing.T) {
 		p.poolAsks.Wait()
 	}()
 
-	p.schedulePoolAsks(ctx)
+	p.scheduleClearanceAsks(ctx)
 
 	// THE CLAIM, which the schedule takes before it returns; the ask itself is dispatched
 	// by its own goroutine after.
@@ -315,5 +316,61 @@ func TestANeverAskedReleaseIsAskedAheadOfDueOnes(t *testing.T) {
 
 	if !claimed || out != barrierFanOut {
 		t.Fatalf("the order never asked was not asked first: %s claimed %v, %d asks out", last, claimed, out)
+	}
+}
+
+// A CORDONED HOST IS ASKED WHAT IT RUNS, UNDER ITS OWN ID (#1673): the clearance loop asks
+// each cordoned host a drain waits on, beside the pool's releases and never under one of
+// their ids, and records the answer under the cordon it was listed under, against the fence
+// read before the question. A host not connected is not asked.
+func TestACordonedHostIsAskedWhatItRunsUnderItsOwnID(t *testing.T) {
+	t.Parallel()
+
+	store := newBarrierStore()
+	store.hasBarrier = false
+	store.poolTargets = []alloc.PoolClearanceTarget{{Order: "o1", Node: "not-connected"}}
+	store.cordonTargets = []alloc.CordonClearanceTarget{
+		{Node: barrierHostName, CordonedAt: "2026-12-09T08:00:00Z"}, {Node: "not-connected", CordonedAt: "x"},
+	}
+	p, reg := barrierPlane(t, store)
+
+	p.scheduleClearanceAsks(t.Context())
+	answerPoolAsk(t, p, barrierHostName, "cordon-"+barrierHostName, nil)
+	p.poolAsks.Wait()
+
+	store.mu.Lock()
+	observed := slices.Clone(store.cordonObserved)
+	store.mu.Unlock()
+
+	if len(observed) != 1 {
+		t.Fatalf("want one cordon clearance answer recorded, got %+v", observed)
+	}
+	if obs := observed[0]; obs.Node != barrierHostName || obs.CordonedAt != "2026-12-09T08:00:00Z" || !obs.Empty ||
+		obs.Running || obs.Fence.Epoch != reg.current() || obs.Fence.Dispatch != 9 || obs.AskedAt.IsZero() {
+		t.Fatalf("the answer was recorded as %+v, want the cordon's empty answer under the fence read before it", obs)
+	}
+	if got := store.poolObservations(); len(got) != 0 {
+		t.Fatalf("a cordoned host's answer was recorded against a pool release: %+v", got)
+	}
+
+	// INSIDE THE ROUND IT IS NOT ASKED AGAIN, and after it, a host listing compute is
+	// recorded as running.
+	p.scheduleClearanceAsks(t.Context())
+	p.poolAsks.Wait()
+	if got := p.QueuedForTest(barrierHostName); got != 0 {
+		t.Fatalf("a schedule inside the round asked again: %d queued", got)
+	}
+
+	agePoolAsk(p, "cordon-"+barrierHostName)
+	p.scheduleClearanceAsks(t.Context())
+	answerPoolAsk(t, p, barrierHostName, "cordon-"+barrierHostName, []string{"l1"})
+	p.poolAsks.Wait()
+
+	store.mu.Lock()
+	observed = slices.Clone(store.cordonObserved)
+	store.mu.Unlock()
+
+	if len(observed) != 2 || observed[1].Empty || !observed[1].Running {
+		t.Fatalf("a cordoned host listing an instance was recorded as %+v", observed)
 	}
 }
