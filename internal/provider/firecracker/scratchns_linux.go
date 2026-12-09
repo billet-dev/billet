@@ -26,14 +26,14 @@ var errThreadNotHome = errors.New("a thread that joined a VMM's mount namespace 
 // device's path under /dev/mapper, which only root controls, and attached to a target opened
 // beneath the VMM's root following no link, so nothing in the jail, which the VMM's account owns,
 // can point the mount at another device or another place.
-func mountInVMM(pid int, device, target string, uid, gid int) error {
+func mountInVMM(pid int, is vmmIdentity, device, target string, uid, gid int) error {
 	mnt, err := scratchMountOf(device, uid, gid)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(mnt)
 
-	return inVMMNamespace(pid, func() error {
+	return inVMMNamespace(pid, is, func() error {
 		at, err := openBeneathRoot(target, unix.O_PATH|unix.O_DIRECTORY)
 		if err != nil {
 			return err
@@ -119,10 +119,10 @@ func scratchMountOf(device string, uid, gid int) (int, error) {
 // unmountInVMM unmounts target inside the mount namespace of the VMM pid, never lazily: a target
 // that is not there, or is proved no mount (its device its parent's), is success; one that is a
 // link or not a directory is refused; and an unmount is proved by the same test after it.
-func unmountInVMM(pid int, target string) error {
+func unmountInVMM(pid int, is vmmIdentity, target string) error {
 	target = filepath.Clean("/" + target)
 
-	return inVMMNamespace(pid, func() error {
+	return inVMMNamespace(pid, is, func() error {
 		mounted, err := mountedBeneathRoot(target)
 
 		switch {
@@ -226,8 +226,53 @@ func scratchMountedIn(root, target, device string) error {
 	return nil
 }
 
+// pinVMM opens a pidfd for pid and only then proves pid the VMM is asked of (#1687): a pid reused
+// before the pidfd opened fails the proof, and one reused after it is not what the pidfd names, so
+// the pidfd names that VMM or nothing. The caller closes it.
+func pinVMM(pid int, is vmmIdentity) (int, error) {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		return -1, fmt.Errorf("open a pidfd for the VMM's pid %d: %w", pid, err)
+	}
+
+	if err := is(pid); err != nil {
+		unix.Close(fd)
+
+		return -1, fmt.Errorf("prove the VMM's pid %d once pinned: %w", pid, err)
+	}
+
+	return fd, nil
+}
+
+// vmmRootOf opens the VMM pid's view of its chroot (its /proc/<pid>/root), pinned by a pidfd, and
+// answers it as a path through the opened descriptor and the close of that descriptor (#1687). The
+// view is kept only if the pinned VMM still lives once it is opened: a process that has not ended
+// keeps its pid, so the /proc entry opened was its.
+func vmmRootOf(pid int, is vmmIdentity) (string, func(), error) {
+	pidfd, err := pinVMM(pid, is)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unix.Close(pidfd)
+
+	root, err := unix.Open(fmt.Sprintf("/proc/%d/root", pid), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", nil, fmt.Errorf("open the VMM's view of its chroot: %w", err)
+	}
+
+	if err := unix.PidfdSendSignal(pidfd, 0, nil, 0); err != nil {
+		unix.Close(root)
+
+		return "", nil, fmt.Errorf("the VMM pinned as pid %d ended while its view was opened: %w", pid, err)
+	}
+
+	return fmt.Sprintf("/proc/self/fd/%d", root), func() { unix.Close(root) }, nil
+}
+
 // inVMMNamespace runs fn on a thread of its own that has joined the mount namespace of pid, and
-// puts that thread back in its own namespace before it ends. CLONE_FS first, so the thread's root
+// puts that thread back in its own namespace before it ends. JOINED THROUGH A PIDFD the VMM was
+// proved by after it opened (pinVMM, #1687), never through /proc/<pid>, which a reused pid would
+// name another process's. CLONE_FS first, so the thread's root
 // and working directory are its own and never the process's.
 //
 // BACK HOME BEFORE IT ENDS: a locked thread is ended with its goroutine, except the process's
@@ -236,7 +281,7 @@ func scratchMountedIn(root, target, device string) error {
 // that cannot go back (setns into a namespace it holds a descriptor to, which nothing measured
 // has refused) says so (errThreadNotHome), still locked, so it never runs anything else. NEVER
 // UNLOCKED, even back home, since its filesystem attributes stay its own.
-func inVMMNamespace(pid int, fn func() error) error {
+func inVMMNamespace(pid int, is vmmIdentity, fn func() error) error {
 	errs := make(chan error, 1)
 
 	go func() {
@@ -253,9 +298,9 @@ func inVMMNamespace(pid int, fn func() error) error {
 			}
 			defer unix.Close(home)
 
-			fd, err := unix.Open(fmt.Sprintf("/proc/%d/ns/mnt", pid), unix.O_RDONLY|unix.O_CLOEXEC, 0)
+			fd, err := pinVMM(pid, is)
 			if err != nil {
-				return fmt.Errorf("open the VMM's mount namespace: %w", err)
+				return err
 			}
 			defer unix.Close(fd)
 
