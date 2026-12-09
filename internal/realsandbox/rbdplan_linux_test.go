@@ -307,10 +307,13 @@ func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
 	plan := planUnmaps([]recordedCall{
 		call("call.01", 1, "create", "testimages/.golden-generation-lock", "--size", "1", "--image-feature", "layering"),
 		call("call.02", 0, "lock", "add", "testimages/.golden-generation-lock", "cookie"),
-		call("call.03", 0, "create", "testcache/.publish-lock", "--size", "1", "--image-feature", "layering"),
+		call("call.03", 0, "create", "testimages/.publish-lock", "--size", "1", "--image-feature", "layering"),
 		call("call.04", 1, "create", "testcache/.cache-index", "--size", "1", "--image-feature", "layering"),
 		call("call.05", 0, "clone", "testimages/g@1", "testcache/billet-l1"),
 		call("call.06", 0, "device", "map", "testcache/billet-l1"),
+		// A LOCK IMAGE ANOTHER HOLDER MADE, its create here refused, is never the run's: a
+		// map of it is reported, never unmapped.
+		call("call.07", 0, "device", "map", "testcache/.cache-index"),
 	})
 
 	if plan.refused != "" {
@@ -319,5 +322,9 @@ func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
 
 	if len(plan.unmap) != 1 || plan.unmap["testcache/billet-l1"].maps != 1 {
 		t.Fatalf("the plan unmaps %v, want the run's clone once and nothing else", plan.unmap)
+	}
+
+	if !slices.ContainsFunc(plan.report, func(r string) bool { return strings.Contains(r, "testcache/.cache-index") }) {
+		t.Fatalf("the plan reports %q, want the map of the lock image its run did not make", plan.report)
 	}
 }
