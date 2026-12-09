@@ -1647,6 +1647,111 @@
         ],
         "type": "object"
       },
+      "api.LogSearch": {
+        "additionalProperties": false,
+        "description": "LogSearch is what a search of the logs of the jobs the caller may see found: the lines that matched, newest first, each with the text its node gave back or why there is none. Every count is over the jobs the caller may see and nothing else.",
+        "properties": {
+          "at_least": {
+            "type": "boolean"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/api.LogSearchLine"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "matches": {
+            "description": "Matches counts the lines that matched, past those answered; AtLeast says the search stopped counting at its bound. Partial says a bound stopped it first: the window held more jobs than one read takes, or the search read as many of their rows as one search reads, or ran out of its time.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "notice": {
+            "type": "string"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "since": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends: the jobs searched are those the caller may see that started in it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at_least",
+          "lines",
+          "matches",
+          "notice",
+          "partial",
+          "since",
+          "until",
+          "window"
+        ],
+        "type": "object"
+      },
+      "api.LogSearchLine": {
+        "additionalProperties": false,
+        "description": "LogSearchLine is one matching line: WHAT THE JOB WROTE, as Text, or why it is not read (Unread: node_away, its node cannot be asked now; not_held, its node no longer keeps the job's log; unreadable; not_in_time, the search's time to read text ran out; busy, every place to ask nodes was taken), and whose it is. The step's name is the runner's, which the job could have written.",
+        "properties": {
+          "job": {
+            "type": "string"
+          },
+          "lease": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "received_at": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "step": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "step_name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "string"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job",
+          "lease",
+          "level",
+          "line",
+          "received_at",
+          "repository",
+          "step",
+          "step_name",
+          "text",
+          "unread",
+          "workflow"
+        ],
+        "type": "object"
+      },
       "api.MintedLiveViewResponse": {
         "additionalProperties": false,
         "description": "MintedLiveViewResponse is a token minted: its record, and the token itself, answered this once; billet keeps only its hash.",
@@ -9112,6 +9217,132 @@
           }
         },
         "summary": "What one job's host measured it use over its run, sample by sample, thinned to a bounded number of points with every total kept"
+      }
+    },
+    "/api/v1/logs/search": {
+      "get": {
+        "operationId": "searchJobLogs",
+        "parameters": [
+          {
+            "description": "the terms a line must hold, a phrase in double quotes, a term to exclude after a minus; each at least three characters",
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the jobs that started in the last 24h (default) or 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only lines read as error, warning or other",
+            "in": "query",
+            "name": "level",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "how many lines to answer, 1 to 100; default 50",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.LogSearch"
+                }
+              }
+            },
+            "description": "The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it"
       }
     },
     "/api/v1/schedules": {
