@@ -245,6 +245,21 @@ func (p *Plane) askFleet(ctx context.Context, barrierID string) {
 	}
 
 	wg.Wait()
+
+	// A MARK OUTLIVES NOTHING IT GUARDS: a host this round did not target is out of the fleet, and
+	// returns only by a registration, which ends its run.
+	asked := make(map[string]bool, len(targets))
+	for _, n := range targets {
+		asked[n.name] = true
+	}
+
+	p.barrierMu.Lock()
+	for name := range p.barrierEndFirst {
+		if !asked[name] {
+			delete(p.barrierEndFirst, name)
+		}
+	}
+	p.barrierMu.Unlock()
 }
 
 // barrierTargets lists the live hosts whose wire can answer an inventory.

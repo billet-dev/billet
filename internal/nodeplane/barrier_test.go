@@ -238,8 +238,9 @@ type barrierStore struct {
 	cordonRecorded chan alloc.CordonClearanceObservation
 	// cordonErr, when set, is what CordonClearanceTargets answers.
 	cordonErr error
-	// recordFails, when above zero, fails that many clearance records, of either kind, each still
-	// recorded in poolObserved or cordonObserved as asked, and counts down.
+	// recordFails, when above zero, fails that many records of an answer, a pool release's, a
+	// cordon's or the barrier's, each still recorded in poolObserved, cordonObserved or observed
+	// as asked, and counts down.
 	recordFails int
 }
 

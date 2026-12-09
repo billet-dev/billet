@@ -150,7 +150,10 @@ type Plane struct {
 	poolInFlight map[string]bool
 	// barrierEndFirst names each host whose last barrier answer that was not empty could not be
 	// recorded (#1830): its run may still stand, so its next answer ends it first. Guarded by
-	// barrierMu; a host's asks never run beside each other, one each round.
+	// barrierMu. The barrier loop asks a host once a round, waiting on every ask, so a host's asks
+	// never run beside each other; AskNodeForTest beside a running loop could, which the harnesses
+	// keep apart (WithBarrierPace). A host no round targets is forgotten: it returns only by
+	// registration, which ends its run.
 	barrierMu       sync.Mutex
 	barrierEndFirst map[string]bool
 	// poolEndFirst names each key whose last answer that was not empty (compute listed, or no
