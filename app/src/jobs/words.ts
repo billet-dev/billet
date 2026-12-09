@@ -70,6 +70,20 @@ export function agoWords(rfc3339: string, now: Date): string {
   return `${Math.floor(s / 86_400)}d`;
 }
 
+// grouped is a count with its thousands grouped by commas ("1,290"), or a figure with its decimals
+// kept ("1,234.5" for 1234.5 at one place); never the browser's locale, so every screen and test
+// says it alike.
+export function grouped(n: number, decimals = 0): string {
+  if (!Number.isFinite(n)) {
+    return String(n);
+  }
+  const fixed = Math.abs(n).toFixed(decimals);
+  const [whole, frac] = fixed.split(".");
+  const sign = n < 0 && Number(fixed) !== 0 ? "-" : "";
+
+  return `${sign}${whole!.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${frac !== undefined ? `.${frac}` : ""}`;
+}
+
 // shortDuration is a duration as a list's column says it, in its two largest units without
 // spaces ("4m14s", "1h05m", "38s"); a dash for none recorded.
 export function shortDuration(ms: number | null | undefined): string {

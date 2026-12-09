@@ -122,6 +122,7 @@ describe("the jobs' statistics", () => {
     // A TIER THAT RAN NONE BEFORE is new; one that ran only before is said apart.
     expect(screen.getByText("new")).toBeTruthy();
     expect(screen.getByText("Ran before, none now: gpu (3)")).toBeTruthy();
+    expect(screen.getByText("Wait (10)")).toBeTruthy();
     expect(screen.getByText("1.8")).toBeTruthy();
     expect(screen.getByText("38%")).toBeTruthy();
     expect(screen.getByText("not measured")).toBeTruthy();
