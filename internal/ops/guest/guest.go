@@ -552,9 +552,14 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 		return browserHarden(env, args[1:])
 	}
 
+	if len(args) > 0 && args[0] == "helper" {
+		return browserHelper(env, args[1:])
+	}
+
 	if len(args) == 0 || args[0] != "serve" {
 		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR]\n" +
-			"       billet guest browser harden [--chrome PATH]")
+			"       billet guest browser harden [--chrome PATH]\n" +
+			"       billet guest browser helper DIR OP NAME")
 	}
 
 	fs := cli.NewFlagSet("billet guest browser serve", env.Stdout)
@@ -597,6 +602,23 @@ func browserHarden(env cli.Env, args []string) error {
 	}
 
 	return guestbrowser.Harden(*chrome)
+}
+
+// browserHelper is `billet guest browser helper DIR OP NAME`: the file work a MicroVM's browser
+// engine has done as the browser account in its own directory DIR (guestbrowser.RunHelper),
+// started only by the engine, as that account, in a leaf of its own. Its exit status says what a
+// restore's pack was refused as.
+func browserHelper(env cli.Env, args []string) error {
+	if len(args) != 3 {
+		return errors.New("usage: billet guest browser helper DIR OP NAME")
+	}
+
+	err := guestbrowser.RunHelper(args[0], args[1], args[2], env.Stdin, env.Stdout)
+	if code := guestbrowser.HelperExitCode(args[1], err); code > 1 {
+		return &cli.ExitError{Code: code, Msg: err.Error(), Err: err}
+	}
+
+	return err
 }
 
 // monitor is `billet guest monitor`.
