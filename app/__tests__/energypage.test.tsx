@@ -1,10 +1,8 @@
-import { render, screen, within } from "@testing-library/react-native";
+import { render, screen } from "@testing-library/react-native";
 
 import { EnergyView, type JobEnergy, kwhWords } from "../src/screens/energy";
 import { listEnergyWords } from "../src/screens/jobs";
-import { LiveStrip, techniques } from "../src/screens/savings";
 import { aJob } from "./fixtures";
-import type { JobStats } from "../src/screens/jobstats";
 
 const source = (s: string, jobs: number, active: number, idle = 0, p50 = 0, p90 = 0) => ({
   source: s,
@@ -52,30 +50,6 @@ describe("the energy page", () => {
     expect(kwhWords(7.2e12)).toBe("2.0 kWh");
     expect(kwhWords(3.6e14)).toBe("100 kWh");
     expect(kwhWords(5e9)).toBe("5.0 kJ");
-  });
-});
-
-describe("the savings page", () => {
-  it("says every technique with an honest status, and none of the energy ones live", () => {
-    expect(techniques.map((t) => t.name)).toHaveLength(8);
-    for (const t of techniques.filter((t) => t.saves !== "time")) {
-      expect([t.name, t.status === "live"]).toEqual([t.name, false]);
-    }
-  });
-
-  it("says this deployment's CPU used of what it was charged, and its idle draw beside its jobs' energy", async () => {
-    const stats = {
-      tiers: [
-        { tier: "a", cpu_used: 0.2, cpu_measured: 10, vcpu_hours: 100 },
-        { tier: "b", cpu_used: 0.5, cpu_measured: 10, vcpu_hours: 50 },
-        { tier: "c", cpu_used: null, cpu_measured: 0, vcpu_hours: null },
-      ],
-    } as unknown as JobStats;
-    await render(<LiveStrip stats={stats} energy={anEnergy()} />);
-    expect(screen.getByText("35%")).toBeTruthy();
-    expect(screen.getByText("150")).toBeTruthy();
-    expect(screen.getByText("50%")).toBeTruthy();
-    expect(within(screen.getByText("35%").parent!.parent!).getByText(/over 20 measured jobs/)).toBeTruthy();
   });
 });
 

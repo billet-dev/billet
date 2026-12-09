@@ -96,8 +96,8 @@ export function EnergyScreen({ api, ask }: { api: Api; ask: Ask }) {
             }
           </Hint>
         </View>
-        <Link href="/savings" style={styles.link}>
-          How it saves energy
+        <Link href="/experiments" style={styles.link}>
+          What the data showed
         </Link>
       </View>
       <View style={styles.toolbar}>

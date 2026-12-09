@@ -176,7 +176,7 @@ describe("the sidebar", () => {
       ["/jobs/0123456789abcdef0123456789abcdef", "Jobs"],
       ["/jobs/stats", "Statistics"],
       ["/energy", "Energy"],
-      ["/savings", "Savings"],
+      ["/experiments", "Experiments"],
       ["/alerts", "Alerts"],
       ["/logs", "Logs"],
       ["/workspaces/ws-1", "Workspaces"],
