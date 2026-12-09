@@ -417,7 +417,7 @@ func writeSitePages(ctx context.Context, a *alloc.Allocator, root *os.Root, q si
 	}
 
 	page.Reset()
-	if err := writeSiteSizing(ctx, a, q, &page); err != nil {
+	if err := writeSiteSizing(ctx, a, q, sel, &page); err != nil {
 		return siteSummary{}, err
 	}
 	if err := writeSiteFile(root, siteSizingFile, page.Bytes()); err != nil {

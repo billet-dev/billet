@@ -172,7 +172,7 @@ func dnsNames(names []string) string {
 		if len(shown) == 2 {
 			break
 		}
-		if len(n) <= 253 && dnsName.MatchString(n) {
+		if len(n) <= 253 && dnsName.MatchString(n) && !numericTail.MatchString(n) {
 			shown = append(shown, n)
 		}
 	}
@@ -183,6 +183,10 @@ func dnsNames(names []string) string {
 // dnsName is a DNS name as a resolver answers one: labels of letters, digits, hyphens and
 // underscores, separated by dots, at most 253 characters.
 var dnsName = regexp.MustCompile(`^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62})(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62}))*\.?$`)
+
+// numericTail is a name whose last label is digits alone, which reads as an address rather than
+// a name beside one.
+var numericTail = regexp.MustCompile(`(^|\.)\d+\.?$`)
 
 // connectionsText is a count of connections in words.
 func connectionsText(n int64) string {

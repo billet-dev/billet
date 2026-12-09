@@ -1,6 +1,7 @@
 package fleetops
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,9 @@ func TestTheSizingPageSaysEachJobsSuggestionByWorkflow(t *testing.T) {
 			Samples: 12, Recommendation: rightsizeKeep, Reason: "neither idle nor near a limit", Confidence: "low"},
 	}}
 
-	doc := siteSizingDocumentOf(siteQuery{}, r)
+	listed := siteSelection{listed: []alloc.JobFact{{LeaseID: "l1", Repo: "acme/web",
+		WorkflowRef: "acme/web/.github/workflows/ci.yml@refs/heads/main"}}}
+	doc := siteSizingDocumentOf(siteQuery{}, r, listed)
 	if len(doc.Groups) != 2 || doc.Groups[0].Heading != "acme/api · acme/api/.github/workflows/deploy.yml" ||
 		doc.Groups[1].Heading != "acme/web · acme/web/.github/workflows/ci.yml" || len(doc.Groups[1].Rows) != 2 {
 		t.Fatalf("groups = %+v; want two workflows, sorted, ci.yml with its two jobs", doc.Groups)
@@ -47,8 +50,17 @@ func TestTheSizingPageSaysEachJobsSuggestionByWorkflow(t *testing.T) {
 		t.Errorf("ship's row = %+v; want keep", keep)
 	}
 
-	only := siteSizingDocumentOf(siteQuery{Repo: "ACME/API"}, r)
-	if len(only.Groups) != 1 || !strings.Contains(only.Heading, `"ACME/API"`) {
+	// A WORKFLOW NONE OF WHOSE JOBS THE SITE LISTS SAYS SO, rather than leading to an empty index.
+	if g := doc.Groups[0]; g.Jobs != "" || g.JobsText != "None of its jobs is listed on this site's index." {
+		t.Errorf("deploy.yml, which the site lists none of, = %+v", g)
+	}
+	if g := doc.Groups[1]; g.JobsText != "Its 1 job on this site's index" {
+		t.Errorf("ci.yml's link says %q", g.JobsText)
+	}
+
+	only := siteSizingDocumentOf(siteQuery{Repo: "ACME/API"}, r, listed)
+	if len(only.Groups) != 1 || !strings.HasPrefix(only.Groups[0].Heading, "acme/api ") ||
+		!strings.Contains(only.Heading, `"ACME/API"`) {
 		t.Errorf("with --repo, groups = %+v and heading %q; want acme/api's alone", only.Groups, only.Heading)
 	}
 
@@ -75,11 +87,16 @@ func TestNoDestinationsSaysWhyForWhereTheJobRan(t *testing.T) {
 
 	for provider, want := range map[string]string{
 		"firecracker": "destinations not measured (node.monitoring.flows, on a firecracker node)",
-		"":            "destinations not measured (node.monitoring.flows, on a firecracker node)",
+		"": "destinations not measured: only a Firecracker host counts where a job's connections went, and " +
+			"where this job ran is not recorded",
+		"ec2": "destinations not measured: only a Firecracker host counts where a job's connections went, and " +
+			"this job ran on an EC2 instance",
 		"tart": "destinations not measured: only a Firecracker host counts where a job's connections went, and " +
 			"this job ran on a macOS (Tart) host",
 		"docker": "destinations not measured: only a Firecracker host counts where a job's connections went, and " +
-			`this job ran on "docker"`,
+			"this job ran on a Docker host",
+		"lambda-microvm": "destinations not measured: only a Firecracker host counts where a job's connections " +
+			`went, and this job ran on "lambda-microvm"`,
 	} {
 		if got := destinationsUnmeasured(provider); got != want {
 			t.Errorf("%q: %q; want %q", provider, got, want)
@@ -112,7 +129,36 @@ func TestAStepsDestinationsCarryTheirNames(t *testing.T) {
 	if plain := stepDestinations(d, t0, t0.Add(time.Minute)); strings.Contains(plain, "[") {
 		t.Errorf("without names: %q", plain)
 	}
-	if dnsNames([]string{strings.Repeat("a", 63) + "." + strings.Repeat("b", 200)}) != "" {
+	if dnsNames([]string{strings.Repeat(strings.Repeat("a", 63)+".", 4)}) != "" {
 		t.Errorf("a name over 253 characters was shown")
+	}
+	if got := dnsNames([]string{"10.0.0.5", "1.2.3.4.", "ok.example", "7"}); got != "ok.example" {
+		t.Errorf("names = %q; want what reads as a name, never as an address", got)
+	}
+}
+
+// A SIZING READ THAT FAILS IS SAID ON ITS PAGE, never the site's failure: the index and every
+// job's page stand without it.
+func TestASizingReadThatFailsIsSaidOnItsPage(t *testing.T) {
+	t.Parallel()
+
+	cfg := writeJobsConfig(t, t.TempDir())
+	a, closeDB, err := ControlPlaneAllocator(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("open the ledger: %v", err)
+	}
+	closeDB()
+
+	var page bytes.Buffer
+	q := siteQuery{Window: 14 * 24 * time.Hour, Now: reportNow}
+	if err := writeSiteSizing(t.Context(), a, q, siteSelection{}, &page); err != nil {
+		t.Fatalf("a failed read failed the site: %v", err)
+	}
+	if !strings.Contains(page.String(), "The suggestions could not be read: ") ||
+		!strings.Contains(page.String(), "billet jobs rightsize --since 336h0m0s") {
+		t.Errorf("the page does not say the read failed:\n%s", page.String())
+	}
+	if !strings.Contains(page.String(), `<meta http-equiv="Content-Security-Policy"`) {
+		t.Errorf("the page has no policy")
 	}
 }

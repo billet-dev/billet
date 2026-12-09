@@ -38,11 +38,13 @@ type siteSizingDocument struct {
 	Groups     []siteSizingGroup
 }
 
-// siteSizingGroup is one workflow's jobs, and its link to them on the index.
+// siteSizingGroup is one workflow's jobs, and its link to them on the index, or why there is
+// none.
 type siteSizingGroup struct {
-	Heading string
-	Jobs    string
-	Rows    []siteSizingRow
+	Heading  string
+	Jobs     string
+	JobsText string
+	Rows     []siteSizingRow
 }
 
 // siteSizingRow is one job's figures on its current tier and what they suggest. A figure
@@ -75,15 +77,23 @@ func siteNav(page string) []statsPageLink {
 
 // writeSiteSizing reads the window's jobs as `billet jobs rightsize` does and writes the
 // sizing page: EVERY JOB OF THE WINDOW (and repository), whatever the index lists, since a
-// suggestion is over a job's runs, never one of them.
-func writeSiteSizing(ctx context.Context, a *alloc.Allocator, q siteQuery, w io.Writer) error {
+// suggestion is over a job's runs, never one of them. A READ THAT FAILED IS SAID ON THE PAGE,
+// never the site's failure: the index and every job's page stand without it. Only the
+// caller's end stops the site.
+func writeSiteSizing(ctx context.Context, a *alloc.Allocator, q siteQuery, sel siteSelection, w io.Writer) error {
 	from := q.Now.Add(-q.Window)
 	report, err := buildRightsize(ctx, a, q.Tiers, from, q.Now, newRightsizeProgress(time.Now()))
-	if err != nil {
-		return fmt.Errorf("billet jobs site: the sizing page: %w", err)
+	var doc siteSizingDocument
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("billet jobs site: the sizing page: %w", ctx.Err())
+	case err != nil:
+		doc = siteSizingDocumentOf(q, rightsizeReport{From: from, Until: q.Now}, sel)
+		doc.Empty = fmt.Sprintf("The suggestions could not be read: %v. `billet jobs rightsize --since %s` says "+
+			"which job.", err, q.Window)
+	default:
+		doc = siteSizingDocumentOf(q, report, sel)
 	}
-
-	doc := siteSizingDocumentOf(q, report)
 	if err := siteSizingTemplate.Execute(w, doc); err != nil {
 		return fmt.Errorf("billet jobs site: write the sizing page: %w", err)
 	}
@@ -91,8 +101,14 @@ func writeSiteSizing(ctx context.Context, a *alloc.Allocator, q siteQuery, w io.
 	return nil
 }
 
-// siteSizingDocumentOf words a rightsize report as the sizing page.
-func siteSizingDocumentOf(q siteQuery, r rightsizeReport) siteSizingDocument {
+// siteSizingDocumentOf words a rightsize report as the sizing page, each workflow leading to
+// its jobs on the index where the site lists any of them.
+func siteSizingDocumentOf(q siteQuery, r rightsizeReport, sel siteSelection) siteSizingDocument {
+	listed := map[string]int{}
+	for i := range sel.listed {
+		listed[statsKey(statsByWorkflow, &sel.listed[i])]++
+	}
+
 	doc := siteSizingDocument{
 		Policy: jobStatsPagePolicy, Style: template.CSS(jobStatsPageStyle), Nav: siteNav(siteSizingFile),
 		Heading: fmt.Sprintf("A size for each job that started from %s to %s", statsTime(r.From),
@@ -121,7 +137,12 @@ func siteSizingDocumentOf(q siteQuery, r rightsizeReport) siteSizingDocument {
 		key := job.Repository + "\x00" + job.Workflow
 		g, ok := byWorkflow[key]
 		if !ok {
-			g = &siteSizingGroup{Heading: sizingHeading(job), Jobs: siteIndexLink(statsByWorkflow, job.Workflow)}
+			g = &siteSizingGroup{Heading: sizingHeading(job), JobsText: "None of its jobs is listed on this " +
+				"site's index."}
+			if n := listed[job.Workflow]; n > 0 {
+				g.Jobs, g.JobsText = siteIndexLink(statsByWorkflow, job.Workflow), fmt.Sprintf("Its %s on this "+
+					"site's index", jobsCount(n))
+			}
 			byWorkflow[key] = g
 			order = append(order, key)
 		}
@@ -162,8 +183,8 @@ func siteSizingRowOf(job *rightsizeJob) siteSizingRow {
 	if job.GuestP95 == nil {
 		row.VMMemory, row.VMMissing = "not reported", true
 	} else {
-		row.VMMemory = fmt.Sprintf("%s over %d runs (the job's own VM's word)", percentOrNotMeasured(job.GuestP95),
-			job.GuestRuns)
+		row.VMMemory = fmt.Sprintf("%s over %s (the job's own VM's word)", percentOrNotMeasured(job.GuestP95),
+			runsCount(job.GuestRuns))
 	}
 	if job.HostPeakP95 == nil {
 		row.HostMemory, row.HostMissing = "not measured", true
@@ -181,8 +202,17 @@ func siteSizingRowOf(job *rightsizeJob) siteSizingRow {
 			row.Suggestion += fmt.Sprintf(": %s (%d vCPU, %s)", job.Recommended.Label, job.Recommended.VCPU,
 				cli.HumanBytes(int64(job.Recommended.Memory)))
 		}
-		row.Why = fmt.Sprintf("%s; confidence %s (%d runs)", job.Reason, job.Confidence, job.Samples)
+		row.Why = fmt.Sprintf("%s; confidence %s (%s)", job.Reason, job.Confidence, runsCount(job.Samples))
 	}
 
 	return row
+}
+
+// runsCount is a number of runs in words.
+func runsCount(n int) string {
+	if n == 1 {
+		return "1 run"
+	}
+
+	return strconv.Itoa(n) + " runs"
 }

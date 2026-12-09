@@ -25,7 +25,11 @@
 {{- range .Groups}}
 <section>
 <h2>{{.Heading}}</h2>
-<p class="jobs"><a href="{{.Jobs}}">Its jobs on this site's index</a></p>
+{{- if .Jobs}}
+<p class="jobs"><a href="{{.Jobs}}">{{.JobsText}}</a></p>
+{{- else}}
+<p class="jobs note">{{.JobsText}}</p>
+{{- end}}
 <div class="scroll">
 <table>
 <thead><tr><th scope="col">Job</th><th scope="col">Tier</th><th scope="col">Measured runs</th><th scope="col">CPU busy p90</th><th scope="col">VM memory p95</th><th scope="col">Host memory peak p95</th><th scope="col">Suggestion</th><th scope="col">Why</th></tr></thead>

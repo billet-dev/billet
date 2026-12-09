@@ -23,16 +23,23 @@ const shownDestinations = 20
 // only a Firecracker host totals a job's flows, so a job on any other says it ran where none
 // are counted, rather than naming a setting that would not have counted them.
 func destinationsUnmeasured(provider string) string {
+	const only = "destinations not measured: only a Firecracker host counts where a job's connections went, and "
 	switch config.ProviderKind(provider) {
-	case config.ProviderFirecracker, "":
+	case config.ProviderFirecracker:
 		return "destinations not measured (node.monitoring.flows, on a firecracker node)"
+	case "":
+		return only + "where this job ran is not recorded"
 	case config.ProviderTart:
-		return "destinations not measured: only a Firecracker host counts where a job's connections went, and this " +
-			"job ran on a macOS (Tart) host"
+		return only + "this job ran on a macOS (Tart) host"
+	case config.ProviderDocker:
+		return only + "this job ran on a Docker host"
+	case config.ProviderEC2:
+		return only + "this job ran on an EC2 instance"
+	case config.ProviderCodeBuild:
+		return only + "this job ran on CodeBuild"
 	}
 
-	return "destinations not measured: only a Firecracker host counts where a job's connections went, and this " +
-		"job ran on " + strconv.Quote(provider)
+	return only + "this job ran on " + strconv.Quote(provider)
 }
 
 // renderDestinations writes where a job's traffic went: the largest
