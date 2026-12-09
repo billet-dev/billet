@@ -3,6 +3,7 @@ package realsandbox
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -60,6 +61,13 @@ var rbdQuietVerbs = map[string]bool{
 // rbdName is one component of a spec as billet names one: never a separator, a space or
 // anything a forged argument could hide a second field in.
 var rbdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// rbdLockImages are the store's lock images, the only names billet gives that begin with
+// a dot (internal/store/ceph's LockImageName, GenerationLockName and cacheIndexName, which
+// a test holds these to by reading the store's own constants): read as an image's own name
+// and nothing else, never a pool's or a snapshot's, so every run that takes a lock is read
+// whole (#1664).
+var rbdLockImages = []string{".publish-lock", ".golden-generation-lock", ".cache-index"}
 
 // parseRBDCall reads one call's arguments, as the wrapper recorded them.
 func parseRBDCall(args []string) rbdCall {
@@ -130,10 +138,10 @@ func parseRBDCall(args []string) rbdCall {
 			return "", false
 		}
 
-		for _, p := range parts {
-			if !rbdName.MatchString(p) {
-				return "", false
-			}
+		lockImage := !hasSnap && slices.Contains(rbdLockImages, parts[1])
+
+		if !rbdName.MatchString(parts[0]) || (!rbdName.MatchString(parts[1]) && !lockImage) {
+			return "", false
 		}
 
 		out := parts[0] + "/" + parts[1]

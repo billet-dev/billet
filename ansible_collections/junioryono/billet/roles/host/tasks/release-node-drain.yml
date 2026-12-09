@@ -19,3 +19,7 @@
   ansible.builtin.set_fact:
     billet_node_drain_requested_here: false
   when: not ansible_check_mode
+
+- name: Lift the cordon this converge took for the operation
+  ansible.builtin.include_tasks: node-resume.yml
+  when: not ansible_check_mode

@@ -289,3 +289,48 @@ func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
 		})
 	}
 }
+
+// A RUN THAT TAKES THE STORE'S LOCKS IS READ WHOLE (#1664): the store creates each lock
+// image on its first use and answers an error for one already there, so every run on a
+// cluster that holds them asks a create no other image is named like, and a plan that
+// could not read it refused every unmap. Read through the parser as the records are, the
+// run's own clone is unmapped, and a lock image is never, whether its create here was
+// refused or made it: every party on its pool shares it by name.
+func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
+	t.Parallel()
+
+	id := []string{"--id", "billet", "--conf", "/var/tmp/test/ceph.conf", "--keyring", "/var/tmp/test/k"}
+	call := func(name string, status int, args ...string) recordedCall {
+		return recordedCall{name: name, done: true, status: status, call: parseRBDCall(append(slices.Clone(id), args...))}
+	}
+
+	plan := planUnmaps([]recordedCall{
+		call("call.01", 1, "create", "testimages/.golden-generation-lock", "--size", "1", "--image-feature", "layering"),
+		call("call.02", 0, "lock", "add", "testimages/.golden-generation-lock", "cookie"),
+		call("call.03", 0, "create", "testimages/.publish-lock", "--size", "1", "--image-feature", "layering"),
+		call("call.04", 1, "create", "testcache/.cache-index", "--size", "1", "--image-feature", "layering"),
+		call("call.05", 0, "clone", "testimages/g@1", "testcache/billet-l1"),
+		call("call.06", 0, "device", "map", "testcache/billet-l1"),
+		// A LOCK IMAGE ANOTHER HOLDER MADE, its create here refused, is never the run's: a
+		// map of it is reported, never unmapped.
+		call("call.07", 0, "device", "map", "testcache/.cache-index"),
+		call("call.08", 0, "device", "map", "testimages/.publish-lock"),
+	})
+
+	if plan.refused != "" {
+		t.Fatalf("a run taking the store's locks was refused: %s", plan.refused)
+	}
+
+	if len(plan.unmap) != 1 || plan.unmap["testcache/billet-l1"].maps != 1 {
+		t.Fatalf("the plan unmaps %v, want the run's clone once and nothing else", plan.unmap)
+	}
+
+	for _, want := range []string{
+		"call.07: a map of testcache/.cache-index, which no call recorded before it made on its cluster",
+		"call.08: a map of testimages/.publish-lock, which no call recorded before it made on its cluster",
+	} {
+		if !slices.Contains(plan.report, want) {
+			t.Errorf("the plan reports %q, want %q", plan.report, want)
+		}
+	}
+}
