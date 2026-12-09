@@ -213,14 +213,25 @@ describe("the overview", () => {
     jest.useFakeTimers();
     try {
       const asked: string[] = [];
+      const energyAsked: string[] = [];
       const fetchImpl = (async (req: Request) => {
-        asked.push(new URL(req.url).search);
+        const u = new URL(req.url);
+        if (u.pathname === "/api/v1/jobs/energy") {
+          energyAsked.push(u.search);
+          const energy = { window: "7d", since: "", until: "", bucket_ms: 0, partial: false, buckets: [], tiers: [], workflows: [], repositories: [], nodes: [],
+            total: { name: "", jobs: 12, unmeasured: 0, sources: [{ source: "rapl", jobs: 12, active_uj: 7.2e12, idle_uj: 0, p50_uj: 0, p90_uj: 0 }] } };
+          return new Response(JSON.stringify(energy), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        asked.push(u.search);
 
         return new Response(JSON.stringify(aTrends()), { status: 200, headers: { "Content-Type": "application/json" } });
       }) as unknown as typeof fetch;
       await render(<OverviewScreen api={newApi("https://billet.example.com", fetchImpl)} ask={(c) => answer(c)} />);
       await screen.findByText("12");
       expect(asked).toEqual(["?window=7d"]);
+      // THE FLEET'S ENERGY, read beside the trends for the same window and said on a tile of its own.
+      expect(await screen.findByText("2.0 kWh")).toBeTruthy();
+      expect(energyAsked).toEqual(["?window=7d"]);
 
       await fireEvent.press(screen.getByRole("button", { name: "24h" }));
       await screen.findByText("12");

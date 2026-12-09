@@ -19,7 +19,7 @@ import {
   type Step,
   type UsageSeries,
 } from "../jobs/series";
-import { bytesWords, durationWords, grouped, when } from "../jobs/words";
+import { bytesWords, durationWords, grouped, joulesWords, when } from "../jobs/words";
 import { Body, colors, Hint, Loading, Refused } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { radius, space, type } from "../ui/theme";
@@ -105,6 +105,21 @@ export function SeriesView({ series, vcpu, memoryBytes, ended = true }: { series
         stretch={stretch}
         note="Its cgroup's CPU: its vCPUs and, for a microVM, the VMM's own threads, so it can sit above what was charged."
       />
+      {/* A SERIES WITHOUT ITS ENERGY (a host whose series does not attribute it per sample) draws no
+          chart, which is not energy unmeasured: the overview says the job's whole. */}
+      {!measured(series, "energy") || points.some((q) => q.energy_uj > 0) ? (
+        <Chart
+          title="Energy"
+          unit={(v) => `${v.toFixed(1)} W`}
+          lines={[{ steps: rateSteps(points, "energy_uj", 1_000_000), tone: colors.ok, name: "power" }]}
+          limit={null}
+          span={span}
+          shown={measured(series, "energy")}
+          stretch={stretch}
+          total={`${joulesWords(points[points.length - 1]!.energy_uj - points[0]!.energy_uj)} in all`}
+          note="The job's active energy as its host attributed it, drawn as power: the job's share of what the host's energy source read over each interval, never the host's idle draw."
+        />
+      ) : null}
       <Chart
         title="Memory"
         unit={bytesWords}
@@ -161,6 +176,7 @@ function Chart({
   note,
   stretch = "",
   level = false,
+  total = "",
 }: {
   title: string;
   unit: (v: number) => string;
@@ -174,6 +190,8 @@ function Chart({
   stretch?: string;
   // level says the line is a level sampled at each point, whose highest is a sample's, never a peak.
   level?: boolean;
+  // total is what the line adds up to over the series, said beside its legend; empty for none.
+  total?: string;
 }) {
   if (!shown) {
     return (
@@ -240,6 +258,7 @@ function Chart({
           );
         })}
         {limit ? <Text style={styles.figure}>{`- - ${limit.name}`}</Text> : null}
+        {total ? <Text style={styles.figure}>{total}</Text> : null}
       </View>
 
     </View>

@@ -42,14 +42,18 @@ type JobUsageSeries struct {
 // when it saw it: across a gap, what the point holds is that interval's total
 // alone.
 type UsagePoint struct {
-	OffsetMillis   int64  `json:"offset_ms"`
-	CPUMicros      int64  `json:"cpu_us"`
-	MemoryBytes    int64  `json:"memory_bytes"`
-	DiskReadBytes  int64  `json:"disk_read_bytes"`
-	DiskWriteBytes int64  `json:"disk_write_bytes"`
-	NetRxBytes     int64  `json:"net_rx_bytes"`
-	NetTxBytes     int64  `json:"net_tx_bytes"`
-	Gap            string `json:"gap"`
+	OffsetMillis   int64 `json:"offset_ms"`
+	CPUMicros      int64 `json:"cpu_us"`
+	MemoryBytes    int64 `json:"memory_bytes"`
+	DiskReadBytes  int64 `json:"disk_read_bytes"`
+	DiskWriteBytes int64 `json:"disk_write_bytes"`
+	NetRxBytes     int64 `json:"net_rx_bytes"`
+	NetTxBytes     int64 `json:"net_tx_bytes"`
+	// EnergyMicrojoules is the job's active energy so far, as its host
+	// attributed it; zero throughout where energy is among the series'
+	// Unmeasured, never measured as none.
+	EnergyMicrojoules int64  `json:"energy_uj"`
+	Gap               string `json:"gap"`
 }
 
 var refuseSeriesTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
@@ -99,7 +103,7 @@ func seriesOf(s jobrecord.Series) JobUsageSeries {
 	for _, p := range s.Points {
 		out.Points = append(out.Points, UsagePoint{OffsetMillis: p.OffsetMillis, CPUMicros: p.CPUMicros,
 			MemoryBytes: p.MemoryBytes, DiskReadBytes: p.DiskReadBytes, DiskWriteBytes: p.DiskWriteBytes,
-			NetRxBytes: p.NetRxBytes, NetTxBytes: p.NetTxBytes, Gap: p.Gap})
+			NetRxBytes: p.NetRxBytes, NetTxBytes: p.NetTxBytes, EnergyMicrojoules: p.EnergyMicrojoules, Gap: p.Gap})
 	}
 
 	return out

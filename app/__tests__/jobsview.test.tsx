@@ -3,7 +3,7 @@ import { View } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { countsByKind, JobsScreen, runsOf, runWords, shortSha, windowWords } from "../src/screens/jobs";
-import { figure, spanTop, WaitRunBar } from "../src/ui/charts";
+import { figure, spanTop, WaitRunBar, waitRunWords } from "../src/ui/charts";
 import { aJob } from "./fixtures";
 
 const now = new Date("2026-12-07T12:00:00Z");
@@ -106,6 +106,30 @@ describe("a job's wait and run, drawn", () => {
       { part: "wait", x: 0, width: 25, fill: "var(--b-warn)" },
       { part: "run", x: 25, width: 75, fill: "var(--b-bad)" },
     ]);
+  });
+
+  it("says what it draws when pointed at, over the whole bar, and to a screen reader", async () => {
+    await render(<WaitRunBar wait={76_000} run={415_000} top={600_000} tone="var(--b-ok)" />);
+    const says = "Waited 1m 16s for a machine, then ran 6m 55s";
+    expect(screen.getByLabelText(says)).toBeTruthy();
+    expect(screen.queryByText(says)).toBeNull();
+    const svg = () => {
+      const find = (n: unknown): { props: Record<string, () => void> } | null => {
+        if (!n || typeof n !== "object") return null;
+        if (Array.isArray(n)) return n.map(find).find((x) => x !== null) ?? null;
+        const node = n as { type: string; props: Record<string, () => void>; children: unknown };
+        return node.type === "svg" ? node : find(node.children);
+      };
+      const found = find(screen.toJSON());
+      if (found === null) throw new Error("no svg drawn");
+      return found;
+    };
+    await act(async () => svg().props.onMouseEnter!());
+    expect(screen.getByText(says)).toBeTruthy();
+    await act(async () => svg().props.onMouseLeave!());
+    expect(screen.queryByText(says)).toBeNull();
+    expect(waitRunWords(null, 4000)).toBe("Its wait was not recorded, then ran 4s");
+    expect(waitRunWords(1000, null)).toBe("Waited 1s for a machine, then its run was not recorded");
   });
 
   it("never draws a run past the end of the bar", async () => {

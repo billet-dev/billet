@@ -82,7 +82,10 @@ type SeriesPoint struct {
 	DiskWriteBytes int64
 	NetRxBytes     int64
 	NetTxBytes     int64
-	Gap            string
+	// EnergyMicrojoules is the job's active energy so far, as the host attributed
+	// it; zero throughout where energy is among Unmeasured.
+	EnergyMicrojoules int64
+	Gap               string
 }
 
 // readerWhy is why there is no series as a reader who is not an operator is told
@@ -119,7 +122,7 @@ func SeriesOf(tl *usage.Timeline, why string, measured *alloc.RecordedUsage) Ser
 		}
 		out.Points = append(out.Points, SeriesPoint{OffsetMillis: p.OffsetMillis, CPUMicros: p.CPUUsage,
 			MemoryBytes: p.MemoryCurrent, DiskReadBytes: p.DiskRead, DiskWriteBytes: p.DiskWrite, NetRxBytes: p.NetRx,
-			NetTxBytes: p.NetTx, Gap: gap})
+			NetTxBytes: p.NetTx, EnergyMicrojoules: p.EnergyActive, Gap: gap})
 	}
 
 	return out
