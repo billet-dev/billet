@@ -158,6 +158,32 @@ func TestAnEnginesOwnDirectoryIsItsAlone(t *testing.T) {
 	if err := ownDir(under, self, browser); !errors.Is(err, errUntrustedDir) {
 		t.Errorf("under a directory any account may write: %v, want errUntrustedDir", err)
 	}
+
+	// ONE THE BROWSER ACCOUNT'S GROUP MAY WRITE, and the control, one it may only read.
+	group := t.TempDir()
+	member := filepath.Join(group, "member")
+
+	if err := os.Mkdir(member, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	byGroup := ids{4242, uint32(os.Getegid())}
+
+	if err := os.Chmod(group, 0o770); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ownDir(member, self, byGroup); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("under a directory the browser account's group may write: %v, want errUntrustedDir", err)
+	}
+
+	if err := os.Chmod(group, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ownDir(member, self, byGroup); err != nil {
+		t.Errorf("under a directory its group may only read: %v", err)
+	}
 }
 
 // A MICROVM'S ENGINE LEAVES ROOT'S PATHS AND THE BARRIER TO ITS AGENT, AND ONLY ONCE SERVEON
@@ -220,15 +246,20 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// PROVED FOR ANOTHER BROWSER ACCOUNT than the one it now finds, it starts nothing either.
-	e.namespaced, e.browser = true, ids{nobody + 1, ngroup}
+	// PROVED FOR ANOTHER BROWSER ACCOUNT than the one it now finds, by its uid or its group alone,
+	// it starts nothing either.
+	e.namespaced = true
 
-	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
-		t.Errorf("proved for another account, Start = %v, want ErrInternal", err)
-	}
+	for _, other := range []ids{{nobody + 1, ngroup}, {nobody, ngroup + 1}} {
+		e.browser = other
 
-	if entries, err := os.ReadDir(e.cfg.PolicyDir); err != nil || len(entries) != 0 {
-		t.Errorf("an engine proved for another account wrote its policy: %v, %v", entries, err)
+		if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+			t.Errorf("proved for %v, Start = %v, want ErrInternal", other, err)
+		}
+
+		if entries, err := os.ReadDir(e.cfg.PolicyDir); err != nil || len(entries) != 0 {
+			t.Errorf("an engine proved for %v wrote its policy: %v, %v", other, entries, err)
+		}
 	}
 
 	e.browser = ids{nobody, ngroup}
@@ -283,10 +314,27 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 		}
 	}
 
-	e.cfg.Chrome = "chrome"
+	// ONE THAT CANNOT BE TOLD, under a directory the engine cannot search, or named relative, is
+	// could-not-tell, refused before any policy is written.
+	locked := filepath.Join(t.TempDir(), "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil || os.Chmod(locked, 0) != nil {
+		t.Fatal(err)
+	}
 
-	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
-		t.Errorf("with a relative Chrome, Start = %v, want ErrInternal", err)
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:errcheck // so the test's directory can go
+
+	e.cfg.PolicyDir = t.TempDir()
+
+	for _, c := range []string{filepath.Join(locked, "chrome"), "chrome"} {
+		e.cfg.Chrome = c
+
+		if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+			t.Errorf("with %s, Start = %v, want ErrInternal", c, err)
+		}
+
+		if entries, err := os.ReadDir(e.cfg.PolicyDir); err != nil || len(entries) != 0 {
+			t.Errorf("with %s, the policy was written: %v, %v", c, entries, err)
+		}
 	}
 
 	notRun(t, ran, "in a MicroVM's engine")
@@ -309,7 +357,7 @@ func TestAMicroVMEngineOutsideItsNamespaceServesNothing(t *testing.T) {
 		t.Cleanup(func() { _ = l.Close() })
 	}
 
-	e := NewEngine(Config{User: "nobody", State: t.TempDir(), Launches: t.TempDir()})
+	e := NewEngine(Config{User: "billet-no-such-account", State: t.TempDir(), Launches: t.TempDir()})
 
 	err := ServeOn(t.Context(), e, Listeners{Control: ls[0], CDP: ls[1], View: ls[2], Input: ls[3]})
 	if !errors.Is(err, errNotEngineNamespace) {
@@ -335,7 +383,8 @@ func TestMain(m *testing.M) {
 	if os.Getenv(asNamespacedEngine) != "" {
 		e := NewEngine(Config{User: "daemon", State: os.TempDir(), Launches: os.TempDir()})
 		err := e.proveNamespace()
-		fmt.Println(e.namespaced, e.stateOwner, errors.Is(err, errNotEngineNamespace), err == nil)
+		fmt.Println(e.namespaced, e.stateOwner, errors.Is(err, errNotEngineNamespace), err == nil, e.browser.uid,
+			e.browser.gid)
 		os.Exit(0)
 	}
 
@@ -344,9 +393,10 @@ func TestMain(m *testing.M) {
 
 // AN ENGINE IN THE NAMESPACE ITS AGENT MAKES IS PROVED, AND ONLY THERE: as root, the test binary
 // is started as the engine's account in a user namespace mapping exactly it and the browser
-// account (here daemon's, uid and gid 1), each to itself, as the agent makes it, and its
-// ServeOn's proof records it, with its own account as its state's owner; the same account in
-// the initial namespace is refused.
+// account (here daemon's, as this host has it), each to itself, as the agent makes it with
+// guestmicrovm.NamespacedAttr, and ServeOn's proof records it, with its own account as its
+// state's owner and daemon's as the browser account; the same account in the initial namespace
+// is refused, and records nothing.
 func TestAnEngineInItsAgentsNamespaceIsProved(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("run as root, which maps the namespace")
@@ -404,12 +454,12 @@ func TestAnEngineInItsAgentsNamespaceIsProved(t *testing.T) {
 	}
 
 	namespaced := run(attr)
-	if namespaced != "true 65530 false true" {
+	if want := fmt.Sprintf("true 65530 false true %d %d", duid, dgid); namespaced != want {
 		t.Errorf("in its agent's namespace: %q, want it proved, its state its own", namespaced)
 	}
 
 	initial := run(&syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65530, Gid: 65529, Groups: []uint32{}}})
-	if initial != "false 0 true false" {
+	if initial != "false 0 true false 0 0" {
 		t.Errorf("in the initial namespace: %q, want it refused", initial)
 	}
 }
