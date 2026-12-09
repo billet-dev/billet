@@ -87,8 +87,13 @@ func (a *API) jobTrends(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		return
 	}
 
-	out := trendsOf(q.window, trendBuckets[q.window], read, seenFacts(g, q, read))
-	<-a.stats.computing
+	out := func() JobTrends {
+		// GIVEN BACK ON EVERY PATH: four places lost to panics would hold the statistics and the
+		// trends alike.
+		defer func() { <-a.stats.computing }()
+
+		return trendsOf(q.window, trendBuckets[q.window], read, seenFacts(g, q, read))
+	}()
 
 	WriteJSON(w, http.StatusOK, out)
 }

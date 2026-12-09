@@ -30,12 +30,22 @@ const (
 	statsComputing   = 4
 	slowestWorkflows = 10
 	statsReadBudget  = 30 * time.Second
+	// beforeGrace is how long a request that compares waits for the window before once its own
+	// window is read: the read carries on for whoever asks next, and this answer says it was
+	// not in time.
+	beforeGrace = 5 * time.Second
 )
+
+// histogramEdges are where a tier's histograms divide its waits and runs: below the first is
+// the first bucket, a wait below zero among it, and from the last on is the last.
+var histogramEdges = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute,
+	2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour}
 
 var statsParameters = []Parameter{
 	{Name: "window", Description: "the jobs that started in the last 24h, 7d or 30d; default 7d"},
 	{Name: "repository", Description: "only this repository, owner/name, compared without case"},
 	{Name: "tier", Description: "only this tier"},
+	{Name: "compare", Description: "before: the same figures over the window just before this one, where they compare"},
 }
 
 // JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the
@@ -56,6 +66,44 @@ type JobStats struct {
 	// SlowestWorkflows are the workflows whose runs took longest at p90, at most ten, the
 	// slowest first.
 	SlowestWorkflows []WorkflowStats `json:"slowest_workflows"`
+	// HistogramEdgesMillis are where every tier's histograms divide: a histogram has one
+	// bucket more than its edges, the first below the first edge, the last from the last on.
+	HistogramEdgesMillis []int64 `json:"histogram_edges_ms"`
+	// Before is the window just before this one, null unless the request asked to compare.
+	Before *StatsBefore `json:"before"`
+}
+
+// The states of a comparison with the window before, a closed set.
+const (
+	// BeforeCompared: both windows are whole, and the ledger was recording jobs before the
+	// window before began; Tiers holds its figures.
+	BeforeCompared = "compared"
+	// BeforePartial: this window or the one before held more jobs than one read takes, so one
+	// lost its oldest and a change between them would be the bound's.
+	BeforePartial = "partial"
+	// BeforeUnrecorded: the ledger records no job that started before the window before
+	// began, so it may not have been recording then, and its few jobs or none say nothing.
+	BeforeUnrecorded = "unrecorded"
+	// BeforeUnreadable: the window before could not be read.
+	BeforeUnreadable = "unreadable"
+	// BeforeNotInTime: the window before was not read in time for this answer; it is still
+	// being read, and a request a moment later is likely to have it.
+	BeforeNotInTime = "not_in_time"
+)
+
+// StatsBefore is the window just before a statistics answer's, over the same jobs the caller
+// may see and asked for. Since and Until are its own ends, empty where it was not read (this
+// window partial, the one before unreadable or not in time): it is read apart, within a minute
+// of the window it is before. Tiers are its tiers' figures, as the answer's, given only when
+// State is compared. The state is the deployment's, as Partial is: whether it recorded any job
+// before the window before began, or held more than one read takes in either window, says
+// nothing of any one repository.
+type StatsBefore struct {
+	// State is compared, partial, unrecorded, unreadable or not_in_time.
+	State string      `json:"state"`
+	Since string      `json:"since"`
+	Until string      `json:"until"`
+	Tiers []TierStats `json:"tiers"`
 }
 
 // TierStats is one tier's figures.
@@ -77,6 +125,10 @@ type TierStats struct {
 	// can pass 1.
 	CPUUsed     *float64 `json:"cpu_used"`
 	CPUMeasured int      `json:"cpu_measured"`
+	// WaitHistogram and RunHistogram count the jobs of Wait and Run by the answer's
+	// histogram edges: each sums to that measure's count.
+	WaitHistogram []int `json:"wait_histogram"`
+	RunHistogram  []int `json:"run_histogram"`
 }
 
 // WorkflowStats is one workflow's runs, owner/name/path on every ref.
@@ -112,6 +164,29 @@ func newSharedStats(now func() time.Time) *sharedStats {
 		statsReadBudget)
 }
 
+// beforeFacts is one read of the window before: its jobs, and the earliest start the ledger
+// records, read together.
+type beforeFacts struct {
+	facts    []alloc.JobFact
+	earliest time.Time
+	recorded bool
+}
+
+// sharedBefore is the read of the window before each window. Its people and its places are
+// unused: a request is counted and computes under the statistics' own.
+type sharedBefore = sharedRead[beforeFacts]
+
+func newSharedBefore(now func() time.Time) *sharedBefore {
+	return newSharedRead[beforeFacts](now, statsShared, statsKept, statsPerMinute, statsComputing,
+		statsReadBudget)
+}
+
+// beforeAnswer is what a request that compares got of the window before.
+type beforeAnswer struct {
+	read windowRead[beforeFacts]
+	err  error
+}
+
 var (
 	refuseStatsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
 		"too many requests for statistics just now; try again in a minute"}
@@ -123,6 +198,7 @@ var (
 type statsQuery struct {
 	window, repository, tier string
 	span                     time.Duration
+	compare                  bool
 }
 
 // readStatsQuery reads a statistics request. A parameter given at all and not understood is
@@ -134,7 +210,7 @@ func readStatsQuery(r *http.Request) (statsQuery, error) {
 			return statsQuery{}, errors.New("a parameter is given more than once")
 		}
 		if !slices.ContainsFunc(statsParameters, func(p Parameter) bool { return p.Name == k }) {
-			return statsQuery{}, errors.New("a parameter the statistics do not take is given; they take window, repository and tier")
+			return statsQuery{}, errors.New("a parameter the statistics do not take is given; they take window, repository, tier and compare")
 		}
 	}
 
@@ -157,6 +233,12 @@ func readStatsQuery(r *http.Request) (statsQuery, error) {
 	}
 	if s, ok := given(v, "tier"); ok {
 		q.tier = s
+	}
+	if s, ok := given(v, "compare"); ok {
+		if s != "before" {
+			return statsQuery{}, errors.New("compare must be before")
+		}
+		q.compare = true
 	}
 
 	return q, nil
@@ -181,6 +263,28 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		return
 	}
 
+	// THE WINDOW BEFORE, begun beside this one so the two are read at once. Its answer is sent
+	// to a channel with room for it, so nothing waits on a request that has gone.
+	var before chan beforeAnswer
+	ctx, stop := context.WithCancel(r.Context())
+	defer stop()
+	if q.compare {
+		before = make(chan beforeAnswer, 1)
+		go func() {
+			read, err := a.before.readBack(ctx, "before:"+q.window, q.span, q.span,
+				func(ctx context.Context, since, until time.Time) (beforeFacts, bool, error) {
+					earliest, recorded, err := a.jobs.EarliestStart(ctx)
+					if err != nil {
+						return beforeFacts{}, false, err
+					}
+					facts, partial, err := a.jobs.Facts(ctx, since, until)
+
+					return beforeFacts{facts: facts, earliest: earliest, recorded: recorded}, partial, err
+				})
+			before <- beforeAnswer{read: read, err: err}
+		}()
+	}
+
 	// A CLOSURE, never the method value: a.jobs is read inside the shared read's goroutine,
 	// whose recover answers a panic in it as could-not-tell.
 	read, err := a.stats.read(r.Context(), q.window, q.span,
@@ -196,6 +300,24 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		return
 	}
 
+	// NO WAIT WHERE IT CANNOT COMPARE: a partial window is said partial whatever the one before.
+	var got *beforeAnswer
+	if q.compare && !read.partial {
+		grace := time.NewTimer(beforeGrace)
+		select {
+		case b := <-before:
+			got = &b
+		case <-grace.C:
+			// NOT IN TIME, which is not unreadable: the read goes on for whoever asks next.
+			stop()
+		case <-r.Context().Done():
+			grace.Stop()
+
+			return
+		}
+		grace.Stop()
+	}
+
 	// A FEW AT ONCE: each request walks the whole shared read, and a person may send all thirty
 	// of theirs together. A caller that has gone is answered nothing.
 	select {
@@ -204,10 +326,50 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		return
 	}
 
-	out := a.statsFor(g, q, read)
-	<-a.stats.computing
+	out := func() JobStats {
+		// GIVEN BACK ON EVERY PATH: four places lost to panics would hold the statistics and the
+		// trends alike.
+		defer func() { <-a.stats.computing }()
+
+		out := a.statsFor(g, q, read)
+		if q.compare {
+			out.Before = beforeOf(g, q, read, got)
+		}
+
+		return out
+	}()
 
 	WriteJSON(w, http.StatusOK, out)
+}
+
+// beforeOf is the window before as the caller may see it: its figures only where the two
+// windows compare, and otherwise which of the reasons they do not.
+func beforeOf(g *webauth.Grant, q statsQuery, read statsRead, got *beforeAnswer) *StatsBefore {
+	switch {
+	case read.partial:
+		return &StatsBefore{State: BeforePartial, Tiers: []TierStats{}}
+	case got == nil:
+		return &StatsBefore{State: BeforeNotInTime, Tiers: []TierStats{}}
+	case got.err != nil:
+		return &StatsBefore{State: BeforeUnreadable, Tiers: []TierStats{}}
+	}
+
+	b := got.read
+	out := &StatsBefore{Since: b.since.Format(time.RFC3339), Until: b.until.Format(time.RFC3339), Tiers: []TierStats{}}
+	switch {
+	case b.partial:
+		out.State = BeforePartial
+	case !b.value.recorded || b.value.earliest.After(b.since):
+		out.State = BeforeUnrecorded
+	default:
+		out.State = BeforeCompared
+		// THE CALLER'S AUTHORISATION FIRST, as for this window, by the same grant and query.
+		facts := windowRead[[]alloc.JobFact]{value: b.value.facts, partial: b.partial, since: b.since,
+			until: b.until, readAt: b.readAt}
+		out.Tiers = tiersOf(seenFacts(g, q, facts))
+	}
+
+	return out
 }
 
 // statsFor is the figures of the jobs in read that the grant sees and the caller asked for.
@@ -236,22 +398,21 @@ func seenFacts(g *webauth.Grant, q statsQuery, read statsRead) []*alloc.JobFact 
 // statsOf is the figures of the jobs seen, from a read.
 func statsOf(window string, read statsRead, seen []*alloc.JobFact) JobStats {
 	out := JobStats{Window: window, Since: read.since.Format(time.RFC3339), Until: read.until.Format(time.RFC3339),
-		Partial: read.partial, Tiers: []TierStats{}, SlowestWorkflows: []WorkflowStats{}}
+		Partial: read.partial, Tiers: []TierStats{}, SlowestWorkflows: []WorkflowStats{},
+		HistogramEdgesMillis: make([]int64, 0, len(histogramEdges))}
+	for _, e := range histogramEdges {
+		out.HistogramEdgesMillis = append(out.HistogramEdgesMillis, e.Milliseconds())
+	}
 
-	byTier := map[string][]*alloc.JobFact{}
+	out.Tiers = tiersOf(seen)
+
 	byWorkflow := map[string][]*alloc.JobFact{}
 	for _, f := range seen {
-		byTier[f.Tier] = append(byTier[f.Tier], f)
 		// A WORKFLOW NOT RECORDED is no workflow to name.
 		if f.Workflow() != "" {
 			byWorkflow[f.Workflow()] = append(byWorkflow[f.Workflow()], f)
 		}
 	}
-
-	for tier, facts := range byTier {
-		out.Tiers = append(out.Tiers, tierStatsOf(tier, facts))
-	}
-	slices.SortFunc(out.Tiers, func(x, y TierStats) int { return cmp.Compare(x.Tier, y.Tier) })
 
 	for workflow, facts := range byWorkflow {
 		run := runsOf(facts)
@@ -271,8 +432,28 @@ func statsOf(window string, read statsRead, seen []*alloc.JobFact) JobStats {
 	return out
 }
 
+// tiersOf is the figures of each tier of the jobs seen, by tier.
+func tiersOf(seen []*alloc.JobFact) []TierStats {
+	byTier := map[string][]*alloc.JobFact{}
+	for _, f := range seen {
+		byTier[f.Tier] = append(byTier[f.Tier], f)
+	}
+
+	out := make([]TierStats, 0, len(byTier))
+	for tier, facts := range byTier {
+		out = append(out, tierStatsOf(tier, facts))
+	}
+	slices.SortFunc(out, func(x, y TierStats) int { return cmp.Compare(x.Tier, y.Tier) })
+
+	return out
+}
+
 // runsOf is the run time of each job whose run is recorded, by alloc's rule.
 func runsOf(facts []*alloc.JobFact) alloc.DurationSummary {
+	return alloc.SummarizeDurations(runSamples(facts))
+}
+
+func runSamples(facts []*alloc.JobFact) []alloc.Exemplar {
 	samples := make([]alloc.Exemplar, 0, len(facts))
 	for _, f := range facts {
 		if d, ok := f.Duration(); ok {
@@ -280,7 +461,25 @@ func runsOf(facts []*alloc.JobFact) alloc.DurationSummary {
 		}
 	}
 
-	return alloc.SummarizeDurations(samples)
+	return samples
+}
+
+// histogramOf counts samples by histogramEdges.
+func histogramOf(samples []alloc.Exemplar) []int {
+	out := make([]int, len(histogramEdges)+1)
+	for _, e := range samples {
+		i, _ := slices.BinarySearchFunc(histogramEdges, e.Value, func(edge, v time.Duration) int {
+			// AN EDGE BEGINS ITS BUCKET: a value on it is counted after it.
+			if edge <= v {
+				return -1
+			}
+
+			return 1
+		})
+		out[i]++
+	}
+
+	return out
 }
 
 func tierStatsOf(tier string, facts []*alloc.JobFact) TierStats {
@@ -305,8 +504,10 @@ func tierStatsOf(tier string, facts []*alloc.JobFact) TierStats {
 		}
 	}
 
+	runs := runSamples(facts)
 	out.Wait = percentilesOf(alloc.SummarizeDurations(waits))
-	out.Run = percentilesOf(runsOf(facts))
+	out.Run = percentilesOf(alloc.SummarizeDurations(runs))
+	out.WaitHistogram, out.RunHistogram = histogramOf(waits), histogramOf(runs)
 	if out.CPUMeasured > 0 && charged > 0 {
 		ratio := used / charged
 		out.CPUUsed = &ratio
