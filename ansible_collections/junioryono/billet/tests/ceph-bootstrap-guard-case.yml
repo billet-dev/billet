@@ -67,7 +67,7 @@
       - >-
         billet_case.lvs_missing | default(false) or
         (billet_gate_lvs_argv.content | b64decode | trim) ==
-        '--readonly --foreign --noheadings --separator | --config devices { use_devicesfile = 0 } --options vg_name,lv_name,lv_tags'
+        '--readonly --foreign --noheadings --separator | --devicesfile  --options vg_name,lv_name,lv_tags'
     fail_msg: >-
       {{ billet_case.name }}: failed {{ billet_gate_failed }} at {{ billet_gate_failed_task }}:
       {{ billet_gate_failed_msg }}; lsblk was asked {{ billet_gate_lsblk_argv.content | b64decode }},

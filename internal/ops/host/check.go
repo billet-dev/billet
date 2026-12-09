@@ -672,7 +672,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// verdict so nothing after it hides either; said rather than failed in the upgrade's
 		// probe, which a rollout cannot satisfy.
 		if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
-			cacheFailure = errors.Join(cacheFailure, checkGuestDisks(env, thisGuestDisksHost(), opts.maintenanceProbe))
+			cacheFailure = errors.Join(cacheFailure, checkGuestDisks(ctx, env, thisGuestDisksHost(env), opts.maintenanceProbe))
 		}
 
 		if cfg.Node.Ceph != nil {
