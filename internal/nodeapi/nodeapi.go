@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 105
+	Version = 106
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1388,6 +1388,23 @@ const (
 	// below it would fingerprint the alias, which names no generation, and fail every pass. A
 	// pinned image is asked as before, of any node. MinVersion does not move.
 	VersionGoldenFingerprint = 105
+
+	// VersionGuestDisks is the version from which a registration says what its node found of
+	// the guest-disks rules its host's udev reads (RegisterRequest.GuestDisks, #1761): whether
+	// they are the ones its billet ships, which keep every disk it hands a guest from the
+	// host's own probe. A Firecracker node judges them afresh at each registration; any other
+	// says not_applicable.
+	//
+	// REFUSED AT PLACEMENT for a node at it: the plane places an untrusted tier's runner on a
+	// Firecracker host at it only where the rules hold, and a host that did not say, or said
+	// anything else, takes none. A node below it says nothing and is not judged: it takes
+	// untrusted work as before until it registers at it, which `billet status` names, since
+	// refusing silence would stop every untrusted job of a fleet for a plane-first rollout's
+	// length. A node says it only to a plane it has already negotiated this version with, as
+	// it says its guest contract, since an older plane's strict decoder refuses the field and
+	// so the node; a first registration says none, and the node registers again once its
+	// plane's wire is known. MinVersion does not move.
+	VersionGuestDisks = 106
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
@@ -1567,9 +1584,13 @@ type RegisterRequest struct {
 	// GuestContract is the guest contract the node's build boots a Firecracker guest image
 	// by (VersionGuestContract), or empty for a node that is not a Firecracker one or does
 	// not say.
-	GuestContract string              `json:"guest_contract,omitempty"`
-	Node          string              `json:"node"`
-	Provider      config.ProviderKind `json:"provider"`
+	GuestContract string `json:"guest_contract,omitempty"`
+	// GuestDisks is what the node found of the guest-disks rules its host's udev reads
+	// (VersionGuestDisks), one of config.GuestDisks's states, or empty for a node that does
+	// not say.
+	GuestDisks config.GuestDisks   `json:"guest_disks,omitempty"`
+	Node       string              `json:"node"`
+	Provider   config.ProviderKind `json:"provider"`
 	// GuestOS is what this host can boot. Placement already checks it at Bind;
 	// sending it lets the server refuse an obviously wrong pairing at
 	// registration instead of at the first launch.
