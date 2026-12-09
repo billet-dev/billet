@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // The engine's account in the root test, the variable that makes the test binary the engine, and
@@ -33,6 +35,11 @@ var limits = Limits{Pids: 20, MemoryBytes: 256 << 20, EnginePids: 20, EngineMemo
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(asEngine); dir != "" {
 		engine(dir)
+		os.Exit(0)
+	}
+
+	if os.Getenv(asNamespaceAgent) != "" {
+		namespaceAgent()
 		os.Exit(0)
 	}
 
@@ -430,7 +437,7 @@ func TestARootHoldingProcessesIsVacatedBeforeItIsDelegated(t *testing.T) {
 
 	t.Cleanup(func() {
 		_ = sleeper.Process.Kill() //nolint:errcheck // a sleeper already gone has nothing to kill
-		_ = sleeper.Wait() //nolint:errcheck // killed; its status is the kill's
+		_ = sleeper.Wait()         //nolint:errcheck // killed; its status is the kill's
 		removeSubtree(filepath.Join(ns, "browser"))
 
 		for _, d := range []string{filepath.Join(ns, "agent"), ns} {
@@ -491,5 +498,110 @@ func TestVacateRefusesWhatIsNotACgroupRoot(t *testing.T) {
 
 	if err := Vacate(mount, "../agent"); !errors.Is(err, ErrNotDelegable) {
 		t.Errorf("a path for a name: %v, want ErrNotDelegable", err)
+	}
+}
+
+// asNamespaceAgent makes the test binary an agent in a cgroup namespace of its own, as a
+// MicroVM's agent is: started into a cgroup, which is its namespace's root, with cgroup2 mounted
+// privately in a directory of its own.
+const asNamespaceAgent = "BILLET_GUESTCGROUP_NS_AGENT"
+
+// namespaceAgent mounts its namespace's cgroup2, vacates its root and delegates under it,
+// printing each step's answer.
+func namespaceAgent() {
+	at, err := os.MkdirTemp("", "billet-cgroup-ns-")
+	if err != nil {
+		fmt.Println("mount point:", err)
+
+		return
+	}
+
+	defer func() { _ = os.Remove(at) }()
+
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		fmt.Println("private mounts:", err)
+
+		return
+	}
+
+	if err := unix.Mount("cgroup2", at, "cgroup2", 0, ""); err != nil {
+		fmt.Println("mount:", err)
+
+		return
+	}
+
+	defer func() { _ = unix.Unmount(at, 0) }() //nolint:errcheck // the namespace ends with the process
+
+	self, err := os.ReadFile("/proc/self/cgroup")
+	fmt.Println("self:", strings.TrimSpace(string(self)), errText(err))
+
+	_, err = Delegate(at, "browser", engineUID, engineGID, limits)
+	fmt.Println("delegate before:", errText(err))
+	fmt.Println("vacate:", errText(Vacate(at, "agent")))
+
+	procs, err := os.ReadFile(filepath.Join(at, "cgroup.procs"))
+	fmt.Println("root after:", len(strings.Fields(string(procs))), errText(err))
+
+	_, err = Delegate(at, "browser", engineUID, engineGID, limits)
+	fmt.Println("delegate after:", errText(err))
+}
+
+// A MICROVM'S CASE, IN A CGROUP NAMESPACE: an agent started into a cgroup of its own with a new
+// cgroup namespace, so that cgroup is its mount's root, as a MicroVM's /sys/fs/cgroup is, is
+// refused Delegate while it is in that root; it vacates the root, itself included, and Delegate
+// then succeeds.
+func TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root")
+	}
+
+	ns := filepath.Join(mount, uniqueName("billet-test-"))
+	if err := os.Mkdir(ns, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		removeSubtree(filepath.Join(ns, "browser"))
+
+		for _, d := range []string{filepath.Join(ns, "agent"), ns} {
+			_ = os.Remove(d)
+		}
+	})
+
+	cg, err := os.Open(ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = cg.Close() }()
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), self)
+	cmd.Env = []string{asNamespaceAgent + "=1"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd()),
+		Cloneflags: unix.CLONE_NEWCGROUP | unix.CLONE_NEWNS}
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the agent: %v\n%s", err, out)
+	}
+
+	got := map[string]string{}
+
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		k, v, _ := strings.Cut(line, ": ")
+		got[k] = v
+	}
+
+	for key, want := range map[string]string{
+		"self": "0::/ ok", "delegate before": "busy", "vacate": "ok", "root after": "0 ok", "delegate after": "ok",
+	} {
+		if got[key] != want {
+			t.Errorf("%s: %q, want %q\n%s", key, got[key], want, out)
+		}
 	}
 }
