@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { View } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { bucketWords, failedShare, linePath, OverviewScreen, overviewPeriod, TrendsView, type Bucket, type Trends } from "../src/screens/overview";
+import { bucketWords, failedShare, linePath, OverviewScreen, TrendsView, type Bucket, type Trends } from "../src/screens/overview";
 
 const bucket = (start: string, over: Partial<Bucket> = {}): Bucket => ({
   start,
@@ -79,12 +79,12 @@ describe("the overview", () => {
       </View>,
     );
     expect(screen.getByText("12")).toBeTruthy();
-    expect(screen.getByText("20%")).toBeTruthy();
+    expect(screen.getByText("17%")).toBeTruthy();
     expect(screen.getByText("30s")).toBeTruthy();
     expect(screen.getByText("p50 2s")).toBeTruthy();
     expect(screen.getByText("9m00s")).toBeTruthy();
     // THE LATEST STRETCH IS SAID UNTIL ANOTHER IS CHOSEN.
-    expect(screen.getByText(/^\d\d:\d\d  ·  8 jobs  ·  1 failed  ·  wait p50 2s p90 30s  ·  run p50 4m00s p90 9m00s$/)).toBeTruthy();
+    expect(screen.getByText(/^\d\d:\d\d · 8 jobs · 1 failed · wait p50 2s p90 30s · run p50 4m00s p90 9m00s$/)).toBeTruthy();
     const drawn = parts();
     expect(drawn.has("succeeded-0")).toBe(true);
     expect(drawn.has("failed-0")).toBe(true);
@@ -100,7 +100,7 @@ describe("the overview", () => {
         <TrendsView trends={aTrends()} chosen={0} onChoose={(i) => chosen.push(i)} />
       </View>,
     );
-    expect(screen.getByText(/  ·  4 jobs  ·  1 failed  ·  wait p50 1s p90 4s/)).toBeTruthy();
+    expect(screen.getByText(/ · 4 jobs · 1 failed · wait p50 1s p90 4s/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Earlier stretch" }).props.accessibilityState?.disabled).toBe(true);
     await fireEvent.press(screen.getByRole("button", { name: "Later stretch" }));
     expect(chosen).toEqual([1]);
@@ -138,7 +138,7 @@ describe("the overview", () => {
       expect(asked).toEqual(["?window=7d", "?window=24h"]);
 
       await act(async () => {
-        jest.advanceTimersByTime(overviewPeriod - 1);
+        jest.advanceTimersByTime(60_000 - 1);
       });
       expect(asked).toHaveLength(2);
       await act(async () => {

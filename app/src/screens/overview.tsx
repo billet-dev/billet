@@ -138,7 +138,7 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
           >
             <Text style={styles.stepText}>›</Text>
           </Pressable>
-          <Hint about="the overview">
+          <Hint about="the overview" align="end">
             {`The jobs you may see that started in the last ${trends.window}, in stretches of ${shortDuration(trends.bucket_ms)}, read by the control plane once a minute for everyone and read again here as often. Point at or press a stretch of any chart to say its figures here; a stretch with no job that recorded a time draws no line.${trends.partial ? " The window held more jobs than one read takes, so its oldest are left out." : ""}`}
           </Hint>
         </View>
@@ -323,14 +323,14 @@ const styles = StyleSheet.create({
   tileTitle: { fontSize: 11, fontWeight: "600", color: colors.muted, letterSpacing: 0.4, textTransform: "uppercase" },
   tileValue: { fontSize: 26, fontWeight: "700", color: colors.text, fontFamily: type.mono },
   tileNote: { fontSize: type.small, color: colors.muted, fontFamily: type.mono, minHeight: 16 },
-  readout: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.s, zIndex: 1 },
-  readoutText: { fontSize: type.small, color: colors.text2, fontFamily: type.mono },
+  readout: { flexDirection: "row", alignItems: "center", gap: space.s, zIndex: 1 },
+  readoutText: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, fontSize: type.small, color: colors.text2, fontFamily: type.mono },
   step: { width: 24, height: 24, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.line, borderRadius: radius },
   stepText: { fontSize: 14, color: colors.text2 },
   chart: { gap: space.xs },
   chartHead: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: space.s },
   chartTitle: { fontSize: type.body, fontWeight: "700", color: colors.text },
-  legend: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.m },
+  legend: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.m, flexShrink: 1 },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 4 },
   swatch: { width: 10, height: 6, borderRadius: 1 },
   legendText: { fontSize: type.small, color: colors.muted },
