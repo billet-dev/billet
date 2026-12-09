@@ -536,6 +536,12 @@ func (p *Provider) finishResumedLocked(ctx context.Context, j jail, res *resourc
 		return nil
 	}
 
+	// ITS SEALED FILES ARE LET GO OF ONLY WHERE THEY WERE READ (#1687): one read under another
+	// generations directory changes nothing.
+	if err := r.generationsHere(p.generationsDir); err != nil {
+		return err
+	}
+
 	if err := suspensions.RemoveResumedSnapshot(ctx, j.id, p.owner, r.Generation); err != nil {
 		return fmt.Errorf("remove the suspension %s from %s's root: %w", r.Generation, j.id, err)
 	}
@@ -777,7 +783,8 @@ func (p *Provider) RestoredReleased(ctx context.Context, instance string) (bool,
 func (p *Provider) resumeRoot(ctx context.Context, j jail, res *resources, suspensions WorkspaceSuspensions,
 	src *resumeSource,
 ) (string, error) {
-	res.ResumedFrom = &resumedRecord{Workspace: src.rec.Workspace, Generation: src.rec.Generation}
+	res.ResumedFrom = &resumedRecord{Workspace: src.rec.Workspace, Generation: src.rec.Generation,
+		Generations: p.generationsDir}
 	res.MountedHome = src.rec.MountedHome
 
 	if err := p.writeResources(j, *res); err != nil {

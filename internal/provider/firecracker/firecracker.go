@@ -436,6 +436,8 @@ type Provider struct {
 	// resuming names the instances a ResumeWorkspace call of this process carries now (#514): a
 	// resume found unwoken that none carries is ended (RestoredReleased).
 	resuming sync.Map
+	// suspendRoom is the room every suspension this process carries now holds (#1687).
+	suspendRoom roomReserved
 	// createNS and openNS make a workspace's namespace and open a running VMM's; seams,
 	// because a test host has no namespaces to make.
 	createNS func() (netNamespace, error)
