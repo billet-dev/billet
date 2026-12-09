@@ -1197,6 +1197,28 @@
         "additionalProperties": false,
         "description": "JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the workflows that ran longest, over the jobs that started in a window. Every figure is over the jobs the caller may see and nothing else; a job that started in the window but whose wait or run is not recorded is counted in Jobs and left out of that figure.",
         "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api.StatsBefore"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Before is the window just before this one, null unless the request asked to compare."
+          },
+          "histogram_edges_ms": {
+            "description": "HistogramEdgesMillis are where every tier's histograms divide: a histogram has one bucket more than its edges, the first below the first edge, the last from the last on.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "partial": {
             "description": "Partial says the window held more jobs than one read takes, so its oldest are left out of every figure.",
             "type": "boolean"
@@ -1232,6 +1254,8 @@
           }
         },
         "required": [
+          "before",
+          "histogram_edges_ms",
           "partial",
           "since",
           "slowest_workflows",
@@ -2130,6 +2154,38 @@
         ],
         "type": "object"
       },
+      "api.StatsBefore": {
+        "additionalProperties": false,
+        "description": "StatsBefore is the window just before a statistics answer's, over the same jobs the caller may see and asked for. Since and Until are its own ends: it is read apart, within a minute of the window it is before. Tiers are its tiers' figures, as the answer's, given only when State is compared.",
+        "properties": {
+          "since": {
+            "type": "string"
+          },
+          "state": {
+            "description": "State is compared, partial, unrecorded, unreadable or not_in_time.",
+            "type": "string"
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/components/schemas/api.TierStats"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "state",
+          "tiers",
+          "until"
+        ],
+        "type": "object"
+      },
       "api.TierStats": {
         "additionalProperties": false,
         "description": "TierStats is one tier's figures.",
@@ -2161,6 +2217,16 @@
             ],
             "description": "Run is from a job's start to GitHub's result reaching billet."
           },
+          "run_histogram": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "tier": {
             "type": "string"
           },
@@ -2186,6 +2252,17 @@
               }
             ],
             "description": "Wait is from GitHub queueing a job to its start, over the jobs with both recorded; GitHub's clock and billet's meet there, so a wait can be a little below zero."
+          },
+          "wait_histogram": {
+            "description": "WaitHistogram and RunHistogram count the jobs of Wait and Run by the answer's histogram edges: each sums to that measure's count.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2193,10 +2270,12 @@
           "cpu_used",
           "jobs",
           "run",
+          "run_histogram",
           "tier",
           "vcpu_hours",
           "vcpu_jobs",
-          "wait"
+          "wait",
+          "wait_histogram"
         ],
         "type": "object"
       },
@@ -8363,6 +8442,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "before: the same figures over the window just before this one, where they compare",
+            "in": "query",
+            "name": "compare",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -8456,6 +8544,15 @@
             "description": "only this tier",
             "in": "query",
             "name": "tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "before: the same figures over the window just before this one, where they compare",
+            "in": "query",
+            "name": "compare",
             "required": false,
             "schema": {
               "type": "string"

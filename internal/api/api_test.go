@@ -44,6 +44,12 @@ type fakeJobs struct {
 	partial  bool
 	factsErr error
 	windows  [][2]time.Time
+	// earliest is the earliest start EarliestStart answers, none when zero, and earliestErr
+	// its error; earliestReads counts its reads.
+	earliest      time.Time
+	earliestErr   error
+	earliestReads int
+	earliestGate  chan struct{}
 	// gate, when set, holds every Facts until it is closed; panics makes Facts panic.
 	gate   chan struct{}
 	panics bool
@@ -129,6 +135,36 @@ func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 	}
 
 	return slices.Clone(f.facts), f.partial, nil
+}
+
+func (f *fakeJobs) EarliestStart(ctx context.Context) (time.Time, bool, error) {
+	f.mu.Lock()
+	gate := f.earliestGate
+	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return time.Time{}, false, ctx.Err()
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.earliestReads++
+	if f.earliestErr != nil {
+		return time.Time{}, false, f.earliestErr
+	}
+
+	return f.earliest, !f.earliest.IsZero(), nil
+}
+
+func (f *fakeJobs) earliestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.earliestReads
 }
 
 func (f *fakeJobs) factReads() [][2]time.Time {

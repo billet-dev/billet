@@ -1174,6 +1174,10 @@ export interface components {
         };
         /** @description JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the workflows that ran longest, over the jobs that started in a window. Every figure is over the jobs the caller may see and nothing else; a job that started in the window but whose wait or run is not recorded is counted in Jobs and left out of that figure. */
         "api.JobStats": {
+            /** @description Before is the window just before this one, null unless the request asked to compare. */
+            before: components["schemas"]["api.StatsBefore"] | null;
+            /** @description HistogramEdgesMillis are where every tier's histograms divide: a histogram has one bucket more than its edges, the first below the first edge, the last from the last on. */
+            histogram_edges_ms: number[] | null;
             /** @description Partial says the window held more jobs than one read takes, so its oldest are left out of every figure. */
             partial: boolean;
             since: string;
@@ -1470,6 +1474,14 @@ export interface components {
             result: string;
             state: string;
         };
+        /** @description StatsBefore is the window just before a statistics answer's, over the same jobs the caller may see and asked for. Since and Until are its own ends: it is read apart, within a minute of the window it is before. Tiers are its tiers' figures, as the answer's, given only when State is compared. */
+        "api.StatsBefore": {
+            since: string;
+            /** @description State is compared, partial, unrecorded, unreadable or not_in_time. */
+            state: string;
+            tiers: components["schemas"]["api.TierStats"][] | null;
+            until: string;
+        };
         /** @description TierStats is one tier's figures. */
         "api.TierStats": {
             /** Format: int64 */
@@ -1480,6 +1492,7 @@ export interface components {
             jobs: number;
             /** @description Run is from a job's start to GitHub's result reaching billet. */
             run: components["schemas"]["api.Percentiles"];
+            run_histogram: number[] | null;
             tier: string;
             /** @description VCPUHours is the vCPUs each job's lease was charged times how long it ran, over the VCPUJobs jobs whose run and charge are both recorded: null for none, never zero. */
             vcpu_hours: number | null;
@@ -1487,6 +1500,8 @@ export interface components {
             vcpu_jobs: number;
             /** @description Wait is from GitHub queueing a job to its start, over the jobs with both recorded; GitHub's clock and billet's meet there, so a wait can be a little below zero. */
             wait: components["schemas"]["api.Percentiles"];
+            /** @description WaitHistogram and RunHistogram count the jobs of Wait and Run by the answer's histogram edges: each sums to that measure's count. */
+            wait_histogram: number[] | null;
         };
         /** @description TrendBucket is the jobs that started in one stretch of a window. Succeeded, Failed and Cancelled are GitHub's results; Other is a job with any other result, or none yet. A percentile is null where no job of the bucket recorded that figure, never a zero. */
         "api.TrendBucket": {
@@ -4555,6 +4570,8 @@ export interface operations {
                 repository?: string;
                 /** @description only this tier */
                 tier?: string;
+                /** @description before: the same figures over the window just before this one, where they compare */
+                compare?: string;
             };
             header?: never;
             path?: never;
@@ -4626,6 +4643,8 @@ export interface operations {
                 repository?: string;
                 /** @description only this tier */
                 tier?: string;
+                /** @description before: the same figures over the window just before this one, where they compare */
+                compare?: string;
             };
             header?: never;
             path?: never;
