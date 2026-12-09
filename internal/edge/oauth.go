@@ -100,7 +100,7 @@ const maxClientIDLength = 16 << 10
 // notBase64URL says r is no byte of unpadded base64url, the only bytes an id registeredClientID
 // makes holds after its prefix; the decoder would otherwise skip a line break.
 func notBase64URL(r rune) bool {
-	return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+	return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_'
 }
 
 // registeredClientID is the id a registration is given: its encoding, which clientNamed reads
