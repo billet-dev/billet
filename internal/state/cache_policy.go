@@ -143,6 +143,34 @@ func (db *DB) CacheAllowed(ctx context.Context, kind, owner, repository string) 
 	return blocked == 0, nil
 }
 
+// CacheBlocksAllow is CacheAllowed answered from blocks already read (CacheBlocks), for a
+// reader that keeps a copy rather than asking the ledger for each lookup: the same
+// refusals of a lookup that names no cache, owner or repository, and the same rule as
+// CountCacheBlocks, which a block covers when its kind is the cache's or every cache's,
+// its owner is the repository's, and it names the organisation or that repository.
+// TestCacheBlocksAllowAnswersAsTheLedgerDoes holds the two to one answer.
+func CacheBlocksAllow(blocks []CacheBlock, kind, owner, repository string) (bool, error) {
+	if kind == AllCaches || !validCacheKind(kind) {
+		return false, fmt.Errorf("cache policy lookup names no cache kind (%q)", kind)
+	}
+	scope, err := (ActionsCacheScope{Owner: owner, Repository: repository}).normalised()
+	if err != nil {
+		return false, fmt.Errorf("cache policy scope: %w", err)
+	}
+	if scope.Repository == "" {
+		return false, errors.New("cache policy lookup needs an owner and repository")
+	}
+
+	for _, block := range blocks {
+		if (block.Kind == kind || block.Kind == AllCaches) && block.Owner == scope.Owner &&
+			(block.Repository == "" || block.Repository == scope.Repository) {
+			return false, nil
+		}
+	}
+
+	return true, nil
+}
+
 // ActionsCacheAllowed reports whether the Actions cache is allowed for a
 // repository.
 func (db *DB) ActionsCacheAllowed(ctx context.Context, owner, repository string) (bool, error) {

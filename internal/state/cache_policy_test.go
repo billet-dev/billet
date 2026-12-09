@@ -157,3 +157,50 @@ func TestActionsCachePolicyRejectsAmbiguousScopes(t *testing.T) {
 		}
 	}
 }
+
+// A COPY OF THE BLOCKS ANSWERS AS THE LEDGER DOES: CacheBlocksAllow, over what
+// CacheBlocks read, gives CacheAllowed's answer, refusal or not, for every lookup
+// against blocks of an organisation, a repository, one kind and every kind, under two
+// owners, with names in another case and padded as a node may send them.
+func TestCacheBlocksAllowAnswersAsTheLedgerDoes(t *testing.T) {
+	t.Parallel()
+
+	db, err := Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	for _, b := range []struct {
+		kind  string
+		scope ActionsCacheScope
+	}{
+		{"actions", ActionsCacheScope{Owner: "Acme", Repository: "API"}},
+		{"go", ActionsCacheScope{Owner: "acme"}},
+		{AllCaches, ActionsCacheScope{Owner: "beta", Repository: "web"}},
+		{"npm", ActionsCacheScope{Owner: "gamma"}},
+	} {
+		if err := db.SetCacheEnabled(t.Context(), b.kind, b.scope, false); err != nil {
+			t.Fatalf("block %s %+v: %v", b.kind, b.scope, err)
+		}
+	}
+
+	blocks, err := db.CacheBlocks(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, kind := range []string{"actions", "go", "npm", "docker", AllCaches, "", "Go"} {
+		for _, owner := range []string{"acme", "ACME", " acme ", "beta", "gamma", "delta", ""} {
+			for _, repository := range []string{"api", "API", "web", "other", "", "a/b"} {
+				want, wantErr := db.CacheAllowed(t.Context(), kind, owner, repository)
+				got, gotErr := CacheBlocksAllow(blocks, kind, owner, repository)
+
+				if got != want || (gotErr == nil) != (wantErr == nil) {
+					t.Errorf("kind %q owner %q repository %q: the copy says %t (%v), the ledger %t (%v)",
+						kind, owner, repository, got, gotErr, want, wantErr)
+				}
+			}
+		}
+	}
+}
