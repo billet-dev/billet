@@ -330,6 +330,37 @@ func WithResizer(r Resizer) HandlerOption {
 	return func(h *handler) { h.resizer = r }
 }
 
+// RouteObserver is told how long each request of the node wire took, by the route
+// pattern it was served under, a set the routing table fixes; internal/metrics
+// satisfies it by its methods alone. CALLED ON THE REQUEST'S GOROUTINE as it ends: an
+// implementation returns at once.
+type RouteObserver interface {
+	RouteServed(route string, took time.Duration)
+}
+
+// WithRouteObserver has every request of the wire told to o as it ends (#1772): which
+// routes a node waits on, and for how long, where nothing said before.
+func WithRouteObserver(o RouteObserver) HandlerOption {
+	return func(h *handler) { h.routes = o }
+}
+
+// timedRoutes serves next, telling o how long each request took under the pattern the
+// router matched it to; one it matched none of is told as "unmatched".
+func timedRoutes(next *http.ServeMux, o RouteObserver) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		began := time.Now()
+
+		next.ServeHTTP(w, r)
+
+		route := r.Pattern
+		if route == "" {
+			route = "unmatched"
+		}
+
+		o.RouteServed(route, time.Since(began))
+	})
+}
+
 // WithCachePolicy gives nodes the central interception kill switch.
 func WithCachePolicy(policy CachePolicy) HandlerOption {
 	return func(h *handler) { h.cachePolicy = policy }
@@ -441,6 +472,10 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	mux.HandleFunc("POST /v1/nodes/{node}/memory", h.forNewWork(h.nodeMemory))
 	mux.HandleFunc("POST /v1/nodes/{node}/upgrade-claim", h.forNewWork(h.upgradeClaim))
 
+	if h.routes != nil {
+		return timedRoutes(mux, h.routes)
+	}
+
 	return mux
 }
 
@@ -503,6 +538,7 @@ type handler struct {
 	poolJoins       PoolJoins
 	seesHostAddress bool
 	cachePolicy     CachePolicy
+	routes          RouteObserver
 	// resizer authorises a fallback's larger shape in place of the store's own
 	// Resize; nil asks the store.
 	resizer Resizer

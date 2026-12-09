@@ -24,6 +24,20 @@ type recordedTimings struct {
 	teardown []time.Duration
 	// kept, outOfTurn and cancelled count the kept-assignment events.
 	kept, outOfTurn, cancelled int
+	// steps is each step between polls, by name, in order.
+	steps []recordedStep
+}
+
+type recordedStep struct {
+	name string
+	took time.Duration
+}
+
+func (r *recordedTimings) StepTook(_, step string, took time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.steps = append(r.steps, recordedStep{step, took})
 }
 
 func (r *recordedTimings) AssignmentsKept(_ string, n int) {
@@ -244,6 +258,29 @@ func TestAListenerReportsItsLoopsTimes(t *testing.T) {
 				}
 				if want := []time.Duration{handled, handled}; !slices.Equal(recorded.gaps, want) {
 					t.Fatalf("gaps took %v, want the time each message held the loop, %v", recorded.gaps, want)
+				}
+
+				// EVERY STEP ON THE WAY TO A POLL IS SAID, by a name of the closed set, and
+				// none holds the message's handling, which is the gap's but its own metric's.
+				said := map[string]bool{}
+				for _, s := range recorded.steps {
+					if !slices.Contains(Steps, s.name) {
+						t.Errorf("a step was reported as %q, which is not one of %v", s.name, Steps)
+					}
+
+					if s.took >= time.Second {
+						t.Errorf("step %s took %v, want no step to hold the message's handling of %v",
+							s.name, s.took, handled)
+					}
+
+					said[s.name] = true
+				}
+
+				for _, want := range []string{StepDrain, StepStrandedEscrow, StepAdoptedCapacity, StepAdmission,
+					StepForceDestroy, StepReconcilePool, StepReportCapacity, StepPublishCapacity} {
+					if !said[want] {
+						t.Errorf("step %s was never reported; reported %v", want, recorded.steps)
+					}
 				}
 			})
 		})

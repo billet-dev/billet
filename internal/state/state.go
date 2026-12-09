@@ -1481,6 +1481,14 @@ func (db *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 //
 // A TRANSACTION rather than bare queries, so a caller issuing several of them
 // sees one consistent snapshot instead of rows from either side of a commit.
+// PoolStats is database/sql's account of the reader pool and the writer's one
+// connection: how many borrowed one and had to wait, for how long in all, and how many
+// are in use and open now. It reads nothing of the ledger, so it answers whatever the
+// ledger is doing, which is when it is wanted (#1772).
+func (db *DB) PoolStats() (reader, writer sql.DBStats) {
+	return db.r.Stats(), db.w.Stats()
+}
+
 func (db *DB) View(ctx context.Context, fn func(Querier) error) error {
 	if err := db.checkMaintenance(); err != nil {
 		return err
