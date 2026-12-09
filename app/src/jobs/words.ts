@@ -147,6 +147,23 @@ export function joulesWords(microjoules: number): string {
   return `${grouped(j, 1)} J`;
 }
 
+// kwhWords is a fleet's energy in kilowatt-hours, the unit a bill uses, with joules under a
+// tenth of one.
+export function kwhWords(microjoules: number): string {
+  const kwh = microjoules / 3.6e12;
+
+  return kwh >= 0.1 ? `${grouped(kwh, kwh >= 100 ? 0 : 1)} kWh` : joulesWords(microjoules);
+}
+
+// energySourceShort is a source in a word or two, for a tile or a table.
+export function energySourceShort(source: string): string {
+  return (
+    { rapl: "CPU counter", "rapl-unsplit": "CPU counter, idle inside", meter: "wall-plug meter", process: "macOS estimate", estimate: "estimated" }[
+      source
+    ] ?? (source || "source not recorded")
+  );
+}
+
 // energySourceWords is where a job's energy figure came from, as the host recorded it.
 export function energySourceWords(source: string | undefined): string {
   switch (source) {
