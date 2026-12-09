@@ -214,10 +214,10 @@ func decideTaskRequestTx(ctx context.Context, q state.WriteOps, id string, d Tas
 // RideTaskRequest confirms waiting request id onto its workspace's first launch, by by through the
 // grant client names, its own hand or not (#1656), in one transaction: only while its workspace
 // is creating, beginning a conversation of its own and carrying no task already, its compute
-// still placed (no launch has claimed it) on a host at TaskWireVersion. The task is written into workspace_tasks, which that launch asks (as a create's
-// task, #1631), the compute's epoch moved so a dispatch that read no task before this is fenced
-// out and reads it again, and the request marked delivered. Anything else is ErrTaskNotRideable,
-// nothing written.
+// still placed (no launch has claimed it) on a host at TaskWireVersion. The task is written into
+// workspace_tasks, which that launch asks (as a create's task, #1631), the compute's epoch moved
+// so a dispatch that read no task before this is fenced out and reads it again, and the request
+// marked delivered. Anything else is ErrTaskNotRideable, nothing written.
 func (a *Allocator) RideTaskRequest(ctx context.Context, id, by, client string, ownHand bool) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)

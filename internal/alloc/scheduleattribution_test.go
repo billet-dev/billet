@@ -286,3 +286,25 @@ func TestAnEditThatChangesNothingKeepsItsLastChanger(t *testing.T) {
 		}
 	}
 }
+
+// A CREATE ANSWERS THE TIME LIMIT THE LEDGER HOLDS (#1656): whole seconds, a fraction dropped, as
+// what it returns and as what it reads back.
+func TestACreateAnswersTheTimeLimitItHolds(t *testing.T) {
+	t.Parallel()
+
+	a, _, _, _ := scheduled(t)
+
+	req := scheduleRequest("fractional")
+	req.TimeLimit = time.Hour + 500*time.Millisecond
+
+	s, err := a.CreateSchedule(t.Context(), req, quotas())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := a.Schedule(t.Context(), s.ID)
+	if err != nil || s.TimeLimit != time.Hour || read.TimeLimit != time.Hour {
+		t.Errorf("a create of 1h and half a second answered %v and reads %v (%v); want 1h for both", s.TimeLimit,
+			read.TimeLimit, err)
+	}
+}

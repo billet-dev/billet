@@ -92,8 +92,8 @@ func (s *Server) clientNamed(id string) (client, bool) {
 }
 
 // maxClientIDLength bounds a registered client's id the edge reads back: above the largest one
-// registeredClientID makes (about 8.8 KiB, every byte of a name and four redirects at their bounds
-// escaped), and what a schedule records of the client that made it (#1656), so no id the edge
+// registeredClientID makes (about 8.3 KiB, a name and four redirects at their bounds, each byte
+// one JSON escapes), and what a schedule records of the client that made it (#1656), so no id the edge
 // takes is one billet cannot record.
 const maxClientIDLength = 16 << 10
 

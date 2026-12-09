@@ -14,8 +14,9 @@ import (
 func TestTheLargestRegisteredClientIDIsRecordable(t *testing.T) {
 	t.Parallel()
 
-	redirect := "https://a.example/"
-	redirect += strings.Repeat("&", maxRedirectLength-len(redirect))
+	// THE SHORTEST HOST A REDIRECT NAMES, so the most of it is bytes JSON escapes.
+	const host = "https://a/"
+	redirect := host + strings.Repeat("&", maxRedirectLength-len(host))
 
 	reg := registration{Name: strings.Repeat("<", maxClientName), Redirects: make([]string, maxRedirects)}
 	for i := range reg.Redirects {
@@ -34,7 +35,7 @@ func TestTheLargestRegisteredClientIDIsRecordable(t *testing.T) {
 	// EVERY BYTE ESCAPED, so this is the worst case and not an ordinary one.
 	body, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(id, registeredPrefix))
 	if err != nil || strings.Count(string(body), `\u003c`) != maxClientName ||
-		strings.Count(string(body), `\u0026`) != maxRedirects*(maxRedirectLength-len("https://a.example/")) {
+		strings.Count(string(body), `\u0026`) != maxRedirects*(maxRedirectLength-len(host)) {
 		t.Fatalf("the registration was not encoded with every byte escaped (%v): %d bytes", err, len(body))
 	}
 
@@ -68,9 +69,14 @@ func TestAClientIDNotOfTheIssuedShapeNamesNoClient(t *testing.T) {
 
 	raw := strings.TrimPrefix(id, registeredPrefix)
 
+	// A REGISTRATION PADDED WITH A MEMBER IT DOES NOT HAVE, which the decoder ignores: every byte
+	// base64url, so only the bound refuses it.
+	padded := registeredPrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"n":"Claude","r":["https://a/"],"p":"`+
+		strings.Repeat("x", maxClientIDLength)+`"}`))
+
 	for name, forged := range map[string]string{
 		"a line break inside":   registeredPrefix + raw[:4] + "\r\n" + raw[4:],
-		"padded past the bound": registeredPrefix + raw + strings.Repeat("\n", maxClientIDLength),
+		"padded past the bound": padded,
 	} {
 		if _, ok := (&Server{}).clientNamed(forged); ok {
 			t.Errorf("%s: an id of %d bytes names a client", name, len(forged))
