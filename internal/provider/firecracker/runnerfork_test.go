@@ -281,6 +281,10 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 		"a cache on another port": {func(_ *testing.T, h *harness, s *provider.Spec) {
 			s.CacheEndpoint = fmt.Sprintf("http://172.31.0.1:%d", h.p.guestService.Port()+1)
 		}, "the node's guest service listens on"},
+		"a node with registry mirrors": {func(_ *testing.T, _ *harness, s *provider.Spec) {
+			s.RegistryMirrors = config.RegistryMirrors{DockerIO: "https://mirror.example",
+				GHCRIO: "https://mirror.example:5001", QuayIO: "https://mirror.example:5002"}
+		}, "registry_mirrors are not reached from a runner's namespace"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -544,10 +548,6 @@ func TestARunnersForkIsRefusedWhatItCannotUse(t *testing.T) {
 		"an endpoint with no port": {change: func(_ *testing.T, _ *harness, s *provider.Spec) {
 			s.CacheEndpoint = "http://172.31.0.1"
 		}, says: "not an http origin with a port"},
-		"a tier with registry mirrors": {change: func(_ *testing.T, _ *harness, s *provider.Spec) {
-			s.RegistryMirrors = config.RegistryMirrors{DockerIO: "https://mirror.example",
-				GHCRIO: "https://mirror.example:5001", QuayIO: "https://mirror.example:5002"}
-		}, says: "names registry mirrors"},
 		"an endpoint on a name": {change: func(_ *testing.T, h *harness, s *provider.Spec) {
 			s.CacheEndpoint = fmt.Sprintf("http://gateway:%d", h.p.guestService.Port())
 		}, says: "names no address"},
@@ -799,6 +799,28 @@ func TestARestoreRefusalBesideALiveJailSaysNothing(t *testing.T) {
 	}
 }
 
+// THE JUDGEMENT SAYS NOTHING OF A NAME THAT IS NO LEASE'S, and judges a caller whose own
+// deadline has passed on a bound of its own.
+func TestTheNeverReleasedJudgementNeedsALeaseAndNotItsCallersTime(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	failed := errors.New("the restore failed")
+
+	for _, name := range []string{"", "not-a-lease", "../" + theInstance} {
+		if err := h.p.neverReleased(t.Context(), name, false, failed); errors.Is(err, provider.ErrNeverReleased) {
+			t.Errorf("a refusal of %q was marked never released", name)
+		}
+	}
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := h.p.neverReleased(ended, theInstance, false, failed); !errors.Is(err, provider.ErrNeverReleased) {
+		t.Errorf("a refusal whose caller's context had ended = %v, want it judged never released", err)
+	}
+}
+
 // jailUnder makes a jail directory of the lease under the chroot base's executable directory
 // exec, this provider's own when empty.
 func jailUnder(exec string) func(*testing.T, *harness) func() {
@@ -856,7 +878,9 @@ func TestAForwarderOutlivesARefusedAccept(t *testing.T) {
 
 	flaky := &flakyListener{Listener: ln, fails: 2}
 	ctx, cancel := context.WithCancel(t.Context())
-	f := &forwarder{ln: flaky, to: service, log: slog.New(slog.DiscardHandler), cancel: cancel}
+	logged := &lockedBuffer{}
+	f := &forwarder{ln: flaky, to: service, log: slog.New(slog.NewTextHandler(logged, nil)).With("runner", theInstance),
+		cancel: cancel}
 
 	f.wg.Add(1)
 
@@ -883,11 +907,10 @@ func TestAForwarderOutlivesARefusedAccept(t *testing.T) {
 		t.Fatalf("after two refused accepts the forwarder answered %q, %v, want the service's echo", got, err)
 	}
 
-	flaky.mu.Lock()
-	left := flaky.fails
-	flaky.mu.Unlock()
-
-	if left != 0 {
-		t.Errorf("the forwarder carried a connection with %d refusals still to come", left)
+	// TWO REFUSALS IN QUICK SUCCESSION ARE SAID ONCE, NAMING THE FORK.
+	said := strings.Count(logged.String(), "could not take a connection")
+	if said != 1 || !strings.Contains(logged.String(), theInstance) {
+		t.Errorf("two quick refusals were said %d times, naming the fork %v:\n%s", said,
+			strings.Contains(logged.String(), theInstance), logged.String())
 	}
 }

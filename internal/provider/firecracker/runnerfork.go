@@ -39,16 +39,29 @@ func runnerFork(spec provider.Spec, snapshot string) bool {
 //     executables' directories (findJail, as the lifecycle's reservation looks) and no
 //     cgroup at its jail's path, where a VMM would be.
 //
-// ANYTHING ELSE IS SOMEONE'S, AND SAYS NOTHING: a jail found elsewhere, a refusal naming
-// one (ErrJailExists), a lock that could not be taken, or a look that could not tell.
+// ANYTHING ELSE IS SOMEONE'S, AND SAYS NOTHING: a name that is no lease's, a jail found
+// elsewhere, a refusal naming one (ErrJailExists), a lock that could not be taken, or a look
+// that could not tell.
+//
+// THE CGROUP IS ASKED UNDER THIS EXECUTABLE'S DIRECTORY ALONE, and that is enough because a
+// teardown removes a jail before its cgroup, and only once its stop proved the cgroup empty:
+// a cgroup under another executable's directory with no jail beside it holds no VMM.
 func (p *Provider) neverReleased(ctx context.Context, name string, held bool, err error) error {
 	if err == nil || errors.Is(err, errReleaseBegun) || errors.Is(err, provider.ErrNeverReleased) ||
 		errors.Is(err, ErrJailExists) {
 		return err
 	}
 
+	if _, ours := provider.LeaseOf(name); !ours {
+		return err
+	}
+
+	// ON A BOUND OF ITS OWN, so a refusal that came of its caller's deadline is judged too.
 	if !held {
-		unlock, lockErr := p.lockLease(ctx, name)
+		lockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), neverReleasedLockWait)
+		defer cancel()
+
+		unlock, lockErr := p.lockLease(lockCtx, name)
 		if lockErr != nil {
 			return err
 		}
@@ -65,6 +78,9 @@ func (p *Provider) neverReleased(ctx context.Context, name string, held bool, er
 
 	return fmt.Errorf("%w: %w", provider.ErrNeverReleased, err)
 }
+
+// neverReleasedLockWait bounds the judgement's wait for a lease's lock it does not hold.
+const neverReleasedLockWait = 5 * time.Second
 
 // forwardDialTimeout bounds the forwarder's connection to the node's guest service.
 const forwardDialTimeout = 5 * time.Second
@@ -84,11 +100,13 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier has no network allowlist, and a runner's fork "+
 			"runs only where its egress is a list", spec.Name)
 	case !spec.RegistryMirrors.Empty():
-		// A MIRROR ON THE SITE'S OWN NETWORK, which a runner on the bridge reaches, is one the
-		// host's rules around a namespace refuse: a fork would pull what its cold runner pulls
-		// from its mirror from wherever its list allows instead, or fail to.
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier names registry mirrors, which a runner's "+
-			"fork does not reach from its namespace yet", spec.Name)
+		// THE NODE'S MIRRORS (node.registry_mirrors, which the host role sets by default) are on
+		// the host's own addresses or the site's network, which a runner on the bridge reaches
+		// and the host's rules around a namespace refuse: a fork would pull from wherever its
+		// list allows instead, or fail to. Refused until a namespace admits each mirror's exact
+		// address and port, so its job starts cold.
+		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and this node's "+
+			"registry_mirrors are not reached from a runner's namespace yet", spec.Name)
 	case !p.pool.IsValid():
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and this node has no "+
 			"node.firecracker.workspace_network to give its veth an address in", spec.Name)
@@ -210,7 +228,9 @@ type forwarder struct {
 
 // serveGuestService starts a runner's fork's forwarder on its gateway, bound to its tap, and
 // holds it on w; a namespace with no service port gets none.
-func (p *Provider) serveGuestService(ctx context.Context, w *workspaceNet, tap string, n workspaceNetwork) error {
+func (p *Provider) serveGuestService(ctx context.Context, name string, w *workspaceNet, tap string,
+	n workspaceNetwork,
+) error {
 	if n.service == 0 {
 		return nil
 	}
@@ -226,7 +246,7 @@ func (p *Provider) serveGuestService(ctx context.Context, w *workspaceNet, tap s
 
 	// IT OUTLIVES THE LAUNCH THAT MADE IT, as the guest does: ended only by its close.
 	serving, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	f := &forwarder{ln: ln, to: p.guestService, log: p.log, cancel: cancel}
+	f := &forwarder{ln: ln, to: p.guestService, log: p.log.With("runner", name), cancel: cancel}
 
 	w.serviceMu.Lock()
 	w.service = f
@@ -267,7 +287,7 @@ func (p *Provider) keepGuestService(ctx context.Context, name string, w *workspa
 		}
 	}
 
-	return p.serveGuestService(ctx, w, tap, n)
+	return p.serveGuestService(ctx, name, w, tap, n)
 }
 
 // forwardBackoff bounds how long serve waits after a refused Accept before asking again.
@@ -314,7 +334,8 @@ func (f *forwarder) serve(ctx context.Context) {
 			continue
 		}
 
-		wait = 5 * time.Millisecond
+		// A NEW EPISODE OF REFUSALS IS SAID AGAIN, however soon.
+		wait, said = 5*time.Millisecond, time.Time{}
 
 		f.wg.Add(1)
 

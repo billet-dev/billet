@@ -759,7 +759,7 @@ func (p *Provider) buildWorkspaceNetwork(ctx context.Context, j jail, spec provi
 		{"serve the guest's DHCP", func() error { return p.serveWorkspace(ctx, w, res.Tap, n.lease) }},
 		// A RUNNER'S FORK'S WAY TO THE NODE'S GUEST SERVICE, listening before the guest runs;
 		// the namespace's rules admit it only once the fork is released.
-		{"forward the guest's service", func() error { return p.serveGuestService(ctx, w, res.Tap, n) }},
+		{"forward the guest's service", func() error { return p.serveGuestService(ctx, spec.Name, w, res.Tap, n) }},
 	}
 
 	for _, step := range steps {
