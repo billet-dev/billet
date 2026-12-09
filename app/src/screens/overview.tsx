@@ -8,7 +8,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
 import type { components } from "../api/schema";
-import { shortDuration } from "../jobs/words";
+import { grouped, shortDuration } from "../jobs/words";
 import { Chips, colors, Hint, Loading, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
@@ -149,10 +149,10 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
   return (
     <View style={styles.body}>
       <View style={styles.tiles}>
-        <Tile title="Jobs" value={String(total.jobs)} note={trends.partial ? "at least" : ""} />
+        <Tile title="Jobs" value={grouped(total.jobs)} note={trends.partial ? "at least" : ""} />
         <Tile
           title="Failed"
-          value={String(total.failed)}
+          value={grouped(total.failed)}
           note={[trends.partial ? "at least" : "", share === null ? "" : `${share}%`].filter((w) => w !== "").join(" · ")}
           tone={total.failed > 0 ? colors.bad : undefined}
         />
@@ -168,8 +168,8 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
           <Text aria-live="polite" style={styles.readoutText}>
             {[
               stretchWords(b.start, trends.bucket_ms, trends.window),
-              `${b.jobs} ${b.jobs === 1 ? "job" : "jobs"}`,
-              `${b.failed} failed`,
+              `${grouped(b.jobs)} ${b.jobs === 1 ? "job" : "jobs"}`,
+              `${grouped(b.failed)} failed`,
               `wait p50 ${shortDuration(b.wait_p50_ms)} p90 ${shortDuration(b.wait_p90_ms)}`,
               `run p50 ${shortDuration(b.run_p50_ms)} p90 ${shortDuration(b.run_p90_ms)}`,
             ].join("  ·  ")}
@@ -271,7 +271,7 @@ function Chart({
   const p50 = kind === "results" ? [] : buckets.map((b) => timeOf(b, kind, 50));
   const p90 = kind === "results" ? [] : buckets.map((b) => timeOf(b, kind, 90));
   const top = kind === "results" ? Math.max(1, ...buckets.map((b) => b.jobs)) : Math.max(0, ...p90.map((v) => v ?? 0), ...p50.map((v) => v ?? 0)) * 1.1;
-  const topWords = kind === "results" ? `${Math.max(0, ...buckets.map((b) => b.jobs))} jobs` : shortDuration(top / 1.1);
+  const topWords = kind === "results" ? `${grouped(Math.max(0, ...buckets.map((b) => b.jobs)))} jobs` : shortDuration(top / 1.1);
 
   return (
     <View style={styles.chart}>

@@ -7,7 +7,7 @@ import { useId, useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
-import { bytesWords, durationWords, refWords, runUrl, when, workflowOf, type JobRecord } from "../jobs/words";
+import { bytesWords, durationWords, grouped, type JobRecord, refWords, runUrl, when, workflowOf } from "../jobs/words";
 import { BackLink, Body, colors, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
@@ -145,9 +145,9 @@ export function JobView({
       ? {
           count: {
             n: tests.n,
-            shown: tests.atLeast ? `${tests.n}+` : String(tests.n),
+            shown: tests.atLeast ? `${grouped(tests.n)}+` : grouped(tests.n),
             tone: colors.bad,
-            label: `${tests.atLeast ? "at least " : ""}${tests.n} failed or errored, by its VM's report`,
+            label: `${tests.atLeast ? "at least " : ""}${grouped(tests.n)} failed or errored, by its VM's report`,
           },
         }
       : {}),

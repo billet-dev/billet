@@ -9,7 +9,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { Api } from "../api/client";
 import { Refusal } from "../api/client";
 import type { components } from "../api/schema";
-import { plainText } from "../jobs/words";
+import { grouped, plainText } from "../jobs/words";
 import { Body, Button, colors, Input, Loading, Refused } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { radius, space, type } from "../ui/theme";
@@ -84,7 +84,7 @@ export function JobLogView({ lease, api, ask }: { lease: string; api: Api; ask: 
 // stepTitle is a step as the runner's own log named it, which the job could have written, or
 // the runner's own part where it gave none.
 export function stepTitle(s: Step): string {
-  return `${plainText(s.name) || "The runner's own setup or cleanup"} (${s.lines} lines)`;
+  return `${plainText(s.name) || "The runner's own setup or cleanup"} (${grouped(s.lines)} lines)`;
 }
 
 // readsOf is the reads a step's lines take: each of its ranges, and only its, in windows of at
@@ -131,7 +131,7 @@ export function StepBar({ steps, open, onToggle }: { steps: Step[]; open: Readon
           );
         })}
       </View>
-      <Text aria-hidden style={styles.barKey}>{`Each step as wide as the lines it wrote, of ${total} in all; press one to open it.`}</Text>
+      <Text aria-hidden style={styles.barKey}>{`Each step as wide as the lines it wrote, of ${grouped(total)} in all; press one to open it.`}</Text>
     </View>
   );
 }
