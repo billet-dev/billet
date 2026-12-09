@@ -155,8 +155,12 @@ func TestTheSiteListsExactlyTheWindowsJobs(t *testing.T) {
 			t.Errorf("the site has no %s", view.file)
 		}
 	}
-	if len(files) != 3+1+len(siteViews) {
-		t.Errorf("the site holds %d files, want its pages, index and views: %v", len(files), slices.Sorted(maps.Keys(files)))
+	if _, ok := files[siteSizingFile]; !ok {
+		t.Errorf("the site has no %s", siteSizingFile)
+	}
+	if len(files) != 3+1+len(siteViews)+1 {
+		t.Errorf("the site holds %d files, want its pages, index, views and sizing page: %v", len(files),
+			slices.Sorted(maps.Keys(files)))
 	}
 
 	files, _ = siteOver(t, siteQuery{Repo: "ACME/API"}, jobs)
@@ -741,7 +745,7 @@ func TestJobsSiteThroughTheCommand(t *testing.T) {
 			"--out", out}); err != nil {
 			t.Fatalf("billet jobs site --out %s: %v", out, err)
 		}
-		if want := "billet jobs site: 2 job pages, the index and 3 views written to " + out; !strings.Contains(stdout.String(), want) {
+		if want := "billet jobs site: 2 job pages, the index, 3 views and the sizing page written to " + out; !strings.Contains(stdout.String(), want) {
 			t.Errorf("stdout = %q, want %q", stdout.String(), want)
 		}
 		files := readSite(t, out)

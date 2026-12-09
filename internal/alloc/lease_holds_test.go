@@ -154,6 +154,36 @@ func TestHoldsAreListedAndLapse(t *testing.T) {
 	}
 }
 
+// A LIVE HOLD IS ONE STILL HOLDING OF A LEASE THE LEDGER STILL HOLDS: a hold whose lease is gone
+// (a teardown or a force operation took its VM) is none.
+func TestALiveHoldIsOfALeaseStillHeld(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("t", 2, 8*config.GiB)},
+		WithClock(func() time.Time { return now }))
+	held, err := a.Reserve(t.Context(), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lease := range []string{held.ID, "gone"} {
+		if _, err := a.OpenLeaseHold(t.Context(), lease, "t", now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	holds, err := a.LiveLeaseHolds(t.Context())
+	if err != nil || len(holds) != 1 || holds[0].LeaseID != held.ID {
+		t.Errorf("live holds = %+v, %v; want %s's alone", holds, err, held.ID)
+	}
+
+	// PAST ITS BOUND, a hold is none, whatever its lease.
+	now = now.Add(2 * time.Hour)
+	if holds, err := a.LiveLeaseHolds(t.Context()); err != nil || len(holds) != 0 {
+		t.Errorf("past the bound, live holds = %+v, %v; want none", holds, err)
+	}
+}
+
 // AN ENDED HOLD IS FORGOTTEN BY AGE, and one still holding never is, however old.
 func TestOnlyAnEndedHoldIsForgotten(t *testing.T) {
 	t.Parallel()

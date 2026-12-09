@@ -40,6 +40,9 @@ type jobSteps struct {
 	timeline  *usage.Timeline
 	unaligned string
 	measured  *alloc.RecordedUsage
+	// names is what each address answered for, as the node's resolver saw it, which a page
+	// shows beside a step's destinations; nil for none.
+	names map[string][]string
 }
 
 // jobRecordsOpener opens the client one job's GitHub record is read with: the

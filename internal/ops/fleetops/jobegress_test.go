@@ -126,7 +126,7 @@ func TestDestinationsCarryTheirNamesWhenAResolverWatched(t *testing.T) {
 
 	var named bytes.Buffer
 
-	renderDestinations(&named, d, jobrecord.Egress{Row: aListedEgress()}.Names())
+	renderDestinations(&named, d, jobrecord.Egress{Row: aListedEgress()}.Names(), "firecracker")
 
 	lines := strings.Split(named.String(), "\n")
 
@@ -156,7 +156,7 @@ func TestDestinationsCarryTheirNamesWhenAResolverWatched(t *testing.T) {
 
 	var unwatched bytes.Buffer
 
-	renderDestinations(&unwatched, d, jobrecord.Egress{}.Names())
+	renderDestinations(&unwatched, d, jobrecord.Egress{}.Names(), "firecracker")
 
 	if strings.Contains(unwatched.String(), "no known name") || strings.Contains(unwatched.String(), "best effort") {
 		t.Errorf("a job nothing watched has a names column:\n%s", unwatched.String())
