@@ -115,7 +115,7 @@ func (a *API) jobEnergy(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 // factEnergy is one job's energy and its source: its host's measurement where it measured
 // energy, an estimate for a bought shape no host measured, and false for neither.
-func factEnergy(f *alloc.JobFact) (source string, active, idle int64, ok bool) {
+func factEnergy(f *alloc.JobFact) (string, int64, int64, bool) {
 	if u := f.Usage; u != nil && u.Measured(alloc.UsageEnergy) {
 		return u.EnergySource, u.EnergyActiveMicrojoules, u.EnergyIdleMicrojoules, true
 	}
