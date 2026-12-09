@@ -359,7 +359,7 @@ func (s *barrierStore) RecordBarrierObservation(
 
 	s.observed = append(s.observed, obs)
 
-	return nil
+	return s.failRecord()
 }
 
 func (s *barrierStore) ResolveQuarantineFor(
@@ -1119,4 +1119,55 @@ func TestTheBarrierLoopWaitsOutALongPace(t *testing.T) {
 		cancel()
 		<-done
 	})
+}
+
+// AN ANSWER LISTING COMPUTE WHOSE RECORD FAILED IS NEVER RUN PAST (#1830): the host's next barrier
+// answer, though empty, is recorded as not empty, ending the run that answer should have ended,
+// and only the one after it extends a run again; an empty answer's failed record marks nothing.
+func TestAnUnrecordedBarrierAnswerListingComputeEndsItsRunFirst(t *testing.T) {
+	t.Parallel()
+
+	store := newBarrierStore()
+	p, _ := barrierPlane(t, store)
+
+	ask := func(instances []string) {
+		t.Helper()
+
+		done := askInBackground(t, p)
+		answerInventory(t, p, instances, true, "")
+		<-done
+	}
+
+	empties := func() []bool {
+		var out []bool
+		for _, o := range store.observations() {
+			out = append(out, o.Empty)
+		}
+
+		return out
+	}
+
+	store.mu.Lock()
+	store.recordFails = 1
+	store.mu.Unlock()
+
+	ask([]string{"l1"})
+	ask(nil)
+	ask(nil)
+
+	if got := empties(); !slices.Equal(got, []bool{false, false, true}) {
+		t.Errorf("the answers were recorded empty %v, want [false false true]: the answer after an unrecorded "+
+			"listing of compute ends its run before any extends it", got)
+	}
+
+	store.mu.Lock()
+	store.recordFails = 1
+	store.mu.Unlock()
+
+	ask(nil)
+	ask(nil)
+
+	if got := empties(); !slices.Equal(got, []bool{false, false, true, true, true}) {
+		t.Errorf("after an empty answer's failed record the answers were recorded empty %v, want both empty", got)
+	}
 }

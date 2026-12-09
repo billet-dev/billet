@@ -148,6 +148,11 @@ type Plane struct {
 	poolMu       sync.Mutex
 	poolAskedAt  map[string]time.Time
 	poolInFlight map[string]bool
+	// barrierEndFirst names each host whose last barrier answer that was not empty could not be
+	// recorded (#1830): its run may still stand, so its next answer ends it first. Guarded by
+	// barrierMu; a host's asks never run beside each other, one each round.
+	barrierMu       sync.Mutex
+	barrierEndFirst map[string]bool
 	// poolEndFirst names each key whose last answer that was not empty (compute listed, or no
 	// answer read) could not be recorded (#1828): its run may still stand in the ledger, so its next
 	// answer is recorded as not empty, ending that run before any later answer can extend it.
