@@ -96,6 +96,88 @@ func Delegate(mount, name string, uid, gid int, lim Limits) (string, error) {
 	return dir, nil
 }
 
+// vacateRounds bounds how often Vacate reads the mount's root again: a process there may fork
+// while the others are moved, and its child is born where its parent was.
+const vacateRounds = 10
+
+// Vacate is the agent's, as root, before Delegate, where the mount's root is a cgroup namespace's
+// root rather than the hierarchy's, as a Lambda MicroVM's is (measured 2026-12-09: the agent's
+// processes in it, and enabling a controller there refused with EBUSY, the no-internal-process
+// rule only the hierarchy's root is exempt from). It moves every process in the mount's root,
+// whoever's, into the leaf name, made if absent, and answers only once the root holds none;
+// anything else is ErrNotDelegable, naming what stayed, so a session is refused rather than run
+// unlimited. The hierarchy's root, which has no cgroup.type, is left as it is. The leaf is never
+// the subtree Delegate is asked for: a name of its own.
+func Vacate(mount, name string) error {
+	if err := validName(name); err != nil {
+		return errors.Join(ErrNotDelegable, err)
+	}
+
+	var fs unix.Statfs_t
+	if err := unix.Statfs(mount, &fs); err != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
+		return fmt.Errorf("%w: %s is not a cgroup v2 mount", ErrNotDelegable, mount)
+	}
+
+	_, err := os.Stat(filepath.Join(mount, "cgroup.type"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotDelegable, err)
+	}
+
+	leaf := filepath.Join(mount, name)
+	if err := os.Mkdir(leaf, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("%w: %w", ErrNotDelegable, err)
+	}
+
+	var pids []string
+
+	// THE LAST ROUND'S MOVES ARE READ AGAIN: a root it emptied is answered empty.
+	for round := 0; ; round++ {
+		raw, err := os.ReadFile(filepath.Join(mount, "cgroup.procs"))
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrNotDelegable, err)
+		}
+
+		pids = strings.Fields(string(raw))
+		if len(pids) == 0 {
+			return nil
+		}
+
+		if round == vacateRounds {
+			break
+		}
+
+		for _, field := range pids {
+			// A PID AND NOTHING ELSE is written: the kernel's list is held to its shape. A 0 is a
+			// process outside the reader's pid namespace, which the kernel would take as the
+			// writer itself: one the agent cannot move, so it refuses at once.
+			pid, err := strconv.Atoi(field)
+			if err != nil || pid < 0 {
+				return fmt.Errorf("%w: %s lists %q", ErrNotDelegable, mount, field)
+			}
+
+			if pid == 0 {
+				return fmt.Errorf("%w: %s holds a process outside this pid namespace", ErrNotDelegable, mount)
+			}
+
+			// A PROCESS THAT ENDED meanwhile is no longer there to move.
+			if err := write(filepath.Join(leaf, "cgroup.procs"), strconv.Itoa(pid)); err != nil && !errors.Is(err, unix.ESRCH) {
+				return fmt.Errorf("%w: move %d out of %s: %w", ErrNotDelegable, pid, mount, err)
+			}
+		}
+	}
+
+	shown := pids
+	if len(shown) > 16 {
+		shown = shown[:16]
+	}
+
+	return fmt.Errorf("%w: %s still holds %d processes (%v) after %d rounds", ErrNotDelegable, mount, len(pids), shown, vacateRounds)
+}
+
 // limit writes a limit and reads it back as written: the kernel clamps a value past what it
 // holds (a memory.max past its counter's range reads back max), and a limit it did not take
 // as given is none.

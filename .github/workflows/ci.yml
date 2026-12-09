@@ -1584,16 +1584,17 @@ jobs:
         run: scripts/gates/scenario.sh hybrid-emission-check
 
       # A MicroVM browser's cgroup subtree (#1031): the agent's delegation and an
-      # unprivileged engine's launch, as root on the runner's cgroup v2. Both tests
-      # must say they passed, so a renamed one cannot pass by running nothing.
+      # unprivileged engine's launch, and a cgroup namespace's root vacated, as root
+      # on the runner's cgroup v2. Every test must say it passed, so a renamed one
+      # cannot pass by running nothing.
       - name: Prove a delegated cgroup subtree bounds and ends a launch
         if: matrix.group == 'policy'
         run: |
           go test -c -o "$RUNNER_TEMP/guestcgroup.test" ./internal/guestcgroup
           cd internal/guestcgroup
-          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing)$' > "$RUNNER_TEMP/guestcgroup.out" 2>&1 || { cat "$RUNNER_TEMP/guestcgroup.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing|TestARootHoldingProcessesIsVacatedBeforeItIsDelegated|TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates|TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate|TestTheHierarchysRootIsNotVacated)$' > "$RUNNER_TEMP/guestcgroup.out" 2>&1 || { cat "$RUNNER_TEMP/guestcgroup.out"; exit 1; }
           cat "$RUNNER_TEMP/guestcgroup.out"
-          for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing; do
+          for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing TestARootHoldingProcessesIsVacatedBeforeItIsDelegated TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate TestTheHierarchysRootIsNotVacated; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestcgroup.out" || { echo "$t did not pass"; exit 1; }
           done
 
