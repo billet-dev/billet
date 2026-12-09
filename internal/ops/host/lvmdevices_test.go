@@ -673,6 +673,33 @@ func TestAGuestsDuplicateOfAHostPVIsNeverScanned(t *testing.T) {
 	}
 }
 
+// A DEVICE BILLET'S DEVICE-MAPPER HOLDS CARRIES WHAT THE GUEST WROTE THROUGH IT: a loop a
+// billet-* linear device is made over is never scanned, so the guest's PV that LVM would find
+// on it is not taken for the host's (measured on real LVM, 2026-12-09).
+func TestADeviceBilletsDMHoldsIsAGuestsDisk(t *testing.T) {
+	t.Parallel()
+
+	f, d := newFakeLVM(t), newLVMDisks(t)
+	pvs := plantCephHost(f, d)
+
+	under := lvmPV{name: d.disk("loop9"), uuid: "guest-under-uuid"}
+	d.write(filepath.Join(d.sys, "loop9", "holders", "dm-4"), "")
+	f.pvs = append(f.pvs, under)
+
+	env, _ := guestDisksEnv()
+	if err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d)); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, _ := f.listing(billetDevicesFile)
+	if got := pvNames(listed); got != pvNames([]lvmPV{pvs.osd0, pvs.osd1}) {
+		t.Fatalf("%s lists %s, want the two OSDs alone", billetDevicesFile, got)
+	}
+	if misread := f.misread(); len(misread) > 0 {
+		t.Fatalf("scanned a guest's disk: %v", misread)
+	}
+}
+
 // BILLET CHECK JUDGES THE DEVICES FILE LVM USES (#1760): none is the note it always was; one
 // gone, one listing a guest's PV and one missing a host PV each fail, naming it; one it cannot
 // read is could-not-tell, and fails nothing.

@@ -166,9 +166,19 @@ func guestNamedLinks(devDisk, sysBlock, marks string) ([]string, error) {
 // marked in marks, or a partition of any of them; and, where fromContent says the question is
 // about something read from the device's blocks (a filesystem's UUID or label, an LVM PV's
 // label), the pool's data partition, whose blocks are guests' at any offset (its partuuid and
-// partlabel are the host drive's GPT's).
+// partlabel are the host drive's GPT's), and any device a device-mapper device billet named
+// holds, whose blocks are that device's (measured 2026-12-09: a PV a guest wrote through a
+// billet-* linear device was listed by pvs on the loop beneath it, once the scan was kept off
+// the dm device).
 func guestDisk(sysBlock, marks, name string, fromContent bool) (bool, error) {
 	entry := filepath.Join(sysBlock, name)
+
+	if fromContent {
+		held, err := heldByBillet(sysBlock, entry)
+		if err != nil || held {
+			return held, err
+		}
+	}
 
 	_, err := os.Stat(filepath.Join(entry, "partition"))
 
@@ -251,6 +261,31 @@ func markedVolume(marks, serial string) (bool, error) {
 	}
 
 	return err == nil, err
+}
+
+// heldByBillet reports whether a device-mapper device billet named holds the device whose sysfs
+// entry is entry: a device none holds has an empty or no holders directory.
+func heldByBillet(sysBlock, entry string) (bool, error) {
+	holders, err := os.ReadDir(filepath.Join(entry, "holders"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	for _, holder := range holders {
+		if !strings.HasPrefix(holder.Name(), "dm-") {
+			continue
+		}
+
+		billets, err := billetDM(sysBlock, holder.Name())
+		if err != nil || billets {
+			return billets, err
+		}
+	}
+
+	return false, nil
 }
 
 func billetDM(sysBlock, name string) (bool, error) {
