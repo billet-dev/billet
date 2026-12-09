@@ -41,7 +41,7 @@ var deniedSyscalls = []uintptr{
 // rest).
 var keepable = []uintptr{unix.CAP_NET_BIND_SERVICE}
 
-// keepableToSwitch are what a process narrowed with a Switch may keep beside keepable: to
+// keepableToSwitch are what a process narrowed with a Switch may keep, and all it may: to
 // become the one account it switches to (the browser engine starting Chrome as billet-browser,
 // ADR-057), and to end that account's processes. Only in a user namespace of its own that maps
 // those two accounts and nothing else (NamespacedAttr), which NarrowAndExec checks: held over
@@ -59,7 +59,9 @@ var namespacedAmbient = []uintptr{unix.CAP_SETPCAP, unix.CAP_SETUID, unix.CAP_SE
 // NamespacedAttr is how the root agent starts a process that NarrowAndExec narrows with a
 // Switch (the browser engine): in a new user namespace mapping self's and to's accounts and
 // groups to themselves and nothing else, setgroups allowed within them, as self's account with
-// no groups, holding namespacedAmbient over that namespace alone, and killed when the thread
+// no groups, in a session of its own (so it cannot even continue the agent's processes, which a
+// process of the agent's session may whatever its account), holding namespacedAmbient over
+// that namespace alone, and killed when the thread
 // that started it ends.
 func NamespacedAttr(self, to Account) (*syscall.SysProcAttr, error) {
 	unset := uint32(math.MaxUint32)
@@ -72,6 +74,10 @@ func NamespacedAttr(self, to Account) (*syscall.SysProcAttr, error) {
 
 	if self.UID == to.UID || self.GID == to.GID {
 		return nil, fmt.Errorf("%w: the switch is the process's own account or group", ErrNarrowRefused)
+	}
+
+	if err := refuseOverflow(self, to); err != nil {
+		return nil, err
 	}
 
 	return &syscall.SysProcAttr{
@@ -88,7 +94,39 @@ func NamespacedAttr(self, to Account) (*syscall.SysProcAttr, error) {
 		Credential:                 &syscall.Credential{Uid: self.UID, Gid: self.GID, Groups: []uint32{}},
 		AmbientCaps:                slices.Clone(namespacedAmbient),
 		Pdeathsig:                  syscall.SIGKILL,
+		Setsid:                     true,
 	}, nil
+}
+
+// refuseOverflow refuses an account or a group that is the kernel's overflow id, which every
+// id a namespace does not map reads as inside it: one of the two accounts with it could not be
+// told, by its owner, from root's files or another account's, nor read back as itself.
+func refuseOverflow(accounts ...Account) error {
+	for _, f := range []struct {
+		path string
+		id   func(Account) uint32
+	}{
+		{"/proc/sys/kernel/overflowuid", func(a Account) uint32 { return a.UID }},
+		{"/proc/sys/kernel/overflowgid", func(a Account) uint32 { return a.GID }},
+	} {
+		raw, err := os.ReadFile(f.path)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrNarrowRefused, err)
+		}
+
+		overflow, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 32)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrNarrowRefused, f.path, err)
+		}
+
+		for _, a := range accounts {
+			if uint64(f.id(a)) == overflow {
+				return fmt.Errorf("%w: account or group %d is the overflow id", ErrNarrowRefused, f.id(a))
+			}
+		}
+	}
+
+	return nil
 }
 
 // parseIDMap reads a user namespace's uid_map or gid_map: each line exactly three numbers of
@@ -120,8 +158,20 @@ func parseIDMap(raw string) ([][3]uint64, error) {
 }
 
 // inNamespaceOf answers whether this process's user namespace maps exactly cred's and its
-// Switch's accounts and groups, each to itself, and nothing else.
+// Switch's accounts and groups, each to itself, and nothing else, relative to the namespace that
+// made it, which is the initial one while the agent runs there; and allows setgroups, without
+// which the narrowing's own would fail after it had begun, and the process would keep the
+// groups it was started with.
 func inNamespaceOf(cred Credential) error {
+	raw, err := os.ReadFile("/proc/self/setgroups")
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNarrowRefused, err)
+	}
+
+	if strings.TrimSpace(string(raw)) != "allow" {
+		return fmt.Errorf("%w: a namespace that denies setgroups", ErrNarrowRefused)
+	}
+
 	for file, ids := range map[string][2]uint32{
 		"/proc/self/uid_map": {cred.UID, cred.Switch.UID},
 		"/proc/self/gid_map": {cred.GID, cred.Switch.GID},
@@ -260,10 +310,23 @@ func refuseNarrowing(cred Credential, keep []uintptr) error {
 		return fmt.Errorf("%w: a parent's death signal with no parent named", ErrNarrowRefused)
 	}
 
+	// A SWITCHING PROCESS STARTS IN ITS NAMESPACE WITH namespacedAmbient ALONE: no group of
+	// its own the namespace maps, and nothing to keep but keepableToSwitch, which anything else
+	// would fail for only once the narrowing had begun.
+	if cred.Switch != nil {
+		if len(cred.Groups) != 0 {
+			return fmt.Errorf("%w: groups beside a switch", ErrNarrowRefused)
+		}
+
+		if err := refuseOverflow(Account{UID: cred.UID, GID: cred.GID}, *cred.Switch); err != nil {
+			return err
+		}
+	}
+
 	for _, c := range keep {
 		switch {
-		case slices.Contains(keepable, c):
 		case cred.Switch != nil && slices.Contains(keepableToSwitch, c):
+		case cred.Switch == nil && slices.Contains(keepable, c):
 		default:
 			return fmt.Errorf("%w: capability %d is not one a narrowed process may keep", ErrNarrowRefused, c)
 		}

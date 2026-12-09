@@ -101,7 +101,7 @@ func narrowSelf(ask string) {
 		cred.Groups = append(cred.Groups, math.MaxUint32)
 	case "setuid":
 		keep = append(keep, unix.CAP_SETUID)
-	case "ns-switch", "switch-initial-namespace":
+	case "ns-switch", "ns-deny-switch", "switch-initial-namespace":
 		// THE ENGINE, in a namespace of its two accounts or, refused, outside one.
 		cred = Credential{UID: engine.UID, GID: engine.GID, ParentDeath: syscall.SIGKILL, Parent: os.Getppid(),
 			Switch: &browser}
@@ -316,6 +316,10 @@ func runNarrowed(t *testing.T, ask string) narrowed {
 		attr, err := NamespacedAttr(engine, browser)
 		if err != nil {
 			t.Fatal(err)
+		}
+
+		if ask == "ns-deny-switch" {
+			attr.GidMappingsEnableSetgroups = false
 		}
 
 		cmd.SysProcAttr = attr
@@ -731,18 +735,21 @@ func probeSwitch() {
 	group := [1]uint32{0}
 
 	for name, got := range map[string]string{
-		"setuid_root:":        setid(unix.SYS_SETUID, 0),
-		"setresuid_root:":     setid(unix.SYS_SETRESUID, unset, 0, unset),
-		"setreuid_root:":      setid(unix.SYS_SETREUID, unset, 0),
-		"setresgid_root:":     setid(unix.SYS_SETRESGID, 0, unset, unset),
-		"setgid_root:":        setid(unix.SYS_SETGID, 0),
-		"setresuid_another:":  setid(unix.SYS_SETRESUID, 65533, 65533, 65533),
-		"setresgid_another:":  setid(unix.SYS_SETRESGID, 65533, 65533, 65533),
-		"setgroups_root:":     setid(unix.SYS_SETGROUPS, 1, uintptr(unsafe.Pointer(&group[0]))),
-		"nested_own:":         nested(engine.UID, engine.UID, engine.GID, engine.GID),
-		"nested_root_group:":  nested(engine.UID, engine.UID, engine.GID, 0),
-		"nested_foreign_uid:": nested(engine.UID, 65533, engine.GID, engine.GID),
-		"nested_root_uid:":    nested(engine.UID, 0, engine.GID, engine.GID),
+		"setuid_root:":       setid(unix.SYS_SETUID, 0),
+		"setresuid_root:":    setid(unix.SYS_SETRESUID, unset, 0, unset),
+		"setreuid_root:":     setid(unix.SYS_SETREUID, unset, 0),
+		"setresgid_root:":    setid(unix.SYS_SETRESGID, 0, unset, unset),
+		"setgid_root:":       setid(unix.SYS_SETGID, 0),
+		"setresuid_another:": setid(unix.SYS_SETRESUID, 65533, 65533, 65533),
+		"setresgid_another:": setid(unix.SYS_SETRESGID, 65533, 65533, 65533),
+		"setgroups_root:":    setid(unix.SYS_SETGROUPS, 1, uintptr(unsafe.Pointer(&group[0]))),
+		"nested_own:":        nested1(engine.UID, engine.UID, engine.GID, engine.GID),
+		"nested_both:": nested(
+			[]syscall.SysProcIDMap{idMap(engine.UID, engine.UID), idMap(browser.UID, browser.UID)},
+			[]syscall.SysProcIDMap{idMap(engine.GID, engine.GID), idMap(browser.GID, browser.GID)}),
+		"nested_root_group:":  nested1(engine.UID, engine.UID, engine.GID, 0),
+		"nested_foreign_uid:": nested1(engine.UID, 65533, engine.GID, engine.GID),
+		"nested_root_uid:":    nested1(engine.UID, 0, engine.GID, engine.GID),
 	} {
 		fmt.Println(name, got)
 	}
@@ -757,6 +764,7 @@ func probeSwitch() {
 	}
 
 	fmt.Println("signal_agent:", errno(unix.Kill(agent, 0)))
+	fmt.Println("sigcont_agent:", errno(unix.Kill(agent, syscall.SIGCONT)))
 
 	if err := ShedForChildren(); err != nil {
 		fmt.Println("shed:", err)
@@ -777,18 +785,36 @@ func probeSwitch() {
 	cmd.Env = append(os.Environ(), narrowProbe+"=switched")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: browser.UID, Gid: browser.GID, Groups: []uint32{}}}
 
-	out, err := cmd.Output()
-	fmt.Println("started:", errno(err))
+	var out strings.Builder
 
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	cmd.Stdout = &out
+
+	if err := cmd.Start(); err != nil {
+		fmt.Println("started:", errno(err))
+
+		return
+	}
+
+	// THE BROWSER ACCOUNT'S PROCESS IS THE ENGINE'S TO SIGNAL, before it is reaped.
+	fmt.Println("signal_browser:", errno(unix.Kill(cmd.Process.Pid, 0)))
+	fmt.Println("started:", errno(cmd.Wait()))
+
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
 		fmt.Println("switched-" + line)
 	}
 }
 
-// nested starts the test binary in a new user namespace mapping inside to outside for an
-// account and a group, as the engine would to reach an id through a child namespace's maps,
-// and answers how it ended.
-func nested(uidInside, uidOutside, gidInside, gidOutside uint32) string {
+// nested starts the test binary in a new user namespace with uids and gids as its maps, as the
+// engine would to reach an id through a child namespace's maps, and answers how it ended.
+func nested1(uidInside, uidOutside, gidInside, gidOutside uint32) string {
+	return nested([]syscall.SysProcIDMap{idMap(uidInside, uidOutside)}, []syscall.SysProcIDMap{idMap(gidInside, gidOutside)})
+}
+
+func idMap(inside, outside uint32) syscall.SysProcIDMap {
+	return syscall.SysProcIDMap{ContainerID: int(inside), HostID: int(outside), Size: 1}
+}
+
+func nested(uids, gids []syscall.SysProcIDMap) string {
 	self, err := os.Executable()
 	if err != nil {
 		return err.Error()
@@ -798,8 +824,8 @@ func nested(uidInside, uidOutside, gidInside, gidOutside uint32) string {
 	cmd.Env = append(os.Environ(), narrowProbe+"=nested")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  unix.CLONE_NEWUSER,
-		UidMappings: []syscall.SysProcIDMap{{ContainerID: int(uidInside), HostID: int(uidOutside), Size: 1}},
-		GidMappings: []syscall.SysProcIDMap{{ContainerID: int(gidInside), HostID: int(gidOutside), Size: 1}},
+		UidMappings: uids,
+		GidMappings: gids,
 	}
 
 	return errno(cmd.Run())
@@ -842,8 +868,9 @@ func TestAnEngineInItsNamespaceReachesOnlyItsTwoAccounts(t *testing.T) {
 		"Seccomp:":     strconv.Itoa(unix.SECCOMP_MODE_FILTER),
 		"setuid_root:": eperm, "setresuid_root:": eperm, "setreuid_root:": eperm, "setresgid_root:": eperm,
 		"setgid_root:": eperm, "setresuid_another:": eperm, "setresgid_another:": eperm, "setgroups_root:": eperm,
-		"nested_own:": "ok", "signal_agent:": eperm,
-		"shed-CapPrm:": kept, "shed-CapEff:": kept, "shed-CapAmb:": none, "shed-CapInh:": none,
+		"nested_own:": "ok", "nested_both:": "ok", "signal_agent:": eperm, "sigcont_agent:": eperm,
+		"signal_browser:": "ok",
+		"shed-CapPrm:":    kept, "shed-CapEff:": kept, "shed-CapAmb:": none, "shed-CapInh:": none,
 		"started:": "ok", "switched-Uid:": as(browser.UID), "switched-Gid:": as(browser.GID),
 		"switched-CapPrm:": none, "switched-CapEff:": none, "switched-CapAmb:": none, "switched-CapInh:": none,
 		"switched-NoNewPrivs:": "1", "switched-Seccomp:": strconv.Itoa(unix.SECCOMP_MODE_FILTER),
@@ -854,11 +881,24 @@ func TestAnEngineInItsNamespaceReachesOnlyItsTwoAccounts(t *testing.T) {
 		}
 	}
 
-	// THE MAPS REFUSED, whatever the kernel says why: no process started.
+	// THE MAPS REFUSED, each as the kernel refuses a map: no process started.
 	for _, key := range []string{"nested_root_group:", "nested_foreign_uid:", "nested_root_uid:"} {
-		if v, ok := got.printed[key]; !ok || v == "ok" {
-			t.Errorf("%s %q, want refused", key, v)
+		if v := got.printed[key]; v != eperm {
+			t.Errorf("%s %q, want %q", key, v, eperm)
 		}
+	}
+}
+
+// A NAMESPACE THAT DENIES SETGROUPS IS NO ENGINE'S: refused before anything changes, rather than
+// failing once the narrowing has begun with the groups the process was started with.
+func TestAnEngineInANamespaceDenyingSetgroupsIsRefused(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which makes the namespace")
+	}
+
+	got := runNarrowed(t, "ns-deny-switch")
+	if got.printed["refused:"] != "true" || got.status != 2 {
+		t.Errorf("refused %q, ended %d; want refused, 2", got.printed["refused:"], got.status)
 	}
 }
 
@@ -880,7 +920,8 @@ func TestNamespacedAttrMapsTheTwoAccountsAlone(t *testing.T) {
 		!slices.Equal(attr.UidMappings, []syscall.SysProcIDMap{id(engine.UID), id(browser.UID)}) ||
 		!slices.Equal(attr.GidMappings, []syscall.SysProcIDMap{id(engine.GID), id(browser.GID)}) ||
 		attr.Credential == nil || attr.Credential.Uid != engine.UID || attr.Credential.Gid != engine.GID ||
-		len(attr.Credential.Groups) != 0 || attr.Pdeathsig != syscall.SIGKILL ||
+		len(attr.Credential.Groups) != 0 || attr.Pdeathsig != syscall.SIGKILL || !attr.Setsid ||
+		!attr.GidMappingsEnableSetgroups ||
 		!slices.Equal(attr.AmbientCaps, []uintptr{unix.CAP_SETPCAP, unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL}) {
 		t.Errorf("%+v", attr)
 	}
@@ -891,6 +932,8 @@ func TestNamespacedAttrMapsTheTwoAccountsAlone(t *testing.T) {
 		"the unset id":    {engine, {UID: math.MaxUint32, GID: 3}},
 		"its own account": {engine, {UID: engine.UID, GID: 4}},
 		"its own group":   {engine, {UID: 5, GID: engine.GID}},
+		"the overflow id": {engine, {UID: 65534, GID: 6}},
+		"overflow group":  {{UID: 7, GID: 65534}, browser},
 	} {
 		if _, err := NamespacedAttr(pair[0], pair[1]); !errors.Is(err, ErrNarrowRefused) {
 			t.Errorf("%s: %v, want refused", name, err)
@@ -925,6 +968,35 @@ func TestAnIDMapIsThreeNumbersALine(t *testing.T) {
 	for _, raw := range []string{"0 0", "0 0 4294967295 7", "0 0 x", "0 0 4294967296", "", "1 1 1\n2 2"} {
 		if got, err := parseIDMap(raw); err == nil {
 			t.Errorf("%q read as %v", raw, got)
+		}
+	}
+}
+
+// A SWITCH TAKES NO GROUPS, NOTHING TO KEEP BUT keepableToSwitch, AND NEITHER ACCOUNT THE
+// OVERFLOW ID, each refused before anything changes: and without a switch, nothing of
+// keepableToSwitch.
+func TestASwitchIsRefusedWhatItCouldNotNarrowTo(t *testing.T) {
+	t.Parallel()
+
+	switching := Credential{UID: engine.UID, GID: engine.GID, Switch: &browser}
+	toSwitch := []uintptr{unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL}
+
+	if err := refuseNarrowing(switching, toSwitch); err != nil {
+		t.Fatalf("the engine's own narrowing: %v", err)
+	}
+
+	for name, c := range map[string]struct {
+		cred Credential
+		keep []uintptr
+	}{
+		"groups beside a switch":       {Credential{UID: engine.UID, GID: engine.GID, Groups: []uint32{65527}, Switch: &browser}, toSwitch},
+		"NET_BIND beside a switch":     {switching, []uintptr{unix.CAP_NET_BIND_SERVICE}},
+		"a switch to the overflow id":  {Credential{UID: engine.UID, GID: engine.GID, Switch: &Account{UID: 65534, GID: browser.GID}}, toSwitch},
+		"an engine of the overflow id": {Credential{UID: engine.UID, GID: 65534, Switch: &browser}, toSwitch},
+		"SETUID with no switch":        {Credential{UID: engine.UID, GID: engine.GID}, []uintptr{unix.CAP_SETUID}},
+	} {
+		if err := refuseNarrowing(c.cred, c.keep); !errors.Is(err, ErrNarrowRefused) {
+			t.Errorf("%s: %v, want refused", name, err)
 		}
 	}
 }
