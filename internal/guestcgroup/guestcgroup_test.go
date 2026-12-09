@@ -4,6 +4,25 @@ import "testing"
 
 // CGROUP.EVENTS IS READ STRICTLY: one populated, 0 or 1, among lines of a key and a value; a
 // missing, repeated or other value is an error, never empty.
+// A KERNEL THAT ACCOUNTS NO SWAP IS ADMITTED ONLY ON A HOST WITH NONE: /proc/swaps' header
+// alone, never an area, an empty file or anything else.
+func TestSwapItCannotChargeIsRefused(t *testing.T) {
+	t.Parallel()
+
+	header := "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+
+	for in, want := range map[string]bool{
+		header: true,
+		header + "/swap.img                               file\t\t4194300\t\t0\t\t-2\n": false,
+		"":          false,
+		"nothing\n": false,
+	} {
+		if got := noSwap(in) == nil; got != want {
+			t.Errorf("%q: admitted %v, want %v", in, got, want)
+		}
+	}
+}
+
 func TestCgroupEventsIsReadStrictly(t *testing.T) {
 	t.Parallel()
 

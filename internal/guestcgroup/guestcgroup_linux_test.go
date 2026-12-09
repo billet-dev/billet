@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,6 +114,8 @@ func engine(subtree string) {
 		fmt.Println(name+":", errText(try()))
 	}
 
+	// A POPULATED LAUNCH IS NOT REMOVED, and its handle still ends it.
+	fmt.Println("remove while running:", errText(l.Remove()))
 	fmt.Println("end:", errText(l.End(ctx)))
 	_ = loop.Wait() //nolint:errcheck // the loop was killed; its status is the kill's
 
@@ -194,11 +197,11 @@ func TestTheAgentDelegatesAndTheEngineEndsALaunchWhole(t *testing.T) {
 		}
 	}
 
-	// NO SWAP FOR THE LAUNCHES, where the kernel accounts it.
-	if raw, err := os.ReadFile(filepath.Join(dir, Launches, "memory.swap.max")); err == nil && strings.TrimSpace(string(raw)) != "0" {
-		t.Errorf("the launches' memory.swap.max is %q, want 0", strings.TrimSpace(string(raw)))
+	// NO SWAP FOR THE SUBTREE, where the kernel accounts it.
+	if raw, err := os.ReadFile(filepath.Join(dir, "memory.swap.max")); err == nil && strings.TrimSpace(string(raw)) != "0" {
+		t.Errorf("the subtree's memory.swap.max is %q, want 0", strings.TrimSpace(string(raw)))
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the launches' memory.swap.max: %v", err)
+		t.Errorf("the subtree's memory.swap.max: %v", err)
 	}
 
 	leaf, err := os.Open(filepath.Join(dir, EngineLeaf))
@@ -227,6 +230,7 @@ func TestTheAgentDelegatesAndTheEngineEndsALaunchWhole(t *testing.T) {
 		"move into the subtree": "busy", "move into the mount's root": "permission denied",
 		"mkdir under the subtree": "permission denied", "mkdir under the engine leaf": "permission denied",
 		"make the launch threaded": "not supported",
+		"remove while running":     "busy",
 		"end":                      "ok", "populated after end": "false ok", "remove": "ok",
 	} {
 		if got[key] != want {
@@ -298,8 +302,24 @@ func TestADelegationThatFailsPartWayLeavesNothing(t *testing.T) {
 	past := limits
 	past.Pids = 1 << 23
 
-	if _, err := Delegate(mount, name, engineUID, engineGID, past); !errors.Is(err, ErrNotDelegable) {
-		t.Fatalf("%v, want ErrNotDelegable", err)
+	// REFUSED AT THE LIMIT, after the leaves and the controllers were made.
+	_, err := Delegate(mount, name, engineUID, engineGID, past)
+	if !errors.Is(err, ErrNotDelegable) || !errors.Is(err, syscall.EINVAL) || !strings.Contains(err.Error(), "pids.max") {
+		t.Fatalf("%v, want ErrNotDelegable refusing the launches' pids.max", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(mount, name)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the failed delegation left its subtree: %v", err)
+	}
+
+	// A LIMIT THE KERNEL CLAMPS IS NONE: memory past its counter's range reads back max, and
+	// the delegation refuses rather than leave the subtree unbounded.
+	past = limits
+	past.MemoryBytes = math.MaxInt64 - past.EngineMemoryBytes
+
+	_, err = Delegate(mount, name, engineUID, engineGID, past)
+	if !errors.Is(err, ErrNotDelegable) || !strings.Contains(fmt.Sprint(err), `reads back "max"`) {
+		t.Fatalf("%v, want ErrNotDelegable for a memory.max that reads back max", err)
 	}
 
 	if _, err := os.Stat(filepath.Join(mount, name)); !errors.Is(err, os.ErrNotExist) {

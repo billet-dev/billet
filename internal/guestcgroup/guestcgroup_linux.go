@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -60,15 +61,13 @@ func Delegate(mount, name string, uid, gid int, lim Limits) (string, error) {
 		func() error { return enable(launches) },
 		// THE SUBTREE'S LIMITS, so nothing the engine starts outside a launch, and not the
 		// engine either, runs unlimited.
-		func() error { return write(filepath.Join(dir, "pids.max"), strconv.Itoa(lim.Pids+lim.EnginePids)) },
+		func() error { return limit(dir, "pids.max", strconv.Itoa(lim.Pids+lim.EnginePids)) },
 		func() error {
-			return write(filepath.Join(dir, "memory.max"), strconv.FormatInt(lim.MemoryBytes+lim.EngineMemoryBytes, 10))
+			return limit(dir, "memory.max", strconv.FormatInt(lim.MemoryBytes+lim.EngineMemoryBytes, 10))
 		},
-		func() error { return write(filepath.Join(launches, "pids.max"), strconv.Itoa(lim.Pids)) },
-		func() error {
-			return write(filepath.Join(launches, "memory.max"), strconv.FormatInt(lim.MemoryBytes, 10))
-		},
-		func() error { return swapOff(launches) },
+		func() error { return limit(launches, "pids.max", strconv.Itoa(lim.Pids)) },
+		func() error { return limit(launches, "memory.max", strconv.FormatInt(lim.MemoryBytes, 10)) },
+		func() error { return swapOff(dir) },
 		// THE ENGINE'S, AND NOTHING MORE: the subtree's cgroup.procs, which cloning a child
 		// from its leaf into a launch's needs (the common ancestor's), and the launches
 		// directory it makes leaves in. Never a limit, a subtree_control, the subtree's
@@ -91,15 +90,42 @@ func Delegate(mount, name string, uid, gid int, lim Limits) (string, error) {
 	return dir, nil
 }
 
-// swapOff gives the launches no swap where the kernel accounts it, so their memory.max is the
-// whole of what they hold; a kernel that accounts none has no file to write.
-func swapOff(launches string) error {
-	err := write(filepath.Join(launches, "memory.swap.max"), "0")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+// limit writes a limit and reads it back as written: the kernel clamps a value past what it
+// holds (a memory.max past its counter's range reads back max), and a limit it did not take
+// as given is none.
+func limit(dir, file, value string) error {
+	path := filepath.Join(dir, file)
+	if err := write(path, value); err != nil {
+		return err
 	}
 
-	return err
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+
+	if got := strings.TrimSpace(string(raw)); got != value {
+		return fmt.Errorf("%s reads back %q, not %q", path, got, value)
+	}
+
+	return nil
+}
+
+// swapOff gives the subtree no swap, so its memory.max, and the launches', is the whole of what
+// they hold. A kernel that accounts no swap has no memory.swap.max, and is admitted only on a
+// host with no swap at all, as /proc/swaps says: swap it cannot charge is swap it cannot bound.
+func swapOff(dir string) error {
+	err := limit(dir, "memory.swap.max", "0")
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	raw, rerr := os.ReadFile("/proc/swaps")
+	if rerr != nil {
+		return fmt.Errorf("no swap accounting, and /proc/swaps: %w", rerr)
+	}
+
+	return noSwap(string(raw))
 }
 
 // enable enables the launches' controllers in dir's subtree_control: the kernel refuses the
@@ -225,12 +251,15 @@ func (l *Launch) kill() error {
 	return errors.Join(werr, cerr)
 }
 
-// Remove closes the leaf and removes it, the proof that it is empty and nothing more can start
-// in it: the kernel refuses to remove a populated cgroup (EBUSY).
+// Remove closes the leaf's descriptor, so nothing more is cloned into it, and removes it, the
+// proof that it is empty: the kernel refuses to remove a populated cgroup (EBUSY). A refused
+// Remove keeps the launch's handle, so End and Remove may be asked again.
 func (l *Launch) Remove() error {
 	_ = l.fd.Close()
-	err := l.root.Remove(l.name)
-	_ = l.root.Close()
 
-	return err
+	if err := l.root.Remove(l.name); err != nil {
+		return err
+	}
+
+	return l.root.Close()
 }

@@ -52,6 +52,17 @@ func validName(name string) error {
 	return nil
 }
 
+// noSwap admits /proc/swaps only as its header alone: a host with no swap area. Anything else,
+// an area or a file that is not /proc/swaps' shape, refuses.
+func noSwap(procSwaps string) error {
+	lines := strings.Split(strings.TrimRight(procSwaps, "\n"), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "Filename") {
+		return fmt.Errorf("guestcgroup: no swap accounting, and /proc/swaps does not say the host has no swap: %d lines", len(lines))
+	}
+
+	return nil
+}
+
 // parsePopulated reads cgroup.events: one "populated 0" or "populated 1" among its lines, each
 // "key value", and nothing else read as it.
 func parsePopulated(data string) (bool, error) {

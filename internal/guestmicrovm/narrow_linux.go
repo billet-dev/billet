@@ -400,8 +400,8 @@ func narrowThread(cred Credential, keep []uintptr, last uintptr) error {
 }
 
 // CloseInheritedOnExec marks every descriptor above standard error close-on-exec: the first act
-// of the program NarrowAndExec execs (the engine), since NarrowAndExec's own exec would carry
-// them. The agent hands that program descriptors (the engine's listeners, the forwarder's
+// of the program NarrowAndExec execs (the engine), never before that exec, which must carry
+// them into it. The agent hands that program descriptors (the engine's listeners, the forwarder's
 // socket, a pack to restore) that are not close-on-exec, and Go's fork closes nothing that is
 // not, so without it every child (Chrome, Xvfb, a helper) would hold the engine's listeners
 // (measured in a MicroVM, 2026-12-09) and could answer the node as the engine. A descriptor

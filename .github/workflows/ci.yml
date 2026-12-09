@@ -1585,6 +1585,20 @@ jobs:
 
       # Measure unit effects and command readers against disposable systemd 255.
       # Compile as the runner; run as root from each package's directory.
+      # A MicroVM browser's cgroup subtree (#1031): the agent's delegation and an
+      # unprivileged engine's launch, as root on the runner's cgroup v2. Both tests
+      # must say they passed, so a renamed one cannot pass by running nothing.
+      - name: Prove a delegated cgroup subtree bounds and ends a launch
+        if: matrix.group == 'policy'
+        run: |
+          go test -c -o "$RUNNER_TEMP/guestcgroup.test" ./internal/guestcgroup
+          cd internal/guestcgroup
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing)$' > "$RUNNER_TEMP/guestcgroup.out" 2>&1 || { cat "$RUNNER_TEMP/guestcgroup.out"; exit 1; }
+          cat "$RUNNER_TEMP/guestcgroup.out"
+          for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestcgroup.out" || { echo "$t did not pass"; exit 1; }
+          done
+
       # The command handoff uses a temporary PostgreSQL ledger.
       - name: Measure retirement operation effects on real systemd
         if: matrix.group == 'policy'
@@ -1599,7 +1613,6 @@ jobs:
           go test -c -o "$RUNNER_TEMP/billet-command.test" ./internal/ops/host
           go test -c -o "$RUNNER_TEMP/regularfile.test" ./internal/regularfile
           go test -c -o "$RUNNER_TEMP/retirement.test" ./internal/retirement
-          go test -c -o "$RUNNER_TEMP/guestcgroup.test" ./internal/guestcgroup
           retirement_postgres=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_USER=billet -e POSTGRES_PASSWORD=billet -e POSTGRES_DB=billet postgres:18-alpine)
           trap 'docker stop "$retirement_postgres" >/dev/null' EXIT
           retirement_postgres_ready=false
@@ -1619,9 +1632,6 @@ jobs:
           # filesystems without xino, and single files bind-mounted onto a name.
           (cd internal/regularfile && sudo env "PATH=/usr/bin:/bin:$PATH" BILLET_TEST_REAL_MOUNTS=1 "$RUNNER_TEMP/regularfile.test" -test.count=1 -test.v -test.run '^TestRealMounts')
           (cd internal/retirement && sudo env "PATH=/usr/bin:/bin:$PATH" BILLET_TEST_REAL_MOUNTS=1 "$RUNNER_TEMP/retirement.test" -test.count=1 -test.v -test.run '^TestRealMounts')
-          # A MicroVM browser's cgroup subtree (#1031): the agent's delegation and an
-          # unprivileged engine's launch, as root on the runner's cgroup v2.
-          (cd internal/guestcgroup && sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing)$')
           cd internal/lifeops
           sudo env "PATH=/usr/bin:/bin:$PATH" BILLET_TEST_REAL_MOUNTS=1 "$RUNNER_TEMP/lifeops.test" -test.count=1 -test.v -test.run '^TestRealMounts'
           sudo env "PATH=/usr/bin:/bin:$PATH" BILLET_TEST_SYSTEMD_OPERATION_EFFECTS=1 "$RUNNER_TEMP/lifeops.test" -test.count=1 -test.v -test.run '^(TestRealSystemdRetirementOperationEffects|TestRealSystemdHostLockDirectoryOutlivesTheNodeStop)$'
