@@ -42,6 +42,10 @@ type fakeLVM struct {
 	failPVs int
 	// dropAdds answers lvmdevices --adddev with success and lists nothing.
 	dropAdds bool
+	// failAdds answers lvmdevices --adddev with exit 5 and lists nothing.
+	failAdds bool
+	// afterScan runs once a scan naming --devices has read them, as a job starting then would.
+	afterScan func()
 	// configAnswer, when set, is lvmconfig's whole answer: its output, its stderr, its exit.
 	configAnswer *[3]string
 }
@@ -154,6 +158,9 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 			seen = f.pvs
 			if d := slices.Index(args, "--devices"); d >= 0 {
 				seen = f.onDevices(strings.Split(args[d+1], ","), call)
+				if f.afterScan != nil {
+					f.afterScan()
+				}
 			} else {
 				f.scannedGuests = append(f.scannedGuests, call)
 			}
@@ -191,6 +198,10 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 
 		return out.String(), "", 0, nil
 	case "lvmdevices":
+		if f.failAdds {
+			return "", "  Failed to write devices file.\n", 5, nil
+		}
+
 		name := f.configured()
 		if i := slices.Index(args, "--devicesfile"); i >= 0 {
 			name = args[i+1]
@@ -359,6 +370,13 @@ func plantCephHost(f *fakeLVM, d lvmDisks) cephHostPVs {
 	}
 	f.pvs = []lvmPV{pvs.osd0, pvs.osd1, pvs.data, pvs.root}
 	f.filtered = []lvmPV{pvs.rbd}
+
+	// AN OSD'S PV IS HELD, by its ceph LV (a dm device LVM named, with LVM's uuid), and a host
+	// PV may be a member of an md array: neither holder is billet's.
+	d.write(filepath.Join(d.sys, "dm-20", "dm", "name"), "ceph--5e1f-osd--block--a2c4\n")
+	d.write(filepath.Join(d.sys, "dm-20", "dm", "uuid"), "LVM-x8Yq\n")
+	d.write(filepath.Join(d.sys, "nvme0n1", "holders", "dm-20"), "")
+	d.write(filepath.Join(d.sys, "nvme3n1", "holders", "md0"), "")
 
 	return pvs
 }
@@ -541,20 +559,24 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 		status int
 		// unjudged plants a listed PV on a dm device whose name cannot be read.
 		unjudged bool
+		// addsOSD1 says the refusal came after the host's missing PV was added, as it must.
+		addsOSD1 bool
 	}{
 		"a guest's root listed": {
 			plant: func(f *fakeLVM, pvs cephHostPVs) {
 				f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.root.uuid}
 			},
-			want:   "/dev/mapper/billet-job-1 (guest-root-uuid), on guests' disks",
-			status: 1,
+			want:     "/dev/mapper/billet-job-1 (guest-root-uuid), on guests' disks",
+			status:   1,
+			addsOSD1: true,
 		},
 		"an RBD device listed": {
 			plant: func(f *fakeLVM, pvs cephHostPVs) {
 				f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.rbd.uuid}
 			},
-			want:   "rbd0 (guest-rbd-uuid), on guests' disks",
-			status: 1,
+			want:     "rbd0 (guest-rbd-uuid), on guests' disks",
+			status:   1,
+			addsOSD1: true,
 		},
 		"the file retired": {
 			plant: func(f *fakeLVM, _ cephHostPVs) {
@@ -607,6 +629,24 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 				}
 			},
 			want:   "billet.devices is not a regular file",
+			status: 1,
+		},
+		// AN ADD THAT FAILED is unsafe only because LVM read back the file without its PV.
+		"an add that fails": {
+			plant: func(f *fakeLVM, pvs cephHostPVs) {
+				f.files[billetDevicesFile] = []string{pvs.osd0.uuid}
+				f.failAdds = true
+			},
+			want:   "still does not list /",
+			status: exitLVMDevicesUnsafe,
+		},
+		// A GUEST LISTED BESIDE A HOST PV THAT CANNOT BE ADDED is the unsafe boot first.
+		"a guest listed and a host PV that cannot be added": {
+			plant: func(f *fakeLVM, pvs cephHostPVs) {
+				f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.root.uuid}
+				f.failAdds = true
+			},
+			want:   "Failed to write devices file",
 			status: exitLVMDevicesUnsafe,
 		},
 		"a host PV that cannot be added": {
@@ -641,8 +681,12 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 			if got := cli.ExitStatus(err); got != tc.status {
 				t.Fatalf("exits %d, want %d: %v", got, tc.status, err)
 			}
-			if !slices.Equal(before, f.files[billetDevicesFile]) {
-				t.Fatalf("a refused reconcile changed the file: %v, then %v", before, f.files[billetDevicesFile])
+			want := before
+			if tc.addsOSD1 {
+				want = append(slices.Clone(before), pvs.osd1.name)
+			}
+			if !slices.Equal(want, f.files[billetDevicesFile]) {
+				t.Fatalf("a refused reconcile left the file %v, want %v", f.files[billetDevicesFile], want)
 			}
 		})
 	}
@@ -697,6 +741,53 @@ func TestADeviceBilletsDMHoldsIsAGuestsDisk(t *testing.T) {
 	}
 	if misread := f.misread(); len(misread) > 0 {
 		t.Fatalf("scanned a guest's disk: %v", misread)
+	}
+}
+
+// A HOST VOLUME GROUP NAMED billet IS THE HOST'S (#1760 review): its LVs are dm devices named
+// billet-<lv>, with LVM's uuid, and the PV beneath them is listed.
+func TestAHostVolumeGroupNamedBilletKeepsItsPVs(t *testing.T) {
+	t.Parallel()
+
+	f, d := newFakeLVM(t), newLVMDisks(t)
+	pvs := plantCephHost(f, d)
+
+	data := lvmPV{name: d.disk("sda"), uuid: "host-billet-vg-uuid"}
+	d.write(filepath.Join(d.sys, "dm-30", "dm", "name"), "billet-data\n")
+	d.write(filepath.Join(d.sys, "dm-30", "dm", "uuid"), "LVM-Hq0ZrW\n")
+	d.write(filepath.Join(d.sys, "sda", "holders", "dm-30"), "")
+	f.pvs = append(f.pvs, data)
+
+	env, _ := guestDisksEnv()
+	if err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d)); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, _ := f.listing(billetDevicesFile)
+	if got := pvNames(listed); got != pvNames([]lvmPV{pvs.osd0, pvs.osd1, data}) {
+		t.Fatalf("%s lists %s, want both OSDs and the billet volume group's PV", billetDevicesFile, got)
+	}
+}
+
+// A DEVICE A GUEST TAKES BETWEEN ITS JUDGEMENT AND THE SCAN (a loop's number reused by a job
+// starting) is judged again after it, and the build refuses rather than list what it found.
+func TestADeviceAGuestTookDuringTheScanRefusesTheBuild(t *testing.T) {
+	t.Parallel()
+
+	f, d := newFakeLVM(t), newLVMDisks(t)
+	plantCephHost(f, d)
+
+	loop := lvmPV{name: d.disk("loop3"), uuid: "taken-uuid"}
+	f.pvs = append(f.pvs, loop)
+	f.afterScan = func() { d.write(filepath.Join(d.sys, "loop3", "holders", "dm-4"), "") }
+
+	env, _ := guestDisksEnv()
+	err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d))
+	if err == nil || !strings.Contains(err.Error(), "loop3 (taken-uuid) was found on a device a guest's disk took meanwhile") {
+		t.Fatalf("got %v, want the build refused for the device a guest took", err)
+	}
+	if listed, _ := f.listing(billetDevicesFile); len(listed) > 0 {
+		t.Fatalf("a refused build wrote %s", pvNames(listed))
 	}
 }
 

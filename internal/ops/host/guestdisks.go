@@ -288,13 +288,25 @@ func heldByBillet(sysBlock, entry string) (bool, error) {
 	return false, nil
 }
 
+// billetDM reports whether the device-mapper device name is one billet made: named billet-*,
+// and not an LVM logical volume, whose dm name is its volume group's and its own joined by a
+// dash, so a host's volume group named billet holds billet-* devices of its own. LVM gives every
+// LV a dm uuid beginning LVM-; billet's dmsetup creates name none.
 func billetDM(sysBlock, name string) (bool, error) {
 	dmName, err := os.ReadFile(filepath.Join(sysBlock, name, "dm", "name"))
 	if err != nil {
 		return false, err
 	}
+	if !strings.HasPrefix(strings.TrimSpace(string(dmName)), "billet-") {
+		return false, nil
+	}
 
-	return strings.HasPrefix(strings.TrimSpace(string(dmName)), "billet-"), nil
+	uuid, err := os.ReadFile(filepath.Join(sysBlock, name, "dm", "uuid"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+
+	return !strings.HasPrefix(string(uuid), "LVM-"), nil
 }
 
 // slicesContainsLine reports whether text has line among its lines, each trimmed.

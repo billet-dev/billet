@@ -293,6 +293,19 @@ func (h lvmHost) readHostPVs(ctx context.Context, listed bool) (lvmPVs, error) {
 		}
 	}
 
+	// JUDGED AGAIN AFTER THE SCAN: a loop's number is reused at every job, so a device judged
+	// the host's may have been given a guest's volume by the time pvs read it.
+	for _, pv := range out.host {
+		guest, err := h.onGuestDisk(pv)
+		if err != nil {
+			return lvmPVs{}, err
+		}
+		if guest {
+			return lvmPVs{}, fmt.Errorf("PV %s (%s) was found on a device a guest's disk took meanwhile",
+				pv.name, pv.uuid)
+		}
+	}
+
 	if !listed {
 		return out, nil
 	}
@@ -344,10 +357,17 @@ func (h lvmHost) hostDevices() ([]string, error) {
 
 		guest, err := guestDisk(h.sysBlock, h.marks, name, true)
 		if err != nil {
+			// A DEVICE GONE SINCE IT WAS LISTED (a job's, torn down meanwhile) is passed over;
+			// one still there that could not be judged is could-not-tell.
+			if _, gone := os.Lstat(filepath.Join(h.sysBlock, name)); errors.Is(gone, fs.ErrNotExist) {
+				continue
+			}
+
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		if !guest {
-			out = append(out, filepath.Join(h.devDir, name))
+			// The kernel writes a / in a device's name as ! in sysfs (cciss!c0d0).
+			out = append(out, filepath.Join(h.devDir, strings.ReplaceAll(name, "!", "/")))
 		}
 	}
 
@@ -518,12 +538,41 @@ func nodeLVMDevicesReconcile(ctx context.Context, env cli.Env, args []string, h 
 
 	path := filepath.Join(h.devicesDir(), billetDevicesFile)
 	if err := requireDevicesFile(path); err != nil {
-		return unsafeForBoot(fmt.Errorf("billet node lvm-devices reconcile: %w", err))
+		err = fmt.Errorf("billet node lvm-devices reconcile: %w", err)
+		if errors.Is(err, errDevicesFileGone) {
+			return unsafeForBoot(err)
+		}
+
+		return err
 	}
 
 	pvs, err := h.readHostPVs(ctx, true)
 	if err != nil {
 		return fmt.Errorf("billet node lvm-devices reconcile: could not read this host's PVs: %w", err)
+	}
+
+	// THE HOST'S PVs ARE ADDED FIRST, even beside a guest's listed: adding one is safe, and a
+	// refusal of the guest's alone would keep a file that leaves a host PV unactivated.
+	var addErrs []error
+
+	missing := pvsNotIn(pvs.host, pvs.listed)
+	for _, pv := range missing {
+		if _, err := h.run(ctx, "lvmdevices", "--devicesfile", billetDevicesFile, "--adddev", pv.name); err != nil {
+			addErrs = append(addErrs, err)
+		}
+	}
+
+	listed, err := h.readPVs(ctx, nil, nil)
+	if err != nil {
+		return fmt.Errorf("billet node lvm-devices reconcile: could not read back %s: %w", path,
+			errors.Join(append(addErrs, err)...))
+	}
+
+	// ONLY WHAT LVM READ BACK says the next boot is unsafe: an add that failed is that only if
+	// the file then does not list its PV.
+	if still := pvsNotIn(pvs.host, listed); len(still) > 0 {
+		return unsafeForBoot(fmt.Errorf("billet node lvm-devices reconcile: %s still does not list %s: %w", path,
+			pvNames(still), errors.Join(addErrs...)))
 	}
 
 	if guests := pvsIn(pvs.listed, pvs.billet); len(guests) > 0 {
@@ -532,32 +581,18 @@ func nodeLVMDevicesReconcile(ctx context.Context, env cli.Env, args []string, h 
 			billetDevicesFile)
 	}
 
-	missing := pvsNotIn(pvs.host, pvs.listed)
-	for _, pv := range missing {
-		if _, err := h.run(ctx, "lvmdevices", "--devicesfile", billetDevicesFile, "--adddev", pv.name); err != nil {
-			return unsafeForBoot(fmt.Errorf("billet node lvm-devices reconcile: %s does not list %s, and adding "+
-				"it failed: %w", path, pvNames([]lvmPV{pv}), err))
-		}
-	}
-
-	listed, err := h.readPVs(ctx, nil, nil)
-	if err != nil {
-		return fmt.Errorf("billet node lvm-devices reconcile: could not read back %s: %w", path, err)
-	}
-
-	if still := pvsNotIn(pvs.host, listed); len(still) > 0 {
-		return unsafeForBoot(fmt.Errorf("billet node lvm-devices reconcile: %s still does not list %s", path,
-			pvNames(still)))
-	}
-
 	fmt.Fprintf(env.Stdout, "lvm      %s lists this host's %d PVs (%s; %d added), and none on guests' disks\n",
 		path, len(pvs.host), pvNames(pvs.host), len(missing))
 
 	return nil
 }
 
+// errDevicesFileGone is a devices file LVM is configured to read that is not there.
+var errDevicesFileGone = errors.New("gone, so LVM reads every device")
+
 // requireDevicesFile proves path is a regular file: with use_devicesfile = 1 and no file there,
-// LVM reads every device.
+// LVM reads every device, and a pvcreate would make one listing its own PV alone. Only that is
+// errDevicesFileGone; a file that cannot be read, or is not a regular file, is could-not-tell.
 func requireDevicesFile(path string) error {
 	info, err := os.Lstat(path)
 
@@ -565,11 +600,11 @@ func requireDevicesFile(path string) error {
 	case errors.Is(err, fs.ErrNotExist):
 		retired, _ := filepath.Glob(path + "-unused.*")
 		if len(retired) > 0 {
-			return fmt.Errorf("%s is gone, so LVM reads every device; it was retired as %s, which any LVM "+
-				"command run with its devices file turned off does", path, strings.Join(retired, ", "))
+			return fmt.Errorf("%s is %w; it was retired as %s, which any LVM command run with its devices file "+
+				"turned off does", path, errDevicesFileGone, strings.Join(retired, ", "))
 		}
 
-		return fmt.Errorf("%s is gone, so LVM reads every device", path)
+		return fmt.Errorf("%s is %w", path, errDevicesFileGone)
 	case err != nil:
 		return err
 	case !info.Mode().IsRegular():
