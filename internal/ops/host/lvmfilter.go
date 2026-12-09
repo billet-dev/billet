@@ -94,9 +94,10 @@ func reportLVMFilter(ctx context.Context, env cli.Env) {
 		return
 	}
 
-	// A DEVICES FILE'S ENTRIES BYPASS THE FILTER, so where LVM uses one the filter is
-	// vouched for beside it: the disks line judges what the file lists (#1760), and the
-	// host role refuses one naming an RBD or NBD device.
+	// WHERE LVM USES A DEVICES FILE IT IGNORES THE FILTER and scans only what the file lists
+	// (lvm2 2.03.16 and 2.03.31 say so on every command, 2026-12-09), so the filter is not
+	// what keeps it off the images then: the disks line judges what the file lists (#1760),
+	// and the host role refuses one naming an RBD or NBD device.
 	files, stderr, exit, err := lvmConfig(ctx, "--typeconfig", "full", "devices/use_devicesfile")
 
 	switch {
@@ -111,9 +112,9 @@ func reportLVMFilter(ctx context.Context, env cli.Env) {
 		fmt.Fprintf(env.Stdout, "lvm      the host role's global_filter keeps LVM's scans off the RBD and NBD "+
 			"devices this host maps\n")
 	case strings.TrimSpace(files) == "use_devicesfile=1":
-		fmt.Fprintf(env.Stdout, "lvm      the host role's global_filter keeps LVM's scans off the RBD and NBD "+
-			"devices this host maps but those LVM's devices file lists, which it does not govern; on a "+
-			"Firecracker node the disks line judges what the file lists, and `lvm lvmdevices` shows it\n")
+		fmt.Fprintf(env.Stdout, "lvm      LVM uses a devices file, which it reads in place of the host role's "+
+			"global_filter, scanning only the devices the file lists; on a Firecracker node the disks line judges "+
+			"what it lists, and `lvm lvmdevices` shows it\n")
 	default:
 		fmt.Fprintf(env.Stdout, "lvm      UNCHECKED: the host role's global_filter is set, but lvmconfig answered "+
 			"%q for devices/use_devicesfile\n", strings.TrimSpace(files))
