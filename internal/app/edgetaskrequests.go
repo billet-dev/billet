@@ -51,7 +51,7 @@ func (e *edgeWorkspaces) OpenTask(ctx context.Context, ws workspace.Workspace) (
 	}
 
 	switch err := e.a.DecideTaskRequest(ctx, t.ID, alloc.TaskDecision{From: workspace.TaskDelivering,
-		To: workspace.TaskUnknown, By: t.DecidedBy,
+		To: workspace.TaskUnknown, By: t.DecidedBy, Client: t.DecidedByClient, OwnHand: t.DecidedOwnHand,
 		Detail: "its confirm ended before what its guest answered was recorded"}); {
 	case err == nil, errors.Is(err, alloc.ErrTaskRequestMoved):
 		// SETTLED, here or by its confirm meanwhile: read what is open now.
@@ -138,7 +138,7 @@ func (e *edgeWorkspaces) waitingOf(ctx context.Context, ws workspace.Workspace, 
 // ConfirmTask carries out ws's owner's confirmation of its waiting task id, the owner proved
 // already: riding a creating workspace's first launch, or asking a running one's guest once.
 func (e *edgeWorkspaces) ConfirmTask(ctx context.Context, ws workspace.Workspace, id string, interrupt bool,
-	by string,
+	by api.Decider,
 ) (api.TaskConfirmed, error) {
 	t, err := e.waitingOf(ctx, ws, id)
 	if err != nil {
@@ -152,7 +152,7 @@ func (e *edgeWorkspaces) ConfirmTask(ctx context.Context, ws workspace.Workspace
 
 	switch ws.State {
 	case workspace.StateCreating:
-		switch err := e.a.RideTaskRequest(ctx, id, by); {
+		switch err := e.a.RideTaskRequest(ctx, id, by.By, by.Client, by.OwnHand); {
 		case errors.Is(err, alloc.ErrTaskNotRideable):
 			return api.TaskConfirmed{}, refuseTaskNotRideable
 		case errors.Is(err, alloc.ErrTaskRequestMoved), errors.Is(err, alloc.ErrTaskRequestNotFound):
@@ -173,12 +173,12 @@ func (e *edgeWorkspaces) ConfirmTask(ctx context.Context, ws workspace.Workspace
 // deliverTask asks ws's running guest t's recorded words once, t marked delivering first, and
 // settles it as the guest answered.
 func (e *edgeWorkspaces) deliverTask(ctx context.Context, ws workspace.Workspace, t workspace.TaskRequest,
-	interrupt bool, by string,
+	interrupt bool, by api.Decider,
 ) (api.TaskConfirmed, error) {
 	// DELIVERING BEFORE ANYTHING IS ASKED: a confirm that dies after the ask leaves the task no
 	// longer waiting, so it is never asked twice.
 	if err := e.a.DecideTaskRequest(ctx, t.ID, alloc.TaskDecision{From: workspace.TaskWaiting,
-		To: workspace.TaskDelivering, By: by}); err != nil {
+		To: workspace.TaskDelivering, By: by.By, Client: by.Client, OwnHand: by.OwnHand}); err != nil {
 		if errors.Is(err, alloc.ErrTaskRequestMoved) {
 			return api.TaskConfirmed{}, refuseTaskNotWaiting
 		}
@@ -206,7 +206,7 @@ func (e *edgeWorkspaces) deliverTask(ctx context.Context, ws workspace.Workspace
 
 	settle := context.WithoutCancel(ctx)
 	if err := e.a.DecideTaskRequest(settle, t.ID, alloc.TaskDecision{From: workspace.TaskDelivering, To: next,
-		StartRequest: request, By: by, Detail: detail}); err != nil {
+		StartRequest: request, By: by.By, Client: by.Client, OwnHand: by.OwnHand, Detail: detail}); err != nil {
 		return api.TaskConfirmed{}, errors.Join(asked, err)
 	}
 
@@ -218,7 +218,7 @@ func (e *edgeWorkspaces) deliverTask(ctx context.Context, ws workspace.Workspace
 }
 
 // DiscardTask discards ws's waiting task id, by by.
-func (e *edgeWorkspaces) DiscardTask(ctx context.Context, ws workspace.Workspace, id, by string,
+func (e *edgeWorkspaces) DiscardTask(ctx context.Context, ws workspace.Workspace, id string, by api.Decider,
 ) (workspace.TaskRequest, error) {
 	t, err := e.waitingOf(ctx, ws, id)
 	if err != nil {
@@ -226,7 +226,7 @@ func (e *edgeWorkspaces) DiscardTask(ctx context.Context, ws workspace.Workspace
 	}
 
 	if err := e.a.DecideTaskRequest(ctx, id, alloc.TaskDecision{From: workspace.TaskWaiting,
-		To: workspace.TaskDiscarded, By: by}); err != nil {
+		To: workspace.TaskDiscarded, By: by.By, Client: by.Client, OwnHand: by.OwnHand}); err != nil {
 		if errors.Is(err, alloc.ErrTaskRequestMoved) {
 			return workspace.TaskRequest{}, refuseTaskNotWaiting
 		}
@@ -234,7 +234,7 @@ func (e *edgeWorkspaces) DiscardTask(ctx context.Context, ws workspace.Workspace
 		return workspace.TaskRequest{}, err
 	}
 
-	t.State = workspace.TaskDiscarded
+	t.State, t.DecidedBy, t.DecidedByClient, t.DecidedOwnHand = workspace.TaskDiscarded, by.By, by.Client, by.OwnHand
 
 	return t, nil
 }

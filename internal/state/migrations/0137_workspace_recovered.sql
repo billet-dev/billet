@@ -1,4 +1,4 @@
--- migration 136: workspace_recovered
+-- migration 137: workspace_recovered
 --
 -- A WORKSPACE RECOVERED ONTO ITS OLD CHECKOUT (#1688, ADR-017's fallback). A workspace whose
 -- suspension can never resume, or whose VMM ended without one, needs recovery; its owner's

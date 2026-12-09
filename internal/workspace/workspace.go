@@ -331,7 +331,7 @@ type Workspace struct {
 	// SuspendEnded those the last suspension ended at its owner's asking, the guest's words, nil
 	// for none (migration 135, #514 (d)).
 	SuspendHolders, SuspendEnded *Holders
-	// RecoveredAt is when its last recovery was begun (migration 136, #1688), empty for one
+	// RecoveredAt is when its last recovery was begun (migration 137, #1688), empty for one
 	// never recovered: what tells a recovery's start from a first one (Recovering).
 	RecoveredAt string
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,

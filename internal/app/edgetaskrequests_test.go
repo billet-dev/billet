@@ -9,10 +9,15 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/workspace"
 	"github.com/junioryono/billet/internal/workspacectl"
 )
+
+// cliDecider is the owner deciding a task through billet's command line, their own hand (#1656).
+var cliDecider = api.Decider{By: "octocat", Client: "billet-cli", OwnHand: true}
 
 // A CONFIRM ON A RUNNING WORKSPACE IS RECORDED AS ITS GUEST ANSWERED, ONCE (#1623): accepted, it is
 // delivered under the start its guest named; a definite refusal leaves it waiting, for its owner to
@@ -56,7 +61,7 @@ func TestAConfirmIsRecordedAsItsGuestAnswered(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, err := e.ConfirmTask(t.Context(), ws, req.ID, true, "octocat")
+			got, err := e.ConfirmTask(t.Context(), ws, req.ID, true, cliDecider)
 			if (err != nil) != tc.refused {
 				t.Fatalf("confirmed %+v (%v)", got, err)
 			}
@@ -71,13 +76,19 @@ func TestAConfirmIsRecordedAsItsGuestAnswered(t *testing.T) {
 				t.Fatalf("the task is %+v (%v), want %s", after, err, tc.want)
 			}
 
+			// SETTLED WITH THE GRANT THAT CONFIRMED IT, whatever its guest answered (#1656).
+			if after.DecidedBy != "octocat" || after.DecidedByClient != "billet-cli" || !after.DecidedOwnHand {
+				t.Errorf("settled as decided by %q through %q, own hand %t", after.DecidedBy, after.DecidedByClient,
+					after.DecidedOwnHand)
+			}
+
 			if tc.want == workspace.TaskDelivered && (after.StartRequest != strings.Repeat("5e", 16) ||
 				got.Request != after.StartRequest) {
 				t.Errorf("delivered under %q, answered %q", after.StartRequest, got.Request)
 			}
 
 			// ONLY A TASK STILL WAITING IS CONFIRMED AGAIN.
-			if _, err := e.ConfirmTask(t.Context(), ws, req.ID, false, "octocat"); (err == nil) ||
+			if _, err := e.ConfirmTask(t.Context(), ws, req.ID, false, cliDecider); (err == nil) ||
 				(tc.want == workspace.TaskWaiting) != (len(asked) == 2) {
 				t.Errorf("a second confirm: %v, asked %d times", err, len(asked))
 			}
@@ -120,7 +131,7 @@ func TestAConfirmItsFirstLaunchCannotCarryWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.ConfirmTask(t.Context(), creating, req.ID, false, "octocat"); !errors.Is(err,
+	if _, err := e.ConfirmTask(t.Context(), creating, req.ID, false, cliDecider); !errors.Is(err,
 		refuseTaskNotRideable) {
 		t.Errorf("a confirm its first launch cannot carry: %v", err)
 	}
@@ -134,16 +145,26 @@ func TestAConfirmItsFirstLaunchCannotCarryWaits(t *testing.T) {
 		t.Errorf("a refused ride wrote the launch's task: found %t (%v)", found, err)
 	}
 
-	if _, err := e.ConfirmTask(t.Context(), running, req.ID, false, "octocat"); !errors.Is(err,
+	if _, err := e.ConfirmTask(t.Context(), running, req.ID, false, cliDecider); !errors.Is(err,
 		refuseTaskNotWaiting) {
 		t.Errorf("another workspace's task: %v", err)
 	}
 
-	if _, err := e.DiscardTask(t.Context(), creating, req.ID, "octocat"); err != nil {
+	connector := api.Decider{By: "octocat", Client: "billet-client.eyJuIjoiQ2xhdWRlIn0"}
+
+	discarded, err := e.DiscardTask(t.Context(), creating, req.ID, connector)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := e.ConfirmTask(t.Context(), creating, req.ID, false, "octocat"); !errors.Is(err,
+	// DISCARDED BY THE GRANT THAT DISCARDED IT, as answered and as the ledger holds it (#1656).
+	if read, err := a.TaskRequest(t.Context(), req.ID); err != nil || read.DecidedByClient != connector.Client ||
+		read.DecidedOwnHand || discarded.DecidedByClient != connector.Client || discarded.DecidedOwnHand {
+		t.Errorf("a discard reads through %q (%v), answered through %q", read.DecidedByClient, err,
+			discarded.DecidedByClient)
+	}
+
+	if _, err := e.ConfirmTask(t.Context(), creating, req.ID, false, cliDecider); !errors.Is(err,
 		refuseTaskNotWaiting) {
 		t.Errorf("a discarded task: %v", err)
 	}
@@ -219,12 +240,63 @@ func TestAConfirmWaitsForAScheduledRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.ConfirmTask(t.Context(), held, req.ID, false, "octocat"); !errors.Is(err, refuseTaskScheduled) {
+	if _, err := e.ConfirmTask(t.Context(), held, req.ID, false, cliDecider); !errors.Is(err, refuseTaskScheduled) {
 		t.Errorf("a confirm into a scheduled run's workspace (%s): %v, want refused", held.State, err)
 	}
 
 	if after, err := a.TaskRequest(t.Context(), req.ID); err != nil || after.State != workspace.TaskWaiting ||
 		asked != 0 {
 		t.Errorf("the task is %+v (%v) after %d asks, want waiting and nothing asked", after, err, asked)
+	}
+}
+
+// A CONFIRM THAT RIDES A WORKSPACE'S FIRST LAUNCH RECORDS THE GRANT THAT CONFIRMED IT (#1656): a
+// workspace the controller created and has not launched, on a host at the task's wire, carries the
+// task on that launch, and the request is recorded decided by the confirming grant's client and
+// own hand, as every other decision is.
+func TestAConfirmThatRidesRecordsItsGrant(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _ := controllerOver(t)
+	running := runningRow(t, ctl, a)
+
+	made, err := ctl.Create(t.Context(), workspacectl.CreateRequest{Owner: "octocat", Organisation: "acme",
+		Repository: "acme/web", Name: "starting", GoldenID: running.GoldenID, By: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ITS HOST AT THE TASK'S WIRE, so its first launch may carry the task.
+	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: ctlNode, Provider: config.ProviderFirecracker, VCPU: 16, Memory: 64 * config.GiB,
+		WireMin: nodeapi.MinVersion, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+		RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: ctlStore, SuspendsWorkspaces: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	creating, err := a.Workspace(t.Context(), made.ID)
+	if err != nil || creating.State != workspace.StateCreating {
+		t.Fatalf("the new workspace is %+v (%v), want creating", creating, err)
+	}
+
+	e := &edgeWorkspaces{a: a, now: time.Now}
+
+	req, err := e.AskTask(t.Context(), creating, alloc.TaskAsk{Prompt: "Fix it.", Mode: schedule.PermissionAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	session := api.Decider{By: "octocat", Client: "session", OwnHand: true}
+
+	got, err := e.ConfirmTask(t.Context(), creating, req.ID, false, session)
+	if err != nil || !got.Rode {
+		t.Fatalf("a confirm its first launch can carry answered %+v (%v), want it ridden", got, err)
+	}
+
+	after, err := a.TaskRequest(t.Context(), req.ID)
+	if err != nil || after.State != workspace.TaskDelivered || after.DecidedBy != "octocat" ||
+		after.DecidedByClient != "session" || !after.DecidedOwnHand {
+		t.Errorf("the ridden task reads %+v (%v); want delivered, decided by the session's grant", after, err)
 	}
 }

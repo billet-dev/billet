@@ -651,37 +651,41 @@ type WorkspaceGeneration struct {
 }
 
 type WorkspaceSchedule struct {
-	ID             string
-	Owner          string
-	Organisation   string
-	OwnerID        int64
-	OrganisationID int64
-	Repository     string
-	RepositoryID   int64
-	Name           string
-	Ref            string
-	GoldenID       string
-	Prompt         string
-	Agent          string
-	PermissionMode string
-	TimeLimitS     int64
-	EndPolicy      string
-	KeepHours      int64
-	RuleInterval   int64
-	RuleUnit       string
-	RuleDays       int64
-	RulePosition   string
-	RuleKind       string
-	RuleAt         int64
-	Anchor         string
-	Timezone       string
-	NextSlot       string
-	PausedAt       string
-	DeletedAt      string
-	CreatedBy      string
-	CreatedAt      string
-	UpdatedAt      string
-	Epoch          int64
+	ID              string
+	Owner           string
+	Organisation    string
+	OwnerID         int64
+	OrganisationID  int64
+	Repository      string
+	RepositoryID    int64
+	Name            string
+	Ref             string
+	GoldenID        string
+	Prompt          string
+	Agent           string
+	PermissionMode  string
+	TimeLimitS      int64
+	EndPolicy       string
+	KeepHours       int64
+	RuleInterval    int64
+	RuleUnit        string
+	RuleDays        int64
+	RulePosition    string
+	RuleKind        string
+	RuleAt          int64
+	Anchor          string
+	Timezone        string
+	NextSlot        string
+	PausedAt        string
+	DeletedAt       string
+	CreatedBy       string
+	CreatedAt       string
+	UpdatedAt       string
+	Epoch           int64
+	MadeByClient    string
+	MadeOwnHand     int64
+	ChangedByClient string
+	ChangedOwnHand  int64
 }
 
 type WorkspaceScheduleRun struct {
@@ -797,18 +801,20 @@ type WorkspaceTask struct {
 }
 
 type WorkspaceTaskRequest struct {
-	ID             string
-	WorkspaceID    string
-	Prompt         string
-	PermissionMode string
-	AskedByClient  string
-	AskedByToken   string
-	AskedAt        string
-	State          string
-	StartRequest   string
-	DecidedAt      string
-	DecidedBy      string
-	Detail         string
+	ID              string
+	WorkspaceID     string
+	Prompt          string
+	PermissionMode  string
+	AskedByClient   string
+	AskedByToken    string
+	AskedAt         string
+	State           string
+	StartRequest    string
+	DecidedAt       string
+	DecidedBy       string
+	Detail          string
+	DecidedByClient string
+	DecidedOwnHand  int64
 }
 
 type WorkspaceView struct {

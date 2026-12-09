@@ -10,19 +10,20 @@ VALUES (@id, @workspace_id, @prompt, @permission_mode, @asked_by_client, @asked_
 -- name: ReadOpenWorkspaceTaskRequest :one
 -- A workspace's one task waiting for its owner or being delivered, if any.
 SELECT id, workspace_id, prompt, permission_mode, asked_by_client, asked_by_token, asked_at, state,
-       start_request, decided_at, decided_by, detail
+       start_request, decided_at, decided_by, detail, decided_by_client, decided_own_hand
   FROM workspace_task_requests
  WHERE workspace_id = @workspace_id AND state IN ('waiting', 'delivering');
 
 -- name: ReadWorkspaceTaskRequest :one
 SELECT id, workspace_id, prompt, permission_mode, asked_by_client, asked_by_token, asked_at, state,
-       start_request, decided_at, decided_by, detail
+       start_request, decided_at, decided_by, detail, decided_by_client, decided_own_hand
   FROM workspace_task_requests WHERE id = @id;
 
 -- name: DecideWorkspaceTaskRequest :execrows
--- Move a request from the state it was read in, and only from it, recording who decided it,
--- when, the start its guest accepted it under, and why.
+-- Move a request from the state it was read in, and only from it, recording who decided it and
+-- through which grant (#1656), when, the start its guest accepted it under, and why.
 UPDATE workspace_task_requests
    SET state = @state, start_request = @start_request, decided_at = @decided_at,
-       decided_by = @decided_by, detail = @detail
+       decided_by = @decided_by, decided_by_client = @decided_by_client,
+       decided_own_hand = @decided_own_hand, detail = @detail
  WHERE id = @id AND state = @from_state;

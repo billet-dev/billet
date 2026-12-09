@@ -419,6 +419,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/logs/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it */
+        get: operations["searchJobLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schedules": {
         parameters: {
             query?: never;
@@ -1329,6 +1346,38 @@ export interface components {
             /** Format: int64 */
             last: number;
         };
+        /** @description LogSearch is what a search of the logs of the jobs the caller may see found: the lines that matched, newest first, each with the text its node gave back or why there is none. Every count is over the jobs the caller may see and nothing else. */
+        "api.LogSearch": {
+            at_least: boolean;
+            lines: components["schemas"]["api.LogSearchLine"][] | null;
+            /**
+             * Format: int64
+             * @description Matches counts the lines that matched, past those answered; AtLeast says the search stopped counting at its bound. Partial says the search may have missed lines: the window held more of the deployment's jobs than one read takes (as the statistics say it, the deployment's), or the search matched as many of their rows as one search reads, or ran out of its time, or the index holds no day as early as the window's start.
+             */
+            matches: number;
+            notice: string;
+            partial: boolean;
+            since: string;
+            until: string;
+            /** @description Window is the window asked for, and Since and Until its ends: the jobs searched are those the caller may see that started in it. */
+            window: string;
+        };
+        /** @description LogSearchLine is one matching line: WHAT THE JOB WROTE, as Text, or why it is not read (Unread: node_away, its node cannot be asked now; not_held, its node no longer keeps the job's log; unreadable; not_in_time, the search's time to read text ran out), and whose it is. The step's name is the runner's, which the job could have written. */
+        "api.LogSearchLine": {
+            job: string;
+            lease: string;
+            level: string;
+            /** Format: int64 */
+            line: number;
+            received_at: string;
+            repository: string;
+            /** Format: int64 */
+            step: number;
+            step_name: string;
+            text: string;
+            unread: string;
+            workflow: string;
+        };
         /** @description MintedLiveViewResponse is a token minted: its record, and the token itself, answered this once; billet keeps only its hash. */
         "api.MintedLiveViewResponse": {
             created_at: string;
@@ -1762,6 +1811,16 @@ export interface components {
             workspace_id?: string;
             workspace_name?: string;
         };
+        /** @description ScheduleAttribution is billet's record of a grant that acted on a schedule (#1656). Recorded false is a schedule written before billet kept one: could-not-tell, its client and own hand absent, never a grant that was not its owner's own hand. */
+        "apiwire.ScheduleAttribution": {
+            /** @description Client is the client the grant acted through: a billet-minted token's client id (billet-cli for billet's own command line), session for a browser session, or issuer for an issuer's bearer token. */
+            client?: string;
+            /** @description Description is the record in words: "through billet's command line, your own hand". */
+            description: string;
+            /** @description OwnHand says the grant was its person's own hand: a browser session or billet's command line. */
+            own_hand?: boolean | null;
+            recorded: boolean;
+        };
         /** @description ScheduleEdit changes a schedule: each member given replaces the schedule's, each absent keeps it. Paused pauses or resumes it. */
         "apiwire.ScheduleEdit": {
             end?: string | null;
@@ -1796,6 +1855,7 @@ export interface components {
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
             agent: string;
+            changed_by: components["schemas"]["apiwire.ScheduleAttribution"];
             /** @description Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623). */
             confirmation?: string;
             created_at: string;
@@ -1809,6 +1869,8 @@ export interface components {
             id: string;
             /** Format: int64 */
             keep_hours?: number;
+            /** @description MadeBy and ChangedBy are billet's record of the grants that made the schedule and last changed it (#1656), shown labelled as billet's record. */
+            made_by: components["schemas"]["apiwire.ScheduleAttribution"];
             name: string;
             /** @description NextRunAt is the next slot, RFC 3339 in UTC, empty when paused; NextRunIn says how far it is in the editor's words, "in 14 hours". */
             next_run_at?: string;
@@ -5116,6 +5178,90 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    searchJobLogs: {
+        parameters: {
+            query: {
+                /** @description the terms a line must hold, a phrase in double quotes, a term to exclude after a minus; each at least three characters */
+                q: string;
+                /** @description the jobs that started in the last 24h (default) or 7d */
+                window?: string;
+                /** @description only this repository, owner/name, compared without case */
+                repository?: string;
+                /** @description only lines read as error, warning or other */
+                level?: string;
+                /** @description how many lines to answer, 1 to 100; default 50 */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.LogSearch"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

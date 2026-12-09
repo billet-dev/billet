@@ -131,6 +131,11 @@ func baseRoutes() []Route {
 			PathParameter: "lease", Parameters: logLinesParameters,
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
 				http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/logs/search", OperationID: "searchJobLogs",
+			Summary: "The lines of the logs of the jobs the caller may see that started in a window which " +
+				"hold a query's terms, newest first, each with its text read from the node that ran it",
+			Response: LogSearch{}, Parameters: logSearchParameters,
+			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/terminal", OperationID: "getJobTerminal",
 			Summary: "Whether you may open a terminal in a running job's VM now, as the person who triggered " +
 				"its run, and where", Response: JobTerminal{}, PathParameter: "lease",
@@ -524,6 +529,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/jobs/{lease}/logs/lines", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobLogLines(w, r, grant, r.PathValue("lease"))
 	}))
+	handle("GET /api/v1/logs/search", jobs(func(w http.ResponseWriter, r *http.Request) { a.logSearch(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}/terminal", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobTerminal(w, r, grant, r.PathValue("lease"))
 	}))

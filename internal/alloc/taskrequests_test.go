@@ -141,7 +141,7 @@ func TestAConfirmRidesAnUnsentFirstLaunchAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := a.RideTaskRequest(t.Context(), req.ID, "octocat"); err != nil {
+		if err := a.RideTaskRequest(t.Context(), req.ID, "octocat", "billet-cli", true); err != nil {
 			t.Fatalf("ride: %v", err)
 		}
 
@@ -260,7 +260,7 @@ func TestAConfirmRidesAnUnsentFirstLaunchAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := a.RideTaskRequest(t.Context(), req.ID, "octocat"); !errors.Is(err, ErrTaskNotRideable) {
+			if err := a.RideTaskRequest(t.Context(), req.ID, "octocat", "billet-cli", true); !errors.Is(err, ErrTaskNotRideable) {
 				t.Fatalf("ride: %v, want ErrTaskNotRideable", err)
 			}
 

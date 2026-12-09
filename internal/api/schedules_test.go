@@ -21,7 +21,9 @@ type fakeSchedules struct {
 	rows    map[string]schedule.Schedule
 	runs    map[string]schedule.Run
 	created []api.ScheduleCreate
-	full    bool
+	// edits are the grants each edit was handed, in order (#1656).
+	edits []schedule.Attribution
+	full  bool
 	// goldenTooOld is what GoldenTooOld answers of every schedule.
 	goldenTooOld bool
 }
@@ -68,7 +70,7 @@ func (f *fakeSchedules) Create(_ context.Context, owner api.WorkspaceOwner, req 
 	s := schedule.Schedule{ID: scheduleID(3), OwnerID: owner.ID, Owner: owner.Login, Repository: req.Repository,
 		Name: req.Name, Prompt: req.Prompt, Agent: req.Agent, PermissionMode: req.PermissionMode,
 		TimeLimit: req.TimeLimit, End: req.End, Rule: req.Rule, Timezone: "UTC", NextSlot: now.Add(time.Hour),
-		CreatedAt: now, UpdatedAt: now}
+		CreatedAt: now, UpdatedAt: now, MadeBy: req.By, ChangedBy: req.By}
 	f.rows[s.ID] = s
 
 	return s, nil
@@ -98,7 +100,8 @@ func (f *fakeSchedules) SchedulesOf(context.Context, int64, bool) ([]schedule.Sc
 	return out, nil
 }
 
-func (f *fakeSchedules) Edit(_ context.Context, id string, _ int64, edit func(*schedule.Schedule) error) (
+func (f *fakeSchedules) Edit(_ context.Context, id string, _ int64, by schedule.Attribution,
+	edit func(*schedule.Schedule) error) (
 	schedule.Schedule, error,
 ) {
 	f.mu.Lock()
@@ -109,6 +112,8 @@ func (f *fakeSchedules) Edit(_ context.Context, id string, _ int64, edit func(*s
 		return schedule.Schedule{}, err
 	}
 
+	f.edits = append(f.edits, by)
+	s.ChangedBy = by
 	f.rows[id] = s
 
 	return s, nil

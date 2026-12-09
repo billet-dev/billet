@@ -26,6 +26,7 @@ type askingWorkspaces struct {
 	createdFor []alloc.TaskAsk
 	confirmed  []string
 	discarded  []string
+	deciders   []api.Decider
 	confirm    api.TaskConfirmed
 }
 
@@ -64,22 +65,24 @@ func (s *askingWorkspaces) CreateAsked(_ context.Context, o api.WorkspaceOwner, 
 }
 
 func (s *askingWorkspaces) ConfirmTask(_ context.Context, ws workspace.Workspace, id string, interrupt bool,
-	by string,
+	by api.Decider,
 ) (api.TaskConfirmed, error) {
 	s.amu.Lock()
 	defer s.amu.Unlock()
 
-	s.confirmed = append(s.confirmed, ws.ID+" "+id+" "+by+map[bool]string{true: " interrupt", false: ""}[interrupt])
+	s.confirmed = append(s.confirmed, ws.ID+" "+id+" "+by.By+map[bool]string{true: " interrupt", false: ""}[interrupt])
+	s.deciders = append(s.deciders, by)
 
 	return s.confirm, nil
 }
 
-func (s *askingWorkspaces) DiscardTask(_ context.Context, ws workspace.Workspace, id, by string,
+func (s *askingWorkspaces) DiscardTask(_ context.Context, ws workspace.Workspace, id string, by api.Decider,
 ) (workspace.TaskRequest, error) {
 	s.amu.Lock()
 	defer s.amu.Unlock()
 
-	s.discarded = append(s.discarded, ws.ID+" "+id+" "+by)
+	s.discarded = append(s.discarded, ws.ID+" "+id+" "+by.By)
+	s.deciders = append(s.deciders, by)
 
 	return workspace.TaskRequest{ID: id, WorkspaceID: ws.ID, State: workspace.TaskDiscarded}, nil
 }

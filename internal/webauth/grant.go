@@ -262,6 +262,39 @@ func (g *Grant) OwnHand() bool {
 	return p.SessionID != ""
 }
 
+// The clients a grant acts through, as billet records who made or changed what (#1656), beside a
+// billet-minted token's own client id.
+const (
+	// ClientSession is a browser session's.
+	ClientSession = "session"
+	// ClientIssuer is an issuer's bearer token's, presented on each request.
+	ClientIssuer = "issuer"
+	// ClientApplication is an application's key's.
+	ClientApplication = "application"
+	// ClientToken is a billet-minted token whose record named no client, which none does.
+	ClientToken = "token"
+)
+
+// Client names what the grant acts through: a billet-minted token's client id (CLIClientID for
+// billet's own command line), ClientSession, ClientIssuer or ClientApplication. Never empty: a
+// record of it is a record of a grant.
+func (g *Grant) Client() string {
+	p := g.Principal
+
+	switch {
+	case p.Kind == KindApplication:
+		return ClientApplication
+	case p.TokenID != "" && p.TokenClient != "":
+		return p.TokenClient
+	case p.TokenID != "":
+		return ClientToken
+	case p.SessionID != "":
+		return ClientSession
+	}
+
+	return ClientIssuer
+}
+
 // IsApplication says the grant is an application's key's.
 func (g *Grant) IsApplication() bool { return g.Principal.Kind == KindApplication }
 

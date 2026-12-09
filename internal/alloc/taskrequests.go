@@ -174,11 +174,13 @@ func (a *Allocator) TaskRequest(ctx context.Context, id string) (workspace.TaskR
 	return taskRequestOf(row), nil
 }
 
-// TaskDecision is a request's move out of From, decided by By: to To, with the start its guest
-// accepted it under and why.
+// TaskDecision is a request's move out of From, decided by By through the grant Client names, its
+// own hand or not (#1656): to To, with the start its guest accepted it under and why.
 type TaskDecision struct {
 	From, To                 workspace.TaskRequestState
 	StartRequest, By, Detail string
+	Client                   string
+	OwnHand                  bool
 }
 
 // DecideTaskRequest moves request id as d says, only from d.From: ErrTaskRequestMoved where it is
@@ -195,7 +197,8 @@ func (a *Allocator) DecideTaskRequest(ctx context.Context, id string, d TaskDeci
 
 func decideTaskRequestTx(ctx context.Context, q state.WriteOps, id string, d TaskDecision, now string) error {
 	n, err := q.DecideWorkspaceTaskRequest(ctx, ledgerdb.DecideWorkspaceTaskRequestParams{State: string(d.To),
-		StartRequest: d.StartRequest, DecidedAt: now, DecidedBy: d.By, Detail: d.Detail, ID: id,
+		StartRequest: d.StartRequest, DecidedAt: now, DecidedBy: d.By, DecidedByClient: d.Client,
+		DecidedOwnHand: boolInt(d.OwnHand && d.Client != ""), Detail: d.Detail, ID: id,
 		FromState: string(d.From)})
 
 	switch {
@@ -208,14 +211,14 @@ func decideTaskRequestTx(ctx context.Context, q state.WriteOps, id string, d Tas
 	return nil
 }
 
-// RideTaskRequest confirms waiting request id onto its workspace's first launch, by by, in one
-// transaction: only while its workspace is creating, beginning a conversation of its own and
-// carrying no task already, its compute still placed (no launch has claimed it) on a host at
-// TaskWireVersion. The task is written into workspace_tasks, which that launch asks (as a create's
-// task, #1631), the compute's epoch moved so a dispatch that read no task before this is fenced
-// out and reads it again, and the request marked delivered. Anything else is ErrTaskNotRideable,
-// nothing written.
-func (a *Allocator) RideTaskRequest(ctx context.Context, id, by string) error {
+// RideTaskRequest confirms waiting request id onto its workspace's first launch, by by through the
+// grant client names, its own hand or not (#1656), in one transaction: only while its workspace
+// is creating, beginning a conversation of its own and carrying no task already, its compute
+// still placed (no launch has claimed it) on a host at TaskWireVersion. The task is written into
+// workspace_tasks, which that launch asks (as a create's task, #1631), the compute's epoch moved
+// so a dispatch that read no task before this is fenced out and reads it again, and the request
+// marked delivered. Anything else is ErrTaskNotRideable, nothing written.
+func (a *Allocator) RideTaskRequest(ctx context.Context, id, by, client string, ownHand bool) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 		now := ts(a.now())
@@ -241,7 +244,7 @@ func (a *Allocator) RideTaskRequest(ctx context.Context, id, by string) error {
 		}
 
 		return decideTaskRequestTx(ctx, q, id, TaskDecision{From: workspace.TaskWaiting, To: workspace.TaskDelivered,
-			By: by, Detail: "carried by the workspace's first launch"}, now)
+			By: by, Client: client, OwnHand: ownHand, Detail: "carried by the workspace's first launch"}, now)
 	})
 }
 
@@ -318,7 +321,8 @@ func taskRequestOf(r ledgerdb.WorkspaceTaskRequest) workspace.TaskRequest {
 	return workspace.TaskRequest{ID: r.ID, WorkspaceID: r.WorkspaceID, Prompt: r.Prompt,
 		PermissionMode: r.PermissionMode, AskedByClient: r.AskedByClient, AskedByToken: r.AskedByToken,
 		AskedAt: parseStamp(r.AskedAt), State: workspace.TaskRequestState(r.State), StartRequest: r.StartRequest,
-		DecidedAt: parseStamp(r.DecidedAt), DecidedBy: r.DecidedBy, Detail: r.Detail}
+		DecidedAt: parseStamp(r.DecidedAt), DecidedBy: r.DecidedBy, DecidedByClient: r.DecidedByClient,
+		DecidedOwnHand: r.DecidedByClient != "" && r.DecidedOwnHand == 1, Detail: r.Detail}
 }
 
 // ended says a workspace in s ends or has ended, so no task of its may be asked.
