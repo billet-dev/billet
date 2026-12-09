@@ -192,13 +192,14 @@ func TestAnEndedVMMMovesNoWorkspaceAlreadyNeedingRecovery(t *testing.T) {
 	}
 }
 
-// A SUSPEND REFUSED BECAUSE ITS VMM ENDED LEAVES ITS WORKSPACE NEEDING RECOVERY (#1798), never running on
-// nothing: its generation is given up, and its VMM is stopped and released on its teardown's proof.
+// A SUSPEND REFUSED BECAUSE ITS VMM ENDED LEAVES ITS WORKSPACE NEEDING RECOVERY AT ONCE (#1798), never
+// running on nothing until its next look: its generation is given up. Its host is asked about its VMM
+// only once an hour here, so the refusal alone moves it.
 func TestASuspendRefusedForAnEndedVMMNeedsRecovery(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	ctl, a, wire := controllerOver(t, workspacectl.WithAbsence(0, time.Hour))
+	ctl, a, wire := controllerOver(t, workspacectl.WithAbsence(time.Hour, time.Hour))
 	ws := runningWorkspace(t, ctl, a)
 
 	sealable(t, a)
@@ -225,10 +226,32 @@ func TestASuspendRefusedForAnEndedVMMNeedsRecovery(t *testing.T) {
 	if err != nil || len(gens) != 1 || gens[0].State != workspace.GenerationInvalid {
 		t.Errorf("its generations are %+v (%v), want the one given up", gens, err)
 	}
+}
 
-	passes(t, ctl, 3)
+// A SUSPEND'S ABORT SAID ENDED BY A NODE BELOW THE WIRE IS AN ABORT AS BEFORE (#1798): its word is not
+// read, and the workspace runs on.
+func TestASuspendsEndedFromANodeBelowTheWireIsNotRead(t *testing.T) {
+	t.Parallel()
 
-	if cmp, err := a.WorkspaceCompute(ctx, ws.CurrentCompute); err != nil || cmp.Phase != workspace.PhaseGone {
-		t.Errorf("its VMM's compute is %s (%v), want released on its teardown's proof", cmp.Phase, err)
+	ctx := t.Context()
+	ctl, a, wire := controllerOver(t, workspacectl.WithAbsence(time.Hour, time.Hour))
+	ws := runningWorkspace(t, ctl, a)
+
+	sealable(t, a)
+	atAgentWire(t, a, wire, nodeapi.VersionVMMEnded-1)
+
+	wire.mu.Lock()
+	wire.suspendAborts, wire.suspendEnded = true, true
+	wire.mu.Unlock()
+
+	if err := ctl.Suspend(ctx, ws.ID, "octocat", false); err != nil {
+		t.Fatalf("request a suspend: %v", err)
+	}
+
+	passes(t, ctl, 1)
+
+	if got, err := a.Workspace(ctx, ws.ID); err != nil || got.State != workspace.StateRunning {
+		t.Errorf("an abort said ended by a node below the wire left the workspace %s (%v), want running", got.State,
+			err)
 	}
 }

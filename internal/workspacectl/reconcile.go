@@ -646,7 +646,7 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 
 		// A SUSPEND REFUSED BECAUSE ITS VMM ENDED (#1798) leaves its workspace needing recovery, never
 		// running on nothing: its compute is then stopped on proof by the compute's own pass.
-		resumed := !(res.Workspace.Ended && target.Wire >= nodeapi.VersionVMMEnded)
+		resumed := !res.Workspace.Ended || target.Wire < nodeapi.VersionVMMEnded
 
 		if err := c.alloc.AbortSuspendHeld(ctx, ws.ID, current.Epoch, gen.ID, resumed, res.Error,
 			holdersFrom(res.Workspace.Holders)); err != nil {
