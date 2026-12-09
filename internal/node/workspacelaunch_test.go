@@ -1368,4 +1368,12 @@ func TestAFindSaysAnInstanceEndedOnlyOnItsBackendsProof(t *testing.T) {
 				tc.ended, res.Workspace, res.Error, tc.want)
 		}
 	}
+
+	// AN INSTANCE NOT THERE IS NEITHER FOUND NOR ENDED.
+	r, _ := launchingRunner(t, nil)
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceFind, cmd, false)
+	if !res.OK || res.Workspace == nil || res.Workspace.Found || res.Workspace.Ended {
+		t.Errorf("a find of no instance = %+v (%s), want answered not found and not ended", res.Workspace, res.Error)
+	}
 }

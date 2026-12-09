@@ -409,7 +409,7 @@ func (c *Computes) Observe(ctx context.Context, cmp workspace.Compute) (bool, bo
 		c.ForgetAbsence(cmp.ID)
 
 		// ENDED ONLY ON THE NODE'S PROOF, AND ONLY FROM A PROCESS THAT SAYS IT (#1798).
-		return false, res.Workspace.Ended && target.Wire >= nodeapi.VersionVMMEnded, nil
+		return false, res.Workspace.Ended && !res.Workspace.Running && target.Wire >= nodeapi.VersionVMMEnded, nil
 	}
 
 	c.mu.Lock()

@@ -897,7 +897,9 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 			return err
 		}
 
-		if ended {
+		// ONLY ITS WORKSPACE'S CURRENT VMM, AND NEVER WHILE IT IS BEING DESTROYED: any other is
+		// stopped below as it always was, and a destroy stops its own.
+		if ended && ws.CurrentCompute == cmp.ID && ws.State != workspace.StateDestroying && !ws.State.Terminal() {
 			return c.vmmEnded(ctx, ws, cmp)
 		}
 	} else {

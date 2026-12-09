@@ -1,10 +1,12 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/workspace"
 	"github.com/junioryono/billet/internal/workspacectl"
@@ -86,9 +88,14 @@ func TestAVMMNotProvedEndedLeavesItsWorkspaceRunning(t *testing.T) {
 			wire.found, wire.running, wire.ended = true, false, tc.ended
 			wire.mu.Unlock()
 
-			destroys := wire.count(nodeapi.CommandWorkspaceDestroy)
+			destroys, finds := wire.count(nodeapi.CommandWorkspaceDestroy), wire.count(nodeapi.CommandWorkspaceFind)
 
 			passes(t, ctl, 3)
+
+			// ITS HOST WAS ASKED, so what is left running was looked at.
+			if n := wire.count(nodeapi.CommandWorkspaceFind) - finds; n == 0 {
+				t.Fatalf("its host was asked no find, so nothing was looked at")
+			}
 
 			if got, err := a.Workspace(ctx, ws.ID); err != nil || got.State != workspace.StateRunning {
 				t.Errorf("the workspace is %s (%v), want running", got.State, err)
@@ -124,8 +131,24 @@ func TestARecoveryWhoseVMMEndedIsAnswered(t *testing.T) {
 	}
 
 	creating, err := a.Workspace(ctx, ws.ID)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || creating.State != workspace.StateCreating || creating.Request != workspace.RequestRecover {
+		t.Fatalf("the recovering workspace is %s asking %q (%v), want creating its recovery", creating.State,
+			creating.Request, err)
+	}
+
+	// ANOTHER COMPUTE'S END MOVES NOTHING, and an epoch read before is fenced.
+	if err := a.MarkWorkspaceVMMEnded(ctx, ws.ID, creating.Epoch, strings.Repeat("e", 32)); err != nil {
+		t.Fatalf("MarkWorkspaceVMMEnded of another compute: %v", err)
+	}
+
+	if err := a.MarkWorkspaceVMMEnded(ctx, ws.ID, asked.Epoch, cmp.ID); !errors.Is(err, alloc.ErrFenced) {
+		t.Errorf("MarkWorkspaceVMMEnded at an epoch read before: %v, want fenced", err)
+	}
+
+	if still, err := a.Workspace(ctx, ws.ID); err != nil || still.State != workspace.StateCreating ||
+		still.Request != workspace.RequestRecover {
+		t.Fatalf("after another compute's end and a fenced one the workspace is %s asking %q (%v), want unmoved",
+			still.State, still.Request, err)
 	}
 
 	if err := a.MarkWorkspaceVMMEnded(ctx, ws.ID, creating.Epoch, cmp.ID); err != nil {
@@ -137,5 +160,34 @@ func TestARecoveryWhoseVMMEndedIsAnswered(t *testing.T) {
 		got.CurrentCompute != cmp.ID {
 		t.Fatalf("a recovery whose VMM ended left the workspace %s asking %q on %s (%v), want needing recovery, "+
 			"answered, its compute kept", got.State, got.Request, got.CurrentCompute, err)
+	}
+}
+
+// A WORKSPACE ALREADY NEEDING RECOVERY IS NOT MOVED AGAIN BY ITS VMM'S END (#1798): its reason and a
+// recovery its owner asked since stand.
+func TestAnEndedVMMMovesNoWorkspaceAlreadyNeedingRecovery(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	_, a, _, ws := recoveryNeeded(t, nodeapi.VersionVMMEnded)
+
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatalf("RequestRecover: %v", err)
+	}
+
+	asked, err := a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.MarkWorkspaceVMMEnded(ctx, ws.ID, asked.Epoch, asked.CurrentCompute); err != nil {
+		t.Fatalf("MarkWorkspaceVMMEnded: %v", err)
+	}
+
+	got, err := a.Workspace(ctx, ws.ID)
+	if err != nil || got.State != workspace.StateNeedsRecovery || got.Request != workspace.RequestRecover ||
+		got.Recovery != asked.Recovery {
+		t.Errorf("the workspace is %s asking %q for %q (%v), want unmoved: asking recover for %q", got.State,
+			got.Request, got.Recovery, err, asked.Recovery)
 	}
 }

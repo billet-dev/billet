@@ -177,6 +177,15 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 			errors.New("a suspension asked again before its record was written"))
 	}
 
+	// NOT OF A VMM PROVED ENDED (#1798): refused before anything is touched, so its workspace runs on
+	// in the ledger until its controller's next look records it as needing recovery; asked of a
+	// suspension begun before, above, it is that suspension's to settle. A VMM that cannot be read
+	// is suspended as before, and its own checks decide.
+	if _, ended, err := p.runState(ctx, j); err == nil && ended {
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %s's VMM has ended", provider.ErrSuspendAborted,
+			req.Instance)
+	}
+
 	// NOT ON A VMM A SUSPENSION MAY NOT RUN ON, whatever its node said (firecracker#6100).
 	if err := p.SuspendReady(ctx); err != nil {
 		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted, err)
