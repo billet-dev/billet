@@ -2120,6 +2120,10 @@ export interface components {
             setup?: components["schemas"]["apiwire.SetupState"] | null;
             /** @description Shares is who its owner shares it with, shown to its owner alone; a person it is shared with sees only their own Role. */
             shares?: components["schemas"]["apiwire.WorkspaceShare"][] | null;
+            /** @description StartWaiting is what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is resuming now. */
+            start_waiting?: string;
+            /** @description StartWaitingSince is when its host began not attempting the resume StartWaiting names. */
+            start_waiting_since?: string;
             /** @description State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed. */
             state: string;
             /** @description Storage says what a destroyed workspace's checkout was settled on: discarded, none ever made, or the discard not performed because its store was acknowledged lost; empty for one not destroyed, or destroyed before it was recorded. */

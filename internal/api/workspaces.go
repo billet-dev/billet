@@ -899,7 +899,9 @@ func (o *WorkspaceOps) request(ctx context.Context, g *webauth.Grant, id string,
 
 // workspaceResponse is ws as its owner is shown it, but for its shares.
 func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
-	return WorkspaceResponse{Role: workspace.BasisOwner, ID: ws.ID, Name: ws.Name, Repository: ws.Repository, Organisation: ws.Organisation,
+	waiting, waitingSince := ws.WaitingStart()
+
+	return WorkspaceResponse{StartWaiting: waiting, StartWaitingSince: stamp(waitingSince), Role: workspace.BasisOwner, ID: ws.ID, Name: ws.Name, Repository: ws.Repository, Organisation: ws.Organisation,
 		Owner: ws.Owner, Golden: ws.GoldenID, State: ws.ShownState(), Storage: ws.DestroyProof.Describe(),
 		Request:     string(ws.Request),
 		RequestedBy: ws.RequestedBy, RequestedAt: stamp(ws.RequestedAt), Branch: ws.Branch,

@@ -105,7 +105,7 @@ func (q *Queries) BumpTierReleases(ctx context.Context, tier string) error {
 
 const countActiveRunnerLeases = `-- name: CountActiveRunnerLeases :one
 SELECT CAST(COUNT(*) AS BIGINT) FROM leases
- WHERE tier = $1 AND phase NOT IN ('capacity','done','failed') AND deregistered = 0
+ WHERE tier = $1 AND phase NOT IN ('done','failed') AND phase <> 'capacity' AND deregistered = 0
 `
 
 // How many runners GitHub could still route a job to, in one tier.
@@ -125,7 +125,7 @@ func (q *Queries) CountActiveRunnerLeases(ctx context.Context, tier string) (int
 
 const countActiveRunnersAt = `-- name: CountActiveRunnersAt :one
 SELECT CAST((SELECT COUNT(*) FROM leases l
-              WHERE l.tier = $1 AND l.phase NOT IN ('capacity','done','failed')
+              WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
                 AND l.deregistered = 0) AS BIGINT) AS active,
        CAST(COALESCE((SELECT r.generation FROM tier_releases r WHERE r.tier = $1), 0) AS BIGINT) AS releases
 `
@@ -485,7 +485,7 @@ SELECT id, tier, node, target_node, macos_slot, chosen_provider, phase, vcpu, me
        bazel_cache, go_cache, npm_cache, held_at, force_release, holder_incarnation,
        failure_reason, disruption, disrupted_at, epoch, run_id, request_id
   FROM leases
- WHERE phase NOT IN ('done','failed','quarantine') AND expires_at <= $1
+ WHERE phase NOT IN ('done','failed') AND phase <> 'quarantine' AND expires_at <= $1
  ORDER BY expires_at
  LIMIT CAST($2 AS BIGINT)
 `
@@ -596,12 +596,13 @@ func (q *Queries) ListExpiredLeases(ctx context.Context, arg ListExpiredLeasesPa
 
 const listLeaseIDsOnNode = `-- name: ListLeaseIDsOnNode :many
 SELECT id FROM leases
- WHERE node = $1
+ WHERE node || '' = CAST($1 AS TEXT)
    AND phase IN ($2, $3, $4, $5, $6)
+   AND phase NOT IN ('done','failed')
 `
 
 type ListLeaseIDsOnNodeParams struct {
-	Node      sql.NullString
+	Node      string
 	Launching string
 	Online    string
 	Busy      string
@@ -610,6 +611,9 @@ type ListLeaseIDsOnNodeParams struct {
 }
 
 // The leases one host is running compute for.
+//
+// `node || ”`, NOT `node`: compared bare, SQLite reads leases_node_idx, every lease
+// the host ever held. The concatenation keeps a NULL node unmatched, as it was.
 func (q *Queries) ListLeaseIDsOnNode(ctx context.Context, arg ListLeaseIDsOnNodeParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listLeaseIDsOnNode,
 		arg.Node,
@@ -647,7 +651,7 @@ SELECT l.id, COALESCE(l.node, l.target_node, '') AS node, l.vcpu, l.memory, l.ti
   FROM leases l
   LEFT JOIN job_history h ON h.lease_id = l.id
  WHERE l.phase NOT IN ('done','failed')
- ORDER BY l.id
+ ORDER BY l.id || ''
  LIMIT CAST($1 AS BIGINT)
 `
 
@@ -707,6 +711,7 @@ const listServiceableRunnerLeaseIDs = `-- name: ListServiceableRunnerLeaseIDs :m
 SELECT leases.id FROM leases
  WHERE leases.tier = $1
    AND leases.phase IN ('launching','online','busy','custody')
+   AND leases.phase NOT IN ('done','failed')
    AND NOT EXISTS (SELECT 1 FROM pool_runners
                     WHERE pool_runners.lease_id = leases.id
                       AND pool_runners.status IN ('retiring','retired'))

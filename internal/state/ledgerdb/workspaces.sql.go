@@ -42,6 +42,21 @@ func (q *Queries) ClearWorkspaceIdleWarning(ctx context.Context, id string) erro
 	return err
 }
 
+const clearWorkspaceStartWaiting = `-- name: ClearWorkspaceStartWaiting :execrows
+UPDATE workspaces SET start_waiting = '', start_waiting_since = ''
+ WHERE id = $1 AND (start_waiting <> '' OR start_waiting_since <> '')
+`
+
+// A workspace's start waits on nothing: written in the transaction that begins a resume or a
+// recovery, or that records its start running (#1687's follow-up).
+func (q *Queries) ClearWorkspaceStartWaiting(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearWorkspaceStartWaiting, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const completeWorkspaceGeneration = `-- name: CompleteWorkspaceGeneration :execrows
 UPDATE workspace_generations
    SET fingerprint = $1, record_digest = $2, state_digest = $3,
@@ -718,7 +733,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id
@@ -782,6 +798,8 @@ func (q *Queries) ListOpenWorkspaces(ctx context.Context) ([]Workspace, error) {
 			&i.SuspendHolders,
 			&i.SuspendEndedHolders,
 			&i.RecoveredAt,
+			&i.StartWaiting,
+			&i.StartWaitingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -1083,7 +1101,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -1153,6 +1172,8 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.SuspendHolders,
 			&i.SuspendEndedHolders,
 			&i.RecoveredAt,
+			&i.StartWaiting,
+			&i.StartWaitingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -1229,7 +1250,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0 AND conversation = $2 AND conversation <> ''
    AND (CAST($3 AS BIGINT) = 0 OR conversation_home <> '')
@@ -1303,6 +1325,8 @@ func (q *Queries) ListWorkspacesOfConversation(ctx context.Context, arg ListWork
 			&i.SuspendHolders,
 			&i.SuspendEndedHolders,
 			&i.RecoveredAt,
+			&i.StartWaiting,
+			&i.StartWaitingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -1324,7 +1348,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0
    AND (CAST($2 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -1397,6 +1422,8 @@ func (q *Queries) ListWorkspacesOfOwner(ctx context.Context, arg ListWorkspacesO
 			&i.SuspendHolders,
 			&i.SuspendEndedHolders,
 			&i.RecoveredAt,
+			&i.StartWaiting,
+			&i.StartWaitingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -1476,7 +1503,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces WHERE id = $1
 `
 
@@ -1530,6 +1558,8 @@ func (q *Queries) ReadWorkspace(ctx context.Context, id string) (Workspace, erro
 		&i.SuspendHolders,
 		&i.SuspendEndedHolders,
 		&i.RecoveredAt,
+		&i.StartWaiting,
+		&i.StartWaitingSince,
 	)
 	return i, err
 }
@@ -2043,6 +2073,39 @@ type SetWorkspaceSecretsRefusalParams struct {
 // epoch, and it is written only when it changes.
 func (q *Queries) SetWorkspaceSecretsRefusal(ctx context.Context, arg SetWorkspaceSecretsRefusalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setWorkspaceSecretsRefusal, arg.SecretsRefusal, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setWorkspaceStartWaiting = `-- name: SetWorkspaceStartWaiting :execrows
+UPDATE workspaces SET start_waiting = $1,
+       start_waiting_since = CASE WHEN start_waiting_since = '' THEN $2
+                                  ELSE start_waiting_since END
+ WHERE id = $3 AND current_compute = $4 AND state = 'resuming'
+   AND (start_waiting <> $1 OR start_waiting_since = '')
+`
+
+type SetWorkspaceStartWaitingParams struct {
+	StartWaiting      string
+	StartWaitingSince string
+	ID                string
+	CurrentCompute    string
+}
+
+// Why a resume its host keeps not attempting waits, and since when, for the workspace's current
+// compute while it resumes (#1687's follow-up). An observation, which decides no transition, so it
+// does not move the epoch.
+// A note already there keeps its time: a restarted controller or node begins its run again, and the
+// resume has waited since the first.
+func (q *Queries) SetWorkspaceStartWaiting(ctx context.Context, arg SetWorkspaceStartWaitingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setWorkspaceStartWaiting,
+		arg.StartWaiting,
+		arg.StartWaitingSince,
+		arg.ID,
+		arg.CurrentCompute,
+	)
 	if err != nil {
 		return 0, err
 	}

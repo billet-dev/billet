@@ -181,6 +181,16 @@ type mountsInVMM struct {
 	mounted bool
 	dir     string
 	before  []string
+	// unproved names each call whose proof of the VMM's identity accepted a process that is not
+	// the jail's VMM: this test process, whose command line names no jail (#1687).
+	unproved []string
+}
+
+// proves records, for call, whether is refuses this test process, which no jail's VMM is.
+func (m *mountsInVMM) proves(call string, is vmmIdentity) {
+	if is == nil || is(os.Getpid()) == nil {
+		m.unproved = append(m.unproved, call)
+	}
 }
 
 // entries names what dir holds.
@@ -214,9 +224,11 @@ func (m *mountsInVMM) leave() {
 	m.mounted = false
 }
 
-func (m *mountsInVMM) mount(pid int, device, target string, uid, gid int) error {
+func (m *mountsInVMM) mount(pid int, is vmmIdentity, device, target string, uid, gid int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.proves("mount", is)
 
 	m.calls = append(m.calls, fmt.Sprintf("mount %d %s %s %d:%d", pid, device, target, uid, gid))
 
@@ -231,9 +243,11 @@ func (m *mountsInVMM) mount(pid int, device, target string, uid, gid int) error 
 	return nil
 }
 
-func (m *mountsInVMM) unmount(pid int, target string) error {
+func (m *mountsInVMM) unmount(pid int, is vmmIdentity, target string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.proves("unmount", is)
 
 	m.calls = append(m.calls, fmt.Sprintf("unmount %d %s", pid, target))
 
@@ -368,12 +382,16 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 	root := h.p.jailFor(theInstance).root()
 	nowhere := filepath.Join(t.TempDir(), "not-the-vmm")
 	h.p.vmmProcess = func(jail) (int, error) { return theVMMPID, nil }
-	h.p.vmmRoot = func(pid int) string {
+	h.p.vmmRoot = func(pid int, is vmmIdentity) (string, func(), error) {
+		mounts.mu.Lock()
+		mounts.proves("view", is)
+		mounts.mu.Unlock()
+
 		if pid == theVMMPID && mounts.isMounted() {
-			return root
+			return root, func() {}, nil
 		}
 
-		return nowhere
+		return nowhere, func() {}, nil
 	}
 
 	// WHAT THE VMM WRITES WITH ITS SCRATCH UNMOUNTED IS NOT ON THE SCRATCH: it is taken away, as

@@ -969,6 +969,13 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return err
 	}
 
+	// A RESUME ITS HOST KEEPS NOT ATTEMPTING WAITS ITS TURN BEFORE ANYTHING IS PREPARED FOR IT
+	// (#1687's follow-up): its key, its token, its secrets and its home are each asked only for an
+	// ask that is sent.
+	if ws.State == workspace.StateResuming && c.StartHeld(cmp) {
+		return nil
+	}
+
 	network, refused, err := c.startNetwork(ctx, ws)
 	if err != nil {
 		return err
