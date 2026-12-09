@@ -400,3 +400,96 @@ func TestASubtreeWithoutSwapAccountingIsAdmittedOnlyWithoutSwap(t *testing.T) {
 		}
 	}
 }
+
+// A NAMESPACE'S ROOT HOLDING PROCESSES IS VACATED BEFORE IT IS DELEGATED: a cgroup with a process
+// of its own, as a MicroVM's mount root holds the agent, refuses Delegate (EBUSY); Vacate moves
+// the process into a leaf of its own, the cgroup holds none after, and Delegate then succeeds.
+func TestARootHoldingProcessesIsVacatedBeforeItIsDelegated(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which delegates the subtree")
+	}
+
+	ns := filepath.Join(mount, uniqueName("billet-test-"))
+	if err := os.Mkdir(ns, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cg, err := os.Open(ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = cg.Close() }()
+
+	sleeper := exec.CommandContext(t.Context(), "/bin/sleep", "60")
+	sleeper.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd())}
+
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = sleeper.Process.Kill() //nolint:errcheck // a sleeper already gone has nothing to kill
+		_ = sleeper.Wait() //nolint:errcheck // killed; its status is the kill's
+		removeSubtree(filepath.Join(ns, "browser"))
+
+		for _, d := range []string{filepath.Join(ns, "agent"), ns} {
+			_ = os.Remove(d)
+		}
+	})
+
+	if _, err := Delegate(ns, "browser", engineUID, engineGID, limits); !errors.Is(err, ErrNotDelegable) || !errors.Is(err, syscall.EBUSY) {
+		t.Fatalf("a cgroup holding a process was delegated: %v, want ErrNotDelegable for EBUSY", err)
+	}
+
+	if err := Vacate(ns, "agent"); err != nil {
+		t.Fatal(err)
+	}
+
+	if procs := strings.Fields(readFile(t, filepath.Join(ns, "cgroup.procs"))); len(procs) != 0 {
+		t.Errorf("the vacated cgroup still holds %v", procs)
+	}
+
+	if procs := strings.Fields(readFile(t, filepath.Join(ns, "agent", "cgroup.procs"))); len(procs) != 1 || procs[0] != strconv.Itoa(sleeper.Process.Pid) {
+		t.Errorf("the agent's leaf holds %v, want the sleeper %d", procs, sleeper.Process.Pid)
+	}
+
+	if _, err := Delegate(ns, "browser", engineUID, engineGID, limits); err != nil {
+		t.Errorf("the vacated cgroup was not delegated: %v", err)
+	}
+}
+
+// THE HIERARCHY'S ROOT IS LEFT AS IT IS: it is exempt from the no-internal-process rule, and its
+// kernel threads cannot be moved, so Vacate makes nothing there and moves nothing.
+func TestTheHierarchysRootIsNotVacated(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root")
+	}
+
+	if _, err := os.Stat(filepath.Join(mount, "cgroup.type")); !errors.Is(err, os.ErrNotExist) {
+		t.Skip("the mount is not the hierarchy's root here")
+	}
+
+	name := uniqueName("billet-never-")
+	if err := Vacate(mount, name); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(mount, name)); !errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(filepath.Join(mount, name))
+		t.Errorf("Vacate made %s at the hierarchy's root: %v", name, err)
+	}
+}
+
+// A MOUNT THAT IS NOT CGROUP V2, OR A NAME THAT IS A PATH, IS REFUSED before anything is moved.
+func TestVacateRefusesWhatIsNotACgroupRoot(t *testing.T) {
+	t.Parallel()
+
+	if err := Vacate(t.TempDir(), "agent"); !errors.Is(err, ErrNotDelegable) {
+		t.Errorf("a directory that is not cgroup v2: %v, want ErrNotDelegable", err)
+	}
+
+	if err := Vacate(mount, "../agent"); !errors.Is(err, ErrNotDelegable) {
+		t.Errorf("a path for a name: %v, want ErrNotDelegable", err)
+	}
+}
