@@ -23,6 +23,7 @@ export const groups: { title: string; items: Item[] }[] = [
       { href: "/jobs", label: "Jobs", current: (p) => under("/jobs")(p) && !under("/jobs/stats")(p) },
       { href: "/jobs/stats", label: "Statistics", current: under("/jobs/stats") },
       { href: "/alerts", label: "Alerts", current: under("/alerts") },
+      { href: "/logs", label: "Logs", current: under("/logs") },
     ],
   },
   {

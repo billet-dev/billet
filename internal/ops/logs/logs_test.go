@@ -27,7 +27,7 @@ func TestAQueryIsReadAsAPersonWritesIt(t *testing.T) {
 		`--flag-looking`:           {nil, []string{"-flag-looking"}},
 		`""`:                       {nil, nil},
 	} {
-		must, mustNot, err := ParseQuery(query)
+		must, mustNot, err := state.ParseLogQuery(query)
 		if err != nil {
 			t.Errorf("%q: %v", query, err)
 
@@ -38,7 +38,7 @@ func TestAQueryIsReadAsAPersonWritesIt(t *testing.T) {
 		}
 	}
 
-	if _, _, err := ParseQuery(`"unclosed`); !errors.Is(err, state.ErrLogQuery) {
+	if _, _, err := state.ParseLogQuery(`"unclosed`); !errors.Is(err, state.ErrLogQuery) {
 		t.Errorf("an unclosed quote: %v", err)
 	}
 }

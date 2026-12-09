@@ -110,7 +110,7 @@ func cmdSearch(ctx context.Context, env cli.Env, args []string) error {
 		level = &l
 	}
 
-	must, mustNot, err := ParseQuery(query)
+	must, mustNot, err := state.ParseLogQuery(query)
 	if err != nil {
 		return fmt.Errorf("billet logs search: %w", err)
 	}
@@ -203,60 +203,6 @@ func splitQuery(args []string) (string, []string) {
 	}
 
 	return query, rest
-}
-
-// ParseQuery reads a person's query: whitespace separates terms, double quotes make a
-// phrase, and a leading minus excludes. An unclosed quote is refused rather than guessed,
-// because the answer would look like an answer.
-func ParseQuery(query string) ([]string, []string, error) {
-	var must, mustNot []string
-
-	for i := 0; i < len(query); {
-		switch query[i] {
-		case ' ', '\t':
-			i++
-
-			continue
-		}
-
-		exclude := false
-		if query[i] == '-' && i+1 < len(query) && query[i+1] != ' ' {
-			exclude = true
-			i++
-		}
-
-		var term string
-
-		if query[i] == '"' {
-			end := strings.IndexByte(query[i+1:], '"')
-			if end < 0 {
-				return nil, nil, fmt.Errorf("%w: a quote in it is not closed", state.ErrLogQuery)
-			}
-
-			term = query[i+1 : i+1+end]
-			i += end + 2
-		} else {
-			end := strings.IndexAny(query[i:], " \t")
-			if end < 0 {
-				end = len(query) - i
-			}
-
-			term = query[i : i+end]
-			i += end
-		}
-
-		if term == "" {
-			continue
-		}
-
-		if exclude {
-			mustNot = append(mustNot, term)
-		} else {
-			must = append(must, term)
-		}
-	}
-
-	return must, mustNot, nil
 }
 
 // jobCache reads each job's history once: a search meets a job once per line it matched.
@@ -367,7 +313,7 @@ func (s *search) run(ctx context.Context, match string) (Result, error) {
 	var filterErr error
 
 	partial, err := state.SearchLogIndex(ctx, app.LogIndexDir(s.cfg), state.LogSearch{
-		Match: match, Since: s.since, MaxScan: searchMaxScan,
+		Match: match, Since: s.since, MaxScan: searchMaxScan, All: true,
 		Visit: func(h state.LogHit) bool {
 			if h.ReceivedAt.Before(s.since) {
 				return true
