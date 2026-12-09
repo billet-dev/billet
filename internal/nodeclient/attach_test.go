@@ -430,7 +430,7 @@ func TestAClientWithATimeoutStillDialsItsChannel(t *testing.T) {
 
 	_, c := harnessWithCommandTimeout(t, 30*time.Second)
 
-	client := &http.Client{Timeout: time.Minute}
+	client := &http.Client{Transport: &http.Transport{}, Timeout: time.Minute}
 
 	timed, err := nodeclient.New(nodeclient.Options{Base: c.BaseForTest(), Node: "n1", HTTP: client})
 	if err != nil {

@@ -913,7 +913,18 @@ func (l *Listener) Run(ctx context.Context) error {
 		}
 	}()
 
+	// FROM ONE POLL'S ANSWER TO THE NEXT POLL, step by step (#1772): the gap a tier
+	// spends not asking GitHub for its messages, which every tier of the reference
+	// plane spent at least a second in, idle ones too.
+	step := time.Now()
+	// carried names what ran from the last step a pass named to its end, when the pass
+	// ended early or after a message: a session's recovery, or StepCarried.
+	carried := StepCarried
+
 	for {
+		l.stepped(&step, carried)
+		carried = StepCarried
+
 		// A BACKGROUND LAUNCH'S FAILURE IS TREATED AS THE LOOP WOULD TREAT IT HAD THE
 		// LOOP WAITED FOR IT, as a failed reconciliation below is.
 		if err := l.takeLaunchFailure(); err != nil && !cancelledWhileServing(ctx, draining, err) &&
@@ -988,6 +999,8 @@ func (l *Listener) Run(ctx context.Context) error {
 			}
 		}
 
+		l.stepped(&step, StepDrain)
+
 		// BEFORE TOPPING UP, so the number this poll advertises already reflects a
 		// machine that has gone.
 		//
@@ -996,6 +1009,7 @@ func (l *Listener) Run(ctx context.Context) error {
 		// trying to leave, so the drain could never reach zero.
 		if !draining {
 			l.releaseStrandedEscrow(pollCtx)
+			l.stepped(&step, StepStrandedEscrow)
 			if err := l.refreshAdoptedCapacity(pollCtx); err != nil {
 				if cancelledWhileServing(ctx, draining, err) {
 					continue
@@ -1003,6 +1017,7 @@ func (l *Listener) Run(ctx context.Context) error {
 
 				return stopping(ctx, err)
 			}
+			l.stepped(&step, StepAdoptedCapacity)
 		}
 
 		// ASKED EVERY POLL, because a seal arrives from another process and there
@@ -1015,6 +1030,7 @@ func (l *Listener) Run(ctx context.Context) error {
 		// advertisement GitHub still holds, before any poll has carried the
 		// smaller number. The release happens once a poll has landed.
 		quiesced, admissionKnown := l.markAdmission(pollCtx)
+		l.stepped(&step, StepAdmission)
 
 		// ONE CALL SITE, AND DELIBERATELY ONE. A force-destroy is the only
 		// operation that fails a running build, so every additional place it can be
@@ -1031,6 +1047,7 @@ func (l *Listener) Run(ctx context.Context) error {
 		// would leave them with no orderly way out of the state the drain put them
 		// in.
 		l.forceDestroy(pollCtx)
+		l.stepped(&step, StepForceDestroy)
 
 		if !draining {
 			// RECONCILED EVEN WHILE QUIESCED, but to GITHUB'S OWN ASSIGNED COUNT
@@ -1096,6 +1113,7 @@ func (l *Listener) Run(ctx context.Context) error {
 		// A RECOVERY THE DRAIN'S START CUT SHORT RESUMES BEFORE ANY POLL, because
 		// the session in hand is the one it was replacing.
 		if l.recoverCause != nil {
+			carried = StepRecoverSession
 			if stop, rerr := l.recoverOrStop(ctx, pollCtx, draining, l.recoverCause); stop {
 				return rerr
 			}
@@ -1103,8 +1121,11 @@ func (l *Listener) Run(ctx context.Context) error {
 			continue
 		}
 
+		l.stepped(&step, StepReconcilePool)
 		l.reportCapacity(pollCtx, &advertised, "in flight")
+		l.stepped(&step, StepReportCapacity)
 		answer := l.exchange(pollCtx, advertised, !draining)
+		step = time.Now()
 		if answer.beside != nil {
 			if cancelledWhileServing(ctx, draining, answer.beside) || l.drainEnded(pollCtx, draining, answer.beside) {
 				continue
@@ -1142,7 +1163,10 @@ func (l *Listener) Run(ctx context.Context) error {
 			// beside the count before it would call the deployment drained. A
 			// publication that did not land leaves the message unacknowledged, and
 			// GitHub delivers it again.
-			if perr := l.publishCapacity(pollCtx, &advertised, "confirmed"); perr != nil {
+			perr := l.publishCapacity(pollCtx, &advertised, "confirmed")
+			l.stepped(&step, StepPublishCapacity)
+
+			if perr != nil {
 				l.log.Warn("could not report listener capacity", "tier", l.tier, "error", perr)
 
 				if delivered {
@@ -1154,6 +1178,7 @@ func (l *Listener) Run(ctx context.Context) error {
 				}
 			}
 		} else {
+			carried = StepRecoverSession
 			l.reportCapacity(context.WithoutCancel(pollCtx), nil, "ambiguous")
 		}
 
@@ -1182,6 +1207,7 @@ func (l *Listener) Run(ctx context.Context) error {
 			// invariant beginDrain used to provide for free, not because anything
 			// proves it.
 			l.handBackIdleEscrow(pollCtx, draining || (quiesced && admissionKnown))
+			l.stepped(&step, StepHandBackEscrow)
 
 			if l.observed != nil && !l.messageHeld() {
 				if err := l.reconcilePool(pollCtx, l.observed.TotalAssignedJobs); err != nil {
@@ -1204,10 +1230,14 @@ func (l *Listener) Run(ctx context.Context) error {
 			// steady ceiling that nothing backs (steadyAdvertisement), so keeping
 			// escrow up to it would hold idle capacity forever — #116 again. What
 			// is kept is what is committed; a runner buys its own lease at launch.
+			l.stepped(&step, StepIdleReconcilePool)
+
 			if !draining && !quiesced {
 				l.releaseIdleEscrowAbove(pollCtx, l.targetCapacity())
 			}
+			l.stepped(&step, StepReleaseEscrow)
 			l.reportCapacity(pollCtx, nil, "")
+			l.stepped(&step, StepIdleReportCapacity)
 
 			continue
 		}
@@ -1262,8 +1292,9 @@ func (l *Listener) Run(ctx context.Context) error {
 		if !draining && !quiesced {
 			l.releaseIdleEscrowAbove(pollCtx, l.messageCapacityTarget(msg))
 		}
+		l.stepped(&step, StepMessageAdmission)
 
-		handlingBegan := time.Now()
+		handlingBegan := step
 
 		// A KEPT ASSIGNMENT IS DATED WHEN ITS POLL RETURNED, not when handling reached
 		// it: a message whose start waits on a launch can be minutes in handling.
@@ -1271,6 +1302,9 @@ func (l *Listener) Run(ctx context.Context) error {
 
 		handled := l.handle(pollCtx, msg)
 		l.timings.messageHandled(l.tier, time.Since(handlingBegan))
+		// A MESSAGE'S HANDLING IS ITS OWN METRIC'S, and is no step's.
+		step = time.Now()
+		carried = StepAfterMessage
 
 		// AFTER handle, so an assignment in that message kept its backing — and
 		// only if the advertisement THIS poll sent was already the withdrawn one.
@@ -1318,6 +1352,7 @@ func (l *Listener) Run(ctx context.Context) error {
 						continue
 					}
 
+					carried = StepRecoverSession
 					if recovered, stop, rerr := l.recoverUnacknowledged(ctx, pollCtx, draining, err); recovered {
 						if stop {
 							return rerr
@@ -1351,6 +1386,7 @@ func (l *Listener) Run(ctx context.Context) error {
 			// A REFUSED ACKNOWLEDGEMENT IS THIS TIER'S OWN TROUBLE WITH GITHUB, as
 			// a failed poll is: the work is done and GitHub redelivers the message,
 			// so the session is replaced and no other tier stops.
+			carried = StepRecoverSession
 			if recovered, stop, rerr := l.recoverUnacknowledged(ctx, pollCtx, draining, err); recovered {
 				if stop {
 					return rerr

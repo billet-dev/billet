@@ -90,12 +90,16 @@ const (
 	RequestSuspend Request = "suspend"
 	RequestResume  Request = "resume"
 	RequestDestroy Request = "destroy"
+	// RequestRecover is its owner's recovery of a workspace that needs recovery (#1688,
+	// ADR-017's fallback): its VMM started again from a current golden with its old checkout,
+	// its process memory, its old system disk and its suspensions given up.
+	RequestRecover Request = "recover"
 )
 
 // Valid reports whether r is one of the closed vocabulary.
 func (r Request) Valid() bool {
 	switch r {
-	case RequestNone, RequestSuspend, RequestResume, RequestDestroy:
+	case RequestNone, RequestSuspend, RequestResume, RequestDestroy, RequestRecover:
 		return true
 	default:
 		return false
@@ -327,6 +331,9 @@ type Workspace struct {
 	// SuspendEnded those the last suspension ended at its owner's asking, the guest's words, nil
 	// for none (migration 135, #514 (d)).
 	SuspendHolders, SuspendEnded *Holders
+	// RecoveredAt is when its last recovery was begun (migration 138, #1688), empty for one
+	// never recovered: what tells a recovery's start from a first one (Recovering).
+	RecoveredAt string
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal
@@ -726,6 +733,31 @@ type Golden struct {
 	Detail      string
 }
 
+// PinnedImage says the golden's image names one exact generation, `<name>@<generation>`,
+// which every golden of it was built from. An alias (`<name>@verified`, or a bare name)
+// moves as generations are published, so each golden of one was built from the generation
+// it named then, which only that golden's own record says.
+//
+// THE PROVIDER'S OWN RULE (firecracker's isAlias): whatever follows the first `@` names a
+// generation unless it is empty or `verified`.
+func (g *Golden) PinnedImage() bool {
+	_, generation, found := strings.Cut(g.Image, "@")
+
+	return found && generation != "" && generation != "verified"
+}
+
+// FingerprintKey is what hosts' fingerprints for the golden are recorded and read under: its
+// image where it is pinned, which every golden of it shares; else its image and its snapshot,
+// since a host's fingerprint for one golden of an alias is for the generation that golden's
+// record names, which another of the same alias may not (#1781).
+func (g *Golden) FingerprintKey() string {
+	if g.PinnedImage() {
+		return g.Image
+	}
+
+	return g.Image + "#" + g.Snapshot
+}
+
 // GenerationEvidence is what a suspend captured, which the resume carries back and
 // the node compares exactly. Every field is required.
 type GenerationEvidence struct {
@@ -1091,4 +1123,11 @@ func (c GoldenComponents) Read() ([]config.ImageComponent, bool, error) {
 	}
 
 	return slices.Clone(c.list), c.recorded, nil
+}
+
+// Recovering reports whether ws is starting again on its old checkout (#1688): a recovery's
+// start, which is never a fork's, carries no scheduled run's prompt again, and runs no setup of
+// its repository's over a checkout that holds one.
+func (ws *Workspace) Recovering() bool {
+	return ws.State == StateCreating && ws.RecoveredAt != ""
 }

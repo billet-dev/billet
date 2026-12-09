@@ -205,6 +205,22 @@ func (a *Allocator) HoldingLeaseHolds(ctx context.Context) ([]LeaseHold, error) 
 	return slices.DeleteFunc(holds, func(h LeaseHold) bool { return !now.Before(h.Until) }), nil
 }
 
+// LiveLeaseHolds is every hold still holding, less one whose lease the ledger no longer holds:
+// a force operation or a teardown can take a held VM, and its row says nothing until its bound.
+// A LEASE THAT CANNOT BE READ KEEPS ITS HOLD, since a hold left out would read as none.
+func (a *Allocator) LiveLeaseHolds(ctx context.Context) ([]LeaseHold, error) {
+	holds, err := a.HoldingLeaseHolds(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.DeleteFunc(holds, func(h LeaseHold) bool {
+		_, err := a.Lease(ctx, h.LeaseID)
+
+		return errors.Is(err, ErrLeaseNotFound)
+	}), nil
+}
+
 // EndLapsedLeaseHolds writes the end of every hold past its bound, and says how many. A hold whose
 // VM went some other way, by a force operation or a listener's teardown, reaches here and no other
 // end, and this is what lets its row be forgotten.

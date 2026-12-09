@@ -577,7 +577,7 @@ func TestANewControllerMintsEveryRunningWorkspaceAFreshToken(t *testing.T) {
 	ctl, a, wire, access, clock := tokenController(t)
 	runningWorkspace(t, ctl, a)
 
-	next, err := workspacectl.New(a, wire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	next, err := workspacectl.New(a, wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
 		workspacectl.WithWriteAccess(access), workspacectl.WithClock(clock.now))
 	if err != nil {
@@ -609,7 +609,7 @@ func publishedGoldenOf(t *testing.T, ctl *workspacectl.Controller, a *alloc.Allo
 	ctx := t.Context()
 
 	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
-		Scope: repository, RepositoryID: id, Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: repository, RepositoryID: id, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)

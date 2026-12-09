@@ -307,7 +307,7 @@ type redirectRoundTripper struct {
 
 func redirectTo(base string, next http.RoundTripper) http.RoundTripper {
 	if next == nil {
-		next = http.DefaultTransport
+		next = ownTransport
 	}
 
 	return redirectRoundTripper{host: strings.TrimPrefix(base, "http://"), next: next}

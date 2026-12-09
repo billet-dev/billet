@@ -123,7 +123,7 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		return provider.GenerationEvidence{}, err
 	}
 
-	if res.Workspace == nil || res.Browser != "" {
+	if !res.workspacesOwn() {
 		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w: %s", provider.ErrSuspendAborted,
 			provider.ErrNotWorkspace, req.Instance)
 	}
@@ -399,6 +399,12 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 			guestStateWord(report.State), len(report.Holders)+report.HoldersMore)
 		if held := holdersOf(report); !held.Empty() {
 			cause = fmt.Errorf("%w: %w", cause, &provider.HoldersRefused{Holders: held})
+		}
+
+		// AN AGENT THAT DID NOT END IN TIME IS SAID SO (#1682), from the guest's closed set: the
+		// plane asks such a suspension again, once, a little later.
+		if report.State == guestcheckout.Unsettled && report.Why == guestcheckout.WhyAgent {
+			cause = fmt.Errorf("%w: %w", cause, provider.ErrSuspendAgentBusy)
 		}
 
 		return abort(cause)

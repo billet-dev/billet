@@ -77,7 +77,7 @@ func TestAGeneratedLocalConfigServesPlainLoopbackWithoutACA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the request: %v", err)
 	}
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Transport: ownTransport, Timeout: 2 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("a plain-HTTP request to the generated listen address failed: %v", err)

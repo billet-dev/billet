@@ -49,7 +49,7 @@ func (b *taskBackend) CreateAsked(_ context.Context, o api.WorkspaceOwner, repos
 		Name: name, State: workspace.StateCreating}, nil
 }
 
-func (b *taskBackend) ConfirmTask(context.Context, workspace.Workspace, string, bool, string) (api.TaskConfirmed,
+func (b *taskBackend) ConfirmTask(context.Context, workspace.Workspace, string, bool, api.Decider) (api.TaskConfirmed,
 	error,
 ) {
 	b.tmu.Lock()
@@ -60,7 +60,7 @@ func (b *taskBackend) ConfirmTask(context.Context, workspace.Workspace, string, 
 	return api.TaskConfirmed{}, nil
 }
 
-func (b *taskBackend) DiscardTask(context.Context, workspace.Workspace, string, string) (workspace.TaskRequest,
+func (b *taskBackend) DiscardTask(context.Context, workspace.Workspace, string, api.Decider) (workspace.TaskRequest,
 	error,
 ) {
 	return workspace.TaskRequest{}, nil

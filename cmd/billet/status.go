@@ -156,6 +156,8 @@ func cmdStatus(ctx context.Context, env cli.Env, args []string) error {
 	printWorkspaces(ctx, env, a)
 	printOwnAddresses(ctx, env, a, cfg)
 	printImagesWaited(ctx, env, a)
+	printUnplaceableGoldens(ctx, env, a)
+	printGuestDisks(ctx, env, a)
 	printCacheStores(ctx, env, a, now)
 	printComputeBarrier(ctx, env, a)
 	printWireWindow(ctx, env, a)

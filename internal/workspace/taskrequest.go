@@ -58,7 +58,13 @@ type TaskRequest struct {
 	StartRequest string
 	DecidedAt    time.Time
 	DecidedBy    string
-	Detail       string
+	// DecidedByClient and DecidedOwnHand are the grant that decided it (#1656): the client it acted
+	// through (webauth.Grant.Client) and whether it was its owner's own hand, billet's record;
+	// empty for a request not yet decided or decided before billet kept one, which is
+	// could-not-tell.
+	DecidedByClient string
+	DecidedOwnHand  bool
+	Detail          string
 }
 
 // MaxClientName bounds the client's name a request records.

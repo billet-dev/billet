@@ -230,7 +230,7 @@ func TestTheGenerationKeyNeverRendersButOnTheWire(t *testing.T) {
 func TestAGenerationKeyIsMadeOnceAndTheLedgerHoldsItWrappedAlone(t *testing.T) {
 	t.Parallel()
 
-	ctl, a, _, db, ledger := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, _, db, ledger := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}})
 	first, second := runningWorkspace(t, ctl, a), createdWorkspace(t, ctl, a, "second")
 

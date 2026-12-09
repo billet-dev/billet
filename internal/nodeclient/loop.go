@@ -211,7 +211,11 @@ type LoopOptions struct {
 	// GuestContract is the guest contract this node's build boots a Firecracker guest image
 	// by, or empty for a node of another backend (#1555). See Registration.
 	GuestContract string
-	ReadMemory    func() (nodeapi.MemoryReportRequest, bool)
+	// ReadGuestDisks judges the guest-disks rules this node's host's udev reads (#1761),
+	// afresh for every registration and every turn of the poll loop, which registers again
+	// when the answer is not the one last said; nil says nothing.
+	ReadGuestDisks func() config.GuestDisks
+	ReadMemory     func() (nodeapi.MemoryReportRequest, bool)
 	// MemoryEvery is how often a guarded node reports its memory.
 	MemoryEvery time.Duration
 	// ReadUpgradeClaim reads what claims this node's host's upgrade root (#1256),
@@ -363,6 +367,8 @@ func (o LoopOptions) registration() Registration {
 		// AND THE GUEST CONTRACT, said on every registration at a wire that records it,
 		// which the plane overwrites with whatever the host last said (#1555).
 		GuestContract: o.GuestContract,
+		// AND THE GUEST DISKS, judged for this registration (#1761).
+		GuestDisks: o.guestDisks(),
 		// AND THE PATH, on every re-registration for the same reason: the control
 		// plane overwrites it with whatever the host last said, so a reconnect that
 		// omitted it would take the path out of the sweep.
@@ -375,6 +381,16 @@ func (o LoopOptions) registration() Registration {
 	reg.Images, reg.ImagesKnown = o.images.get()
 
 	return reg
+}
+
+// guestDisks is what this node finds of its host's guest-disks rules now, empty when it
+// judges none.
+func (o LoopOptions) guestDisks() config.GuestDisks {
+	if o.ReadGuestDisks == nil {
+		return ""
+	}
+
+	return o.ReadGuestDisks()
 }
 
 // workspaceCapability is what a registration says of workspaces: what this process has
@@ -1899,7 +1915,11 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// AND A GUEST CONTRACT NOT YET SAID AT A WIRE THAT RECORDS IT (#1555): a first
 		// registration knows no wire and says none, and the reap reads a node that has not
 		// said as could-not-tell, so this one says it once the plane is known to take it.
-		if gained.Load() || imagesGained.Load() || (!draining && c.GuestContractUnsaid()) {
+		// AND THE GUEST DISKS, judged again every turn (#1761), for the same reason and for a
+		// rule a converge installs or a rollout leaves behind while the node runs: placement
+		// gives an untrusted runner only to a host whose last registration said they hold.
+		if gained.Load() || imagesGained.Load() ||
+			(!draining && (c.GuestContractUnsaid() || c.GuestDisksUnsaid(opts.guestDisks()))) {
 			gainFound()
 
 			idle := len(launches.inFlight()) == 0 && len(destroys.held()) == 0
@@ -2574,6 +2594,12 @@ func execute(
 			// would refuse the whole answer, and hears how many held the home in its error.
 			if out.Workspace != nil && negotiated < nodeapi.VersionSuspendHolders {
 				out.Workspace.Holders, out.Workspace.EndedHolders = nil, nil
+			}
+
+			// WHY A SUSPEND WAS REFUSED ONLY ON THE WIRE THAT CARRIES IT (#1682): a plane below it
+			// would refuse the whole answer, and reads the abort it also is, asking nothing again.
+			if out.Workspace != nil && negotiated < nodeapi.VersionSuspendAgentBusy {
+				out.Workspace.AbortedFor = ""
 			}
 
 			// WHAT A BUILD'S RESOLVER REFUSED, ONLY ON THE WIRE THAT CARRIES IT (#1513): a plane

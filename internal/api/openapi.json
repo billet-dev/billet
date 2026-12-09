@@ -77,6 +77,10 @@
           "condition": {
             "type": "string"
           },
+          "held_until": {
+            "description": "HeldUntil is when the hold of the job's failed VM ends (its tier's debug.hold_on_failure), RFC 3339 in UTC, on a tier that opens a terminal in a browser (debug.ssh), so the person who triggered its run can open one in it meanwhile; empty for a VM not held, or held on a tier that offers its operator alone a terminal. Whether this person may open one is the terminal's own to say.",
+            "type": "string"
+          },
           "lease": {
             "type": "string"
           },
@@ -93,6 +97,7 @@
         "required": [
           "at",
           "condition",
+          "held_until",
           "lease",
           "rule",
           "settled_at",
@@ -1197,6 +1202,28 @@
         "additionalProperties": false,
         "description": "JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the workflows that ran longest, over the jobs that started in a window. Every figure is over the jobs the caller may see and nothing else; a job that started in the window but whose wait or run is not recorded is counted in Jobs and left out of that figure.",
         "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api.StatsBefore"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Before is the window just before this one, null unless the request asked to compare."
+          },
+          "histogram_edges_ms": {
+            "description": "HistogramEdgesMillis are where every tier's histograms divide: a histogram has one bucket more than its edges, the first below the first edge, the last from the last on.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "partial": {
             "description": "Partial says the window held more jobs than one read takes, so its oldest are left out of every figure.",
             "type": "boolean"
@@ -1232,6 +1259,8 @@
           }
         },
         "required": [
+          "before",
+          "histogram_edges_ms",
           "partial",
           "since",
           "slowest_workflows",
@@ -1399,6 +1428,109 @@
         ],
         "type": "object"
       },
+      "api.JobTrends": {
+        "additionalProperties": false,
+        "description": "JobTrends is how the jobs the caller may see that started in a window went over it, bucket by bucket: each bucket's jobs by GitHub's result, and how long they waited and ran at p50 and p90, counted from the statistics' own read of the window, so the two say the same of it.",
+        "properties": {
+          "bucket_ms": {
+            "description": "BucketMillis is each bucket's length; the first starts at Since.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/api.TrendBucket"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "partial": {
+            "description": "Partial says the window held more jobs than one read takes, so its oldest are left out.",
+            "type": "boolean"
+          },
+          "since": {
+            "type": "string"
+          },
+          "total": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/api.TrendBucket"
+              }
+            ],
+            "description": "Total is the whole window, as one bucket starting at Since."
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC, the moment the read was made, shared with the statistics for a minute.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bucket_ms",
+          "buckets",
+          "partial",
+          "since",
+          "total",
+          "until",
+          "window"
+        ],
+        "type": "object"
+      },
+      "api.JobUsageSeries": {
+        "additionalProperties": false,
+        "description": "JobUsageSeries is what one job's host measured it use over its run, sample by sample, as the job's usage report carried it. Every column but memory is cumulative from the first sample, so a rate is the difference of two points and a thinned series loses resolution but never a total.",
+        "properties": {
+          "interval_ms": {
+            "description": "IntervalMillis is how often the host sampled the job, and Samples how many samples the series holds before it was thinned to Points.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/api.UsagePoint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "samples": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "started_at": {
+            "description": "StartedAt is the first sample's time on the host's clock, RFC 3339 in UTC; empty without a series.",
+            "type": "string"
+          },
+          "unavailable": {
+            "description": "Unavailable is why there is no series (no usage report yet, a report that came without one, or one retired past the deployment's retention), and empty when there is one.",
+            "type": "string"
+          },
+          "unmeasured": {
+            "description": "Unmeasured names the groups the host could not read (cpu, memory, io, net, and others), whose columns are zero for that reason, never measured as zero.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "interval_ms",
+          "points",
+          "samples",
+          "started_at",
+          "unavailable",
+          "unmeasured"
+        ],
+        "type": "object"
+      },
       "api.KeepAliveProbeBody": {
         "additionalProperties": false,
         "description": "KeepAliveProbeBody is a signed-in probe: a page and two CSS selectors, each of which only one of the two states shows. An answer needs one of them present and the other absent; anything else is unknown, which is tried again and never told.",
@@ -1517,6 +1649,111 @@
         "required": [
           "first",
           "last"
+        ],
+        "type": "object"
+      },
+      "api.LogSearch": {
+        "additionalProperties": false,
+        "description": "LogSearch is what a search of the logs of the jobs the caller may see found: the lines that matched, newest first, each with the text its node gave back or why there is none. Every count is over the jobs the caller may see and nothing else.",
+        "properties": {
+          "at_least": {
+            "type": "boolean"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/api.LogSearchLine"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "matches": {
+            "description": "Matches counts the lines that matched, past those answered; AtLeast says the search stopped counting at its bound. Partial says the search may have missed lines: the window held more of the deployment's jobs than one read takes (as the statistics say it, the deployment's), or the search matched as many of their rows as one search reads, or ran out of its time, or the index holds no day as early as the window's start.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "notice": {
+            "type": "string"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "since": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends: the jobs searched are those the caller may see that started in it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at_least",
+          "lines",
+          "matches",
+          "notice",
+          "partial",
+          "since",
+          "until",
+          "window"
+        ],
+        "type": "object"
+      },
+      "api.LogSearchLine": {
+        "additionalProperties": false,
+        "description": "LogSearchLine is one matching line: WHAT THE JOB WROTE, as Text, or why it is not read (Unread: node_away, its node cannot be asked now; not_held, its node no longer keeps the job's log; unreadable; not_in_time, the search's time to read text ran out), and whose it is. The step's name is the runner's, which the job could have written.",
+        "properties": {
+          "job": {
+            "type": "string"
+          },
+          "lease": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "received_at": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "step": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "step_name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "string"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job",
+          "lease",
+          "level",
+          "line",
+          "received_at",
+          "repository",
+          "step",
+          "step_name",
+          "text",
+          "unread",
+          "workflow"
         ],
         "type": "object"
       },
@@ -2027,6 +2264,38 @@
         ],
         "type": "object"
       },
+      "api.StatsBefore": {
+        "additionalProperties": false,
+        "description": "StatsBefore is the window just before a statistics answer's, over the same jobs the caller may see and asked for. Since and Until are its own ends, empty where it was not read (this window partial, the one before unreadable or not in time): it is read apart, within a minute of the window it is before. Tiers are its tiers' figures, as the answer's, given only when State is compared. The state is the deployment's, as Partial is: whether it recorded any job before the window before began, or held more than one read takes in either window, says nothing of any one repository.",
+        "properties": {
+          "since": {
+            "type": "string"
+          },
+          "state": {
+            "description": "State is compared, partial, unrecorded, unreadable or not_in_time.",
+            "type": "string"
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/components/schemas/api.TierStats"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "state",
+          "tiers",
+          "until"
+        ],
+        "type": "object"
+      },
       "api.TierStats": {
         "additionalProperties": false,
         "description": "TierStats is one tier's figures.",
@@ -2058,6 +2327,16 @@
             ],
             "description": "Run is from a job's start to GitHub's result reaching billet."
           },
+          "run_histogram": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "tier": {
             "type": "string"
           },
@@ -2083,6 +2362,17 @@
               }
             ],
             "description": "Wait is from GitHub queueing a job to its start, over the jobs with both recorded; GitHub's clock and billet's meet there, so a wait can be a little below zero."
+          },
+          "wait_histogram": {
+            "description": "WaitHistogram and RunHistogram count the jobs of Wait and Run by the answer's histogram edges: each sums to that measure's count.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2090,10 +2380,146 @@
           "cpu_used",
           "jobs",
           "run",
+          "run_histogram",
           "tier",
           "vcpu_hours",
           "vcpu_jobs",
-          "wait"
+          "wait",
+          "wait_histogram"
+        ],
+        "type": "object"
+      },
+      "api.TrendBucket": {
+        "additionalProperties": false,
+        "description": "TrendBucket is the jobs that started in one stretch of a window. Succeeded, Failed and Cancelled are GitHub's results; Other is a job with any other result, or none yet. A percentile is null where no job of the bucket recorded that figure, never a zero.",
+        "properties": {
+          "cancelled": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "other": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_p50_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_p90_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "start": {
+            "type": "string"
+          },
+          "succeeded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait_p50_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wait_p90_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "cancelled",
+          "failed",
+          "jobs",
+          "other",
+          "run_p50_ms",
+          "run_p90_ms",
+          "start",
+          "succeeded",
+          "wait_p50_ms",
+          "wait_p90_ms"
+        ],
+        "type": "object"
+      },
+      "api.UsagePoint": {
+        "additionalProperties": false,
+        "description": "UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone.",
+        "properties": {
+          "cpu_us": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "disk_read_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "disk_write_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gap": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "net_rx_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "net_tx_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "offset_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cpu_us",
+          "disk_read_bytes",
+          "disk_write_bytes",
+          "gap",
+          "memory_bytes",
+          "net_rx_bytes",
+          "net_tx_bytes",
+          "offset_ms"
         ],
         "type": "object"
       },
@@ -2687,6 +3113,39 @@
         ],
         "type": "object"
       },
+      "apiwire.ScheduleAttribution": {
+        "additionalProperties": false,
+        "description": "ScheduleAttribution is billet's record of a grant that acted on a schedule (#1656). Recorded false is a schedule written before billet kept one: could-not-tell, its client and own hand absent, never a grant that was not its owner's own hand.",
+        "properties": {
+          "client": {
+            "description": "Client is the client the grant acted through: a billet-minted token's client id (billet-cli for billet's own command line), session for a browser session, or issuer for an issuer's bearer token.",
+            "type": "string"
+          },
+          "description": {
+            "description": "Description is the record in words: \"through billet's command line, your own hand\".",
+            "type": "string"
+          },
+          "own_hand": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "OwnHand says the grant was its person's own hand: a browser session or billet's command line."
+          },
+          "recorded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "description",
+          "recorded"
+        ],
+        "type": "object"
+      },
       "apiwire.ScheduleEdit": {
         "additionalProperties": false,
         "description": "ScheduleEdit changes a schedule: each member given replaces the schedule's, each absent keeps it. Paused pauses or resumes it.",
@@ -2855,6 +3314,9 @@
           "agent": {
             "type": "string"
           },
+          "changed_by": {
+            "$ref": "#/components/schemas/apiwire.ScheduleAttribution"
+          },
           "confirmation": {
             "description": "Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623).",
             "type": "string"
@@ -2885,6 +3347,14 @@
           "keep_hours": {
             "format": "int64",
             "type": "integer"
+          },
+          "made_by": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/apiwire.ScheduleAttribution"
+              }
+            ],
+            "description": "MadeBy and ChangedBy are billet's record of the grants that made the schedule and last changed it (#1656), shown labelled as billet's record."
           },
           "name": {
             "type": "string"
@@ -2931,10 +3401,12 @@
         },
         "required": [
           "agent",
+          "changed_by",
           "created_at",
           "description",
           "end",
           "id",
+          "made_by",
           "name",
           "paused",
           "permission_mode",
@@ -3325,6 +3797,10 @@
               "$ref": "#/components/schemas/apiwire.PreviewURL"
             },
             "type": "array"
+          },
+          "recovered_at": {
+            "description": "RecoveredAt is when its last recovery was begun (#1688), empty for one never recovered: one started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up, and, restored from the base golden, its repository's setup not run over the checkout it kept.",
+            "type": "string"
           },
           "recovery": {
             "description": "Recovery says why a workspace needs recovery, which only an operator gives it.",
@@ -8126,6 +8602,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "before: the same figures over the window just before this one, where they compare",
+            "in": "query",
+            "name": "compare",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -8191,6 +8676,112 @@
           }
         },
         "summary": "How long the jobs the caller may see waited and ran, tier by tier, and the slowest workflows, over the jobs that started in a window"
+      }
+    },
+    "/api/v1/jobs/trends": {
+      "get": {
+        "operationId": "getJobTrends",
+        "parameters": [
+          {
+            "description": "the jobs that started in the last 24h, 7d or 30d; default 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this tier",
+            "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "before: the same figures over the window just before this one, where they compare",
+            "in": "query",
+            "name": "compare",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobTrends"
+                }
+              }
+            },
+            "description": "How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90"
       }
     },
     "/api/v1/jobs/{lease}": {
@@ -8593,6 +9184,220 @@
           }
         },
         "summary": "Whether you may open a terminal in a running job's VM now, as the person who triggered its run, and where"
+      }
+    },
+    "/api/v1/jobs/{lease}/usage": {
+      "get": {
+        "operationId": "getJobUsage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobUsageSeries"
+                }
+              }
+            },
+            "description": "What one job's host measured it use over its run, sample by sample, thinned to a bounded number of points with every total kept"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "What one job's host measured it use over its run, sample by sample, thinned to a bounded number of points with every total kept"
+      }
+    },
+    "/api/v1/logs/search": {
+      "get": {
+        "operationId": "searchJobLogs",
+        "parameters": [
+          {
+            "description": "the terms a line must hold, a phrase in double quotes, a term to exclude after a minus; each at least three characters",
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the jobs that started in the last 24h (default) or 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only lines read as error, warning or other",
+            "in": "query",
+            "name": "level",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "how many lines to answer, 1 to 100; default 50",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.LogSearch"
+                }
+              }
+            },
+            "description": "The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it"
       }
     },
     "/api/v1/schedules": {
@@ -10774,6 +11579,114 @@
           }
         },
         "summary": "Record a fork of one of the caller's running workspaces"
+      }
+    },
+    "/api/v1/workspaces/{id}/recover": {
+      "post": {
+        "operationId": "recoverWorkspace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.WorkspaceResponse"
+                }
+              }
+            },
+            "description": "Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up"
       }
     },
     "/api/v1/workspaces/{id}/resume": {

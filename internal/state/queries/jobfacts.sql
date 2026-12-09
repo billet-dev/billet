@@ -87,3 +87,12 @@ SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
    AND (s.lease_id IS NOT NULL OR g.lease_id IS NOT NULL)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: EarliestJobStart :one
+-- The earliest start any job's history records, '' when it records none: the
+-- statistics compare a window with the one before it only where the ledger was
+-- recording then, since a deployment younger than that window saw none of its
+-- jobs. Served by job_history_started_idx.
+SELECT CAST(COALESCE(MIN(started_at), '') AS TEXT) AS started_at
+  FROM job_history
+ WHERE started_at IS NOT NULL AND started_at <> '';

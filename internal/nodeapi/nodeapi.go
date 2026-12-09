@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 103
+	Version = 107
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1366,7 +1366,60 @@ const (
 	// (alloc.RefScopedCachesWireVersion, Runner.Launch): REFUSED below it. MinVersion does
 	// not move.
 	VersionRefQuota = 103
+
+	// VersionSuspendAgentBusy is the version from which an aborted suspend's answer says its
+	// guest refused it because the coding agent did not end within its bound
+	// (WorkspaceResult.AbortedFor, AbortedForAgent, #1682), which the plane asks again once, a
+	// little later, since an agent whose start had just finished ends by then.
+	//
+	// REPORTED, NOT REFUSED: a node says it only to a plane at it, since a plane below it would
+	// refuse the whole answer, and below it the plane reads the abort it also is and asks
+	// nothing again, as before. MinVersion does not move.
+	VersionSuspendAgentBusy = 104
+
+	// VersionGoldenFingerprint is the version from which a node_fingerprint command may name a
+	// golden (WorkspaceCommand.Snapshot and Golden, #1781): the node fingerprints the exact
+	// generation that golden's compatibility record names, its published copy here or the one its
+	// store shares, held to the evidence first, never the image the command names. What a golden
+	// of an alias image (`<name>@verified`) needs, since the alias moves and a host's fingerprint
+	// is for one generation's guest kernel.
+	//
+	// GATED BY THE PLANE: it asks a golden of an alias image only of a node at it, since a node
+	// below it would fingerprint the alias, which names no generation, and fail every pass. A
+	// pinned image is asked as before, of any node. MinVersion does not move.
+	VersionGoldenFingerprint = 105
+
+	// VersionGuestDisks is the version from which a registration says what its node found of
+	// the guest-disks rules its host's udev reads (RegisterRequest.GuestDisks, #1761): whether
+	// they are the ones its billet ships, which keep every disk it hands a guest from the
+	// host's own probe. A Firecracker node judges them afresh at each registration; any other
+	// says not_applicable.
+	//
+	// REFUSED AT PLACEMENT for a node at it: the plane places an untrusted tier's runner on a
+	// Firecracker host at it only where the rules hold, and a host that did not say, or said
+	// anything else, takes none. A node below it says nothing and is not judged: it takes
+	// untrusted work as before until it registers at it, which `billet status` names, since
+	// refusing silence would stop every untrusted job of a fleet for a plane-first rollout's
+	// length. A node says it only to a plane it has already negotiated this version with, as
+	// it says its guest contract, since an older plane's strict decoder refuses the field and
+	// so the node; a first registration says none, and the node registers again once its
+	// plane's wire is known. MinVersion does not move.
+	VersionGuestDisks = 106
+
+	// VersionDiscardKeepVolume is the version from which a workspace's discard may keep its
+	// checkout (WorkspaceCommand.KeepVolume, #1688): its generations named alone are
+	// discarded, a recovery's, before the workspace starts again on that checkout.
+	//
+	// REFUSED BELOW IT: a node decodes a command leniently, so one below would drop the field
+	// unread and discard the checkout the recovery keeps; the plane sends one only to a
+	// process at it (nodeplane's floor, and the controller's own check). MinVersion does not
+	// move.
+	VersionDiscardKeepVolume = 107
 )
+
+// AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
+// within its bound (#1682): the one reason WorkspaceResult.AbortedFor names.
+const AbortedForAgent = "agent"
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
 // enough that a claim an operator's resume released stops refusing a retry within
@@ -1541,9 +1594,13 @@ type RegisterRequest struct {
 	// GuestContract is the guest contract the node's build boots a Firecracker guest image
 	// by (VersionGuestContract), or empty for a node that is not a Firecracker one or does
 	// not say.
-	GuestContract string              `json:"guest_contract,omitempty"`
-	Node          string              `json:"node"`
-	Provider      config.ProviderKind `json:"provider"`
+	GuestContract string `json:"guest_contract,omitempty"`
+	// GuestDisks is what the node found of the guest-disks rules its host's udev reads
+	// (VersionGuestDisks), one of config.GuestDisks's states, or empty for a node that does
+	// not say.
+	GuestDisks config.GuestDisks   `json:"guest_disks,omitempty"`
+	Node       string              `json:"node"`
+	Provider   config.ProviderKind `json:"provider"`
 	// GuestOS is what this host can boot. Placement already checks it at Bind;
 	// sending it lets the server refuse an obviously wrong pairing at
 	// registration instead of at the first launch.

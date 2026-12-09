@@ -24,6 +24,9 @@ type nodeRow struct {
 	wire int
 	// architectures are what the host reported it launches, or none.
 	architectures []config.Arch
+	// guestDisks is what the host's newest registration said of its guest-disks rules
+	// (#1761), empty where it did not say.
+	guestDisks config.GuestDisks
 	// backend is what the host's backend said it can launch, nil where it said nothing.
 	// Behind a pointer because placement ranges over rows by value, and a row past 128
 	// bytes is one gocritic's rangeValCopy refuses at every such loop.
@@ -119,6 +122,25 @@ const TartVerifiedWireVersion = 41
 // DockerVerifiedWireVersion is the oldest wire a Docker host reads `<name>@verified`
 // on, mirrored from nodeapi.VersionDockerVerified for the same reason (ADR-037).
 const DockerVerifiedWireVersion = 53
+
+// GuestDisksWireVersion is the oldest wire a node says what it found of its host's
+// guest-disks rules on, mirrored from nodeapi.VersionGuestDisks for the same reason (#1761):
+// a Firecracker host at it is placed an untrusted tier's runner only while it said they
+// hold, and one below it is not judged.
+const GuestDisksWireVersion = 106
+
+// refusesUntrusted reports whether a host may not be placed this tier's runner for its
+// guest-disks rules (#1761): an untrusted tier, on a Firecracker host at
+// GuestDisksWireVersion whose newest registration did not say its rules hold. Its udev would
+// otherwise read what a guest writes to the disks the node hands it, link them under names
+// the guest chose and hand them to LVM and md. Could-not-tell refuses, as unread and not said
+// do. A host below that wire cannot say, and is not judged: refusing its silence would stop
+// every untrusted job of a fleet for the length of a plane-first rollout, so `billet status`
+// names it instead. Only a Firecracker host hands guests host block devices.
+func (n nodeRow) refusesUntrusted(t config.Tier) bool {
+	return t.Trust.Effective() == config.WorkloadUntrusted && n.provider == config.ProviderFirecracker &&
+		n.wire >= GuestDisksWireVersion && n.guestDisks != config.GuestDisksHolds
+}
 
 // guestWireFloor is the oldest wire a host can start the tier's guest on at all,
 // which no report asks what the tier would have without.
@@ -253,6 +275,13 @@ func (a *Allocator) eligibleFrom(rows []nodeRow, t config.Tier, minWire int) []n
 			continue
 		}
 
+		// NOR, FOR AN UNTRUSTED TIER, A FIRECRACKER HOST NOT PROVED TO KEEP GUESTS' DISKS FROM
+		// ITS OWN UDEV (#1761), and always, as the allowlist is: a report asking what the tier
+		// would have without a rule still may not count a host its guest could reach through.
+		if n.refusesUntrusted(t) {
+			continue
+		}
+
 		// NOR ONE THAT HAS NOT SAID IT HOLDS THE IMAGE THE TIER NAMES (#1544): a pool host
 		// registers before its image is imported, and every launch on it would fail with no
 		// generation proved to boot, for as long as the import takes.
@@ -306,6 +335,9 @@ func nodeRowFrom(row *ledgerdb.ListPlaceableNodesRow) (nodeRow, error) {
 		vcpu:     int(row.TotalVcpu),
 		memory:   config.ByteSize(row.TotalMemory),
 		wire:     int(row.WireVersion),
+		// A STATE AS THE LEDGER HOLDS IT, which the registration held to the closed set: any
+		// other value is not holds, which is all placement asks.
+		guestDisks: config.GuestDisks(row.GuestDisks),
 	}
 
 	archs, err := config.SplitArchs(row.Architectures)

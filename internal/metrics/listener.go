@@ -16,6 +16,8 @@ type ListenerObserver struct {
 	messages *prometheus.HistogramVec
 	teardown *prometheus.HistogramVec
 
+	steps *prometheus.HistogramVec
+
 	kept          *prometheus.CounterVec
 	outOfTurn     *prometheus.CounterVec
 	keptCancelled *prometheus.CounterVec
@@ -27,6 +29,11 @@ type ListenerObserver struct {
 var listenerBuckets = []float64{
 	0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1800,
 }
+
+// stepBuckets run from a step that reads nothing to one held seconds behind the ledger
+// or GitHub: every tier of the reference plane spent one to twenty seconds between
+// polls on 2026-12-08 (#1772).
+var stepBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20}
 
 // ListenerObserver registers and returns the listener timing metrics.
 func (r *Registry) ListenerObserver() (*ListenerObserver, error) {
@@ -49,6 +56,13 @@ func (r *Registry) ListenerObserver() (*ListenerObserver, error) {
 				"this tier's messages. A rising tail is a tier that has stopped hearing its jobs start and finish."),
 		messages: histogram("billet_listener_message_handling_seconds",
 			"How long the listener took to handle each message GitHub delivered."),
+		steps: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "billet_listener_step_seconds",
+			Help: "How long each step of the work between one poll's answer and the next poll took, by tier " +
+				"and step: what billet_listener_poll_gap_seconds is made of, but for a delivered message's " +
+				"own handling, which billet_listener_message_handling_seconds has.",
+			Buckets: stepBuckets,
+		}, []string{"tier", "step"}),
 		teardown: histogram("billet_listener_teardown_seconds",
 			"From a finished job's completion being handed to the cleanup loop to that loop settling it, "+
 				"retries included: how long a finished guest stayed charged after billet heard it finished."),
@@ -63,7 +77,7 @@ func (r *Registry) ListenerObserver() (*ListenerObserver, error) {
 				"which GitHub assigns the job again, or by a person."),
 	}
 
-	for _, c := range []prometheus.Collector{o.polls, o.gaps, o.messages, o.teardown, o.kept, o.outOfTurn,
+	for _, c := range []prometheus.Collector{o.polls, o.gaps, o.messages, o.steps, o.teardown, o.kept, o.outOfTurn,
 		o.keptCancelled} {
 		if err := r.reg.Register(c); err != nil {
 			return nil, fmt.Errorf("metrics: register the listener timings: %w", err)
@@ -86,6 +100,11 @@ func (o *ListenerObserver) PollGapTook(tier string, took time.Duration) {
 // MessageHandled records one delivered message's handling.
 func (o *ListenerObserver) MessageHandled(tier string, took time.Duration) {
 	o.messages.WithLabelValues(tier).Observe(took.Seconds())
+}
+
+// StepTook records one step between a poll's answer and the next poll.
+func (o *ListenerObserver) StepTook(tier, step string, took time.Duration) {
+	o.steps.WithLabelValues(tier, step).Observe(took.Seconds())
 }
 
 // TeardownTook records one completion's teardown.

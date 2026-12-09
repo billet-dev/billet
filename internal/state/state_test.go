@@ -1141,6 +1141,13 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 		for _, stmt := range []string{
 			`ALTER TABLE nodes DROP COLUMN cordon_actor`,
 			`ALTER TABLE nodes DROP COLUMN cordoned_at`,
+			`ALTER TABLE nodes DROP COLUMN guest_disks`,
+			`ALTER TABLE workspace_task_requests DROP COLUMN decided_own_hand`,
+			`ALTER TABLE workspace_task_requests DROP COLUMN decided_by_client`,
+			`ALTER TABLE workspace_schedules DROP COLUMN changed_own_hand`,
+			`ALTER TABLE workspace_schedules DROP COLUMN changed_by_client`,
+			`ALTER TABLE workspace_schedules DROP COLUMN made_own_hand`,
+			`ALTER TABLE workspace_schedules DROP COLUMN made_by_client`,
 			`ALTER TABLE workspace_generations DROP COLUMN ended_holders`,
 			`ALTER TABLE workspaces DROP COLUMN suspend_ended_holders`,
 			`ALTER TABLE workspaces DROP COLUMN suspend_holders`,

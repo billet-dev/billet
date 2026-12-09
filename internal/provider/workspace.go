@@ -461,6 +461,10 @@ var (
 	// it touched the workspace, or undone, its VMM proved running again behind nothing. The
 	// generation is unusable. Any other suspend error is could-not-tell.
 	ErrSuspendAborted = errors.New("the suspend failed and the workspace runs on")
+	// ErrSuspendAgentBusy is a suspend its guest refused because the coding agent did not end
+	// within its bound (#1682), joined to ErrSuspendAborted: an agent whose start had just
+	// finished, measured slow to end, which a suspension asked again a little later finds ended.
+	ErrSuspendAgentBusy = errors.New("the guest's coding agent did not end within its bound")
 	// ErrResumeMayHaveRun is a resume ended after its guest was asked to wake: whatever its
 	// VMM's state now, the guest may have run its owner's work, so it is never answered as one
 	// that started nothing.
@@ -496,6 +500,18 @@ type WorkspaceHost interface {
 	// workspace and discards the volume; a launch whose answer was lost after its guest
 	// ran, and whose VMM then ended, leaves nothing else that remembers it (#976).
 	CheckoutMayHoldData(ctx context.Context, volume string) (bool, error)
+}
+
+// WorkspaceGenerationDiscarder is a WorkspaceHost that discards a workspace's generations alone,
+// its checkout kept (#1688): a recovery's, before the workspace starts again on that checkout. A
+// node asked to keep the checkout of a backend without it refuses, never discarding the checkout.
+type WorkspaceGenerationDiscarder interface {
+	WorkspaceHost
+
+	// DiscardGenerations removes each of workspace's generations named on this host, exactly as
+	// DiscardWorkspace does, and nothing of its volume but the volume's snapshot of each. Called
+	// only once every VMM that could reach them is proved gone. Idempotent.
+	DiscardGenerations(ctx context.Context, workspace, volume string, generations []string) error
 }
 
 // WorkspaceForker is a WorkspaceHost that also takes views of a workspace's checkout and

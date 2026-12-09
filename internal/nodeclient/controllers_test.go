@@ -1190,7 +1190,7 @@ func TestALateAnswerFromTheOldControllerLeavesTheNewRegistration(t *testing.T) {
 
 	a, b := newController(t), newController(t)
 
-	toA := &gate{next: http.DefaultTransport, held: make(chan struct{}), release: make(chan *http.Response)}
+	toA := &gate{next: &http.Transport{}, held: make(chan struct{}), release: make(chan *http.Response)}
 
 	c, err := nodeclient.New(nodeclient.Options{Node: "n1", Targets: []nodeclient.Target{
 		{Base: a.srv.URL, HTTP: &http.Client{Transport: toA}}, {Base: b.srv.URL},
@@ -1365,7 +1365,7 @@ func TestTheControllersAreNamedOnceAndOneWay(t *testing.T) {
 			"both Targets and Base, TLS or HTTP",
 		},
 		"targets beside a client": {
-			nodeclient.Options{Node: "n1", Targets: two, HTTP: http.DefaultClient},
+			nodeclient.Options{Node: "n1", Targets: two, HTTP: &http.Client{Transport: &http.Transport{}}},
 			"both Targets and Base, TLS or HTTP",
 		},
 		"an empty list": {
@@ -1453,7 +1453,7 @@ func TestOnlySilenceIsNoAnswer(t *testing.T) {
 		}))
 		t.Cleanup(redirecting.Close)
 
-		refuses := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		refuses := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("this client follows no redirect")
 		}}
 
@@ -1490,7 +1490,7 @@ func TestOnlySilenceIsNoAnswer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			lost := &closeCounter{RoundTripper: http.DefaultTransport}
+			lost := &closeCounter{RoundTripper: &http.Transport{}}
 
 			targets := []nodeclient.Target{{Base: "http://" + deadAddress(t), HTTP: &http.Client{Transport: lost}}}
 			for range tc.others {

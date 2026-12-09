@@ -153,7 +153,7 @@ func newAppBuild(t *testing.T, hostWire int) *appBuild {
 func newAppBuildWith(t *testing.T, hostWire int, opts ...workspacectl.Option) *appBuild {
 	t.Helper()
 
-	return newAppBuildOver(t, hostWire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	return newAppBuildOver(t, hostWire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, opts...)
 }
 
@@ -212,7 +212,7 @@ func anApplicationRequest(t *testing.T) alloc.GoldenBuildRequest {
 	}
 
 	return alloc.GoldenBuildRequest{
-		Scope: "acme/web", RepositoryID: 7777, Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: "acme/web", RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 		Application: string(encoded), ApplicationCommit: appBuildCommit, ApplicationDigest: appBuildDigest,
 	}
 }

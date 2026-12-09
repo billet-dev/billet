@@ -57,7 +57,7 @@ func (p *Provider) askHome(ctx context.Context, instance, request string, want g
 		return unanswered(fmt.Errorf("firecracker: read what %s was allocated: %w", instance, err))
 	}
 
-	if res.Workspace == nil || res.Browser != "" {
+	if !res.workspacesOwn() {
 		return unanswered(fmt.Errorf("firecracker: %w: %s", provider.ErrNotWorkspace, instance))
 	}
 

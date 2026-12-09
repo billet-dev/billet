@@ -1,4 +1,4 @@
--- migration 136: node_cordon
+-- migration 139: node_cordon
 --
 -- AN OPERATOR'S CORDON OF ONE HOST, WHICH THE LEDGER HOLDS (#1673). `billet drain --node` takes
 -- a host out of placement for every lease kind before anything waits, and only `billet resume

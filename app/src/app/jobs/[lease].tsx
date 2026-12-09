@@ -1,10 +1,11 @@
 import { useLocalSearchParams } from "expo-router";
 
 import { api, ask } from "../../api/browser";
-import { JobScreen } from "../../screens/jobscreen";
+import { JobScreen, partOf } from "../../screens/jobscreen";
 
 export default function Job() {
-  const { lease } = useLocalSearchParams<{ lease: string }>();
+  const { lease, tab } = useLocalSearchParams<{ lease: string; tab?: string }>();
 
-  return <JobScreen key={lease} lease={lease ?? ""} api={api} ask={ask} />;
+  // KEYED BY THE TAB TOO, so a link naming another tab of the same job opens on it.
+  return <JobScreen key={`${lease}:${partOf(tab) ?? ""}`} lease={lease ?? ""} api={api} ask={ask} initial={partOf(tab)} />;
 }

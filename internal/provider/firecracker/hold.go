@@ -165,18 +165,31 @@ func (p *Provider) releaseHold(ctx context.Context, instance string) error {
 		case <-bounded.Done():
 			wait.Stop()
 
-			return fmt.Errorf("firecracker: %s was restored and its agent was not released from its hold: %w",
-				instance, errors.Join(last, bounded.Err()))
+			return releaseBegun(&written, fmt.Errorf("firecracker: %s was restored and its agent was not "+
+				"released from its hold: %w", instance, errors.Join(last, bounded.Err())))
 		case <-wait.C:
 		}
 	}
 
 	if last != nil {
-		return fmt.Errorf("firecracker: %s was restored and its agent was not released from its hold: %w",
-			instance, last)
+		return releaseBegun(&written, fmt.Errorf("firecracker: %s was restored and its agent was not released "+
+			"from its hold: %w", instance, last))
 	}
 
 	return nil
+}
+
+// errReleaseBegun marks a restore's failure once its release was written whole: its fork
+// may have been released, whatever the answer, so its job is never started cold (#939).
+var errReleaseBegun = errors.New("the fork's release was written, so it may have been released")
+
+// releaseBegun marks err with errReleaseBegun once the release was written whole.
+func releaseBegun(written *atomic.Bool, err error) error {
+	if written.Load() {
+		return errors.Join(errReleaseBegun, err)
+	}
+
+	return err
 }
 
 // releaseOnce is one connection of a release: on the release's own bound, and, until

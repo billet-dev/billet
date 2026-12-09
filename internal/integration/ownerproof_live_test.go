@@ -148,7 +148,7 @@ func ownerProofGet(ctx context.Context, t *testing.T, path, bearer string) (int,
 	req.Header.Set("Accept", "application/vnd.github+json")
 	// NO REDIRECT IS FOLLOWED, as the owner proof follows none: an answer is the
 	// endpoint's own.
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+	client := &http.Client{Transport: ownTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	resp, err := client.Do(req)

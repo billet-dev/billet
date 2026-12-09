@@ -413,9 +413,20 @@ func TestAControlPlaneFencedDuringStartupExitsNonZero(t *testing.T) {
 	// THE SCHEDULER REPORTED THE FENCE, AND THE WRITE IT MET: the latch reached
 	// Scheduler.Run, and the refused write, the tier's scale-set record, is kept
 	// beside it rather than replaced by it.
-	if !errors.Is(run.ran, state.ErrLeadershipLost) || !strings.Contains(run.ran.Error(), "record scale set") ||
-		!strings.Contains(run.ran.Error(), "Nothing running here was destroyed") {
-		t.Errorf("the scheduler did not report the fence and the write it refused: %v", run.ran)
+	//
+	// EACH ON ITS OWN, AND THE WHOLE ERROR ON ONE LINE (%q): it is a join, which %v
+	// prints over several lines, and the one failure seen kept only the first, so
+	// which condition failed and what the plane itself returned were lost (#1754).
+	if !errors.Is(run.ran, state.ErrLeadershipLost) {
+		t.Errorf("the scheduler did not report the fence: %q", run.ran)
+	}
+
+	if run.ran == nil || !strings.Contains(run.ran.Error(), "Nothing running here was destroyed") {
+		t.Errorf("the scheduler did not say what a fenced controller leaves behind: %q", run.ran)
+	}
+
+	if run.ran == nil || !strings.Contains(run.ran.Error(), "record scale set") {
+		t.Errorf("the scheduler did not keep the write the fence refused beside it: %q", run.ran)
 	}
 
 	if strings.Contains(run.stdout, "stopped") {

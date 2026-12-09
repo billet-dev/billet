@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -180,16 +179,7 @@ func PrintHolds(ctx context.Context, env cli.Env, a *alloc.Allocator) {
 // take a held VM, and its row says nothing until the bound. What cannot be read is kept, since a hold
 // left out would read as nothing held.
 func liveHolds(ctx context.Context, a *alloc.Allocator) ([]alloc.LeaseHold, error) {
-	holds, err := a.HoldingLeaseHolds(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	return slices.DeleteFunc(holds, func(h alloc.LeaseHold) bool {
-		_, err := a.Lease(ctx, h.LeaseID)
-
-		return errors.Is(err, alloc.ErrLeaseNotFound)
-	}), nil
+	return a.LiveLeaseHolds(ctx)
 }
 
 // settleHolds ends every hold when a drain is told to, and says it did.

@@ -152,6 +152,17 @@ type Controller struct {
 	aloneMu   sync.Mutex
 	leftAlone map[string]bool
 
+	// agentRetries is each workspace whose suspension its guest refused because the coding agent
+	// did not end in time (#1682), asked again once a little later: this process's own, so a
+	// restart forgoes a retry, which refuses nothing.
+	retryMu      sync.Mutex
+	agentRetries map[string]agentRetry
+
+	// recoveries is each workspace whose generations this process discarded for its recovery
+	// (#1688), by the epoch it was at, so a recovery waiting for room asks no discard again.
+	recoverMu  sync.Mutex
+	recoveries map[string]int64
+
 	wire       Wire
 	deployment string
 	log        *slog.Logger
@@ -1065,6 +1076,14 @@ func (c *Requests) Fork(ctx context.Context, sourceID, name, branch, by string) 
 // the workspace clones its repository and runs its setup; else none, refused naming how
 // either is made.
 func (c *Requests) newestGolden(ctx context.Context, repository string, repositoryID int64) (workspace.Golden, error) {
+	return c.newestGoldenIn(ctx, repository, repositoryID, "")
+}
+
+// newestGoldenIn is newestGolden among the goldens of store alone, any store's where it is empty:
+// a recovery's, whose checkout is in one store (#1688).
+func (c *Requests) newestGoldenIn(ctx context.Context, repository string, repositoryID int64, store string) (
+	workspace.Golden, error,
+) {
 	published, err := c.alloc.PublishedGoldens(ctx)
 	if err != nil {
 		return workspace.Golden{}, err
@@ -1074,6 +1093,9 @@ func (c *Requests) newestGolden(ctx context.Context, repository string, reposito
 
 	for i := range published {
 		g := &published[i]
+		if store != "" && g.StoreID != store {
+			continue
+		}
 
 		switch {
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID == repositoryID &&
@@ -1232,6 +1254,28 @@ func (c *Requests) Resume(ctx context.Context, id, by string) error {
 	}
 
 	return c.alloc.RequestWorkspace(ctx, id, workspace.RequestResume, by)
+}
+
+// Recover records its owner's recovery of a workspace that needs recovery (#1688, ADR-017's
+// fallback) once its owner is proved, by the ids it recorded, still able to write: a recovery
+// starts it again, minting its guest a fresh repository token, as a resume does. A workspace from
+// before the ids were recorded cannot be proved, and an operator recovers it, from the base golden
+// alone, since none of its repository's can be told its own.
+func (c *Requests) Recover(ctx context.Context, id, by string) error {
+	if c.cfg == nil {
+		return ErrNotConfigured
+	}
+
+	ws, err := c.alloc.Workspace(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	if err := c.ProveOwner(ctx, ws, "recover"); err != nil {
+		return err
+	}
+
+	return c.alloc.RequestRecover(ctx, id, by)
 }
 
 // ProveOwner proves ws's owner, by the ids it recorded, still able to write to its
@@ -1641,7 +1685,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 	errs := []error{
 		c.renewTokens(ctx), c.renewHomes(ctx), c.goldens(ctx), c.fingerprints(ctx), c.workspaces(ctx),
 		c.computes(ctx), c.renewTokens(ctx), c.renewHomes(ctx), c.revokeHomes(ctx), c.clones(ctx), c.views(ctx),
-		c.idle(ctx), c.probeHomes(ctx),
+		c.idle(ctx), c.probeHomes(ctx), c.retrySuspends(ctx),
 	}
 
 	// THE SWEEP RUNS ON ITS OWN INTERVAL WHETHER OR NOT EVERY STORE ANSWERED, so a
@@ -1688,7 +1732,12 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 			}
 		}
 
-		known, err := c.alloc.NodeFingerprints(ctx, g.Image)
+		// A GOLDEN OF AN ALIAS IMAGE (`<name>@verified`) BY ITS OWN GENERATION (#1781): the alias
+		// moves, so each host is asked for the generation the golden's record names, under a key
+		// of its own, and only a host that can say it.
+		pinned, key := g.PinnedImage(), g.FingerprintKey()
+
+		known, err := c.alloc.NodeFingerprints(ctx, key)
 		if err != nil {
 			errs = append(errs, err)
 
@@ -1711,20 +1760,35 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 				continue
 			}
 
+			// ONE THAT CAN READ THE GOLDEN'S RECORD: a node below the wire would fingerprint the
+			// alias, which names no generation, and one without the golden, where it is not shared,
+			// has no record to read.
+			if !pinned && (n.Wire < nodeapi.VersionGoldenFingerprint || !g.Shared && n.Name != g.Node) {
+				continue
+			}
+
 			target, ok := c.wire.WorkspaceTargetOf(n.Name)
 			if !ok {
 				continue
 			}
 
-			res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandNodeFingerprint, nodeapi.WorkspaceCommand{Image: g.Image},
-				nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation})
+			ask := nodeapi.WorkspaceCommand{Image: g.Image}
+			fence := nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation}
+
+			// AND OF THE PROCESS THAT TAKES IT, not only the registration read above.
+			if !pinned {
+				ask.Snapshot, ask.Golden = g.Snapshot, goldenEvidence(*g)
+				fence.MinWire = nodeapi.VersionGoldenFingerprint
+			}
+
+			res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandNodeFingerprint, ask, fence)
 			if err != nil || !res.OK {
 				errs = append(errs, fmt.Errorf("fingerprint %s for %s: %w", n.Name, g.Image, resultErr(res, err)))
 
 				continue
 			}
 
-			if err := c.alloc.RecordNodeFingerprint(ctx, n.Name, target.LedgerEpoch, g.Image,
+			if err := c.alloc.RecordNodeFingerprint(ctx, n.Name, target.LedgerEpoch, key,
 				res.Workspace.Fingerprint); err != nil {
 				errs = append(errs, err)
 			}
@@ -1769,6 +1833,12 @@ func (c *Controller) neededGoldens(ctx context.Context) ([]workspace.Golden, err
 		g, err := c.alloc.Golden(ctx, id)
 		if err != nil {
 			return nil, err
+		}
+
+		// NOT ONE REMOVED OR BEING REMOVED (#1781): nothing restores or resumes from it, since its
+		// computes and live generations hold its removal, and its record is gone or going.
+		if g.State == workspace.GoldenRemoving || g.State == workspace.GoldenRemoved {
+			continue
 		}
 
 		out = append(out, g)

@@ -41,7 +41,7 @@ func TestARealInventoryWalkOverABusyProject(t *testing.T) {
 		{name: "service maxima", build: config.CodeBuildBuildCeilingMinutes, queued: config.CodeBuildQueuedCeilingMinutes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			counter := &countingTransport{next: http.DefaultTransport, byTarget: map[string]int{}}
+			counter := &countingTransport{next: ownTransport, byTarget: map[string]int{}}
 
 			p := realProvider(t, project)
 			p.cfg.BuildTimeoutMinutes = tc.build

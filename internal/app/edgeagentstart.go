@@ -252,5 +252,29 @@ func (e *edgeWorkspaces) StartAgent(ctx context.Context, ws workspace.Workspace,
 		return "", refuseAgentNoWire
 	}
 
+	if err := e.recordUse(ctx, ws); err != nil {
+		return "", err
+	}
+
 	return e.agentStart(ctx, ws, restart)
+}
+
+// refuseUseUnrecorded is an owner's act on a workspace whose use could not be recorded.
+var refuseUseUnrecorded = &api.Refusal{Status: http.StatusServiceUnavailable, Code: api.CodeUnavailable,
+	Message: "this workspace's use could not be recorded; try again"}
+
+// recordUse records ws as used now, before its owner's act reaches its guest: what a suspension
+// asked again for its coding agent gives way to (#1682), and what its idle time is counted from. An
+// act whose use could not be recorded is refused, so no retry can override it.
+func (e *edgeWorkspaces) recordUse(ctx context.Context, ws workspace.Workspace) error {
+	now := time.Now()
+	if e.now != nil {
+		now = e.now()
+	}
+
+	if err := e.a.RecordWorkspaceActivity(ctx, ws.ID, now); err != nil {
+		return refuseUseUnrecorded
+	}
+
+	return nil
 }

@@ -275,6 +275,13 @@ func (p *Plane) WorkspaceCommand(
 		}
 	case nodeapi.CommandWorkspaceFork, nodeapi.CommandWorkspaceView, nodeapi.CommandWorkspaceReleaseView:
 		pend.minWire = max(pend.minWire, nodeapi.VersionWorkspaceSuspends)
+	case nodeapi.CommandWorkspaceDiscard:
+		// A DISCARD KEEPING ITS CHECKOUT ONLY TO A PROCESS THAT KEEPS IT (VersionDiscardKeepVolume,
+		// #1688): an older one would drop the asking unread and discard the checkout a recovery
+		// starts on, whichever caller forgot to say so.
+		if body.KeepVolume {
+			pend.minWire = max(pend.minWire, nodeapi.VersionDiscardKeepVolume)
+		}
 	}
 
 	// AND A VIEW, A RELEASE OR A FORK ONLY TO A PROCESS THAT SAID IT FORKS (#1150): a host
@@ -296,6 +303,13 @@ func (p *Plane) WorkspaceCommand(
 	// A BROWSER SESSION ONLY TO A PROCESS THAT KNOWS ONE (VersionBrowserSessions, #1022), an
 	// older one ignoring its Browser and starting nothing it could answer for; AND THAT REFUSES
 	// IT WHAT A WORKSPACE IS (VersionBrowserPublic, #1469), an older one refusing its network.
+	// A FINGERPRINT NAMING A GOLDEN ONLY TO A PROCESS THAT FINGERPRINTS THE GOLDEN (#1781), an
+	// older one ignoring its Snapshot and fingerprinting the image beside it, which for an alias
+	// is whatever generation it names now.
+	if kind == nodeapi.CommandNodeFingerprint && body.Snapshot != "" {
+		pend.minWire = max(pend.minWire, nodeapi.VersionGoldenFingerprint)
+	}
+
 	if kind == nodeapi.CommandBrowserLaunch {
 		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserSessions, nodeapi.VersionBrowserPublic)
 	}

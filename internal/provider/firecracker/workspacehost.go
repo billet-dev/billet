@@ -351,6 +351,12 @@ func (p *Provider) ownedByWorkspace(name, workspaceID string) error {
 		return err
 	}
 
+	// A RUNNER'S FORK IS NO WORKSPACE'S (#939), whatever its record leaves empty.
+	if res.Workspace != nil && res.Workspace.Runner {
+		return fmt.Errorf("firecracker: %s is recorded as a runner's fork, not workspace %s's microVM: %w", name,
+			bounded(workspaceID), errNotThisWorkspace)
+	}
+
 	if res.Workspace != nil && res.Workspace.WorkspaceID != "" && res.Workspace.WorkspaceID != workspaceID {
 		return fmt.Errorf("firecracker: %s is recorded as workspace %s's microVM, not %s: %w", name,
 			bounded(res.Workspace.WorkspaceID), bounded(workspaceID), errNotThisWorkspace)
@@ -525,7 +531,7 @@ func (p *Provider) attachCheckout(ctx context.Context, name, volume, workspaceID
 	}
 
 	switch {
-	case res.Workspace == nil:
+	case res.Workspace == nil || res.Workspace.Runner:
 		return fmt.Errorf("firecracker: %s is not a workspace's microVM", name)
 	case res.Browser != "":
 		// A BROWSER SESSION'S FORK IS NEVER GIVEN A CHECKOUT (#1022): it is no workspace's.
@@ -1030,6 +1036,46 @@ func (p *Provider) DiscardWorkspace(ctx context.Context, workspace, volume strin
 	return nil
 }
 
+// DiscardGenerations removes each of workspace's generations named on this node as DiscardWorkspace
+// does, its checkout kept (#1688): a recovery's, which starts the workspace again on it. THIS HOST'S
+// MAPPINGS OF THE CHECKOUT GO TOO, never forced, as a discard's do: every VMM of the workspace is
+// proved gone, and a mapping a timed-out map left here would refuse the recovery's own map of it on
+// another host for ever.
+func (p *Provider) DiscardGenerations(ctx context.Context, workspace, volume string, generations []string) error {
+	if !isWorkspaceID(workspace) || volume != workspaceVolumePrefix+workspace {
+		return fmt.Errorf("firecracker: workspace %s's volume is not %s", bounded(workspace), bounded(volume))
+	}
+
+	for _, generation := range generations {
+		if !isWorkspaceID(generation) {
+			return fmt.Errorf("firecracker: workspace %s names %s, which is not a generation", workspace,
+				bounded(generation))
+		}
+	}
+
+	volumes, err := p.workspaceVolumes()
+	if err != nil {
+		return err
+	}
+
+	unlock, err := p.lockCheckout(ctx, volume)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if err := p.discardGenerations(ctx, workspace, volume, generations); err != nil {
+		return err
+	}
+
+	if err := volumes.UnmapWorkspaceVolume(ctx, volume, p.owner); err != nil {
+		return fmt.Errorf("firecracker: let go of workspace %s's volume after its generations' discard: %w",
+			workspace, err)
+	}
+
+	return nil
+}
+
 // discardGenerations removes each of workspace's generations on this node, its disks first and
 // then its files, under the checkout's lock its caller holds: a disk discard that fails leaves
 // the files, and is asked again.
@@ -1065,4 +1111,7 @@ func (p *Provider) discardGenerations(ctx context.Context, workspace, volume str
 // THIS BACKEND SUSPENDS AND RESUMES A WORKSPACE ON THE SAME NODE (#514): SuspendWorkspace
 // (suspend.go) and ResumeWorkspace and RestoredReleased (resume.go), so its node says it
 // suspends; its teardowns and its discard honour a suspension's records and disks.
-var _ provider.WorkspaceSuspender = (*Provider)(nil)
+var (
+	_ provider.WorkspaceSuspender           = (*Provider)(nil)
+	_ provider.WorkspaceGenerationDiscarder = (*Provider)(nil)
+)

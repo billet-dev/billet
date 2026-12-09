@@ -252,6 +252,10 @@ type WorkspaceCommand struct {
 	Branch        string `json:"branch,omitempty"`
 	// Generations are a destroyed workspace's generations to discard.
 	Generations []string `json:"generations,omitempty"`
+	// KeepVolume, from VersionDiscardKeepVolume, says a discard discards only the generations
+	// it names and keeps the workspace's checkout (#1688): a recovery's, whose workspace
+	// starts again on it.
+	KeepVolume bool `json:"keep_volume,omitempty"`
 	// Store is the store a workspace's checkout is in, ceph:<fsid>/<pool>, on its start
 	// and its discard from VersionWorkspaceStore (#1085): a node on another refuses
 	// either.
@@ -1247,6 +1251,9 @@ type WorkspaceResult struct {
 	NotAttempted bool `json:"not_attempted,omitempty"`
 	// Aborted says a failed suspend was undone and the original VMM runs on.
 	Aborted bool `json:"aborted,omitempty"`
+	// AbortedFor, from VersionSuspendAgentBusy, is why an aborted suspend's guest refused it,
+	// from a closed set: AbortedForAgent alone, or empty for any other reason (#1682).
+	AbortedFor string `json:"aborted_for,omitempty"`
 	// Holders, from VersionSuspendHolders, are the processes holding its owner's home that a
 	// suspend's guest refused it for, and EndedHolders those it ended at its asking, whether or
 	// not the suspend was then carried out (#514 (d)): the guest's words, bounded as it answers

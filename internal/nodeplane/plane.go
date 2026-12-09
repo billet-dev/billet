@@ -318,7 +318,11 @@ type node struct {
 	// tier naming an architecture to it: placement chose the node from the ledger
 	// at escrow, and the host may have re-registered since (ADR-022).
 	architectures []config.Arch
-	lastSeen      time.Time
+	// guestDisks is what the node's process said of its host's guest-disks rules, as its
+	// newest registration's ledger write kept it (#1761), empty where it has not said; Launch
+	// and delivery hold an untrusted runner to it.
+	guestDisks config.GuestDisks
+	lastSeen   time.Time
 	// inventoryKnown says this incarnation supplied the complete provider inventory
 	// in inventory. The set is evidence about one lease only by membership, never
 	// merely because some inventory exists.
@@ -460,6 +464,10 @@ type pending struct {
 	// arch is the architecture the taking process must have reported, checked
 	// again at delivery for the same reason. Empty means the command does not care.
 	arch config.Arch
+	// needsGuestDisks holds an untrusted tier's runner, checked again at delivery for the
+	// same reason (#1761): a Firecracker process at nodeapi.VersionGuestDisks that does not
+	// now say its guest-disks rules hold is not given it.
+	needsGuestDisks bool
 	// home is the homes backend the taking process must have listed, checked again at
 	// delivery: a command carrying a home and its credential goes only to a process
 	// that said it attaches that backend. Empty means the command carries no home.
@@ -1581,6 +1589,26 @@ func negotiatedGuestContract(raw string, negotiated int) string {
 	return raw
 }
 
+// guestDisksRecorder is a registrar that says what its ledger kept of a node's guest-disks rules
+// (#1761): what the registration said, or what the same process said before it. A registrar that
+// cannot say leaves the plane with what the registration said.
+type guestDisksRecorder interface {
+	NodeGuestDisks(ctx context.Context, name string) (config.GuestDisks, error)
+}
+
+// negotiatedGuestDisks takes what a node said of its host's guest-disks rules only from a
+// pairing at nodeapi.VersionGuestDisks, and only one of config.GuestDisks's states (#1761).
+// DROPPED RATHER THAN REFUSED: below it the field is not one the pairing can mean, and at it a
+// value that is not a state is a node that did not say, which placement refuses an untrusted
+// runner as it refuses every state but holds.
+func negotiatedGuestDisks(raw config.GuestDisks, negotiated int) config.GuestDisks {
+	if negotiated < nodeapi.VersionGuestDisks || !raw.Valid() {
+		return ""
+	}
+
+	return raw
+}
+
 // register performs the half of registration that MUTATES: the ledger epoch, the
 // supersession of whatever process held this name, and the inventory adoption.
 //
@@ -1617,6 +1645,12 @@ func (p *Plane) register(
 	// node that was never recorded would carry anyway.
 	var epoch int64
 
+	// WHAT THE NODE SAID OF ITS GUEST-DISKS RULES, or, where the ledger kept what the same process
+	// said before, that (#1761): a plane restarted under a node hears nothing from its first
+	// registration, and its launches would otherwise be refused where placement, reading the
+	// ledger, sends them.
+	disks := negotiatedGuestDisks(req.GuestDisks, negotiated)
+
 	if p.registrar != nil {
 		reg := alloc.NodeRegistration{
 			Name:      req.Node,
@@ -1639,6 +1673,7 @@ func (p *Plane) register(
 			Release:          safeRelease(req.Release),
 			Digest:           negotiatedDigest(req.InstalledDigest, negotiated),
 			GuestContract:    negotiatedGuestContract(req.GuestContract, negotiated),
+			GuestDisks:       negotiatedGuestDisks(req.GuestDisks, negotiated),
 			Architectures:    negotiatedArchitectures(req.Architectures, negotiated),
 			MemoryGuard:      negotiatedMemoryGuard(req.MemoryGuard, negotiated),
 			WireMin:          nodeWire.Min,
@@ -1700,6 +1735,16 @@ func (p *Plane) register(
 		case err != nil:
 			return nodeapi.RegisterResponse{}, fmt.Errorf(
 				"nodeplane: the ledger could not record node %q: %w", req.Node, err)
+		}
+		if recorder, ok := p.registrar.(guestDisksRecorder); ok {
+			// COULD-NOT-TELL IS NOT HOLDS: a ledger that cannot say leaves what the node said, and a
+			// node that said nothing is refused an untrusted runner until it says.
+			if kept, err := recorder.NodeGuestDisks(ctx, req.Node); err == nil {
+				disks = kept
+			} else {
+				p.log.Warn("could not read back what the ledger kept of a node's guest-disks rules; holding its "+
+					"launches to what it said", "node", req.Node, "error", err)
+			}
 		}
 		if p.afterRegisterNodeForTest != nil {
 			p.afterRegisterNodeForTest(ctx, req.Node, epoch)
@@ -1804,6 +1849,8 @@ func (p *Plane) register(
 	// in a separate process with no view of this map; this copy is what dispatch
 	// consults before sending a command a host's wire may not have.
 	n.wireVersion = negotiated
+	// AND WHAT IT SAID OF ITS GUEST-DISKS RULES, as the ledger decided it (#1761).
+	n.guestDisks = disks
 	p.publishRegistration(n)
 	// NOR DOES IT SAY WHAT THE NAME'S PROCESS LAUNCHES, which a registration
 	// claiming no incarnation does not replace. Below VersionArchitectures it
@@ -3046,6 +3093,17 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 				ID: pend.cmd.ID,
 				Error: fmt.Sprintf("node %q now reports launching %v, and this command needs %s; "+
 					"it was not delivered", n.name, n.architectures, pend.arch),
+			})
+
+			continue
+		}
+
+		if pend.needsGuestDisks && n.provider == config.ProviderFirecracker &&
+			n.wireVersion >= nodeapi.VersionGuestDisks && n.guestDisks != config.GuestDisksHolds {
+			p.answerLocked(pend, nodeapi.CommandResult{
+				ID: pend.cmd.ID,
+				Error: fmt.Sprintf("node %q does not now say its guest-disks rules hold, and this is an untrusted "+
+					"tier's runner; it was not delivered", n.name),
 			})
 
 			continue

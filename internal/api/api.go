@@ -48,10 +48,18 @@ type Jobs interface {
 	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
 	// under whichever asked first.
 	Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error)
+	// EarliestStart is the earliest start any job's history records, and false when it
+	// records none (alloc.EarliestJobStart). It reads nothing of ctx but its end, as Facts.
+	EarliestStart(ctx context.Context) (time.Time, bool, error)
 	// Counts is how many jobs were assigned in [from, until), every repository's, by what
 	// their state is worded from, and whether the window held more jobs than one count
 	// reads (alloc.CountJobStates). It reads nothing of ctx but its end, as Facts.
 	Counts(ctx context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error)
+	// Series is one job's series (jobrecord.ReadSeries), read only once admit says its
+	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
+	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
+	// could-not-tell.
+	Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error)
 }
 
 // Route is one route of the API: its method and pattern, what it answers with,
@@ -101,10 +109,18 @@ func baseRoutes() []Route {
 			Summary: "How long the jobs the caller may see waited and ran, tier by tier, and the slowest " +
 				"workflows, over the jobs that started in a window", Response: JobStats{},
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/trends", OperationID: "getJobTrends",
+			Summary: "How the jobs the caller may see that started in a window went over it, bucket by " +
+				"bucket: results, and wait and run at p50 and p90", Response: JobTrends{},
+			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/counts", OperationID: "getJobCounts",
 			Summary: "How many of the jobs the caller may see were assigned in a window, by state and " +
 				"GitHub's result", Response: JobCounts{},
 			Parameters: countsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/usage", OperationID: "getJobUsage",
+			Summary: "What one job's host measured it use over its run, sample by sample, thinned to a " +
+				"bounded number of points with every total kept", Response: JobUsageSeries{}, PathParameter: "lease",
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/logs", OperationID: "getJobLog",
 			Summary:  "One job's log as the control plane's index holds it: its steps and the lines of each",
 			Response: JobLog{}, PathParameter: "lease",
@@ -115,6 +131,11 @@ func baseRoutes() []Route {
 			PathParameter: "lease", Parameters: logLinesParameters,
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
 				http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/logs/search", OperationID: "searchJobLogs",
+			Summary: "The lines of the logs of the jobs the caller may see that started in a window which " +
+				"hold a query's terms, newest first, each with its text read from the node that ran it",
+			Response: LogSearch{}, Parameters: logSearchParameters,
+			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/terminal", OperationID: "getJobTerminal",
 			Summary: "Whether you may open a terminal in a running job's VM now, as the person who triggered " +
 				"its run, and where", Response: JobTerminal{}, PathParameter: "lease",
@@ -161,6 +182,13 @@ func baseRoutes() []Route {
 				http.StatusTooManyRequests}},
 		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/resume", OperationID: "resumeWorkspace",
 			Summary:  "Record a request to resume one of the caller's suspended workspaces",
+			Response: WorkspaceResponse{}, PathParameter: "id", Status: http.StatusAccepted,
+			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
+				http.StatusTooManyRequests}},
+		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/recover", OperationID: "recoverWorkspace",
+			Summary: "Record a request to recover one of the caller's workspaces that needs recovery: started again " +
+				"from a current golden on its old checkout, its process memory, its old system disk and its " +
+				"suspensions given up",
 			Response: WorkspaceResponse{}, PathParameter: "id", Status: http.StatusAccepted,
 			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
 				http.StatusTooManyRequests}},
@@ -341,8 +369,16 @@ type API struct {
 	// cursors seals the list's cursors under a key this process drew.
 	cursors cipher.AEAD
 	// stats is the statistics' one read of each window, shared by every caller.
-	stats  *sharedStats
+	stats *sharedStats
+	// before is the statistics' one read of the window before each window, shared as stats
+	// is, and asked for only by a request that compares.
+	before *sharedBefore
 	counts *sharedCounts
+	// seriesAsks bounds how often one person reads jobs' series, each a decode of up to
+	// lease.MaxUsageSeriesBytes.
+	seriesAsks perPerson
+	// trendsAsks bounds how often one person asks for trends, apart from the statistics.
+	trendsAsks perPerson
 	// logs is jobs' logs (#534), nil where the edge reads none.
 	logs *jobLogs
 	// terminals decides jobs' terminals (#533), nil where no tier offers one, and
@@ -409,8 +445,9 @@ func New(jobs Jobs, ws Workspaces, secrets Secrets, apps Applications, now func(
 	}
 
 	a := &API{jobs: jobs, workspaces: NewWorkspaceOps(ws), secrets: NewSecretOps(secrets, now), applications: apps,
-		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now),
-		counts: newSharedCounts(now)}
+		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now), before: newSharedBefore(now),
+		counts: newSharedCounts(now), seriesAsks: perPerson{now: now, span: time.Minute, limit: seriesPerMinute},
+		trendsAsks: perPerson{now: now, span: time.Minute, limit: trendsPerMinute}}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -482,12 +519,17 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/jobs", jobs(func(w http.ResponseWriter, r *http.Request) { a.listJobs(w, r, grant) }))
 	handle("GET /api/v1/jobs/stats", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobStats(w, r, grant) }))
 	handle("GET /api/v1/jobs/counts", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCounts(w, r, grant) }))
+	handle("GET /api/v1/jobs/trends", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobTrends(w, r, grant) }))
+	handle("GET /api/v1/jobs/{lease}/usage", jobs(func(w http.ResponseWriter, r *http.Request) {
+		a.jobUsage(w, r, grant, r.PathValue("lease"))
+	}))
 	handle("GET /api/v1/jobs/{lease}/logs", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobLog(w, r, grant, r.PathValue("lease"))
 	}))
 	handle("GET /api/v1/jobs/{lease}/logs/lines", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobLogLines(w, r, grant, r.PathValue("lease"))
 	}))
+	handle("GET /api/v1/logs/search", jobs(func(w http.ResponseWriter, r *http.Request) { a.logSearch(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}/terminal", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobTerminal(w, r, grant, r.PathValue("lease"))
 	}))
@@ -507,6 +549,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/fork", person(on(a.forkWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.suspendWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
+	handle("POST /api/v1/workspaces/{id}/recover", person(on(a.requestWorkspace(ops.Recover))))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
 	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))
 	handle("POST /api/v1/workspaces/{id}/tasks/{task}/confirm", person(on(a.confirmTask)))

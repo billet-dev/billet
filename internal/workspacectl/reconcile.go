@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
@@ -430,6 +431,10 @@ func (c *Controller) workspaces(ctx context.Context) error {
 		case ws.State == workspace.StateRunning && ws.Request == workspace.RequestSuspend,
 			ws.State == workspace.StateSuspending:
 			err = c.suspend(ctx, *ws)
+		case ws.State == workspace.StateNeedsRecovery && ws.Request == workspace.RequestRecover:
+			// ITS OWNER'S RECOVERY (#1688): its VMMs proved gone, its generations discarded, then
+			// started again on its old checkout.
+			err = c.recover(ctx, *ws)
 		case ws.State == workspace.StateSuspended && ws.Request == workspace.RequestResume:
 			// BEFORE THE GENERATION IS CLAIMED, which spends it: a resume the configuration
 			// would refuse waits, its suspension still eligible, until the configuration
@@ -462,6 +467,8 @@ func (c *Controller) workspaces(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("workspace %s: %w", ws.ID, err))
 		}
 	}
+
+	c.pruneRecoveries(open)
 
 	return errors.Join(errs...)
 }
@@ -637,8 +644,20 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 			return err
 		}
 
-		return c.alloc.AbortSuspendHeld(ctx, ws.ID, current.Epoch, gen.ID, true, res.Error,
-			holdersFrom(res.Workspace.Holders))
+		if err := c.alloc.AbortSuspendHeld(ctx, ws.ID, current.Epoch, gen.ID, true, res.Error,
+			holdersFrom(res.Workspace.Holders)); err != nil {
+			return err
+		}
+
+		// WHY ITS GUEST REFUSED IT IS READ ONLY FROM A PROCESS AT THE WIRE THAT CARRIES IT (#1682).
+		why := ""
+		if target.Wire >= nodeapi.VersionSuspendAgentBusy {
+			why = res.Workspace.AbortedFor
+		}
+
+		c.noteSuspendRefused(ctx, ws, why)
+
+		return nil
 	}
 
 	if !res.OK || res.Workspace.Generation == nil {
@@ -986,7 +1005,9 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		body.Snapshot, body.Golden = g.Snapshot, goldenEvidence(g)
 		fromBase = g.Kind == workspace.GoldenBase
 
-		if ws.ForkedFrom != "" {
+		// A RECOVERED FORK STARTS AS ANY LAUNCH (#1688): its checkout is its own already, and the
+		// view it was copied from is long gone.
+		if ws.ForkedFrom != "" && !ws.Recovering() {
 			view, ready, err := c.forkView(ctx, ws)
 			if err != nil || !ready {
 				return err
@@ -1012,7 +1033,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// THE PROCESS READ NOW DECIDES THE START, as it decides what the start carries: one that
 	// went older since the check above holds the start for the next pass to judge, before
 	// anything is minted for it.
-	if ws.ConversationResumed && ws.State == workspace.StateCreating && target.Wire < ResumeWire {
+	if c.resumesConversation(ws) && ws.State == workspace.StateCreating && target.Wire < ResumeWire {
 		return nil
 	}
 
@@ -1110,7 +1131,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// A RESUMED CONVERSATION IS NEVER CONTINUED BESIDE NOTHING OF ITS REPOSITORY: a create
 	// that resumes one is cloned only beside a token, so one GitHub refused its owner is
 	// ended, saying why.
-	if ws.ConversationResumed && ws.State == workspace.StateCreating && !proved {
+	if ws.ConversationResumed && ws.State == workspace.StateCreating && !ws.Recovering() && !proved {
 		return c.resumeWithoutClone(ctx, ws, cmp)
 	}
 
@@ -1182,7 +1203,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// suspended workspace's resume restores the agent it ran, and is told nothing of it.
 	if target.Wire >= nodeapi.VersionHomes && ws.Conversation != "" && ws.Name != "" &&
 		kind != nodeapi.CommandWorkspaceResume {
-		body.AgentConversation, body.AgentResume = ws.Conversation, ws.ConversationResumed
+		body.AgentConversation, body.AgentResume = ws.Conversation, c.resumesConversation(ws)
 	}
 
 	// A CREATE'S CLONE (#1150), asked only of a process that carries one and only beside a
@@ -1211,7 +1232,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// one at VersionWorkspacePublic, read again at its dispatch: one that registered older since
 	// the checks above takes nothing.
 	minWire := 0
-	if ws.ConversationResumed && ws.State == workspace.StateCreating {
+	if c.resumesConversation(ws) && ws.State == workspace.StateCreating {
 		minWire = ResumeWire
 	}
 
@@ -1809,7 +1830,8 @@ func taskBesideToken(task agentTask, proved bool, phase workspace.Phase) (agentT
 func (c *Controller) taskOf(ctx context.Context, ws workspace.Workspace, kind nodeapi.CommandKind) (agentTask,
 	error,
 ) {
-	if kind != nodeapi.CommandWorkspaceLaunch || ws.State != workspace.StateCreating || ws.ConversationResumed {
+	if kind != nodeapi.CommandWorkspaceLaunch || ws.State != workspace.StateCreating || ws.ConversationResumed ||
+		ws.Recovering() {
 		return agentTask{}, nil
 	}
 
@@ -1867,4 +1889,166 @@ func (c *Controller) firstLeftAlone(store, builder string) bool {
 	c.leftAlone[key] = true
 
 	return true
+}
+
+// agentRetryAfter is how long after a suspension its guest refused because the coding agent did
+// not end in time it is asked again (#1682): an agent whose start had just finished, the one
+// measured case, has ended by then.
+const agentRetryAfter = 30 * time.Second
+
+// agentRetry is a suspension asked again once: the request it repeats (who asked it and whether it
+// ends the holders of its home), when it is due, the workspace's epoch and last use once its
+// refusal was recorded, which anything asked of it or done with it since moves (a request, an
+// agent's start, a task, a preview's use), and whether it was asked.
+type agentRetry struct {
+	due        time.Time
+	by         string
+	endHolders bool
+	epoch      int64
+	used       string
+	asked      bool
+}
+
+// noteSuspendRefused records what ws's refused suspension leaves to ask: the retry it was is spent,
+// whatever its refusal, since while a retry's request is outstanding no other suspension can be
+// recorded; any other refusal replaces a retry held for an earlier one, since the request it
+// answered is the newer word, and is asked again once, a little later, only when its guest refused
+// it for the coding agent.
+func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Workspace, why string) {
+	c.retryMu.Lock()
+	prior, held := c.agentRetries[ws.ID]
+	delete(c.agentRetries, ws.ID)
+	c.retryMu.Unlock()
+
+	if held && prior.asked {
+		return
+	}
+
+	if why != nodeapi.AbortedForAgent {
+		return
+	}
+
+	// THE EPOCH ITS REFUSAL LEFT: a workspace that cannot be read now is asked nothing again.
+	after, err := c.alloc.Workspace(ctx, ws.ID)
+	if err != nil {
+		c.log.Warn("a suspension refused because its workspace's coding agent did not end in time is not asked "+
+			"again: the workspace could not be read", "workspace", ws.ID, "error", err)
+
+		return
+	}
+
+	c.retryMu.Lock()
+	if c.agentRetries == nil {
+		c.agentRetries = map[string]agentRetry{}
+	}
+
+	c.agentRetries[ws.ID] = agentRetry{due: c.now().Add(agentRetryAfter), by: ws.RequestedBy,
+		endHolders: ws.RequestEndHolders, epoch: after.Epoch, used: after.LastActivityAt}
+	c.retryMu.Unlock()
+
+	c.log.Info("a suspension was refused because its workspace's coding agent did not end in time; it is "+
+		"asked again once", "workspace", ws.ID, "after", agentRetryAfter)
+}
+
+// retrySuspends asks again each suspension due its one retry, while its workspace still runs and
+// nothing has been asked of it since its refusal, and forgets each retry once its request was
+// answered or the workspace was overtaken.
+func (c *Controller) retrySuspends(ctx context.Context) error {
+	c.retryMu.Lock()
+	ids := make([]string, 0, len(c.agentRetries))
+	for id := range c.agentRetries {
+		ids = append(ids, id)
+	}
+	c.retryMu.Unlock()
+
+	var errs []error
+
+	for _, id := range ids {
+		c.retryMu.Lock()
+		r, ok := c.agentRetries[id]
+		c.retryMu.Unlock()
+
+		if !ok {
+			continue
+		}
+
+		ws, err := c.alloc.Workspace(ctx, id)
+		if err != nil {
+			if errors.Is(err, alloc.ErrWorkspaceNotFound) {
+				c.forgetRetry(id)
+			} else {
+				errs = append(errs, err)
+			}
+
+			continue
+		}
+
+		switch {
+		case r.asked:
+			// ITS RETRY WAS ANSWERED once the request it made is gone: a refusal said so already,
+			// and a suspension carried out needs nothing more. ONE STILL OUTSTANDING IS KEPT, so its
+			// refusal, whenever its host answers, is known as the retry's own.
+			if ws.Request != workspace.RequestSuspend {
+				c.forgetRetry(id)
+			}
+		case ws.State != workspace.StateRunning || ws.Request != workspace.RequestNone || ws.Epoch != r.epoch ||
+			ws.LastActivityAt != r.used:
+			// OVERTAKEN: something was asked of it or done with it since its refusal, its owner's
+			// word, which a retry of an older request never overrides; or it no longer runs.
+			c.forgetRetry(id)
+		case c.now().Before(r.due):
+		default:
+			c.askRetry(ctx, id, r)
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// askRetry records r's request again on workspace id. A request the ledger refuses (its host out of
+// contact or below the wire, no sealing key, or the workspace overtaken in between) forgoes the
+// retry. A COMMIT THAT COULD NOT BE TOLD LEAVES IT ASKED: one that landed is a request whose refusal
+// is the retry's own, never retried again, and one that did not leaves no request, which forgets it.
+func (c *Controller) askRetry(ctx context.Context, id string, r agentRetry) {
+	if err := c.alloc.RequestSuspend(ctx, id, r.by, r.endHolders); err != nil {
+		c.log.Warn("a suspension refused because its workspace's coding agent did not end in time was not asked "+
+			"again", "workspace", id, "error", err)
+
+		if errors.Is(err, alloc.ErrWorkspaceRefused) {
+			c.forgetRetry(id)
+
+			return
+		}
+	}
+
+	c.retryMu.Lock()
+	r.asked = true
+	c.agentRetries[id] = r
+	c.retryMu.Unlock()
+
+	c.log.Info("a suspension refused because its workspace's coding agent did not end in time was asked again",
+		"workspace", id)
+}
+
+// forgetRetry forgets id's retry.
+func (c *Controller) forgetRetry(id string) {
+	c.retryMu.Lock()
+	delete(c.agentRetries, id)
+	c.retryMu.Unlock()
+}
+
+// resumesConversation says whether ws's start resumes its agent's conversation rather than
+// beginning it: one its create resumed, and a recovery's (#1688) of the one its owner's home kept,
+// which its recovery recorded as its to resume (recoveryResumes).
+func (c *Controller) resumesConversation(ws workspace.Workspace) bool {
+	return ws.ConversationResumed || ws.Recovering() && ws.ConversationHome != "" &&
+		ws.ConversationHome == configuredHome(homesOf(c.cfg))
+}
+
+// recoveryResumes says whether a recovery of ws resumes the conversation its home kept: only one
+// kept in the home the deployment gives its workspaces now, and settled, since a recovery asks no
+// consent to resume one an unsettled stop may have left torn, as a create resuming it does. Any
+// other recovery's agent starts on a new conversation of billet's choosing (alloc.BeginRecover).
+func (c *Controller) recoveryResumes(ws workspace.Workspace) bool {
+	return ws.ConversationHome != "" && ws.ConversationHome == configuredHome(homesOf(c.cfg)) && ws.HomeUnsettled == ""
 }

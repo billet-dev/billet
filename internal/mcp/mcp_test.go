@@ -95,7 +95,8 @@ func (b *backend) Fork(context.Context, api.WorkspaceOwner, string, string, stri
 		Message: "workspace is suspended, which does not take a fork"}
 }
 
-func (b *backend) Resume(context.Context, string, string) error { return nil }
+func (b *backend) Resume(context.Context, string, string) error  { return nil }
+func (b *backend) Recover(context.Context, string, string) error { return nil }
 
 func (b *backend) Suspend(_ context.Context, id, by string, endHolders bool) error {
 	b.mu.Lock()
@@ -262,7 +263,7 @@ func (h headers) RoundTrip(r *http.Request) (*http.Response, error) {
 	if h.host != "" {
 		r.Host = h.host
 	}
-	resp, err := http.DefaultTransport.RoundTrip(r)
+	resp, err := ownTransport.RoundTrip(r)
 	if err == nil && h.seen != nil && resp.Header.Get("Mcp-Session-Id") != "" {
 		h.seen.Store("session", resp.Header.Get("Mcp-Session-Id"))
 	}

@@ -731,7 +731,7 @@ func (q *Queries) ListOutstandingRemoteShapes(ctx context.Context) ([]ListOutsta
 const listPlaceableNodes = `-- name: ListPlaceableNodes :many
 SELECT name, provider, site, total_vcpu, total_memory, ec2_shapes, wire_version, architectures,
        incarnation, memory_guard_min_available, memory_guard_max_full_centi,
-       guest_images, guest_images_known
+       guest_images, guest_images_known, guest_disks
   FROM nodes
  WHERE live = 1 AND drained = 0
  ORDER BY name
@@ -751,6 +751,7 @@ type ListPlaceableNodesRow struct {
 	MemoryGuardMaxFullCenti int64
 	GuestImages             string
 	GuestImagesKnown        int64
+	GuestDisks              string
 }
 
 // The hosts a lease may be placed on at all.
@@ -793,6 +794,7 @@ func (q *Queries) ListPlaceableNodes(ctx context.Context) ([]ListPlaceableNodesR
 			&i.MemoryGuardMaxFullCenti,
 			&i.GuestImages,
 			&i.GuestImagesKnown,
+			&i.GuestDisks,
 		); err != nil {
 			return nil, err
 		}
@@ -1152,7 +1154,7 @@ func (q *Queries) ReadNodeProvider(ctx context.Context, name string) (string, er
 
 const readNodeRegistration = `-- name: ReadNodeRegistration :one
 SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
-       incarnation, guest_images, guest_images_known
+       incarnation, guest_images, guest_images_known, guest_disks
   FROM nodes WHERE name = $1
 `
 
@@ -1165,10 +1167,11 @@ type ReadNodeRegistrationRow struct {
 	Incarnation      string
 	GuestImages      string
 	GuestImagesKnown int64
+	GuestDisks       string
 }
 
 // The facts a re-registration has to be checked against, and what the process it last
-// recorded said of its guest images (#1544).
+// recorded said of its guest images (#1544) and of its guest-disks rules (#1761).
 func (q *Queries) ReadNodeRegistration(ctx context.Context, name string) (ReadNodeRegistrationRow, error) {
 	row := q.db.QueryRowContext(ctx, readNodeRegistration, name)
 	var i ReadNodeRegistrationRow
@@ -1181,6 +1184,7 @@ func (q *Queries) ReadNodeRegistration(ctx context.Context, name string) (ReadNo
 		&i.Incarnation,
 		&i.GuestImages,
 		&i.GuestImagesKnown,
+		&i.GuestDisks,
 	)
 	return i, err
 }
@@ -1350,12 +1354,12 @@ INSERT INTO nodes
    (name, provider, site, total_vcpu, total_memory, ec2_shapes, last_seen_at, live,
     node_release, wire_min, wire_max, wire_version, node_digest, codebuild_fleet,
     codebuild_jit_path, codebuild_region, incarnation, highest_release, architectures,
-    memory_guard_min_available, memory_guard_max_full_centi, guest_contract, epoch, drained)
+    memory_guard_min_available, memory_guard_max_full_centi, guest_contract, guest_disks, epoch, drained)
 VALUES ($1, $2, $3, $4, $5, $6, $7, 1,
         $8, $9, $10, $11, $12,
         $13, $14, $15, $16,
         $17, $18, $19, $20,
-        $21, 1,
+        $21, $22, 1,
         CASE WHEN EXISTS (
             SELECT 1 FROM pool_orders p
              WHERE (p.node_name = $1 OR 'pool-' || p.order_id = $1)
@@ -1384,6 +1388,9 @@ ON CONFLICT (name) DO UPDATE SET
    -- OVERWRITTEN, NEVER KEPT (#1555): a node downgraded to a build that does not say its
    -- guest contract reads as not said, never as the newer contract it spoke before.
    guest_contract = excluded.guest_contract,
+   -- WHAT THE REGISTRATION DECIDED (#1761): what its node said, or what the same process said
+   -- before when it says nothing (alloc.keepsGuestDisks), else not said.
+   guest_disks  = excluded.guest_disks,
    epoch        = nodes.epoch + 1,
    decommissioned_at   = '',
    decommission_proven = 0,
@@ -1417,6 +1424,7 @@ type UpsertNodeRegistrationParams struct {
 	MemoryGuardMinAvailable int64
 	MemoryGuardMaxFullCenti int64
 	GuestContract           string
+	GuestDisks              string
 }
 
 // Register a host, or re-register one, and return its new fence.
@@ -1460,6 +1468,7 @@ func (q *Queries) UpsertNodeRegistration(ctx context.Context, arg UpsertNodeRegi
 		arg.MemoryGuardMinAvailable,
 		arg.MemoryGuardMaxFullCenti,
 		arg.GuestContract,
+		arg.GuestDisks,
 	)
 	var epoch int64
 	err := row.Scan(&epoch)

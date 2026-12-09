@@ -133,7 +133,7 @@ func TestAScheduleSaysItsGoldenIsTooOldOnlyOnARecordedRevision(t *testing.T) {
 				}
 			}
 
-			req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+			req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 				Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 				workspacectl.WithWriteAccess(grantedAccess{}))
 			if err != nil {
@@ -167,7 +167,7 @@ func scheduleOf(t *testing.T, a *alloc.Allocator, repositoryID int64, golden str
 		Agent: schedule.AgentClaudeCode, PermissionMode: schedule.PermissionAuto, TimeLimit: time.Hour,
 		End: schedule.EndDestroy, Rule: schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays,
 			At: 9 * 60},
-		Timezone: "UTC", CreatedBy: "octocat",
+		Timezone: "UTC", CreatedBy: "octocat", By: cliHand,
 	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
 	if err != nil {
 		t.Fatalf("CreateSchedule: %v", err)

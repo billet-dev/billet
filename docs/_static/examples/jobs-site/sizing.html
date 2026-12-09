@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>billet job sizing</title>
+<style>:root {
+  --bg: #ffffff;
+  --fg: #1f2328;
+  --muted: #59636e;
+  --rule: #d1d9e0;
+  --bad: #cf222e;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --fg: #e6edf3;
+    --muted: #9198a1;
+    --rule: #3d444d;
+    --bad: #f85149;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto;
+  max-width: 72rem;
+  padding: 1rem;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 system-ui, sans-serif;
+}
+h1 { font-size: 1.25rem; margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+h2 { font-size: 1rem; margin: 1.5rem 0 0.5rem; overflow-wrap: anywhere; }
+.kicker, .note, .why { color: var(--muted); }
+.kicker { margin: 0; }
+.partial { color: var(--bad); font-weight: 600; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border-bottom: 1px solid var(--rule); padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
+tbody th { font-weight: 600; white-space: nowrap; }
+.unmeasured td { color: var(--muted); }
+</style>
+</head>
+<body>
+<nav class="site"><a href="index.html">All jobs</a> | <a href="workflows.html">Workflows</a> | <a href="nodes.html">Nodes</a> | <a href="tiers.html">Tiers</a></nav>
+<header>
+<p class="kicker">billet job sizing</p>
+<h1>A size for each job that started from 2026-10-09T08:00:00Z to 2026-10-16T08:00:00Z</h1>
+<p class="note">Smaller, larger or keep, as `billet jobs rightsize` decides it for the same window. No recommendation under 10 measured runs, or for a job not measured. Confidence: low from 10 runs, medium from 30, high from 100. Larger: any OOM kill (over the memory limit), memory reported by the job&#39;s own VM at p95 at 90% or more over 10 runs or more (near the memory limit), or CPU busy at p90 at 85% or more or CPU pressure at p90 at 25% or more (CPU-bound). Smaller: CPU busy at p90 at 30% or less and memory at p95 at 45% or less (idle), memory either as the job&#39;s own VM reported it or as the host&#39;s peak, to the smallest candidate these would fill to no more than 70%. Otherwise keep.</p>
+<p class="note">Covers the jobs GitHub started on a runner of this deployment in the window, per repository, workflow and job, a matrix&#39;s legs each its own job. The current tier is the tier of the job&#39;s newest run, and only runs on it count, since a run on another shape says nothing about this one. A canceled run, a run with no result and a run billet&#39;s own infrastructure disrupted are left out. A run is measured when the host&#39;s per-sample series covers at least 90% of it, from GitHub starting it to its result, which is kept for server.job_detail_retention. CPU busy is the job&#39;s cgroup CPU over that window (the guest&#39;s vCPUs and its VMM&#39;s threads) over the charged vCPUs, so the VMM can take it past 100%, and a smaller tier is sized by that CPU in whole cores. Only runs at the newest run&#39;s charged shape count. Memory is what the job&#39;s own VM reported as the most it used, MemTotal less MemAvailable, over the memory it saw, read only from a report the node kept whole; the job runs as root there, so it is labelled as the VM&#39;s and only ever advises. The host&#39;s peak counts the page cache and the VMM, so it decides nothing but that a job stayed small; an OOM kill is the host&#39;s. CPU pressure is over the lease&#39;s whole life. A candidate tier is one that differs from the current tier only in its name, its vCPUs and memory, and how many of it are kept warm, run at once or reserved: every other setting is the same, its disk, shared memory and BuildKit cache mount limit are no smaller, the architecture can be told from its settings or its image, and a trusted tier must allow the workflow. GitHub&#39;s runner group settings are not read, and may still refuse a repository.</p>
+</header>
+<section>
+<h2>acme/api · acme/api/.github/workflows/ci.yml</h2>
+<p class="jobs"><a href="index.html#workflow=acme%2Fapi%2F.github%2Fworkflows%2Fci.yml">Its 1 job on this site&#39;s index</a></p>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">Job</th><th scope="col">Tier</th><th scope="col">Measured runs</th><th scope="col">CPU busy p90</th><th scope="col">VM memory p95</th><th scope="col">Host memory peak p95</th><th scope="col">Suggestion</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">build (ubuntu, go 1.26)</th><td>billet-2vcpu (2 vCPU, 8.0 GiB)</td><td>1</td><td>64.0%</td><td>33.6% over 1 run (the job&#39;s own VM&#39;s word)</td><td>3.4 GiB (42.3% of its charged memory)</td><td><strong>no suggestion</strong></td><td>1 of the 10 measured runs a recommendation needs</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+<section>
+<h2>acme/api · acme/api/.github/workflows/release.yml</h2>
+<p class="jobs"><a href="index.html#workflow=acme%2Fapi%2F.github%2Fworkflows%2Frelease.yml">Its 1 job on this site&#39;s index</a></p>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">Job</th><th scope="col">Tier</th><th scope="col">Measured runs</th><th scope="col">CPU busy p90</th><th scope="col">VM memory p95</th><th scope="col">Host memory peak p95</th><th scope="col">Suggestion</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">publish (linux, arm64)</th><td>billet-2vcpu (4 vCPU, 16.0 GiB)</td><td>0</td><td class="unmeasured">not measured</td><td class="unmeasured">not reported</td><td class="unmeasured">not measured</td><td><strong>no suggestion</strong></td><td>not measured: of its runs on this tier, 1 had no usage report the host read CPU from, 0 no series kept (its detail retired, or none sent), and 0 a series covering under 90% of the run</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+<section>
+<h2>acme/web · acme/web/.github/workflows/ci.yml</h2>
+<p class="jobs"><a href="index.html#workflow=acme%2Fweb%2F.github%2Fworkflows%2Fci.yml">Its 1 job on this site&#39;s index</a></p>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">Job</th><th scope="col">Tier</th><th scope="col">Measured runs</th><th scope="col">CPU busy p90</th><th scope="col">VM memory p95</th><th scope="col">Host memory peak p95</th><th scope="col">Suggestion</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">lint</th><td>billet-2vcpu (2 vCPU, 8.0 GiB)</td><td>0</td><td class="unmeasured">not measured</td><td class="unmeasured">not reported</td><td class="unmeasured">not measured</td><td><strong>no suggestion</strong></td><td>not measured: of its runs on this tier, 0 had no usage report the host read CPU from, 0 no series kept (its detail retired, or none sent), and 0 a series covering under 90% of the run</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</body>
+</html>

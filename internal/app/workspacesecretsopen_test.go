@@ -19,7 +19,7 @@ import (
 func TestAWorkspacesSecretsAreOpenedAndOneThatWillNotOpenIsLeftOut(t *testing.T) {
 	t.Parallel()
 
-	ctl, a, _, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, _, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}})
 	ws := runningWorkspace(t, ctl, a)
 
@@ -114,7 +114,7 @@ func (c countingService) Unwrap(ctx context.Context, ref, wrapped string, bindin
 func TestAUnionAsksItsKeyServiceOnceForEachDataKey(t *testing.T) {
 	kms := withFakeKMS(t)
 
-	ctl, a, _, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, _, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}})
 	ws := runningWorkspace(t, ctl, a)
 

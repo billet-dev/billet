@@ -82,6 +82,14 @@ var errReadPanic = errors.New("api: a shared read panicked")
 // is in flight or was just kept. A caller leaves at its own context; the read runs under a
 // bound of its own, never one caller's, so one that gives up fails nobody else.
 func (s *sharedRead[T]) read(ctx context.Context, window string, span time.Duration, fetch windowFetch[T]) (windowRead[T], error) {
+	return s.readBack(ctx, window, span, 0, fetch)
+}
+
+// readBack reads a window that ends back before the moment it is read: the window
+// before a window, for one, whose key must be its own.
+func (s *sharedRead[T]) readBack(ctx context.Context, window string, span, back time.Duration,
+	fetch windowFetch[T],
+) (windowRead[T], error) {
 	s.mu.Lock()
 	if r, ok := s.fresh(window); ok {
 		s.mu.Unlock()
@@ -97,7 +105,7 @@ func (s *sharedRead[T]) read(ctx context.Context, window string, span time.Durat
 		// NOT ENDED BY THE CALLER THAT BEGAN IT: the read is every caller's, and ends at its own
 		// bound. A fetch reads nothing of a context but its end, so the values the beginning
 		// caller's context carries (its grant among them) decide nothing of it.
-		go s.run(context.WithoutCancel(ctx), c, window, span, fetch)
+		go s.run(context.WithoutCancel(ctx), c, window, span, back, fetch)
 	}
 	s.mu.Unlock()
 
@@ -112,7 +120,9 @@ func (s *sharedRead[T]) read(ctx context.Context, window string, span time.Durat
 // run makes one read for c, keeps it when it succeeded, and then tells every caller waiting
 // on it. A panic in the read is recovered here, and answered as could-not-tell: nothing
 // above this goroutine would recover it.
-func (s *sharedRead[T]) run(ctx context.Context, c *readCall[T], window string, span time.Duration, fetch windowFetch[T]) {
+func (s *sharedRead[T]) run(ctx context.Context, c *readCall[T], window string, span, back time.Duration,
+	fetch windowFetch[T],
+) {
 	defer func() {
 		if p := recover(); p != nil {
 			c.read, c.err = windowRead[T]{}, errReadPanic
@@ -143,7 +153,7 @@ func (s *sharedRead[T]) run(ctx context.Context, c *readCall[T], window string, 
 	defer cancel()
 
 	readAt := s.now()
-	until := readAt.UTC()
+	until := readAt.UTC().Add(-back)
 	since := until.Add(-span)
 
 	value, partial, err := fetch(ctx, since, until)

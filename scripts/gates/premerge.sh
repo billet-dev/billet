@@ -17,9 +17,9 @@
 #     lint, and everything else the check while working selects, its
 #     timing-sensitive packages last and under the heavy lock (below);
 #   - lint.sh (golangci-lint over the module, for the host and each of darwin/arm64
-#     and linux/amd64 it is not) and lint-custom.sh (billetlint -forksafe
-#     -parallelshared -rawsql ./... for darwin/arm64 and linux/amd64, and the
-#     analyzers' own tests);
+#     and linux/amd64 it is not) and lint-custom.sh (billetlint
+#     -defaulthttp -forksafe -parallelshared -rawsql ./... for darwin/arm64 and
+#     linux/amd64, and the analyzers' own tests);
 #   - sqlc diff;
 #   - the skills' tests, the reader map's tests and cmd/billet's CLI-reference
 #     tests, by name, whatever changed;
@@ -30,7 +30,9 @@
 #   - the Ansible collection's checks that converge nothing (the retirement shards,
 #     retirement-node-shape, unit-parity, fetch-retry-check, ledger-mount-render,
 #     postgres-profile) when the collection, deploy/, ci.yml, internal/ops/host or the
-#     scripts that run them changed against BASE.
+#     scripts that run them changed against BASE; and when its host role or its tests
+#     did, host-upgrade-order, saying that CI's host-lifecycle retirement shards are the
+#     pull request's own CI's to run green before it merges (THE HOST ROLE).
 # golangci-lint and sqlc are held to their pins: either one at another version fails
 # the run, and neither lint.sh nor sqlc diff is then asked for a verdict.
 # CI runs more (the race suite, PostgreSQL, the rehearsals, terraform); this is the
@@ -403,6 +405,14 @@ if ! collection_diff=$(git diff --name-only --no-renames "$base" -- "${collectio
 	cannot_tell "could not read what changed of the Ansible collection's checks' inputs against $base"
 fi
 
+# WHETHER THE HOST ROLE OR THE COLLECTION'S TESTS CHANGED, which the host-lifecycle
+# shards converge and host-upgrade-order reads (THE HOST ROLE). Read with its status, as docs/ is.
+hostrole_inputs=(ansible_collections/junioryono/billet/roles/host ansible_collections/junioryono/billet/tests)
+if ! hostrole_diff=$(git diff --name-only --no-renames "$base" -- "${hostrole_inputs[@]}") ||
+	! hostrole_new=$(git ls-files --others --exclude-standard -- "${hostrole_inputs[@]}"); then
+	cannot_tell "could not read what changed of the host role and the collection's tests against $base"
+fi
+
 # WHETHER WHAT THE APP IS BUILT FROM CHANGED: the app but for its Go (the package that
 # embeds the export, a Go package's to check), the API's document its types are written
 # from, the pin of the Node it is built with, and its gate. verify-changed.sh's app case
@@ -554,6 +564,48 @@ if [ -n "$docs_diff$docs_new" ]; then
 else
 	say "docs/ did not change against $base; the docs build is not run"
 fi
+# THE HOST ROLE, when it or the collection's tests changed: host-upgrade-order, which
+# reads the role's task files and converges nothing, here; and the rule for the rest.
+# Two changes to the role broke CI's host-lifecycle retirement shards and
+# host-upgrade-order on main on 2026-12-08 (#1736, #1742), with this gate green, and
+# held a release. The shards are not run here: one after another they take about 74
+# minutes on billet-testenv, each under its heavy lock, which a mutation run held for
+# hours that day while six more waited. CI runs them, on GitHub's hosted runners, side
+# by side and at no cost, so such a change lets its pull request's own CI run finish
+# green before it merges, rather than cancelling it, and this run says so.
+# host-upgrade-order needs ansible.posix at the collection's pin where the scenarios
+# look for it (PREMERGE_ANSIBLE_COLLECTIONS, by default the user's and the system's:
+# billet-testenv keeps one under /usr/share/ansible/collections for every account), or
+# the run fails, naming it.
+host_role_checks() {
+	if [ -z "$hostrole_diff$hostrole_new" ]; then
+		say "neither the host role nor the collection's tests changed against $base; host-upgrade-order is not run"
+		return 0
+	fi
+
+	say "the host role or the collection's tests changed: CI's host-lifecycle retirement shards are not run here; let this pull request's own CI run finish green before it merges, rather than cancelling it"
+
+	local posix_pin posix_found="" dir manifest
+	posix_pin=$(cat ansible_collections/junioryono/billet/tests/ansible-posix-version 2>/dev/null)
+	local IFS=:
+	for dir in ${PREMERGE_ANSIBLE_COLLECTIONS:-$HOME/.ansible/collections:/usr/share/ansible/collections}; do
+		manifest=$dir/ansible_collections/ansible/posix/MANIFEST.json
+		[ -f "$manifest" ] || continue
+		posix_found=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["collection_info"]["version"])' \
+			"$manifest" 2>/dev/null) || posix_found="(unread at $dir)"
+		break
+	done
+	unset IFS
+
+	if [ -z "$posix_pin" ] || [ "$posix_found" != "$posix_pin" ]; then
+		say "ansible.posix is not the collection's pinned ${posix_pin:-(unread)} (${posix_found:-none found}); host-upgrade-order is not run"
+		failed+=("ansible.posix at its pin")
+		return 0
+	fi
+
+	step "the collection's host-upgrade-order" "$here/scenario.sh" host-upgrade-order
+}
+
 # THE COLLECTION'S CHECKS THAT CONVERGE NOTHING, as CI's host-lifecycle groups run them
 # (#1607's role template went in without its retained-drift row, and main's
 # retained_drift.py failed): the retirement shards' coverage, which needs no Ansible;
@@ -578,6 +630,7 @@ if [ -n "$collection_diff$collection_new" ]; then
 		for scenario in retirement-node-shape unit-parity fetch-retry-check ledger-mount-render postgres-profile; do
 			step "the collection's $scenario" "$here/scenario.sh" "$scenario"
 		done
+		host_role_checks
 	fi
 else
 	say "nothing the Ansible collection's checks read changed against $base; they are not run"

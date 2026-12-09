@@ -547,6 +547,19 @@ func (a *Allocator) FinishGoldenRemoval(ctx context.Context, id string) error {
 			}
 		}
 
+		golden, err := readGoldenTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		// A GOLDEN OF AN UNPINNED IMAGE TAKES ITS HOSTS' FINGERPRINTS WITH IT (#1781): they are
+		// keyed by it alone. A pinned image's are every golden of that image's, and stay.
+		if golden.State == workspace.GoldenRemoving && !golden.PinnedImage() {
+			if err := q.DeleteNodeFingerprintsFor(ctx, golden.FingerprintKey()); err != nil {
+				return fmt.Errorf("alloc: remove golden %s's hosts' fingerprints: %w", id, err)
+			}
+		}
+
 		return setGoldenTx(ctx, q, a, id, workspace.GoldenRemoving, workspace.GoldenRemoved, "")
 	})
 }
@@ -645,6 +658,43 @@ func (a *Allocator) PublishedGoldens(ctx context.Context) ([]workspace.Golden, e
 
 		for i := range rows {
 			out = append(out, goldenFrom(rows[i]))
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// GoldenUnplaceable is a published golden no host's fingerprint, asked under its current
+// registration, matches (#1781), so no workspace of it can be placed: Other is how many hosts
+// said another, a golden built under a host build none of them has now; none at all is one no
+// host has said a fingerprint for yet, which the controller's next pass asks, unless no host can.
+type GoldenUnplaceable struct {
+	Golden workspace.Golden
+	Other  int
+}
+
+// UnplaceableGoldens is every published golden no host's fingerprint matches: what `billet status`
+// names, so a golden whose fingerprint no host can say is never hidden (#1781).
+func (a *Allocator) UnplaceableGoldens(ctx context.Context) ([]GoldenUnplaceable, error) {
+	goldens, err := a.PublishedGoldens(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []GoldenUnplaceable
+
+	err = a.db.View(ctx, func(tx querier) error {
+		for i := range goldens {
+			matching, other, err := goldenFingerprintHosts(ctx, state.ReadQueries(tx), goldens[i])
+			if err != nil {
+				return err
+			}
+
+			if len(matching) == 0 {
+				out = append(out, GoldenUnplaceable{Golden: goldens[i], Other: len(other)})
+			}
 		}
 
 		return nil

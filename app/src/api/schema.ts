@@ -317,6 +317,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/trends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+        get: operations["getJobTrends"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{lease}": {
         parameters: {
             query?: never;
@@ -377,6 +394,40 @@ export interface paths {
         };
         /** Whether you may open a terminal in a running job's VM now, as the person who triggered its run, and where */
         get: operations["getJobTerminal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{lease}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What one job's host measured it use over its run, sample by sample, thinned to a bounded number of points with every total kept */
+        get: operations["getJobUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/logs/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it */
+        get: operations["searchJobLogs"];
         put?: never;
         post?: never;
         delete?: never;
@@ -647,6 +698,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up */
+        post: operations["recoverWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{id}/resume": {
         parameters: {
             query?: never;
@@ -759,6 +827,8 @@ export interface components {
         "api.AlertNotice": {
             at: string;
             condition: string;
+            /** @description HeldUntil is when the hold of the job's failed VM ends (its tier's debug.hold_on_failure), RFC 3339 in UTC, on a tier that opens a terminal in a browser (debug.ssh), so the person who triggered its run can open one in it meanwhile; empty for a VM not held, or held on a tier that offers its operator alone a terminal. Whether this person may open one is the terminal's own to say. */
+            held_until: string;
             lease: string;
             rule: string;
             settled_at: string;
@@ -1140,6 +1210,10 @@ export interface components {
         };
         /** @description JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the workflows that ran longest, over the jobs that started in a window. Every figure is over the jobs the caller may see and nothing else; a job that started in the window but whose wait or run is not recorded is counted in Jobs and left out of that figure. */
         "api.JobStats": {
+            /** @description Before is the window just before this one, null unless the request asked to compare. */
+            before: components["schemas"]["api.StatsBefore"] | null;
+            /** @description HistogramEdgesMillis are where every tier's histograms divide: a histogram has one bucket more than its edges, the first below the first edge, the last from the last on. */
+            histogram_edges_ms: number[] | null;
             /** @description Partial says the window held more jobs than one read takes, so its oldest are left out of every figure. */
             partial: boolean;
             since: string;
@@ -1199,6 +1273,40 @@ export interface components {
             /** @description Attach is the path of the WebSocket the terminal is opened on, at the edge's own origin, upgraded with the billet.attach.v1 subprotocol. */
             attach: string;
         };
+        /** @description JobTrends is how the jobs the caller may see that started in a window went over it, bucket by bucket: each bucket's jobs by GitHub's result, and how long they waited and ran at p50 and p90, counted from the statistics' own read of the window, so the two say the same of it. */
+        "api.JobTrends": {
+            /**
+             * Format: int64
+             * @description BucketMillis is each bucket's length; the first starts at Since.
+             */
+            bucket_ms: number;
+            buckets: components["schemas"]["api.TrendBucket"][] | null;
+            /** @description Partial says the window held more jobs than one read takes, so its oldest are left out. */
+            partial: boolean;
+            since: string;
+            /** @description Total is the whole window, as one bucket starting at Since. */
+            total: components["schemas"]["api.TrendBucket"];
+            until: string;
+            /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC, the moment the read was made, shared with the statistics for a minute. */
+            window: string;
+        };
+        /** @description JobUsageSeries is what one job's host measured it use over its run, sample by sample, as the job's usage report carried it. Every column but memory is cumulative from the first sample, so a rate is the difference of two points and a thinned series loses resolution but never a total. */
+        "api.JobUsageSeries": {
+            /**
+             * Format: int64
+             * @description IntervalMillis is how often the host sampled the job, and Samples how many samples the series holds before it was thinned to Points.
+             */
+            interval_ms: number;
+            points: components["schemas"]["api.UsagePoint"][] | null;
+            /** Format: int64 */
+            samples: number;
+            /** @description StartedAt is the first sample's time on the host's clock, RFC 3339 in UTC; empty without a series. */
+            started_at: string;
+            /** @description Unavailable is why there is no series (no usage report yet, a report that came without one, or one retired past the deployment's retention), and empty when there is one. */
+            unavailable: string;
+            /** @description Unmeasured names the groups the host could not read (cpu, memory, io, net, and others), whose columns are zero for that reason, never measured as zero. */
+            unmeasured: string[] | null;
+        };
         /** @description KeepAliveProbeBody is a signed-in probe: a page and two CSS selectors, each of which only one of the two states shows. An answer needs one of them present and the other absent; anything else is unknown, which is tried again and never told. */
         "api.KeepAliveProbeBody": {
             /** @description SignedIn and SignedOut are CSS selectors of 1 to 1024 printable characters, different from each other. */
@@ -1239,6 +1347,38 @@ export interface components {
             first: number;
             /** Format: int64 */
             last: number;
+        };
+        /** @description LogSearch is what a search of the logs of the jobs the caller may see found: the lines that matched, newest first, each with the text its node gave back or why there is none. Every count is over the jobs the caller may see and nothing else. */
+        "api.LogSearch": {
+            at_least: boolean;
+            lines: components["schemas"]["api.LogSearchLine"][] | null;
+            /**
+             * Format: int64
+             * @description Matches counts the lines that matched, past those answered; AtLeast says the search stopped counting at its bound. Partial says the search may have missed lines: the window held more of the deployment's jobs than one read takes (as the statistics say it, the deployment's), or the search matched as many of their rows as one search reads, or ran out of its time, or the index holds no day as early as the window's start.
+             */
+            matches: number;
+            notice: string;
+            partial: boolean;
+            since: string;
+            until: string;
+            /** @description Window is the window asked for, and Since and Until its ends: the jobs searched are those the caller may see that started in it. */
+            window: string;
+        };
+        /** @description LogSearchLine is one matching line: WHAT THE JOB WROTE, as Text, or why it is not read (Unread: node_away, its node cannot be asked now; not_held, its node no longer keeps the job's log; unreadable; not_in_time, the search's time to read text ran out), and whose it is. The step's name is the runner's, which the job could have written. */
+        "api.LogSearchLine": {
+            job: string;
+            lease: string;
+            level: string;
+            /** Format: int64 */
+            line: number;
+            received_at: string;
+            repository: string;
+            /** Format: int64 */
+            step: number;
+            step_name: string;
+            text: string;
+            unread: string;
+            workflow: string;
         };
         /** @description MintedLiveViewResponse is a token minted: its record, and the token itself, answered this once; billet keeps only its hash. */
         "api.MintedLiveViewResponse": {
@@ -1402,6 +1542,14 @@ export interface components {
             result: string;
             state: string;
         };
+        /** @description StatsBefore is the window just before a statistics answer's, over the same jobs the caller may see and asked for. Since and Until are its own ends, empty where it was not read (this window partial, the one before unreadable or not in time): it is read apart, within a minute of the window it is before. Tiers are its tiers' figures, as the answer's, given only when State is compared. The state is the deployment's, as Partial is: whether it recorded any job before the window before began, or held more than one read takes in either window, says nothing of any one repository. */
+        "api.StatsBefore": {
+            since: string;
+            /** @description State is compared, partial, unrecorded, unreadable or not_in_time. */
+            state: string;
+            tiers: components["schemas"]["api.TierStats"][] | null;
+            until: string;
+        };
         /** @description TierStats is one tier's figures. */
         "api.TierStats": {
             /** Format: int64 */
@@ -1412,6 +1560,7 @@ export interface components {
             jobs: number;
             /** @description Run is from a job's start to GitHub's result reaching billet. */
             run: components["schemas"]["api.Percentiles"];
+            run_histogram: number[] | null;
             tier: string;
             /** @description VCPUHours is the vCPUs each job's lease was charged times how long it ran, over the VCPUJobs jobs whose run and charge are both recorded: null for none, never zero. */
             vcpu_hours: number | null;
@@ -1419,6 +1568,44 @@ export interface components {
             vcpu_jobs: number;
             /** @description Wait is from GitHub queueing a job to its start, over the jobs with both recorded; GitHub's clock and billet's meet there, so a wait can be a little below zero. */
             wait: components["schemas"]["api.Percentiles"];
+            /** @description WaitHistogram and RunHistogram count the jobs of Wait and Run by the answer's histogram edges: each sums to that measure's count. */
+            wait_histogram: number[] | null;
+        };
+        /** @description TrendBucket is the jobs that started in one stretch of a window. Succeeded, Failed and Cancelled are GitHub's results; Other is a job with any other result, or none yet. A percentile is null where no job of the bucket recorded that figure, never a zero. */
+        "api.TrendBucket": {
+            /** Format: int64 */
+            cancelled: number;
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            jobs: number;
+            /** Format: int64 */
+            other: number;
+            run_p50_ms: number | null;
+            run_p90_ms: number | null;
+            start: string;
+            /** Format: int64 */
+            succeeded: number;
+            wait_p50_ms: number | null;
+            wait_p90_ms: number | null;
+        };
+        /** @description UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone. */
+        "api.UsagePoint": {
+            /** Format: int64 */
+            cpu_us: number;
+            /** Format: int64 */
+            disk_read_bytes: number;
+            /** Format: int64 */
+            disk_write_bytes: number;
+            gap: string;
+            /** Format: int64 */
+            memory_bytes: number;
+            /** Format: int64 */
+            net_rx_bytes: number;
+            /** Format: int64 */
+            net_tx_bytes: number;
+            /** Format: int64 */
+            offset_ms: number;
         };
         /** @description UsageSummary is the part of a job's usage report a list shows. Unmeasured names the groups the host could not read, whose figures are not zeros. */
         "api.UsageSummary": {
@@ -1626,6 +1813,16 @@ export interface components {
             workspace_id?: string;
             workspace_name?: string;
         };
+        /** @description ScheduleAttribution is billet's record of a grant that acted on a schedule (#1656). Recorded false is a schedule written before billet kept one: could-not-tell, its client and own hand absent, never a grant that was not its owner's own hand. */
+        "apiwire.ScheduleAttribution": {
+            /** @description Client is the client the grant acted through: a billet-minted token's client id (billet-cli for billet's own command line), session for a browser session, or issuer for an issuer's bearer token. */
+            client?: string;
+            /** @description Description is the record in words: "through billet's command line, your own hand". */
+            description: string;
+            /** @description OwnHand says the grant was its person's own hand: a browser session or billet's command line. */
+            own_hand?: boolean | null;
+            recorded: boolean;
+        };
         /** @description ScheduleEdit changes a schedule: each member given replaces the schedule's, each absent keeps it. Paused pauses or resumes it. */
         "apiwire.ScheduleEdit": {
             end?: string | null;
@@ -1660,6 +1857,7 @@ export interface components {
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
             agent: string;
+            changed_by: components["schemas"]["apiwire.ScheduleAttribution"];
             /** @description Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623). */
             confirmation?: string;
             created_at: string;
@@ -1673,6 +1871,8 @@ export interface components {
             id: string;
             /** Format: int64 */
             keep_hours?: number;
+            /** @description MadeBy and ChangedBy are billet's record of the grants that made the schedule and last changed it (#1656), shown labelled as billet's record. */
+            made_by: components["schemas"]["apiwire.ScheduleAttribution"];
             name: string;
             /** @description NextRunAt is the next slot, RFC 3339 in UTC, empty when paused; NextRunIn says how far it is in the editor's words, "in 14 hours". */
             next_run_at?: string;
@@ -1812,6 +2012,8 @@ export interface components {
             owner: string;
             /** @description Previews is each of its preview ports' URL as a browser opens it (ADR-040): the ports its recorded network names that server.workspaces.network still allows, the ones the edge serves, on the edge's previews domain; none where the edge serves no previews or its network does not read. A URL is where its preview would be, not that it answers: a workspace that is not running serves none. */
             previews: components["schemas"]["apiwire.PreviewURL"][];
+            /** @description RecoveredAt is when its last recovery was begun (#1688), empty for one never recovered: one started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up, and, restored from the base golden, its repository's setup not run over the checkout it kept. */
+            recovered_at?: string;
             /** @description Recovery says why a workspace needs recovery, which only an operator gives it. */
             recovery: string;
             /** @description Ref is the ref its checkout was asked to be cloned at, empty for the repository's default branch; Clone is what became of that clone (pending, cloned or refused, empty when none was asked, as for a fork), and CloneRefusal why a refused one was, labelled where it is the guest's word (#1150). */
@@ -4451,6 +4653,8 @@ export interface operations {
                 repository?: string;
                 /** @description only this tier */
                 tier?: string;
+                /** @description before: the same figures over the window just before this one, where they compare */
+                compare?: string;
             };
             header?: never;
             path?: never;
@@ -4465,6 +4669,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["api.JobStats"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobTrends: {
+        parameters: {
+            query?: {
+                /** @description the jobs that started in the last 24h, 7d or 30d; default 7d */
+                window?: string;
+                /** @description only this repository, owner/name, compared without case */
+                repository?: string;
+                /** @description only this tier */
+                tier?: string;
+                /** @description before: the same figures over the window just before this one, where they compare */
+                compare?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobTrends"];
                 };
             };
             /** @description the request is not one this route understands */
@@ -4811,6 +5088,165 @@ export interface operations {
             };
             /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lease: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What one job's host measured it use over its run, sample by sample, thinned to a bounded number of points with every total kept */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobUsageSeries"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    searchJobLogs: {
+        parameters: {
+            query: {
+                /** @description the terms a line must hold, a phrase in double quotes, a term to exclude after a minus; each at least three characters */
+                q: string;
+                /** @description the jobs that started in the last 24h (default) or 7d */
+                window?: string;
+                /** @description only this repository, owner/name, compared without case */
+                repository?: string;
+                /** @description only lines read as error, warning or other */
+                level?: string;
+                /** @description how many lines to answer, 1 to 100; default 50 */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.LogSearch"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6623,6 +7059,99 @@ export interface operations {
         };
         responses: {
             /** @description Record a fork of one of the caller's running workspaces */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.WorkspaceResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    recoverWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up */
             202: {
                 headers: {
                     [name: string]: unknown;

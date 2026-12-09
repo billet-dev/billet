@@ -32,8 +32,8 @@ import (
 // Run is `billet ws`.
 func Run(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: billet ws login|logout|ls|show|new|fork|suspend|resume|rm|attach|share|unshare|" +
-			"schedule|agent|golden; `billet ws <command> -h` says more")
+		return errors.New("usage: billet ws login|logout|ls|show|new|fork|suspend|resume|recover|rm|attach|share|" +
+			"unshare|schedule|agent|golden; `billet ws <command> -h` says more")
 	}
 
 	switch args[0] {
@@ -53,6 +53,8 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 		return suspend(ctx, env, args[1:])
 	case "resume":
 		return resume(ctx, env, args[1:])
+	case "recover":
+		return recoverWorkspace(ctx, env, args[1:])
 	case "rm", "remove":
 		return remove(ctx, env, args[1:])
 	case "attach":
@@ -69,8 +71,8 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 		return goldenCmd(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown ws command %q; try login, logout, ls, show, new, fork, suspend, resume, rm, attach, "+
-		"share, unshare, schedule, agent or golden", args[0])
+	return fmt.Errorf("unknown ws command %q; try login, logout, ls, show, new, fork, suspend, resume, recover, rm, "+
+		"attach, share, unshare, schedule, agent or golden", args[0])
 }
 
 // common is the flags every command after login takes.
@@ -362,6 +364,15 @@ func resume(ctx context.Context, env cli.Env, args []string) error {
 	return request(ctx, env, fs, args, "resume", workspace.StateRunning, nil, nil)
 }
 
+// recoverWorkspace is `billet ws recover` (#1688): a workspace that needs recovery started again
+// from a current golden on its old checkout, its process memory, its old system disk and its
+// suspensions given up.
+func recoverWorkspace(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet ws recover", env.Stdout)
+
+	return request(ctx, env, fs, args, "recover", workspace.StateRunning, nil, nil)
+}
+
 func remove(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet ws rm", env.Stdout)
 	discard := fs.Bool("discard", false, "remove it whatever its checkout holds that is nowhere else: uncommitted "+
@@ -370,7 +381,7 @@ func remove(ctx context.Context, env cli.Env, args []string) error {
 	return request(ctx, env, fs, args, "rm", workspace.StateDestroyed, discard, nil)
 }
 
-// request is suspend, resume or rm: one explicit request for a workspace, and with
+// request is suspend, resume, recover or rm: one explicit request for a workspace, and with
 // --wait the state it leads to. A suspend ending the holders of its home sends its body; any
 // other sends none.
 func request(ctx context.Context, env cli.Env, fs *flag.FlagSet, args []string, verb string,
@@ -419,7 +430,9 @@ func request(ctx context.Context, env cli.Env, fs *flag.FlagSet, args []string, 
 
 	words := map[string]string{"suspend": "Recorded a suspend of %s (%s); the control plane carries it out.",
 		"resume": "Recorded a resume of %s (%s); the control plane carries it out.",
-		"rm":     "Recorded the removal of %s (%s); the control plane destroys it."}[verb]
+		"recover": "Recorded the recovery of %s (%s); the control plane starts it again on its old checkout, its " +
+			"memory, its system disk and its suspensions given up.",
+		"rm": "Recorded the removal of %s (%s); the control plane destroys it."}[verb]
 	if verb == "suspend" && ws.SuspendEndHolders {
 		words = "Recorded a suspend of %s (%s), ending the processes holding your home first; the control plane " +
 			"carries it out."
@@ -503,8 +516,13 @@ func (c *client) await(ctx context.Context, id string, want workspace.State, tim
 			workspace.Request(ws.Request) == workspace.RequestDestroy:
 			// A REMOVAL OF ONE THAT NEEDS RECOVERY, recorded and not yet carried out: the
 			// controller ends it, and the wait goes on.
+		case state == workspace.StateNeedsRecovery && want == workspace.StateRunning &&
+			workspace.Request(ws.Request) == workspace.RequestRecover:
+			// ITS RECOVERY, recorded and not yet carried out: the controller starts it again, and
+			// the wait goes on (#1688).
 		case state == workspace.StateNeedsRecovery:
-			return ws, fmt.Errorf("workspace %s needs recovery (%s); an operator recovers it", id, dash(ws.Recovery))
+			return ws, fmt.Errorf("workspace %s needs recovery (%s); `billet ws recover %s` starts it again on its "+
+				"checkout, giving up its memory and its system disk", id, dash(ws.Recovery), id)
 		case want == workspace.StateRunning && state == workspace.StateDestroying && ws.Recovery != "":
 			// ENDED BEFORE IT RAN, said as soon as its end is recorded: its storage may take
 			// longer to go than the wait lasts, and it will never run (#1037).
@@ -598,7 +616,18 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if ws.Agent != nil {
 		fmt.Fprintf(out, "  agent:       %s\n", describeAgent(*ws.Agent))
 	}
-	if ws.GoldenBase {
+	if ws.RecoveredAt != "" {
+		fmt.Fprintf(out, "  recovered:   at %s, onto its old checkout; its memory, its system disk and its "+
+			"suspensions were given up\n", ws.RecoveredAt)
+	}
+	switch {
+	case ws.GoldenBase && ws.RecoveredAt != "" && ws.Clone != string(workspace.ClonePending):
+		// A RECOVERY RUNS NO SETUP OVER THE CHECKOUT IT KEPT (#1688): the owner is told, never left
+		// guessing why its stack is not up. One whose first clone never ran clones and sets up as
+		// a create does.
+		fmt.Fprintf(out, "  golden:      the deployment's base golden, since %s has none of its own; its recovery "+
+			"kept its checkout, so its setup was not run and its stack was not started\n", ws.Repository)
+	case ws.GoldenBase:
 		fmt.Fprintf(out, "  golden:      the deployment's base golden, since %s has none of its own; it cloned its "+
 			"repository and runs its setup\n", ws.Repository)
 	}

@@ -20,10 +20,14 @@ import (
 	"github.com/junioryono/billet/internal/workspacectl"
 )
 
+// cliHand is billet's own command line, its person's own hand, as a schedule records the grant
+// that made or changed it (#1656).
+var cliHand = schedule.Attribution{Client: "billet-cli", OwnHand: true}
+
 const (
 	host        = "fc-1"
 	store       = "ceph:fsid/pool"
-	image       = "ubuntu-2404-x64@verified"
+	image       = "ubuntu-2404-x64@g20261206"
 	holder      = "incarnation-one"
 	deployment  = "deployment-under-test"
 	fingerprint = "sha256:fingerprint"
@@ -206,7 +210,7 @@ func newHarnessSealed(t *testing.T, end schedule.EndPolicy, keepHours int, seale
 		RepositoryID: repoID, Name: "nightly", Prompt: "Fix the flaky test.", Agent: schedule.AgentClaudeCode,
 		PermissionMode: schedule.PermissionAcceptEdits, TimeLimit: time.Hour, End: end, KeepHours: keepHours,
 		Rule:     schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 9 * 60},
-		Timezone: "UTC", CreatedBy: "octocat",
+		Timezone: "UTC", CreatedBy: "octocat", By: cliHand,
 	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
 	if err != nil {
 		t.Fatalf("CreateSchedule: %v", err)
@@ -703,7 +707,7 @@ func TestARunOfADeletedScheduleStartsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := h.a.EditSchedule(ctx, s.ID, s.Epoch, func(s *schedule.Schedule) error {
+	if _, err := h.a.EditSchedule(ctx, s.ID, s.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.DeletedAt = slot.Add(time.Minute)
 
 		return nil

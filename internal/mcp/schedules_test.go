@@ -10,6 +10,7 @@ import (
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/schedule"
+	"github.com/junioryono/billet/internal/webauth"
 )
 
 // The schedules the tools reach: one of 1001's in bypassPermissions, another of theirs in
@@ -26,6 +27,8 @@ type schedulesBackend struct {
 	rows  map[string]schedule.Schedule
 	edits int
 	fired int
+	// by is the grant the last edit was handed (#1656).
+	by schedule.Attribution
 }
 
 func newSchedulesBackend() *schedulesBackend {
@@ -64,7 +67,8 @@ func (b *schedulesBackend) SchedulesOf(context.Context, int64, bool) ([]schedule
 	return nil, nil
 }
 
-func (b *schedulesBackend) Edit(_ context.Context, id string, _ int64, edit func(*schedule.Schedule) error) (
+func (b *schedulesBackend) Edit(_ context.Context, id string, _ int64, by schedule.Attribution,
+	edit func(*schedule.Schedule) error) (
 	schedule.Schedule, error,
 ) {
 	b.mu.Lock()
@@ -75,7 +79,7 @@ func (b *schedulesBackend) Edit(_ context.Context, id string, _ int64, edit func
 		return schedule.Schedule{}, err
 	}
 
-	b.rows[id], b.edits = s, b.edits+1
+	b.rows[id], b.edits, b.by = s, b.edits+1, by
 
 	return s, nil
 }
@@ -157,5 +161,35 @@ func TestMCPNeverChangesOrFiresABypassSchedule(t *testing.T) {
 			t.Errorf("%s: %s answered %q (error %t), acted %t; want refused %t", name, c.tool, textOf(res),
 				res.IsError, acted, c.refused)
 		}
+	}
+}
+
+// AN MCP CHANGE IS RECORDED AS ITS CONNECTOR'S, NEVER ITS OWNER'S OWN HAND (#1656): the grant the
+// tool's token is, handed to the backend that records it.
+func TestAnMCPChangeIsRecordedAsItsConnectors(t *testing.T) {
+	t.Parallel()
+
+	const connector = "billet-client.eyJuIjoiQ2xhdWRlIn0"
+
+	g := webauth.NewTokenGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "p1001", SubjectID: "1001", TokenID: strings.Repeat("a", 32), TokenClient: connector},
+		"https://billet.example.com/mcp", []string{webauth.ScopeWorkspaces}, time.Now().Add(time.Hour))
+	t.Cleanup(g.End)
+
+	b := newSchedulesBackend()
+	srv := edge(t, Handler(api.NewWorkspaceOps(newBackend()), api.NewScheduleOps(b, time.Now), "test"),
+		grants{"me": g})
+	cs := session(t, srv, "me", "", nil)
+
+	if res := call(t, cs, "update_schedule", map[string]any{"id": accepted,
+		"edit": map[string]any{"time_limit": "2h"}}); res.IsError {
+		t.Fatalf("update_schedule answered %q", textOf(res))
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.by != (schedule.Attribution{Client: connector}) {
+		t.Errorf("an MCP change handed the backend %+v; want the token's grant, not its owner's own hand", b.by)
 	}
 }

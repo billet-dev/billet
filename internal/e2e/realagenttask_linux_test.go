@@ -162,7 +162,7 @@ func (ts *taskStack) golden(t *testing.T, image string) workspace.Golden {
 	})
 
 	waitUntilWithin(t, time.Minute, "the node's fingerprint of "+image, func() bool {
-		known, err := ts.alloc.NodeFingerprints(t.Context(), g.Image)
+		known, err := ts.alloc.NodeFingerprints(t.Context(), g.FingerprintKey())
 		if err != nil {
 			t.Fatalf("read fingerprints: %v", err)
 		}

@@ -870,15 +870,34 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	return errors.Join(errs...)
 }
 
+// fingerprint answers this host's fingerprint for the command's image, or, where the command
+// names a golden (nodeapi.VersionGoldenFingerprint, #1781), for the exact generation that
+// golden's record names, never the image the command names.
 func (r *Runner) fingerprint(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
-	fp, err := capability[provider.HostFingerprinter](r.provider, "fingerprint this host")
-	if err != nil {
-		return err
-	}
+	var got string
 
-	got, err := fp.Fingerprint(ctx, cmd.Image)
-	if err != nil {
-		return err
+	if cmd.Snapshot != "" {
+		fp, err := capability[provider.GoldenFingerprinter](r.provider, "fingerprint this host for a golden")
+		if err != nil {
+			return err
+		}
+
+		if err := r.goldenCall(cmd, out, func(want provider.SnapshotEvidence) error {
+			got, err = fp.GoldenFingerprint(ctx, cmd.Snapshot, want)
+
+			return err
+		}); err != nil {
+			return err
+		}
+	} else {
+		fp, err := capability[provider.HostFingerprinter](r.provider, "fingerprint this host")
+		if err != nil {
+			return err
+		}
+
+		if got, err = fp.Fingerprint(ctx, cmd.Image); err != nil {
+			return err
+		}
 	}
 
 	if got == "" {
@@ -1405,6 +1424,12 @@ func (r *Runner) workspaceSuspend(ctx context.Context, cmd nodeapi.WorkspaceComm
 	if errors.Is(err, provider.ErrSuspendAborted) {
 		out.Aborted = true
 
+		// AN AGENT THAT DID NOT END IN TIME IS SAID SO (#1682): the plane asks such a suspension
+		// again, once, a little later.
+		if errors.Is(err, provider.ErrSuspendAgentBusy) {
+			out.AbortedFor = nodeapi.AbortedForAgent
+		}
+
 		return err
 	}
 
@@ -1817,6 +1842,18 @@ func (r *Runner) workspaceDiscard(ctx context.Context, cmd nodeapi.WorkspaceComm
 
 	if err := r.onStore(ctx, cmd.Store, "discarded"); err != nil {
 		return err
+	}
+
+	// A DISCARD KEEPING ITS CHECKOUT (#1688) DISCARDS ITS GENERATIONS ALONE, on a backend that
+	// can, or nothing: the checkout is what a recovery starts the workspace on again.
+	if cmd.KeepVolume {
+		keeper, err := capability[provider.WorkspaceGenerationDiscarder](r.provider,
+			"discard a workspace's generations and keep its checkout")
+		if err != nil {
+			return err
+		}
+
+		return keeper.DiscardGenerations(ctx, cmd.Workspace, cmd.Volume, cmd.Generations)
 	}
 
 	return host.DiscardWorkspace(ctx, cmd.Workspace, cmd.Volume, cmd.Generations)
