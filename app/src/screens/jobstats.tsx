@@ -255,7 +255,7 @@ function StatsView({ stats, asked, again }: { stats: JobStats; asked: Asked; aga
           <View style={styles.table}>
             <View style={[styles.row, styles.headRow]}>
               {["Tier", "Jobs", "Wait p50", "Wait p90", "Run p50", "Run p90", "vCPU-h", "CPU used"].map((c, i) => (
-                <Text key={c} style={[styles.head, i === 0 ? styles.nameCell : styles.cell]}>
+                <Text key={c} style={[styles.head, i === 0 ? styles.nameCell : styles.headFigure]}>
                   {c}
                 </Text>
               ))}
@@ -277,7 +277,7 @@ function StatsView({ stats, asked, again }: { stats: JobStats; asked: Asked; aga
           <View style={styles.table}>
             <View style={[styles.row, styles.headRow]}>
               {["Workflow", "Jobs", "Run p50", "Run p90", "Run p99"].map((c, i) => (
-                <Text key={c} style={[styles.head, i === 0 ? styles.workflowCell : styles.cell]}>
+                <Text key={c} style={[styles.head, i === 0 ? styles.workflowCell : styles.headFigure]}>
                   {c}
                 </Text>
               ))}
@@ -407,9 +407,13 @@ const styles = StyleSheet.create({
   headRow: { borderBottomWidth: 1, borderBottomColor: colors.line },
   head: { fontSize: 11, fontWeight: "600", color: colors.muted, letterSpacing: 0.4, textTransform: "uppercase" },
   tierBlock: { borderBottomWidth: 1, borderBottomColor: colors.line, paddingBottom: space.s },
-  nameCell: { width: 140 },
+  // THE NAME TAKES THE ROW'S SPARE WIDTH, so a long tier is shown whole and every figure sits
+  // under its header at the row's right.
+  nameCell: { flexGrow: 1, flexBasis: 0, minWidth: 160 },
   workflowCell: { flexGrow: 1, flexBasis: 0, minWidth: 260 },
   cell: { width: 82, alignItems: "flex-end" },
+  // A FIGURE'S HEADER IS ALIGNED AS ITS FIGURES ARE, to the column's right edge.
+  headFigure: { width: 82, textAlign: "right" },
   name: { fontSize: type.body, fontWeight: "600", color: colors.text },
   figure: { fontSize: 13, color: colors.text, fontFamily: type.mono },
   mutedFigure: { fontSize: 13, color: colors.muted, fontFamily: type.mono },
