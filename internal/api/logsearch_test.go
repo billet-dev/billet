@@ -132,6 +132,11 @@ func TestASearchPassesWhatWasAskedAndSaysItsBounds(t *testing.T) {
 	if !s.Partial {
 		t.Errorf("the reader's cut answered whole")
 	}
+	logs.searchCut = false
+	s = mustSearch(t, searchAPI(t, &fakeJobs{partial: true, facts: jobs.facts}, logs), searchPath+"?q=error")
+	if !s.Partial {
+		t.Errorf("a window holding more jobs than one read takes answered whole")
+	}
 
 	many := make([]api.FoundLine, api.LogSearchMaxMatches)
 	for i := range many {
@@ -195,10 +200,13 @@ func TestASearchAnswersOnlyTheJobsItAskedFor(t *testing.T) {
 
 	jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute),
 		fact(3, "acme/api", "small", time.Second, time.Minute)}}
+	// LEASE 4 IS ACME/API'S, SEEN BY THE CALLER, AND NOT AMONG THE JOBS SEARCHED: one that started
+	// before the window, which its text's read would admit.
 	logs := &fakeLogs{leak: true,
-		repo:    map[string]string{lease(1): "acme/api", lease(2): "acme/secret", lease(3): "acme/other"},
-		indexed: []api.FoundLine{found(lease(2), 9), found(lease(1), 7), found(lease(3), 1)},
-		textOf:  map[string]map[int64]string{lease(1): {7: "mine"}, lease(2): {9: "secret"}, lease(3): {1: "moved"}}}
+		repo:    map[string]string{lease(1): "acme/api", lease(2): "acme/secret", lease(3): "acme/other", lease(4): "acme/api"},
+		indexed: []api.FoundLine{found(lease(2), 9), found(lease(1), 7), found(lease(3), 1), found(lease(4), 2)},
+		textOf: map[string]map[int64]string{lease(1): {7: "mine"}, lease(2): {9: "secret"}, lease(3): {1: "moved"},
+			lease(4): {2: "outside the window"}}}
 	s := mustSearch(t, searchAPI(t, jobs, logs), searchPath+"?q=error")
 	if len(s.Lines) != 1 || s.Lines[0].Lease != lease(1) || s.Lines[0].Text != "mine" {
 		t.Errorf("answered %+v; want lease 1's line alone", s.Lines)
