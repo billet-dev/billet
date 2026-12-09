@@ -116,16 +116,6 @@ export function AlertsView({ alerts, now = new Date() }: { alerts: Alerts; now?:
         </Hint>
       </View>
 
-      <Text style={styles.section}>Notices</Text>
-      {notices.length === 0 ? <Text style={styles.empty}>No notice about a job you may see is kept.</Text> : null}
-      {notices.length > 0 ? (
-        <View style={styles.list}>
-          {notices.map((n) => (
-            <NoticeRow key={`${n.rule}-${n.lease}-${n.condition}`} notice={n} now={now} />
-          ))}
-        </View>
-      ) : null}
-
       <Text style={styles.section}>Rules</Text>
       {rules.length === 0 ? <Text style={styles.empty}>The deployment names no rule.</Text> : null}
       {rules.length > 0 ? (
@@ -146,6 +136,16 @@ export function AlertsView({ alerts, now = new Date() }: { alerts: Alerts; now?:
           ))}
         </View>
       ) : null}
+      <Text style={styles.section}>Notices</Text>
+      {notices.length === 0 ? <Text style={styles.empty}>No notice about a job you may see is kept.</Text> : null}
+      {notices.length > 0 ? (
+        <View style={styles.list}>
+          {notices.map((n) => (
+            <NoticeRow key={`${n.rule}-${n.lease}-${n.condition}`} notice={n} now={now} />
+          ))}
+        </View>
+      ) : null}
+
     </Screen>
   );
 }
