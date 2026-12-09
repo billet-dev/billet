@@ -38,6 +38,12 @@ type GoldenRequests interface {
 	CancelGoldenRequest(ctx context.Context, id string, ownerID int64) error
 }
 
+// GoldenBuildOutputReader is a backend that says what a golden's failed build said, as its
+// ledger keeps it: nothing for a golden that kept none.
+type GoldenBuildOutputReader interface {
+	GoldenBuildOutput(ctx context.Context, goldenID string) (string, error)
+}
+
 // RepositoryGoldenRequestReader is a backend that says, for a workspace restored from the
 // deployment's base golden, its repository's request for a first golden, or that one may be
 // asked; from the ledger alone, nil when it could not be read.
@@ -137,7 +143,18 @@ func (o *WorkspaceOps) GoldenRequest(ctx context.Context, g *webauth.Grant, id s
 		return GoldenRequest{}, asRefusal(err)
 	}
 
-	return goldenRequestOf(&r), nil
+	answer := goldenRequestOf(&r)
+
+	// WHAT ITS FAILED BUILD SAID, for the requester to read why: the build's guest's word, which
+	// a backend that keeps none, or could not read it, leaves out.
+	if reader, ok := gr.(GoldenBuildOutputReader); ok && r.State == workspace.GoldenRequestFailed &&
+		r.GoldenID != "" {
+		if output, err := reader.GoldenBuildOutput(ctx, r.GoldenID); err == nil {
+			answer.BuildOutput = output
+		}
+	}
+
+	return answer, nil
 }
 
 // CancelGoldenRequest withdraws one of the caller's own requests not yet decided.

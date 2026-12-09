@@ -296,12 +296,45 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 			"golden", g.ID, "builder", b.ID, "reason", hold.Reason)
 
 		// WHAT ITS RESOLVER REFUSED IT NAMES NO TOKEN of the build's, whatever poll carried it:
-		// the guest chose every name, and its resolver lower-cased each.
-		return nodeapi.GoldenHold{}, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
-			scrubbed(unfitDetail(hold, mintedBearers(st), unaccounted(hold, st)), deliveries))
+		// the guest chose every name, and its resolver lower-cased each. Nor does what its build
+		// said, which is kept beside the failure for its owner to read, or withheld whole.
+		bearers, unknown := mintedBearers(st), unaccounted(hold, st)
+		detail := unfitDetail(hold, bearers, unknown)
+
+		output, withheld := keptOutput(hold.Output, bearers, unknown)
+		if withheld && len(detail)+len(outputWithheld) <= maxGoldenDetail {
+			detail += outputWithheld
+		}
+
+		return nodeapi.GoldenHold{}, c.alloc.FailGoldenWithOutput(ctx, g.ID, workspace.GoldenBuilding,
+			scrubbed(detail, deliveries), scrubbed(output, deliveries))
 	}
 
 	return hold, nil
+}
+
+// outputWithheld is what a golden's detail says of what its build said where it is withheld.
+const outputWithheld = "; what its build said is withheld, since it could carry a token"
+
+// keptOutput is what a golden keeps of what its unfit build said (nodeapi.GoldenHold.Output):
+// all of it, or nothing, withheld, where it could carry a token: one GitHub's tokens are shaped
+// as, a run of minScrubbed bytes of a bearer this process minted for the build, or any where the
+// build was handed a token this process did not mint (unaccounted), whose bearer nothing here
+// can match. Its caller scrubs every token the poll delivered from what is kept besides.
+//
+// A GUEST THAT ENCODED A TOKEN ON PURPOSE would pass this, as with the refused names: what keeps
+// a token from a build's guest is its removal before anything of the repository runs, and its
+// revocation, never this.
+func keptOutput(output string, bearers []string, unaccounted bool) (string, bool) {
+	if output == "" {
+		return "", false
+	}
+
+	if unaccounted || credentialLike(output, bearers, minScrubbed) {
+		return "", true
+	}
+
+	return output, false
 }
 
 // maxGoldenDetail is what a golden's detail keeps (alloc's boundDetail), which unfitDetail

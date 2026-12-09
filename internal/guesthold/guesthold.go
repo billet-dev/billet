@@ -69,7 +69,19 @@ const (
 	// runs the barrier of the billet it was captured with. A guest whose billet predates it
 	// answers nothing and ends the connection, and stays held.
 	Revision = "revision"
+	// Output asks a golden build's guest that answered unfit for what its build said, and is
+	// answered "output" and a length, then that many bytes: the last MaxOutput of the build's
+	// transcript, the guest's own word, which decides nothing. A guest whose billet predates
+	// it ends the connection after its "unfit", which is no output.
+	Output = "output"
 )
+
+// MaxOutput bounds what a guest's answer to Output may hold, at either end.
+const MaxOutput = 8 << 10
+
+// outputWait is how long a guest that answered unfit waits for an Output question before it
+// ends the connection: a node that asks writes it at once.
+const outputWait = 5 * time.Second
 
 // Why a guest is not unique, or cannot be a golden: a closed set, so a node names one
 // without quoting the guest.
@@ -438,6 +450,30 @@ func AwaitHeld(stream io.Reader) error {
 	return nil
 }
 
+// AskClaimOrOutput is AskClaim that, on a guest answering unfit, asks on the same connection
+// what its build said: the refusal is answered as AskClaim answers it, with whatever output the
+// guest gave, none where it gave none or its answer was not one.
+func AskClaimOrOutput(stream io.ReadWriter) (commit, digest string, claimed bool, output []byte, err error) {
+	r := bufio.NewReader(stream)
+
+	first, err := ReadLine(r)
+	if err != nil {
+		return "", "", false, nil, fmt.Errorf("guesthold: read %q: %w", Held, err)
+	}
+
+	if refusal := refusalIn(first); refusal != nil {
+		if errors.Is(refusal, ErrUnfit) {
+			output, _ = askOutputAfter(r, stream) //nolint:errcheck // an output not given is none; the refusal is the answer
+		}
+
+		return "", "", false, output, refusal
+	}
+
+	commit, digest, claimed, err = askClaimAfter(first, r, stream)
+
+	return commit, digest, claimed, nil, err
+}
+
 // AskClaim reads a golden build's guest's "held" from stream and asks which application it
 // built (#518): its commit and its declaration's digest, or claimed false for none. A guest
 // that ends the connection before a byte of its claim is ErrClaimUnanswered: a guest whose
@@ -456,6 +492,11 @@ func AskClaim(stream io.ReadWriter) (string, string, bool, error) {
 		return "", "", false, err
 	}
 
+	return askClaimAfter(first, r, stream)
+}
+
+// askClaimAfter is AskClaim on a connection whose first line, no refusal, r has read.
+func askClaimAfter(first string, r *bufio.Reader, stream io.Writer) (string, string, bool, error) {
 	if first != Held {
 		// NEVER QUOTED: the line is the guest's.
 		return "", "", false, fmt.Errorf("%w: expected %q", ErrNotHeld, Held)
@@ -782,6 +823,104 @@ func judgeClock(r *bufio.Reader, stream io.Writer, now func() time.Time) error {
 	return nil
 }
 
+// answerOutput answers an Output question that follows an unfit guest's "unfit" within
+// outputWait, with what fork.Output says; any other line, none, or a connection ended answers
+// nothing.
+func answerOutput(stream io.ReadWriter, fork *Fork) error {
+	if fork.Output == nil {
+		return nil
+	}
+
+	if d, ok := stream.(interface{ SetReadDeadline(t time.Time) error }); ok {
+		if err := d.SetReadDeadline(time.Now().Add(outputWait)); err != nil {
+			return nil //nolint:nilerr // a question this guest cannot wait for is one it does not answer
+		}
+	}
+
+	asked, err := ReadLine(bufio.NewReader(stream))
+	if err != nil || asked != Output {
+		return nil //nolint:nilerr // a node that asks nothing more is answered nothing more
+	}
+
+	out := fork.Output()
+	if len(out) > MaxOutput {
+		out = out[len(out)-MaxOutput:]
+	}
+
+	if _, err := io.WriteString(stream, Output+" "+strconv.Itoa(len(out))+"\n"); err != nil {
+		return fmt.Errorf("guesthold: write %q: %w", Output, err)
+	}
+
+	// NOTHING WRITTEN FOR NOTHING: a write of no bytes waits for a reader on a stream that
+	// delivers each write whole, and the node reads none.
+	if len(out) == 0 {
+		return nil
+	}
+
+	if _, err := stream.Write(out); err != nil {
+		return fmt.Errorf("guesthold: write the output: %w", err)
+	}
+
+	return nil
+}
+
+// ErrOutputUnanswered is an unfit guest that ended the connection before a byte of its
+// output: one whose billet predates the question, or whose connection was cut.
+var ErrOutputUnanswered = errors.New("the guest's hold answered no output")
+
+// AskOutput reads a golden build's guest's "unfit" from stream and asks what its build said:
+// at most MaxOutput bytes, the guest's own word, which the caller decides nothing from. A
+// guest that answers "held" is held and says nothing (ErrNotHeld is never its answer: it has
+// nothing to say); one that ends the connection first is ErrOutputUnanswered; and an answer
+// past its bound or not one is an error, its bytes never read.
+func AskOutput(stream io.ReadWriter) ([]byte, error) {
+	r := bufio.NewReader(stream)
+
+	first, err := ReadLine(r)
+	if err != nil {
+		return nil, fmt.Errorf("guesthold: read %q: %w", Unfit, err)
+	}
+
+	if !errors.Is(refusalIn(first), ErrUnfit) {
+		return nil, nil
+	}
+
+	return askOutputAfter(r, stream)
+}
+
+// askOutputAfter asks for an unfit guest's output on a connection whose "unfit" r has read.
+func askOutputAfter(r *bufio.Reader, stream io.Writer) ([]byte, error) {
+	// A QUESTION THAT CANNOT BE WRITTEN is a guest that ended the connection after its "unfit",
+	// as one whose billet predates it does.
+	if _, err := io.WriteString(stream, Output+"\n"); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrOutputUnanswered, err)
+	}
+
+	header, err := ReadLine(r)
+
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil, ErrOutputUnanswered
+	case err != nil:
+		return nil, fmt.Errorf("guesthold: read the output: %w", err)
+	}
+
+	word, size, _ := strings.Cut(header, " ")
+
+	n, err := strconv.Atoi(size)
+	if word != Output || err != nil || n < 0 || n > MaxOutput || strconv.Itoa(n) != size {
+		// NEVER QUOTED: the line is the guest's.
+		return nil, fmt.Errorf("%w: the output is not one", ErrNotHeld)
+	}
+
+	out := make([]byte, n)
+	if _, err := io.ReadFull(r, out); err != nil {
+		return nil, fmt.Errorf("guesthold: read the output: %w", err)
+	}
+
+	return out, nil
+}
+
 // nodeTime reads a time as a line carries it, in nanoseconds since the epoch: the
 // node's in its question, the fork's in its answer about its clock.
 func nodeTime(s string) (time.Time, bool) {
@@ -812,6 +951,9 @@ type Fork struct {
 	// Claim answers the application a golden build's guest built (#518): its commit and
 	// its declaration's digest, or two empties for none. Nil claims none.
 	Claim func() (commit, digest string)
+	// Output answers what an unfit golden build said (its transcript's last bytes, at most
+	// MaxOutput), asked only once it answered unfit. Nil, or nothing, says none.
+	Output func() []byte
 
 	mu      sync.Mutex
 	asked   bool
@@ -865,7 +1007,7 @@ func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
 				return false, fmt.Errorf("guesthold: write %q: %w", Unfit, err)
 			}
 
-			return false, nil
+			return false, answerOutput(stream, fork)
 		}
 	}
 

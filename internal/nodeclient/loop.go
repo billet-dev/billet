@@ -2608,6 +2608,12 @@ func execute(
 				out.Workspace.Hold.Refused, out.Workspace.Hold.RefusedIncomplete = nil, false
 			}
 
+			// WHAT AN UNFIT BUILD SAID, ONLY ON THE WIRE THAT CARRIES IT: a plane below it would
+			// refuse the whole answer, and fails the build without it.
+			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildOutput {
+				out.Workspace.Hold.Output = ""
+			}
+
 			// WHAT BECAME OF A HOME'S SETTLEMENT ONLY ON THE WIRE THAT CARRIES IT (#1316): a plane
 			// below it would refuse the whole answer, and records the stop as too old to settle.
 			if out.Workspace != nil && negotiated < nodeapi.VersionHomeSettle {

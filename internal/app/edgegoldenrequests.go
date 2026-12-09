@@ -53,6 +53,13 @@ func (e *edgeWorkspaces) GoldenRequestOf(ctx context.Context, id string, ownerID
 	return r, goldenRequestRefusal(err, "")
 }
 
+// GoldenBuildOutput is what a golden's failed build said, as the ledger keeps it.
+func (e *edgeWorkspaces) GoldenBuildOutput(ctx context.Context, goldenID string) (string, error) {
+	output, _, err := e.a.GoldenBuildOutput(ctx, goldenID)
+
+	return output, err
+}
+
 // CancelGoldenRequest withdraws one of a person's own requests not yet decided.
 func (e *edgeWorkspaces) CancelGoldenRequest(ctx context.Context, id string, ownerID int64) error {
 	return goldenRequestRefusal(e.req.CancelGoldenRequest(ctx, id, ownerID), "")

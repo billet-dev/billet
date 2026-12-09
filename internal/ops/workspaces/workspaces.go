@@ -701,7 +701,42 @@ func showGolden(ctx context.Context, env cli.Env, args []string) error {
 
 	printGolden(env.Stdout, g)
 
+	output, recordedAt, err := a.GoldenBuildOutput(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	printBuildOutput(env.Stdout, output, recordedAt)
+
 	return nil
+}
+
+// printBuildOutput says what a golden's unfit build said, labelled as its guest's own report and
+// indented beneath the label, each line marked, so nothing of it reads as billet's: nothing for
+// a golden that kept none.
+func printBuildOutput(out io.Writer, output, recordedAt string) {
+	if output == "" {
+		return
+	}
+
+	output = strings.TrimRight(output, "\n")
+
+	fmt.Fprintf(out, "  build output: what its build said, its last %d lines, kept at %s; the guest's own "+
+		"report, not billet's:\n", strings.Count(output, "\n")+1, recordedAt)
+
+	for line := range strings.Lines(output) {
+		fmt.Fprintf(out, "    | %s\n", strings.Map(terminalSafe, strings.TrimRight(line, "\n")))
+	}
+}
+
+// terminalSafe is r, or U+FFFD for a control character but a tab: what a guest wrote never moves
+// the terminal it is shown on.
+func terminalSafe(r rune) rune {
+	if (r < 0x20 && r != '\t') || (r >= 0x7f && r <= 0x9f) {
+		return '\uFFFD'
+	}
+
+	return r
 }
 
 func printGolden(out io.Writer, g workspace.Golden) {

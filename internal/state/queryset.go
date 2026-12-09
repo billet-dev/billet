@@ -336,6 +336,7 @@ type ReadOps interface {
 	ListWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListWorkspacesOfConversationParams) ([]ledgerdb.Workspace, error)
 	ListOpenWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListOpenWorkspacesOfConversationParams) ([]ledgerdb.ListOpenWorkspacesOfConversationRow, error)
 	ReadGolden(ctx context.Context, id string) (ledgerdb.Golden, error)
+	GetGoldenBuildOutput(ctx context.Context, goldenID string) ([]ledgerdb.GetGoldenBuildOutputRow, error)
 	ReadNodeDecommissionedAt(ctx context.Context, name string) (string, error)
 	ReadWorkspace(ctx context.Context, id string) (ledgerdb.Workspace, error)
 	ReadWorkspaceCompute(ctx context.Context, id string) (ledgerdb.WorkspaceCompute, error)
@@ -767,6 +768,7 @@ type WriteOps interface {
 	SetWorkspaceConversationHome(ctx context.Context, arg ledgerdb.SetWorkspaceConversationHomeParams) (int64, error)
 	RequestWorkspace(ctx context.Context, arg ledgerdb.RequestWorkspaceParams) (int64, error)
 	SetGoldenState(ctx context.Context, arg ledgerdb.SetGoldenStateParams) (int64, error)
+	InsertGoldenBuildOutput(ctx context.Context, arg ledgerdb.InsertGoldenBuildOutputParams) error
 	SetWorkspaceComputePhase(ctx context.Context, arg ledgerdb.SetWorkspaceComputePhaseParams) (int64, error)
 	RecordWorkspaceDispatch(ctx context.Context, arg ledgerdb.RecordWorkspaceDispatchParams) error
 	InsertWorkspaceDestroyProof(ctx context.Context, arg ledgerdb.InsertWorkspaceDestroyProofParams) error

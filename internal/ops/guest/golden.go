@@ -53,6 +53,8 @@ func goldenBuild(ctx context.Context, env cli.Env, args []string) error {
 	digest := fs.String("digest", "", "the declaration's digest as admitted")
 	timeout := fs.String("timeout", "", "the build's build.timeout, in whole seconds")
 	outcome := fs.String("outcome", guestgolden.OutcomePath, "where the outcome is recorded")
+	transcriptPath := fs.String("transcript", guestgolden.TranscriptPath,
+		"where a failed build's transcript is kept")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -64,10 +66,18 @@ func goldenBuild(ctx context.Context, env cli.Env, args []string) error {
 	log := slog.New(slog.NewTextHandler(env.Stderr, nil))
 
 	// AN EARLIER RECORD IS NEVER THIS ATTEMPT'S: removed before anything else, so a build that
-	// cannot record leaves its hold no record at all, which it answers unfit.
+	// cannot record leaves its hold no record at all, which it answers unfit; and so is an
+	// earlier transcript, which a build that builds never leaves for its golden to carry.
 	if err := os.Remove(*outcome); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("billet guest golden build: remove an earlier outcome: %w", err)
 	}
+
+	if err := os.Remove(*transcriptPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("billet guest golden build: remove an earlier transcript: %w", err)
+	}
+
+	transcript := &guestgolden.Transcript{}
+	ctx = guestgolden.WithTranscript(ctx, transcript)
 
 	seconds, err := strconv.Atoi(*timeout)
 	if err != nil {
@@ -81,6 +91,7 @@ func goldenBuild(ctx context.Context, env cli.Env, args []string) error {
 
 	if checkout, store, err := goldenCheckout(req.Repository, log); err != nil {
 		log.Warn("the build's checkout could not be made, so the build is unfit", "error", err)
+		transcript.Step("the build's checkout could not be made")
 	} else {
 		steps := goldenSteps(store, log)
 		steps.Stack = stackSteps(req.Repository, req.Commit)
@@ -92,6 +103,10 @@ func goldenBuild(ctx context.Context, env cli.Env, args []string) error {
 			result = timedOut(result)
 		}
 
+		// BEFORE THE OUTCOME, which is what the hold answers unfit from: its transcript is there
+		// to be asked for once it does.
+		keepTranscript(*transcriptPath, transcript, result, log)
+
 		if err := guestgolden.WriteOutcome(*outcome, result); err != nil {
 			return fmt.Errorf("billet guest golden build: %w", err)
 		}
@@ -99,6 +114,8 @@ func goldenBuild(ctx context.Context, env cli.Env, args []string) error {
 		// AND STILL WITHIN IT ONCE RECORDED: a record that crossed the bound is replaced.
 		if result.State == guestgolden.Built && time.Since(started) > req.Timeout {
 			result = timedOut(result)
+
+			keepTranscript(*transcriptPath, transcript, result, log)
 
 			if err := guestgolden.WriteOutcome(*outcome, result); err != nil {
 				return fmt.Errorf("billet guest golden build: %w", err)
@@ -110,6 +127,8 @@ func goldenBuild(ctx context.Context, env cli.Env, args []string) error {
 		return nil
 	}
 
+	keepTranscript(*transcriptPath, transcript, result, log)
+
 	if err := guestgolden.WriteOutcome(*outcome, result); err != nil {
 		return fmt.Errorf("billet guest golden build: %w", err)
 	}
@@ -117,6 +136,20 @@ func goldenBuild(ctx context.Context, env cli.Env, args []string) error {
 	log.Info("the build's outcome is recorded", "state", result.State, "reason", result.Reason)
 
 	return nil
+}
+
+// keepTranscript keeps a failed build's transcript at path for its hold to answer, said in the
+// journal and failing nothing where it cannot be written. A build that built keeps none.
+func keepTranscript(path string, t *guestgolden.Transcript, o guestgolden.Outcome, log *slog.Logger) {
+	if o.State != guestgolden.Failed {
+		return
+	}
+
+	t.Step("the build failed: %s", o.Reason)
+
+	if err := guestgolden.WriteTranscript(path, t); err != nil {
+		log.Warn("the failed build's transcript could not be kept", "error", err)
+	}
 }
 
 // goldenCheckout makes the repository's checkout path, the workspace account's, which every
@@ -342,6 +375,22 @@ func asApplicationBuild(fork *guesthold.Fork, listens, dropped func() (bool, err
 		}
 
 		return commit, digest
+	}
+}
+
+// transcriptOutput answers what a failed build kept of its transcript at path, its last
+// guesthold.MaxOutput bytes, for the hold to answer once it answered unfit: none where there is
+// none or it cannot be read, which is said in the journal.
+func transcriptOutput(path string, log *slog.Logger) func() []byte {
+	return func() []byte {
+		out, err := guestgolden.ReadTranscriptTail(path, guesthold.MaxOutput)
+		if err != nil {
+			log.Warn("the failed build's transcript could not be read for its hold", "error", err)
+
+			return nil
+		}
+
+		return out
 	}
 }
 

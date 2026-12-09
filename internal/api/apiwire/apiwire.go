@@ -488,6 +488,11 @@ type GoldenRequest struct {
 	DecidedAt string `json:"decided_at,omitempty"`
 	// Detail is why it ended as it did: an operator's reason for a refusal, or its golden's end.
 	Detail string `json:"detail,omitempty"`
+	// BuildOutput, on one request read alone, is what its golden's build said where it failed at
+	// its hold: the last lines of the build's own report, its warm-up's output among them, at most
+	// 8 KiB. It is the build's guest's own word, not billet's, withheld where it could carry a
+	// token.
+	BuildOutput string `json:"build_output,omitempty"`
 }
 
 // GoldenRequestBody asks for a repository's first golden.

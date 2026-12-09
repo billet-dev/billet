@@ -59,19 +59,59 @@ func stackSteps(repository, commit string) guestgolden.StackSteps {
 		Empty:       guestclone.EmptyCheckout,
 		Declaration: func(spec goldenspec.Spec) error { return guestgolden.WriteSpec(guestgolden.SpecPath, spec) },
 		Record:      func(r guestgolden.StackRecord) error { return guestgolden.WriteStack(guestgolden.StackPath, r) },
+		Diagnose:    diagnoseStack,
+	}
+}
+
+// diagnoseTimeout bounds what a failed build asks of compose to say what its stack holds,
+// whatever ended the build's own bound.
+const diagnoseTimeout = 30 * time.Second
+
+// diagnoseLogLines is how many of each container's last lines a failed build keeps.
+const diagnoseLogLines = "50"
+
+// diagnoseStack writes to the build's transcript what the compose project holds once a step
+// after its start failed: every container compose knows, and each one's last lines.
+func diagnoseStack(ctx context.Context, compose goldenspec.Compose, checkout string) {
+	t := guestgolden.TranscriptOf(ctx)
+	if t == nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), diagnoseTimeout)
+	defer cancel()
+
+	d := &dockerCLI{bin: "/usr/bin/docker", compose: compose, checkout: checkout}
+
+	for _, ask := range [][]string{{"ps", "--all"}, {"logs", "--no-color", "--timestamps", "--tail", diagnoseLogLines}} {
+		t.Step("docker compose %s", strings.Join(ask, " "))
+
+		out, err := d.run(ctx, d.composeArgs(ask...)...)
+		if err != nil {
+			continue
+		}
+
+		_, _ = t.Write(out) //nolint:errcheck // a transcript never refuses a write
 	}
 }
 
 // runBounded runs name with args in dir, as this process (root, in the guest), in an
 // environment of env alone, in a process group of its own that ctx's end kills whole, and
-// answers its standard output (to maxStackOutput). Its standard error is read by nothing:
-// what the repository's stack writes is never quoted.
+// answers its standard output (to maxStackOutput). Its standard error goes to the build's
+// transcript where ctx carries one (guestgolden.TranscriptOf), which is shown as the guest's
+// own word, and nowhere else: what the repository's stack writes is never quoted in billet's
+// own errors.
 func runBounded(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = append([]string{"PATH=" + stackPath, "LC_ALL=C"}, env...)
 	cmd.Stdin = nil
 	cmd.Stderr = io.Discard
+
+	transcript := guestgolden.TranscriptOf(ctx)
+	if transcript != nil {
+		cmd.Stderr = transcript
+	}
 
 	var stdout limitedBuffer
 
@@ -91,6 +131,8 @@ func runBounded(ctx context.Context, dir string, env []string, name string, args
 	// THE PROGRAM BY NAME ALONE: its arguments may be the repository's words (a warm-up's
 	// command, a compose project), and nothing of them is quoted.
 	if err := cmd.Run(); err != nil {
+		transcript.Step("%s ended: %v", filepath.Base(name), err)
+
 		return nil, fmt.Errorf("%s: %w", filepath.Base(name), err)
 	}
 
@@ -563,7 +605,31 @@ func warmUp(ctx context.Context, run commandRun, argv []string, checkout, accoun
 		return fmt.Errorf("the warm-up's service is %s, not stopped", state)
 	}
 
+	warmUpOutput(stopCtx, run, unit)
+
 	return runErr
+}
+
+// warmUpLines is how many of the warm-up's last lines a build's transcript is given.
+const warmUpLines = "400"
+
+// warmUpOutput writes to the build's transcript what the warm-up's service wrote, as its
+// journal holds it, where ctx carries a transcript: the service's output goes to the journal
+// alone, and is read once the service is stopped.
+func warmUpOutput(ctx context.Context, run commandRun, unit string) {
+	t := guestgolden.TranscriptOf(ctx)
+	if t == nil {
+		return
+	}
+
+	t.Step("the warm-up's output, as its journal holds it")
+
+	out, err := run(ctx, "/usr/bin/journalctl", "--unit="+unit, "--output=cat", "--no-pager", "--lines="+warmUpLines)
+	if err != nil {
+		return
+	}
+
+	_, _ = t.Write(out) //nolint:errcheck // a transcript never refuses a write
 }
 
 // probeLoopback judges one http or tcp health check once, on 127.0.0.1 whatever host the

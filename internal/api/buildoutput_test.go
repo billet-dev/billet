@@ -1,0 +1,74 @@
+package api_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/junioryono/billet/internal/workspace"
+)
+
+// outputWorkspaces is the request side with what each golden's failed build said.
+type outputWorkspaces struct {
+	*requestingWorkspaces
+
+	outputs map[string]string
+	broken  bool
+	asked   []string
+}
+
+func (o *outputWorkspaces) GoldenBuildOutput(_ context.Context, goldenID string) (string, error) {
+	o.asked = append(o.asked, goldenID)
+
+	if o.broken {
+		return "", errors.New("the ledger could not be read")
+	}
+
+	return o.outputs[goldenID], nil
+}
+
+// A REQUEST WHOSE GOLDEN FAILED SAYS WHAT ITS BUILD SAID, read alone: build_output beside its
+// detail, the build's guest's word; a list says none, nor does a request not failed, and an
+// output that could not be read is left out rather than refusing the request.
+func TestAFailedRequestSaysWhatItsBuildSaid(t *testing.T) {
+	t.Parallel()
+
+	const golden = "0123456789abcdef0123456789abcdef"
+
+	for name, c := range map[string]struct {
+		state  workspace.GoldenRequestState
+		broken bool
+		want   string
+		asked  bool
+	}{
+		"failed":                    {state: workspace.GoldenRequestFailed, want: "npm ERR! missing script\n", asked: true},
+		"failed, its output unread": {state: workspace.GoldenRequestFailed, broken: true, asked: true},
+		"still building":            {state: workspace.GoldenRequestBuilding},
+	} {
+		ws := &outputWorkspaces{requestingWorkspaces: requesting(), outputs: map[string]string{
+			golden: "npm ERR! missing script\n"}, broken: c.broken}
+		ws.requests[aRequestID] = workspace.GoldenRequest{ID: aRequestID, Scope: "acme/api", RequestedByID: 1001,
+			RequestedBy: "octocat", State: c.state, RequestedAt: "2026-12-07T09:00:00Z", GoldenID: golden,
+			Detail: "its guest refused at its hold: build"}
+
+		a := workspacesAPI(t, ws)
+
+		code, body := send(t, a, person(t, ""), http.MethodGet, "/api/v1/golden-requests/{id}",
+			"/api/v1/golden-requests/"+aRequestID, "")
+		if got := decode[apiwire.GoldenRequest](t, body); code != http.StatusOK || got.BuildOutput != c.want {
+			t.Errorf("%s: one request read %d %+v, want build_output %q", name, code, got, c.want)
+		}
+
+		if (len(ws.asked) > 0) != c.asked {
+			t.Errorf("%s: the build's output was asked %d times, want asked %t", name, len(ws.asked), c.asked)
+		}
+
+		code, body = send(t, a, person(t, ""), http.MethodGet, "/api/v1/golden-requests", "/api/v1/golden-requests", "")
+		if list := decode[apiwire.GoldenRequestList](t, body); code != http.StatusOK || len(list.Requests) != 1 ||
+			list.Requests[0].BuildOutput != "" {
+			t.Errorf("%s: the list read %d %+v, want no build output", name, code, list)
+		}
+	}
+}
