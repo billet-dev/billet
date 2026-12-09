@@ -2,6 +2,8 @@ package thinroot
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -209,5 +211,60 @@ func TestALaunchTheProofRefusesIsHandedItsVolume(t *testing.T) {
 	device, err = h.disk.CloneRootRecording(t.Context(), generation, nameB, 0, h.recorder(nameB))
 	if err != nil || !strings.HasPrefix(device, "/dev/loop") || asked != 2 {
 		t.Fatalf("a proved launch was handed %q, %v after %d asks; want a loop after two", device, err, asked)
+	}
+}
+
+// A LOOP WHOSE PATH READS /dm-<n> IS STILL ITS VOLUME'S (#1719): a node process attaches a loop
+// in its own mount namespace, and once that process ended at a restart the kernel prints its
+// backing as `/dm-<n>`, not `/dev/dm-<n>`. On ubuntu-01 on 2026-12-09 such a loop outlived its
+// VMM, its purge matching the path left it attached and its volume held, and udev named the
+// guest's filesystem; the purge finds it by its backing device, lets it go, and trims.
+func TestALoopWhosePathReadsTheEndedNamespacesFormIsLetGoByItsVolumesTrim(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.sys = t.TempDir()
+	h.disk = h.newDisk().WithDirectLoops(func() bool { return true })
+
+	if device, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil ||
+		device != "/dev/loop0" {
+		t.Fatalf("the launch was handed %q, %v", device, err)
+	}
+
+	// THE ATTACHING PROCESS'S NAMESPACE ENDED: the kernel prints the same backing without /dev.
+	backingFile := filepath.Join(h.host.sys, "loop0", "loop", "backing_file")
+
+	before, err := os.ReadFile(backingFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ended := strings.TrimPrefix(strings.TrimSpace(string(before)), "/dev")
+	if !strings.HasPrefix(ended, "/dm-") {
+		t.Fatalf("the loop's backing read %q before, so this proves nothing", before)
+	}
+
+	if err := os.WriteFile(backingFile, []byte(ended+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.disk.DiscardRoot(t.Context(), nameA); err != nil {
+		t.Fatal(err)
+	}
+
+	h.disk = h.newDisk()
+
+	if _, err := h.disk.PurgeTrash(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.host.mu.Lock()
+	_, present := h.host.devices[nameA]
+	trimmed := slices.ContainsFunc(h.host.trims, func(s string) bool { return strings.Contains(s, nameA) })
+	h.host.mu.Unlock()
+
+	if present || !trimmed {
+		t.Fatalf("a discarded volume a loop reading %s was left over stayed (%t) or was removed untrimmed (%t)",
+			ended, present, !trimmed)
 	}
 }

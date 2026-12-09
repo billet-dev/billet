@@ -42,6 +42,9 @@ type Pool struct {
 	// sysBlock is where the kernel's block devices are listed, /sys/block when empty; a test
 	// points it elsewhere (WithSysBlock).
 	sysBlock string
+	// loopBacking answers a loop's backing device number, the kernel's when nil; a test
+	// answers its own (WithLoopBacking).
+	loopBacking func(loop string) (string, bool, error)
 	// bound is the attachment the pool was proved on, which every change asks again (#1496);
 	// nil for a pool never bound.
 	bound *attachment

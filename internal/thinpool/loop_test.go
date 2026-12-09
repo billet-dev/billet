@@ -73,7 +73,7 @@ func (h *loopHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 			return nil, errors.New("Device does not exist.")
 		}
 
-		return []byte(minor + "\n"), nil
+		return []byte("252:" + minor + "\n"), nil
 	case bin == "losetup" && args[0] == "--find":
 		name := strings.TrimPrefix(args[len(args)-1], "/dev/mapper/")
 		backing := "/dev/dm-" + h.minors[name]
@@ -116,7 +116,29 @@ func (h *loopHost) pool(t *testing.T) *Pool {
 		t.Fatal(err)
 	}
 
-	return p.WithSysBlock(h.sys)
+	return p.WithSysBlock(h.sys).WithLoopBacking(h.backingOf)
+}
+
+// backingOf is a loop's backing device number as the kernel's status answers it: the
+// device-mapper device a backing_file names, in either form the kernel prints (`/dev/dm-<n>`,
+// or `/dm-<n>` once the attaching namespace ended), any other backing a device of its own,
+// and an empty backing_file nothing.
+func (h *loopHost) backingOf(loop string) (string, bool, error) {
+	b, err := os.ReadFile(filepath.Join(h.sys, loop, "loop", "backing_file"))
+	if err != nil {
+		return "", false, err
+	}
+
+	backing := strings.TrimSpace(string(b))
+	if backing == "" {
+		return "", false, nil
+	}
+
+	if base := filepath.Base(backing); strings.HasPrefix(base, "dm-") {
+		return "252:" + strings.TrimPrefix(base, "dm-"), true, nil
+	}
+
+	return "8:1", true, nil
 }
 
 func (h *loopHost) loops() []string {
@@ -240,5 +262,33 @@ func TestAVolumesLoopsAreDetachedAndProvedGone(t *testing.T) {
 	h.detachErr = errors.New("losetup: permission denied")
 	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err == nil || !errors.Is(err, ErrLoopHeld) {
 		t.Fatalf("a detach that failed answered %v, want its error and the loop still held", err)
+	}
+}
+
+// A LOOP IS FOUND BY ITS BACKING DEVICE, WHATEVER PATH THE KERNEL PRINTS FOR IT (#1719): one a
+// node process attached reads `/dm-<n>` once that process's mount namespace ended at its
+// restart, and is still the volume's, detached by its purge and proved over it; a loop over
+// another device of the same minor's path form is not.
+func TestALoopIsFoundByItsBackingDeviceWhateverItsPathReads(t *testing.T) {
+	t.Parallel()
+
+	h := newLoopHost(t)
+	orphan := h.attach("/dm-7")
+	other := h.attach("/dm-8")
+
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err != nil {
+		t.Fatalf("detaching a volume's loop whose backing reads /dm-7: %v", err)
+	}
+
+	if got := h.loops(); slices.Contains(got, orphan) || !slices.Contains(got, other) {
+		t.Fatalf("the loops left are %v, want %s detached and %s, another volume's, kept", got, orphan, other)
+	}
+
+	if err := h.pool(t).provedLoop("/dev/"+other, "252:8"); err != nil {
+		t.Errorf("a loop whose backing reads /dm-8 is not proved over device 252:8: %v", err)
+	}
+
+	if err := h.pool(t).provedLoop("/dev/"+other, "252:7"); err == nil {
+		t.Error("a loop over 252:8 was proved over 252:7")
 	}
 }

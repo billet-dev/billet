@@ -20,9 +20,12 @@ import (
 // factor of 2.00 alone and as 127.9-sector bios at 1.00 through such a loop.
 //
 // THE KERNEL IS THE RECORD of which loops are over a volume, so a crash leaves none
-// unrecorded: a loop's backing_file names the volume's device by its minor (/dev/dm-<n>),
-// and a loop attached holds the volume open, which every discard and removal already
-// refuses (closed).
+// unrecorded: a loop's backing device is the volume's device number, and a loop attached
+// holds the volume open, which every discard and removal already refuses (closed). The
+// number, never the backing_file path, which the kernel prints relative to whoever reads it:
+// a loop a node process attached reads `/dm-<n>` once that process's mount namespace ended
+// at its restart, and a purge that matched `/dev/dm-<n>` left it attached, its volume held
+// and its guest's filesystem named by udev (#1719, on ubuntu-01, 2026-12-09).
 
 // ErrLoopHeld is a loop over a volume still attached after its detach: something still
 // holds the loop open (a VMM, or a process that opened it), so the volume stays as it is
@@ -37,6 +40,23 @@ func (p *Pool) WithSysBlock(dir string) *Pool {
 	return p
 }
 
+// WithLoopBacking answers the pool reading each loop's backing device number through backing
+// rather than the kernel's LOOP_GET_STATUS64, as a test's host stands in for the kernel's.
+func (p *Pool) WithLoopBacking(backing func(loop string) (string, bool, error)) *Pool {
+	p.loopBacking = backing
+
+	return p
+}
+
+// backingOf is the device number of loop's backing, and false for a loop backed by nothing.
+func (p *Pool) backingOf(loop string) (string, bool, error) {
+	if p.loopBacking != nil {
+		return p.loopBacking(loop)
+	}
+
+	return kernelLoopBacking(loop)
+}
+
 // AttachDirectLoop attaches a loop device with direct I/O over the volume name and answers
 // its path, proved before it is answered: the loop's backing is that volume's device and its
 // I/O is direct. A loop attached and not proved is detached again; an error leaves no loop
@@ -46,7 +66,7 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 		return "", fmt.Errorf("thinpool: %q is not a volume name billet makes", name)
 	}
 
-	minor, ok, err := p.minorOf(ctx, name)
+	dev, ok, err := p.devOf(ctx, name)
 	switch {
 	case err != nil:
 		return "", err
@@ -65,7 +85,7 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 	}
 
 	loop := strings.TrimSpace(string(out))
-	if err := p.provedLoop(loop, minor); err != nil {
+	if err := p.provedLoop(loop, dev); err != nil {
 		// THE LOOP ANSWERED IS DETACHED BY ITS NAME TOO: one whose backing does not read as
 		// this volume is not among the volume's loops, and would be left attached.
 		if base := strings.TrimPrefix(loop, "/dev/"); base != loop && loopName(base) {
@@ -80,21 +100,22 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 	return loop, nil
 }
 
-// provedLoop answers nil when loop is a loop device whose backing is the device-mapper
-// device of minor and whose I/O is direct.
-func (p *Pool) provedLoop(loop, minor string) error {
+// provedLoop answers nil when loop is a loop device whose backing is the device dev
+// (`MAJOR:MINOR`) and whose I/O is direct.
+func (p *Pool) provedLoop(loop, dev string) error {
 	base := strings.TrimPrefix(loop, "/dev/")
 	if base == loop || !loopName(base) {
 		return fmt.Errorf("thinpool: losetup answered %q, which is not a loop device", loop)
 	}
 
-	backing, err := p.readSys(base, "backing_file")
-	if err != nil {
+	backing, bound, err := p.backingOf(base)
+	switch {
+	case err != nil:
 		return err
-	}
-
-	if backing != "/dev/dm-"+minor {
-		return fmt.Errorf("thinpool: %s is over %q, not the volume's /dev/dm-%s", loop, backing, minor)
+	case !bound:
+		return fmt.Errorf("thinpool: %s is backed by nothing, not the volume's device %s", loop, dev)
+	case backing != dev:
+		return fmt.Errorf("thinpool: %s is over device %s, not the volume's %s", loop, backing, dev)
 	}
 
 	dio, err := p.readSys(base, "dio")
@@ -118,12 +139,12 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 		return fmt.Errorf("thinpool: %q is not a volume name billet makes", name)
 	}
 
-	minor, ok, err := p.minorOf(ctx, name)
+	dev, ok, err := p.devOf(ctx, name)
 	if err != nil || !ok {
 		return err
 	}
 
-	loops, err := p.loopsOver(minor)
+	loops, err := p.loopsOver(dev)
 	if err != nil {
 		return err
 	}
@@ -140,7 +161,7 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 	// teardown is asynchronous: measured on kernel 7.0 on 2026-12-08, a loop read as still
 	// attached right after its last close), so the listing is read again for at most
 	// openSettle, as closed waits for an open count.
-	left, err := p.loopsLeft(ctx, minor)
+	left, err := p.loopsLeft(ctx, dev)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
@@ -153,11 +174,11 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 }
 
 // loopsLeft is loopsOver read until it lists none or openSettle has passed, every openPoll.
-func (p *Pool) loopsLeft(ctx context.Context, minor string) ([]string, error) {
+func (p *Pool) loopsLeft(ctx context.Context, dev string) ([]string, error) {
 	deadline := time.Now().Add(openSettle)
 
 	for {
-		left, err := p.loopsOver(minor)
+		left, err := p.loopsOver(dev)
 		if err != nil || len(left) == 0 || time.Now().After(deadline) {
 			return left, err
 		}
@@ -173,9 +194,10 @@ func (p *Pool) loopsLeft(ctx context.Context, minor string) ([]string, error) {
 	}
 }
 
-// minorOf is the device-mapper minor of name, or false for a device that does not exist.
-func (p *Pool) minorOf(ctx context.Context, name string) (string, bool, error) {
-	out, err := p.run(ctx, "dmsetup", "info", "-c", "--noheadings", "-o", "minor", name)
+// devOf is the device number of name (`MAJOR:MINOR`), or false for a device that does not
+// exist.
+func (p *Pool) devOf(ctx context.Context, name string) (string, bool, error) {
+	out, err := p.run(ctx, "dmsetup", "info", "-c", "--noheadings", "-o", "major,minor", name)
 	if err != nil {
 		if noSuchDevice(err) {
 			return "", false, nil
@@ -184,18 +206,20 @@ func (p *Pool) minorOf(ctx context.Context, name string) (string, bool, error) {
 		return "", false, fmt.Errorf("thinpool: read the device number of %s: %w", name, err)
 	}
 
-	minor := strings.TrimSpace(string(out))
-	if minor == "" || strings.Trim(minor, "0123456789") != "" {
-		return "", false, fmt.Errorf("thinpool: %s's minor reads %q, which is not a number", name, minor)
+	dev := strings.TrimSpace(string(out))
+
+	major, minor, ok := strings.Cut(dev, ":")
+	if !ok || major == "" || minor == "" || strings.Trim(major+minor, "0123456789") != "" {
+		return "", false, fmt.Errorf("thinpool: %s's device number reads %q, which is not MAJOR:MINOR", name, dev)
 	}
 
-	return minor, true, nil
+	return dev, true, nil
 }
 
-// loopsOver lists the loop devices whose backing is /dev/dm-<minor>, from the kernel's block
-// devices; a loop with no backing (detached) is none. Any read but a missing backing_file is
-// an error.
-func (p *Pool) loopsOver(minor string) ([]string, error) {
+// loopsOver lists the loop devices whose backing is the device dev (`MAJOR:MINOR`), from the
+// kernel's block devices and each loop's status; a loop with no backing (detached) is none.
+// Any read but a loop gone meanwhile is an error.
+func (p *Pool) loopsOver(dev string) ([]string, error) {
 	entries, err := os.ReadDir(p.sysBlockDir())
 	if err != nil {
 		return nil, fmt.Errorf("thinpool: list the kernel's block devices: %w", err)
@@ -208,14 +232,14 @@ func (p *Pool) loopsOver(minor string) ([]string, error) {
 			continue
 		}
 
-		backing, err := p.readSys(e.Name(), "backing_file")
+		backing, bound, err := p.backingOf(e.Name())
 
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			continue
 		case err != nil:
 			return nil, err
-		case backing == "/dev/dm-"+minor:
+		case bound && backing == dev:
 			over = append(over, e.Name())
 		}
 	}
