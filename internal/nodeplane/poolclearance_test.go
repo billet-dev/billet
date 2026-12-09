@@ -500,6 +500,11 @@ func TestAnUnrecordedAnswerListingComputeEndsItsRunFirst(t *testing.T) {
 
 			ask([]string{"l1"})
 
+			// A ROUND IN WHICH IT WAITS BUT IS NOT DUE KEEPS ITS MARK: a waiting key's mark is never
+			// forgotten.
+			p.scheduleClearanceAsks(t.Context())
+			p.poolAsks.Wait()
+
 			// THE NEXT ANSWER, EMPTY, ENDS THE RUN; THE ONE AFTER IT EXTENDS ONE AGAIN.
 			ask(nil)
 			ask(nil)
