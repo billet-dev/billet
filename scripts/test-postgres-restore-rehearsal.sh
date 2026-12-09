@@ -37,8 +37,30 @@ if [ "${deb_count}" -ne 1 ]; then
     exit 1
 fi
 
+# THE HOST'S OWN APT MIRRORS, WHERE IT HAS A LIST OF THEM, so the rehearsal fetches as
+# fast as the host does. A GitHub-hosted runner lists its Azure mirror first, then the
+# archive (actions/runner-images' configure-apt-sources.sh); fetched from the archive
+# instead, the postgres set came at 341 to 354 kB/s on those runners (2026-12-09).
+# A host with no list keeps the rehearsal's own sources, and so does one whose first
+# mirror does not answer in ten seconds: apt's mirror method waits out each file's
+# connection timeout on a dead mirror before it moves on, which ran past the update's
+# five minutes on testenv (2026-12-09).
+apt_mirrors=${BILLET_REHEARSAL_APT_MIRRORS:-/etc/apt/apt-mirrors.txt}
+mirrors_volume=
+if [ -r "${apt_mirrors}" ]; then
+    first_mirror=$(cut -f1 "${apt_mirrors}" | head -n 1)
+    if command -v curl >/dev/null 2>&1 &&
+        curl -fsS --max-time 10 -o /dev/null "${first_mirror%/}/dists/noble/InRelease"; then
+        mirrors_volume="--volume ${apt_mirrors}:/usr/local/share/billet-host-apt-mirrors.txt:ro"
+    else
+        echo "apt: the host's first mirror, ${first_mirror}, did not answer; the rehearsal's own sources instead"
+    fi
+fi
+
+# shellcheck disable=SC2086 # mirrors_volume is two words or none, and holds no space of its own
 docker run --rm --platform "linux/${package_arch}" \
     --volume "${deb_path}:/tmp/billet.deb:ro" \
     --volume /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro \
+    ${mirrors_volume} \
     --volume "$(pwd)/scripts/postgres-restore-rehearsal.sh:/tmp/postgres-restore-rehearsal.sh:ro" \
     ubuntu:24.04 sh /tmp/postgres-restore-rehearsal.sh
