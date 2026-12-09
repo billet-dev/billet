@@ -28,6 +28,8 @@ type backend struct {
 	block   chan struct{}
 	blocked chan struct{}
 	removed []string
+	// recovered is each workspace a recovery was recorded for.
+	recovered []string
 	// endHolders is what each suspend asked of the holders of its home.
 	endHolders []bool
 	// unread, when set, is every checkout read failing.
@@ -95,8 +97,15 @@ func (b *backend) Fork(context.Context, api.WorkspaceOwner, string, string, stri
 		Message: "workspace is suspended, which does not take a fork"}
 }
 
-func (b *backend) Resume(context.Context, string, string) error  { return nil }
-func (b *backend) Recover(context.Context, string, string) error { return nil }
+func (b *backend) Resume(context.Context, string, string) error { return nil }
+func (b *backend) Recover(_ context.Context, id, _ string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.recovered = append(b.recovered, id)
+
+	return nil
+}
 
 func (b *backend) Suspend(_ context.Context, id, by string, endHolders bool) error {
 	b.mu.Lock()
@@ -326,13 +335,15 @@ func TestTheToolsSayWhatTheyDo(t *testing.T) {
 	}
 	readOnly := map[string]bool{"list_workspaces": true, "get_workspace": true, "list_schedules": true,
 		"get_schedule": true, "list_schedule_runs": true, "get_schedule_run": true}
-	destructives := map[string]bool{"remove_workspace": true, "share_workspace": true, "unshare_workspace": true,
+	destructives := map[string]bool{"remove_workspace": true, "recover_workspace": true, "share_workspace": true,
+		"unshare_workspace":     true,
 		"start_workspace_agent": true, "suspend_workspace": true,
 		"delete_schedule": true, "create_schedule": true,
 		"update_schedule": true}
 
 	for _, name := range []string{"list_workspaces", "get_workspace", "create_workspace", "fork_workspace",
-		"suspend_workspace", "resume_workspace", "remove_workspace", "share_workspace", "unshare_workspace",
+		"suspend_workspace", "resume_workspace", "recover_workspace", "remove_workspace", "share_workspace",
+		"unshare_workspace",
 		"list_schedules", "get_schedule", "create_schedule", "update_schedule", "run_schedule_now",
 		"delete_schedule", "list_schedule_runs", "get_schedule_run", "start_workspace_agent", "give_workspace_task",
 		"request_golden"} {
@@ -345,7 +356,7 @@ func TestTheToolsSayWhatTheyDo(t *testing.T) {
 			t.Errorf("%s says read-only %v, destructive %v", name, tool.Annotations.ReadOnlyHint, destructive)
 		}
 	}
-	if len(got) != 20 {
+	if len(got) != 21 {
 		t.Errorf("%d tools are listed", len(got))
 	}
 }
@@ -611,5 +622,75 @@ func TestSuspendPassesEndHoldersOn(t *testing.T) {
 
 	if !slices.Equal(asked, []bool{false, true}) {
 		t.Errorf("the suspends asked to end their holders %v, want false then true", asked)
+	}
+}
+
+// A RECOVERY THROUGH MCP IS ITS OWNER'S, ACKNOWLEDGED (#1770): refused without acknowledge_loss and for
+// another's workspace, nothing recorded either way, and recorded for one's own once acknowledged,
+// through the same operation the API's route calls.
+func TestARecoveryThroughMCPIsItsOwnersAcknowledged(t *testing.T) {
+	t.Parallel()
+
+	b := newBackend()
+	srv := edge(t, Handler(api.NewWorkspaceOps(b), api.NewScheduleOps(nil, time.Now), "test"),
+		grants{"me": token(t, "1001")})
+	me := session(t, srv, "me", "", nil)
+
+	recovered := func() []string {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+
+		return slices.Clone(b.recovered)
+	}
+
+	if res := call(t, me, "recover_workspace", map[string]any{"id": mine}); !res.IsError ||
+		!strings.HasPrefix(textOf(res), "bad_request: ") || !strings.Contains(textOf(res), "acknowledge_loss") ||
+		len(recovered()) != 0 {
+		t.Errorf("a recovery without its acknowledgement answered %+v, recorded %v", res, recovered())
+	}
+
+	if res := call(t, me, "recover_workspace", map[string]any{"id": theirs, "acknowledge_loss": true}); !res.IsError ||
+		!strings.Contains(textOf(res), "no such workspace") || len(recovered()) != 0 {
+		t.Errorf("a recovery of another's workspace answered %+v, recorded %v", res, recovered())
+	}
+
+	var got api.WorkspaceResponse
+	structured(t, call(t, me, "recover_workspace", map[string]any{"id": mine, "acknowledge_loss": true}), &got)
+
+	if got.ID != mine || !slices.Equal(recovered(), []string{mine}) {
+		t.Errorf("an acknowledged recovery of my own answered %+v, recorded %v", got, recovered())
+	}
+}
+
+// A RECOVERY THROUGH MCP IS ACKNOWLEDGED WHATEVER CLIENT ITS TOKEN WAS MINTED TO (#1770): billet's
+// command line can mint a token for MCP, which the API takes as its owner's own hand; through MCP it is
+// refused without acknowledge_loss all the same.
+func TestARecoveryThroughMCPIsAcknowledgedEvenByBilletsOwnToken(t *testing.T) {
+	t.Parallel()
+
+	g := webauth.NewTokenGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "p1001", SubjectID: "1001", TokenID: strings.Repeat("c", 32), TokenClient: webauth.CLIClientID},
+		"https://billet.example.com/mcp", []string{webauth.ScopeWorkspaces}, time.Now().Add(time.Hour))
+	t.Cleanup(g.End)
+
+	if !g.OwnHand() {
+		t.Fatal("billet's command line's token is not its owner's own hand, so this tests nothing")
+	}
+
+	b := newBackend()
+	srv := edge(t, Handler(api.NewWorkspaceOps(b), api.NewScheduleOps(nil, time.Now), "test"), grants{"me": g})
+	me := session(t, srv, "me", "", nil)
+
+	if res := call(t, me, "recover_workspace", map[string]any{"id": mine}); !res.IsError ||
+		!strings.Contains(textOf(res), "acknowledge_loss") {
+		t.Errorf("a recovery through MCP by billet's own token, unacknowledged, answered %+v", res)
+	}
+
+	b.mu.Lock()
+	recovered := len(b.recovered)
+	b.mu.Unlock()
+
+	if recovered != 0 {
+		t.Errorf("an unacknowledged recovery through MCP was recorded %d times", recovered)
 	}
 }

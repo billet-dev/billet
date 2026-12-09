@@ -167,6 +167,7 @@ type (
 	CreateWorkspaceRequest  = apiwire.CreateWorkspaceRequest
 	ForkWorkspaceRequest    = apiwire.ForkWorkspaceRequest
 	SuspendWorkspaceRequest = apiwire.SuspendWorkspaceRequest
+	RecoverWorkspaceRequest = apiwire.RecoverWorkspaceRequest
 	WorkspaceHolders        = apiwire.WorkspaceHolders
 	WorkspaceHolder         = apiwire.WorkspaceHolder
 	ShareRequest            = apiwire.ShareRequest
@@ -694,9 +695,24 @@ func (o *WorkspaceOps) Resume(ctx context.Context, g *webauth.Grant, id string) 
 
 // Recover records a recovery of one of the grant's person's workspaces that needs recovery
 // (#1688): started again from a current golden on its old checkout.
-func (o *WorkspaceOps) Recover(ctx context.Context, g *webauth.Grant, id string) (WorkspaceResponse, *Refusal) {
+func (o *WorkspaceOps) Recover(ctx context.Context, g *webauth.Grant, id string, req RecoverWorkspaceRequest,
+) (WorkspaceResponse, *Refusal) {
+	// WHAT A RECOVERY GIVES UP IS ACKNOWLEDGED BY EVERY CLIENT BUT THE OWNER'S OWN HAND (#1770), before
+	// anything is looked up: a connector's call, whether through MCP or a token for the API beside it,
+	// may be an agent's, reading what someone else wrote, and the loss cannot be undone.
+	if !g.OwnHand() && !req.AcknowledgeLoss {
+		return WorkspaceResponse{}, refuseRecoverUnacknowledged
+	}
+
 	return o.request(ctx, g, id, workspace.RequestRecover, false)
 }
+
+// refuseRecoverUnacknowledged is a recovery asked by another client than the owner's own hand
+// without acknowledge_loss.
+var refuseRecoverUnacknowledged = &Refusal{Status: http.StatusBadRequest, Code: CodeBadRequest,
+	Message: "a recovery gives up the workspace's memory, its system disk and its suspensions for good, starting " +
+		"it again on its old checkout and its owner's home; from this client it needs acknowledge_loss, which only " +
+		"the person whose workspace it is should give"}
 
 // Remove records a destroy of one of the person's workspaces. Unless discard, it is
 // refused while the checkout holds work that is nowhere else, or while what it
@@ -1071,30 +1087,12 @@ func (a *API) forkWorkspace(w http.ResponseWriter, r *http.Request, g *webauth.G
 // suspendWorkspace records a suspend, its body optional: none at all is a suspend ending no holders,
 // and one given is one JSON object, read as strictly as every other route's, never null.
 func (a *API) suspendWorkspace(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		a.writeRefusal(w, &Refusal{http.StatusBadRequest, CodeBadRequest, "the body could not be read whole"})
-
-		return
-	}
-
 	var req SuspendWorkspaceRequest
 
-	if len(body) > 0 {
-		if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
-			a.writeRefusal(w, &Refusal{http.StatusBadRequest, CodeBadRequest,
-				"the body is one JSON object, or none at all"})
+	if refused := readOptionalBody(r, &req); refused != nil {
+		a.writeRefusal(w, refused)
 
-			return
-		}
-
-		r.Body = io.NopCloser(bytes.NewReader(body))
-
-		if refused := readBody(r, &req); refused != nil {
-			a.writeRefusal(w, refused)
-
-			return
-		}
+		return
 	}
 
 	ws, refused := a.workspaces.Suspend(r.Context(), g, r.PathValue("id"), req)
@@ -1105,6 +1103,46 @@ func (a *API) suspendWorkspace(w http.ResponseWriter, r *http.Request, g *webaut
 	}
 
 	WriteJSON(w, http.StatusAccepted, ws)
+}
+
+// recoverWorkspace records a recovery, its body, if any, its acknowledgement of what it gives up.
+func (a *API) recoverWorkspace(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
+	var req RecoverWorkspaceRequest
+
+	if refused := readOptionalBody(r, &req); refused != nil {
+		a.writeRefusal(w, refused)
+
+		return
+	}
+
+	ws, refused := a.workspaces.Recover(r.Context(), g, r.PathValue("id"), req)
+	if refused != nil {
+		a.writeRefusal(w, refused)
+
+		return
+	}
+
+	WriteJSON(w, http.StatusAccepted, ws)
+}
+
+// readOptionalBody reads r's body into v when it has one: one JSON object, or none at all.
+func readOptionalBody(r *http.Request, v any) *Refusal {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return &Refusal{http.StatusBadRequest, CodeBadRequest, "the body could not be read whole"}
+	}
+
+	if len(body) == 0 {
+		return nil
+	}
+
+	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
+		return &Refusal{http.StatusBadRequest, CodeBadRequest, "the body is one JSON object, or none at all"}
+	}
+
+	r.Body = io.NopCloser(bytes.NewReader(body))
+
+	return readBody(r, v)
 }
 
 // removeWorkspace records a destroy, discarding the checkout's unsaved work only
