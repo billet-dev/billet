@@ -1,9 +1,16 @@
 package realsandbox
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/junioryono/billet/internal/store/ceph"
 )
 
 // BILLET'S OWN rbd CALLS ARE READ, AND NOTHING ELSE IS: each shape ceph.Client gives
@@ -27,6 +34,13 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 			rbdCall{understood: true, created: "cache/billet-l1", conf: conf, identity: id}},
 		{"create", with("create", "cache/cache-v-a", "--size", "64M", "--image-feature", "layering"),
 			rbdCall{understood: true, created: "cache/cache-v-a", conf: conf, identity: id}},
+		{"the store's generation lock", with("create", "images/.golden-generation-lock", "--size", "1",
+			"--image-feature", "layering"),
+			rbdCall{understood: true, created: "images/.golden-generation-lock", conf: conf, identity: id}},
+		{"the store's publish lock", with("create", "images/.publish-lock", "--size", "1", "--image-feature", "layering"),
+			rbdCall{understood: true, created: "images/.publish-lock", conf: conf, identity: id}},
+		{"the store's cache index", with("create", "cache/.cache-index", "--size", "1", "--image-feature", "layering"),
+			rbdCall{understood: true, created: "cache/.cache-index", conf: conf, identity: id}},
 		{"create by -p", with("-p", "images", "create", "g2", "--size", "1", "--object-size", "4M"),
 			rbdCall{understood: true, created: "images/g2", conf: conf, identity: id}},
 		{"import", with("import", "--image-feature", "layering", "-", "cache/golden-x"),
@@ -85,6 +99,10 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 		{"a map of two", []string{"device", "map", "a/b", "a/c"}, rbdCall{}},
 		{"a value option at the end", []string{"create", "a/b", "--size"}, rbdCall{}},
 		{"a created snapshot", []string{"create", "a/b@s"}, rbdCall{}},
+		{"a dot name no lock has", []string{"create", "a/.lock", "--size", "1"}, rbdCall{}},
+		{"a lock's name as a pool", []string{"create", ".publish-lock/b", "--size", "1"}, rbdCall{}},
+		{"a lock's name with a snapshot", []string{"map", "a/.golden-generation-lock@s"}, rbdCall{}},
+		{"a lock's name with more after it", []string{"create", "a/.publish-lock.x", "--size", "1"}, rbdCall{}},
 	} {
 		got := parseRBDCall(tc.args)
 		if got.understood != tc.want.understood || got.created != tc.want.created || got.mapped != tc.want.mapped ||
@@ -114,6 +132,10 @@ func TestEveryShapeTheStoreGivesIsRead(t *testing.T) {
 		"image-meta remove cache/i key",
 		"create cache/i --size 64M --image-feature layering,exclusive-lock,object-map,fast-diff",
 		"create cache/lock --size 1",
+		"create images/.publish-lock --size 1 --image-feature layering",
+		"create cache/.cache-index --size 1 --image-feature layering",
+		"create images/.golden-generation-lock --size 1 --image-feature layering",
+		"lock add images/.golden-generation-lock cookie",
 		"-p images create g --size 100M --object-size 4M",
 		"info cache/i",
 		"info cache/i@gen",
@@ -208,5 +230,66 @@ func TestARecordedIntentIsReadOnlyWhole(t *testing.T) {
 		if got, ok := splitIntent([]byte(raw)); ok {
 			t.Errorf("%q, cut short, was read as %q", raw, got)
 		}
+	}
+}
+
+// THE LOCK IMAGES READ ARE THE STORE'S, EVERY ONE: each constant internal/store/ceph's own
+// source declares whose value begins with a dot is a lock image's name, and the list is
+// exactly those, so a lock the store adds or renames fails here rather than refusing every
+// teardown of a run that takes it (#1664, where .cache-index was first left out).
+func TestTheLockImagesReadAreTheStores(t *testing.T) {
+	t.Parallel()
+
+	files, err := filepath.Glob(filepath.Join("..", "store", "ceph", "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("list the store's source: %d files, %v", len(files), err)
+	}
+
+	var declared []string
+
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+
+				for _, value := range vs.Values {
+					lit, ok := value.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+
+					if v, err := strconv.Unquote(lit.Value); err == nil && strings.HasPrefix(v, ".") {
+						declared = append(declared, v)
+					}
+				}
+			}
+		}
+	}
+
+	slices.Sort(declared)
+
+	// THE STORE'S EXPORTED NAMES TOO, which keep this test an importer of the store, so a
+	// change to its source selects it (scripts/verify_readers_test.go's notReads).
+	read := slices.Sorted(slices.Values(rbdLockImages))
+	if !slices.Equal(read, declared) || !slices.Contains(declared, ceph.LockImageName) ||
+		!slices.Contains(declared, ceph.GenerationLockName) {
+		t.Fatalf("realsandbox reads the lock images %q, and the store declares %q", read, declared)
 	}
 }
