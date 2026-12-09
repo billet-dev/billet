@@ -20,6 +20,7 @@ import (
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/codebuild"
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 )
 
 // THE SEAM NOTHING ELSE COVERS: the node runtime driving the CodeBuild backend.
@@ -465,7 +466,7 @@ func newCodeBuildStack(t *testing.T, opts ...cbStackOpt) *codeBuildStack {
 		o(&sc)
 	}
 
-	db, err := state.Open(t.Context(), t.TempDir())
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/junioryono/billet/internal/provider/codebuild"
 	"github.com/junioryono/billet/internal/scaleset"
 	"github.com/junioryono/billet/internal/server"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 )
 
 // THE HOLDER-GONE REPRODUCTIONS, WRITTEN BEFORE ANY FIX.
@@ -579,7 +580,9 @@ func newWiredCodeBuild(t *testing.T, opts ...wiredOpt) *wiredCodeBuild {
 	}
 
 	p := newPlane(t)
-	dir := t.TempDir()
+	// SEEDED, so the control plane's open migrates nothing inside the production startup
+	// budget; a restart reopens the same directory.
+	dir := ledgertest.Dir(t)
 
 	client, err := scaleset.New(scaleset.Config{
 		Target:         billetgithub.OrganizationTarget("acme"),
