@@ -129,6 +129,8 @@ type ControlPlane struct {
 	// listenerTimings joins this plane's listeners to its metrics endpoint, either of
 	// which may start first.
 	listenerTimings *server.ListenerTimings
+	// wireRoutes joins the node wire's route times to the metrics endpoint the same way.
+	wireRoutes *wireRoutes
 	// previewObserver joins the edge's breaches of the preview contract to the metrics
 	// endpoint, either of which may start first; it counts nothing until one attaches.
 	previewObserver *previewCounter
@@ -261,6 +263,7 @@ func OpenControlPlane(
 
 	cp := &ControlPlane{
 		listenerTimings: &server.ListenerTimings{},
+		wireRoutes:      &wireRoutes{},
 		previewObserver: &previewCounter{},
 
 		cfg:        cfg,
@@ -597,7 +600,7 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 	}
 
 	wire, err := ServeNodeWire(ctx, cp.cfg, cp.host.ServerAccess, nodes, cp.allocator,
-		cp.planeJIT, cp.allocator, cp.allocator, newCachePolicyCopy(cp.db), wireOpts...)
+		cp.planeJIT, cp.allocator, cp.allocator, newCachePolicyCopy(cp.db), append(wireOpts, withRouteTimes(cp.wireRoutes))...)
 	if err != nil {
 		closeGateway()
 

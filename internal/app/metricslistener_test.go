@@ -49,6 +49,7 @@ func TestTheControlPlaneServesItsListenersTimes(t *testing.T) {
 	observed.PollGapTook(tier.Label, 70*time.Second)
 	observed.MessageHandled(tier.Label, 3*time.Second)
 	observed.TeardownTook(tier.Label, 200*time.Second)
+	observed.StepTook(tier.Label, server.StepAdmission, 3*time.Second)
 
 	ctx, cancel := context.WithTimeout(t.Context(), metricsTestWait)
 	defer cancel()
@@ -73,14 +74,16 @@ func TestTheControlPlaneServesItsListenersTimes(t *testing.T) {
 	got := string(body)
 
 	for sample, want := range map[string]float64{
-		`billet_listener_poll_seconds_bucket{tier="billet-2vcpu",le="45"}`:              0,
-		`billet_listener_poll_seconds_bucket{tier="billet-2vcpu",le="60"}`:              1,
-		`billet_listener_poll_gap_seconds_bucket{tier="billet-2vcpu",le="60"}`:          0,
-		`billet_listener_poll_gap_seconds_bucket{tier="billet-2vcpu",le="90"}`:          1,
-		`billet_listener_message_handling_seconds_bucket{tier="billet-2vcpu",le="2.5"}`: 0,
-		`billet_listener_message_handling_seconds_bucket{tier="billet-2vcpu",le="5"}`:   1,
-		`billet_listener_teardown_seconds_bucket{tier="billet-2vcpu",le="180"}`:         0,
-		`billet_listener_teardown_seconds_bucket{tier="billet-2vcpu",le="300"}`:         1,
+		`billet_listener_poll_seconds_bucket{tier="billet-2vcpu",le="45"}`:                   0,
+		`billet_listener_poll_seconds_bucket{tier="billet-2vcpu",le="60"}`:                   1,
+		`billet_listener_poll_gap_seconds_bucket{tier="billet-2vcpu",le="60"}`:               0,
+		`billet_listener_poll_gap_seconds_bucket{tier="billet-2vcpu",le="90"}`:               1,
+		`billet_listener_message_handling_seconds_bucket{tier="billet-2vcpu",le="2.5"}`:      0,
+		`billet_listener_message_handling_seconds_bucket{tier="billet-2vcpu",le="5"}`:        1,
+		`billet_listener_teardown_seconds_bucket{tier="billet-2vcpu",le="180"}`:              0,
+		`billet_listener_teardown_seconds_bucket{tier="billet-2vcpu",le="300"}`:              1,
+		`billet_listener_step_seconds_bucket{step="admission",tier="billet-2vcpu",le="2.5"}`: 0,
+		`billet_listener_step_seconds_bucket{step="admission",tier="billet-2vcpu",le="5"}`:   1,
 	} {
 		if v := sampleValue(t, got, sample); v != want {
 			t.Errorf("%s is %v, want %v", sample, v, want)

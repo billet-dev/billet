@@ -32,6 +32,65 @@ type ListenerObserver interface {
 	// KeptCancelled is one kept assignment GitHub cancelled before any runner took it:
 	// at its pickup deadline, or by a person.
 	KeptCancelled(tier string)
+	// StepTook is one step of the work between a poll's answer and the next poll, one
+	// of the Step names (#1772).
+	StepTook(tier, step string, took time.Duration)
+}
+
+// The steps between one poll's answer and the next poll, in the order the loop takes
+// them, a closed set a metric is labelled by. Every moment of the gap is one step's
+// but a delivered message's own handling, which is MessageHandled's, between
+// StepMessageAdmission and StepAfterMessage.
+const (
+	// StepCarried is what a pass ran after the last step it named when it ended early:
+	// a cancellation, a drain's end, a message left unacknowledged for redelivery.
+	StepCarried = "carried"
+	// StepRecoverSession is a failed poll's or acknowledgement's recovery: the
+	// capacity reported unknown and the session replaced, its backoff included.
+	StepRecoverSession = "recover_session"
+	// StepDrain is the top of the loop: a launch's failure, and the drain's checks.
+	StepDrain = "drain"
+	// StepStrandedEscrow is releasing escrow no lease will use.
+	StepStrandedEscrow = "stranded_escrow"
+	// StepAdoptedCapacity is refreshing the capacity adopted from a predecessor.
+	StepAdoptedCapacity = "adopted_capacity"
+	// StepAdmission is asking whether the deployment is sealed (markAdmission).
+	StepAdmission = "admission"
+	// StepForceDestroy is carrying out an operator's force-destroy, if one is asked.
+	StepForceDestroy = "force_destroy"
+	// StepReconcilePool is reconciling the pool to GitHub's assigned count before a poll.
+	StepReconcilePool = "reconcile_pool"
+	// StepReportCapacity is reporting the capacity a poll is about to advertise.
+	StepReportCapacity = "report_capacity"
+	// StepPublishCapacity is publishing the capacity a poll's answer confirmed.
+	StepPublishCapacity = "publish_capacity"
+	// StepMessageAdmission is asking admission again and releasing escrow above what a
+	// delivered message can use, before it is handled.
+	StepMessageAdmission = "message_admission"
+	// StepAfterMessage is what follows a handled message: escrow handed back, the
+	// acknowledgement's failure if any, escrow released and the capacity reported.
+	StepAfterMessage = "after_message"
+	// StepHandBackEscrow is handing back escrow an empty poll left idle.
+	StepHandBackEscrow = "hand_back_escrow"
+	// StepIdleReconcilePool is reconciling the pool after an empty poll.
+	StepIdleReconcilePool = "idle_reconcile_pool"
+	// StepReleaseEscrow is releasing escrow above the target after an empty poll.
+	StepReleaseEscrow = "release_escrow"
+	// StepIdleReportCapacity is reporting the capacity after an empty poll.
+	StepIdleReportCapacity = "idle_report_capacity"
+)
+
+// Steps is every step name, for a metric that declares its labels.
+var Steps = []string{StepCarried, StepRecoverSession, StepDrain, StepStrandedEscrow, StepAdoptedCapacity,
+	StepAdmission, StepForceDestroy, StepReconcilePool, StepReportCapacity, StepPublishCapacity,
+	StepMessageAdmission, StepAfterMessage, StepHandBackEscrow, StepIdleReconcilePool, StepReleaseEscrow,
+	StepIdleReportCapacity}
+
+// stepped tells how long since *since one step took, and starts the next from now.
+func (l *Listener) stepped(since *time.Time, step string) {
+	now := time.Now()
+	l.timings.stepTook(l.tier, step, now.Sub(*since))
+	*since = now
 }
 
 // ListenerTimings is where a control plane's listeners report their times, and what the
@@ -100,6 +159,12 @@ func (t *ListenerTimings) keptAssignments(tier string, n int) {
 func (t *ListenerTimings) keptBoughtOutOfTurn(tier string) {
 	if o := t.Current(); o != nil {
 		o.KeptBoughtOutOfTurn(tier)
+	}
+}
+
+func (t *ListenerTimings) stepTook(tier, step string, took time.Duration) {
+	if o := t.Current(); o != nil {
+		o.StepTook(tier, step, took)
 	}
 }
 

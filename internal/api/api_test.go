@@ -44,6 +44,15 @@ type fakeJobs struct {
 	partial  bool
 	factsErr error
 	windows  [][2]time.Time
+	// earliest is the earliest start EarliestStart answers, none when zero, and earliestErr
+	// its error; earliestReads counts its reads.
+	earliest      time.Time
+	earliestErr   error
+	earliestReads int
+	earliestGate  chan struct{}
+	// earliestPanics makes EarliestStart panic; windowsBy answers Facts by a window's end.
+	earliestPanics bool
+	windowsBy      map[time.Time]fakeWindow
 	// gate, when set, holds every Facts until it is closed; panics makes Facts panic.
 	gate   chan struct{}
 	panics bool
@@ -124,11 +133,56 @@ func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if w, ok := f.windowsBy[until.UTC()]; ok {
+		return slices.Clone(w.facts), w.partial, w.err
+	}
 	if f.factsErr != nil {
 		return nil, false, f.factsErr
 	}
 
 	return slices.Clone(f.facts), f.partial, nil
+}
+
+// fakeWindow is what Facts answers for one window, by its end, in place of facts, partial and
+// factsErr.
+type fakeWindow struct {
+	facts   []alloc.JobFact
+	partial bool
+	err     error
+}
+
+func (f *fakeJobs) EarliestStart(ctx context.Context) (time.Time, bool, error) {
+	f.mu.Lock()
+	// COUNTED AS IT IS ASKED, so a read cancelled at the gate is counted too.
+	f.earliestReads++
+	gate, panics := f.earliestGate, f.earliestPanics
+	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return time.Time{}, false, ctx.Err()
+		}
+	}
+	if panics {
+		panic("an earliest start that panicked")
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.earliestErr != nil {
+		return time.Time{}, false, f.earliestErr
+	}
+
+	return f.earliest, !f.earliest.IsZero(), nil
+}
+
+func (f *fakeJobs) earliestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.earliestReads
 }
 
 func (f *fakeJobs) factReads() [][2]time.Time {

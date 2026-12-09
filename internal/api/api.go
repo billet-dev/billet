@@ -48,6 +48,9 @@ type Jobs interface {
 	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
 	// under whichever asked first.
 	Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error)
+	// EarliestStart is the earliest start any job's history records, and false when it
+	// records none (alloc.EarliestJobStart). It reads nothing of ctx but its end, as Facts.
+	EarliestStart(ctx context.Context) (time.Time, bool, error)
 	// Counts is how many jobs were assigned in [from, until), every repository's, by what
 	// their state is worded from, and whether the window held more jobs than one count
 	// reads (alloc.CountJobStates). It reads nothing of ctx but its end, as Facts.
@@ -354,7 +357,10 @@ type API struct {
 	// cursors seals the list's cursors under a key this process drew.
 	cursors cipher.AEAD
 	// stats is the statistics' one read of each window, shared by every caller.
-	stats  *sharedStats
+	stats *sharedStats
+	// before is the statistics' one read of the window before each window, shared as stats
+	// is, and asked for only by a request that compares.
+	before *sharedBefore
 	counts *sharedCounts
 	// seriesAsks bounds how often one person reads jobs' series, each a decode of up to
 	// lease.MaxUsageSeriesBytes.
@@ -427,7 +433,7 @@ func New(jobs Jobs, ws Workspaces, secrets Secrets, apps Applications, now func(
 	}
 
 	a := &API{jobs: jobs, workspaces: NewWorkspaceOps(ws), secrets: NewSecretOps(secrets, now), applications: apps,
-		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now),
+		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now), before: newSharedBefore(now),
 		counts: newSharedCounts(now), seriesAsks: perPerson{now: now, span: time.Minute, limit: seriesPerMinute},
 		trendsAsks: perPerson{now: now, span: time.Minute, limit: trendsPerMinute}}
 	for _, opt := range opts {

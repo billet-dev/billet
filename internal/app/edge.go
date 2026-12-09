@@ -712,6 +712,12 @@ func (j *edgeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 	return j.a.JobFacts(ctx, from, until)
 }
 
+// EarliestStart is the earliest start the jobs' history records, for the statistics'
+// comparison with the window before.
+func (j *edgeJobs) EarliestStart(ctx context.Context) (time.Time, bool, error) {
+	return j.a.EarliestJobStart(ctx)
+}
+
 // Record is one job's record as a reader who is not an operator is shown it:
 // admitted on its repository before the rest is read, and strict, so a part the
 // ledger could not read refuses the request rather than being worded into it.
