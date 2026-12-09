@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"path/filepath"
 	"time"
 
@@ -35,6 +36,12 @@ func FirecrackerOptions(cfg *config.Config) []firecracker.Option {
 		opts = append(opts, firecracker.WithJobAccounting())
 	}
 
+	// WHERE A RUNNER'S FORK REACHES THE NODE'S GUEST SERVICE, through its namespace's forwarder
+	// (#939).
+	if listen, ok := guestServiceOf(cfg); ok {
+		opts = append(opts, firecracker.WithGuestService(listen))
+	}
+
 	// A SUSPENDED WORKSPACE'S GENERATIONS AND THE SCRATCH THEIR FILES PASS THROUGH (#514), under
 	// the node's state directory, root's alone.
 	if cfg.Node.StateDir != "" {
@@ -44,6 +51,25 @@ func FirecrackerOptions(cfg *config.Config) []firecracker.Option {
 	}
 
 	return opts
+}
+
+// guestServiceOf is where the node's guest service listens, node.cache.listen, which config
+// already requires to be one literal address and port. One that does not read as that is
+// said, and leaves the provider without it, which restores no runner's fork with a cache.
+func guestServiceOf(cfg *config.Config) (netip.AddrPort, bool) {
+	if cfg.Node == nil || cfg.Node.Cache == nil {
+		return netip.AddrPort{}, false
+	}
+
+	listen, err := netip.ParseAddrPort(cfg.Node.Cache.Listen)
+	if err != nil {
+		slog.Default().Warn("node.cache.listen is not one address and port, so no runner with a cache is "+
+			"restored from a golden on this node", "error", err)
+
+		return netip.AddrPort{}, false
+	}
+
+	return listen, true
 }
 
 // guestBridges are the bridges this node's guests attach to, whose networks the host's

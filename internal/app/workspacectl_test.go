@@ -435,7 +435,7 @@ func controllerOver(
 ) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire) {
 	t.Helper()
 
-	return controllerWith(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	return controllerWith(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, opts...)
 }
 
@@ -522,7 +522,7 @@ func TestTheReclaimSweepRemovesOnlyFamiliesNothingHereNames(t *testing.T) {
 	ctl, a, wire := controllerOver(t)
 
 	named, _, err := a.RequestGoldenBuild(t.Context(), alloc.GoldenBuildRequest{
-		Scope: "acme/web", RepositoryID: 7777, Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: "acme/web", RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)
@@ -560,7 +560,7 @@ func TestAFamilyLeftAloneIsSaidOnce(t *testing.T) {
 
 	var out syncBuffer
 
-	ctl, _, wire, _, _ := controllerLogging(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, _, wire, _, _ := controllerLogging(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		slog.New(slog.NewTextHandler(&out, nil)))
 
@@ -664,7 +664,7 @@ func TestAnUnattemptedRetryKeepsAPossiblyStartedCompute(t *testing.T) {
 	wire.unattempted = true
 
 	_, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
-		Scope: "acme/web", RepositoryID: 7777, Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: "acme/web", RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)
@@ -721,7 +721,7 @@ func runningWorkspace(t *testing.T, ctl *workspacectl.Controller, a *alloc.Alloc
 	ctx := t.Context()
 
 	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
-		Scope: "acme/web", RepositoryID: 7777, Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: "acme/web", RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)
@@ -1116,7 +1116,7 @@ func TestANarrowedNetworkReachesEveryLaterLaunchAndFork(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"example.com"}}}}
 	ctl, a, wire := controllerWith(t, cfg)
 	running := runningWorkspace(t, ctl, a)
@@ -1247,7 +1247,7 @@ func TestAResumeTheConfigurationNoLongerAllowsWaitsWithItsGenerationEligible(t *
 	t.Parallel()
 
 	ctx := t.Context()
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"example.com"}}}}
 	ctl, a, wire := controllerWith(t, cfg)
 	ws := runningWorkspace(t, ctl, a)
@@ -1399,7 +1399,7 @@ func TestAGoldenBuildersStopNamesNoFloor(t *testing.T) {
 	ctl, a, wire := controllerOver(t)
 
 	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
-		Scope: "acme/web", RepositoryID: 7777, Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: "acme/web", RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)

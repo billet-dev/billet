@@ -320,7 +320,7 @@ func buildBrowserGolden(t *testing.T, s *stack) {
 			return false
 		}
 
-		known, err := s.alloc.NodeFingerprints(t.Context(), got.Image)
+		known, err := s.alloc.NodeFingerprints(t.Context(), got.FingerprintKey())
 		if err != nil {
 			t.Fatalf("read fingerprints: %v", err)
 		}

@@ -9,6 +9,7 @@ import (
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -195,6 +196,60 @@ func ownAddressLines(hosts map[string]string, required bool) []string {
 		}
 
 		lines = append(lines, fmt.Sprintf("          %-24s %s", n, why))
+	}
+
+	return lines
+}
+
+// printUnplaceableGoldens names every published golden no host's fingerprint matches (#1781), so
+// none of its workspaces can be placed: a golden no host has said a fingerprint for, which a
+// golden of an alias image was before the hosts could say one, or one built under a host build
+// none of them has now.
+//
+// IT NEVER FAILS THE COMMAND, for the reason printController does not.
+func printUnplaceableGoldens(ctx context.Context, env cli.Env, a *alloc.Allocator) {
+	goldens, err := a.UnplaceableGoldens(ctx)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "goldens   unavailable: %v\n", err)
+
+		return
+	}
+
+	for _, line := range unplaceableGoldenLines(goldens) {
+		fmt.Fprintln(env.Stdout, line)
+	}
+}
+
+// unplaceableGoldenLines renders the goldens no host's fingerprint matches: nothing when none is.
+func unplaceableGoldenLines(goldens []alloc.GoldenUnplaceable) []string {
+	if len(goldens) == 0 {
+		return nil
+	}
+
+	lines := []string{fmt.Sprintf("goldens   %d published golden(s) no host's fingerprint matches, so none of "+
+		"their workspaces is placed", len(goldens))}
+
+	for i := range goldens {
+		g := &goldens[i]
+
+		why := "no host has said its fingerprint for it under its current registration (its image " +
+			g.Golden.Image + ")"
+
+		// AN UNPINNED IMAGE'S IS ASKED ONLY OF A HOST THAT CAN READ THE GOLDEN'S RECORD, and of its
+		// own host until it is shared: said, so nothing is promised that no host will be asked.
+		if !g.Golden.PinnedImage() {
+			why += fmt.Sprintf("; only a host at wire %d or later is asked", nodeapi.VersionGoldenFingerprint)
+			if !g.Golden.Shared {
+				why += ", and until it is shared only its own host, " + g.Golden.Node
+			}
+		}
+
+		if g.Other > 0 {
+			why = fmt.Sprintf("%d host(s) said another fingerprint: it was built under a host build none of "+
+				"them has now; rebuild it", g.Other)
+		}
+
+		lines = append(lines, fmt.Sprintf("          %-24s %s", g.Golden.ID, why))
 	}
 
 	return lines

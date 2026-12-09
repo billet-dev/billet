@@ -27,9 +27,9 @@ func TestASetupIsSaidOnlyOfARunningWorkspace(t *testing.T) {
 
 	ctl, a, _, _ := baseController(t)
 
-	base := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img", VCPU: 2,
+	base := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img@g1", VCPU: 2,
 		Memory: 4 * config.GiB, RequestedBy: "test"})
-	own := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Scope: "acme/web", RepositoryID: 7777, Image: "img",
+	own := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Scope: "acme/web", RepositoryID: 7777, Image: "img@g1",
 		VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test"})
 
 	asked := 0
