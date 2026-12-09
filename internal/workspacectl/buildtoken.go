@@ -271,6 +271,16 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 	}
 
 	hold := *res.Workspace.Hold
+
+	// WHAT ITS BUILD SAID IS MADE TEXT HERE TOO, by this process's own rule, before the answer is
+	// held to it: a character its node's toolchain did not know as one an output may not hold
+	// costs that character, never the whole answer and with it the build's end. Nothing decides
+	// from it, and only an unfit build says any.
+	hold.Output = nodeapi.OutputText([]byte(hold.Output))
+	if hold.State != nodeapi.HoldUnfit {
+		hold.Output = ""
+	}
+
 	if err := hold.Check(); err != nil {
 		return nodeapi.GoldenHold{}, fmt.Errorf("%s's answer of where builder %s's guest is: %w", b.Node, b.ID, err)
 	}
@@ -296,12 +306,49 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 			"golden", g.ID, "builder", b.ID, "reason", hold.Reason)
 
 		// WHAT ITS RESOLVER REFUSED IT NAMES NO TOKEN of the build's, whatever poll carried it:
-		// the guest chose every name, and its resolver lower-cased each.
-		return nodeapi.GoldenHold{}, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
-			scrubbed(unfitDetail(hold, mintedBearers(st), unaccounted(hold, st)), deliveries))
+		// the guest chose every name, and its resolver lower-cased each. Nor does what its build
+		// said, which is kept beside the failure for its owner to read, or withheld whole.
+		bearers, unknown := mintedBearers(st), unaccounted(hold, st)
+
+		// THE WITHHOLDING IS ALWAYS SAID, its room kept from the detail's names, which are fitted
+		// whole and counted as ever: an owner shown neither the output nor why would read it as a
+		// build that said nothing.
+		output, withheld := keptOutput(hold.Output, bearers, unknown)
+
+		detail := unfitDetail(hold, bearers, unknown, maxGoldenDetail)
+		if withheld {
+			detail = unfitDetail(hold, bearers, unknown, maxGoldenDetail-len(outputWithheld)) + outputWithheld
+		}
+
+		return nodeapi.GoldenHold{}, c.alloc.FailGoldenWithOutput(ctx, g.ID, workspace.GoldenBuilding,
+			scrubbed(detail, deliveries), scrubbed(output, deliveries))
 	}
 
 	return hold, nil
+}
+
+// outputWithheld is what a golden's detail says of what its build said where it is withheld.
+const outputWithheld = "; what its build said is withheld, since it could carry a token"
+
+// keptOutput is what a golden keeps of what its unfit build said (nodeapi.GoldenHold.Output):
+// all of it, or nothing, withheld, where it could carry a token: one GitHub's tokens are shaped
+// as, a run of minScrubbed bytes of a bearer this process minted for the build, or any where the
+// build was handed a token this process did not mint (unaccounted), whose bearer nothing here
+// can match. Its caller scrubs every token the poll delivered from what is kept besides.
+//
+// A GUEST THAT ENCODED A TOKEN ON PURPOSE would pass this, as with the refused names: what keeps
+// a token from a build's guest is its removal before anything of the repository runs, and its
+// revocation, never this.
+func keptOutput(output string, bearers []string, unaccounted bool) (string, bool) {
+	if output == "" {
+		return "", false
+	}
+
+	if unaccounted || credentialLike(output, bearers, minScrubbed) {
+		return "", true
+	}
+
+	return output, false
 }
 
 // maxGoldenDetail is what a golden's detail keeps (alloc's boundDetail), which unfitDetail
@@ -327,7 +374,7 @@ const maxGoldenDetail = 512
 // Names that would take it past maxGoldenDetail are counted rather than named. A record that is
 // a lower bound says so; one that names nothing and is a lower bound says that only where a
 // refused name could explain the failure.
-func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool) string {
+func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool, budget int) string {
 	detail := "its guest refused at its hold: " + hold.Reason
 
 	// THE GUEST'S NAMES TOGETHER, as a guest could split a token across them; billet's own
@@ -392,7 +439,7 @@ func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool) st
 
 		// WHAT FOLLOWS THIS NAME IF IT IS THE LAST NAMED: each step keeps room for its own, so
 		// the count that stops it always fits.
-		if len(detail)+len(named)+len(unnamed(len(names)-i-1, withheld, incomplete)) > maxGoldenDetail {
+		if len(detail)+len(named)+len(unnamed(len(names)-i-1, withheld, incomplete)) > budget {
 			return detail + unnamed(len(names)-i, withheld, incomplete)
 		}
 

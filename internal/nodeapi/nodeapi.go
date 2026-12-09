@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 108
+	Version = 109
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1425,6 +1425,16 @@ const (
 	// refuse the whole answer, and the plane reads it only from a process at it; below it a dead
 	// VMM is read as found, as before. MinVersion does not move.
 	VersionVMMEnded = 108
+
+	// VersionBuildOutput is the version from which golden_held's answer for an unfit build
+	// carries what its build said (GoldenHold.Output): the last MaxHoldOutput bytes of the
+	// build's own transcript, its warm-up's output among them, as its guest answered them, so
+	// an application's owner reads why their build failed.
+	//
+	// REPORTED, NEVER REFUSED: a node below it says no output, which is what a plane shows for
+	// a build that said none, and a node strips it for a plane below it, whose strict decoder
+	// would refuse the answer and so the golden's end. MinVersion does not move.
+	VersionBuildOutput = 109
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end

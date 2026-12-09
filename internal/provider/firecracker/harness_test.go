@@ -1207,6 +1207,9 @@ type fakeHold struct {
 	// the reason a build's guest refuses at its hold, answered in place of "held".
 	claim string
 	unfit string
+	// output is what an unfit build's guest says its build said when asked, through the hold's
+	// own answer; nil hangs up after its "unfit", as a guest older than the question does.
+	output []byte
 	// dropClaims is how many asks of the claim, from now, it hangs up on before a byte, as a
 	// connection cut there is; nextClaims answers the asks from now in turn, in place of
 	// claim, while any is left.
@@ -1311,11 +1314,20 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 		}
 
 		f.mu.Lock()
-		unfit, claim := f.unfit, f.claim
+		unfit, claim, output := f.unfit, f.claim, f.output
 		f.mu.Unlock()
 
 		if unfit != "" {
 			f.record("unfit " + instance)
+
+			if output != nil {
+				fork := &guesthold.Fork{Unfit: func() string { return unfit }, Output: func() []byte { return output }}
+				if _, err := guesthold.Answer(guest, fork); err != nil {
+					f.record("unanswered " + instance)
+				}
+
+				return
+			}
 
 			if _, err := io.WriteString(guest, guesthold.Unfit+" "+unfit+"\n"); err != nil {
 				f.record("unanswered " + instance)

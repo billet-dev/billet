@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -379,7 +380,7 @@ func TestABuildsHoldIsAnsweredAsItsGuestSays(t *testing.T) {
 
 	same := func(a, b provider.GoldenHold) bool {
 		return a.State == b.State && a.Reason == b.Reason && a.Commit == b.Commit && a.Digest == b.Digest &&
-			a.TokenHeld == b.TokenHeld && slices.Equal(a.Tokens, b.Tokens)
+			a.TokenHeld == b.TokenHeld && slices.Equal(a.Tokens, b.Tokens) && bytes.Equal(a.Output, b.Output)
 	}
 
 	for name, c := range map[string]struct {
@@ -399,6 +400,10 @@ func TestABuildsHoldIsAnsweredAsItsGuestSays(t *testing.T) {
 			provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild}, 0},
 		"unfit for its token": {func(f *fakeHold) { f.unfit = guesthold.RefusedToken },
 			provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedToken}, 0},
+		"unfit, saying what its build said": {func(f *fakeHold) {
+			f.unfit, f.output = guesthold.RefusedBuild, []byte("npm ERR! missing script\n")
+		}, provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild,
+			Output: []byte("npm ERR! missing script\n")}, 0},
 	} {
 		h := appHarness(t)
 		h.launchSpec(t, anApplicationBuild())

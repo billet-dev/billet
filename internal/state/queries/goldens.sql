@@ -121,3 +121,16 @@ UNION
 SELECT id AS builder FROM workspace_computes
  WHERE kind = 'golden_build' AND phase NOT IN ('gone', 'refused')
 ORDER BY builder;
+
+-- name: InsertGoldenBuildOutput :exec
+-- Keep what a golden's unfit build said beside its failure: the first kept, so a retried
+-- failure never replaces it.
+INSERT INTO golden_build_outputs (golden_id, output, recorded_at)
+VALUES (@golden_id, @output, @recorded_at)
+ON CONFLICT (golden_id) DO NOTHING;
+
+-- name: GetGoldenBuildOutput :many
+-- What a golden's unfit build said, none for a golden that kept nothing.
+SELECT output, recorded_at
+  FROM golden_build_outputs
+ WHERE golden_id = @golden_id;

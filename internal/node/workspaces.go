@@ -622,6 +622,10 @@ func (r *Runner) goldenHeld(ctx context.Context, cmd nodeapi.WorkspaceCommand, o
 		if !read && (answer.Reason == nodeapi.UnfitBuild || answer.Reason == nodeapi.UnfitTimedOut) {
 			answer.RefusedIncomplete = true
 		}
+
+		// WHAT ITS BUILD SAID, as its guest answered it, made text the wire carries: the guest's
+		// own word, never logged here, which decides nothing.
+		answer.Output = nodeapi.OutputText(hold.Output)
 	}
 
 	if err := answer.Check(); err != nil {
