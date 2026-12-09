@@ -1,0 +1,82 @@
+---
+# One flow of cordons and lifts through the production task files (node-cordon.yml and
+# node-resume.yml), against the scripted systemd-run and billet in node-cordon-fake.py.
+# A flow's steps run in order, each a cordon or a resume answered as the step says; with
+# no steps it is a cordon and then a resume answered alike.
+- name: Forget the last flow's calls
+  ansible.builtin.file:
+    path: "{{ billet_gate_cordon_root.path }}/calls.jsonl"
+    state: absent
+
+- name: Forget the last flow's cordon
+  ansible.builtin.set_fact:
+    billet_node_cordoned_at_here: ""
+    billet_node_cordon_name: ""
+    billet_node_cordon_controller: ""
+    billet_node_cordon_warning: ""
+    billet_gate_cordon_recorded: null
+    billet_gate_cordon_said: ""
+
+- name: Run each step of flow {{ billet_gate_cordon_flow.name }}
+  ansible.builtin.include_tasks: node-cordon-step.yml
+  loop: >-
+    {{ billet_gate_cordon_flow.steps | default([
+         {'do': 'cordon', 'answers': billet_gate_cordon_flow.answers},
+         {'do': 'resume', 'answers': billet_gate_cordon_flow.answers}]) }}
+  loop_control:
+    loop_var: billet_gate_cordon_step
+    index_var: billet_gate_cordon_index
+
+- name: Read the calls the flow made
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_cordon_root.path }}/calls.jsonl"
+  register: billet_gate_cordon_calls_raw
+  failed_when: false
+
+- name: Note the calls the flow made
+  ansible.builtin.set_fact:
+    billet_gate_calls: >-
+      {{ ((billet_gate_cordon_calls_raw.content | default('') | b64decode).splitlines() | map('from_json') | list)
+         if billet_gate_cordon_calls_raw.content is defined else [] }}
+
+- name: Hold the flow to what it states
+  vars:
+    billet_gate_flow: "{{ billet_gate_cordon_flow }}"
+    billet_gate_billet: "{{ billet_gate_calls | selectattr('role', 'equalto', 'billet') | map(attribute='argv') | list }}"
+    billet_gate_drains: "{{ billet_gate_billet | select('contains', 'drain') | list }}"
+    billet_gate_resumes: "{{ billet_gate_billet | select('contains', 'resume') | list }}"
+    billet_gate_runs: "{{ billet_gate_calls | selectattr('role', 'equalto', 'systemd-run') | list }}"
+    billet_gate_drain_argv: [drain, --node, node-a, --json, --config, /etc/billet/billet.yaml]
+    billet_gate_resume_argv: [resume, --node, node-a, --cordoned-at, "{{ billet_gate_flow.lifted | default(billet_gate_flow.recorded) }}", --json, --config, /etc/billet/billet.yaml]
+  ansible.builtin.assert:
+    that:
+      - billet_gate_cordon_recorded == billet_gate_flow.recorded
+      - billet_gate_drains | length == billet_gate_flow.drains | default(1)
+      - billet_gate_drains | reject('equalto', billet_gate_drain_argv) | list | length == 0
+      - billet_gate_resumes | length == billet_gate_flow.resumes | default(1 if billet_gate_flow.recorded | length > 0 else 0)
+      - billet_gate_resumes | reject('equalto', billet_gate_resume_argv) | list | length == 0
+      - billet_gate_runs | length == billet_gate_drains | length + billet_gate_resumes | length
+      - billet_node_cordoned_at_here == billet_gate_flow.left | default('')
+      - billet_gate_flow.said | default('') in billet_gate_cordon_said
+      - (billet_gate_cordon_said | length > 0) == (billet_gate_flow.said | default('') | length > 0)
+      - billet_gate_flow.lift_said | default('') in billet_node_cordon_warning
+    fail_msg: >-
+      {{ billet_gate_flow.name }}: recorded {{ billet_gate_cordon_recorded }} (want {{ billet_gate_flow.recorded }}),
+      left {{ billet_node_cordoned_at_here }}, said {{ billet_gate_cordon_said }}, last said {{ billet_node_cordon_warning }},
+      calls {{ billet_gate_calls }}
+
+# EVERY CALL TO THE CONTROLLER IS SYSTEMD-RUN AS THE SERVICE ACCOUNT, with the environment
+# file, running the controller's billet with exactly the call billet then saw.
+- name: Hold each controller call of flow {{ billet_gate_cordon_flow.name }} to systemd-run
+  vars:
+    billet_gate_run: "{{ billet_gate_calls[item].argv }}"
+    billet_gate_next: "{{ billet_gate_calls[item + 1].argv | default([]) }}"
+  ansible.builtin.assert:
+    that:
+      - billet_gate_calls[item + 1].role | default('') == 'billet'
+      - billet_gate_run[:9] == ['--quiet', '--pipe', '--wait', '--collect', '--uid=billet', '-p', 'RuntimeMaxSec=120', '-p', 'EnvironmentFile=-/etc/billet/server.env']
+      - billet_gate_run[9] == billet_gate_cordon_root.path ~ '/billet'
+      - billet_gate_run[10:] == billet_gate_next
+    fail_msg: "{{ billet_gate_cordon_flow.name }}: systemd-run ran {{ billet_gate_run }}, and billet saw {{ billet_gate_next }}"
+  loop: "{{ range(billet_gate_calls | length) | list }}"
+  when: billet_gate_calls[item].role == 'systemd-run'

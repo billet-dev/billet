@@ -564,27 +564,31 @@ SELECT w.node AS host, w.id, w.memory, CAST(1 AS BIGINT) AS workspace
   JOIN nodes n ON n.name = w.node
  WHERE w.phase NOT IN ('gone','refused') AND n.memory_guard_min_available > 0;
 
--- name: CordonNode :execrows
+-- name: CordonNode :one
 -- An operator's cordon of one host (#1673): out of placement for every lease kind through
 -- `drained`, which every placement read honours, kept by every registration until `billet
 -- resume --node` clears it. Written once: a host already cordoned keeps its first cordon's
 -- time and actor, so a drain asked again does not move when the host was cordoned, and its
 -- clearance run; a new cordon starts with none, since a run says nothing of which cordon it
--- was taken under. Zero rows is a host never registered or decommissioned, which the caller
--- tells apart.
+-- was taken under. It returns the cordon that stands once written, which is the caller's
+-- only if it is the time and actor the caller gave: read back from the row this write holds,
+-- so two cordons racing under PostgreSQL's READ COMMITTED each learn which one stood. No row
+-- is a host never registered or decommissioned, which the caller tells apart.
 UPDATE nodes
    SET cordoned_at  = CASE WHEN cordoned_at = '' THEN @cordoned_at ELSE cordoned_at END,
        cordon_actor = CASE WHEN cordoned_at = '' THEN @cordon_actor ELSE cordon_actor END,
        cordon_clear_since       = CASE WHEN cordoned_at = '' THEN '' ELSE cordon_clear_since END,
        cordon_clear_observed_at = CASE WHEN cordoned_at = '' THEN '' ELSE cordon_clear_observed_at END,
        drained      = 1
- WHERE name = @name AND decommissioned_at = '';
+ WHERE name = @name AND decommissioned_at = ''
+RETURNING cordoned_at, cordon_actor;
 
 -- name: UncordonNode :execrows
 -- Clear an operator's cordon (#1673), and with it `drained`, as the host's next
 -- registration would: kept set only for a pool host whose release is asked for or sealed
 -- (ADR-030). A draining process's own mark (MarkNodeDraining) goes too, and its next
--- refused launch sets it again. Zero rows is a host not cordoned.
+-- refused launch sets it again. Zero rows is a host not cordoned, or, where @cordoned_at
+-- names a cordon, one not cordoned by that cordon: a converge lifts only its own.
 UPDATE nodes
    SET cordoned_at  = '',
        cordon_actor = '',
@@ -592,7 +596,8 @@ UPDATE nodes
            SELECT 1 FROM pool_orders p
             WHERE (p.node_name = nodes.name OR 'pool-' || p.order_id = nodes.name)
               AND (p.release_requested_at != '' OR p.state IN ('sealed', 'released', 'gone'))) THEN 1 ELSE 0 END
- WHERE name = @name AND cordoned_at != '';
+ WHERE name = @name AND cordoned_at != ''
+   AND (CAST(@cordoned_at AS TEXT) = '' OR cordoned_at = CAST(@cordoned_at AS TEXT));
 
 -- name: ReadNodeCordon :one
 -- One host's cordon and membership, for `billet drain --node` and `billet resume --node`,
