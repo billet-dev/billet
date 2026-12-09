@@ -89,9 +89,10 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A PLACE TAKEN IS GIVEN BACK on every path, a panic's included, and only once the
-	// connection is closed: one closing still counts against the MicroVM's connections, and
-	// net/http never closes a connection it handed over.
+	// A PLACE TAKEN IS GIVEN BACK on every path, a panic's included, once: by a connection that
+	// never proved the secret only once it is closed, since one closing still counts against the
+	// MicroVM's connections and net/http never closes a connection it handed over; by one that
+	// proved it just before its welcome.
 	var conn *websocket.Conn
 
 	admitted, released := false, false
@@ -143,7 +144,7 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // take counts a connection about to be upgraded and keeps its cancel for Close, or refuses
-// it when the bridge is closed or already holds MaxPending not yet admitted.
+// it when the bridge is closed or already holds MaxPending not yet proved by their hello.
 func (b *Bridge) take(cancel context.CancelFunc) (*int, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -177,8 +178,8 @@ func (b *Bridge) done(key *int) {
 	b.wg.Done()
 }
 
-// admit makes a session, whose place was given back before its welcome, its class's live one,
-// closing the one it replaces once the lock is let go.
+// admit makes a session, whose place was given back before its welcome, its class's live
+// one, closing the one it replaces once the lock is let go.
 func (b *Bridge) admit(session *mux.Session, class Class) {
 	b.mu.Lock()
 	old := b.live[class]
@@ -201,10 +202,11 @@ func (b *Bridge) forget(class Class, session *mux.Session) {
 }
 
 // hello reads and judges a connection's hello and answers its welcome, within the hello's
-// wait, calling release just before it writes the welcome: the class it was admitted as, the code to close it with for a hello read whole and
-// judged, or neither, for a hello not read (a text message among them, which no node
-// sends) or a welcome not written, which closes with no code: the node takes that as
-// could-not-tell, never as a refusal.
+// wait, calling release once the secret is proved, just before it writes the welcome: the
+// class it was admitted as, the code to close it with for a hello read whole and judged, or
+// neither, for a hello not read (a text message among them, which no node sends) or a
+// welcome not written, which closes with no code: the node takes that as could-not-tell,
+// never as a refusal.
 func (b *Bridge) hello(ctx context.Context, conn *websocket.Conn, release func()) (Class, int) {
 	ctx, cancel := context.WithTimeout(ctx, b.opts.helloWait())
 	defer cancel()
