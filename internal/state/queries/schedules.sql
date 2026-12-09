@@ -1,5 +1,6 @@
 -- Workspace schedules, their runs, and the task a create asks its workspace's agent to do
--- (migration 118, #1321). Every time is alloc's fixed-width UTC timestamp, so text order
+-- (migration 118, #1321), and which grant made and last changed each schedule (migration 136,
+-- #1656). Every time is alloc's fixed-width UTC timestamp, so text order
 -- is time order.
 
 -- name: InsertWorkspaceSchedule :exec
@@ -7,17 +8,20 @@ INSERT INTO workspace_schedules
    (id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
     golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
     rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-    next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch)
+    next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch, made_by_client,
+    made_own_hand, changed_by_client, changed_own_hand)
 VALUES (@id, @owner, @organisation, @owner_id, @organisation_id, @repository, @repository_id,
         @name, @ref, @golden_id, @prompt, @agent, @permission_mode, @time_limit_s, @end_policy,
         @keep_hours, @rule_interval, @rule_unit, @rule_days, @rule_position, @rule_kind, @rule_at,
-        @anchor, @timezone, @next_slot, @paused_at, '', @created_by, @created_at, @created_at, 0);
+        @anchor, @timezone, @next_slot, @paused_at, '', @created_by, @created_at, @created_at, 0,
+        @made_by_client, @made_own_hand, @made_by_client, @made_own_hand);
 
 -- name: ReadWorkspaceSchedule :one
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch
+       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand
   FROM workspace_schedules WHERE id = @id;
 
 -- name: ListWorkspaceSchedulesOfOwner :many
@@ -25,7 +29,8 @@ SELECT id, owner, organisation, owner_id, organisation_id, repository, repositor
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch
+       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand
   FROM workspace_schedules
  WHERE owner_id = @owner_id AND (CAST(@include_deleted AS BIGINT) = 1 OR deleted_at = '')
  ORDER BY name, created_at
@@ -41,21 +46,24 @@ SELECT CAST(COUNT(*) AS BIGINT) FROM workspace_schedules
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch
+       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand
   FROM workspace_schedules
  WHERE deleted_at = '' AND paused_at = '' AND next_slot <> '' AND next_slot <= @now
  ORDER BY next_slot, id
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: SetWorkspaceSchedule :execrows
--- Write a schedule's mutable facts, fenced on its epoch.
+-- Write a schedule's mutable facts, fenced on its epoch: the grant that last changed it as the
+-- writer read it, which only an edit's transaction moves (#1656).
 UPDATE workspace_schedules
    SET ref = @ref, golden_id = @golden_id, prompt = @prompt, permission_mode = @permission_mode,
        time_limit_s = @time_limit_s, end_policy = @end_policy, keep_hours = @keep_hours,
        rule_interval = @rule_interval, rule_unit = @rule_unit, rule_days = @rule_days,
        rule_position = @rule_position, rule_kind = @rule_kind, rule_at = @rule_at,
        anchor = @anchor, timezone = @timezone, next_slot = @next_slot, paused_at = @paused_at,
-       deleted_at = @deleted_at, updated_at = @updated_at, epoch = epoch + 1
+       deleted_at = @deleted_at, updated_at = @updated_at, changed_by_client = @changed_by_client,
+       changed_own_hand = @changed_own_hand, epoch = epoch + 1
  WHERE id = @id AND epoch = @epoch;
 
 -- name: InsertWorkspaceScheduleRun :exec

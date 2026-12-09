@@ -119,11 +119,13 @@ INSERT INTO workspace_schedules
    (id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
     golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
     rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-    next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch)
+    next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch, made_by_client,
+    made_own_hand, changed_by_client, changed_own_hand)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
         $8, $9, $10, $11, $12, $13, $14, $15,
         $16, $17, $18, $19, $20, $21, $22,
-        $23, $24, $25, $26, '', $27, $28, $28, 0)
+        $23, $24, $25, $26, '', $27, $28, $28, 0,
+        $29, $30, $29, $30)
 `
 
 type InsertWorkspaceScheduleParams struct {
@@ -155,10 +157,13 @@ type InsertWorkspaceScheduleParams struct {
 	PausedAt       string
 	CreatedBy      string
 	CreatedAt      string
+	MadeByClient   string
+	MadeOwnHand    int64
 }
 
 // Workspace schedules, their runs, and the task a create asks its workspace's agent to do
-// (migration 118, #1321). Every time is alloc's fixed-width UTC timestamp, so text order
+// (migration 118, #1321), and which grant made and last changed each schedule (migration 136,
+// #1656). Every time is alloc's fixed-width UTC timestamp, so text order
 // is time order.
 func (q *Queries) InsertWorkspaceSchedule(ctx context.Context, arg InsertWorkspaceScheduleParams) error {
 	_, err := q.db.ExecContext(ctx, insertWorkspaceSchedule,
@@ -190,6 +195,8 @@ func (q *Queries) InsertWorkspaceSchedule(ctx context.Context, arg InsertWorkspa
 		arg.PausedAt,
 		arg.CreatedBy,
 		arg.CreatedAt,
+		arg.MadeByClient,
+		arg.MadeOwnHand,
 	)
 	return err
 }
@@ -460,7 +467,8 @@ const listDueWorkspaceSchedules = `-- name: ListDueWorkspaceSchedules :many
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch
+       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand
   FROM workspace_schedules
  WHERE deleted_at = '' AND paused_at = '' AND next_slot <> '' AND next_slot <= $1
  ORDER BY next_slot, id
@@ -514,6 +522,10 @@ func (q *Queries) ListDueWorkspaceSchedules(ctx context.Context, arg ListDueWork
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Epoch,
+			&i.MadeByClient,
+			&i.MadeOwnHand,
+			&i.ChangedByClient,
+			&i.ChangedOwnHand,
 		); err != nil {
 			return nil, err
 		}
@@ -776,7 +788,8 @@ const listWorkspaceSchedulesOfOwner = `-- name: ListWorkspaceSchedulesOfOwner :m
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch
+       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand
   FROM workspace_schedules
  WHERE owner_id = $1 AND (CAST($2 AS BIGINT) = 1 OR deleted_at = '')
  ORDER BY name, created_at
@@ -831,6 +844,10 @@ func (q *Queries) ListWorkspaceSchedulesOfOwner(ctx context.Context, arg ListWor
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Epoch,
+			&i.MadeByClient,
+			&i.MadeOwnHand,
+			&i.ChangedByClient,
+			&i.ChangedOwnHand,
 		); err != nil {
 			return nil, err
 		}
@@ -849,7 +866,8 @@ const readWorkspaceSchedule = `-- name: ReadWorkspaceSchedule :one
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch
+       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand
   FROM workspace_schedules WHERE id = $1
 `
 
@@ -888,6 +906,10 @@ func (q *Queries) ReadWorkspaceSchedule(ctx context.Context, id string) (Workspa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Epoch,
+		&i.MadeByClient,
+		&i.MadeOwnHand,
+		&i.ChangedByClient,
+		&i.ChangedOwnHand,
 	)
 	return i, err
 }
@@ -976,35 +998,39 @@ UPDATE workspace_schedules
        rule_interval = $8, rule_unit = $9, rule_days = $10,
        rule_position = $11, rule_kind = $12, rule_at = $13,
        anchor = $14, timezone = $15, next_slot = $16, paused_at = $17,
-       deleted_at = $18, updated_at = $19, epoch = epoch + 1
- WHERE id = $20 AND epoch = $21
+       deleted_at = $18, updated_at = $19, changed_by_client = $20,
+       changed_own_hand = $21, epoch = epoch + 1
+ WHERE id = $22 AND epoch = $23
 `
 
 type SetWorkspaceScheduleParams struct {
-	Ref            string
-	GoldenID       string
-	Prompt         string
-	PermissionMode string
-	TimeLimitS     int64
-	EndPolicy      string
-	KeepHours      int64
-	RuleInterval   int64
-	RuleUnit       string
-	RuleDays       int64
-	RulePosition   string
-	RuleKind       string
-	RuleAt         int64
-	Anchor         string
-	Timezone       string
-	NextSlot       string
-	PausedAt       string
-	DeletedAt      string
-	UpdatedAt      string
-	ID             string
-	Epoch          int64
+	Ref             string
+	GoldenID        string
+	Prompt          string
+	PermissionMode  string
+	TimeLimitS      int64
+	EndPolicy       string
+	KeepHours       int64
+	RuleInterval    int64
+	RuleUnit        string
+	RuleDays        int64
+	RulePosition    string
+	RuleKind        string
+	RuleAt          int64
+	Anchor          string
+	Timezone        string
+	NextSlot        string
+	PausedAt        string
+	DeletedAt       string
+	UpdatedAt       string
+	ChangedByClient string
+	ChangedOwnHand  int64
+	ID              string
+	Epoch           int64
 }
 
-// Write a schedule's mutable facts, fenced on its epoch.
+// Write a schedule's mutable facts, fenced on its epoch: the grant that last changed it as the
+// writer read it, which only an edit's transaction moves (#1656).
 func (q *Queries) SetWorkspaceSchedule(ctx context.Context, arg SetWorkspaceScheduleParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setWorkspaceSchedule,
 		arg.Ref,
@@ -1026,6 +1052,8 @@ func (q *Queries) SetWorkspaceSchedule(ctx context.Context, arg SetWorkspaceSche
 		arg.PausedAt,
 		arg.DeletedAt,
 		arg.UpdatedAt,
+		arg.ChangedByClient,
+		arg.ChangedOwnHand,
 		arg.ID,
 		arg.Epoch,
 	)

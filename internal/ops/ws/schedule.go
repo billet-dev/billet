@@ -360,6 +360,16 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 		lines = append(lines, "note:        "+s.PermissionNote)
 	}
 
+	// WHICH GRANT MADE AND LAST CHANGED IT, billet's record (#1656), said where the control plane
+	// keeps one; an older one says nothing of it.
+	if s.MadeBy.Description != "" {
+		lines = append(lines, "made:        "+s.MadeBy.Description+" (billet's record)")
+	}
+
+	if s.ChangedBy.Description != "" {
+		lines = append(lines, "changed:     "+s.ChangedBy.Description+" (billet's record)")
+	}
+
 	lines = append(lines, "prompt:      "+strings.ReplaceAll(s.Prompt, "\n", "\n             "))
 
 	// THE WORKSPACES ITS RUNS SUSPENDED, which stay, each counted against the owner's cap,

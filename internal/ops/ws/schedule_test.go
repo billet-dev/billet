@@ -78,9 +78,13 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 		NextRunIn: "in 14 hours", Timezone: "UTC", Agent: "claude-code", PermissionMode: "default",
 		TimeLimit: "1h0m0s", End: "keep_hours", KeepHours: 4, PermissionNote: "waits for approval",
 		Confirmation: "awaiting your confirmation", GoldenNote: "the golden is too old",
-		Prompt: "Fix it.\nThen open a PR."}
+		Prompt:    "Fix it.\nThen open a PR.",
+		MadeBy:    apiwire.ScheduleAttribution{Recorded: true, Description: "through a browser session, your own hand"},
+		ChangedBy: apiwire.ScheduleAttribution{Description: "not recorded: the schedule was changed before billet"}}
 	plain := s
 	plain.GoldenNote = ""
+	// AN OLDER CONTROL PLANE SAYS NOTHING OF WHO MADE IT.
+	plain.MadeBy, plain.ChangedBy = apiwire.ScheduleAttribution{}, apiwire.ScheduleAttribution{}
 
 	runs := []apiwire.RunResponse{{Slot: "2026-12-03T09:00:00Z", State: "ended", Outcome: "finished",
 		WorkspaceName: "nightly-20261203-0900", PRURL: "https://github.com/acme/test/pull/42",
@@ -105,7 +109,10 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 		"stopped:     nightly-20261202-0900 (no longer running their runs' agents",
 		"nightly-20261202-0900 (no longer running the run's agent; if suspended, counts against your cap)",
 		"nightly-20261130-0900 (suspend asked)",
-		"nightly-20261201-0900 (not suspended yet: it cannot be suspended now)"} {
+		"nightly-20261201-0900 (not suspended yet: it cannot be suspended now)",
+		// WHO MADE AND LAST CHANGED IT, labelled as billet's record (#1656).
+		"made:        through a browser session, your own hand (billet's record)",
+		"changed:     not recorded: the schedule was changed before billet (billet's record)"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the schedule is shown without %q:\n%s", want, out.String())
 		}
@@ -124,6 +131,10 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 
 	if strings.Contains(bare.String(), "golden:") {
 		t.Errorf("a schedule with no golden note is shown with one:\n%s", bare.String())
+	}
+
+	if strings.Contains(bare.String(), "made:") || strings.Contains(bare.String(), "changed:") {
+		t.Errorf("a schedule from a control plane that keeps no record is shown with one:\n%s", bare.String())
 	}
 }
 

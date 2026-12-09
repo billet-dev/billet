@@ -42,10 +42,10 @@ type TaskRequests interface {
 	// ConfirmTask carries out ws's owner's confirmation of its waiting task id, the owner proved
 	// already, by by: riding its first launch while that is unsent, else asking its running guest
 	// once, interrupting what its agent works on where interrupt.
-	ConfirmTask(ctx context.Context, ws workspace.Workspace, id string, interrupt bool, by string) (TaskConfirmed,
+	ConfirmTask(ctx context.Context, ws workspace.Workspace, id string, interrupt bool, by Decider) (TaskConfirmed,
 		error)
 	// DiscardTask discards ws's waiting task id, by by, answering it discarded.
-	DiscardTask(ctx context.Context, ws workspace.Workspace, id, by string) (workspace.TaskRequest, error)
+	DiscardTask(ctx context.Context, ws workspace.Workspace, id string, by Decider) (workspace.TaskRequest, error)
 }
 
 // TaskConfirmed is a confirmed task: riding its workspace's first launch, or accepted by its
@@ -181,7 +181,7 @@ func (o *WorkspaceOps) ConfirmTask(ctx context.Context, g *webauth.Grant, id, ta
 		return ConfirmTaskResponse{}, asRefusal(proved)
 	}
 
-	c, err := tr.ConfirmTask(ctx, again.Workspace, taskID, interrupt, g.Principal.Subject)
+	c, err := tr.ConfirmTask(ctx, again.Workspace, taskID, interrupt, deciderOf(g))
 	if err != nil {
 		return ConfirmTaskResponse{}, asRefusal(err)
 	}
@@ -212,7 +212,7 @@ func (o *WorkspaceOps) DiscardTask(ctx context.Context, g *webauth.Grant, id, ta
 		return WaitingTask{}, refuseNoTaskRequests
 	}
 
-	t, err := tr.DiscardTask(ctx, a.Workspace, taskID, g.Principal.Subject)
+	t, err := tr.DiscardTask(ctx, a.Workspace, taskID, deciderOf(g))
 	if err != nil {
 		return WaitingTask{}, asRefusal(err)
 	}
@@ -270,6 +270,19 @@ func (a *API) discardTask(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 	}
 
 	WriteJSON(w, http.StatusOK, discarded)
+}
+
+// Decider is who decides a task request and through which grant (#1656): the person, as the
+// grant names them, the client it acted through (webauth.Grant.Client) and whether it was their
+// own hand, recorded with the decision; never anything a request says.
+type Decider struct {
+	By, Client string
+	OwnHand    bool
+}
+
+// deciderOf is g as a task's decision records it.
+func deciderOf(g *webauth.Grant) Decider {
+	return Decider{By: g.Principal.Subject, Client: g.Client(), OwnHand: g.OwnHand()}
 }
 
 // refuseNotOwnHand is a task given, or confirmed, by anything but its owner's own hand

@@ -74,7 +74,7 @@ func (s *Server) clientNamed(id string) (client, bool) {
 	}
 
 	raw, ok := strings.CutPrefix(id, registeredPrefix)
-	if !ok || raw == "" {
+	if !ok || raw == "" || len(id) > maxClientIDLength || strings.ContainsFunc(raw, notBase64URL) {
 		return client{}, false
 	}
 
@@ -89,6 +89,29 @@ func (s *Server) clientNamed(id string) (client, bool) {
 	}
 
 	return client{ID: id, Name: reg.Name, Redirects: reg.Redirects}, true
+}
+
+// maxClientIDLength bounds a registered client's id the edge reads back: above the largest one
+// registeredClientID makes (about 8.3 KiB, a name and four redirects at their bounds, each byte
+// one JSON escapes), and what a schedule records of the client that made it (#1656), so no id the edge
+// takes is one billet cannot record.
+const maxClientIDLength = 16 << 10
+
+// notBase64URL says r is no byte of unpadded base64url, the only bytes an id registeredClientID
+// makes holds after its prefix; the decoder would otherwise skip a line break.
+func notBase64URL(r rune) bool {
+	return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_'
+}
+
+// registeredClientID is the id a registration is given: its encoding, which clientNamed reads
+// back, after registeredPrefix.
+func registeredClientID(reg registration) (string, error) {
+	body, err := json.Marshal(reg)
+	if err != nil {
+		return "", err
+	}
+
+	return registeredPrefix + base64.RawURLEncoding.EncodeToString(body), nil
 }
 
 // checkRegistration holds a registration to the bounds: a name a person can read,
@@ -299,7 +322,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := json.Marshal(reg)
+	id, err := registeredClientID(reg)
 	if err != nil {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "the registration could not be encoded")
 
@@ -307,7 +330,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeOAuthJSON(w, http.StatusCreated, map[string]any{
-		"client_id":                  registeredPrefix + base64.RawURLEncoding.EncodeToString(body),
+		"client_id":                  id,
 		"client_id_issued_at":        s.opts.Now().Unix(),
 		"client_name":                reg.Name,
 		"redirect_uris":              reg.Redirects,

@@ -12,28 +12,33 @@ import (
 const decideWorkspaceTaskRequest = `-- name: DecideWorkspaceTaskRequest :execrows
 UPDATE workspace_task_requests
    SET state = $1, start_request = $2, decided_at = $3,
-       decided_by = $4, detail = $5
- WHERE id = $6 AND state = $7
+       decided_by = $4, decided_by_client = $5,
+       decided_own_hand = $6, detail = $7
+ WHERE id = $8 AND state = $9
 `
 
 type DecideWorkspaceTaskRequestParams struct {
-	State        string
-	StartRequest string
-	DecidedAt    string
-	DecidedBy    string
-	Detail       string
-	ID           string
-	FromState    string
+	State           string
+	StartRequest    string
+	DecidedAt       string
+	DecidedBy       string
+	DecidedByClient string
+	DecidedOwnHand  int64
+	Detail          string
+	ID              string
+	FromState       string
 }
 
-// Move a request from the state it was read in, and only from it, recording who decided it,
-// when, the start its guest accepted it under, and why.
+// Move a request from the state it was read in, and only from it, recording who decided it and
+// through which grant (#1656), when, the start its guest accepted it under, and why.
 func (q *Queries) DecideWorkspaceTaskRequest(ctx context.Context, arg DecideWorkspaceTaskRequestParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, decideWorkspaceTaskRequest,
 		arg.State,
 		arg.StartRequest,
 		arg.DecidedAt,
 		arg.DecidedBy,
+		arg.DecidedByClient,
+		arg.DecidedOwnHand,
 		arg.Detail,
 		arg.ID,
 		arg.FromState,
@@ -79,7 +84,7 @@ func (q *Queries) InsertWorkspaceTaskRequest(ctx context.Context, arg InsertWork
 
 const readOpenWorkspaceTaskRequest = `-- name: ReadOpenWorkspaceTaskRequest :one
 SELECT id, workspace_id, prompt, permission_mode, asked_by_client, asked_by_token, asked_at, state,
-       start_request, decided_at, decided_by, detail
+       start_request, decided_at, decided_by, detail, decided_by_client, decided_own_hand
   FROM workspace_task_requests
  WHERE workspace_id = $1 AND state IN ('waiting', 'delivering')
 `
@@ -101,13 +106,15 @@ func (q *Queries) ReadOpenWorkspaceTaskRequest(ctx context.Context, workspaceID 
 		&i.DecidedAt,
 		&i.DecidedBy,
 		&i.Detail,
+		&i.DecidedByClient,
+		&i.DecidedOwnHand,
 	)
 	return i, err
 }
 
 const readWorkspaceTaskRequest = `-- name: ReadWorkspaceTaskRequest :one
 SELECT id, workspace_id, prompt, permission_mode, asked_by_client, asked_by_token, asked_at, state,
-       start_request, decided_at, decided_by, detail
+       start_request, decided_at, decided_by, detail, decided_by_client, decided_own_hand
   FROM workspace_task_requests WHERE id = $1
 `
 
@@ -127,6 +134,8 @@ func (q *Queries) ReadWorkspaceTaskRequest(ctx context.Context, id string) (Work
 		&i.DecidedAt,
 		&i.DecidedBy,
 		&i.Detail,
+		&i.DecidedByClient,
+		&i.DecidedOwnHand,
 	)
 	return i, err
 }
