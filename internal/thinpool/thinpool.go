@@ -42,9 +42,14 @@ type Pool struct {
 	// sysBlock is where the kernel's block devices are listed, /sys/block when empty; a test
 	// points it elsewhere (WithSysBlock).
 	sysBlock string
-	// loopBacking answers a loop's backing device number, the kernel's when nil; a test
-	// answers its own (WithLoopBacking).
+	// loopBacking answers a loop's backing device number, and loopDetach lets go of a loop over
+	// a device, the kernel's when nil; a test answers its own (WithLoopBacking, WithLoopDetach).
 	loopBacking func(loop string) (string, bool, error)
+	loopDetach  func(loop, dev string) (bool, error)
+	// reads are the loops whose status a read of this pool still waits on, past its bound, and
+	// readBound that bound, loopReadBound when zero (#1837).
+	reads     *loopReads
+	readBound time.Duration
 	// bound is the attachment the pool was proved on, which every change asks again (#1496);
 	// nil for a pool never bound.
 	bound *attachment
@@ -86,7 +91,7 @@ func New(name, metadata, data string, run Runner) (*Pool, error) {
 		return nil, errors.New("thinpool: no runner")
 	}
 
-	return &Pool{Name: name, Metadata: metadata, Data: data, run: run}, nil
+	return &Pool{Name: name, Metadata: metadata, Data: data, run: run, reads: newLoopReads()}, nil
 }
 
 // validName is a device-mapper name of billet's: lower-case letters, digits and

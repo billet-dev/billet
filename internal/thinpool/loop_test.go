@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // loopHost stands in for the kernel's loop devices: a volume's minor by its name, and each
@@ -36,6 +38,13 @@ type loopHost struct {
 	gone     map[string]bool
 	// major is the device-mapper major the host's dmsetup answers, "252" when empty.
 	major string
+	// swap, for a loop, is what its backing_file reads by the time its detach reads it: its
+	// number freed and taken by another attach since the listing (#1837).
+	swap map[string]string
+	// hang, when set, holds every read of hangLoop's status until it is closed, counting them.
+	hang      chan struct{}
+	hangLoop  string
+	hangReads atomic.Int32
 }
 
 func newLoopHost(t *testing.T) *loopHost {
@@ -123,7 +132,36 @@ func (h *loopHost) pool(t *testing.T) *Pool {
 		t.Fatal(err)
 	}
 
-	return p.WithSysBlock(h.sys).WithLoopBacking(h.backingOf)
+	return p.WithSysBlock(h.sys).WithLoopBacking(h.backingOf).WithLoopDetach(h.detachOver)
+}
+
+// detachOver is the kernel's LOOP_CLR_FD on the descriptor a status was read from: it lets go
+// of loop only while it is backed by dev, deferred while the loop is held open.
+func (h *loopHost) detachOver(loop, dev string) (bool, error) {
+	h.calls = append(h.calls, "detach "+loop)
+
+	if h.detachErr != nil {
+		return false, h.detachErr
+	}
+
+	if to, ok := h.swap[loop]; ok {
+		if err := os.WriteFile(filepath.Join(h.sys, loop, "loop", "backing_file"), []byte(to+"\n"), 0o644); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+
+	backing, bound, err := h.backingOf(loop)
+	if err != nil || !bound || backing != dev {
+		return false, err
+	}
+
+	if !h.held[loop] {
+		if err := os.RemoveAll(filepath.Join(h.sys, loop)); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+
+	return true, nil
 }
 
 // backingOf is a loop's backing device number as the kernel's status answers it: the
@@ -131,6 +169,11 @@ func (h *loopHost) pool(t *testing.T) *Pool {
 // or `/dm-<n>` once the attaching namespace ended), any other backing a device of its own,
 // and an empty backing_file nothing.
 func (h *loopHost) backingOf(loop string) (string, bool, error) {
+	if h.hang != nil && loop == h.hangLoop {
+		h.hangReads.Add(1)
+		<-h.hang
+	}
+
 	if n := h.settling[loop]; n > 0 {
 		h.settling[loop] = n - 1
 		if n == 1 && h.gone[loop] {
@@ -252,7 +295,7 @@ func TestAVolumesLoopsAreDetachedAndProvedGone(t *testing.T) {
 	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); !errors.Is(err, ErrLoopHeld) {
 		t.Fatalf("a loop held open answered %v, want ErrLoopHeld", err)
 	}
-	if !slices.Contains(h.calls, "losetup -d /dev/"+held) {
+	if !slices.Contains(h.calls, "detach "+held) {
 		t.Fatalf("the held loop was not asked to detach: %v", h.calls)
 	}
 
@@ -328,7 +371,7 @@ func TestALoopBeingTornDownIsWaitedOutNeverReadAsNone(t *testing.T) {
 	}
 
 	for _, c := range h.calls {
-		if strings.Contains(c, "losetup -d /dev/"+settling) {
+		if strings.Contains(c, "detach "+settling) {
 			t.Fatalf("a loop being torn down was detached: %v", h.calls)
 		}
 	}
@@ -358,5 +401,77 @@ func TestALoopOverAnotherMajorIsNotTheVolumes(t *testing.T) {
 
 	if !slices.Contains(h.loops(), other) {
 		t.Fatalf("a loop over 252:7 was detached for a volume dmsetup numbers 253:7: %v", h.calls)
+	}
+}
+
+// A LOOP IS LET GO OF ONLY WHILE IT IS STILL THE VOLUME'S, ON THE DESCRIPTOR THAT READ IT (#1837):
+// a loop listed over the volume whose number was freed and taken by another attach before its
+// detach is now another volume's, and is left attached.
+func TestADetachLetsGoOfOnlyTheLoopItRead(t *testing.T) {
+	t.Parallel()
+
+	h := newLoopHost(t)
+	reused := h.attach("/dev/dm-7")
+	h.swap = map[string]string{reused: "/dev/dm-8"}
+
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err != nil {
+		t.Fatalf("DetachLoops: %v", err)
+	}
+
+	if got := h.loops(); !slices.Contains(got, reused) {
+		t.Errorf("the loops left are %v, want %s, another volume's by its detach, kept", got, reused)
+	}
+
+	if !slices.Contains(h.calls, "detach "+reused) {
+		t.Errorf("the listed loop was not asked through its own descriptor: %v", h.calls)
+	}
+
+	for _, c := range h.calls {
+		if strings.HasPrefix(c, "losetup -d") {
+			t.Errorf("a loop was detached by its name: %v", h.calls)
+		}
+	}
+}
+
+// A LOOP WHOSE STATUS DOES NOT ANSWER WITHIN ITS BOUND IS COULD-NOT-TELL (#1837): its read stats
+// its backing, which over a hung network file never answers; a listing past the bound answers
+// errLoopUnread, never none, and asked again while that read still waits, answers it at once
+// with no second read beside it; once the read returns, the loop is read again.
+func TestALoopReadThatHangsIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	h := newLoopHost(t)
+	hung := h.attach("/dev/dm-8")
+	h.hang, h.hangLoop = make(chan struct{}), hung
+
+	pool := h.pool(t).WithLoopReadBound(50 * time.Millisecond)
+
+	if err := pool.DetachLoops(t.Context(), "billet-a"); !errors.Is(err, errLoopUnread) {
+		t.Fatalf("a listing whose loop's read hangs answered %v, want errLoopUnread", err)
+	}
+
+	if err := pool.DetachLoops(t.Context(), "billet-a"); !errors.Is(err, errLoopUnread) {
+		t.Fatalf("a listing asked again while the read waits answered %v, want errLoopUnread", err)
+	}
+
+	if n := h.hangReads.Load(); n != 1 {
+		t.Errorf("the hung loop was read %d times, want once: no second read beside the first", n)
+	}
+
+	close(h.hang)
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		err := pool.DetachLoops(t.Context(), "billet-a")
+		if err == nil {
+			break
+		}
+
+		if !errors.Is(err, errLoopUnread) || time.Now().After(deadline) {
+			t.Fatalf("once its read returned, the listing answered %v", err)
+		}
+
+		time.Sleep(10 * time.Millisecond)
 	}
 }

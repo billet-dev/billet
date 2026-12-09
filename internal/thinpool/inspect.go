@@ -106,7 +106,8 @@ func poolOn(ctx context.Context, run Runner, name string) (string, error) {
 
 	// BUILT DIRECTLY: the links are this package's own, under udev's directory, which New's
 	// check of a configuration's paths would hold them to.
-	pool := &Pool{Name: PoolName, Metadata: links[MetadataLabel], Data: links[DataLabel], run: run}
+	pool := &Pool{Name: PoolName, Metadata: links[MetadataLabel], Data: links[DataLabel], run: run,
+		reads: newLoopReads()}
 
 	// NOT DEDICATED IS AN ANSWER, its reason the proof's.
 	_, notDedicated := ProveDedicated(ctx, run, pool)
