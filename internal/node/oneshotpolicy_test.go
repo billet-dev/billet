@@ -239,3 +239,34 @@ func TestAOneShotAttachEndsWithItsRequest(t *testing.T) {
 		t.Errorf("the plane was asked %d time(s) over pauses %v, want once and one", asked, clock.pauses)
 	}
 }
+
+// A CACHE ITS TIER TURNS OFF IS REFUSED WITHOUT ASKING THE KILL SWITCH: neither attach
+// asks a plane, or waits on one, for a cache the job may not have whatever it answers.
+func TestAOneShotAttachOfACacheTurnedOffAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	for name, attach := range map[string]func(*testing.T, *CacheService, string) int{
+		"sticky disk": askStickyDisk, "docker store": askDockerStore,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			plane := &flakyPlane{}
+			service, _, _ := oneShotService(t, plane)
+			off, err := service.PrepareScoped("billet-off", CacheSessionScope{
+				Trust: provider.TrustTrusted, Owner: "acme", Repository: "api",
+				Cache: &config.CacheSpec{Publish: config.CachePublishTrustedOnly, Owner: "acme", Repository: "api"},
+			})
+			if err != nil {
+				t.Fatalf("PrepareScoped: %v", err)
+			}
+
+			if code := attach(t, service, off.Token); code != http.StatusForbidden {
+				t.Fatalf("attach of a cache its tier turns off = %d, want refused", code)
+			}
+			if asked := plane.asked.Load(); asked != 0 {
+				t.Errorf("the plane was asked %d time(s) about a cache the tier turns off", asked)
+			}
+		})
+	}
+}
