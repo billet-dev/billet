@@ -2576,6 +2576,12 @@ func execute(
 				out.Workspace.Holders, out.Workspace.EndedHolders = nil, nil
 			}
 
+			// WHY A SUSPEND WAS REFUSED ONLY ON THE WIRE THAT CARRIES IT (#1682): a plane below it
+			// would refuse the whole answer, and reads the abort it also is, asking nothing again.
+			if out.Workspace != nil && negotiated < nodeapi.VersionSuspendAgentBusy {
+				out.Workspace.AbortedFor = ""
+			}
+
 			// WHAT A BUILD'S RESOLVER REFUSED, ONLY ON THE WIRE THAT CARRIES IT (#1513): a plane
 			// below it would refuse the whole answer, and fails the build without the names.
 			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildRegistries {

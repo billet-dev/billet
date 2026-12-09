@@ -1405,6 +1405,12 @@ func (r *Runner) workspaceSuspend(ctx context.Context, cmd nodeapi.WorkspaceComm
 	if errors.Is(err, provider.ErrSuspendAborted) {
 		out.Aborted = true
 
+		// AN AGENT THAT DID NOT END IN TIME IS SAID SO (#1682): the plane asks such a suspension
+		// again, once, a little later.
+		if errors.Is(err, provider.ErrSuspendAgentBusy) {
+			out.AbortedFor = nodeapi.AbortedForAgent
+		}
+
 		return err
 	}
 
