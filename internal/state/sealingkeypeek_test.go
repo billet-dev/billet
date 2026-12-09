@@ -64,7 +64,7 @@ func recordSealingKeys(t *testing.T, db *DB) []SealingKeyRecord {
 func TestAPeekOfTheKeyRegistryAnswersWhatTheLedgerRecorded(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir := seededDir(t)
 
 	db, err := Open(t.Context(), dir)
 	if err != nil {
