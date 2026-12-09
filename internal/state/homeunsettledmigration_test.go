@@ -26,7 +26,7 @@ func TestMigration113MarksTheStoppedHoldersOfAHomeTooOld(t *testing.T) {
 	rewindNewest(t, db)
 
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		for _, stmt := range slices.Concat(undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork,
+		for _, stmt := range slices.Concat(undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork,
 			undoWorkspaceHomeUnsettled) {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				return err

@@ -502,6 +502,18 @@ type WorkspaceHost interface {
 	CheckoutMayHoldData(ctx context.Context, volume string) (bool, error)
 }
 
+// WorkspaceGenerationDiscarder is a WorkspaceHost that discards a workspace's generations alone,
+// its checkout kept (#1688): a recovery's, before the workspace starts again on that checkout. A
+// node asked to keep the checkout of a backend without it refuses, never discarding the checkout.
+type WorkspaceGenerationDiscarder interface {
+	WorkspaceHost
+
+	// DiscardGenerations removes each of workspace's generations named on this host, exactly as
+	// DiscardWorkspace does, and nothing of its volume but the volume's snapshot of each. Called
+	// only once every VMM that could reach them is proved gone. Idempotent.
+	DiscardGenerations(ctx context.Context, workspace, volume string, generations []string) error
+}
+
 // WorkspaceForker is a WorkspaceHost that also takes views of a workspace's checkout and
 // forks one from a view: what a node says it can do with its `forks` capability
 // (nodeapi.VersionWorkspaceForks), computed from this interface and nothing else, so a

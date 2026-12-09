@@ -90,12 +90,16 @@ const (
 	RequestSuspend Request = "suspend"
 	RequestResume  Request = "resume"
 	RequestDestroy Request = "destroy"
+	// RequestRecover is its owner's recovery of a workspace that needs recovery (#1688,
+	// ADR-017's fallback): its VMM started again from a current golden with its old checkout,
+	// its process memory, its old system disk and its suspensions given up.
+	RequestRecover Request = "recover"
 )
 
 // Valid reports whether r is one of the closed vocabulary.
 func (r Request) Valid() bool {
 	switch r {
-	case RequestNone, RequestSuspend, RequestResume, RequestDestroy:
+	case RequestNone, RequestSuspend, RequestResume, RequestDestroy, RequestRecover:
 		return true
 	default:
 		return false
@@ -327,6 +331,9 @@ type Workspace struct {
 	// SuspendEnded those the last suspension ended at its owner's asking, the guest's words, nil
 	// for none (migration 135, #514 (d)).
 	SuspendHolders, SuspendEnded *Holders
+	// RecoveredAt is when its last recovery was begun (migration 138, #1688), empty for one
+	// never recovered: what tells a recovery's start from a first one (Recovering).
+	RecoveredAt string
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal
@@ -1116,4 +1123,11 @@ func (c GoldenComponents) Read() ([]config.ImageComponent, bool, error) {
 	}
 
 	return slices.Clone(c.list), c.recorded, nil
+}
+
+// Recovering reports whether ws is starting again on its old checkout (#1688): a recovery's
+// start, which is never a fork's, carries no scheduled run's prompt again, and runs no setup of
+// its repository's over a checkout that holds one.
+func (ws *Workspace) Recovering() bool {
+	return ws.State == StateCreating && ws.RecoveredAt != ""
 }

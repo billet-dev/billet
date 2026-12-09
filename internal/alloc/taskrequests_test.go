@@ -205,6 +205,35 @@ func TestAConfirmRidesAnUnsentFirstLaunchAlone(t *testing.T) {
 
 			return a, fork.ID
 		},
+		// A RECOVERY'S START CARRIES NO TASK (#1688): one confirmed while it is being recovered waits.
+		"a recovery's start": func(t *testing.T) (*Allocator, string) {
+			t.Helper()
+
+			a, golden := newTaskAllocator(t, TaskWireVersion)
+			ws, cmp, err := a.CreateWorkspace(t.Context(), taskCreate(golden, "w", nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := a.MarkComputeGone(t.Context(), cmp.ID, cmp.Epoch, workspace.ProofInventoryAbsent, ""); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := a.RequestRecover(t.Context(), ws.ID, "octocat"); err != nil {
+				t.Fatal(err)
+			}
+
+			asked, err := a.Workspace(t.Context(), ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := a.BeginRecover(t.Context(), ws.ID, asked.Epoch, golden, "", false); err != nil {
+				t.Fatal(err)
+			}
+
+			return a, ws.ID
+		},
 		"a launch already claimed": func(t *testing.T) (*Allocator, string) {
 			t.Helper()
 

@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 106
+	Version = 107
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1405,6 +1405,16 @@ const (
 	// so the node; a first registration says none, and the node registers again once its
 	// plane's wire is known. MinVersion does not move.
 	VersionGuestDisks = 106
+
+	// VersionDiscardKeepVolume is the version from which a workspace's discard may keep its
+	// checkout (WorkspaceCommand.KeepVolume, #1688): its generations named alone are
+	// discarded, a recovery's, before the workspace starts again on that checkout.
+	//
+	// REFUSED BELOW IT: a node decodes a command leniently, so one below would drop the field
+	// unread and discard the checkout the recovery keeps; the plane sends one only to a
+	// process at it (nodeplane's floor, and the controller's own check). MinVersion does not
+	// move.
+	VersionDiscardKeepVolume = 107
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
