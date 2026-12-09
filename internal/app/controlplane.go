@@ -597,7 +597,7 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 	}
 
 	wire, err := ServeNodeWire(ctx, cp.cfg, cp.host.ServerAccess, nodes, cp.allocator,
-		cp.planeJIT, cp.allocator, cp.allocator, cp.db, wireOpts...)
+		cp.planeJIT, cp.allocator, cp.allocator, newCachePolicyCopy(cp.db), wireOpts...)
 	if err != nil {
 		closeGateway()
 
