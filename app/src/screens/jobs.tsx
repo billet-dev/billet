@@ -7,7 +7,7 @@ import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-na
 
 import type { Api } from "../api/client";
 import { Refusal } from "../api/client";
-import { agoWords, durationWords, refWords, runUrl, shortDuration, when, windowOf, windows, workflowOf, type Job } from "../jobs/words";
+import { agoWords, durationWords, grouped, type Job, refWords, runUrl, shortDuration, when, windowOf, windows, workflowOf } from "../jobs/words";
 import { spanTop, WaitRunBar } from "../ui/charts";
 import { Body, Button, Chips, colors, Hint, Loading, OutLink, Refused, Screen, Title, ToolbarField } from "../ui/kit";
 import { useLoad } from "../ui/load";
@@ -284,12 +284,12 @@ function CountsStrip({ counts, byWorkflow }: { counts: Counts; byWorkflow: boole
 
   return (
     <View style={styles.countsLine}>
-      <Text style={styles.countsTotal}>{`${counts.partial ? "At least " : ""}${counts.jobs} ${counts.jobs === 1 ? "job" : "jobs"}`}</Text>
+      <Text style={styles.countsTotal}>{`${counts.partial ? "At least " : ""}${grouped(counts.jobs)} ${counts.jobs === 1 ? "job" : "jobs"}`}</Text>
       <Text style={styles.muted}>{windowWords(counts.window)}</Text>
       {kinds.map(([k, n]) => (
         <View key={k} style={styles.count}>
           <StatusMark kind={k} />
-          <Text style={styles.countText}>{`${n} ${countWords[k]}`}</Text>
+          <Text style={styles.countText}>{`${grouped(n)} ${countWords[k]}`}</Text>
         </View>
       ))}
       {byWorkflow ? <Text style={styles.muted}>all workflows</Text> : null}
@@ -558,7 +558,7 @@ function RunGroup({ run, top, stacked, now }: { run: Run; top: number; stacked: 
           {[...counts.entries()].map(([k, n]) => (
             <View key={k} style={styles.count}>
               <StatusMark kind={k} />
-              <Text style={styles.countText}>{`${n} ${countWords[k]}`}</Text>
+              <Text style={styles.countText}>{`${grouped(n)} ${countWords[k]}`}</Text>
             </View>
           ))}
         </View>

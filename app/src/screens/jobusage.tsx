@@ -19,7 +19,7 @@ import {
   type Step,
   type UsageSeries,
 } from "../jobs/series";
-import { bytesWords, durationWords, when } from "../jobs/words";
+import { bytesWords, durationWords, grouped, when } from "../jobs/words";
 import { Body, colors, Hint, Loading, Refused } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { radius, space, type } from "../ui/theme";
@@ -88,10 +88,10 @@ export function SeriesView({ series, vcpu, memoryBytes, ended = true }: { series
     <View style={styles.charts}>
       <View style={styles.summary}>
         <Text style={styles.summaryText}>
-          {[`every ${spanWords(series.interval_ms, durationWords)}`, spanWords(span, durationWords), `${series.samples} points`].join("  ·  ")}
+          {[`every ${spanWords(series.interval_ms, durationWords)}`, spanWords(span, durationWords), `${grouped(series.samples)} points`].join("  ·  ")}
         </Text>
         <Hint about="these charts">
-          {`Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${series.samples} points kept${thinned ? `, drawn as ${points.length}, each about ${stretch} with every total kept` : ""}.${unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}`}
+          {`Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${grouped(series.samples)} points kept${thinned ? `, drawn as ${grouped(points.length)}, each about ${stretch} with every total kept` : ""}.${unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}`}
         </Hint>
       </View>
 
