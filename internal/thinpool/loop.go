@@ -48,13 +48,14 @@ var errLoopUnread = errors.New("thinpool: a loop device's status was not read wi
 // loopReadBound bounds one read of a loop's status, or its detach.
 const loopReadBound = 10 * time.Second
 
-// loopReads are the loops a read still waits on, past its bound.
+// loopReads are the loops a read still waits on, past its bound, by their sysfs path: the
+// host's, whichever Pool reads them, since every Pool on a host reads the same kernel's loops.
 type loopReads struct {
 	mu      sync.Mutex
 	reading map[string]bool
 }
 
-func newLoopReads() *loopReads { return &loopReads{reading: map[string]bool{}} }
+var hostLoopReads = &loopReads{reading: map[string]bool{}}
 
 // within runs read, the one read of loop's status or detach, waiting for it at most bound:
 // past it, the read goes on alone and loop is errLoopUnread, and asked again while it still
@@ -109,6 +110,9 @@ func (p *Pool) WithLoopReadBound(bound time.Duration) *Pool {
 	return p
 }
 
+// loopKey names loop among the reads that still wait: its sysfs path.
+func (p *Pool) loopKey(loop string) string { return filepath.Join(p.sysBlockDir(), loop) }
+
 func (p *Pool) readWithin() time.Duration {
 	if p.readBound > 0 {
 		return p.readBound
@@ -135,7 +139,7 @@ func (p *Pool) detachOver(loop, dev string) (bool, error) {
 		err      error
 	)
 
-	if unread := p.reads.within(loop, p.readWithin(), func() { detached, err = detach(loop, dev) }); unread != nil {
+	if unread := hostLoopReads.within(p.loopKey(loop), p.readWithin(), func() { detached, err = detach(loop, dev) }); unread != nil {
 		return false, unread
 	}
 
@@ -172,7 +176,7 @@ func (p *Pool) backingOf(loop string) (string, bool, error) {
 		err     error
 	)
 
-	if unread := p.reads.within(loop, p.readWithin(), func() { backing, bound, err = read(loop) }); unread != nil {
+	if unread := hostLoopReads.within(p.loopKey(loop), p.readWithin(), func() { backing, bound, err = read(loop) }); unread != nil {
 		return "", false, unread
 	}
 

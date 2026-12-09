@@ -46,9 +46,7 @@ type Pool struct {
 	// a device, the kernel's when nil; a test answers its own (WithLoopBacking, WithLoopDetach).
 	loopBacking func(loop string) (string, bool, error)
 	loopDetach  func(loop, dev string) (bool, error)
-	// reads are the loops whose status a read of this pool still waits on, past its bound, and
-	// readBound that bound, loopReadBound when zero (#1837).
-	reads     *loopReads
+	// readBound bounds a read of a loop's status, loopReadBound when zero (#1837).
 	readBound time.Duration
 	// bound is the attachment the pool was proved on, which every change asks again (#1496);
 	// nil for a pool never bound.
@@ -91,7 +89,7 @@ func New(name, metadata, data string, run Runner) (*Pool, error) {
 		return nil, errors.New("thinpool: no runner")
 	}
 
-	return &Pool{Name: name, Metadata: metadata, Data: data, run: run, reads: newLoopReads()}, nil
+	return &Pool{Name: name, Metadata: metadata, Data: data, run: run}, nil
 }
 
 // validName is a device-mapper name of billet's: lower-case letters, digits and

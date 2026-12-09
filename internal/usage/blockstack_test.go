@@ -56,7 +56,7 @@ func (tr tree) deviceAt(dev, name, dir string) {
 // backing a regular file (no device of its own), and no backing_file a loop bound to
 // nothing.
 func (tr tree) loopStatus(loop string) (string, bool, error) {
-	raw, err := os.ReadFile(filepath.Join(tr.root, "sys/devices/virtual/block", loop, "loop", "backing_file"))
+	raw, err := os.ReadFile(filepath.Join(tr.root, "sys", "devices", "virtual", "block", loop, "loop", "backing_file"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", false, nil
 	}
