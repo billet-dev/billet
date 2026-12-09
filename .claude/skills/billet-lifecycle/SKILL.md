@@ -43,6 +43,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Only states that prove no process remains count as stopped.**
 - **A node's stop is proved by its own ending record, never by its exit or systemd's Result, and a node starts only over a proved ending.**
 - **One lifecycle command at a time, via a host flock taken immediately before the first mutation.**
+- **A wait for the authority lock that ends names who locked it, never another program's arguments (#1776).**
 - **A root installer prepares the PACKAGED directory, never the calling account's.**
 - **A host is moved onto the authority exclusion by an installer, and only an installer.**
 

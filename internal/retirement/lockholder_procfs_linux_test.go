@@ -3,78 +3,99 @@
 package retirement
 
 import (
-	"errors"
 	"strings"
 	"testing"
 )
 
-// A LOCK'S HOLDER IS READ FROM /proc/locks BY ITS DEVICE AND INODE (#1776): the line that
-// holds it, never a waiter's or another file's, names the pid, whose command is said; a pid
-// whose command cannot be read, an unparsable pid and a lock no longer listed are each said
-// as could-not-tell, never as nobody.
-func TestALocksHolderIsNamedFromProcLocks(t *testing.T) {
-	const key = "103:01:101574"
-
-	locks := strings.Join([]string{
-		"1: POSIX  ADVISORY  WRITE 77 103:01:101574 0 EOF",
-		"2: FLOCK  ADVISORY  WRITE 88 103:01:999 0 EOF",
-		"3: -> FLOCK  ADVISORY  WRITE 99 103:01:101574 0 EOF",
-		"3: FLOCK  ADVISORY  WRITE 4242 103:01:101574 0 EOF",
-		"",
-	}, "\n")
-
-	asked := 0
-	cmdline := func(pid int) (string, error) {
-		asked++
-		if pid != 4242 {
-			t.Errorf("the command of pid %d was read; only the holder's should be", pid)
-		}
-
-		return "billet local backup", nil
-	}
-
-	if got := describeHolder(locks, key, cmdline); got != "pid 4242 (billet local backup)" || asked != 1 {
-		t.Errorf("the holder is %q (%d reads), want pid 4242 and its command", got, asked)
-	}
-
-	unreadable := func(int) (string, error) { return "", errors.New("no such process") }
-	if got := describeHolder(locks, key, unreadable); !strings.Contains(got, "pid 4242") ||
-		!strings.Contains(got, "could not be read: no such process") {
-		t.Errorf("a holder whose command cannot be read is %q", got)
-	}
-
-	if got := describeHolder("1: FLOCK  ADVISORY  WRITE x 103:01:101574 0 EOF\n", key, cmdline); !strings.Contains(got, `"x"`) {
-		t.Errorf("an unparsable pid is %q, want it quoted", got)
-	}
-
-	for name, listing := range map[string]string{
-		"released": "2: FLOCK  ADVISORY  WRITE 88 103:01:999 0 EOF\n",
-		"empty":    "",
-		"waiter":   "3: -> FLOCK  ADVISORY  WRITE 99 103:01:101574 0 EOF\n",
+// /proc/locks WRITES A DEVICE AS THE KERNEL'S %02x:%02x:%lu: at least two hex digits each,
+// wider when the number is.
+func TestTheLocksKeyIsTheKernels(t *testing.T) {
+	for _, c := range []struct {
+		major, minor uint32
+		ino          uint64
+		want         string
+	}{
+		{259, 1, 101574, "103:01:101574"},
+		{8, 1, 42, "08:01:42"},
+		{0, 300, 7, "00:12c:7"},
 	} {
-		if got := describeHolder(listing, key, cmdline); !strings.Contains(got, "did not show") {
-			t.Errorf("%s: a lock /proc/locks does not list as held is %q, want could-not-tell", name, got)
+		if got := locksKey(c.major, c.minor, c.ino); got != c.want {
+			t.Errorf("locksKey(%d, %d, %d) = %q, want %q", c.major, c.minor, c.ino, got, c.want)
 		}
 	}
 }
 
-// A HOLDER'S COMMAND IS ONE BOUNDED LINE: its NUL separators spaces, control characters
-// replaced, a long line cut, and an empty one said as such.
-func TestAHoldersCommandIsOneBoundedLine(t *testing.T) {
-	if got := sayCmdline([]byte("billet\x00local\x00backup\x00")); got != "billet local backup" {
-		t.Errorf("a command line reads %q", got)
+// A LOCK'S LOCKERS ARE THE FLOCK LINES UNDER ITS KEY EXACTLY (#1776): never a waiter's line,
+// a POSIX lock's, a key that only begins or ends the same, or a pid that is not one.
+func TestALocksLockersAreItsFlockLinesExactly(t *testing.T) {
+	const key = "103:01:101574"
+
+	locks := strings.Join([]string{
+		"1: POSIX  ADVISORY  WRITE 77 103:01:101574 0 EOF",
+		"2: FLOCK  ADVISORY  WRITE 88 103:01:1015740 0 EOF",
+		"3: FLOCK  ADVISORY  WRITE 89 103:011:101574 0 EOF",
+		"4: -> FLOCK  ADVISORY  WRITE 99 103:01:101574 0 EOF",
+		"5: FLOCK  ADVISORY  WRITE 0 103:01:101574 0 EOF",
+		"6: FLOCK  ADVISORY  WRITE -1 103:01:101574 0 EOF",
+		"7: FLOCK  ADVISORY  READ  4242 103:01:101574 0 EOF",
+		"8: FLOCK  ADVISORY  READ  4243 103:01:101574 0 EOF",
+		"",
+	}, "\n")
+
+	got := holderPids(locks, key)
+	if len(got) != 2 || got[0] != 4242 || got[1] != 4243 {
+		t.Fatalf("the lockers are %v, want 4242 and 4243", got)
+	}
+}
+
+// A LOCKER IS NAMED IN WORDS NO OTHER PROGRAM CAN CARRY A SECRET THROUGH: a billet by its
+// subcommands up to its first flag, anything else by its task name and uid.
+func TestALockerIsNamedWithoutItsArguments(t *testing.T) {
+	billet := proc{exe: "/usr/bin/billet", cmdline: []byte("/usr/bin/billet\x00local\x00backup\x00--config\x00/etc/billet/billet.yaml\x00"), comm: "billet\n", uid: 0}
+	if got := nameProc(7, billet); got != "pid 7 (billet local backup)" {
+		t.Errorf("a billet locker is %q", got)
 	}
 
-	if got := sayCmdline([]byte("x\x1b[31my\x00")); got != "x?[31my" {
-		t.Errorf("a control character reads %q", got)
+	other := proc{exe: "/usr/bin/some-tool", cmdline: []byte("some-tool\x00--token=s3cret\x00"), comm: "some-tool\x1b[2J\n", uid: 1000}
+	got := nameProc(8, other)
+	if got != "pid 8 (some-tool2J, uid 1000)" || strings.Contains(got, "s3cret") {
+		t.Errorf("another program's locker is %q, want its task name and uid and none of its arguments", got)
 	}
 
-	if got := sayCmdline([]byte(strings.Repeat("a", 2*maxCmdlineBytes))); len(got) > maxCmdlineBytes+len("…") ||
-		!strings.HasSuffix(got, "…") {
-		t.Errorf("a long command line is %d bytes", len(got))
+	if got := nameProc(9, proc{uid: -1}); !strings.Contains(got, "could not be read") || !strings.Contains(got, "uid could not be read") {
+		t.Errorf("a locker nothing was read of is %q", got)
 	}
 
-	if got := sayCmdline(nil); !strings.Contains(got, "no command line") {
-		t.Errorf("an empty command line reads %q", got)
+	// A BILLET WHOSE ARGUMENTS COULD NOT BE READ is named by its task name, as any other.
+	if got := nameProc(10, proc{exe: "/usr/bin/billet", comm: "billet", uid: 0}); got != "pid 10 (billet, uid 0)" {
+		t.Errorf("a billet whose arguments were not read is %q", got)
+	}
+}
+
+// LOCKERS ARE NAMED UP TO A FEW AND COUNTED; A LOCK NOT LISTED IS COULD-NOT-TELL WITH ITS
+// CAUSES, AND A TABLE THAT WAS CUT SAYS SO.
+func TestLockersAreNamedOrSaidAsCouldNotTell(t *testing.T) {
+	const key = "08:01:42"
+
+	var lines []string
+	for _, pid := range []string{"11", "12", "13", "14", "15"} {
+		lines = append(lines, "1: FLOCK  ADVISORY  READ  "+pid+" 08:01:42 0 EOF")
+	}
+
+	read := func(int) proc { return proc{comm: "holder", uid: 0} }
+
+	got := describeLockers(strings.Join(lines, "\n"), false, key, read)
+	if !strings.HasPrefix(got, "pid 11 (holder, uid 0), pid 12") || !strings.HasSuffix(got, "and 2 more") ||
+		strings.Count(got, "pid ") != maxNamedHolders {
+		t.Errorf("five lockers read %q", got)
+	}
+
+	if got := describeLockers("", false, key, read); !strings.Contains(got, "did not list under 08:01:42") ||
+		!strings.Contains(got, "another pid namespace") {
+		t.Errorf("a lock not listed reads %q", got)
+	}
+
+	if got := describeLockers("", true, key, read); !strings.Contains(got, "was read only that far") {
+		t.Errorf("a cut table reads %q", got)
 	}
 }

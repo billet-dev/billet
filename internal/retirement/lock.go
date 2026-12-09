@@ -125,9 +125,9 @@ func FlockUnder(ctx context.Context, f *os.File, poll time.Duration) error {
 
 		select {
 		case <-ctx.Done():
-			// WHO HOLDS IT IS SAID (#1776): a wait that ends names the holder's pid and
-			// command, so a polling loop is told from a transaction or a backup.
-			return fmt.Errorf("held by %s and the wait for it ended: %w", lockHolder(f), ctx.Err())
+			// WHO LOCKED IT IS SAID (#1776): a wait that ends names the process that took
+			// the lock, so a polling loop is told from a transaction or a backup.
+			return fmt.Errorf("held: locked by %s, and the wait for it ended: %w", lockHolder(f), ctx.Err())
 		case <-timer.C:
 			timer.Reset(poll)
 		}
