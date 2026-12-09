@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"io"
 	"math/big"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -552,6 +553,21 @@ type jobPageFrame struct {
 	// read GitHub's record of the run as well as the ledger.
 	Command    string
 	FromGitHub bool
+}
+
+// Nav is a site's navigation from a job's page, every link relative to Back's directory: the
+// index, each view and the sizing page; none for a page of its own.
+func (f jobPageFrame) Nav() []statsPageLink {
+	if f.Back == "" {
+		return nil
+	}
+	dir := path.Dir(f.Back)
+	nav := []statsPageLink{{Href: f.Back, Label: "All jobs on this site"}}
+	for _, l := range siteNav("index.html") {
+		nav = append(nav, statsPageLink{Href: path.Join(dir, l.Href), Label: l.Label})
+	}
+
+	return nav
 }
 
 // jobPageDocument is what the template renders: the page, its frame and its
