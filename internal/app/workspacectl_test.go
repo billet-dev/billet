@@ -37,8 +37,9 @@ type scriptedWire struct {
 	// loseResume loses every resume's answer after the node took it, and loseLaunch
 	// every launch's.
 	loseResume, loseLaunch bool
-	// found and running are what a find answers.
-	found, running bool
+	// found and running are what a find answers, and ended whether its node proved the instance
+	// ended (#1798).
+	found, running, ended bool
 	// incarnation is the node process registered now, and homes the homes backends it
 	// says it attaches.
 	incarnation string
@@ -311,6 +312,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 	switch kind {
 	case nodeapi.CommandWorkspaceFind:
 		res.Workspace.Found, res.Workspace.Running = w.found, w.running
+		res.Workspace.Ended = w.ended
 	case nodeapi.CommandWorkspaceSuspend:
 		res.Workspace.EndedHolders = w.endedHolders
 

@@ -1278,6 +1278,9 @@ type WorkspaceResult struct {
 	// executing.
 	Found   bool `json:"found,omitempty"`
 	Running bool `json:"running,omitempty"`
+	// Ended, from VersionVMMEnded, says the instance found has ended, its process proved exited
+	// by its backend (provider.Instance.Ended, #1798); false is not proof of anything.
+	Ended bool `json:"ended,omitempty"`
 	// Evidence is a capture's, and Generation a suspend's.
 	Evidence *SnapshotEvidence `json:"evidence,omitempty"`
 	// GoldenComponents, from VersionGoldenComponents, is a capture's: the image components

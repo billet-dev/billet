@@ -1807,6 +1807,7 @@ func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 	out.Found = found
 	out.Running = found && inst.Running
+	out.Ended = found && !inst.Running && inst.Ended
 
 	// RUNNING ONLY ONCE RELEASED, where the backend can say (#938, #1070): the plane
 	// finishes a resume whose answer was lost on this answer, and a restored fork runs

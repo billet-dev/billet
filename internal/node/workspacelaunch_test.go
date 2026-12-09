@@ -1343,3 +1343,29 @@ func TestAResumesAnswersSayOnlyWhatIsProved(t *testing.T) {
 		}
 	}
 }
+
+// A FIND SAYS AN INSTANCE ENDED ONLY AS ITS BACKEND PROVES IT (#1798): one found not running and
+// proved ended is said ended; one not proved, or still running whatever it claims, is not.
+func TestAFindSaysAnInstanceEndedOnlyOnItsBackendsProof(t *testing.T) {
+	t.Parallel()
+
+	cmd := aLaunch()
+	name := provider.InstanceName(cmd.Compute)
+
+	for _, tc := range []struct {
+		running, ended, want bool
+	}{
+		{running: false, ended: true, want: true},
+		{running: false, ended: false, want: false},
+		{running: true, ended: true, want: false},
+	} {
+		r, _ := launchingRunner(t, map[string]*provider.Instance{name: {ID: name, Name: name, Running: tc.running,
+			Ended: tc.ended}})
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceFind, cmd, false)
+		if res.Workspace == nil || !res.Workspace.Found || res.Workspace.Ended != tc.want {
+			t.Errorf("a find of an instance running %t, ended %t = %+v (%s), want found, ended %t", tc.running,
+				tc.ended, res.Workspace, res.Error, tc.want)
+		}
+	}
+}

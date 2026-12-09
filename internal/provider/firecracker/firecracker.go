@@ -3531,12 +3531,14 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 		return nil, false, nil
 	}
 
-	running, err := p.running(ctx, j)
+	// ENDED AS List SAYS IT (#1798): its cgroup emptied, or its process proved by its pid and
+	// start time to be no longer this jail's VMM; anything it cannot read is not ended.
+	running, ended, err := p.runState(ctx, j)
 	if err != nil {
 		return nil, false, err
 	}
 
-	inst := &Instance{ID: name, Name: name, Running: running}
+	inst := &Instance{ID: name, Name: name, Running: running, Ended: ended}
 	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
 
 	return inst, true, nil

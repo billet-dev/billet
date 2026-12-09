@@ -892,8 +892,13 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// a node registered here, as the removal does; a host that never comes back is ended by
 	// an operator's assertion, as any workspace's is.)
 	if cmp.Phase == workspace.PhaseRunning && ws.State != workspace.StateSuspending && !ws.GuardedRemoval() {
-		if gone, err := c.Presence(ctx, cmp); err != nil || gone {
+		gone, ended, err := c.Observe(ctx, cmp)
+		if err != nil || gone {
 			return err
+		}
+
+		if ended {
+			return c.vmmEnded(ctx, ws, cmp)
 		}
 	} else {
 		c.ForgetAbsence(cmp.ID)
@@ -2051,4 +2056,23 @@ func (c *Controller) resumesConversation(ws workspace.Workspace) bool {
 // other recovery's agent starts on a new conversation of billet's choosing (alloc.BeginRecover).
 func (c *Controller) recoveryResumes(ws workspace.Workspace) bool {
 	return ws.ConversationHome != "" && ws.ConversationHome == configuredHome(homesOf(c.cfg)) && ws.HomeUnsettled == ""
+}
+
+// vmmEnded carries a workspace whose VMM its host proved ended by itself (#1798): a running,
+// starting or resuming workspace is recorded as needing recovery, its compute still charged; its
+// home is recorded unsettled, since nothing settled it; and its VMM is stopped, which releases it
+// only on its teardown's own proof. A pass that finds it so again only stops it again.
+func (c *Controller) vmmEnded(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute) error {
+	c.log.Warn("a workspace's VMM ended by itself, as its host proved; the workspace needs recovery, and the VMM "+
+		"is stopped", "workspace", ws.ID, "compute", cmp.ID, "node", cmp.Node)
+
+	if err := c.alloc.MarkWorkspaceVMMEnded(ctx, ws.ID, ws.Epoch, cmp.ID); err != nil {
+		return err
+	}
+
+	if err := c.endedUnsettled(ctx, cmp); err != nil {
+		return err
+	}
+
+	return c.Stop(ctx, cmp)
 }

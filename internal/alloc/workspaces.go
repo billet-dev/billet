@@ -1797,6 +1797,35 @@ func (a *Allocator) BeginResume(ctx context.Context, id string, epoch int64) (wo
 	return compute, gen, err
 }
 
+// MarkWorkspaceVMMEnded records a workspace whose current VMM its host proved ended by itself
+// (#1798) as needing recovery: only one running, starting or resuming on that compute, fenced on
+// the epoch it was read at, the compute kept current and charged, since only its teardown's proof
+// releases it. A recovery it was starting is answered, so it is never asked again of itself. Any
+// other workspace, or one already moved on, is left as it is.
+func (a *Allocator) MarkWorkspaceVMMEnded(ctx context.Context, id string, epoch int64, computeID string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		ws, err := readWorkspaceTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		switch {
+		case ws.CurrentCompute != computeID:
+			return nil
+		case ws.State != workspace.StateRunning && ws.State != workspace.StateCreating &&
+			ws.State != workspace.StateResuming:
+			return nil
+		}
+
+		reason := fmt.Sprintf("its VMM %s ended by itself while it was %s, as its host proved", computeID, ws.State)
+
+		return a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: id, Epoch: epoch, To: workspace.StateNeedsRecovery,
+			Recovery: &reason, Answers: workspace.RequestRecover})
+	})
+}
+
 // RequestRecover records its owner's or an operator's recovery of a workspace that needs recovery
 // (#1688, ADR-017's fallback): carried out by BeginRecover once every VMM it had is proved gone and
 // its generations are discarded on their hosts.

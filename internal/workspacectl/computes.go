@@ -355,6 +355,15 @@ func (c *Computes) Stop(ctx context.Context, cmp workspace.Compute) error {
 // error, a host not registered) starts the run again, because "could not tell" is
 // not "absent".
 func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, error) {
+	gone, _, err := c.Observe(ctx, cmp)
+
+	return gone, err
+}
+
+// Observe is Presence, and also whether the instance its host found is proved ended by that host
+// (#1798): its process exited, as its backend proves it, which only a process at
+// VersionVMMEnded says. A VMM whose jail outlived it is found, and only this says it is no more.
+func (c *Computes) Observe(ctx context.Context, cmp workspace.Compute) (bool, bool, error) {
 	now := c.now()
 
 	c.mu.Lock()
@@ -362,13 +371,14 @@ func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, e
 	c.mu.Unlock()
 
 	if asked && now.Sub(last) < c.findEvery {
-		return false, nil
+		return false, false, nil
 	}
 
-	if _, ok := c.wire.WorkspaceTargetOf(cmp.Node); !ok {
+	target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
+	if !ok {
 		c.ForgetAbsence(cmp.ID)
 
-		return false, nil
+		return false, false, nil
 	}
 
 	c.mu.Lock()
@@ -386,19 +396,20 @@ func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, e
 	case err != nil || !res.OK:
 		c.ForgetAbsence(cmp.ID)
 
-		return false, resultErr(res, err)
+		return false, false, resultErr(res, err)
 	case res.Workspace == nil:
 		// AN ANSWER THAT CARRIES NO OBSERVATION IS NO ABSENCE: only the node's own finding
 		// of nothing is one, and a run of absences starts again.
 		c.ForgetAbsence(cmp.ID)
 
-		return false, fmt.Errorf("%s answered a find of %s with no observation", cmp.Node, cmp.ID)
+		return false, false, fmt.Errorf("%s answered a find of %s with no observation", cmp.Node, cmp.ID)
 	}
 
 	if res.Workspace.Found {
 		c.ForgetAbsence(cmp.ID)
 
-		return false, nil
+		// ENDED ONLY ON THE NODE'S PROOF, AND ONLY FROM A PROCESS THAT SAYS IT (#1798).
+		return false, res.Workspace.Ended && target.Wire >= nodeapi.VersionVMMEnded, nil
 	}
 
 	c.mu.Lock()
@@ -409,7 +420,7 @@ func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, e
 	c.mu.Unlock()
 
 	if !seen || now.Sub(first) < c.absenceGrace {
-		return false, nil
+		return false, false, nil
 	}
 
 	c.log.Warn("a running compute's host has found no instance for it twice, across the grace; it is "+
@@ -424,10 +435,10 @@ func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, e
 	// last writes is could-not-tell, recorded before the proof, which waits for a later pass
 	// when the write fails.
 	if err := c.endedUnsettled(ctx, cmp); err != nil {
-		return false, err
+		return false, false, err
 	}
 
-	return true, c.ledger.MarkComputeGone(ctx, cmp.ID, cmp.Epoch, workspace.ProofInventoryAbsent, "")
+	return true, false, c.ledger.MarkComputeGone(ctx, cmp.ID, cmp.Epoch, workspace.ProofInventoryAbsent, "")
 }
 
 // Forget drops what this process observed of computes that are no
