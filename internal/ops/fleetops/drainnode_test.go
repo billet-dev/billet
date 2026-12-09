@@ -273,7 +273,7 @@ func TestADrainOfOneHostWaitsOutItsLeaseAndThenItsProof(t *testing.T) {
 	}
 
 	out, done := waitingDrain(t, cfgPath, "drain-host")
-	untilSaid(t, out, done, "Cordoned drain-host")
+	untilSaid(t, out, done, "drain-host was already cordoned by someone-else@there")
 
 	if strings.Contains(out.String(), "No lease is left") {
 		t.Fatalf("the wait says no lease is left while one is open: %q", out.String())

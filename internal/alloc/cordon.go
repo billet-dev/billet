@@ -20,12 +20,34 @@ var ErrNodeNotCordonable = errors.New("alloc: this host cannot be cordoned")
 // and which every registration of the host keeps set until UncordonNode. A host already
 // cordoned keeps its first cordon. It ends nothing running.
 func (a *Allocator) CordonNode(ctx context.Context, name, actor string) error {
+	_, err := a.Cordon(ctx, name, actor)
+
+	return err
+}
+
+// Cordon is the cordon the host holds once CordonNode's has been asked.
+type Cordon struct {
+	Node       string
+	CordonedAt string
+	Actor      string
+	// Already says the host was cordoned before this asked, so the cordon is another's
+	// and this one wrote nothing.
+	Already bool
+}
+
+// Cordon is CordonNode, answering the cordon that stands and whether this call wrote it,
+// read in the transaction that writes it, so a caller that lifts only its own cordon
+// (`billet resume --node --cordoned-at`) can tell its cordon from one taken before it.
+func (a *Allocator) Cordon(ctx context.Context, name, actor string) (Cordon, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return errors.New("alloc: a cordon must name a host")
+		return Cordon{}, errors.New("alloc: a cordon must name a host")
 	}
 
-	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+	var out Cordon
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		out = Cordon{}
 		q := state.WriteQueries(tx)
 
 		row, err := q.ReadNodeCordon(ctx, name)
@@ -40,20 +62,43 @@ func (a *Allocator) CordonNode(ctx context.Context, name, actor string) error {
 				name)
 		}
 
-		if _, err := q.CordonNode(ctx, ledgerdb.CordonNodeParams{
-			CordonedAt: a.now().UTC().Format(time.RFC3339Nano), CordonActor: strings.TrimSpace(actor), Name: name,
-		}); err != nil {
+		at, by := a.now().UTC().Format(time.RFC3339Nano), strings.TrimSpace(actor)
+
+		// THE CORDON THAT STANDS IS THE ONE THE WRITE RETURNS, never the one read before it:
+		// a cordon that committed meanwhile is kept by the write, and is not this call's.
+		stands, err := q.CordonNode(ctx, ledgerdb.CordonNodeParams{CordonedAt: at, CordonActor: by, Name: name})
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("%w: %s was decommissioned while it was being cordoned", ErrNodeNotCordonable, name)
+		case err != nil:
 			return fmt.Errorf("alloc: cordon node %s: %w", name, err)
 		}
 
+		// ALREADY IF THE READ SAW ONE, OR THE WRITE KEPT ANOTHER: the read alone misses a cordon
+		// that committed under it, and the returned row alone misses one with this call's time
+		// and actor, which only the same actor within one clock tick could give.
+		out = Cordon{Node: name, CordonedAt: stands.CordonedAt, Actor: stands.CordonActor,
+			Already: row.CordonedAt != "" || stands.CordonedAt != at || stands.CordonActor != by}
+
 		return nil
 	})
+
+	return out, err
 }
 
 // UncordonNode clears an operator's cordon of one host and puts it back into placement,
 // unless its pool host's release keeps it out (ADR-030). It answers whether the host was
 // cordoned; one never registered is an error.
 func (a *Allocator) UncordonNode(ctx context.Context, name string) (bool, error) {
+	return a.UncordonNodeAt(ctx, name, "")
+}
+
+// UncordonNodeAt is UncordonNode for the cordon taken at cordonedAt alone, or any cordon
+// when it is empty: a caller lifting the cordon it took (the host role's converge, #1673)
+// never lifts one taken before it, or after a resume since. It answers whether it cleared
+// a cordon.
+func (a *Allocator) UncordonNodeAt(ctx context.Context, name, cordonedAt string) (bool, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return false, errors.New("alloc: a resume must name a host")
@@ -71,7 +116,7 @@ func (a *Allocator) UncordonNode(ctx context.Context, name string) (bool, error)
 			return fmt.Errorf("alloc: read node %s: %w", name, err)
 		}
 
-		n, err := q.UncordonNode(ctx, name)
+		n, err := q.UncordonNode(ctx, ledgerdb.UncordonNodeParams{Name: name, CordonedAt: cordonedAt})
 		if err != nil {
 			return fmt.Errorf("alloc: resume node %s: %w", name, err)
 		}

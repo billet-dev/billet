@@ -1,0 +1,50 @@
+---
+# THE ONE PARSER OF A CORDON'S ANSWER (#1673): `billet drain --node N --json`
+# (drain: node, cordoned_at, actor, already) and `billet resume --node N
+# --cordoned-at T --json` (resume: node, resumed, cordoned_at, actor), each exit
+# 0 with exactly its members, the node the one asked about. Anything else fails
+# here, and the caller's rescue says so: a cordon only adds, so a refused answer
+# is a warning, never a converge that stops.
+#
+# Inputs: billet_cordon_answer_raw (the registered call, run on the controller
+# with failed_when false and ignore_unreachable), billet_cordon_answer_call
+# (drain or resume), billet_cordon_node (the node asked about).
+- name: Refuse a cordon call that did not answer
+  ansible.builtin.assert:
+    that:
+      - not (billet_cordon_answer_raw.unreachable | default(false))
+      - billet_cordon_answer_raw.rc | default(-1) == 0
+      - (billet_cordon_answer_raw.stdout | default('') | trim) is match('^\{')
+    fail_msg: >-
+      {{ 'the controller was unreachable' if billet_cordon_answer_raw.unreachable | default(false) else
+         ('billet ' ~ billet_cordon_answer_call ~ ' --node exited ' ~ (billet_cordon_answer_raw.rc | default('none'))
+          ~ ((': ' ~ (billet_cordon_answer_raw.stderr | default('') | trim).splitlines()[-1])
+             if (billet_cordon_answer_raw.stderr | default('') | trim | length > 0) else '')) }}
+    quiet: true
+
+- name: Read the cordon's answer
+  ansible.builtin.set_fact:
+    billet_cordon_answer: "{{ billet_cordon_answer_raw.stdout | junioryono.billet.from_json_strict }}"
+
+- name: Judge the cordon's answer
+  vars:
+    billet_cordon_a: "{{ billet_cordon_answer }}"
+    billet_cordon_members:
+      drain: [actor, already, cordoned_at, node]
+      resume: [actor, cordoned_at, node, resumed]
+    billet_cordon_flag: "{{ 'already' if billet_cordon_answer_call == 'drain' else 'resumed' }}"
+  ansible.builtin.assert:
+    that:
+      - billet_cordon_a is mapping
+      - billet_cordon_a.keys() | list | sort == billet_cordon_members[billet_cordon_answer_call]
+      - billet_cordon_a.node is string and billet_cordon_a.node == billet_cordon_node
+      - billet_cordon_a.cordoned_at is string
+      - billet_cordon_a.actor is string
+      - billet_cordon_a[billet_cordon_flag] is sameas true or billet_cordon_a[billet_cordon_flag] is sameas false
+      - billet_cordon_answer_call != 'drain' or billet_cordon_a.cordoned_at | length > 0
+    fail_msg: >-
+      billet {{ billet_cordon_answer_call }} --node answered with members
+      {{ (billet_cordon_a.keys() | list | sort) if billet_cordon_a is mapping else 'none' }}
+      for {{ billet_cordon_a.node | default('no node') if billet_cordon_a is mapping else 'no node' }},
+      which this role does not read as a cordon of {{ billet_cordon_node }}
+    quiet: true

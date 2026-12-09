@@ -124,6 +124,9 @@ func Drain(ctx context.Context, env cli.Env, args []string) error {
 		"end every hold on a failed job's VM now, rather than waiting for each to reach its bound")
 	node := fs.String("node", "",
 		"cordon this one host instead of sealing the deployment, and with --wait wait until it is proved drained")
+	asJSON := fs.Bool("json", false,
+		"with --node and without --wait, print the cordon that stands as JSON: when, by whom, and whether it was "+
+			"already there")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -162,9 +165,17 @@ func Drain(ctx context.Context, env cli.Env, args []string) error {
 				"only on the host's own proof that it runs nothing, which nothing waives")
 		case *cutHolds:
 			return errors.New("--cut-holds is the deployment drain's; a host's drain ends nothing running")
+		case *asJSON && *wait:
+			return errors.New("--json answers the cordon alone, which returns at once; it does not take --wait")
+		case *asJSON:
+			return cordonNodeJSON(ctx, env, *cfgPath, *node)
 		}
 
 		return drainNode(ctx, env, *cfgPath, *node, *wait, *timeout)
+	}
+
+	if *asJSON {
+		return errors.New("--json answers a host's cordon, which --node names; the deployment's drain prints text")
 	}
 
 	db, cfg, err := OpenLedgerForAdmission(ctx, *cfgPath)
@@ -315,13 +326,21 @@ func Resume(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet resume", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	node := fs.String("node", "", "clear the cordon of this one host instead of opening the deployment")
+	cordonedAt := fs.String("cordoned-at", "",
+		"with --node, clear the host's cordon only if it is the one taken at this time, as `drain --node --json` "+
+			"answered it: one taken before or since is left")
+	asJSON := fs.Bool("json", false, "with --node, print whether the cordon was cleared, and the one that stands, as JSON")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 
 	if *node != "" {
-		return resumeNode(ctx, env, *cfgPath, *node)
+		return resumeNode(ctx, env, *cfgPath, *node, *cordonedAt, *asJSON)
+	}
+
+	if *cordonedAt != "" || *asJSON {
+		return errors.New("--cordoned-at and --json are a host's resume, which --node names")
 	}
 
 	db, _, err := OpenLedgerForAdmission(ctx, *cfgPath)

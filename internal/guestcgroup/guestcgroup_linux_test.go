@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // The engine's account in the root test, the variable that makes the test binary the engine, and
@@ -33,6 +35,11 @@ var limits = Limits{Pids: 20, MemoryBytes: 256 << 20, EnginePids: 20, EngineMemo
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(asEngine); dir != "" {
 		engine(dir)
+		os.Exit(0)
+	}
+
+	if os.Getenv(asNamespaceAgent) != "" {
+		namespaceAgent()
 		os.Exit(0)
 	}
 
@@ -398,5 +405,289 @@ func TestASubtreeWithoutSwapAccountingIsAdmittedOnlyWithoutSwap(t *testing.T) {
 		if err := swapOff(dir, path); (err == nil) != c.want {
 			t.Errorf("%s: %v, want admitted %v", why, err, c.want)
 		}
+	}
+}
+
+// A NAMESPACE'S ROOT HOLDING PROCESSES IS VACATED BEFORE IT IS DELEGATED: a cgroup with a process
+// of its own, as a MicroVM's mount root holds the agent, refuses Delegate (EBUSY); Vacate moves
+// the process into a leaf of its own, the cgroup holds none after, and Delegate then succeeds.
+func TestARootHoldingProcessesIsVacatedBeforeItIsDelegated(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which delegates the subtree")
+	}
+
+	ns := filepath.Join(mount, uniqueName("billet-test-"))
+	if err := os.Mkdir(ns, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cg, err := os.Open(ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = cg.Close() }()
+
+	sleeper := exec.CommandContext(t.Context(), "/bin/sleep", "60")
+	sleeper.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd())}
+
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = sleeper.Process.Kill() //nolint:errcheck // a sleeper already gone has nothing to kill
+		_ = sleeper.Wait()         //nolint:errcheck // killed; its status is the kill's
+		removeSubtree(filepath.Join(ns, "browser"))
+
+		for _, d := range []string{filepath.Join(ns, "agent"), ns} {
+			_ = os.Remove(d)
+		}
+	})
+
+	if _, err := Delegate(ns, "browser", engineUID, engineGID, limits); !errors.Is(err, ErrNotDelegable) || !errors.Is(err, syscall.EBUSY) {
+		t.Fatalf("a cgroup holding a process was delegated: %v, want ErrNotDelegable for EBUSY", err)
+	}
+
+	if err := Vacate(ns, "agent"); err != nil {
+		t.Fatal(err)
+	}
+
+	if procs := strings.Fields(readFile(t, filepath.Join(ns, "cgroup.procs"))); len(procs) != 0 {
+		t.Errorf("the vacated cgroup still holds %v", procs)
+	}
+
+	if procs := strings.Fields(readFile(t, filepath.Join(ns, "agent", "cgroup.procs"))); len(procs) != 1 || procs[0] != strconv.Itoa(sleeper.Process.Pid) {
+		t.Errorf("the agent's leaf holds %v, want the sleeper %d", procs, sleeper.Process.Pid)
+	}
+
+	if _, err := Delegate(ns, "browser", engineUID, engineGID, limits); err != nil {
+		t.Errorf("the vacated cgroup was not delegated: %v", err)
+	}
+}
+
+// THE HIERARCHY'S ROOT IS LEFT AS IT IS: it is exempt from the no-internal-process rule, and its
+// kernel threads cannot be moved, so Vacate makes nothing there and moves nothing.
+func TestTheHierarchysRootIsNotVacated(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root")
+	}
+
+	if _, err := os.Stat(filepath.Join(mount, "cgroup.type")); !errors.Is(err, os.ErrNotExist) {
+		t.Skip("the mount is not the hierarchy's root here")
+	}
+
+	name := uniqueName("billet-never-")
+	if err := Vacate(mount, name); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(mount, name)); !errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(filepath.Join(mount, name))
+		t.Errorf("Vacate made %s at the hierarchy's root: %v", name, err)
+	}
+}
+
+// A MOUNT THAT IS NOT CGROUP V2, OR A NAME THAT IS A PATH, IS REFUSED before anything is moved.
+func TestVacateRefusesWhatIsNotACgroupRoot(t *testing.T) {
+	t.Parallel()
+
+	if err := Vacate(t.TempDir(), "agent"); !errors.Is(err, ErrNotDelegable) {
+		t.Errorf("a directory that is not cgroup v2: %v, want ErrNotDelegable", err)
+	}
+
+	if err := Vacate(mount, "../agent"); !errors.Is(err, ErrNotDelegable) {
+		t.Errorf("a path for a name: %v, want ErrNotDelegable", err)
+	}
+}
+
+// asNamespaceAgent makes the test binary an agent in a cgroup namespace of its own, as a
+// MicroVM's agent is: started into a cgroup, which is its namespace's root, with cgroup2 mounted
+// privately in a directory of its own. Its value is its parent's cgroup namespace, which the
+// agent's must not be before it mounts anything.
+const asNamespaceAgent = "BILLET_GUESTCGROUP_NS_AGENT"
+
+// namespaceAgent mounts its namespace's cgroup2, vacates its root and delegates under it,
+// printing each step's answer.
+func namespaceAgent() {
+	// A NAMESPACE OF ITS OWN, or nothing is mounted: a cgroup2 mount made from the host's cgroup
+	// namespace would change the host's.
+	own, err := os.Readlink("/proc/self/ns/cgroup")
+	if err != nil || own == os.Getenv(asNamespaceAgent) {
+		fmt.Println("own cgroup namespace:", own, errText(err))
+
+		return
+	}
+
+	at, err := os.MkdirTemp("", "billet-cgroup-ns-")
+	if err != nil {
+		fmt.Println("mount point:", err)
+
+		return
+	}
+
+	defer func() { _ = os.Remove(at) }()
+
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		fmt.Println("private mounts:", err)
+
+		return
+	}
+
+	if err := unix.Mount("cgroup2", at, "cgroup2", 0, ""); err != nil {
+		fmt.Println("mount:", err)
+
+		return
+	}
+
+	defer func() { _ = unix.Unmount(at, unix.MNT_DETACH) }() //nolint:errcheck // the namespace ends with the process
+
+	self, err := os.ReadFile("/proc/self/cgroup")
+	fmt.Println("self:", strings.TrimSpace(string(self)), errText(err))
+
+	_, err = Delegate(at, "browser", engineUID, engineGID, limits)
+	fmt.Println("delegate before:", errText(err))
+
+	err = Vacate(at, "agent")
+	if errors.Is(err, ErrNotDelegable) && strings.Contains(err.Error(), "outside this pid namespace") {
+		fmt.Println("vacate:", "refused, outside this pid namespace")
+	} else {
+		fmt.Println("vacate:", errText(err))
+	}
+
+	procs, err := os.ReadFile(filepath.Join(at, "cgroup.procs"))
+	fmt.Println("root after:", len(strings.Fields(string(procs))), errText(err))
+
+	_, err = Delegate(at, "browser", engineUID, engineGID, limits)
+	fmt.Println("delegate after:", errText(err))
+}
+
+// runNamespaceAgent makes a cgroup under the mount, runs start (if any) to put something of the
+// host's in it, starts the namespace agent into it with a new cgroup namespace and the clone
+// flags given, and answers the cgroup and what the agent printed.
+func runNamespaceAgent(t *testing.T, flags uintptr, start func(cg *os.File)) (string, map[string]string) {
+	t.Helper()
+
+	ns := filepath.Join(mount, uniqueName("billet-test-"))
+	if err := os.Mkdir(ns, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		removeSubtree(filepath.Join(ns, "browser"))
+
+		for _, d := range []string{filepath.Join(ns, "agent"), ns} {
+			_ = os.Remove(d)
+		}
+	})
+
+	cg, err := os.Open(ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = cg.Close() }()
+
+	if start != nil {
+		start(cg)
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host, err := os.Readlink("/proc/self/ns/cgroup")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), self)
+	cmd.Env = []string{asNamespaceAgent + "=" + host}
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd()),
+		Cloneflags: unix.CLONE_NEWCGROUP | unix.CLONE_NEWNS | flags}
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the agent: %v\n%s", err, out)
+	}
+
+	got := map[string]string{"output": string(out)}
+
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		k, v, _ := strings.Cut(line, ": ")
+		got[k] = v
+	}
+
+	return ns, got
+}
+
+// A MICROVM'S CASE, IN A CGROUP NAMESPACE: an agent started into a cgroup of its own with a new
+// cgroup namespace, so that cgroup is its mount's root, as a MicroVM's /sys/fs/cgroup is, is
+// refused Delegate while it is in that root; it vacates the root, itself included, and Delegate
+// then succeeds, as the host sees too.
+func TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root")
+	}
+
+	ns, got := runNamespaceAgent(t, 0, nil)
+
+	for key, want := range map[string]string{
+		"self": "0::/ ok", "delegate before": "busy", "vacate": "ok", "root after": "0 ok", "delegate after": "ok",
+	} {
+		if got[key] != want {
+			t.Errorf("%s: %q, want %q\n%s", key, got[key], want, got["output"])
+		}
+	}
+
+	// AS THE HOST SEES IT: the cgroup holds nothing of its own, its agent's leaf was made, and the
+	// subtree was delegated beneath it.
+	if procs := strings.Fields(readFile(t, filepath.Join(ns, "cgroup.procs"))); len(procs) != 0 {
+		t.Errorf("the vacated cgroup holds %v", procs)
+	}
+
+	for _, d := range []string{filepath.Join(ns, "agent"), filepath.Join(ns, "browser", Launches)} {
+		if info, err := os.Stat(d); err != nil || !info.IsDir() {
+			t.Errorf("%s: %v, want the cgroup the agent made", d, err)
+		}
+	}
+}
+
+// A PROCESS THE AGENT CANNOT SEE IS NEVER MOVED, AND REFUSES: a process of the host's in the
+// agent's cgroup, outside the agent's own pid namespace, is listed to the agent as 0, which the
+// kernel would take as the writer itself; Vacate refuses at once, the process stays where it was,
+// and nothing is delegated.
+func TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root")
+	}
+
+	var sleeper *exec.Cmd
+
+	ns, got := runNamespaceAgent(t, unix.CLONE_NEWPID, func(cg *os.File) {
+		sleeper = exec.CommandContext(t.Context(), "/bin/sleep", "60")
+		sleeper.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd())}
+
+		if err := sleeper.Start(); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			_ = sleeper.Process.Kill() //nolint:errcheck // a sleeper already gone has nothing to kill
+			_ = sleeper.Wait()         //nolint:errcheck // killed; its status is the kill's
+		})
+	})
+
+	for key, want := range map[string]string{
+		"delegate before": "busy", "vacate": "refused, outside this pid namespace", "delegate after": "busy",
+	} {
+		if got[key] != want {
+			t.Errorf("%s: %q, want %q\n%s", key, got[key], want, got["output"])
+		}
+	}
+
+	if procs := strings.Fields(readFile(t, filepath.Join(ns, "cgroup.procs"))); len(procs) != 1 || procs[0] != strconv.Itoa(sleeper.Process.Pid) {
+		t.Errorf("the cgroup holds %v, want the sleeper %d where it was", procs, sleeper.Process.Pid)
 	}
 }

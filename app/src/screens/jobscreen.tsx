@@ -315,9 +315,12 @@ function SuiteView({ suite }: { suite: NonNullable<NonNullable<JobRecord["tests"
 
   return (
     <>
-      <Field label={suite.name || "(unnamed suite)"}>
-        {`${suite.tests} tests, ${suite.failures} failed, ${suite.errors} errored, ${suite.skipped} skipped${suite.complete ? "" : " (its cases not all listed)"}`}
-      </Field>
+      <View style={styles.suite}>
+        <Text style={styles.suiteName}>{suite.name || "(unnamed suite)"}</Text>
+        <Text style={styles.suiteCounts}>
+          {`${grouped(suite.tests)} tests, ${grouped(suite.failures)} failed, ${grouped(suite.errors)} errored, ${grouped(suite.skipped)} skipped${suite.complete ? "" : " (its cases not all listed)"}`}
+        </Text>
+      </View>
       {failing.map((c, i) => (
         <Body key={`${i}-${c.name}`}>
           {`${c.status}: ${c.name}${c.duration_ms !== null && c.duration_ms !== undefined ? ` (${caseTime(c.duration_ms)})` : ""}`}
@@ -395,4 +398,8 @@ const styles = StyleSheet.create({
   fact: { fontSize: 13, color: colors.text2 },
   panel: { gap: space.m },
   hidden: { display: "none" },
+  // A suite's name is a path a 168px label would wrap, so it takes the row's spare width.
+  suite: { flexDirection: "row", flexWrap: "wrap", columnGap: space.m, paddingVertical: space.xs },
+  suiteName: { flexGrow: 1, flexBasis: 280, fontSize: 13, color: colors.text, fontFamily: "monospace" },
+  suiteCounts: { fontSize: 13, color: colors.text2 },
 });
