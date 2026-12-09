@@ -2603,8 +2603,14 @@ func execute(
 			}
 
 			// AN INSTANCE PROVED ENDED ONLY ON THE WIRE THAT CARRIES IT (#1798): a plane below it would
-			// refuse the whole answer, and reads the instance as found, as before.
+			// refuse the whole answer, and reads the instance as found, as before. A suspend aborted for
+			// its VMM's end (#1800) is no abort there, which a plane below reads as its VMM running on: it
+			// is could-not-tell, and asked again, as it was before either.
 			if out.Workspace != nil && negotiated < nodeapi.VersionVMMEnded {
+				if out.Workspace.Ended && out.Workspace.Aborted {
+					out.Workspace.Aborted, out.Workspace.AbortedFor = false, ""
+				}
+
 				out.Workspace.Ended = false
 			}
 
@@ -2612,6 +2618,12 @@ func execute(
 			// below it would refuse the whole answer, and fails the build without the names.
 			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildRegistries {
 				out.Workspace.Hold.Refused, out.Workspace.Hold.RefusedIncomplete = nil, false
+			}
+
+			// WHAT AN UNFIT BUILD SAID, ONLY ON THE WIRE THAT CARRIES IT: a plane below it would
+			// refuse the whole answer, and fails the build without it.
+			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildOutput {
+				out.Workspace.Hold.Output = ""
 			}
 
 			// WHAT BECAME OF A HOME'S SETTLEMENT ONLY ON THE WIRE THAT CARRIES IT (#1316): a plane

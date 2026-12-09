@@ -40,6 +40,41 @@ func (q *Queries) CountGoldenHolders(ctx context.Context, goldenID string) (Coun
 	return i, err
 }
 
+const getGoldenBuildOutput = `-- name: GetGoldenBuildOutput :many
+SELECT output, recorded_at
+  FROM golden_build_outputs
+ WHERE golden_id = $1
+`
+
+type GetGoldenBuildOutputRow struct {
+	Output     string
+	RecordedAt string
+}
+
+// What a golden's unfit build said, none for a golden that kept nothing.
+func (q *Queries) GetGoldenBuildOutput(ctx context.Context, goldenID string) ([]GetGoldenBuildOutputRow, error) {
+	rows, err := q.db.QueryContext(ctx, getGoldenBuildOutput, goldenID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetGoldenBuildOutputRow
+	for rows.Next() {
+		var i GetGoldenBuildOutputRow
+		if err := rows.Scan(&i.Output, &i.RecordedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertGolden = `-- name: InsertGolden :exec
 
 INSERT INTO goldens
@@ -97,6 +132,25 @@ func (q *Queries) InsertGolden(ctx context.Context, arg InsertGoldenParams) erro
 		arg.ApplicationDigest,
 		arg.Rebuild,
 	)
+	return err
+}
+
+const insertGoldenBuildOutput = `-- name: InsertGoldenBuildOutput :exec
+INSERT INTO golden_build_outputs (golden_id, output, recorded_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (golden_id) DO NOTHING
+`
+
+type InsertGoldenBuildOutputParams struct {
+	GoldenID   string
+	Output     string
+	RecordedAt string
+}
+
+// Keep what a golden's unfit build said beside its failure: the first kept, so a retried
+// failure never replaces it.
+func (q *Queries) InsertGoldenBuildOutput(ctx context.Context, arg InsertGoldenBuildOutputParams) error {
+	_, err := q.db.ExecContext(ctx, insertGoldenBuildOutput, arg.GoldenID, arg.Output, arg.RecordedAt)
 	return err
 }
 

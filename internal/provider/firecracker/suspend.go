@@ -815,7 +815,8 @@ func (p *Provider) sealFile(ctx context.Context, root int, dir, from, name, fiel
 // (their directory kept while the jail records the suspension), the disks' snapshots removed,
 // the VMM resumed, the guest asked to let go of its barrier, and only then the jail's record
 // cleared and the generation's directory removed. It answers ErrSuspendAborted, wrapping
-// cause, only once every step is proved; anything else is could-not-tell.
+// cause, only once every step is proved; anything else is could-not-tell. Of a VMM proved
+// ended (#1800) nothing is asked of the VMM or its guest, and the abort says its VMM ended.
 func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspensions, j jail, res resources,
 	workspace, generation string, cause error,
 ) error {
@@ -859,7 +860,22 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 
 	var undo []error
 
-	pid, pidErr := p.vmmProcess(j)
+	// A VMM PROVED ENDED (#1800), by its own process as every teardown proves it, has no pause to
+	// resume and no guest to let go, and nothing to unmount in: its storage alone is undone, and
+	// the abort says its VMM ended, so its workspace needs recovery rather than a suspension asked
+	// of a socket nothing answers for ever. Its scratch is removed only once nothing holds its
+	// mapping, which the kernel refuses otherwise, so a namespace still pinned is could-not-tell.
+	// One that cannot be told is undone as a VMM that runs, and its own steps decide.
+	_, ended, endedErr := p.runState(ctx, j)
+	ended = endedErr == nil && ended
+
+	var pid int
+
+	var pidErr error
+
+	if !ended {
+		pid, pidErr = p.vmmProcess(j)
+	}
 
 	if res.Scratch != nil {
 		if err := res.Scratch.check(j.id); err != nil {
@@ -870,7 +886,7 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 				undo = append(undo, fmt.Errorf("find the VMM to unmount its scratch: %w", pidErr))
 			}
 
-			if pidErr == nil && pid > 0 {
+			if !ended && pidErr == nil && pid > 0 {
 				if err := p.unmountInVMM(pid, "/"+scratchMount); err != nil {
 					undo = append(undo, fmt.Errorf("unmount the scratch inside the VMM: %w", err))
 				}
@@ -911,12 +927,16 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 	// once it answers paused, as this jail's, and proved running after.
 	// LET GO OF ONCE ITS VMM RUNS, whatever its storage answered: a guest kept frozen for a store's
 	// trouble serves no undo. Nothing is answered aborted until everything is.
-	resumeErr := p.resumeProved(ctx, j, p.apiAs(j.socket(), res.UID))
+	var resumeErr error
+	if !ended {
+		resumeErr = p.resumeProved(ctx, j, p.apiAs(j.socket(), res.UID))
+	}
+
 	if resumeErr != nil {
 		undo = append(undo, resumeErr)
 	}
 
-	if resumeErr == nil {
+	if !ended && resumeErr == nil {
 		report, err := p.askBarrier(ctx, j, res, func(stream io.ReadWriter) (guestcheckout.Report, error) {
 			return guestcheckout.Unsuspend(stream, generation, time.Now())
 		}, guestcheckout.WakeBound)
@@ -940,8 +960,9 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 	}
 
 	// A PAUSE WHOSE ANSWER WAS LOST MAY LAND AFTER THIS UNDO: the suspension stays recorded, its
-	// intent, so the next ask undoes it again and resumes a pause that landed.
-	if errors.Is(cause, errPauseMayLand) {
+	// intent, so the next ask undoes it again and resumes a pause that landed. Never on a VMM
+	// proved ended, which lands nothing.
+	if !ended && errors.Is(cause, errPauseMayLand) {
 		if err := p.writeResources(j, res); err != nil {
 			return fmt.Errorf("firecracker: %s's suspension %s was undone, and what was undone is not recorded: %w",
 				j.id, generation, errors.Join(cause, err))
@@ -964,6 +985,11 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 	if err := p.discardGenerationFiles(workspace, generation); err != nil {
 		return fmt.Errorf("firecracker: %s's suspension %s was undone, and its generation's directory is left: %w",
 			j.id, generation, err)
+	}
+
+	if ended {
+		return fmt.Errorf("firecracker: %w: %w: %s's suspension %s: %w", provider.ErrSuspendAborted,
+			provider.ErrSuspendVMMEnded, j.id, generation, cause)
 	}
 
 	return fmt.Errorf("firecracker: %w: %s's suspension %s: %w", provider.ErrSuspendAborted, j.id, generation, cause)

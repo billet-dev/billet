@@ -179,6 +179,7 @@ func (p *Provider) askClaim(ctx context.Context, id string) (provider.GoldenHold
 	var (
 		commit, digest string
 		claimed        bool
+		output         []byte
 		err            error
 	)
 
@@ -192,7 +193,7 @@ func (p *Provider) askClaim(ctx context.Context, id string) (provider.GoldenHold
 			}
 
 			var err error
-			commit, digest, claimed, err = guesthold.AskClaim(rw)
+			commit, digest, claimed, output, err = guesthold.AskClaimOrOutput(rw)
 
 			return err
 		})
@@ -214,7 +215,7 @@ func (p *Provider) askClaim(ctx context.Context, id string) (provider.GoldenHold
 	case errors.Is(err, provider.ErrNoGuestListener):
 		return provider.GoldenHold{State: provider.HoldNotYet}, nil
 	case errors.Is(err, guesthold.ErrUnfit) && refused:
-		return provider.GoldenHold{State: provider.HoldUnfit, Reason: refusal.Reason}, nil
+		return provider.GoldenHold{State: provider.HoldUnfit, Reason: refusal.Reason, Output: output}, nil
 	default:
 		return provider.GoldenHold{}, fmt.Errorf("firecracker: ask %s's hold: %w", id, err)
 	}
