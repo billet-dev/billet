@@ -1592,7 +1592,7 @@ func TestANonJSONErrorPageKeepsItsStatus(t *testing.T) {
 func TestARememberedCredentialIsForgottenAtItsEnd(t *testing.T) {
 	t.Parallel()
 
-	s := newAppKeyTokens(http.DefaultClient, time.Second, "", 7, 42, testAppKey(), TokenScope{})
+	s := newAppKeyTokens(ownClient, time.Second, "", 7, 42, testAppKey(), TokenScope{})
 	s.remember("ended", time.Now().Add(-time.Second))
 	s.remember("alive", time.Now().Add(time.Hour))
 	s.remember("later", time.Now().Add(time.Hour))

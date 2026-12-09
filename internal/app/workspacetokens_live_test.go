@@ -345,7 +345,7 @@ func githubCallInto(ctx context.Context, tok, method, path string, body, into an
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-Github-Api-Version", "2022-11-28")
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := ownClient.Do(req)
 	if err != nil {
 		return 0
 	}

@@ -766,7 +766,7 @@ func TestABehindARouterDeploymentPresentsTheNamesNodesDial(t *testing.T) {
 		t.Fatalf("request: %v", err)
 	}
 
-	resp, err := http.DefaultClient.Do(plain)
+	resp, err := ownClient.Do(plain)
 	if err == nil {
 		if err := resp.Body.Close(); err != nil {
 			t.Fatalf("close: %v", err)

@@ -61,7 +61,7 @@ func TestTheOwnersCLIAttachesToTheirWorkspace(t *testing.T) {
 
 	back := b.approve(openStart(t, start), session)
 
-	resp, err := http.Get(back) //nolint:noctx // the person's browser following the edge's redirect
+	resp, err := ownClient.Get(back) //nolint:noctx // the person's browser following the edge's redirect
 	if err != nil {
 		t.Fatalf("the browser returning to the command: %v", err)
 	}

@@ -54,7 +54,7 @@ func TestABuiltWireTellsItsRoutesEachRequest(t *testing.T) {
 	srv := httptest.NewServer(wire.Handler)
 	t.Cleanup(srv.Close)
 
-	res, err := http.Post(srv.URL+"/v1/nodes/epyc-1/poll", "application/json", //nolint:noctx // httptest
+	res, err := ownClient.Post(srv.URL+"/v1/nodes/epyc-1/poll", "application/json", //nolint:noctx // httptest
 		strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatalf("POST poll: %v", err)
@@ -184,7 +184,7 @@ func TestTheControlPlaneServesItsWiresRouteTimes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

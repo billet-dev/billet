@@ -158,6 +158,7 @@ func TestThePolicyClientIsBuiltOnItsOwnBoundedTransport(t *testing.T) {
 
 	c := build()
 	if c.client == nil || c.client == http.DefaultClient {
+		//billet:ignore defaulthttp // printed, to say which client the policy runs on; never used
 		t.Fatalf("the policy client runs on %p, the process-wide default client is %p", c.client, http.DefaultClient)
 	}
 

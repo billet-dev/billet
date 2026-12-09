@@ -213,7 +213,7 @@ func TestAStalledGuestEndsAtTheIdleLimit(t *testing.T) {
 		client.Wait()
 	})
 	client.Go(func() {
-		if resp, err := http.DefaultClient.Do(req); err == nil {
+		if resp, err := ownClient.Do(req); err == nil {
 			resp.Body.Close()
 		}
 	})

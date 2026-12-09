@@ -870,7 +870,7 @@ type takeThenCancel struct {
 func (c takeThenCancel) RoundTrip(r *http.Request) (*http.Response, error) {
 	next := c.next
 	if next == nil {
-		next = http.DefaultTransport
+		next = ownTransport
 	}
 
 	resp, err := next.RoundTrip(r)

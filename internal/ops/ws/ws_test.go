@@ -700,7 +700,7 @@ var startURL = regexp.MustCompile(`http://127\.0\.0\.1:\d+/start\?key=\S+`)
 func openStart(t *testing.T, start string) string {
 	t.Helper()
 
-	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+	noFollow := &http.Client{Transport: ownTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	resp, err := noFollow.Get(start) //nolint:noctx // a test's browser
@@ -738,7 +738,7 @@ func browse(t *testing.T, out *syncBuffer) {
 	t.Helper()
 
 	target := waitForAddress(t, out)
-	resp, err := http.Get(target) //nolint:noctx // a test's browser
+	resp, err := ownClient.Get(target) //nolint:noctx // a test's browser
 	if err != nil {
 		t.Fatalf("the browser: %v", err)
 	}
@@ -808,7 +808,7 @@ func TestACallbackThatIsNotTheSignInsIsIgnored(t *testing.T) {
 	go func() { done <- Run(t.Context(), env, []string{"login", "--server", e.srv.URL, "--no-browser"}) }()
 
 	target := waitForAddress(t, out)
-	resp, err := http.Get(target) //nolint:noctx // a test's browser
+	resp, err := ownClient.Get(target) //nolint:noctx // a test's browser
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -824,7 +824,7 @@ func TestACallbackThatIsNotTheSignInsIsIgnored(t *testing.T) {
 	q := u.Query()
 	back := q.Get("redirect_uri") + "?code=the-code&state=" + url.QueryEscape(q.Get("state")) + "&iss=" +
 		url.QueryEscape(e.srv.URL)
-	resp, err = http.Get(back) //nolint:noctx // a test's browser
+	resp, err = ownClient.Get(back) //nolint:noctx // a test's browser
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1334,7 +1334,7 @@ func TestTheBrowserIsSentToAOneShotAddress(t *testing.T) { //nolint:paralleltest
 	launch = func(_ context.Context, name, target string) error {
 		argv = []string{name, target}
 		go func() {
-			if resp, err := http.Get(target); err == nil { //nolint:noctx // a test's browser
+			if resp, err := ownClient.Get(target); err == nil { //nolint:noctx // a test's browser
 				_ = resp.Body.Close()
 			}
 		}()
@@ -1369,7 +1369,7 @@ func TestTheOneShotAddressOpenedTwiceEndsTheSignIn(t *testing.T) { //nolint:para
 	was := launch
 	launch = func(_ context.Context, _, target string) error {
 		go func() {
-			noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			noFollow := &http.Client{Transport: ownTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			}}
 			for range 2 {
@@ -1679,14 +1679,14 @@ func TestOnlyAGetWithTheKeySpendsTheAddress(t *testing.T) { //nolint:paralleltes
 			for _, probe := range []*http.Request{
 				mustRequest(http.MethodHead, target), mustRequest(http.MethodGet, wrong.String()),
 			} {
-				noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+				noFollow := &http.Client{Transport: ownTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
 					return http.ErrUseLastResponse
 				}}
 				if resp, err := noFollow.Do(probe); err == nil {
 					_ = resp.Body.Close()
 				}
 			}
-			if resp, err := http.Get(target); err == nil { //nolint:noctx // a test's browser
+			if resp, err := ownClient.Get(target); err == nil { //nolint:noctx // a test's browser
 				_ = resp.Body.Close()
 			}
 		}()
@@ -1893,7 +1893,7 @@ func TestAnAddressOpenedAgainAfterTheCodeEndsTheGrant(t *testing.T) {
 		t.Fatalf("login printed no address: %s", out)
 	}
 	target := openStart(t, start)
-	resp, err := http.Get(target) //nolint:noctx // a test's browser, through the edge back to the command
+	resp, err := ownClient.Get(target) //nolint:noctx // a test's browser, through the edge back to the command
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1905,7 +1905,7 @@ func TestAnAddressOpenedAgainAfterTheCodeEndsTheGrant(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the command never exchanged its code")
 	}
-	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+	noFollow := &http.Client{Transport: ownTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	again, err := noFollow.Get(start) //nolint:noctx // a test's other opener

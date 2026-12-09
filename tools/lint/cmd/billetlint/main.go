@@ -16,6 +16,7 @@ package main
 import (
 	"golang.org/x/tools/go/analysis/multichecker"
 
+	"github.com/junioryono/billet/tools/lint/analyzer/defaulthttp"
 	"github.com/junioryono/billet/tools/lint/analyzer/forksafe"
 	"github.com/junioryono/billet/tools/lint/analyzer/parallelshared"
 	"github.com/junioryono/billet/tools/lint/analyzer/rawsql"
@@ -23,6 +24,7 @@ import (
 
 func main() {
 	multichecker.Main(
+		defaulthttp.Analyzer,
 		forksafe.Analyzer,
 		parallelshared.Analyzer,
 		rawsql.Analyzer,
