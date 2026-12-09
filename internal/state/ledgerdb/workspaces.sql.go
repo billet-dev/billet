@@ -1652,24 +1652,32 @@ func (q *Queries) RecordWorkspaceDispatch(ctx context.Context, arg RecordWorkspa
 }
 
 const recoverWorkspace = `-- name: RecoverWorkspace :execrows
-UPDATE workspaces SET golden_id = $1, recovered_at = $2
- WHERE id = $3 AND epoch = $4 AND state = 'needs_recovery'
+UPDATE workspaces SET golden_id = $1, recovered_at = $2, conversation = $3,
+       conversation_resumed = $4, conversation_home = $5
+ WHERE id = $6 AND epoch = $7 AND state = 'needs_recovery'
 `
 
 type RecoverWorkspaceParams struct {
-	GoldenID    string
-	RecoveredAt string
-	ID          string
-	Epoch       int64
+	GoldenID            string
+	RecoveredAt         string
+	Conversation        string
+	ConversationResumed int64
+	ConversationHome    string
+	ID                  string
+	Epoch               int64
 }
 
-// A recovery begun (#1688): the golden its start restores and when it was begun, written only on
-// the row its writer read and only while it needs recovery, in the transaction that moves it to
-// creating, which moves its epoch.
+// A recovery begun (#1688): the golden its start restores, when it was begun, and the conversation
+// its agent starts on (its own, or a new one billet chose, neither resumed nor kept anywhere yet),
+// written only on the row its writer read and only while it needs recovery, in the transaction
+// that moves it to creating, which moves its epoch.
 func (q *Queries) RecoverWorkspace(ctx context.Context, arg RecoverWorkspaceParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recoverWorkspace,
 		arg.GoldenID,
 		arg.RecoveredAt,
+		arg.Conversation,
+		arg.ConversationResumed,
+		arg.ConversationHome,
 		arg.ID,
 		arg.Epoch,
 	)

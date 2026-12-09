@@ -125,6 +125,20 @@ func TestARecoveryStartsTheWorkspaceAgainOnItsOldCheckout(t *testing.T) {
 			ws.Volume)
 	}
 
+	// A CONVERSATION ITS HOME DID NOT SAFELY KEEP IS NEVER RESUMED NOR BEGUN AGAIN UNDER ITS ID: its
+	// recovery records a new one, kept nowhere yet, which its launch names.
+	if ws.Conversation != "" && (got.Conversation == ws.Conversation || got.Conversation == "" ||
+		got.ConversationHome != "" || got.ConversationResumed) {
+		t.Errorf("the recovery's conversation is %q (home %q, resumed %t), want a new one in place of %q",
+			got.Conversation, got.ConversationHome, got.ConversationResumed, ws.Conversation)
+	}
+
+	if sent := lastStart(t, wire, nodeapi.CommandWorkspaceLaunch); sent.AgentConversation != "" &&
+		(sent.AgentConversation != got.Conversation || sent.AgentResume) {
+		t.Errorf("the recovery's launch named conversation %q resuming %t, want %q begun", sent.AgentConversation,
+			sent.AgentResume, got.Conversation)
+	}
+
 	// ITS SUSPENSIONS ARE GIVEN UP: none is ever resumed.
 	for idx := range gens {
 		if gens[idx].State != workspace.GenerationInvalid && gens[idx].State != workspace.GenerationConsumed {
@@ -223,11 +237,11 @@ func TestARecoveryBeginsOnce(t *testing.T) {
 		t.Fatalf("Workspace: %v", err)
 	}
 
-	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, asked.GoldenID, ""); err != nil {
+	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, asked.GoldenID, "", false); err != nil {
 		t.Fatalf("BeginRecover: %v", err)
 	}
 
-	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, asked.GoldenID, ""); !errors.Is(err, alloc.ErrFenced) &&
+	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, asked.GoldenID, "", false); !errors.Is(err, alloc.ErrFenced) &&
 		!errors.Is(err, alloc.ErrWorkspaceRefused) {
 		t.Fatalf("a second BeginRecover: %v, want fenced or refused", err)
 	}

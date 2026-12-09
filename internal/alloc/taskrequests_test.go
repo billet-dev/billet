@@ -228,7 +228,7 @@ func TestAConfirmRidesAnUnsentFirstLaunchAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, err := a.BeginRecover(t.Context(), ws.ID, asked.Epoch, golden, ""); err != nil {
+			if _, err := a.BeginRecover(t.Context(), ws.ID, asked.Epoch, golden, "", false); err != nil {
 				t.Fatal(err)
 			}
 

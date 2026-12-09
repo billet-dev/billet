@@ -114,7 +114,7 @@ func TestARecoveryIsBegunOnlyOnItsProof(t *testing.T) {
 	ctx := t.Context()
 	_, a, _, ws := recoveryNeeded(t, nodeapi.VersionDiscardKeepVolume)
 
-	if _, err := a.BeginRecover(ctx, ws.ID, ws.Epoch, ws.GoldenID, ""); !errors.Is(err, alloc.ErrWorkspaceRefused) ||
+	if _, err := a.BeginRecover(ctx, ws.ID, ws.Epoch, ws.GoldenID, "", false); !errors.Is(err, alloc.ErrWorkspaceRefused) ||
 		!strings.Contains(err.Error(), "with no recovery outstanding") {
 		t.Errorf("a begin with no recovery asked: %v, want refused for that", err)
 	}
@@ -141,7 +141,7 @@ func TestARecoveryIsBegunOnlyOnItsProof(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := a2.BeginRecover(ctx, running.ID, asked.Epoch, asked.GoldenID, ""); !errors.Is(err,
+	if _, err := a2.BeginRecover(ctx, running.ID, asked.Epoch, asked.GoldenID, "", false); !errors.Is(err,
 		alloc.ErrWorkspaceRefused) || !strings.Contains(err.Error(), "is not proved gone") {
 		t.Errorf("a begin with its VMM still charged: %v, want refused for that", err)
 	}

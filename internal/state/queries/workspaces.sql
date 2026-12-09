@@ -178,10 +178,12 @@ UPDATE workspaces
    AND (request = '' OR (request = @request AND request_end_holders = @request_end_holders));
 
 -- name: RecoverWorkspace :execrows
--- A recovery begun (#1688): the golden its start restores and when it was begun, written only on
--- the row its writer read and only while it needs recovery, in the transaction that moves it to
--- creating, which moves its epoch.
-UPDATE workspaces SET golden_id = @golden_id, recovered_at = @recovered_at
+-- A recovery begun (#1688): the golden its start restores, when it was begun, and the conversation
+-- its agent starts on (its own, or a new one billet chose, neither resumed nor kept anywhere yet),
+-- written only on the row its writer read and only while it needs recovery, in the transaction
+-- that moves it to creating, which moves its epoch.
+UPDATE workspaces SET golden_id = @golden_id, recovered_at = @recovered_at, conversation = @conversation,
+       conversation_resumed = @conversation_resumed, conversation_home = @conversation_home
  WHERE id = @id AND epoch = @epoch AND state = 'needs_recovery';
 
 -- name: SetWorkspaceSuspendHolders :execrows

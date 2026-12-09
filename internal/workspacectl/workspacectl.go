@@ -1259,7 +1259,8 @@ func (c *Requests) Resume(ctx context.Context, id, by string) error {
 // Recover records its owner's recovery of a workspace that needs recovery (#1688, ADR-017's
 // fallback) once its owner is proved, by the ids it recorded, still able to write: a recovery
 // starts it again, minting its guest a fresh repository token, as a resume does. A workspace from
-// before the ids were recorded cannot be proved, and an operator recovers it.
+// before the ids were recorded cannot be proved, and an operator recovers it, from the base golden
+// alone, since none of its repository's can be told its own.
 func (c *Requests) Recover(ctx context.Context, id, by string) error {
 	if c.cfg == nil {
 		return ErrNotConfigured

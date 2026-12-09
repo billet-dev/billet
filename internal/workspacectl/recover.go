@@ -79,13 +79,16 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		baseImage = c.cfg.BaseImage
 	}
 
-	_, err = c.alloc.BeginRecover(ctx, ws.ID, ws.Epoch, golden.ID, baseImage)
+	_, err = c.alloc.BeginRecover(ctx, ws.ID, ws.Epoch, golden.ID, baseImage, c.recoveryResumes(ws))
 
 	switch {
 	case err == nil:
 		c.forgetRecoveryDiscarded(ws.ID)
 
 		return nil
+	case errors.Is(err, alloc.ErrGoldenStale):
+		// A GOLDEN NO HOST CAN RESTORE ANY MORE is rebuilt, never waited for.
+		return c.refuseRecovery(ctx, ws, err.Error())
 	case errors.Is(err, alloc.ErrNoCapacity):
 		// ROOM IS WAITED FOR, and said each pass.
 		c.log.Warn("a workspace's recovery waits for room", "workspace", ws.ID, "golden", golden.ID, "error", err)

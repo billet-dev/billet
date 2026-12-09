@@ -7,11 +7,11 @@ import (
 	"github.com/junioryono/billet/internal/workspace"
 )
 
-// A RECOVERY'S AGENT RESUMES THE CONVERSATION ITS OWNER'S HOME KEPT ONLY WHERE THE DEPLOYMENT STILL
-// GIVES THAT HOME AND ITS LAST STOP SETTLED IT (#1688): otherwise it is named no conversation, never
-// one begun again over the one the home holds; one kept on the system disk the recovery gave up is
-// begun again under its id; and a first start is named its own, resumed only where its create
-// resumed it.
+// A RECOVERY RESUMES THE CONVERSATION ITS OWNER'S HOME KEPT ONLY WHERE THE DEPLOYMENT STILL GIVES THAT
+// HOME AND ITS LAST STOP SETTLED IT (#1688): recoveryResumes is the controller's decision before the
+// recovery is begun, and resumesConversation what its start then does with the conversation the
+// recovery recorded, a new one kept nowhere where it decided not to resume; a first start resumes
+// only where its create resumed.
 func TestARecoveryResumesOnlyAConversationItsHomeSafelyKept(t *testing.T) {
 	t.Parallel()
 
@@ -25,22 +25,26 @@ func TestARecoveryResumesOnlyAConversationItsHomeSafelyKept(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		ws      workspace.Workspace
-		named   string
-		resumes bool
+		ws              workspace.Workspace
+		recoveryResumes bool
+		resumes         bool
 	}{
-		"kept in its home, settled":        {ws: recovering(here, ""), named: "conv", resumes: true},
-		"kept in its home, left unsettled": {ws: recovering(here, "the guest did not answer"), named: ""},
-		"kept in a home no longer given":   {ws: recovering("efs:us-east-1/fs-1", ""), named: ""},
-		"kept on the disk it gave up":      {ws: recovering("", ""), named: "conv"},
+		"kept in its home, settled": {ws: recovering(here, ""), recoveryResumes: true, resumes: true},
+		// DECIDED NOT TO RESUME, which its recovery then records as a new conversation, kept nowhere yet
+		// (alloc.BeginRecover): its start resumes nothing.
+		"kept in its home, left unsettled": {ws: recovering(here, "the guest did not answer"), resumes: true},
+		"its recovery's new conversation":  {ws: recovering("", "the guest did not answer")},
+		"kept in a home no longer given":   {ws: recovering("efs:us-east-1/fs-1", "")},
+		"kept on the disk it gave up":      {ws: recovering("", "")},
 		"a first start": {ws: workspace.Workspace{State: workspace.StateCreating, Conversation: "conv",
-			ConversationHome: here}, named: "conv"},
+			ConversationHome: here}, recoveryResumes: true},
 		"a first start that resumes": {ws: workspace.Workspace{State: workspace.StateCreating, Conversation: "conv",
-			ConversationResumed: true}, named: "conv", resumes: true},
+			ConversationResumed: true}, resumes: true},
 	} {
-		if got, resumes := c.startConversation(tc.ws), c.resumesConversation(tc.ws); got != tc.named ||
+		if got, resumes := c.recoveryResumes(tc.ws), c.resumesConversation(tc.ws); got != tc.recoveryResumes ||
 			resumes != tc.resumes {
-			t.Errorf("%s: names %q resuming %t, want %q resuming %t", name, got, resumes, tc.named, tc.resumes)
+			t.Errorf("%s: a recovery resumes %t and the start resumes %t, want %t and %t", name, got, resumes,
+				tc.recoveryResumes, tc.resumes)
 		}
 	}
 }

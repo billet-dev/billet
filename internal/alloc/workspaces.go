@@ -1819,9 +1819,9 @@ func (a *Allocator) RefuseRecover(ctx context.Context, id string, epoch int64, w
 // host of the store its checkout is in, the checkout's holder moves to it, and the workspace is
 // creating again, recorded as a recovery, so its start restores golden and attaches its old
 // checkout. Its process memory, its old system disk and its suspensions are given up.
-func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, goldenID, baseImage string) (
-	workspace.Compute, error,
-) {
+func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, goldenID, baseImage string,
+	resumes bool,
+) (workspace.Compute, error) {
 	var compute workspace.Compute
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -1874,7 +1874,8 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 			return fmt.Errorf("%w: workspace %s never had a compute, so its checkout is in no store",
 				ErrWorkspaceRefused, ws.ID)
 		case golden.State != workspace.GoldenPublished:
-			return fmt.Errorf("%w: golden %s is %s, not published", ErrWorkspaceRefused, golden.ID, golden.State)
+			// A GOLDEN REPLACED SINCE ITS CALLER CHOSE IT is chosen again, never a refusal.
+			return fmt.Errorf("%w: golden %s is %s, not published", ErrFenced, golden.ID, golden.State)
 		case golden.StoreID != store:
 			return fmt.Errorf("%w: golden %s is in store %s, and workspace %s's checkout is in %s",
 				ErrWorkspaceRefused, golden.ID, golden.StoreID, ws.ID, store)
@@ -1932,8 +1933,22 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 
 		now := ts(a.now())
 
+		// ITS AGENT STARTS ON A CONVERSATION BILLET RECORDS: the one its home kept, where its caller
+		// says it may resume it, or a new one of billet's choosing, so a conversation its home may
+		// hold torn is never begun again under its id, and its agent's state, its tasks and its
+		// restarts all name the one it runs.
+		conversation, resumed, home := ws.Conversation, boolInt(ws.ConversationResumed), ws.ConversationHome
+		if !resumes {
+			if conversation, err = workspace.NewConversation(); err != nil {
+				return err
+			}
+
+			resumed, home = 0, ""
+		}
+
 		written, err := q.RecoverWorkspace(ctx, ledgerdb.RecoverWorkspaceParams{
-			ID: ws.ID, Epoch: ws.Epoch, GoldenID: golden.ID, RecoveredAt: now,
+			ID: ws.ID, Epoch: ws.Epoch, GoldenID: golden.ID, RecoveredAt: now, Conversation: conversation,
+			ConversationResumed: resumed, ConversationHome: home,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: record workspace %s's recovery: %w", ws.ID, err)
