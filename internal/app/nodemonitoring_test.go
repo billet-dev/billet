@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"log/slog"
 	"math"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -656,5 +657,38 @@ func TestANodesProviderKeepsItsScratchUnderItsStateDirectory(t *testing.T) {
 		if makesNone != (stateDir == "") {
 			t.Errorf("a node with state directory %q makes no scratch: %t (%v)", stateDir, makesNone, ready)
 		}
+	}
+}
+
+// A NODE WITH A CACHE TELLS ITS PROVIDER WHERE THE GUEST SERVICE LISTENS (#939), which a
+// runner's fork reaches through its namespace's forwarder; a node without one, or whose
+// listen address does not read, tells it nothing.
+func TestTheNodeTellsItsProviderWhereTheGuestServiceListens(t *testing.T) {
+	t.Parallel()
+
+	withCache := func(listen string) *config.Config {
+		return &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker,
+			Cache: &config.NodeCacheConfig{Listen: listen}}}
+	}
+	without := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker}}
+
+	listen, ok := guestServiceOf(withCache("172.20.0.1:7718"))
+	if !ok || listen != netip.MustParseAddrPort("172.20.0.1:7718") {
+		t.Errorf("guestServiceOf = %v, %v, want node.cache.listen", listen, ok)
+	}
+
+	for name, cfg := range map[string]*config.Config{
+		"no cache":         without,
+		"an unread listen": withCache("gateway:7718"),
+	} {
+		if listen, ok := guestServiceOf(cfg); ok {
+			t.Errorf("%s: guestServiceOf = %v, want none", name, listen)
+		}
+	}
+
+	// AND THE OPTIONS CARRY IT: one more than a node with no cache's.
+	got, want := len(FirecrackerOptions(withCache("172.20.0.1:7718"))), len(FirecrackerOptions(without))+1
+	if got != want {
+		t.Errorf("a node with a cache has %d provider options, want %d", got, want)
 	}
 }

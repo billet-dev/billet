@@ -100,7 +100,7 @@ func (p *Provider) askCheckoutServiceFor(ctx context.Context, instance string,
 		return nil, fmt.Errorf("firecracker: read what %s was allocated: %w", instance, err)
 	}
 
-	if res.Workspace == nil || res.Browser != "" {
+	if !res.workspacesOwn() {
 		return nil, fmt.Errorf("firecracker: %w: %s", provider.ErrNotWorkspace, instance)
 	}
 
@@ -550,7 +550,7 @@ func (p *Provider) askFrozen(ctx context.Context, j jail) (io.ReadWriteCloser, t
 			provider.ErrCheckoutUnread, err)
 	}
 
-	if res.Workspace == nil || res.Browser != "" {
+	if !res.workspacesOwn() {
 		return nil, time.Time{}, fmt.Errorf("firecracker: %s: %w: it is no workspace's microVM", j.id,
 			provider.ErrCheckoutUnread)
 	}

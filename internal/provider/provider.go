@@ -239,6 +239,11 @@ type Spec struct {
 	Workspace *WorkspaceSpec
 	// Browser is the session a WorkloadBrowser spec's VMM runs, and nil for any other.
 	Browser *BrowserSpec
+	// Forked asks a WorkloadJob spec's restore from a golden to run its fork in a network
+	// namespace of its own (#939), its caches attached before its release: every fork of one
+	// golden resumes holding the golden's address. Meaningless to a cold launch, and refused
+	// with any other workload.
+	Forked bool
 
 	// JITConfig is the single-use runner registration.
 	//

@@ -136,7 +136,7 @@ func (p *Provider) TakeView(ctx context.Context, instance, workspace, view strin
 	}
 
 	switch {
-	case res.Workspace == nil || res.Browser != "":
+	case !res.workspacesOwn():
 		return "", fmt.Errorf("firecracker: %w: %s", provider.ErrNotWorkspace, instance)
 	case res.Workspace.WorkspaceID != workspace || res.Checkout != workspaceVolumePrefix+workspace:
 		// THE VMM THE COMMAND NAMES IS THE WORKSPACE'S, by the host's record, and its checkout
