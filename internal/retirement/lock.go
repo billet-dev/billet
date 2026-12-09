@@ -104,7 +104,8 @@ func Acquire(ctx context.Context, opts AcquireOptions) (*Hold, error) {
 
 // FlockUnder takes LOCK_EX on f, retrying LOCK_NB every poll until ctx ends,
 // since flock(2) itself has no deadline. The timer is stopped on every exit so
-// a short poll leaks nothing.
+// a short poll leaks nothing. A wait that ends names who locked the file, which
+// takes up to lockerWait past the deadline (#1776), a one-attempt wait included.
 func FlockUnder(ctx context.Context, f *os.File, poll time.Duration) error {
 	if poll <= 0 {
 		poll = 50 * time.Millisecond
@@ -125,7 +126,9 @@ func FlockUnder(ctx context.Context, f *os.File, poll time.Duration) error {
 
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("held by another billet and the wait for it ended: %w", ctx.Err())
+			// WHO LOCKED IT IS SAID (#1776): a wait that ends names the process that took
+			// the lock, so a polling loop is told from a transaction or a backup.
+			return fmt.Errorf("held: locked by %s, and the wait for it ended: %w", lockHolder(f), ctx.Err())
 		case <-timer.C:
 			timer.Reset(poll)
 		}
