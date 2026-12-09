@@ -3,6 +3,7 @@ package firecracker
 import (
 	"errors"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/junioryono/billet/internal/provider"
@@ -37,4 +38,105 @@ func TestASuspensionOfAnEndedVMMIsRefusedUntouched(t *testing.T) {
 	if states := vmm.since(); len(states) != 0 {
 		t.Errorf("an ended VMM was moved: %q", states)
 	}
+}
+
+// A SUSPENSION WHOSE VMM ENDED BEFORE ITS RECORD IS UNDONE OF ITS STORAGE ALONE, SAYING SO (#1800):
+// its scratch, sealed files and snapshots are removed, nothing is asked of its VMM or its guest, and
+// the abort says its VMM ended, rather than a suspend failing for ever on a socket nothing answers.
+func TestASuspensionWhoseVMMEndedBeforeItsRecordIsUndoneOfItsStorage(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, host, mounts := suspendTestHarness(t)
+
+	// ITS FIRST UNDO CANNOT FIND ITS VMM, so the suspension stays recorded, its scratch kept.
+	h.p.scratchMounted = func(string, string, string) error { return errors.New("another filesystem") }
+
+	var asked int
+
+	h.p.vmmProcess = func(jail) (int, error) {
+		asked++
+		if asked > 1 {
+			return 0, errors.New("its process could not be read")
+		}
+
+		return theVMMPID, nil
+	}
+
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("the first undo = %v, want could-not-tell", err)
+	}
+
+	if res, err := resourcesOf(h.p.jailFor(theInstance)); err != nil || res.Scratch == nil || res.Suspend == nil {
+		t.Fatalf("the first undo left %+v, %v; want the suspension and its scratch recorded", res, err)
+	}
+
+	// THEN ITS VMM ENDS: its cgroup empties.
+	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupEmpty, nil }
+
+	guestBefore, mountsBefore, vmmBefore := len(guest.asked()), len(mounts.asked()), len(vmm.since())
+
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || !errors.Is(err, provider.ErrSuspendVMMEnded) {
+		t.Fatalf("a suspension asked again after its VMM ended = %v, want aborted for its VMM's end", err)
+	}
+
+	if host.index(dmsetupBinary, "remove", "--retry", scratchMapperPrefix+theLease) < 0 {
+		t.Error("the scratch of an ended VMM was not removed")
+	}
+
+	if got := guest.asked(); len(got) != guestBefore {
+		t.Errorf("the guest of an ended VMM was asked %q", got[guestBefore:])
+	}
+
+	if got := mounts.asked(); len(got) != mountsBefore {
+		t.Errorf("an ended VMM's namespace was asked %q", got[mountsBefore:])
+	}
+
+	if got := vmm.since(); len(got) != vmmBefore {
+		t.Errorf("an ended VMM was moved: %q", got[vmmBefore:])
+	}
+
+	assertUndone(t, h)
+}
+
+// A PAUSE WHOSE ANSWER WAS LOST ON A VMM THAT THEN ENDED IS UNDONE IN ONE ASK (#1800): an ended VMM
+// lands no pause, so nothing is kept to undo again, and the abort says its VMM ended.
+func TestALostPauseOfAVMMThatEndedIsUndoneAtOnce(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, _, _ := suspendTestHarness(t)
+
+	vmm.v.mu.Lock()
+	vmm.v.dropPauseAnswer = true
+	vmm.v.mu.Unlock()
+
+	// ITS CGROUP EMPTIES ONCE ITS PAUSE WAS ASKED: a VMM that died under it.
+	h.p.cgroupStateFn = func(jail) (cgroupState, error) {
+		if len(vmm.since()) > 0 {
+			return cgroupEmpty, nil
+		}
+
+		return cgroupPopulated, nil
+	}
+
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || !errors.Is(err, provider.ErrSuspendVMMEnded) {
+		t.Fatalf("a lost pause of a VMM that ended = %v, want aborted for its VMM's end at once", err)
+	}
+
+	if states := vmm.since(); slices.Contains(states, "Resumed") {
+		t.Errorf("an ended VMM was resumed: %q", states)
+	}
+
+	if asked := guest.asked(); len(asked) != 1 {
+		t.Errorf("the guest of an ended VMM was asked %q, want its suspend alone", asked)
+	}
+
+	assertUndone(t, h)
 }
