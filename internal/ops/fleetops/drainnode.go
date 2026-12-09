@@ -40,6 +40,12 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 		return err
 	}
 
+	// A CORDON ASKED AGAIN KEEPS THE FIRST, and says whose it is.
+	if kept, err := a.NodeDrainState(ctx, node); err == nil && kept.CordonActor != Actor(env) {
+		fmt.Fprintf(env.Stdout, "%s was already cordoned by %s at %s; that cordon stands.\n", node,
+			kept.CordonActor, kept.CordonedAt)
+	}
+
 	fmt.Fprintf(env.Stdout, "Cordoned %s: nothing new is placed on it until `billet resume --node %s`, "+
 		"whatever its process does. Nothing running on it was stopped.\n", node, node)
 
@@ -182,7 +188,12 @@ func PrintCordoned(ctx context.Context, env cli.Env, a *alloc.Allocator) {
 	}
 
 	for _, c := range cordoned {
-		fmt.Fprintf(env.Stdout, "cordoned: %s since %s by %s; nothing new is placed on it until `billet resume "+
-			"--node %s`\n", c.Name, c.CordonedAt, c.CordonActor, c.Name)
+		contact := ""
+		if !c.Live {
+			contact = " (not in contact, so it cannot be proved drained)"
+		}
+
+		fmt.Fprintf(env.Stdout, "cordoned: %s since %s by %s%s; nothing new is placed on it until `billet resume "+
+			"--node %s`\n", c.Name, c.CordonedAt, c.CordonActor, contact, c.Name)
 	}
 }

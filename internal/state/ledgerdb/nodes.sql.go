@@ -132,10 +132,11 @@ func (q *Queries) CountOutstandingLeasesOnNode(ctx context.Context, node string)
 
 const decommissionNode = `-- name: DecommissionNode :exec
 UPDATE nodes
-   SET decommissioned_at = $1, decommission_proven = $2,
+   SET decommissioned_at = $1,
+       decommission_proven = CAST($2 AS BIGINT),
        decommission_actor = $3, drained = 1, live = 0,
-       cordoned_at  = CASE WHEN $2 = 1 THEN '' ELSE cordoned_at END,
-       cordon_actor = CASE WHEN $2 = 1 THEN '' ELSE cordon_actor END
+       cordoned_at  = CASE WHEN CAST($2 AS BIGINT) = 1 THEN '' ELSE cordoned_at END,
+       cordon_actor = CASE WHEN CAST($2 AS BIGINT) = 1 THEN '' ELSE cordon_actor END
  WHERE name = $4
 `
 
@@ -154,7 +155,9 @@ type DecommissionNodeParams struct {
 // placement queries and the floor arithmetic already read. A cordon goes with a
 // PROVED decommission's membership (#1673), a host that registers again afterwards a new
 // member; a forced one keeps it, so a host only briefly unreachable is not placed on again
-// without the operator's `billet resume --node`.
+// without the operator's `billet resume --node`. The parameter is CAST to the column's
+// type at every use: PostgreSQL deduces one type for a parameter, and a bare `= 1` beside
+// the assignment deduced another ("inconsistent types deduced for parameter", 42P08).
 func (q *Queries) DecommissionNode(ctx context.Context, arg DecommissionNodeParams) error {
 	_, err := q.db.ExecContext(ctx, decommissionNode,
 		arg.DecommissionedAt,

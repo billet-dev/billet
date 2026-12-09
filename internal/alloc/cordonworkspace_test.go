@@ -143,3 +143,46 @@ func TestACordonedPoolHostIsNotIdleForTheShrink(t *testing.T) {
 		t.Error("the shrink asked for a cordoned host's release")
 	}
 }
+
+// A RESUME PUTS A HOST BACK INTO PLACEMENT ONLY WHEN NOTHING ELSE KEEPS IT OUT (#1673): a pool
+// host whose release is asked for stays out, as its next registration would keep it.
+func TestAResumeLeavesAPoolHostWhoseReleaseIsAskedOutOfPlacement(t *testing.T) {
+	now := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	a := poolAllocator(t, &now)
+	ctx := t.Context()
+	node := joinedPoolNode(t, a)
+
+	drained := func() int64 {
+		t.Helper()
+		var out int64
+		if err := a.db.View(ctx, func(q querier) error {
+			return q.QueryRowContext(ctx, `SELECT drained FROM nodes WHERE name = $1`, node).Scan(&out)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	if err := a.CordonNode(ctx, node, "ops@example"); err != nil {
+		t.Fatal(err)
+	}
+	if cleared, err := a.UncordonNode(ctx, node); err != nil || !cleared {
+		t.Fatalf("UncordonNode: %v, %v", cleared, err)
+	}
+	if got := drained(); got != 0 {
+		t.Fatalf("a resumed pool host with no release asked reads drained %d, want back in placement", got)
+	}
+
+	if err := a.CordonNode(ctx, node, "ops@example"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.RequestPoolRelease(ctx, "pa", "retire it"); err != nil {
+		t.Fatalf("RequestPoolRelease: %v", err)
+	}
+	if cleared, err := a.UncordonNode(ctx, node); err != nil || !cleared {
+		t.Fatalf("UncordonNode: %v, %v", cleared, err)
+	}
+	if got := drained(); got != 1 {
+		t.Errorf("a resumed pool host whose release is asked reads drained %d, want still out of placement", got)
+	}
+}

@@ -111,12 +111,15 @@ SELECT CAST((SELECT COUNT(*) FROM leases
 -- placement queries and the floor arithmetic already read. A cordon goes with a
 -- PROVED decommission's membership (#1673), a host that registers again afterwards a new
 -- member; a forced one keeps it, so a host only briefly unreachable is not placed on again
--- without the operator's `billet resume --node`.
+-- without the operator's `billet resume --node`. The parameter is CAST to the column's
+-- type at every use: PostgreSQL deduces one type for a parameter, and a bare `= 1` beside
+-- the assignment deduced another ("inconsistent types deduced for parameter", 42P08).
 UPDATE nodes
-   SET decommissioned_at = @decommissioned_at, decommission_proven = @decommission_proven,
+   SET decommissioned_at = @decommissioned_at,
+       decommission_proven = CAST(@decommission_proven AS BIGINT),
        decommission_actor = @decommission_actor, drained = 1, live = 0,
-       cordoned_at  = CASE WHEN @decommission_proven = 1 THEN '' ELSE cordoned_at END,
-       cordon_actor = CASE WHEN @decommission_proven = 1 THEN '' ELSE cordon_actor END
+       cordoned_at  = CASE WHEN CAST(@decommission_proven AS BIGINT) = 1 THEN '' ELSE cordoned_at END,
+       cordon_actor = CASE WHEN CAST(@decommission_proven AS BIGINT) = 1 THEN '' ELSE cordon_actor END
  WHERE name = @name;
 
 -- name: ListPlaceableNodes :many
