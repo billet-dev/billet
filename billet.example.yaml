@@ -1028,8 +1028,9 @@ node:
     # root's volume rather than the volume: Firecracker writes a root through the
     # host's page cache, whose writeback sends the pool 4 KiB writes it copies a
     # whole 64 KiB block from the origin for; the loop merges them into whole
-    # blocks first (#1498). Off by default, and refused until the host keeps
-    # its LVM and md from scanning what a guest writes to its root (#1719).
+    # blocks first (#1498). Off by default; on, the node makes loops only while
+    # the host's guest-disks udev rules are proved the ones it ships (#1719),
+    # handing guests their volumes and saying why when they are not.
     #
     # root_pool:
     #   metadata: /dev/disk/by-partlabel/billet-thin-metadata
