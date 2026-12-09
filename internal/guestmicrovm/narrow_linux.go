@@ -91,6 +91,34 @@ func NamespacedAttr(self, to Account) (*syscall.SysProcAttr, error) {
 	}, nil
 }
 
+// parseIDMap reads a user namespace's uid_map or gid_map: each line exactly three numbers of
+// 32 bits, inside, outside and how many.
+func parseIDMap(raw string) ([][3]uint64, error) {
+	var got [][3]uint64
+
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			return nil, fmt.Errorf("a line %q", line)
+		}
+
+		var m [3]uint64
+
+		for i := range f {
+			n, err := strconv.ParseUint(f[i], 10, 32)
+			if err != nil {
+				return nil, fmt.Errorf("a line %q", line)
+			}
+
+			m[i] = n
+		}
+
+		got = append(got, m)
+	}
+
+	return got, nil
+}
+
 // inNamespaceOf answers whether this process's user namespace maps exactly cred's and its
 // Switch's accounts and groups, each to itself, and nothing else.
 func inNamespaceOf(cred Credential) error {
@@ -103,23 +131,9 @@ func inNamespaceOf(cred Credential) error {
 			return fmt.Errorf("%w: %s: %w", ErrNarrowRefused, file, err)
 		}
 
-		var got [][3]uint64
-
-		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-			f := strings.Fields(line)
-			if len(f) != 3 {
-				return fmt.Errorf("%w: %s holds %q", ErrNarrowRefused, file, line)
-			}
-
-			var m [3]uint64
-
-			for i := range f {
-				if m[i], err = strconv.ParseUint(f[i], 10, 32); err != nil {
-					return fmt.Errorf("%w: %s holds %q", ErrNarrowRefused, file, line)
-				}
-			}
-
-			got = append(got, m)
+		got, err := parseIDMap(string(raw))
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrNarrowRefused, file, err)
 		}
 
 		want := [][3]uint64{{uint64(ids[0]), uint64(ids[0]), 1}, {uint64(ids[1]), uint64(ids[1]), 1}}

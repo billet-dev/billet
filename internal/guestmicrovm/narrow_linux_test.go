@@ -911,3 +911,20 @@ func TestShedForChildrenFailsClosedUnderCgo(t *testing.T) {
 		t.Errorf("%v, want ENOTSUP", err)
 	}
 }
+
+// A NAMESPACE'S MAP IS READ AS THREE NUMBERS A LINE, and anything else refused rather than
+// read short or long.
+func TestAnIDMapIsThreeNumbersALine(t *testing.T) {
+	t.Parallel()
+
+	got, err := parseIDMap("     65530      65530          1\n     65532      65532          1\n")
+	if err != nil || !slices.Equal(got, [][3]uint64{{65530, 65530, 1}, {65532, 65532, 1}}) {
+		t.Errorf("%v, %v", got, err)
+	}
+
+	for _, raw := range []string{"0 0", "0 0 4294967295 7", "0 0 x", "0 0 4294967296", "", "1 1 1\n2 2"} {
+		if got, err := parseIDMap(raw); err == nil {
+			t.Errorf("%q read as %v", raw, got)
+		}
+	}
+}
