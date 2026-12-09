@@ -98,8 +98,9 @@ func attach(t *testing.T, backing, want string) string {
 
 	loop := strings.TrimSpace(run(t, "losetup", "--find", "--show", backing))
 	t.Cleanup(func() {
-		if got, bound, err := Backing(loop); err == nil && bound && got == want {
-			cleanup(t, "losetup", "-d", loop)
+		if _, err := DetachIfOver(loop, want); err != nil && !errors.Is(err, os.ErrNotExist) &&
+			!errors.Is(err, ErrSettling) {
+			t.Errorf("cleanup: %v", err)
 		}
 	})
 

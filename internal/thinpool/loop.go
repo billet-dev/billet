@@ -222,7 +222,7 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 		// left attached, while one whose read could not tell is let go of by nothing here,
 		// since its number may already be another launch's; the volume's listing finds it if
 		// it is the volume's.
-		if observed != "" {
+		if observed != "" && observed != loopdev.NoBacking {
 			if _, detachErr := p.detachOver(strings.TrimPrefix(loop, "/dev/"), observed); detachErr != nil {
 				err = errors.Join(err, fmt.Errorf("thinpool: detach %s: %w", loop, detachErr))
 			}
@@ -236,7 +236,8 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 
 // provedLoop answers nil when loop is a loop device whose backing is the device dev
 // (`MAJOR:MINOR`) and whose I/O is direct. A loop not proved is answered with the device its
-// read named it over, "" when the read named none or could not tell.
+// read named it over, "" when the read named none or could not tell, and loopdev.NoBacking for
+// a loop over a regular file, which is not let go of on that word alone.
 func (p *Pool) provedLoop(loop, dev string) (string, error) {
 	base := strings.TrimPrefix(loop, "/dev/")
 	if base == loop || !loopName(base) {

@@ -49,7 +49,6 @@ func (tr tree) deviceAt(dev, name, dir string) {
 	}
 }
 
-// slave records that upper is made of lower, as a dm or md device's slaves/ does.
 // loopStatus is a loop's backing device as the kernel's status answers it: the
 // device-mapper device its backing_file names, in either form the kernel prints
 // (`/dev/dm-<n>`, or `/dm-<n>` once the namespace that attached it ended), any other
@@ -71,6 +70,7 @@ func (tr tree) loopStatus(loop string) (string, bool, error) {
 	return "252:" + n, true, nil
 }
 
+// slave records that upper is made of lower, as a dm or md device's slaves/ does.
 func (tr tree) slave(upperDir, lower string) {
 	tr.t.Helper()
 	full := filepath.Join(tr.root, upperDir, "slaves", lower)

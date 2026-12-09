@@ -3,11 +3,14 @@
 package thinpool
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/junioryono/billet/internal/loopdev"
 )
 
 // A REAL LOOP ATTACHED IN A MOUNT NAMESPACE THAT HAS ENDED IS FOUND BY ITS BACKING DEVICE
@@ -55,8 +58,8 @@ func TestARealLoopFromAnEndedNamespaceIsFoundByItsBackingDevice(t *testing.T) {
 	// ONLY WHILE IT IS STILL THIS TEST'S: a number freed by the detach below may be another
 	// session's loop by the time the cleanup runs, on a shared host.
 	t.Cleanup(func() {
-		if backing, bound, err := kernelLoopBacking(loop); err == nil && bound && backing == dev {
-			cleanup(t, "losetup", "-d", "/dev/"+loop)
+		if _, err := loopdev.DetachIfOver("/dev/"+loop, dev); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Logf("cleanup: %v", err)
 		}
 	})
 

@@ -1,7 +1,6 @@
 // Package loopdev reads a loop device's backing from the kernel and lets go of a loop on the
-// descriptor that read it (#1837): the one LOOP_GET_STATUS64 and LOOP_CLR_FD billet issues, for
-// the root pool's direct loops (internal/thinpool) and a job's usage's block stack
-// (internal/usage). A leaf: the standard library and x/sys.
+// descriptor that read it (#1837), for the root pool's direct loops (internal/thinpool) and a
+// job's usage's block stack (internal/usage). A leaf: the standard library and x/sys.
 //
 // A LOOP IS NAMED BY ITS BACKING'S DEVICE NUMBER, NEVER ITS backing_file PATH, which the kernel
 // prints relative to whoever reads it: a loop attached in a mount namespace that has since ended
