@@ -375,6 +375,8 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		// A SNAPSHOT ALREADY VISIBLE KEEPS ITS DISK: a restore of it clones that disk,
 		// so only a publication that never reached its name is withdrawn.
 		if errors.Is(err, errPublishedNotDurable) {
+			p.recordPublished(j, res, disk, digest)
+
 			ev := published.evidence(digest)
 			if recorded {
 				ev.Components = &components
@@ -394,6 +396,8 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 
 		return provider.SnapshotEvidence{}, err
 	}
+
+	p.recordPublished(j, res, disk, digest)
 
 	ev := published.evidence(digest)
 	if recorded {

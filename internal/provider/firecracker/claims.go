@@ -651,11 +651,15 @@ type pushedToken struct {
 }
 
 // captureRecord is a capture's snapshot name and scope, as its command asked them, and the
-// barrier revision its guest said at its hold (zero for none said).
+// barrier revision its guest said at its hold (zero for none said); and, once it published, its
+// system disk and the digest of the record it published, which hold a replay to exactly those
+// bytes (empty where the capture ended before it could say them).
 type captureRecord struct {
 	Snapshot string `json:"snapshot"`
 	Scope    string `json:"scope"`
 	Revision int    `json:"revision,omitempty"`
+	Disk     string `json:"disk,omitempty"`
+	Record   string `json:"record,omitempty"`
 }
 
 // applicationRecord is the application a golden build's guest was started to bring up, by

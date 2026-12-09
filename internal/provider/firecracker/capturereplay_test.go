@@ -2,7 +2,10 @@ package firecracker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -161,9 +164,19 @@ func TestACaptureOfANameAnotherPublishedPausesNothing(t *testing.T) {
 	publish(t, h, "gold-1", 0o444)
 	_, vmm := h.launchGolden(t)
 
+	asked := asksSoFar(h)
+
 	if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); !errors.Is(err,
 		provider.ErrGoldenNotExpected) {
 		t.Fatalf("a capture of a name another published answered %v, want it refused as not this capture's", err)
+	}
+
+	if got := heldAsks(h, asked); len(got) != 0 {
+		t.Errorf("a capture of a name another published asked its guest %v", got)
+	}
+
+	if n := snapshotsAsked(vmm); n != 0 {
+		t.Errorf("a capture of a name another published snapshotted its guest %d times", n)
 	}
 
 	if vmm.currentState() == statePaused {
@@ -219,8 +232,19 @@ func TestAPausedBuildIsHeldOnlyOnceItsCapturePublished(t *testing.T) {
 
 	quietOnceCaptured(lost, lostVMM)
 
-	if got, err := lost.p.GoldenHold(t.Context(), theInstance); err == nil && got.State == provider.HoldHeld {
-		t.Fatalf("a paused build with nothing published was answered held: %+v", got)
+	lostAsked := asksSoFar(lost)
+
+	short, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	if got, err := lost.p.GoldenHold(short, theInstance); err == nil {
+		t.Fatalf("a paused build with nothing published was answered %+v, want could-not-tell", got)
+	}
+
+	// IT FELL THROUGH TO ASKING ITS GUEST, which a paused one answers nothing, rather than
+	// failing earlier for another reason.
+	if got := heldAsks(lost, lostAsked); !slices.Contains(got, "unanswered while paused "+theInstance) {
+		t.Errorf("the hold of a paused build with nothing published asked %v, want its guest asked", got)
 	}
 }
 
@@ -277,5 +301,197 @@ func TestAnApplicationsBuildAskedAgainAfterItPublishedIsReplayed(t *testing.T) {
 
 	if got := heldAsks(h, asked); len(got) != 0 {
 		t.Errorf("the hold and the captures asked again asked the paused guest %v", got)
+	}
+}
+
+// rewritePublished rewrites the compatibility record h's capture published as gold-1, changed by
+// edit, as bytes the capture's own encoding would have written; its fingerprint worked out again
+// after the edit unless keep says the edit set it.
+func rewritePublished(t *testing.T, h *harness, edit func(*compatibility), keep bool) {
+	t.Helper()
+
+	path := filepath.Join(h.p.snapshotsDir(), "gold-1", compatibilityFile)
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var record compatibility
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+
+	edit(&record)
+
+	if !keep {
+		record.Fingerprint = record.fingerprint()
+	}
+
+	encoded, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// forgetPublished takes out of h's build's jail what its capture published, as a capture whose
+// answer was lost before it could record it leaves it.
+func forgetPublished(t *testing.T, h *harness) {
+	t.Helper()
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil || res.Capture == nil || res.Capture.Record == "" {
+		t.Fatalf("the jail records %+v (%v), want what its capture published", res.Capture, err)
+	}
+
+	res.Capture.Disk, res.Capture.Record = "", ""
+
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A PUBLICATION IS REPLAYED ONLY BY WHAT BINDS IT TO THE BUILD, EACH ON ITS OWN (#1434): with what
+// the capture published recorded, the record is held to exactly those bytes, so a change to
+// anything in it refuses the replay; where the capture ended before it could record them, each of
+// the deployment, the build, the scope, a disk at a generation the build's captures named, the
+// guest's shape and image and a fingerprint its host fields give refuses it alone, never the record
+// held to itself, and a change to what none of them names is replayed.
+func TestACaptureIsReplayedOnlyByWhatBindsItToItsBuild(t *testing.T) {
+	t.Parallel()
+
+	other := func(c *compatibility) { c.StateDigest = "sha256:" + strings.Repeat("e", 64) }
+
+	for name, c := range map[string]struct {
+		edit      func(*compatibility)
+		keep      bool
+		recorded  bool
+		refusedAs string
+	}{
+		"recorded, any byte": {edit: other, recorded: true,
+			refusedAs: "not the record this build's capture published"},
+		"recorded, its disk": {edit: func(c *compatibility) { c.Disk += "x" }, recorded: true,
+			refusedAs: "not the record this build's capture published"},
+		"another deployment": {edit: func(c *compatibility) { c.Deployment = "another" },
+			refusedAs: "published by deployment"},
+		"another build": {edit: func(c *compatibility) { c.Builder = strings.Repeat("f", 32) },
+			refusedAs: "published from the build"},
+		"another scope": {edit: func(c *compatibility) { c.Scope = "repository:acme/other" },
+			refusedAs: "published for scope"},
+		"another golden's disk": {edit: func(c *compatibility) {
+			_, generation, _ := strings.Cut(c.Disk, "@")
+			c.Disk = goldenDiskPrefix + strings.Repeat("f", 32) + "@" + generation
+		}, refusedAs: "is not one this build's captures named"},
+		"a generation it never named": {edit: func(c *compatibility) {
+			golden, _, _ := strings.Cut(c.Disk, "@")
+			c.Disk = golden + "@g19990101000000"
+		}, refusedAs: "is not one this build's captures named"},
+		"another image": {edit: func(c *compatibility) { c.Image = "another@g1" },
+			refusedAs: "another guest than the build booted"},
+		"more vCPUs":  {edit: func(c *compatibility) { c.VCPUs++ }, refusedAs: "another guest than the build booted"},
+		"more memory": {edit: func(c *compatibility) { c.Memory *= 2 }, refusedAs: "another guest than the build booted"},
+		"more drives": {edit: func(c *compatibility) { c.DriveSlots++ }, refusedAs: "another guest than the build booted"},
+		"a lying fingerprint": {edit: func(c *compatibility) { c.Fingerprint = "sha256:" + strings.Repeat("0", 64) },
+			keep: true, refusedAs: "its fingerprint is not what its host fields give"},
+		"unrecorded, what nothing binds": {edit: other},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			_, vmm := h.launchGolden(t)
+
+			if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); err != nil {
+				t.Fatalf("Capture: %v", err)
+			}
+
+			if !c.recorded {
+				forgetPublished(t, h)
+			}
+
+			rewritePublished(t, h, c.edit, c.keep)
+			quietOnceCaptured(h, vmm)
+
+			asked := asksSoFar(h)
+
+			ctx, cancel := context.WithTimeout(t.Context(), replayWait)
+			defer cancel()
+
+			_, err := h.p.Capture(ctx, theInstance, "gold-1", theScope)
+
+			switch {
+			case c.refusedAs == "" && err != nil:
+				t.Fatalf("a change nothing binds refused the replay: %v", err)
+			case c.refusedAs != "" && (!errors.Is(err, provider.ErrGoldenNotExpected) ||
+				!strings.Contains(err.Error(), c.refusedAs)):
+				t.Fatalf("the replay answered %v, want it refused saying %q", err, c.refusedAs)
+			}
+
+			if got := heldAsks(h, asked); len(got) != 0 {
+				t.Errorf("the capture asked again asked its paused guest %v", got)
+			}
+		})
+	}
+}
+
+// A REPLAY THAT CANNOT SAY WHAT IT PUBLISHED SAYS SO (#1434): a store it cannot sync answers the
+// evidence as published and not yet durable, what the generation carries and the revision with
+// it, as a first capture does; a generation whose components cannot be read answers no evidence,
+// to be asked again, rather than a golden recorded as carrying nothing.
+func TestAReplayThatCannotSayWhatItPublishedSaysSo(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	_, vmm := h.launchGolden(t)
+
+	h.hold.mu.Lock()
+	h.hold.says = 7
+	h.hold.mu.Unlock()
+
+	h.disk.mu.Lock()
+	h.disk.components = []string{"claude-code"}
+	h.disk.mu.Unlock()
+
+	first, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	quietOnceCaptured(h, vmm)
+
+	ctx, cancel := context.WithTimeout(t.Context(), replayWait)
+	defer cancel()
+
+	h.p.syncDir = func(string) error { return errors.New("input/output error") }
+
+	again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope)
+	if !errors.Is(err, provider.ErrGoldenNotDurable) || !sameEvidence(first, again) {
+		t.Errorf("a replay whose store would not sync answered %+v, %v; want %+v as not yet durable", again, err,
+			first)
+	}
+
+	h.p.syncDir = func(string) error { return nil }
+
+	h.disk.mu.Lock()
+	h.disk.componentsErr = errors.New("ceph: rbd timed out")
+	h.disk.mu.Unlock()
+
+	if again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err == nil ||
+		!strings.Contains(err.Error(), "read what its generation carries") || again != (provider.SnapshotEvidence{}) {
+		t.Errorf("a replay whose components could not be read answered %+v, %v; want no evidence", again, err)
 	}
 }

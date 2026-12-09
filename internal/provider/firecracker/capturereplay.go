@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -35,6 +36,15 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 		found  bool
 		record captureRecord
 	)
+
+	// THE CAPTURE'S OWN WORDS for a build that is not there, before the jail is locked.
+	if _, there, err := p.findJail(id); err != nil || !there {
+		if err == nil {
+			err = fmt.Errorf("firecracker: there is no microVM %s to capture", id)
+		}
+
+		return provider.SnapshotEvidence{}, false, err
+	}
 
 	if err := p.withOwnJail(ctx, id, func(j jail) error {
 		res, err := resourcesOf(j)
@@ -96,6 +106,11 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 	return ev, true, nil
 }
 
+// pausedAskBound bounds the one VMM call a hold asks under the lease's lock, which a node's
+// launches, teardowns and List wait behind: a VMM that answers nothing in it is asked at its
+// hold as before.
+const pausedAskBound = 2 * time.Second
+
 // pausedPublished reports whether j's VMM is paused, by its own account, with what its jail
 // records a capture asking for published and binding to it (publishedCapture). A VMM that
 // does not answer, or one that runs, is false, and is asked at its hold as before. The
@@ -107,7 +122,7 @@ func (p *Provider) pausedPublished(ctx context.Context, j jail, res resources) (
 
 	// A VMM THAT DOES NOT ANSWER, OR ONE THAT RUNS, is asked at its hold as before, which says
 	// what it can of a guest that cannot be reached.
-	info, infoErr := p.apiAs(j.socket(), res.UID).withTimeout(claimAttempt).info(ctx)
+	info, infoErr := p.apiAs(j.socket(), res.UID).withTimeout(pausedAskBound).info(ctx)
 	paused := infoErr == nil && info.State == statePaused
 
 	if !paused {
@@ -126,6 +141,23 @@ func (p *Provider) pausedPublished(ctx context.Context, j jail, res resources) (
 	_, found, err := p.publishedCapture(j, res, shape, res.Capture.Snapshot, res.Capture.Scope)
 
 	return found, err
+}
+
+// recordPublished records in j's capture record the system disk and the record's digest its
+// capture just published, which a replay is then held to exactly. A record that cannot be
+// written fails nothing: a replay then binds by the rest, as one does whose capture ended
+// before it could say them. The caller holds the lease's lock.
+func (p *Provider) recordPublished(j jail, claimed resources, disk, digest string) {
+	res, err := claimedResources(j, claimed)
+	if err == nil && res.Capture != nil {
+		res.Capture.Disk, res.Capture.Record = disk, digest
+		err = p.writeResources(j, res)
+	}
+
+	if err != nil {
+		p.log.Warn("could not record what a capture published; a capture asked again binds to it by the rest",
+			"runner", j.id, "error", err)
+	}
 }
 
 // publishedCapture answers the evidence of the golden published here as snapshot, with found
@@ -168,7 +200,7 @@ func (p *Provider) publishedCapture(j jail, res resources, shape guestShape, sna
 		return provider.SnapshotEvidence{}, false, err
 	}
 
-	if why := bindsTo(record, p.owner, j, res, shape, snapshot, scope); why != "" {
+	if why := bindsTo(record, recordDigest(raw), p.owner, j, res, shape, snapshot, scope); why != "" {
 		return provider.SnapshotEvidence{}, false, fmt.Errorf("firecracker: %w: %s is already published here and "+
 			"is not what this capture of %s published: %s", errSnapshotNotExpected, snapshot, j.id, why)
 	}
@@ -176,9 +208,13 @@ func (p *Provider) publishedCapture(j jail, res resources, shape guestShape, sna
 	return record.evidence(recordDigest(raw)), true, nil
 }
 
-// bindsTo is why record is not what the capture of j, a jail of the deployment owner, asked for as
-// snapshot and scope published, or "" where it is.
-func bindsTo(record compatibility, owner string, j jail, res resources, shape guestShape, snapshot, scope string) string {
+// bindsTo is why record, published as bytes whose digest is digest, is not what the capture of j,
+// a jail of the deployment owner, asked for as snapshot and scope published, or "" where it is.
+// Where the jail recorded what its capture published, the record is held to exactly those bytes
+// and that disk; where the capture ended before it could say them, to everything else.
+func bindsTo(record compatibility, digest, owner string, j jail, res resources, shape guestShape, snapshot,
+	scope string,
+) string {
 	lease, _ := provider.LeaseOf(j.id)
 
 	golden, err := goldenNameFor(j.id)
@@ -194,6 +230,8 @@ func bindsTo(record compatibility, owner string, j jail, res resources, shape gu
 	case res.Capture.Snapshot != snapshot || res.Capture.Scope != scope:
 		return fmt.Sprintf("the build's capture asked for %s for scope %s", bounded(res.Capture.Snapshot),
 			bounded(res.Capture.Scope))
+	case res.Capture.Record != "" && (digest != res.Capture.Record || record.Disk != res.Capture.Disk):
+		return "it is not the record this build's capture published"
 	case record.Deployment != owner:
 		return "it was published by deployment " + bounded(record.Deployment)
 	case record.Builder != lease:
