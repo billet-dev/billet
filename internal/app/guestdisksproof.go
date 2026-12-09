@@ -101,6 +101,30 @@ func judgeDirectLoops(files []deploy.GuestDisksRuleFile) directLoopsVerdict {
 	return directLoopsVerdict{ok: true}
 }
 
+// NodeGuestDisks is what a node of cfg says of its host's guest-disks rules at a
+// registration (#1761), judged afresh each time, so a rule a converge installed is said by
+// the next one: the first rule that is not this billet's decides, an unread one is
+// could-not-tell, and a node whose provider hands guests no host block device says the rule
+// is not its to judge.
+func NodeGuestDisks(cfg *config.Config, files []deploy.GuestDisksRuleFile) config.GuestDisks {
+	if cfg.Node == nil || cfg.Node.Provider != config.ProviderFirecracker {
+		return config.GuestDisksNotApplicable
+	}
+
+	v := judgeDirectLoops(files)
+
+	switch {
+	case v.ok:
+		return config.GuestDisksHolds
+	case v.err != nil:
+		return config.GuestDisksUnread
+	case v.file == "":
+		return config.GuestDisksAbsent
+	default:
+		return config.GuestDisksDiffers
+	}
+}
+
 // newDirectLoopsGate is the proof a node with direct_loops asks before each loop it makes
 // (thinroot's WithDirectLoops), judged afresh every time, so a rule removed or changed after
 // the node started stops the next loop. It says each change of its answer once: at error

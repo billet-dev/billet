@@ -1581,6 +1581,19 @@ func negotiatedGuestContract(raw string, negotiated int) string {
 	return raw
 }
 
+// negotiatedGuestDisks takes what a node said of its host's guest-disks rules only from a
+// pairing at nodeapi.VersionGuestDisks, and only one of config.GuestDisks's states (#1761).
+// DROPPED RATHER THAN REFUSED: below it the field is not one the pairing can mean, and at it a
+// value that is not a state is a node that did not say, which placement refuses an untrusted
+// runner as it refuses every state but holds.
+func negotiatedGuestDisks(raw config.GuestDisks, negotiated int) config.GuestDisks {
+	if negotiated < nodeapi.VersionGuestDisks || !raw.Valid() {
+		return ""
+	}
+
+	return raw
+}
+
 // register performs the half of registration that MUTATES: the ledger epoch, the
 // supersession of whatever process held this name, and the inventory adoption.
 //
@@ -1639,6 +1652,7 @@ func (p *Plane) register(
 			Release:          safeRelease(req.Release),
 			Digest:           negotiatedDigest(req.InstalledDigest, negotiated),
 			GuestContract:    negotiatedGuestContract(req.GuestContract, negotiated),
+			GuestDisks:       negotiatedGuestDisks(req.GuestDisks, negotiated),
 			Architectures:    negotiatedArchitectures(req.Architectures, negotiated),
 			MemoryGuard:      negotiatedMemoryGuard(req.MemoryGuard, negotiated),
 			WireMin:          nodeWire.Min,

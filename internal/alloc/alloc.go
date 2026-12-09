@@ -2355,9 +2355,15 @@ type NodeRegistration struct {
 	// REGISTRATION, so a node downgraded to a build that does not say it reads as not
 	// said: `billet images reap --contracts-below` reads not said as could-not-tell.
 	GuestContract string
-	WireMin       int
-	WireMax       int
-	WireVersion   int
+	// GuestDisks is what this node said of the guest-disks rules its host's udev reads
+	// (#1761), or empty when it did not say (a registration below GuestDisksWireVersion, the
+	// first one of a process, or a value that is not a state). OVERWRITTEN ON EVERY
+	// REGISTRATION: placement gives an untrusted tier's runner to a Firecracker host at
+	// GuestDisksWireVersion only while its newest registration said they hold.
+	GuestDisks  config.GuestDisks
+	WireMin     int
+	WireMax     int
+	WireVersion int
 	// RunsWorkspaces and BuildsGoldens are what the node said it can do with
 	// workspaces (nodeapi.VersionWorkspaces), and GoldenStore the store its goldens
 	// share through (provider.GoldenStore). A claim, as every field here is: it
@@ -3054,6 +3060,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			WireVersion:             int64(max(reg.WireVersion, 0)),
 			NodeDigest:              strings.TrimSpace(reg.Digest),
 			GuestContract:           guestContract(reg.GuestContract),
+			GuestDisks:              string(guestDisksSaid(reg.GuestDisks)),
 			CodebuildFleet:          fleet,
 			Incarnation:             strings.TrimSpace(reg.Incarnation),
 			// OVERWRITTEN ON EVERY REGISTRATION, like the release: the answer to
@@ -4438,6 +4445,16 @@ func refuseIfSealed(ctx context.Context, tx *sql.Tx) error {
 // guestContract is a registration's guest contract as the ledger records it: a positive
 // whole number of at most six digits, in decimal without leading zeros, or empty, which is
 // not said.
+// guestDisksSaid is a state of config.GuestDisks as a node said it, or empty for anything
+// else, which placement reads as not said.
+func guestDisksSaid(raw config.GuestDisks) config.GuestDisks {
+	if !raw.Valid() {
+		return ""
+	}
+
+	return raw
+}
+
 func guestContract(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > 6 || strings.Trim(raw, "0123456789") != "" {

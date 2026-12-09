@@ -44,6 +44,11 @@ type imagesRig struct {
 	// strictContract, while set, refuses a registration carrying a guest contract as an
 	// older plane's decoder does (#1555), counted in refused.
 	strictContract atomic.Bool
+	// strictDisks, while set, refuses a registration carrying guest disks as an older plane's
+	// decoder does (#1761), counted in refused; disksOlder, while set, answers as a plane one
+	// below nodeapi.VersionGuestDisks would.
+	strictDisks atomic.Bool
+	disksOlder  atomic.Bool
 
 	mu    sync.Mutex
 	seen  []saidImages
@@ -95,7 +100,8 @@ func newImagesRigOf(t *testing.T, older bool, image string) *imagesRig {
 		req.Body = io.NopCloser(bytes.NewReader(body))
 
 		if r.strict.Load() && (bytes.Contains(body, []byte(`"images_known"`)) || bytes.Contains(body, []byte(`"images"`))) ||
-			r.strictContract.Load() && bytes.Contains(body, []byte(`"guest_contract"`)) {
+			r.strictContract.Load() && bytes.Contains(body, []byte(`"guest_contract"`)) ||
+			r.strictDisks.Load() && bytes.Contains(body, []byte(`"guest_disks"`)) {
 			r.refused.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -107,7 +113,7 @@ func newImagesRigOf(t *testing.T, older bool, image string) *imagesRig {
 			return
 		}
 
-		if !r.older {
+		if !r.older && !r.disksOlder.Load() {
 			handler.ServeHTTP(w, req)
 
 			return
@@ -125,7 +131,11 @@ func newImagesRigOf(t *testing.T, older bool, image string) *imagesRig {
 
 			return
 		}
-		answer["version"], answer["max_version"] = nodeapi.VersionGuestImages-1, nodeapi.VersionGuestImages-1
+		settled := nodeapi.VersionGuestImages - 1
+		if !r.older {
+			settled = nodeapi.VersionGuestDisks - 1
+		}
+		answer["version"], answer["max_version"] = settled, settled
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(answer); err != nil {
 			t.Errorf("answer as an older plane: %v", err)

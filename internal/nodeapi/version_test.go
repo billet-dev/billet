@@ -192,6 +192,11 @@ func TestBarrierVersionsAgree(t *testing.T) {
 		t.Errorf("nodeapi.VersionDockerVerified = %d, alloc.DockerVerifiedWireVersion = %d",
 			VersionDockerVerified, alloc.DockerVerifiedWireVersion)
 	}
+	if VersionGuestDisks != alloc.GuestDisksWireVersion {
+		t.Errorf("nodeapi.VersionGuestDisks = %d, alloc.GuestDisksWireVersion = %d: a host between the two "+
+			"would be judged on a state its wire does not carry, or not judged on one it does",
+			VersionGuestDisks, alloc.GuestDisksWireVersion)
+	}
 	if VersionWorkspaces != alloc.WorkspacesWireVersion {
 		t.Errorf("nodeapi.VersionWorkspaces = %d, alloc.WorkspacesWireVersion = %d: a host between the two "+
 			"would be placed a workspace it is never sent", VersionWorkspaces, alloc.WorkspacesWireVersion)

@@ -42,6 +42,10 @@ func thisGuestDisksHost() guestDisksHost {
 func checkGuestDisks(env cli.Env, h guestDisksHost, maintenance bool) error {
 	var errs []error
 
+	// refused is whether a rule is installed nowhere or is not this billet's, which places this
+	// host no untrusted runner (#1761).
+	refused := false
+
 	for _, file := range h.files {
 		path, differences, err := deploy.JudgeGuestDisksRule(file)
 
@@ -50,10 +54,12 @@ func checkGuestDisks(env cli.Env, h guestDisksHost, maintenance bool) error {
 			fmt.Fprintf(env.Stdout, "disks    could not tell whether %s keeps guests' disks from the host's "+
 				"probe: %v\n", file.Name, err)
 		case path == "":
+			refused = true
 			errs = append(errs, fmt.Errorf("guest disks: %s is installed nowhere udev reads (%s), so the host's "+
 				"udev reads what guests write to billet's disks as its own (blkid's /dev/disk links, LVM, md); %s",
 				file.Name, strings.Join(file.Search, ", "), deploy.GuestDisksRemedy(path)))
 		case len(differences) > 0:
+			refused = true
 			errs = append(errs, fmt.Errorf("guest disks: %s, the rule the host's udev reads, is not this billet's "+
 				"(%s), so the host's udev may read what guests write to billet's disks as its own (blkid's "+
 				"/dev/disk links, LVM, md); %s", path, strings.Join(differences, "; "), deploy.GuestDisksRemedy(path)))
@@ -79,6 +85,15 @@ func checkGuestDisks(env cli.Env, h guestDisksHost, maintenance bool) error {
 
 	reportGuestNameableMounts(env, h.fstab)
 	reportHostLVMScans(env)
+
+	// AND WHAT IT COSTS, said in the upgrade's probe too, where it fails nothing: the plane places
+	// an untrusted tier's runner on a Firecracker host only while its node's newest registration
+	// said these rules hold (#1761), so a host a rollout left without them takes none.
+	if refused {
+		fmt.Fprintln(env.Stdout, "disks    THIS HOST TAKES NO UNTRUSTED WORK: the control plane places an untrusted "+
+			"tier's runner on it only once its node says these rules hold, which it does at its next registration "+
+			"after they are installed")
+	}
 
 	if failure := errors.Join(errs...); failure != nil {
 		if maintenance {

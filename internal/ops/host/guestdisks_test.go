@@ -184,6 +184,10 @@ func TestTheGuestDisksRulesMustBeTheShippedOnes(t *testing.T) {
 			if (err != nil) != tc.fails {
 				t.Fatalf("the check answered %v, want a failure: %v (said %q)", err, tc.fails, said)
 			}
+			// AND WHAT A RULE NOT IN FORCE COSTS (#1761), said beside the failure.
+			if got := strings.Contains(said, "THIS HOST TAKES NO UNTRUSTED WORK"); got != tc.fails {
+				t.Fatalf("the check said the host takes no untrusted work: %t, want %t (said %q)", got, tc.fails, said)
+			}
 			if err != nil {
 				said = err.Error()
 			}
@@ -197,6 +201,10 @@ func TestTheGuestDisksRulesMustBeTheShippedOnes(t *testing.T) {
 			}
 			if tc.fails && !strings.Contains(said, "NOT KEPT (said, not failed, in the upgrade's probe)") {
 				t.Fatalf("the maintenance probe did not say it: %q", said)
+			}
+			if got := strings.Contains(said, "THIS HOST TAKES NO UNTRUSTED WORK"); got != tc.fails {
+				t.Fatalf("the maintenance probe said the host takes no untrusted work: %t, want %t (said %q)", got,
+					tc.fails, said)
 			}
 		})
 	}
