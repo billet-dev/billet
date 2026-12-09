@@ -160,7 +160,7 @@ func putEFSPolicy(t *testing.T, region, fs, policy string) error {
 		return err
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		return err
 	}

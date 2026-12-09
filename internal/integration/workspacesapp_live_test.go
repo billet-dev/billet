@@ -571,7 +571,7 @@ func apiStatus(ctx context.Context, tok github.RepositoryToken, method, path str
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-Github-Api-Version", "2022-11-28")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		return 0
 	}

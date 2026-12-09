@@ -234,7 +234,7 @@ func liveRead(t *testing.T, token github.Token, path string) string {
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token.Bearer())
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		return "error: " + err.Error()
 	}

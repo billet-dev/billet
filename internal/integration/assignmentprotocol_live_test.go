@@ -1286,7 +1286,7 @@ func liveDispatcher(t *testing.T) *dispatcher {
 		workflow: required(t, "BILLET_LIVE_DISPATCH_WORKFLOW"),
 		ref:      envOr("BILLET_LIVE_DISPATCH_REF", "main"),
 		token:    strings.TrimSpace(string(token)),
-		http:     &http.Client{Timeout: 30 * time.Second},
+		http:     &http.Client{Transport: ownTransport, Timeout: 30 * time.Second},
 	}
 }
 
