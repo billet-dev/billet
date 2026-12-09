@@ -17,7 +17,7 @@ import (
 // ever to pass it would be pinning SQLite's page layout rather than anything
 // billet is responsible for.
 func TestSnapshotIntoIsAConsistentCopyOfALiveLedger(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(),
@@ -57,7 +57,7 @@ func TestSnapshotIntoIsAConsistentCopyOfALiveLedger(t *testing.T) {
 // umask — measured — and the ledger holds join-token digests and certificate
 // serials.
 func TestASnapshotIsWrittenPrivate(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 	dest := filepath.Join(t.TempDir(), "snapshot.db")
 
 	if err := db.SnapshotInto(t.Context(), dest); err != nil {
@@ -81,7 +81,7 @@ func TestASnapshotIsWrittenPrivate(t *testing.T) {
 // get a snapshot somewhere neither it nor the operator named and then report the
 // path it asked for.
 func TestSnapshotIntoRefusesARelativePath(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 
 	err := db.SnapshotInto(t.Context(), filepath.Join("relative", "snapshot.db"))
 	if err == nil {
@@ -95,7 +95,7 @@ func TestSnapshotIntoRefusesARelativePath(t *testing.T) {
 
 // TestSnapshotIntoRefusesAnOccupiedDestination, and leaves it alone.
 func TestSnapshotIntoRefusesAnOccupiedDestination(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 	dest := filepath.Join(t.TempDir(), "occupied.db")
 
 	if err := os.WriteFile(dest, []byte("not a snapshot\n"), 0o600); err != nil {

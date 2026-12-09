@@ -321,7 +321,7 @@ func exerciseUsageCounterLock(
 // and its redelivery is the one chance to bring them before a restart bills on the restart.
 func TestARedeliveryFillsAPendingCompletionsTimes(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
-		db, err := Open(t.Context(), t.TempDir())
+		db, err := Open(t.Context(), seededDir(t))
 		if err != nil {
 			t.Fatalf("Open: %v", err)
 		}

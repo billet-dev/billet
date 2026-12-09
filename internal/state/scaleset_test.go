@@ -59,7 +59,7 @@ func TestOneLabelInTwoRunnerGroupsIsTwoRecords(t *testing.T) {
 // the set the config still declares — an operator sent to delete something that
 // is in use.
 func TestAScaleSetThatMovedRetiresItsOldName(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 
 	first := ScaleSetRecord{Target: testOrg, RunnerGroup: "billet", Label: "billet-2vcpu", ID: 7}
 	if err := db.RecordScaleSet(t.Context(), first); err != nil {

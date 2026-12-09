@@ -60,7 +60,7 @@ func writeRows(ctx context.Context, db *DB, lease string, rows ...destRow) error
 func TestEveryPackedDestinationIsWrittenAsPacked(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir())
+	db, err := Open(t.Context(), seededDir(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestEveryPackedDestinationIsWrittenAsPacked(t *testing.T) {
 func TestTheDestinationsTableRefusesWhatNoReportCanSay(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir())
+	db, err := Open(t.Context(), seededDir(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

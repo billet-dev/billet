@@ -9,7 +9,7 @@ import (
 // A FRESH DEPLOYMENT ADMITS WORK. The migration inserts the row, so no caller
 // ever meets "no admission row" and has to decide what that means.
 func TestAFreshDeploymentIsOpen(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 
 	a, err := db.Admission(t.Context())
 	if err != nil {
@@ -31,7 +31,7 @@ func TestAFreshDeploymentIsOpen(t *testing.T) {
 // property: an interrupted command would silently reopen admission while the
 // operator believes a shutdown is still in progress.
 func TestASealSurvivesReopeningTheLedger(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 
 	db, err := Open(t.Context(), dir)
 	if err != nil {
@@ -182,7 +182,7 @@ func TestResumeWillNotClearASealItDidNotTake(t *testing.T) {
 // generation names a state rather than a decision, and two different decisions
 // become indistinguishable to the fence above.
 func TestEveryTransitionMovesTheGeneration(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 
 	var seen []int64
 	gen := int64(0)
@@ -259,7 +259,7 @@ func TestResumingAnOpenDeploymentChangesNothing(t *testing.T) {
 // inside its own write transaction. The writer side is covered where it matters,
 // in the allocator's own sealed test.
 func TestAdmissionIsReadableThroughTheReadOnlyPool(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 
 	if _, err := db.Seal(t.Context(), SealRequest{
 		Provenance: ProvenanceOperator, Reason: "r", Actor: "a",
@@ -288,7 +288,7 @@ func TestAdmissionIsReadableThroughTheReadOnlyPool(t *testing.T) {
 // the value: something that got past the constraint is not something to guess
 // about.
 func TestAnUnrecognisedModeIsSealed(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 
 	// Written underneath the constraint, the way a future migration or a
 	// hand-edited ledger could.
@@ -401,7 +401,7 @@ func TestASecondResumeOfTheSameGenerationChangesNothing(t *testing.T) {
 // while bypassing the provenance check, since an unreadable row has no
 // provenance to authorise against.
 func TestAnUnreadableModeCannotBeResumed(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 
 	if _, err := db.w.ExecContext(t.Context(),
 		`PRAGMA ignore_check_constraints = ON`); err != nil {

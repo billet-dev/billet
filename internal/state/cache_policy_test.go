@@ -9,7 +9,7 @@ import (
 func TestActionsCachePolicyBlocksAnOrganisationOrOneRepository(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir())
+	db, err := Open(t.Context(), seededDir(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestActionsCachePolicyBlocksAnOrganisationOrOneRepository(t *testing.T) {
 func TestCacheBlocksCoverTheKindTheyName(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir())
+	db, err := Open(t.Context(), seededDir(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestCacheBlocksCoverTheKindTheyName(t *testing.T) {
 func TestAnInterceptionBlockSurvivesAsAnActionsBlock(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir := seededDir(t)
 	db, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -143,7 +143,7 @@ func TestAnInterceptionBlockSurvivesAsAnActionsBlock(t *testing.T) {
 func TestActionsCachePolicyRejectsAmbiguousScopes(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir())
+	db, err := Open(t.Context(), seededDir(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestActionsCachePolicyRejectsAmbiguousScopes(t *testing.T) {
 func TestCacheBlocksAllowAnswersAsTheLedgerDoes(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir())
+	db, err := Open(t.Context(), seededDir(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

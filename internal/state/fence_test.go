@@ -22,7 +22,7 @@ import (
 // already-open writer stops being able to commit, and only that handle can show
 // it.
 func TestTheFenceReachesAHandleThatIsAlreadyOpen(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 
 	plane, err := Open(t.Context(), dir)
 	if err != nil {
@@ -137,7 +137,7 @@ func TestAFenceMustSayWhatItIsFor(t *testing.T) {
 // got past the fence check a moment earlier is still free to commit, so a
 // restore has to take the write lock once to prove nobody is mid-write.
 func TestTheWriterBarrierWaitsForATransactionThatBeganBeforeTheFence(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 
 	db, err := Open(t.Context(), dir)
 	if err != nil {
