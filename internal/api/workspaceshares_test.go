@@ -933,7 +933,7 @@ func TestEveryAnswerFieldIsPlacedForAGrantee(t *testing.T) {
 		"SecretsRefusal": true, "RemovalRefusal": true, "CloneRefusal": true, "Conversation": true,
 		"ConversationResumed": true, "ConversationInHome": true, "HomeUnsettled": true, "HomePersistRefusal": true,
 		"Recovery": true, "SuspendEndHolders": true, "SuspendHolders": true, "SuspendEnded": true,
-		"Shares": true}
+		"Shares": true, "StartWaiting": true, "StartWaitingSince": true}
 
 	var full api.WorkspaceResponse
 	v := reflect.ValueOf(&full).Elem()
