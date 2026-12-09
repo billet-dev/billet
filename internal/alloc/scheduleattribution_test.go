@@ -12,7 +12,7 @@ import (
 )
 
 // connectorHand is a connector's token, not its person's own hand.
-var connectorHand = schedule.Attribution{Client: "billet-reg-connector", OwnHand: false}
+var connectorHand = schedule.Attribution{Client: "billet-client.eyJuIjoiQ2xhdWRlIn0", OwnHand: false}
 
 // A SCHEDULE RECORDS THE GRANT THAT MADE IT AND THE ONE THAT LAST CHANGED IT (#1656): a create both,
 // an edit its own and never the maker's, a firing neither, each read back from the ledger.
@@ -206,11 +206,11 @@ func TestATaskRequestRecordsTheGrantThatDecidedIt(t *testing.T) {
 
 	discarded := ask("discarded")
 	if err := a.DecideTaskRequest(t.Context(), discarded.ID, TaskDecision{From: workspace.TaskWaiting,
-		To: workspace.TaskDiscarded, By: "octocat", Client: "billet-reg-connector"}); err != nil {
+		To: workspace.TaskDiscarded, By: "octocat", Client: "billet-client.eyJuIjoiQ2xhdWRlIn0"}); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := decided(discarded.ID); got.DecidedByClient != "billet-reg-connector" || got.DecidedOwnHand {
+	if got := decided(discarded.ID); got.DecidedByClient != "billet-client.eyJuIjoiQ2xhdWRlIn0" || got.DecidedOwnHand {
 		t.Errorf("a discard by a connector reads through %q, own hand %t", got.DecidedByClient, got.DecidedOwnHand)
 	}
 
@@ -228,6 +228,54 @@ func TestATaskRequestRecordsTheGrantThatDecidedIt(t *testing.T) {
 		if got.DecidedByClient != d.Client || got.DecidedOwnHand != (d.Client != "") {
 			t.Errorf("%s: reads through %q, own hand %t; want %q, %t", d.To, got.DecidedByClient,
 				got.DecidedOwnHand, d.Client, d.Client != "")
+		}
+	}
+}
+
+// AN EDIT THAT CHANGES NOTHING WRITES NOTHING (#1656): a grant asking for what already stands (a
+// pause of a paused schedule, an empty change) leaves the record of the last grant that changed
+// something, and the schedule's epoch, as they were.
+func TestAnEditThatChangesNothingKeepsItsLastChanger(t *testing.T) {
+	t.Parallel()
+
+	a, _, _, s := scheduled(t)
+
+	if _, err := a.EditSchedule(t.Context(), s.ID, s.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.PausedAt = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	paused, err := a.Schedule(t.Context(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, edit := range map[string]func(*schedule.Schedule){
+		"an empty change":         func(*schedule.Schedule) {},
+		"a pause of a paused one": func(s *schedule.Schedule) { s.PausedAt = paused.PausedAt },
+		"its own prompt, again":   func(s *schedule.Schedule) { s.Prompt = paused.Prompt },
+	} {
+		got, err := a.EditSchedule(t.Context(), s.ID, paused.Epoch, connectorHand, func(s *schedule.Schedule) error {
+			edit(s)
+
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		read, err := a.Schedule(t.Context(), s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got.Epoch != paused.Epoch || read.Epoch != paused.Epoch || read.ChangedBy != cliHand ||
+			!read.UpdatedAt.Equal(paused.UpdatedAt) {
+			t.Errorf("%s: answered epoch %d, reads epoch %d changed by %+v at %v; want epoch %d, %+v at %v", name,
+				got.Epoch, read.Epoch, read.ChangedBy, read.UpdatedAt, paused.Epoch, cliHand, paused.UpdatedAt)
 		}
 	}
 }

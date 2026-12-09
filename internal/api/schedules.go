@@ -241,13 +241,14 @@ func (o *ScheduleOps) create(ctx context.Context, g *webauth.Grant, req Schedule
 		return ScheduleResponse{}, &Refusal{http.StatusBadRequest, CodeBadRequest, err.Error()}
 	}
 
-	create.By = attributionOf(g)
-
 	if decide != nil {
 		if r := decide(&create); r != nil {
 			return ScheduleResponse{}, r
 		}
 	}
+
+	// THE GRANT, AFTER ANY GUARD: nothing but the caller's grant names what made it (#1656).
+	create.By = attributionOf(g)
 
 	s, err := o.s.Create(ctx, owner, create)
 	if err != nil {

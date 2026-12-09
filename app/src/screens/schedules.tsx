@@ -133,8 +133,10 @@ export function ScheduleView({
       <Field label="Time limit">{s.time_limit}</Field>
       <Field label="After a run">{s.end === "keep_hours" ? `keep ${s.keep_hours} hours` : s.end}</Field>
       <Field label="Prompt">{s.prompt}</Field>
-      <Field label="Made">{`${s.made_by.description} (billet's record)`}</Field>
-      <Field label="Last changed">{`${s.changed_by.description} (billet's record)`}</Field>
+      {s.made_by?.description ? <Field label="Made">{`${s.made_by.description} (billet's record)`}</Field> : null}
+      {s.changed_by?.description ? (
+        <Field label="Last changed">{`${s.changed_by.description} (billet's record)`}</Field>
+      ) : null}
       {refusal ? <Refused refusal={refusal} /> : null}
       {s.deleted ? null : (
         <Row>

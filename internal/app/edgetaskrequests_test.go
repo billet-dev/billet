@@ -148,7 +148,7 @@ func TestAConfirmItsFirstLaunchCannotCarryWaits(t *testing.T) {
 		t.Errorf("another workspace's task: %v", err)
 	}
 
-	connector := api.Decider{By: "octocat", Client: "billet-reg-connector"}
+	connector := api.Decider{By: "octocat", Client: "billet-client.eyJuIjoiQ2xhdWRlIn0"}
 
 	discarded, err := e.DiscardTask(t.Context(), creating, req.ID, connector)
 	if err != nil {

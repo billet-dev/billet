@@ -138,7 +138,8 @@ func (a *Allocator) CreateSchedule(ctx context.Context, req ScheduleRequest, quo
 // grant by, recorded as what last changed it (#1656): edit sees it as the ledger holds it. What
 // names it (its owner, repository and name) and what made it do not change; a changed rule or
 // timezone anchors it again now, so its intervals count from the edit; a deleted schedule is not
-// changed.
+// changed; and an edit that changes nothing writes nothing, so no grant replaces the record of the
+// last one that changed something by asking for what already stands.
 func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64, by schedule.Attribution,
 	edit func(s *schedule.Schedule) error,
 ) (schedule.Schedule, error) {
@@ -176,6 +177,13 @@ func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64, by
 			s.MadeBy != before.MadeBy || s.ChangedBy != before.ChangedBy {
 			return fmt.Errorf("%w: a schedule's owner, repository, name, agent and attribution do not change",
 				ErrScheduleRefused)
+		}
+
+		// NOTHING CHANGED, NOTHING WRITTEN (#1656): its epoch, its update time and its last changer stay.
+		if s == before {
+			out = s
+
+			return nil
 		}
 
 		s.ChangedBy = by

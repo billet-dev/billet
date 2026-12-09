@@ -101,7 +101,7 @@ func TestAScheduleAskedPausedIsRecordedPaused(t *testing.T) {
 
 	// EACH BY THE GRANT ITS CALLER HANDED, which the ledger records as what made it (#1656).
 	by := map[bool]schedule.Attribution{
-		true:  {Client: "billet-reg-connector", OwnHand: false},
+		true:  {Client: "billet-client.eyJuIjoiQ2xhdWRlIn0", OwnHand: false},
 		false: {Client: "billet-cli", OwnHand: true},
 	}
 

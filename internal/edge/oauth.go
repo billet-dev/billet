@@ -91,6 +91,17 @@ func (s *Server) clientNamed(id string) (client, bool) {
 	return client{ID: id, Name: reg.Name, Redirects: reg.Redirects}, true
 }
 
+// registeredClientID is the id a registration is given: its encoding, which clientNamed reads
+// back, after registeredPrefix.
+func registeredClientID(reg registration) (string, error) {
+	body, err := json.Marshal(reg)
+	if err != nil {
+		return "", err
+	}
+
+	return registeredPrefix + base64.RawURLEncoding.EncodeToString(body), nil
+}
+
 // checkRegistration holds a registration to the bounds: a name a person can read,
 // and one to four redirects, each https or a loopback http.
 func checkRegistration(reg registration) error {
@@ -299,7 +310,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := json.Marshal(reg)
+	id, err := registeredClientID(reg)
 	if err != nil {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "the registration could not be encoded")
 
@@ -307,7 +318,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeOAuthJSON(w, http.StatusCreated, map[string]any{
-		"client_id":                  registeredPrefix + base64.RawURLEncoding.EncodeToString(body),
+		"client_id":                  id,
 		"client_id_issued_at":        s.opts.Now().Unix(),
 		"client_name":                reg.Name,
 		"redirect_uris":              reg.Redirects,

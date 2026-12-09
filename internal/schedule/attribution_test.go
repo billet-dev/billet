@@ -15,7 +15,7 @@ func TestAnAttributionIsRecordedOnlyWithinItsBounds(t *testing.T) {
 		ok bool
 	}{
 		"billet's command line":  {a: Attribution{Client: "billet-cli", OwnHand: true}, ok: true},
-		"a registered client id": {a: Attribution{Client: "billet-reg-eyJuIjoiQ2xhdWRlIn0"}, ok: true},
+		"a registered client id": {a: Attribution{Client: "billet-client.eyJuIjoiQ2xhdWRlIn0"}, ok: true},
 		"at its bound":           {a: Attribution{Client: strings.Repeat("a", MaxAttributionClient)}, ok: true},
 		"no record":              {},
 		"past its bound":         {a: Attribution{Client: strings.Repeat("a", MaxAttributionClient+1)}},
