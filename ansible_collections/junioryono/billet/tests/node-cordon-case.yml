@@ -1,0 +1,86 @@
+---
+# One cordon and its lift through the production task files (node-cordon.yml, then
+# node-resume.yml), against the scripted systemd-run and billet in node-cordon-fake.py.
+- name: Write the answers of case {{ billet_gate_cordon_flow.name }}
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_cordon_root.path }}/case.json"
+    mode: "0644"
+    content: "{{ billet_gate_cordon_flow.answers | to_json }}"
+
+- name: Forget the last case's calls
+  ansible.builtin.file:
+    path: "{{ billet_gate_cordon_root.path }}/calls.jsonl"
+    state: absent
+
+- name: Forget the last case's cordon
+  ansible.builtin.set_fact:
+    billet_node_cordoned_at_here: ""
+    billet_node_cordon_name: ""
+    billet_node_cordon_controller: ""
+    billet_node_cordon_warning: ""
+
+- name: Cordon and lift through the production task files
+  environment:
+    PATH: "{{ billet_gate_cordon_root.path }}:{{ lookup('ansible.builtin.env', 'PATH') }}"
+  vars:
+    billet_cordon_become: false
+    billet_exclusion_answerer: "{{ billet_gate_cordon_root.path }}/billet"
+    billet_migration_controller: "{{ billet_gate_cordon_flow.controller | default('localhost') }}"
+  block:
+    - name: Cordon the node through node-cordon.yml
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: node-cordon
+
+    - name: Note what the cordon recorded and said
+      ansible.builtin.set_fact:
+        billet_gate_cordon_recorded: "{{ billet_node_cordoned_at_here }}"
+        billet_gate_cordon_said: "{{ billet_node_cordon_warning }}"
+        billet_node_cordon_warning: ""
+
+    - name: Lift it through node-resume.yml
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: node-resume
+
+- name: Read the calls the case made
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_cordon_root.path }}/calls.jsonl"
+  register: billet_gate_cordon_calls_raw
+  failed_when: false
+
+- name: Hold the case to what it states
+  vars:
+    billet_gate_calls: >-
+      {{ ((billet_gate_cordon_calls_raw.content | default('') | b64decode).splitlines() | map('from_json') | list)
+         if billet_gate_cordon_calls_raw.content is defined else [] }}
+    billet_gate_billet_calls: "{{ billet_gate_calls | selectattr('role', 'equalto', 'billet') | map(attribute='argv') | list }}"
+    billet_gate_run_calls: "{{ billet_gate_calls | selectattr('role', 'equalto', 'systemd-run') | map(attribute='argv') | list }}"
+    billet_gate_resumes: >-
+      {{ billet_gate_calls | selectattr('role', 'equalto', 'billet') | selectattr('argv.0', 'equalto', 'resume')
+         | map(attribute='argv') | list }}
+    billet_gate_flow: "{{ billet_gate_cordon_flow }}"
+  ansible.builtin.assert:
+    that:
+      - billet_gate_cordon_recorded == billet_gate_flow.recorded
+      - billet_gate_resumes | length == (1 if billet_gate_flow.recorded | length > 0 else 0)
+      - >-
+        billet_gate_resumes | length == 0
+        or billet_gate_resumes[0] == ['resume', '--node', 'node-a', '--cordoned-at', billet_gate_flow.recorded, '--json',
+                                      '--config', '/etc/billet/billet.yaml']
+      - billet_node_cordoned_at_here == billet_gate_flow.left | default('')
+      - billet_gate_flow.said | default('') in billet_gate_cordon_said
+      - (billet_gate_cordon_said | length > 0) == (billet_gate_flow.said | default('') | length > 0)
+      - billet_gate_flow.lift_said | default('') in billet_node_cordon_warning
+      - >-
+        billet_gate_run_calls | length == 0
+        or billet_gate_run_calls | map('first') | list | unique == ['--quiet']
+      - >-
+        billet_gate_run_calls | select('contains', 'EnvironmentFile=-/etc/billet/server.env') | list | length
+        == billet_gate_run_calls | length
+      - billet_gate_run_calls | select('contains', '--uid=billet') | list | length == billet_gate_run_calls | length
+      - billet_gate_billet_calls | select('contains', 'drain') | list | length == billet_gate_flow.drains | default(1)
+    fail_msg: >-
+      {{ billet_gate_flow.name }}: recorded {{ billet_gate_cordon_recorded }} (want {{ billet_gate_flow.recorded }}),
+      left {{ billet_node_cordoned_at_here }}, said {{ billet_gate_cordon_said }}, lift said {{ billet_node_cordon_warning }},
+      billet calls {{ billet_gate_billet_calls }}, systemd-run calls {{ billet_gate_run_calls }}

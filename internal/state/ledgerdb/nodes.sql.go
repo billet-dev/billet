@@ -10,7 +10,7 @@ import (
 	"database/sql"
 )
 
-const cordonNode = `-- name: CordonNode :execrows
+const cordonNode = `-- name: CordonNode :one
 UPDATE nodes
    SET cordoned_at  = CASE WHEN cordoned_at = '' THEN $1 ELSE cordoned_at END,
        cordon_actor = CASE WHEN cordoned_at = '' THEN $2 ELSE cordon_actor END,
@@ -18,6 +18,7 @@ UPDATE nodes
        cordon_clear_observed_at = CASE WHEN cordoned_at = '' THEN '' ELSE cordon_clear_observed_at END,
        drained      = 1
  WHERE name = $3 AND decommissioned_at = ''
+RETURNING cordoned_at, cordon_actor
 `
 
 type CordonNodeParams struct {
@@ -26,19 +27,25 @@ type CordonNodeParams struct {
 	Name        string
 }
 
+type CordonNodeRow struct {
+	CordonedAt  string
+	CordonActor string
+}
+
 // An operator's cordon of one host (#1673): out of placement for every lease kind through
 // `drained`, which every placement read honours, kept by every registration until `billet
 // resume --node` clears it. Written once: a host already cordoned keeps its first cordon's
 // time and actor, so a drain asked again does not move when the host was cordoned, and its
 // clearance run; a new cordon starts with none, since a run says nothing of which cordon it
-// was taken under. Zero rows is a host never registered or decommissioned, which the caller
-// tells apart.
-func (q *Queries) CordonNode(ctx context.Context, arg CordonNodeParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, cordonNode, arg.CordonedAt, arg.CordonActor, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+// was taken under. It returns the cordon that stands once written, which is the caller's
+// only if it is the time and actor the caller gave: read back from the row this write holds,
+// so two cordons racing under PostgreSQL's READ COMMITTED each learn which one stood. No row
+// is a host never registered or decommissioned, which the caller tells apart.
+func (q *Queries) CordonNode(ctx context.Context, arg CordonNodeParams) (CordonNodeRow, error) {
+	row := q.db.QueryRowContext(ctx, cordonNode, arg.CordonedAt, arg.CordonActor, arg.Name)
+	var i CordonNodeRow
+	err := row.Scan(&i.CordonedAt, &i.CordonActor)
+	return i, err
 }
 
 const countLiveWorkOnNode = `-- name: CountLiveWorkOnNode :one

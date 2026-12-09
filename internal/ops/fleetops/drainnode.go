@@ -47,8 +47,9 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 	}
 
 	if beforeErr == nil && before.Cordoned {
-		fmt.Fprintf(env.Stdout, "%s was already cordoned by %s at %s; that cordon stands.\n", node,
-			before.CordonActor, before.CordonedAt)
+		fmt.Fprintf(env.Stdout, "%s was already cordoned by %s at %s; that cordon stands, and whoever took it "+
+			"lifts it, which a host role's converge does when its operation is done: to keep the host out "+
+			"after that, cordon it again once it is resumed.\n", node, before.CordonActor, before.CordonedAt)
 	}
 
 	fmt.Fprintf(env.Stdout, "Cordoned %s: nothing new is placed on it until `billet resume --node %s`, "+

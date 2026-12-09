@@ -63,14 +63,20 @@ func (a *Allocator) Cordon(ctx context.Context, name, actor string) (Cordon, err
 		}
 
 		at, by := a.now().UTC().Format(time.RFC3339Nano), strings.TrimSpace(actor)
-		if _, err := q.CordonNode(ctx, ledgerdb.CordonNodeParams{CordonedAt: at, CordonActor: by, Name: name}); err != nil {
+
+		// THE CORDON THAT STANDS IS THE ONE THE WRITE RETURNS, never the one read before it:
+		// a cordon that committed meanwhile is kept by the write, and is not this call's.
+		stands, err := q.CordonNode(ctx, ledgerdb.CordonNodeParams{CordonedAt: at, CordonActor: by, Name: name})
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("%w: %s was decommissioned while it was being cordoned", ErrNodeNotCordonable, name)
+		case err != nil:
 			return fmt.Errorf("alloc: cordon node %s: %w", name, err)
 		}
 
-		out = Cordon{Node: name, CordonedAt: at, Actor: by}
-		if row.CordonedAt != "" {
-			out = Cordon{Node: name, CordonedAt: row.CordonedAt, Actor: row.CordonActor, Already: true}
-		}
+		out = Cordon{Node: name, CordonedAt: stands.CordonedAt, Actor: stands.CordonActor,
+			Already: stands.CordonedAt != at || stands.CordonActor != by}
 
 		return nil
 	})

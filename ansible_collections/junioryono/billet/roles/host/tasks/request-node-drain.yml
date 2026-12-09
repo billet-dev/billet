@@ -33,4 +33,6 @@
 
 - name: Cordon this node on its controller while the operation drains it
   ansible.builtin.include_tasks: node-cordon.yml
-  when: not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - billet_node_cordoned_at_here | default('') | length == 0

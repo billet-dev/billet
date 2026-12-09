@@ -669,6 +669,104 @@
         loop_var: billet_gate_cordon_case
         label: "{{ billet_gate_cordon_case.name }}"
 
+# A CORDON AND ITS LIFT THROUGH THE PRODUCTION TASK FILES (node-cordon.yml and
+# node-resume.yml, #1673), against a scripted systemd-run and billet: a cordon this
+# converge took is recorded by billet's time and lifted by that time alone; one that
+# stood already is recorded as nothing and never lifted; an answer refused after the
+# command ran is read again for the cordon it names, and anything less is
+# could-not-tell; a failure before it ran says no cordon was taken; and a lift that
+# fails keeps the cordon recorded and says how to lift it. Every call to the
+# controller runs as its service account with its environment file, through
+# systemd-run.
+- name: Prove a converge lifts only the cordon it took
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_gate_cordon_dir: "{{ playbook_dir ~ '/fixtures/node-cordon/' }}"
+    billet_gate_t: "2026-12-09T08:00:00.123456789Z"
+    billet_gate_inspect: {rc: 0, stdout: '{"host":{"node_effective_name":"node-a"}}'}
+    billet_gate_cordoned: {rc: 0, stdout: "{{ lookup('ansible.builtin.file', billet_gate_cordon_dir ~ 'cordoned.json') }}"}
+    billet_gate_already: {rc: 0, stdout: "{{ lookup('ansible.builtin.file', billet_gate_cordon_dir ~ 'already.json') }}"}
+    billet_gate_resumed: {rc: 0, stdout: "{{ lookup('ansible.builtin.file', billet_gate_cordon_dir ~ 'resumed.json') }}"}
+    billet_gate_kept: {rc: 0, stdout: "{{ lookup('ansible.builtin.file', billet_gate_cordon_dir ~ 'kept.json') }}"}
+    billet_gate_cordon_flows:
+      - name: taken-and-lifted
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_cordoned }}", resume: "{{ billet_gate_resumed }}"}
+        recorded: "{{ billet_gate_t }}"
+      - name: already-cordoned
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_already }}", resume: "{{ billet_gate_resumed }}"}
+        recorded: ""
+      - name: taken-but-answered-in-another-form
+        answers:
+          inspect: "{{ billet_gate_inspect }}"
+          drain: {rc: 0, stdout: "{{ billet_gate_cordoned.stdout | replace('\"already\": false', '\"already\": false, \"more\": 1') }}"}
+          resume: "{{ billet_gate_resumed }}"
+        recorded: "{{ billet_gate_t }}"
+        said: names the cordon this call took at
+      - name: refused-by-billet
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: {rc: 1, stdout: ""}}
+        recorded: ""
+        said: was not cordoned on its controller
+      - name: an-answer-not-json
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: {rc: 0, stdout: "cordoned"}}
+        recorded: ""
+        said: could not tell whether the controller
+      - name: ended-by-the-bound
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: {rc: 124, stdout: ""}}
+        recorded: ""
+        said: could not tell whether the controller
+      - name: no-controller
+        controller: ""
+        answers: {inspect: "{{ billet_gate_inspect }}"}
+        recorded: ""
+        drains: 0
+        said: no controller is named
+      - name: no-name-to-give
+        answers: {inspect: {rc: 0, stdout: '{"host":{"node_effective_name":{"unknown":"no configuration"}}}'}}
+        recorded: ""
+        drains: 0
+        said: was not cordoned on its controller
+      - name: a-lift-that-fails
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_cordoned }}", resume: {rc: 1, stdout: ""}}
+        recorded: "{{ billet_gate_t }}"
+        left: "{{ billet_gate_t }}"
+        lift_said: may not have been lifted
+      - name: a-lift-of-a-cordon-since-replaced
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_cordoned }}", resume: "{{ billet_gate_kept }}"}
+        recorded: "{{ billet_gate_t }}"
+  tasks:
+    - name: Create the case directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: -node-cordon
+      register: billet_gate_cordon_root
+
+    - name: Install the scripted systemd-run and billet
+      ansible.builtin.copy:
+        dest: "{{ billet_gate_cordon_root.path }}/{{ item }}"
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          exec '{{ ansible_playbook_python }}' -B '{{ playbook_dir }}/node-cordon-fake.py' {{ item }} '{{ billet_gate_cordon_root.path }}' "$@"
+      loop: [systemd-run, billet]
+
+    - name: Name the scripted billet the controller's
+      ansible.builtin.set_fact:
+        billet_managed_binary: "{{ billet_gate_cordon_root.path }}/billet"
+
+    - name: Exercise each cordon
+      ansible.builtin.include_tasks: node-cordon-case.yml
+      loop: "{{ billet_gate_cordon_flows }}"
+      loop_control:
+        loop_var: billet_gate_cordon_flow
+        label: "{{ billet_gate_cordon_flow.name }}"
+
+    - name: Remove the case directory
+      ansible.builtin.file:
+        path: "{{ billet_gate_cordon_root.path }}"
+        state: absent
+
 # THE VERDICT TASK ITSELF (node-config-verdict.yml), against a scripted answerer:
 # it asks only when the configuration changes, the node will run and an
 # answerer is there; asks about the installed file and a candidate beside it

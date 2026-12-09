@@ -152,3 +152,47 @@ func TestANodesDrainStateCountsWhatItHolds(t *testing.T) {
 		t.Fatal("a host holding nothing that proved it is not drained")
 	}
 }
+
+// A CORDON ANSWERS WHETHER IT TOOK THE HOST OR FOUND IT TAKEN, AND A RESUME NAMING A CORDON
+// LIFTS THAT ONE ALONE (#1673): the host role lifts only the cordon it took, by the time this
+// answered, so a cordon taken before it, or after a resume since, is left.
+func TestACordonSaysWhoseItIsAndAResumeLiftsOnlyTheOneNamed(t *testing.T) {
+	now := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	a, _ := withdrawingFleet(t, &now)
+	ctx := t.Context()
+
+	first, err := a.Cordon(ctx, "epyc-1", "role@controller")
+	if err != nil || first.Already || first.Actor != "role@controller" || first.CordonedAt == "" {
+		t.Fatalf("a first cordon answered %+v, %v; want one this call took", first, err)
+	}
+
+	now = now.Add(time.Minute)
+	second, err := a.Cordon(ctx, "epyc-1", "ops@example")
+	if err != nil || !second.Already || second.CordonedAt != first.CordonedAt || second.Actor != "role@controller" {
+		t.Fatalf("a second cordon answered %+v, %v; want the first standing", second, err)
+	}
+
+	if cleared, err := a.UncordonNodeAt(ctx, "epyc-1", "2026-12-09T07:00:00Z"); err != nil || cleared {
+		t.Fatalf("a resume naming another cordon answered %v, %v; want it left", cleared, err)
+	}
+	if headroom(t, a, "small") != 0 {
+		t.Fatal("a resume naming another cordon put the host back into placement")
+	}
+
+	if cleared, err := a.UncordonNodeAt(ctx, "epyc-1", first.CordonedAt); err != nil || !cleared {
+		t.Fatalf("a resume naming the cordon taken answered %v, %v; want it lifted", cleared, err)
+	}
+	if headroom(t, a, "small") == 0 {
+		t.Fatal("a resume of the cordon taken left the host out of placement")
+	}
+
+	// A NEW CORDON SINCE IS ANOTHER: the old one's time lifts nothing.
+	now = now.Add(time.Minute)
+	third, err := a.Cordon(ctx, "epyc-1", "ops@example")
+	if err != nil || third.Already || third.CordonedAt == first.CordonedAt {
+		t.Fatalf("a cordon after a resume answered %+v, %v; want a new one", third, err)
+	}
+	if cleared, err := a.UncordonNodeAt(ctx, "epyc-1", first.CordonedAt); err != nil || cleared {
+		t.Fatalf("the old cordon's time answered %v, %v; want the new cordon left", cleared, err)
+	}
+}
