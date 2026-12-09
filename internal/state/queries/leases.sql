@@ -248,7 +248,7 @@ SELECT id, tier, node, target_node, macos_slot, chosen_provider, phase, vcpu, me
        bazel_cache, go_cache, npm_cache, held_at, force_release, holder_incarnation,
        failure_reason, disruption, disrupted_at, epoch, run_id, request_id
   FROM leases
- WHERE phase NOT IN ('done','failed','quarantine') AND expires_at <= @cutoff
+ WHERE phase NOT IN ('done','failed') AND phase <> 'quarantine' AND expires_at <= @cutoff
  ORDER BY expires_at
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -325,7 +325,7 @@ SELECT l.id, COALESCE(l.node, l.target_node, '') AS node, l.vcpu, l.memory, l.ti
   FROM leases l
   LEFT JOIN job_history h ON h.lease_id = l.id
  WHERE l.phase NOT IN ('done','failed')
- ORDER BY l.id
+ ORDER BY l.id || ''
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: CountActiveRunnerLeases :one
@@ -338,7 +338,7 @@ SELECT l.id, COALESCE(l.node, l.target_node, '') AS node, l.vcpu, l.memory, l.ti
 -- counting or a replacement is launched against a runner GitHub can still
 -- schedule.
 SELECT CAST(COUNT(*) AS BIGINT) FROM leases
- WHERE tier = @tier AND phase NOT IN ('capacity','done','failed') AND deregistered = 0;
+ WHERE tier = @tier AND phase NOT IN ('done','failed') AND phase <> 'capacity' AND deregistered = 0;
 
 -- name: BumpTierReleases :exec
 -- Advances a tier's release generation, in the transaction that closes one of
@@ -354,7 +354,7 @@ ON CONFLICT (tier) DO UPDATE SET generation = tier_releases.generation + 1;
 -- generation after it, and a drain would trust a count the close made wrong.
 -- The predicate is CountActiveRunnerLeases's, and a test holds them equal.
 SELECT CAST((SELECT COUNT(*) FROM leases l
-              WHERE l.tier = @tier AND l.phase NOT IN ('capacity','done','failed')
+              WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
                 AND l.deregistered = 0) AS BIGINT) AS active,
        CAST(COALESCE((SELECT r.generation FROM tier_releases r WHERE r.tier = @tier), 0) AS BIGINT) AS releases;
 
@@ -371,6 +371,7 @@ SELECT tier, generation FROM tier_releases;
 SELECT leases.id FROM leases
  WHERE leases.tier = @tier
    AND leases.phase IN ('launching','online','busy','custody')
+   AND leases.phase NOT IN ('done','failed')
    AND NOT EXISTS (SELECT 1 FROM pool_runners
                     WHERE pool_runners.lease_id = leases.id
                       AND pool_runners.status IN ('retiring','retired'))
