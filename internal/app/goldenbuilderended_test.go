@@ -1,0 +1,139 @@
+package app
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/workspace"
+	"github.com/junioryono/billet/internal/workspacectl"
+)
+
+// runningBuilder records a golden build whose builder runs on ctlNode, not yet captured.
+func runningBuilder(t *testing.T, a *alloc.Allocator) (workspace.Golden, workspace.Compute) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
+		Scope: "acme/web", RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+	})
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild: %v", err)
+	}
+
+	epoch, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, "inc-1")
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	if _, err := a.MarkComputeRunning(ctx, b.ID, epoch); err != nil {
+		t.Fatalf("MarkComputeRunning: %v", err)
+	}
+
+	return g, b
+}
+
+// builderPasses runs n passes of ctl over a, counting the builder's destroys and finds asked.
+func builderPasses(t *testing.T, ctl *workspacectl.Controller, wire *scriptedWire, n int) (destroys, finds int) {
+	t.Helper()
+
+	for range n {
+		if err := ctl.Pass(context.WithoutCancel(t.Context())); err != nil {
+			t.Logf("the pass reported: %v", err)
+		}
+	}
+
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	for _, c := range wire.asked {
+		switch c.Kind {
+		case nodeapi.CommandWorkspaceDestroy:
+			destroys++
+		case nodeapi.CommandWorkspaceFind:
+			finds++
+		}
+	}
+
+	return destroys, finds
+}
+
+// A GOLDEN BUILDER PROVED ENDED BEFORE ITS CAPTURE FAILS ITS BUILD (#1801), and is stopped and
+// released on its teardown's proof, rather than its golden building for ever on a capture that fails.
+func TestAGoldenWhoseBuilderEndedFails(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, wire := controllerOver(t)
+	g, b := runningBuilder(t, a)
+
+	wire.mu.Lock()
+	wire.found, wire.running, wire.ended = true, false, true
+	wire.mu.Unlock()
+
+	destroys, _ := builderPasses(t, ctl, wire, 3)
+
+	got, err := a.Golden(ctx, g.ID)
+	if err != nil || got.State != workspace.GoldenFailed || !strings.Contains(got.Detail, "ended by itself") {
+		t.Fatalf("a golden whose builder ended is %s (%q, %v), want failed for its builder's end", got.State,
+			got.Detail, err)
+	}
+
+	if destroys == 0 {
+		t.Error("the ended builder was never stopped")
+	}
+
+	if c, err := a.WorkspaceCompute(ctx, b.ID); err != nil || c.Phase != workspace.PhaseGone {
+		t.Errorf("the ended builder's compute is %s (%v), want released on its teardown's proof", c.Phase, err)
+	}
+}
+
+// A BUILDER NOT PROVED ENDED KEEPS ITS BUILD (#1801): one found not running but not proved ended (a
+// paused VMM, which a capture leaves), and one whose host speaks no word of an end, each said ended.
+func TestAGoldenBuilderNotProvedEndedKeepsItsBuild(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		ended bool
+		wire  int
+	}{
+		"found, not running, not ended": {wire: nodeapi.VersionVMMEnded},
+		"said ended below the wire":     {ended: true, wire: nodeapi.VersionVMMEnded - 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			ctl, a, wire := controllerOver(t)
+			g, b := runningBuilder(t, a)
+
+			wire.mu.Lock()
+			wire.found, wire.running, wire.ended = true, false, tc.ended
+			wire.wires = map[string]int{ctlNode: tc.wire}
+			wire.mu.Unlock()
+
+			destroys, finds := builderPasses(t, ctl, wire, 3)
+
+			// THE HOST WAS ASKED, so a build kept is a find read, not one never made.
+			if finds == 0 {
+				t.Fatal("the builder's host was never asked whether it runs")
+			}
+
+			if got, err := a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenBuilding {
+				t.Errorf("the golden is %s (%v), want still building", got.State, err)
+			}
+
+			if destroys != 0 {
+				t.Errorf("a builder not proved ended was stopped %d times", destroys)
+			}
+
+			if c, err := a.WorkspaceCompute(ctx, b.ID); err != nil || c.Phase != workspace.PhaseRunning {
+				t.Errorf("the builder is %s (%v), want running", c.Phase, err)
+			}
+		})
+	}
+}

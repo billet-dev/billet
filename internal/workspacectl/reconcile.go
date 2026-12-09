@@ -864,15 +864,36 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	}
 
 	if cmp.Kind == workspace.KindGoldenBuild {
+		var ended bool
+
 		if cmp.Phase == workspace.PhaseRunning {
-			if gone, err := c.Presence(ctx, cmp); err != nil || gone {
+			gone, proved, err := c.Observe(ctx, cmp)
+			if err != nil || gone {
 				return err
 			}
+
+			ended = proved
 		}
 
 		g, err := c.alloc.Golden(ctx, cmp.GoldenID)
 		if err != nil {
 			return err
+		}
+
+		// A BUILDER PROVED ENDED BEFORE ITS CAPTURE (#1801) can never be captured, and nothing
+		// else times a build out: its golden fails, and the builder is stopped below, released
+		// only on its teardown's proof. A capture leaves its guest paused, never ended, so this
+		// fails no build its capture published; a publishing golden stops its builder itself.
+		if ended && g.State == workspace.GoldenBuilding && g.BuilderCompute == cmp.ID {
+			c.log.Warn("a golden's builder VMM ended by itself before it was captured, as its host proved; the build "+
+				"fails and its builder is stopped", "golden", g.ID, "builder", cmp.ID, "node", cmp.Node)
+
+			if err := c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
+				"its builder's VMM ended by itself before it was captured, as its host proved"); err != nil {
+				return err
+			}
+
+			return c.Stop(ctx, cmp)
 		}
 
 		if g.State != workspace.GoldenBuilding && g.State != workspace.GoldenPublishing {
