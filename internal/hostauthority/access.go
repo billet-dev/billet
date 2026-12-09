@@ -308,7 +308,7 @@ func (a *Access) Account() *retirement.ServiceAccount { return a.account }
 // Release hands the identity artefacts back to the service account when root
 // created them on a prepared host, then drops every lock in the reverse of
 // the order they were taken. Errors are joined, never dropped: a lock that did
-// not release is the next command's "held by another billet".
+// not release is the next command's wait that ends "locked by" this one.
 //
 // THE ACCOUNT IS READ HERE, UNDER THE LOCKS STILL HELD, and not remembered from
 // the classification that opened the access: an installer may publish the
