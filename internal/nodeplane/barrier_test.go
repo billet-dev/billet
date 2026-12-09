@@ -238,6 +238,20 @@ type barrierStore struct {
 	cordonRecorded chan alloc.CordonClearanceObservation
 	// cordonErr, when set, is what CordonClearanceTargets answers.
 	cordonErr error
+	// recordFails, when above zero, fails that many clearance records, of either kind, each still
+	// recorded in poolObserved or cordonObserved as asked, and counts down.
+	recordFails int
+}
+
+// failRecord answers whether this record fails, counting it down. The caller holds s.mu.
+func (s *barrierStore) failRecord() error {
+	if s.recordFails > 0 {
+		s.recordFails--
+
+		return errors.New("the ledger did not answer")
+	}
+
+	return nil
 }
 
 func newBarrierStore() *barrierStore {
@@ -376,7 +390,7 @@ func (s *barrierStore) RecordPoolClearance(_ context.Context, obs alloc.PoolClea
 		s.poolRecorded <- obs
 	}
 
-	return nil
+	return s.failRecord()
 }
 
 func (s *barrierStore) CordonClearanceTargets(context.Context) ([]alloc.CordonClearanceTarget, error) {
@@ -400,7 +414,7 @@ func (s *barrierStore) RecordCordonClearance(_ context.Context, obs alloc.Cordon
 		s.cordonRecorded <- obs
 	}
 
-	return nil
+	return s.failRecord()
 }
 
 func (s *barrierStore) poolObservations() []alloc.PoolClearanceObservation {
