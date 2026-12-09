@@ -231,6 +231,31 @@ func downsample(points []Point, stride int) []Point {
 	return out
 }
 
+// Thin is points settled and then with at most most of them, every column's
+// total kept: the series downsampled as a long one is to fit its bound, each
+// kept point holding the gaps of the points dropped before it, and the last
+// point always kept. MemoryCurrent, a level, is the kept point's, never the
+// highest of those dropped. A most of one or less keeps every point.
+//
+// SETTLED WHATEVER ITS LENGTH, as every reader settles a series (settle): the
+// sampler does not store the mark of a counter that fell, so an unsettled
+// series would draw its catch-up as usage, and a short series would read
+// otherwise than a long one.
+func Thin(points []Point, most int) []Point {
+	points = settle(points)
+	if most <= 1 || len(points) <= most {
+		return points
+	}
+
+	// THE LAST POINT IS KEPT BESIDE EVERY STRIDE-TH, so a stride of len/most can
+	// keep one more than most: widen it until the kept points fit.
+	for stride := (len(points) + most - 1) / most; ; stride++ {
+		if out := downsample(points, stride); len(out) <= most {
+			return out
+		}
+	}
+}
+
 // encode writes prefix, then the points' columns in the layout, and
 // compresses the whole.
 func encode(prefix []byte, points []Point, l layout) ([]byte, error) {

@@ -47,6 +47,16 @@ concurrency:
   # replaces a PENDING main run with the newer one, so main queues at most one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# ON GITHUB'S HOSTED RUNNERS, ubuntu-24.04 by name (2026-12-08). billet's own CI ran on
+# the reference deployment's node, where it was about a third of the drive's writes and
+# a fork's pull request reached a self-hosted runner; the deployment's own CI exercises
+# billet's runners every day, so billet's CI does not need to. ubuntu-latest moved to
+# 26.04, whose /usr/bin/true is no regular file and fails three host-lifecycle groups,
+# so the image is named. On four cores the whole suite under -race took 69 minutes, so
+# test runs in five shards; the run's longest job then took 31 minutes and its jobs 470
+# runner-minutes, against 805 on billet's runners (the trial, #1755). The org's plan
+# offers no larger hosted runner. Docker Hub allows each runner's address 100 anonymous
+# pulls an hour, which the PostgreSQL service image's one pull a job is well within.
 jobs:
   # WHICH JOB FAMILIES A CHANGE NEEDS. test, test-replay, release-config, docs and dco always run
   # (test reads scripts, actions, workflows, docs, Ansible, Terraform and source
@@ -55,7 +65,7 @@ jobs:
   # pull request whose paths cannot reach a family skips its jobs. A push, and
   # anything the script cannot establish, selects every family.
   changes:
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     outputs:
       schema: ${{ steps.scope.outputs.schema }}
       host_lifecycle: ${{ steps.scope.outputs.host_lifecycle }}
@@ -79,7 +89,16 @@ jobs:
           CI_EVENT: ${{ github.event_name }}
         run: scripts/ci-scope.sh >>"$GITHUB_OUTPUT"
   test:
-    runs-on: billet-16vcpu-ubuntu-2404
+    # FIVE SHARDS ON A HOSTED RUNNER'S FOUR CORES, where the whole suite under -race
+    # and coverage took 69 minutes and internal/state alone passed its 35-minute
+    # package timeout (2026-12-08). Split by what each package took there: the two
+    # slowest alone, the next two together, the next five, and the rest.
+    name: test (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [state, ops-host, alloc-e2e, fleet, rest]
+    runs-on: ubuntu-24.04
     # id-token only for the coverage upload's OIDC proof (the Codecov step below).
     permissions:
       contents: read
@@ -168,26 +187,30 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-race-cover-${{ hashFiles('go.sum') }}-${{ github.job }}--${{ steps.race-day.outputs.day }}
+          key: go-race-cover-${{ hashFiles('go.sum') }}-${{ github.job }}-${{ matrix.shard }}--${{ steps.race-day.outputs.day }}
           restore-keys: |
-            go-race-cover-${{ hashFiles('go.sum') }}-${{ github.job }}--
+            go-race-cover-${{ hashFiles('go.sum') }}-${{ github.job }}-${{ matrix.shard }}--
             go-race-cover-${{ hashFiles('go.sum') }}-
 
       # AN INTERRUPTED MUTATION RUN CANNOT BE COMMITTED: a `.bak` beside a
       # tracked file means the run left the ORIGINAL holding a mutant, which
       # compiles and mostly passes, so every other gate would be happy to say so.
       - name: Refuse a mutant an interrupted mutation run left behind
+        if: matrix.shard == 'rest'
         run: python3 scripts/check-no-mutants.py
 
       - name: Verify modules are tidy
+        if: matrix.shard == 'rest'
         run: |
           go mod tidy
           git diff --exit-code go.mod go.sum
 
       - name: Build
+        if: matrix.shard == 'rest'
         run: go build ./...
 
       - name: Vet
+        if: matrix.shard == 'rest'
         run: go vet ./...
 
       # moby's check-config.sh, which the kernel gate runs for real on Linux,
@@ -305,6 +328,24 @@ jobs:
             exit 1
           fi
           pkgs=$(printf '%s\n' "$all" | grep -Fvx "$replay")
+          # THE SHARD'S PACKAGES, each named once; rest is every package no other
+          # shard names, so a new package is tested there rather than nowhere.
+          b=github.com/junioryono/billet
+          state="$b/internal/state"
+          opshost="$b/internal/ops/host"
+          allocE2E="$b/internal/alloc $b/internal/e2e"
+          fleet="$b/internal/ops/fleetops $b/internal/app $b/internal/server $b/internal/deployarchive $b/scripts"
+          case "${{ matrix.shard }}" in
+            state) pkgs=$state ;;
+            ops-host) pkgs=$opshost ;;
+            alloc-e2e) pkgs=$allocE2E ;;
+            fleet) pkgs=$fleet ;;
+            rest) pkgs=$(printf '%s\n' $pkgs | grep -Fvx -f <(printf '%s\n' $state $opshost $allocE2E $fleet)) ;;
+            *) echo "::error::no shard ${{ matrix.shard }}"; exit 1 ;;
+          esac
+          for p in $pkgs; do
+            printf '%s\n' "$all" | grep -Fx "$p" >/dev/null || { echo "::error::$p is not a package of this module"; exit 1; }
+          done
           # shellcheck disable=SC2086 # one package an argument
           go test -race -count=1 -timeout 35m -vet=off -coverprofile=coverage.out -covermode=atomic -json $pkgs \
             | tee test-output.json \
@@ -389,7 +430,7 @@ jobs:
   # test job leaves the package out (its Test step says how a rename is caught there).
   # Coverage is uploaded from every shard and job, and Codecov merges a commit's uploads.
   test-replay:
-    runs-on: billet-16vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
@@ -499,7 +540,7 @@ jobs:
   test-postgres:
     needs: changes
     if: needs.changes.outputs.postgres == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # 45: the command suite moved to test-postgres-command, so this job is the
     # ledger backend and the capacity suite with their own 20m bounds; the
     # sibling job's note applies here too -- raise it when the suite grows, do not
@@ -650,7 +691,7 @@ jobs:
   test-postgres-command:
     needs: changes
     if: needs.changes.outputs.postgres_command == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -776,7 +817,7 @@ jobs:
   test-postgres-retirement:
     needs: changes
     if: needs.changes.outputs.postgres_retirement == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -887,7 +928,7 @@ jobs:
   lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # golangci-lint alone may take fifteen minutes on a cold, loaded guest (see
     # run.timeout in .golangci.yml), and this job also runs the analyzers, every
     # cross build and sqlc diff.
@@ -972,7 +1013,7 @@ jobs:
   # it is actually about, and `go install` fetches through proxy.golang.org,
   # which is a cache rather than a redirect to the same CDN.
   release-config:
-    runs-on: billet-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       # The whole history, for scripts/check-module-sources.sh: see the test job.
@@ -1013,7 +1054,7 @@ jobs:
   retirement-selection:
     needs: [changes, host-lifecycle]
     if: needs.changes.outputs.host_lifecycle == 'true'
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
@@ -1038,7 +1079,7 @@ jobs:
   gate-binaries:
     needs: changes
     if: needs.changes.outputs.host_lifecycle == 'true'
-    runs-on: billet-16vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -1103,7 +1144,7 @@ jobs:
     # or 1.9 GiB, policy took 22.6 minutes against 17.9, and the longest group,
     # retirement-parity-network, took 32.0 against 31.9. ci-usage reports each
     # group's use on every run, so a group that outgrows its runner shows there.
-    runs-on: billet-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # The former retirement group reached 36 minutes before request coverage
     # on 46fcafa (2026-09-14). Partition its parser, routes, compatibility,
     # retained continuation, recovery and 3c settled callers. The 64 request
@@ -1601,7 +1642,7 @@ jobs:
   package-lifecycle:
     needs: changes
     if: needs.changes.outputs.package_lifecycle == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # The unit sandbox leg added about a minute to a job measured at 6m41s
     # with it (2026-10-21), well inside the thirty the package legs had.
     timeout-minutes: 30
@@ -1667,7 +1708,7 @@ jobs:
     # configured against a name that embeds the pin would silently stop being
     # satisfied on the next version bump.
     name: terraform (${{ matrix.label }})
-    runs-on: billet-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # THE JOB IS BOUND BY THE NETWORK, not the CPU. On 2026-10-17, with the
     # pool's internet share shaped to 150 Mbit/s and every concurrent job pulling
     # through it, three attempts in a row were cancelled at 15 minutes with
@@ -1797,7 +1838,7 @@ jobs:
   terraform-consumer-floor:
     needs: changes
     if: needs.changes.outputs.terraform_consumer_floor == 'true'
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -1832,7 +1873,7 @@ jobs:
   terraform-lint:
     needs: changes
     if: needs.changes.outputs.terraform_lint == 'true'
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -1869,7 +1910,7 @@ jobs:
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true'
-    runs-on: billet-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -1896,7 +1937,7 @@ jobs:
   replay:
     needs: changes
     if: needs.changes.outputs.replay == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -1912,7 +1953,7 @@ jobs:
   # broken cross-reference or a page missing from the toctree fails here rather
   # than publishing.
   docs:
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1933,7 +1974,7 @@ jobs:
   # owner, a copyright holder or a bot opened, pass at once, so the job costs only
   # a clone there.
   dco:
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1967,7 +2008,7 @@ jobs:
   # required check blocks the merge with nothing saying why.
   verify-all-checks:
     name: Verify All Checks Passed
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     needs:
       [
         changes,

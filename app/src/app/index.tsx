@@ -1,6 +1,7 @@
-import { Redirect } from "expo-router";
+import { api, ask } from "../api/browser";
+import { OverviewScreen } from "../screens/overview";
 
-// The app's first screen is a person's workspaces.
+// The app's first screen: how the jobs a person may see went, over time.
 export default function Index() {
-  return <Redirect href="/workspaces" />;
+  return <OverviewScreen api={api} ask={ask} />;
 }

@@ -212,10 +212,14 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 
 // statsFor is the figures of the jobs in read that the grant sees and the caller asked for.
 func (a *API) statsFor(g *webauth.Grant, q statsQuery, read statsRead) JobStats {
-	// THE CALLER'S AUTHORISATION FIRST, then their narrowing, row by row: the shared read is
-	// every repository's, and nothing of a job they may not see reaches a figure or an
-	// exemplar. The shared read is never changed, so a caller's rows point into it rather
-	// than copy it.
+	return statsOf(q.window, read, seenFacts(g, q, read))
+}
+
+// seenFacts is the jobs of a shared read the grant sees and the caller asked for: THE CALLER'S
+// AUTHORISATION FIRST, then their narrowing, row by row. The shared read is every repository's,
+// and nothing of a job they may not see reaches a figure, an exemplar or a trend. It is never
+// changed, so a caller's rows point into it rather than copy it.
+func seenFacts(g *webauth.Grant, q statsQuery, read statsRead) []*alloc.JobFact {
 	scope := g.Scope()
 	var seen []*alloc.JobFact
 	for i := range read.value {
@@ -226,7 +230,7 @@ func (a *API) statsFor(g *webauth.Grant, q statsQuery, read statsRead) JobStats 
 		}
 	}
 
-	return statsOf(q.window, read, seen)
+	return seen
 }
 
 // statsOf is the figures of the jobs seen, from a read.

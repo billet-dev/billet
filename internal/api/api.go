@@ -52,6 +52,11 @@ type Jobs interface {
 	// their state is worded from, and whether the window held more jobs than one count
 	// reads (alloc.CountJobStates). It reads nothing of ctx but its end, as Facts.
 	Counts(ctx context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error)
+	// Series is one job's series (jobrecord.ReadSeries), read only once admit says its
+	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
+	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
+	// could-not-tell.
+	Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error)
 }
 
 // Route is one route of the API: its method and pattern, what it answers with,
@@ -101,10 +106,18 @@ func baseRoutes() []Route {
 			Summary: "How long the jobs the caller may see waited and ran, tier by tier, and the slowest " +
 				"workflows, over the jobs that started in a window", Response: JobStats{},
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/trends", OperationID: "getJobTrends",
+			Summary: "How the jobs the caller may see that started in a window went over it, bucket by " +
+				"bucket: results, and wait and run at p50 and p90", Response: JobTrends{},
+			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/counts", OperationID: "getJobCounts",
 			Summary: "How many of the jobs the caller may see were assigned in a window, by state and " +
 				"GitHub's result", Response: JobCounts{},
 			Parameters: countsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/usage", OperationID: "getJobUsage",
+			Summary: "What one job's host measured it use over its run, sample by sample, thinned to a " +
+				"bounded number of points with every total kept", Response: JobUsageSeries{}, PathParameter: "lease",
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/logs", OperationID: "getJobLog",
 			Summary:  "One job's log as the control plane's index holds it: its steps and the lines of each",
 			Response: JobLog{}, PathParameter: "lease",
@@ -343,6 +356,11 @@ type API struct {
 	// stats is the statistics' one read of each window, shared by every caller.
 	stats  *sharedStats
 	counts *sharedCounts
+	// seriesAsks bounds how often one person reads jobs' series, each a decode of up to
+	// lease.MaxUsageSeriesBytes.
+	seriesAsks perPerson
+	// trendsAsks bounds how often one person asks for trends, apart from the statistics.
+	trendsAsks perPerson
 	// logs is jobs' logs (#534), nil where the edge reads none.
 	logs *jobLogs
 	// terminals decides jobs' terminals (#533), nil where no tier offers one, and
@@ -410,7 +428,8 @@ func New(jobs Jobs, ws Workspaces, secrets Secrets, apps Applications, now func(
 
 	a := &API{jobs: jobs, workspaces: NewWorkspaceOps(ws), secrets: NewSecretOps(secrets, now), applications: apps,
 		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now),
-		counts: newSharedCounts(now)}
+		counts: newSharedCounts(now), seriesAsks: perPerson{now: now, span: time.Minute, limit: seriesPerMinute},
+		trendsAsks: perPerson{now: now, span: time.Minute, limit: trendsPerMinute}}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -482,6 +501,10 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/jobs", jobs(func(w http.ResponseWriter, r *http.Request) { a.listJobs(w, r, grant) }))
 	handle("GET /api/v1/jobs/stats", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobStats(w, r, grant) }))
 	handle("GET /api/v1/jobs/counts", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCounts(w, r, grant) }))
+	handle("GET /api/v1/jobs/trends", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobTrends(w, r, grant) }))
+	handle("GET /api/v1/jobs/{lease}/usage", jobs(func(w http.ResponseWriter, r *http.Request) {
+		a.jobUsage(w, r, grant, r.PathValue("lease"))
+	}))
 	handle("GET /api/v1/jobs/{lease}/logs", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobLog(w, r, grant, r.PathValue("lease"))
 	}))

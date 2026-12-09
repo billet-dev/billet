@@ -12,10 +12,15 @@ import (
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
-// refStatusKeys are a namespace's keys: two pull requests' ref-scoped sticky disks of
+// refStatusNamespace is the namespace refStatusKeys are under.
+const refStatusNamespace = "3f2a9c/home/rack-2"
+
+// refStatusKeys are refStatusNamespace's keys: two pull requests' ref-scoped sticky disks of
 // acme/api, one of acme/web, a default branch's sticky disk of acme/api, which is none, and
 // acme/cli's, which has none at all.
-func refStatusKeys(namespace string) (ceph.GenerationReport, map[string]int64) {
+func refStatusKeys() (ceph.GenerationReport, map[string]int64) {
+	const namespace = refStatusNamespace
+
 	pr7 := namespace + ".scoped/untrusted/acme/api/amd64/sticky-ref/" + strings.Repeat("a", 64) + "/npm"
 	pr8 := namespace + ".scoped/untrusted/acme/api/amd64/sticky-ref/" + strings.Repeat("b", 64) + "/npm"
 	web := namespace + ".scoped/untrusted/acme/web/amd64/sticky-ref/" + strings.Repeat("c", 64) + "/deps"
@@ -38,12 +43,13 @@ func TestThePoolsDocumentSumsRefScopedStickyDisks(t *testing.T) {
 	savedStatus, savedNamespace := openPoolStatus, nodeCacheNamespace
 	t.Cleanup(func() { openPoolStatus, nodeCacheNamespace = savedStatus, savedNamespace })
 
-	const namespace = "3f2a9c/home/rack-2"
-	report, sizes := refStatusKeys(namespace)
+	const namespace = refStatusNamespace
+	report, sizes := refStatusKeys()
 
 	openPoolStatus = func(*config.Config) (poolStatusReader, error) {
 		return statusFake{report: report, reading: ceph.PoolReading{Fill: 0.5}, bytes: sizes,
-			short: map[string]bool{report.Keys[1].Key: true}}, nil
+			short:  map[string]bool{report.Keys[1].Key: true},
+			quotas: map[string]int64{namespace + ".scoped/untrusted/acme/api/": 50 << 30}}, nil
 	}
 	nodeCacheNamespace = func(*config.Config) (string, error) { return namespace, nil }
 
@@ -71,12 +77,12 @@ func TestThePoolsDocumentSumsRefScopedStickyDisks(t *testing.T) {
 	}
 
 	if api := got["acme/api"]; api.RefKeys != 2 || api.RefBytes == nil || *api.RefBytes != 4<<30 ||
-		!api.RefBytesAtLeast {
+		!api.RefBytesAtLeast || api.RefQuota == nil || *api.RefQuota != 50<<30 {
 		t.Errorf("acme/api = %+v; want 2 ref keys of at least 4 GiB, its default branch's not among them", api)
 	}
 
 	if web := got["acme/web"]; web.RefKeys != 1 || web.RefBytes == nil || *web.RefBytes != 512<<20 ||
-		web.RefBytesAtLeast {
+		web.RefBytesAtLeast || web.RefQuota != nil {
 		t.Errorf("acme/web = %+v; want 1 ref key of 512 MiB, whole", web)
 	}
 
@@ -119,8 +125,8 @@ func TestAnUnreadRefByteCountIsSaid(t *testing.T) {
 	savedStatus, savedNamespace := openPoolStatus, nodeCacheNamespace
 	t.Cleanup(func() { openPoolStatus, nodeCacheNamespace = savedStatus, savedNamespace })
 
-	const namespace = "3f2a9c/home/rack-2"
-	report, _ := refStatusKeys(namespace)
+	const namespace = refStatusNamespace
+	report, _ := refStatusKeys()
 
 	openPoolStatus = func(*config.Config) (poolStatusReader, error) {
 		return statusFake{report: report, reading: ceph.PoolReading{Fill: 0.5},
@@ -153,21 +159,23 @@ func TestAnUnreadRefByteCountIsSaid(t *testing.T) {
 }
 
 // THE TEXT STATUS NAMES THEM TOO, through the status's own report, by repository, said
-// bounded by age and the pool's fill until a quota is; and says nothing where there are none.
+// bounded by age, the pool's fill and the repository's quota; and says nothing where there
+// are none.
 //
 // Not parallel: it replaces the package's nodeCacheNamespace and openKeyGenerations.
 func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 	savedNamespace, savedKeys := nodeCacheNamespace, openKeyGenerations
 	t.Cleanup(func() { nodeCacheNamespace, openKeyGenerations = savedNamespace, savedKeys })
 
-	const namespace = "3f2a9c/home/rack-2"
+	const namespace = refStatusNamespace
 	nodeCacheNamespace = func(*config.Config) (string, error) { return namespace, nil }
 
-	report, sizes := refStatusKeys(namespace)
+	report, sizes := refStatusKeys()
 	cfg := &config.Config{Node: &config.NodeConfig{Ceph: &config.CephConfig{CachePool: "billet-cache"}}}
 
 	openKeyGenerations = func(*config.CephConfig) (keyGenerationReader, error) {
-		return keyReader{report: report, bytes: sizes, short: map[string]bool{report.Keys[1].Key: true}}, nil
+		return keyReader{report: report, bytes: sizes, short: map[string]bool{report.Keys[1].Key: true},
+			quotas: map[string]int64{namespace + ".scoped/untrusted/acme/api/": 50 << 30}}, nil
 	}
 
 	var out bytes.Buffer
@@ -183,7 +191,7 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 	}
 
 	lines := printed()
-	for _, want := range []string{"KEYS BYTES REPOSITORY", "2 at least 4.0 GiB acme/api", "1 512.0 MiB acme/web"} {
+	for _, want := range []string{"KEYS BYTES QUOTA REPOSITORY", "2 at least 4.0 GiB 50.0 GiB acme/api", "1 512.0 MiB - acme/web"} {
 		if !lines[want] {
 			t.Errorf("the status printed:\n%s\nwant the line %q", out.String(), want)
 		}
@@ -199,14 +207,14 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 	reportKeyGenerations(t.Context(), &out, cfg, time.Now(), "")
 
 	lines = printed()
-	for _, want := range []string{"2 at least 4.0 GiB acme/api", "1 at least 512.0 MiB acme/web",
+	for _, want := range []string{"2 at least 4.0 GiB - acme/api", "1 at least 512.0 MiB - acme/web",
 		"1 generation record(s) could not be read, so every sum is at least"} {
 		if !lines[want] {
 			t.Errorf("with a record unread the status printed:\n%s\nwant the line %q", out.String(), want)
 		}
 	}
 
-	if !strings.Contains(out.String(), "bounded by age and the pool's fill until a quota is") {
+	if !strings.Contains(out.String(), "bounded by age, the pool's fill and the repository's QUOTA") {
 		t.Errorf("the status printed:\n%s\nwithout saying what bounds them", out.String())
 	}
 
@@ -268,5 +276,72 @@ func TestAnUnreadNamespaceIsSaidForAGoRefKey(t *testing.T) {
 
 	if !strings.Contains(out.String(), "ref-scoped caches: UNCHECKED: this node's cache namespace") {
 		t.Fatalf("the status printed:\n%s\nwithout saying its ref sums could not be read", out.String())
+	}
+}
+
+// A QUOTA THAT COULD NOT BE READ IS SAID, AND NO REPOSITORY IS GIVEN ONE (#1720): a record
+// that did not read, or a read that failed, leaves every quota untold, in the text as in the
+// JSON.
+//
+// Not parallel: it replaces the package's nodeCacheNamespace, openKeyGenerations and
+// openPoolStatus.
+func TestAnUnreadQuotaIsSaid(t *testing.T) {
+	savedNamespace, savedKeys, savedStatus := nodeCacheNamespace, openKeyGenerations, openPoolStatus
+	t.Cleanup(func() {
+		nodeCacheNamespace, openKeyGenerations, openPoolStatus = savedNamespace, savedKeys, savedStatus
+	})
+
+	const namespace = refStatusNamespace
+	nodeCacheNamespace = func(*config.Config) (string, error) { return namespace, nil }
+
+	report, sizes := refStatusKeys()
+	cfg := &config.Config{Node: &config.NodeConfig{Ceph: &config.CephConfig{CachePool: "billet-cache"}}}
+	quotas := map[string]int64{namespace + ".scoped/untrusted/acme/api/": 50 << 30}
+
+	for name, failed := range map[string]struct {
+		unread int
+		err    error
+	}{"a record unread": {unread: 1}, "the read failed": {err: errors.New("rbd timed out")}} {
+		openKeyGenerations = func(*config.CephConfig) (keyGenerationReader, error) {
+			return keyReader{report: report, bytes: sizes, quotas: quotas, quotasUnread: failed.unread,
+				quotasErr: failed.err}, nil
+		}
+
+		var out bytes.Buffer
+		reportKeyGenerations(t.Context(), &out, cfg, time.Now(), "")
+
+		lines := map[string]bool{}
+		for line := range strings.Lines(out.String()) {
+			lines[strings.Join(strings.Fields(line), " ")] = true
+		}
+
+		if !strings.Contains(out.String(), "QUOTA UNCHECKED:") || !lines["2 4.0 GiB - acme/api"] {
+			t.Errorf("with %s the status printed:\n%s\nwant the quota unchecked and none shown", name, out.String())
+		}
+
+		openPoolStatus = func(*config.Config) (poolStatusReader, error) {
+			return statusFake{report: report, reading: ceph.PoolReading{Fill: 0.5}, bytes: sizes, quotas: quotas,
+				quotasUnread: failed.unread, quotasErr: failed.err}, nil
+		}
+
+		out.Reset()
+		if err := reportPoolJSON(t.Context(), &out, cfg); err != nil {
+			t.Fatalf("reportPoolJSON: %v", err)
+		}
+
+		var doc poolStatus
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+
+		if doc.RefQuotasUnread == "" {
+			t.Errorf("with %s the JSON said no quota was unread", name)
+		}
+
+		for _, r := range doc.Repositories {
+			if r.RefQuota != nil {
+				t.Errorf("with %s, %v was given a quota", name, r.Repository)
+			}
+		}
 	}
 }

@@ -242,7 +242,27 @@ func (h *holdingCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, 
 
 	return nodeapi.CommandResult{Error: "the suspend failed and the workspace runs on: 1 processes hold its home",
 		Workspace: &nodeapi.WorkspaceResult{Aborted: true, Holders: &nodeapi.WorkspaceHolders{Named: named},
-			EndedHolders: &nodeapi.WorkspaceHolders{Named: named}}}
+			EndedHolders: &nodeapi.WorkspaceHolders{Named: named}, AbortedFor: nodeapi.AbortedForAgent}}
+}
+
+// WHY A SUSPEND WAS REFUSED IS SAID ONLY ON THE WIRE THAT CARRIES IT (#1682): a plane below it would
+// refuse the whole answer, so it hears the abort alone; at it, the reason.
+func TestASuspendsRefusalForItsAgentIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "s1", Kind: nodeapi.CommandWorkspaceSuspend,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), &holdingCompute{}, cmd, false, nodeapi.VersionSuspendAgentBusy-1)
+	if below.Workspace == nil || !below.Workspace.Aborted || below.Workspace.AbortedFor != "" ||
+		below.Workspace.Holders == nil {
+		t.Errorf("below the agent's wire answered %+v, want aborted with its holders and no reason", below.Workspace)
+	}
+
+	at := execute(t.Context(), &holdingCompute{}, cmd, false, nodeapi.VersionSuspendAgentBusy)
+	if at.Workspace == nil || !at.Workspace.Aborted || at.Workspace.AbortedFor != nodeapi.AbortedForAgent {
+		t.Errorf("at the agent's wire answered %+v, want aborted for its agent", at.Workspace)
+	}
 }
 
 // THE HOLDERS OF A HOME ARE NAMED ONLY ON THE WIRE THAT CARRIES THEM (#514 (d)): a plane below it would

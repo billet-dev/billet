@@ -300,7 +300,15 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 	if err != nil {
 		c.forget(id)
 
+		// CLOSED NOW, BEFORE THE ANSWER SAYS SO: the reader marks a connection closed
+		// once it sees its pipe end, which on a busy host came after this call had
+		// answered, and a call in between found it open and wrote into a closed pipe
+		// (main's CI on four cores, 2026-12-08).
 		if n > 0 {
+			c.mu.Lock()
+			c.closed = true
+			c.mu.Unlock()
+
 			_ = c.Close()
 		}
 
