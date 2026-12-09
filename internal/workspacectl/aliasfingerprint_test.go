@@ -57,9 +57,9 @@ func (w *fingerprintWire) fingerprintsAsked() []fingerprintAsk {
 
 	var out []fingerprintAsk
 
-	for _, a := range w.asked {
-		if a.kind == nodeapi.CommandNodeFingerprint {
-			out = append(out, a)
+	for i := range w.asked {
+		if w.asked[i].kind == nodeapi.CommandNodeFingerprint {
+			out = append(out, w.asked[i])
 		}
 	}
 
@@ -134,7 +134,9 @@ func TestAnAliasGoldenIsFingerprintedByItsOwnGeneration(t *testing.T) {
 	}
 
 	var nodes []string
-	for _, a := range wire.fingerprintsAsked() {
+	asked = wire.fingerprintsAsked()
+	for i := range asked {
+		a := &asked[i]
 		nodes = append(nodes, a.node)
 
 		if a.body.Snapshot != g.Snapshot || a.body.Golden == nil || *a.body.Golden != *goldenEvidence(g) {

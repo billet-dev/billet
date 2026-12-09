@@ -229,7 +229,9 @@ func unplaceableGoldenLines(goldens []alloc.GoldenUnplaceable) []string {
 	lines := []string{fmt.Sprintf("goldens   %d published golden(s) no host's fingerprint matches, so none of "+
 		"their workspaces is placed", len(goldens))}
 
-	for _, g := range goldens {
+	for i := range goldens {
+		g := &goldens[i]
+
 		why := "no host has said its fingerprint for it under its current registration (its image " +
 			g.Golden.Image + ")"
 
