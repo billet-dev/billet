@@ -3,6 +3,7 @@ package workspacectl
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
@@ -57,29 +58,30 @@ func (c *Requests) RequestGolden(ctx context.Context, ask GoldenAsk) (workspace.
 		RequestedBy: ask.Owner, Note: ask.Note})
 }
 
+// goldenOutputProofBound bounds GitHub's proof before a failed build's output is read: a read
+// that otherwise touches only the ledger never waits on a slow GitHub for longer.
+const goldenOutputProofBound = 10 * time.Second
+
 // GoldenBuildOutput is what a person's own failed request's golden build said, once GitHub
-// proves again, by ids, that they may write its repository, as their request was proved: the
-// output is that repository's commit's own, which a person who lost the repository since may not
-// read. A proof that refuses or cannot be had answers an error, and nothing is read.
-func (c *Requests) GoldenBuildOutput(ctx context.Context, login string, requesterID int64,
-	r workspace.GoldenRequest,
-) (string, error) {
+// proves again, by the ids the request recorded (the requester, the organisation, the
+// repository), that they may write its repository: the output is that repository's commit's own,
+// which a person who lost the repository since may not read. By ids, never names, so a rename
+// since refuses nothing. A proof that refuses or cannot be had answers an error, nothing read.
+func (c *Requests) GoldenBuildOutput(ctx context.Context, requesterID int64, r workspace.GoldenRequest) (string, error) {
 	if c.access == nil {
 		return "", ErrNoWriteProof
 	}
 
-	organisation, _, ok := config.SplitRepository(r.Scope)
-	if !ok || r.GoldenID == "" || r.RequestedByID != requesterID {
+	if r.GoldenID == "" || requesterID <= 0 || r.RequestedByID != requesterID || r.RepositoryID <= 0 {
 		return "", ErrNotProved
 	}
 
-	proved, err := c.access.ProveNewOwner(ctx, login, organisation, r.Scope)
-	if err != nil {
+	proving, cancel := context.WithTimeout(ctx, goldenOutputProofBound)
+	defer cancel()
+
+	if err := c.access.ProveOwner(proving, r.Scope, alloc.ProvedOwner{User: r.RequestedByID,
+		Organisation: r.OrganisationID, Repository: r.RepositoryID}); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrNotProved, err)
-	}
-
-	if proved.User != requesterID || proved.Repository != r.RepositoryID {
-		return "", ErrNotProved
 	}
 
 	output, _, err := c.alloc.GoldenBuildOutput(ctx, r.GoldenID)

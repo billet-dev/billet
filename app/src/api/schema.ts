@@ -1698,6 +1698,8 @@ export interface components {
         "apiwire.GoldenRequest": {
             /** @description BuildOutput, on one request read alone, is what its golden's build said where it failed at its hold: the last lines of the build's own report, its warm-up's output among them, at most 8 KiB. It is the build's guest's own word, not billet's, withheld where it could carry a token. */
             build_output?: string;
+            /** @description BuildOutputUnread, on one request read alone, says its golden's failed build may have said something that could not be read: GitHub did not prove again that the caller may write its repository, or the ledger could not be read. Never set beside BuildOutput. */
+            build_output_unread?: boolean;
             decided_at?: string;
             /** @description Detail is why it ended as it did: an operator's reason for a refusal, or its golden's end. */
             detail?: string;
@@ -1727,6 +1729,8 @@ export interface components {
         "apiwire.GoldenRequestResponse": {
             /** @description BuildOutput, on one request read alone, is what its golden's build said where it failed at its hold: the last lines of the build's own report, its warm-up's output among them, at most 8 KiB. It is the build's guest's own word, not billet's, withheld where it could carry a token. */
             build_output?: string;
+            /** @description BuildOutputUnread, on one request read alone, says its golden's failed build may have said something that could not be read: GitHub did not prove again that the caller may write its repository, or the ledger could not be read. Never set beside BuildOutput. */
+            build_output_unread?: boolean;
             decided_at?: string;
             /** @description Detail is why it ended as it did: an operator's reason for a refusal, or its golden's end. */
             detail?: string;

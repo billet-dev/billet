@@ -493,6 +493,10 @@ type GoldenRequest struct {
 	// 8 KiB. It is the build's guest's own word, not billet's, withheld where it could carry a
 	// token.
 	BuildOutput string `json:"build_output,omitempty"`
+	// BuildOutputUnread, on one request read alone, says its golden's failed build may have said
+	// something that could not be read: GitHub did not prove again that the caller may write its
+	// repository, or the ledger could not be read. Never set beside BuildOutput.
+	BuildOutputUnread bool `json:"build_output_unread,omitempty"`
 }
 
 // GoldenRequestBody asks for a repository's first golden.

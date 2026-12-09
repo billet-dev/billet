@@ -52,6 +52,29 @@ type countingAccess struct {
 	provedAsked [3]string
 	// resolveErr, when set, is GitHub's answer to every resolution of a repository's id.
 	resolveErr error
+	// ownerErr, when set, is GitHub's answer to every proof of an owner by ids, and ownerAsked
+	// is every such proof asked; one of ids GitHub does not hold together is refused.
+	ownerErr   error
+	ownerAsked []alloc.ProvedOwner
+}
+
+// errNotWriter is GitHub's word that the ids asked are not a writer of that repository.
+var errNotWriter = errors.New("GitHub: not a writer of that repository")
+
+func (a *countingAccess) ProveOwner(_ context.Context, _ string, owner alloc.ProvedOwner) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.ownerAsked = append(a.ownerAsked, owner)
+
+	switch {
+	case a.ownerErr != nil:
+		return a.ownerErr
+	case owner != (alloc.ProvedOwner{User: 583231, Organisation: 9919, Repository: netRepoID}):
+		return errNotWriter
+	}
+
+	return nil
 }
 
 func (a *countingAccess) ResolveRepository(context.Context, string) (int64, error) {

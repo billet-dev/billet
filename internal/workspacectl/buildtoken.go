@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/config"
@@ -272,6 +271,16 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 	}
 
 	hold := *res.Workspace.Hold
+
+	// WHAT ITS BUILD SAID IS MADE TEXT HERE TOO, by this process's own rule, before the answer is
+	// held to it: a character its node's toolchain did not know as one an output may not hold
+	// costs that character, never the whole answer and with it the build's end. Nothing decides
+	// from it, and only an unfit build says any.
+	hold.Output = nodeapi.OutputText([]byte(hold.Output))
+	if hold.State != nodeapi.HoldUnfit {
+		hold.Output = ""
+	}
+
 	if err := hold.Check(); err != nil {
 		return nodeapi.GoldenHold{}, fmt.Errorf("%s's answer of where builder %s's guest is: %w", b.Node, b.ID, err)
 	}
@@ -300,18 +309,15 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 		// the guest chose every name, and its resolver lower-cased each. Nor does what its build
 		// said, which is kept beside the failure for its owner to read, or withheld whole.
 		bearers, unknown := mintedBearers(st), unaccounted(hold, st)
-		detail := unfitDetail(hold, bearers, unknown)
 
-		// THE WITHHOLDING IS ALWAYS SAID, the detail cut to make room at a character's start: an
-		// owner shown neither the output nor why would read it as a build that said nothing.
+		// THE WITHHOLDING IS ALWAYS SAID, its room kept from the detail's names, which are fitted
+		// whole and counted as ever: an owner shown neither the output nor why would read it as a
+		// build that said nothing.
 		output, withheld := keptOutput(hold.Output, bearers, unknown)
-		if withheld {
-			for len(detail)+len(outputWithheld) > maxGoldenDetail {
-				_, size := utf8.DecodeLastRuneInString(detail)
-				detail = detail[:len(detail)-size]
-			}
 
-			detail += outputWithheld
+		detail := unfitDetail(hold, bearers, unknown, maxGoldenDetail)
+		if withheld {
+			detail = unfitDetail(hold, bearers, unknown, maxGoldenDetail-len(outputWithheld)) + outputWithheld
 		}
 
 		return nodeapi.GoldenHold{}, c.alloc.FailGoldenWithOutput(ctx, g.ID, workspace.GoldenBuilding,
@@ -368,7 +374,7 @@ const maxGoldenDetail = 512
 // Names that would take it past maxGoldenDetail are counted rather than named. A record that is
 // a lower bound says so; one that names nothing and is a lower bound says that only where a
 // refused name could explain the failure.
-func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool) string {
+func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool, budget int) string {
 	detail := "its guest refused at its hold: " + hold.Reason
 
 	// THE GUEST'S NAMES TOGETHER, as a guest could split a token across them; billet's own
@@ -433,7 +439,7 @@ func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool) st
 
 		// WHAT FOLLOWS THIS NAME IF IT IS THE LAST NAMED: each step keeps room for its own, so
 		// the count that stops it always fits.
-		if len(detail)+len(named)+len(unnamed(len(names)-i-1, withheld, incomplete)) > maxGoldenDetail {
+		if len(detail)+len(named)+len(unnamed(len(names)-i-1, withheld, incomplete)) > budget {
 			return detail + unnamed(len(names)-i, withheld, incomplete)
 		}
 

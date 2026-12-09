@@ -58,9 +58,11 @@ func TestABuildUnfitAtItsHoldKeepsWhatItSaid(t *testing.T) {
 func TestAWithheldOutputIsSaidBesideALongDetail(t *testing.T) {
 	t.Parallel()
 
+	// NAMES THAT FIT 512 BYTES AND NOT 512 LESS THE WITHHOLDING'S SENTENCE, so its room is taken
+	// from the names, which are counted, never cut.
 	long := make([]string, nodeapi.MaxHoldRefused)
 	for i := range long {
-		long[i] = fmt.Sprintf("%d%s.example", i, strings.Repeat("a", 240))
+		long[i] = fmt.Sprintf("%d%s.example", i, strings.Repeat("a", 52))
 	}
 
 	h := newAppBuild(t, nodeapi.Version)
@@ -72,10 +74,11 @@ func TestAWithheldOutputIsSaidBesideALongDetail(t *testing.T) {
 	h.pass(t)
 
 	got := h.golden(t, g.ID)
-	if !strings.HasSuffix(got.Detail, "; what its build said is withheld, since it could carry a token") ||
-		len(got.Detail) > 512 || !utf8.ValidString(got.Detail) {
-		t.Errorf("the golden says %q (%d bytes), want the withholding said within what a golden keeps", got.Detail,
-			len(got.Detail))
+	if !strings.HasSuffix(got.Detail, "; and perhaps others; what its build said is withheld, since it could carry a token") ||
+		len(got.Detail) > 512 || !utf8.ValidString(got.Detail) || strings.Count(got.Detail, `"`)%2 != 0 ||
+		!strings.Contains(got.Detail, " more; and perhaps others") {
+		t.Errorf("the golden says %q (%d bytes), want whole names counted and the withholding said within what a "+
+			"golden keeps", got.Detail, len(got.Detail))
 	}
 
 	if output := h.buildOutput(t, g.ID); output != "" {

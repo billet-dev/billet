@@ -58,7 +58,7 @@ func (e *edgeWorkspaces) GoldenRequestOf(ctx context.Context, id string, ownerID
 // proves again that they may write its repository.
 func (e *edgeWorkspaces) GoldenBuildOutput(ctx context.Context, owner api.WorkspaceOwner, r workspace.GoldenRequest,
 ) (string, error) {
-	return e.req.GoldenBuildOutput(ctx, owner.Login, owner.ID, r)
+	return e.req.GoldenBuildOutput(ctx, owner.ID, r)
 }
 
 // CancelGoldenRequest withdraws one of a person's own requests not yet decided.

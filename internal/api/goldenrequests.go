@@ -151,7 +151,10 @@ func (o *WorkspaceOps) GoldenRequest(ctx context.Context, g *webauth.Grant, id s
 	// that keeps none, could not read it or could not prove them leaves it out.
 	if reader, ok := gr.(GoldenBuildOutputReader); ok && r.State == workspace.GoldenRequestFailed &&
 		r.GoldenID != "" {
-		if output, err := reader.GoldenBuildOutput(ctx, owner, r); err == nil {
+		output, err := reader.GoldenBuildOutput(ctx, owner, r)
+		if err != nil {
+			answer.BuildOutputUnread = true
+		} else {
 			answer.BuildOutput = output
 		}
 	}

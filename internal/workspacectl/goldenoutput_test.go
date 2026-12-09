@@ -10,9 +10,9 @@ import (
 )
 
 // A PERSON READS WHAT THEIR FAILED REQUEST'S BUILD SAID ONLY ONCE GITHUB PROVES AGAIN THEY MAY
-// WRITE ITS REPOSITORY, by ids, as their request was proved: the output is their repository's
-// commit's own. A proof refused, another person proved, another repository proved, or a request
-// not theirs reads nothing.
+// WRITE ITS REPOSITORY, by the ids the request recorded, never names: the output is their
+// repository's commit's own. A request not theirs asks GitHub nothing and reads nothing; another
+// person's ids, another repository's, or GitHub's refusal read nothing.
 func TestAFailedBuildsOutputIsReadOnlyOnAFreshProof(t *testing.T) {
 	t.Parallel()
 
@@ -39,40 +39,57 @@ func TestAFailedBuildsOutputIsReadOnlyOnAFreshProof(t *testing.T) {
 
 	r = requestOf(t, h, r.ID)
 
-	before := h.access.proved.Load()
+	asked := func() []alloc.ProvedOwner {
+		h.access.mu.Lock()
+		defer h.access.mu.Unlock()
 
-	output, err := h.req.GoldenBuildOutput(t.Context(), "octocat", 583231, r)
-	if err != nil || output != said || h.access.proved.Load() != before+1 {
-		t.Fatalf("the requester's read = %q, %v (proved %d times), want what the build said, proved again",
-			output, err, h.access.proved.Load()-before)
+		return append([]alloc.ProvedOwner(nil), h.access.ownerAsked...)
 	}
 
-	h.access.mu.Lock()
-	proof := h.access.provedAsked
-	h.access.mu.Unlock()
-
-	if proof != [3]string{"octocat", "acme", netRepository} {
-		t.Fatalf("GitHub was asked to prove %v", proof)
+	output, err := h.req.GoldenBuildOutput(t.Context(), 583231, r)
+	if err != nil || output != said {
+		t.Fatalf("the requester's read = %q, %v, want what the build said", output, err)
 	}
+
+	want := alloc.ProvedOwner{User: 583231, Organisation: 9919, Repository: netRepoID}
+	if got := asked(); len(got) != 1 || got[0] != want {
+		t.Fatalf("GitHub was asked %+v, want the request's own ids once", got)
+	}
+
+	otherPerson := r
+	otherPerson.RequestedByID = 1
 
 	elsewhere := r
 	elsewhere.RepositoryID = netRepoID + 1
 
-	for name, read := range map[string]func() (string, error){
-		"a request not theirs": func() (string, error) { return h.req.GoldenBuildOutput(t.Context(), "octocat", 1, r) },
-		"another repository proved": func() (string, error) {
-			return h.req.GoldenBuildOutput(t.Context(), "octocat", 583231, elsewhere)
-		},
-		"a proof refused": func() (string, error) {
-			h.access.mu.Lock()
-			h.access.proveErr = errors.New("404 Not Found")
-			h.access.mu.Unlock()
-
-			return h.req.GoldenBuildOutput(t.Context(), "octocat", 583231, r)
-		},
+	// IN ORDER, GitHub's refusal last, since it stays set.
+	for _, c := range []struct {
+		name   string
+		asker  int64
+		r      workspace.GoldenRequest
+		asks   bool
+		refuse error
+	}{
+		{name: "a request not theirs", asker: 1, r: r},
+		{name: "another person's ids", asker: 1, r: otherPerson, asks: true},
+		{name: "another repository's ids", asker: 583231, r: elsewhere, asks: true},
+		{name: "GitHub's refusal", asker: 583231, r: r, asks: true, refuse: errors.New("404 Not Found")},
 	} {
-		if output, err := read(); !errors.Is(err, ErrNotProved) || output != "" {
-			t.Errorf("%s: read %q, %v, want nothing, not proved", name, output, err)
+		if c.refuse != nil {
+			h.access.mu.Lock()
+			h.access.ownerErr = c.refuse
+			h.access.mu.Unlock()
+		}
+
+		before := len(asked())
+
+		if output, err := h.req.GoldenBuildOutput(t.Context(), c.asker, c.r); !errors.Is(err, ErrNotProved) ||
+			output != "" {
+			t.Errorf("%s: read %q, %v, want nothing, not proved", c.name, output, err)
+		}
+
+		if askedNow := len(asked()) - before; (askedNow == 1) != c.asks || askedNow > 1 {
+			t.Errorf("%s: GitHub was asked %d times, want asked %t", c.name, askedNow, c.asks)
 		}
 	}
 }

@@ -49,10 +49,12 @@ func TestAFailedRequestSaysWhatItsBuildSaid(t *testing.T) {
 		broken bool
 		want   string
 		asked  bool
+		unread bool
 	}{
-		"failed":                    {state: workspace.GoldenRequestFailed, want: "npm ERR! missing script\n", asked: true},
-		"failed, its requester not proved again": {state: workspace.GoldenRequestFailed, broken: true, asked: true},
-		"still building":            {state: workspace.GoldenRequestBuilding},
+		"failed": {state: workspace.GoldenRequestFailed, want: "npm ERR! missing script\n", asked: true},
+		"failed, its requester not proved again": {state: workspace.GoldenRequestFailed, broken: true, asked: true,
+			unread: true},
+		"still building": {state: workspace.GoldenRequestBuilding},
 	} {
 		ws := &outputWorkspaces{requestingWorkspaces: requesting(), outputs: map[string]string{
 			golden: "npm ERR! missing script\n"}, broken: c.broken}
@@ -64,8 +66,9 @@ func TestAFailedRequestSaysWhatItsBuildSaid(t *testing.T) {
 
 		code, body := send(t, a, person(t, ""), http.MethodGet, "/api/v1/golden-requests/{id}",
 			"/api/v1/golden-requests/"+aRequestID, "")
-		if got := decode[apiwire.GoldenRequest](t, body); code != http.StatusOK || got.BuildOutput != c.want {
-			t.Errorf("%s: one request read %d %+v, want build_output %q", name, code, got, c.want)
+		if got := decode[apiwire.GoldenRequest](t, body); code != http.StatusOK || got.BuildOutput != c.want ||
+			got.BuildOutputUnread != c.unread {
+			t.Errorf("%s: one request read %d %+v, want build_output %q (unread %t)", name, code, got, c.want, c.unread)
 		}
 
 		if (len(ws.asked) > 0) != c.asked {
