@@ -68,7 +68,7 @@ func (p *Provider) pushSecretsLocked(ctx context.Context, j jail, res resources,
 	}
 
 	switch {
-	case res.Workspace == nil || res.Browser != "":
+	case !res.workspacesOwn():
 		return provider.SecretsOutcome{}, fmt.Errorf("firecracker: %s is not a workspace's microVM, and only a "+
 			"workspace is given secrets", j.id)
 	case workspace == "" || res.Workspace.WorkspaceID != workspace:

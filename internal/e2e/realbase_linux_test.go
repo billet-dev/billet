@@ -148,7 +148,7 @@ func TestRealFirecrackerBaseGoldenSetsUpEachRepository(t *testing.T) {
 	t.Logf("MEASURED: the base golden was built and published in %s", time.Since(began).Round(time.Second))
 
 	waitUntilWithin(t, time.Minute, "the node's fingerprint for "+golden.Image, func() bool {
-		known, err := s.alloc.NodeFingerprints(t.Context(), golden.Image)
+		known, err := s.alloc.NodeFingerprints(t.Context(), golden.FingerprintKey())
 		if err != nil {
 			t.Fatalf("read fingerprints: %v", err)
 		}

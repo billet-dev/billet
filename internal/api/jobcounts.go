@@ -104,8 +104,12 @@ func (a *API) jobCounts(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		return
 	}
 
-	out := countsFor(g, q, read)
-	<-a.counts.computing
+	out := func() JobCounts {
+		// GIVEN BACK ON EVERY PATH, as the statistics' places are.
+		defer func() { <-a.counts.computing }()
+
+		return countsFor(g, q, read)
+	}()
 
 	WriteJSON(w, http.StatusOK, out)
 }

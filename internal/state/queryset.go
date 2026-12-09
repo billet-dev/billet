@@ -192,6 +192,7 @@ type ReadOps interface {
 	ReadJobWait(ctx context.Context, leaseID string) (ledgerdb.ReadJobWaitRow, error)
 	ListJobWaits(ctx context.Context, arg ledgerdb.ListJobWaitsParams) ([]ledgerdb.ListJobWaitsRow, error)
 	ListJobFacts(ctx context.Context, arg ledgerdb.ListJobFactsParams) ([]ledgerdb.ListJobFactsRow, error)
+	EarliestJobStart(ctx context.Context) (string, error)
 	ListJobDetailPage(ctx context.Context,
 		arg ledgerdb.ListJobDetailPageParams) ([]ledgerdb.ListJobDetailPageRow, error)
 	ListPoolOrders(ctx context.Context) ([]ledgerdb.PoolOrder, error)
@@ -766,6 +767,7 @@ type WriteOps interface {
 	SetWorkspaceViewState(ctx context.Context, arg ledgerdb.SetWorkspaceViewStateParams) (int64, error)
 	UpsertGoldenCopy(ctx context.Context, arg ledgerdb.UpsertGoldenCopyParams) error
 	UpsertNodeFingerprint(ctx context.Context, arg ledgerdb.UpsertNodeFingerprintParams) error
+	DeleteNodeFingerprintsFor(ctx context.Context, image string) error
 
 	// EFS homes (migration 104, #1176).
 	InsertEFSHomeOwner(ctx context.Context, arg ledgerdb.InsertEFSHomeOwnerParams) error

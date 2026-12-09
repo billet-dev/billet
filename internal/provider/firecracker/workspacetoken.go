@@ -78,7 +78,7 @@ func (p *Provider) repositoryTokenLocked(ctx context.Context, j jail, res resour
 	defer clear(document)
 
 	switch {
-	case res.Workspace == nil || res.Browser != "":
+	case !res.workspacesOwn():
 		return fmt.Errorf("firecracker: %s is not a workspace's microVM, and only a workspace is given a "+
 			"repository token", j.id)
 	case workspace == "" || res.Workspace.WorkspaceID != workspace:

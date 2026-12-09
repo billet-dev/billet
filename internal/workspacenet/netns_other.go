@@ -42,3 +42,8 @@ func (*Namespace) Close() error { return nil }
 func (*Namespace) ListenHome(context.Context, string, netip.Addr) (net.Listener, error) {
 	return nil, errNoNamespaces
 }
+
+// ListenService refuses: there are no network namespaces here.
+func (*Namespace) ListenService(context.Context, string, netip.Addr, uint16) (net.Listener, error) {
+	return nil, errNoNamespaces
+}

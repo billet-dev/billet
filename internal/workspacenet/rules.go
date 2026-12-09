@@ -76,10 +76,20 @@ type Binding struct {
 	// owner's EFS home listens (#1178), and only once it is not Held: a held fork's
 	// golden services reach no home.
 	Home bool
+	// Service admits the guest's TCP to its gateway's Service port, where the node's
+	// forwarder to its guest-facing service listens for a runner's fork (#939), and only once
+	// it is not Held. Zero admits none.
+	Service uint16
 }
 
 // HomePort is where a workspace's guest mounts its EFS home, on its gateway.
 const HomePort = 2049
+
+// ReservedService reports whether port cannot be a guest's service port: no port, or one
+// the namespace answers on its gateway itself (DNS, DHCP) or a home's.
+func ReservedService(port uint16) bool {
+	return port == 0 || port == 53 || port == 67 || port == HomePort
+}
 
 // Check refuses a binding that would not render into the rules it names.
 func (b Binding) Check() error {
@@ -92,6 +102,8 @@ func (b Binding) Check() error {
 		return fmt.Errorf("workspacenet: %s is not an IPv4 resolver", b.Resolver)
 	case slices.Contains(b.PreviewPorts, 0):
 		return errors.New("workspacenet: preview port 0")
+	case b.Service != 0 && ReservedService(b.Service):
+		return fmt.Errorf("workspacenet: the guest's service port %d is a home's or the namespace's own", b.Service)
 	}
 
 	return nil
@@ -112,7 +124,8 @@ func (b Binding) Check() error {
 //   - Nothing new reaches the guest through the veth: only replies to what it sent.
 //   - The namespace itself answers the guest's DHCP and nothing else it sends there, but
 //     for a released guest's NFS to its gateway when it has a home, which the node's
-//     tunnel listens for.
+//     tunnel listens for, and a released runner's fork's TCP to its gateway's service
+//     port, which the node's forwarder listens for.
 //   - A connection opened in the namespace (the node's, which alone can enter it)
 //     reaches the guest only on a preview port, and the namespace's DHCP replies
 //     reach it; every other new connection toward the guest is dropped.
@@ -170,6 +183,12 @@ func NamespaceScript(b Binding) (string, error) {
 	// the tunnel takes only a reserved source port, which only root in the guest binds.
 	if b.Home && !b.Held {
 		rule("input", "iifname %s ip daddr %s tcp dport %d ct state new accept", guest, b.Gateway.Addr(), HomePort)
+	}
+
+	// A RUNNER'S FORK, TO THE FORWARDER ON THE GATEWAY, which carries it to the node's
+	// guest-facing service in the host's namespace: the one port that service listens on.
+	if b.Service != 0 && !b.Held {
+		rule("input", "iifname %s ip daddr %s tcp dport %d ct state new accept", guest, b.Gateway.Addr(), b.Service)
 	}
 
 	line("add chain %s output { type filter hook output priority filter; policy accept; }", namespaceTable)

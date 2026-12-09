@@ -425,7 +425,7 @@ func claimedTokenController(t *testing.T) claimed {
 
 	clock := &tokenClock{t: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 	access := &tokenAccess{clock: clock}
-	ctl, a, wire, db, dir := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, wire, db, dir := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		workspacectl.WithWriteAccess(access), workspacectl.WithClock(clock.now))
 
@@ -702,7 +702,7 @@ func TestAStartWaitsWhenNoWorkspacesAppIsLeft(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	appless, err := workspacectl.New(a, wire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	appless, err := workspacectl.New(a, wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
 		workspacectl.WithClock(clock.now))
 	if err != nil {

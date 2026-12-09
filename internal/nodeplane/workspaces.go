@@ -296,6 +296,13 @@ func (p *Plane) WorkspaceCommand(
 	// A BROWSER SESSION ONLY TO A PROCESS THAT KNOWS ONE (VersionBrowserSessions, #1022), an
 	// older one ignoring its Browser and starting nothing it could answer for; AND THAT REFUSES
 	// IT WHAT A WORKSPACE IS (VersionBrowserPublic, #1469), an older one refusing its network.
+	// A FINGERPRINT NAMING A GOLDEN ONLY TO A PROCESS THAT FINGERPRINTS THE GOLDEN (#1781), an
+	// older one ignoring its Snapshot and fingerprinting the image beside it, which for an alias
+	// is whatever generation it names now.
+	if kind == nodeapi.CommandNodeFingerprint && body.Snapshot != "" {
+		pend.minWire = max(pend.minWire, nodeapi.VersionGoldenFingerprint)
+	}
+
 	if kind == nodeapi.CommandBrowserLaunch {
 		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserSessions, nodeapi.VersionBrowserPublic)
 	}

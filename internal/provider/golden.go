@@ -202,6 +202,16 @@ type GoldenCapturer interface {
 	Capture(ctx context.Context, instance, snapshot, scope string) (SnapshotEvidence, error)
 }
 
+// ErrNeverReleased is a runner's restore (#939) that failed with its fork proved never
+// released and gone, or nothing made: its job's registration never reached a guest, so the
+// job may be started cold with it. Any other failed restore may have released a fork that
+// registered, and is never followed by a cold boot of the same job.
+//
+// IT SPEAKS FOR THIS CALL'S FORK ALONE, and nothing of the lease on the host now: never for
+// an earlier fork of the lease that ran and is gone. A lease whose first restore's outcome
+// was not known is never restored again, and its job is never started cold.
+var ErrNeverReleased = errors.New("provider: the fork was never released and nothing of it runs")
+
 // GoldenRestorer starts a microVM from the golden published as snapshot, which must
 // be the one want names. The spec is a launch's, its shape the golden's.
 type GoldenRestorer interface {
@@ -290,6 +300,15 @@ type GoldenHolds struct {
 // fetched here.
 type HostFingerprinter interface {
 	Fingerprint(ctx context.Context, image string) (string, error)
+}
+
+// GoldenFingerprinter answers this node's fingerprint for the exact generation a golden's
+// compatibility record names (#1781): its published copy here, else the one its store shares,
+// held to want before it is read. What a golden of an alias image (`<name>@verified`) is
+// fingerprinted by, since the alias moves and only the golden's record says which generation
+// it was built from.
+type GoldenFingerprinter interface {
+	GoldenFingerprint(ctx context.Context, snapshot string, want SnapshotEvidence) (string, error)
 }
 
 // GoldenStore names the store a node keeps goldens' system disks in. A golden is

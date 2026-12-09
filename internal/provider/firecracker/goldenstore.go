@@ -18,13 +18,14 @@ import (
 )
 
 var (
-	_ provider.GoldenRemover     = (*Provider)(nil)
-	_ provider.GoldenHolder      = (*Provider)(nil)
-	_ provider.HostFingerprinter = (*Provider)(nil)
-	_ provider.GoldenStore       = (*Provider)(nil)
-	_ provider.GoldenSharer      = (*Provider)(nil)
-	_ provider.GoldenFetcher     = (*Provider)(nil)
-	_ provider.GoldenReclaimer   = (*Provider)(nil)
+	_ provider.GoldenRemover       = (*Provider)(nil)
+	_ provider.GoldenHolder        = (*Provider)(nil)
+	_ provider.HostFingerprinter   = (*Provider)(nil)
+	_ provider.GoldenFingerprinter = (*Provider)(nil)
+	_ provider.GoldenStore         = (*Provider)(nil)
+	_ provider.GoldenSharer        = (*Provider)(nil)
+	_ provider.GoldenFetcher       = (*Provider)(nil)
+	_ provider.GoldenReclaimer     = (*Provider)(nil)
 )
 
 // removingPrefix names a snapshot being removed: renamed out of every restore's reach
@@ -234,6 +235,102 @@ func (p *Provider) Fingerprint(ctx context.Context, image string) (string, error
 	}
 
 	return host.fingerprint(), nil
+}
+
+// GoldenFingerprint is this host's fingerprint for the generation a golden's compatibility record
+// names (#1781), the image its builder booted: the record published here as snapshot, else the one
+// this node's store shares for want's builder, held to want and to this deployment before anything
+// of it is used. A golden of an alias image (`<name>@verified`) is so fingerprinted for the
+// generation it was built from, never the one the alias names now.
+func (p *Provider) GoldenFingerprint(ctx context.Context, snapshot string, want provider.SnapshotEvidence) (string,
+	error,
+) {
+	if err := checkSnapshotName(snapshot); err != nil {
+		return "", err
+	}
+
+	record, err := p.goldenRecord(ctx, snapshot, want)
+	if err != nil {
+		return "", err
+	}
+
+	return p.Fingerprint(ctx, record.Image)
+}
+
+// goldenRecord is the compatibility record of the golden want names, held to want: its copy
+// published here as snapshot, or, where none is, the one this node's store shares.
+func (p *Provider) goldenRecord(ctx context.Context, snapshot string, want provider.SnapshotEvidence) (
+	compatibility, error,
+) {
+	record, err := p.publishedRecord(ctx, snapshot, want)
+	if !errors.Is(err, provider.ErrGoldenAbsent) {
+		return record, err
+	}
+
+	store, err := p.goldenFiles()
+	if err != nil {
+		return compatibility{}, err
+	}
+
+	raw, deployment, _, _, err := store.SharedGolden(ctx, want.Builder)
+	if err != nil {
+		return compatibility{}, fmt.Errorf("firecracker: the golden %s is neither published here nor shared in this "+
+			"node's store: %w", bounded(want.Builder), err)
+	}
+
+	path := "the shared golden " + want.Builder
+
+	if deployment != p.owner {
+		return compatibility{}, fmt.Errorf("firecracker: %w: %s was shared by deployment %s", errSnapshotNotExpected,
+			path, bounded(deployment))
+	}
+
+	if record, err = parseCompatibility(raw, path); err != nil {
+		return compatibility{}, err
+	}
+
+	if err := record.expected(want, recordDigest(raw), p.owner, path); err != nil {
+		return compatibility{}, err
+	}
+
+	return record, nil
+}
+
+// publishedRecord is the compatibility record of the golden published here as snapshot, held to
+// want; ErrGoldenAbsent where this node holds no golden by that name.
+func (p *Provider) publishedRecord(ctx context.Context, snapshot string, want provider.SnapshotEvidence) (
+	compatibility, error,
+) {
+	if err := ctx.Err(); err != nil {
+		return compatibility{}, err
+	}
+
+	// READ AS A RESTORE AND publishedAs READ IT, never under the publish lock: nothing is
+	// written, and a published golden's record is never changed in place.
+	store, err := openOwnedDir(unix.AT_FDCWD, p.snapshotsDir())
+	if err != nil {
+		return compatibility{}, fmt.Errorf("firecracker: the snapshot store: %w", err)
+	}
+	defer unix.Close(store)
+
+	dirFD, err := openOwnedDir(store, snapshot)
+	if err != nil {
+		return compatibility{}, fmt.Errorf("firecracker: the snapshot %s: %w", snapshot, err)
+	}
+
+	dir := os.NewFile(uintptr(dirFD), filepath.Join(p.snapshotsDir(), snapshot))
+	defer dir.Close()
+
+	record, raw, err := readCompatibilityBytes(dir, filepath.Join(dir.Name(), compatibilityFile))
+	if err != nil {
+		return compatibility{}, err
+	}
+
+	if err := record.expected(want, recordDigest(raw), p.owner, dir.Name()); err != nil {
+		return compatibility{}, err
+	}
+
+	return record, nil
 }
 
 // StoreID names the store this node keeps goldens' disks and files in.

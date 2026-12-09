@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/regularfile"
 )
@@ -338,6 +339,12 @@ func (p *Provider) restoreInto(
 	// released and running is one this node proved.
 	id, revision, err := p.proveUnique(ctx, spec.Name)
 	if err != nil {
+		// A GUEST THAT SAYS IT WAS RELEASED may be running its job on this lease's metadata,
+		// which it was given before it was asked, so its job never starts cold (#939).
+		if errors.Is(err, guesthold.ErrReleasedUnproved) {
+			return nil, errors.Join(errReleaseBegun, err)
+		}
+
 		return nil, err
 	}
 
@@ -365,6 +372,15 @@ func (p *Provider) restoreInto(
 	// it predates scheduled runs is refused while still held, so its agent never starts.
 	if err := refuseUntakenTask(spec, recorded.Unique); err != nil {
 		return nil, fmt.Errorf("firecracker: %s: %w", spec.Name, err)
+	}
+
+	// A RUNNER'S FORK'S CACHES, IN THE GOLDEN'S EMPTY SLOTS, before it is released (#939): its
+	// agent reads its metadata, which names where each mounts, only once released, so it
+	// never finds a slot still the placeholder.
+	for slot, v := range spec.Volumes {
+		if err := p.AttachVolume(ctx, spec.Name, slot, v.Device); err != nil {
+			return nil, fmt.Errorf("firecracker: %s's cache slot %d before its release: %w", spec.Name, slot, err)
+		}
 	}
 
 	// NOT RELEASED FOR A CALLER THAT GAVE UP while it was proved: once a release begins

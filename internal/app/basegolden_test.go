@@ -14,7 +14,7 @@ import (
 )
 
 // baseController is a controller over a fresh ledger whose one host speaks this build's wire,
-// under a configuration naming "img" the deployment's base image (#1588), whose owners GitHub
+// under a configuration naming "img@g1" the deployment's base image (#1588), whose owners GitHub
 // grants a token, on a clock the test moves; and that grant, which counts what it minted.
 func baseController(t *testing.T) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *tokenAccess) {
 	t.Helper()
@@ -44,7 +44,7 @@ func baseController(t *testing.T) (*workspacectl.Controller, *alloc.Allocator, *
 
 	clock := &tokenClock{t: time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)}
 	access := &tokenAccess{clock: clock}
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"}, BaseImage: "img",
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"}, BaseImage: "img@g1",
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}
 
 	ctl, err := workspacectl.New(a, wire, cfg, ctlDeployment, nil,
@@ -115,7 +115,7 @@ func TestALaunchFromTheBaseAsksItsSetup(t *testing.T) {
 	ctl, a, wire, _ := baseController(t)
 	ctx := t.Context()
 
-	publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img", VCPU: 2,
+	publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img@g1", VCPU: 2,
 		Memory: 4 * config.GiB, RequestedBy: "test"})
 
 	fromBase, err := ctl.Create(ctx, workspacectl.CreateRequest{Owner: "octocat", Organisation: "acme",
@@ -137,7 +137,7 @@ func TestALaunchFromTheBaseAsksItsSetup(t *testing.T) {
 			nodeapi.VersionWorkspaceSetup)
 	}
 
-	own := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Scope: "acme/web", RepositoryID: 7777, Image: "img",
+	own := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Scope: "acme/web", RepositoryID: 7777, Image: "img@g1",
 		VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test"})
 
 	fromOwn, err := ctl.Create(ctx, workspacectl.CreateRequest{Owner: "octocat", Organisation: "acme",
@@ -165,7 +165,7 @@ func TestACreateFromTheBaseWaitsForItsSetupsWire(t *testing.T) {
 
 	ctl, a, wire, access := baseController(t)
 
-	publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img", VCPU: 2,
+	publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img@g1", VCPU: 2,
 		Memory: 4 * config.GiB, RequestedBy: "test"})
 
 	wire.mu.Lock()

@@ -156,7 +156,7 @@ func TestASuspendEndingItsHoldersIsSentOnlyAtItsWire(t *testing.T) {
 			t.Parallel()
 
 			keys := &steeredGenerationKeys{suspendErr: tc.keyErr}
-			ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+			ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 				Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 				workspacectl.WithGenerationKeys(keys))
 			ws := runningWorkspace(t, ctl, a)

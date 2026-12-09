@@ -141,6 +141,17 @@ func (q *Queries) CountStoreMembers(ctx context.Context, storeID string) (int64,
 	return column_1, err
 }
 
+const deleteNodeFingerprintsFor = `-- name: DeleteNodeFingerprintsFor :exec
+DELETE FROM node_fingerprints WHERE image = $1
+`
+
+// Every host's fingerprint recorded under one key: a removed golden's own (#1781), which nothing
+// reads again.
+func (q *Queries) DeleteNodeFingerprintsFor(ctx context.Context, image string) error {
+	_, err := q.db.ExecContext(ctx, deleteNodeFingerprintsFor, image)
+	return err
+}
+
 const endLostWorkspaceStores = `-- name: EndLostWorkspaceStores :execrows
 UPDATE lost_workspace_stores SET ended_at = $1, ended_by = $2
  WHERE store_id = $3 AND ended_at = ''

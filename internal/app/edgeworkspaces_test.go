@@ -47,7 +47,7 @@ func (r refusingAccess) MintBuildToken(context.Context, string) (github.Reposito
 func edgeOver(t *testing.T, a *alloc.Allocator, access workspacectl.WriteAccess) *edgeWorkspaces {
 	t.Helper()
 
-	req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		workspacectl.WithWriteAccess(access))
 	if err != nil {
@@ -133,7 +133,7 @@ func publishGolden(t *testing.T, ctl *workspacectl.Controller, a *alloc.Allocato
 	ctx := t.Context()
 
 	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{Scope: scope, RepositoryID: repositoryID,
-		Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test"})
+		Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test"})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)
 	}

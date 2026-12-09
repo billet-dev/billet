@@ -17,7 +17,7 @@ func TestEachRoleServesItsMetricsAfterItsProbe(t *testing.T) {
 		sources                 []string // the methods whose results are its sources, in order
 	}{
 		{fn: "serveControlPlane", role: "server", block: "Server", before: "BecomeController",
-			sources: []string{"LedgerMetrics", "GitHubMetrics", "EdgeMetrics"}},
+			sources: []string{"LedgerMetrics", "LedgerPoolMetrics", "WireMetrics", "GitHubMetrics", "EdgeMetrics"}},
 		{fn: "cmdNode", role: "node", block: "Node", before: "Run",
 			sources: []string{"UsageMetrics", "KernelMappingMetrics", "GitMetrics", "PowerMetrics", "CacheBreakerMetrics", "RootPoolMetrics", "RootDiskFallbackMetrics", "RootPoolEventsMetrics", "EgressMetrics", "DriveWearMetrics", "GuestDisksMetrics"}},
 	} {

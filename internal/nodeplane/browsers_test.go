@@ -527,3 +527,76 @@ func TestABrowserLaunchGoesOnlyToASiteThatRunsSessions(t *testing.T) {
 		t.Fatalf("the delivered launch answered %+v", res)
 	}
 }
+
+// A FINGERPRINT NAMING A GOLDEN GOES ONLY TO A PROCESS AT VersionGoldenFingerprint (#1781), whatever
+// its caller's fence named: one below it would ignore the golden and fingerprint the image beside
+// it, which for an alias is whatever generation it names now, and the ask says it was not delivered;
+// one at it takes it with its golden.
+func TestAGoldensFingerprintGoesOnlyToANodeThatReadsItsRecord(t *testing.T) {
+	t.Parallel()
+
+	p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithRegistrar(&recordingRegistrar{}),
+		WithCommandTimeout(5*time.Second))
+	p.SetPollWindowForTest(50 * time.Millisecond)
+
+	register := func(version int, incarnation string) {
+		t.Helper()
+
+		node := releasedNode()
+		node.Provider = config.ProviderFirecracker
+		node.Version, node.MinVersion, node.Incarnation = version, nodeapi.MinVersion, incarnation
+
+		if _, err := p.Register(t.Context(), node); err != nil {
+			t.Fatalf("register at %d: %v", version, err)
+		}
+	}
+
+	ask := nodeapi.WorkspaceCommand{Image: "ubuntu-2404-x64@verified", Snapshot: "gold-1",
+		Golden: &nodeapi.SnapshotEvidence{Deployment: deployment, Builder: "b", Scope: "acme/web", Disk: "golden@g1",
+			Fingerprint: "sha256:fp", Record: "sha256:r", State: "sha256:s", Memory: "sha256:m"}}
+
+	send := func() chan nodeapi.CommandResult {
+		answered := make(chan nodeapi.CommandResult, 1)
+
+		go func() {
+			res, _, err := p.WorkspaceCommand(t.Context(), "n1", nodeapi.CommandNodeFingerprint, ask, WorkspaceDispatch{})
+			if err != nil {
+				res.Error = err.Error()
+			}
+
+			answered <- res
+		}()
+
+		waitForQueued(t, p, "n1")
+
+		return answered
+	}
+
+	register(nodeapi.VersionGoldenFingerprint-1, "older")
+	answered := send()
+
+	if cmd, took, err := p.Poll(t.Context(), "n1", "older"); err != nil || took {
+		t.Fatalf("a process below the golden's wire was handed %s, %t, %v", cmd.Kind, took, err)
+	}
+
+	if res := <-answered; res.OK || !strings.Contains(res.Error, "was not delivered") {
+		t.Fatalf("the ask an older process was not handed answered %+v, want not delivered", res)
+	}
+
+	register(nodeapi.VersionGoldenFingerprint, "current")
+	answered = send()
+
+	cmd, took, err := p.Poll(t.Context(), "n1", "current")
+	if err != nil || !took || cmd.Workspace == nil || cmd.Workspace.Snapshot != "gold-1" || cmd.Workspace.Golden == nil {
+		t.Fatalf("a process at the golden's wire polled %+v, %t, %v, want the ask with its golden", cmd, took, err)
+	}
+
+	if err := p.Result("n1", "current", nodeapi.CommandResult{ID: cmd.ID, OK: true,
+		Workspace: &nodeapi.WorkspaceResult{Fingerprint: "sha256:fp"}}); err != nil {
+		t.Fatalf("result: %v", err)
+	}
+
+	if res := <-answered; !res.OK {
+		t.Fatalf("the delivered ask answered %+v", res)
+	}
+}
