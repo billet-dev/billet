@@ -676,6 +676,20 @@ func dash(s string) string {
 	return s
 }
 
+// guestWord is a word a workspace's guest gave, as a terminal is shown it (#1686): as it is when
+// every rune of it is graphic, and quoted with each other rune escaped otherwise, so a
+// bidirectional control (U+202E, U+2066 to U+2069 and the like, which the guest's rule lets
+// through) never reorders the line it is printed on.
+func guestWord(s string) string {
+	for _, r := range s {
+		if !strconv.IsGraphic(r) {
+			return strconv.QuoteToGraphic(s)
+		}
+	}
+
+	return s
+}
+
 // printHolders says the processes holding a workspace's home, as its guest named them, under what:
 // nothing for none. The guest's words, each held printable by the control plane.
 func printHolders(out io.Writer, what string, h *apiwire.WorkspaceHolders) {
@@ -686,7 +700,8 @@ func printHolders(out io.Writer, what string, h *apiwire.WorkspaceHolders) {
 	fmt.Fprintf(out, "  holders:     %d %s (as its guest named them):\n", len(h.Named)+h.More, what)
 
 	for _, one := range h.Named {
-		fmt.Fprintf(out, "    pid %d, %s, %s, %s\n", one.PID, one.User, one.Command, one.Path)
+		fmt.Fprintf(out, "    pid %d, %s, %s, %s\n", one.PID, guestWord(one.User), guestWord(one.Command),
+			guestWord(one.Path))
 	}
 
 	if h.More > 0 {

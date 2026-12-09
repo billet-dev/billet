@@ -17,6 +17,7 @@ import (
 	"github.com/junioryono/billet/internal/mcp"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/workspace"
 	"github.com/junioryono/billet/internal/workspacectl"
 )
@@ -159,6 +160,7 @@ func TestAnOwnersStartProvesTheOwnerFirst(t *testing.T) {
 
 	ws := workspace.Workspace{ID: strings.Repeat("a", 32), State: workspace.StateRunning, CurrentCompute: "c1"}
 	noWrite := fmt.Errorf("%w: %w", workspacectl.ErrNotProved, github.ErrNoWriteAccess)
+	_, a, _ := controllerOver(t)
 
 	for name, tc := range map[string]struct {
 		proof  error
@@ -179,7 +181,7 @@ func TestAnOwnersStartProvesTheOwnerFirst(t *testing.T) {
 
 			prover := &ownerProverOf{err: tc.proof}
 
-			e := &edgeWorkspaces{}
+			e := &edgeWorkspaces{a: a}
 			if !tc.noWire {
 				e.agentStart = func(context.Context, workspace.Workspace, bool) (string, error) { return "r", nil }
 			}
@@ -328,4 +330,56 @@ func TestAReadInFlightAsAStartIsAcceptedKeepsNothing(t *testing.T) {
 
 		synctest.Wait()
 	})
+}
+
+// AN OWNER'S START OF ITS AGENT AND ITS TASK ARE RECORDED AS ITS WORKSPACE'S USE BEFORE ITS GUEST IS
+// ASKED (#1682), which a suspension asked again for its agent gives way to.
+func TestAnOwnersActOnItsAgentIsRecordedAsItsUse(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _ := controllerOver(t)
+	ws := runningWorkspace(t, ctl, a)
+	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+
+	usedWhenAsked := func() string {
+		got, err := a.Workspace(t.Context(), ws.ID)
+		if err != nil {
+			t.Fatalf("read the workspace: %v", err)
+		}
+
+		return got.LastActivityAt
+	}
+
+	before := usedWhenAsked()
+
+	var seen []string
+
+	e := &edgeWorkspaces{a: a, now: func() time.Time { return at },
+		agentStart: func(context.Context, workspace.Workspace, bool) (string, error) {
+			seen = append(seen, usedWhenAsked())
+
+			return "r", nil
+		},
+		agentTask: func(context.Context, workspace.Workspace, api.Task) (string, error) {
+			seen = append(seen, usedWhenAsked())
+			at = at.Add(time.Hour)
+
+			return "t", nil
+		},
+	}
+
+	if _, err := e.StartAgent(t.Context(), ws, false); err != nil {
+		t.Fatalf("StartAgent: %v", err)
+	}
+
+	at = at.Add(time.Hour)
+
+	if _, err := e.GiveTask(t.Context(), ws, api.Task{Prompt: "Fix it.", Mode: schedule.PermissionAuto}); err != nil {
+		t.Fatalf("GiveTask: %v", err)
+	}
+
+	if len(seen) != 2 || seen[0] == before || seen[1] == seen[0] {
+		t.Errorf("the workspace was used at %q when its guest was asked, after %q, want a new use before each",
+			seen, before)
+	}
 }
