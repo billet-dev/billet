@@ -15,7 +15,7 @@ SELECT CAST(COUNT(*) AS BIGINT) AS active,
             AS BIGINT) AS claimed,
        CAST(COALESCE(SUM(CASE WHEN p.status = 'busy' THEN 1 ELSE 0 END), 0) AS BIGINT) AS busy
   FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
- WHERE l.tier = $1 AND l.phase NOT IN ('capacity','done','failed') AND l.deregistered = 0
+ WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity' AND l.deregistered = 0
 `
 
 type CountKeptCoverRow struct {

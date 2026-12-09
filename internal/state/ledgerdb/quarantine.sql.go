@@ -89,6 +89,7 @@ SELECT l.id, l.tier, COALESCE(l.node, l.target_node, '') AS node, l.phase, l.vcp
   FROM leases l
   LEFT JOIN nodes n ON n.name = COALESCE(l.node, l.target_node)
  WHERE l.phase IN ($1, $2, $3)
+   AND l.phase NOT IN ('done','failed')
  ORDER BY l.held_at, l.id
 `
 
@@ -274,7 +275,7 @@ func (q *Queries) ListNodeInventories(ctx context.Context) ([]ListNodeInventorie
 
 const listQuarantinedLeaseIDsOn = `-- name: ListQuarantinedLeaseIDsOn :many
 SELECT id FROM leases
- WHERE phase = $1 AND COALESCE(node, target_node) = CAST($2 AS TEXT)
+ WHERE phase = $1 AND phase NOT IN ('done','failed') AND COALESCE(node, target_node) = CAST($2 AS TEXT)
    AND (CAST($3 AS TEXT) = '' OR expires_at < CAST($3 AS TEXT))
 `
 
@@ -317,7 +318,7 @@ func (q *Queries) ListQuarantinedLeaseIDsOn(ctx context.Context, arg ListQuarant
 
 const listQuarantinedLeases = `-- name: ListQuarantinedLeases :many
 SELECT id, tier, COALESCE(node, target_node, '') AS node, vcpu, memory, heartbeat_at
-  FROM leases WHERE phase = $1 ORDER BY heartbeat_at
+  FROM leases WHERE phase = $1 AND phase NOT IN ('done','failed') ORDER BY heartbeat_at
 `
 
 type ListQuarantinedLeasesRow struct {
@@ -372,6 +373,7 @@ SELECT l.id, l.tier, COALESCE(l.node, l.target_node, '') AS node, l.phase, l.vcp
   FROM leases l
   JOIN nodes n ON n.name = COALESCE(l.node, l.target_node)
  WHERE l.phase IN ($1, $2, $3)
+   AND l.phase NOT IN ('done','failed')
    AND l.holder_incarnation <> '' AND n.incarnation <> ''
    AND n.incarnation <> l.holder_incarnation
  ORDER BY l.heartbeat_at, l.id
