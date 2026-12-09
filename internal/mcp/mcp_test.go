@@ -644,7 +644,8 @@ func TestARecoveryThroughMCPIsItsOwnersAcknowledged(t *testing.T) {
 	}
 
 	if res := call(t, me, "recover_workspace", map[string]any{"id": mine}); !res.IsError ||
-		!strings.Contains(textOf(res), "acknowledge_loss") || len(recovered()) != 0 {
+		!strings.HasPrefix(textOf(res), "bad_request: ") || !strings.Contains(textOf(res), "acknowledge_loss") ||
+		len(recovered()) != 0 {
 		t.Errorf("a recovery without its acknowledgement answered %+v, recorded %v", res, recovered())
 	}
 
