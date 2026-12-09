@@ -34,6 +34,10 @@ func egressFields(e jobrecord.Egress, rec alloc.JobRecord) []pageField {
 		return []pageField{{Label: "egress", Value: e.Unreadable}}
 	case e.Row == nil && rec.DetailRetiredAt != "":
 		return []pageField{{Label: "egress", Value: jobrecord.DetailRetired(rec)}}
+	case e.Row == nil && rec.ChosenProvider != "" && rec.ChosenProvider != "firecracker":
+		// A HOST THAT REPORTS NO NETWORK says so, never names a setting that would not report it.
+		return []pageField{{Label: "egress", Value: "no report: only a Firecracker host reports a job's network, and " +
+			ranOn(rec.ChosenProvider)}}
 	case e.Row == nil:
 		return []pageField{{Label: "egress", Value: noEgressReport}}
 	}
