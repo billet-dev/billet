@@ -114,10 +114,12 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 
 	at := func(m int) time.Time { return now.Add(time.Duration(-m) * time.Minute) }
 	notices := []api.AlertNoticeSource{
-		{Rule: "r", Lease: lease(1), Condition: "failed", State: "pending", Repository: "acme/api", CreatedAt: at(1)},
+		{Rule: "r", Lease: lease(1), Condition: "failed", State: "pending", Repository: "acme/api", CreatedAt: at(1),
+			HeldUntil: at(-20)},
 		{Rule: "r", Lease: lease(1), Condition: "failed", State: "delivered", Repository: "acme/api", CreatedAt: at(1),
-			SettledAt: at(0)},
-		{Rule: "r", Lease: lease(2), Condition: "failed", State: "delivered", Repository: "acme/secret", CreatedAt: at(2)},
+			SettledAt: at(0), HeldUntil: at(-20)},
+		{Rule: "r", Lease: lease(2), Condition: "failed", State: "delivered", Repository: "acme/secret", CreatedAt: at(2),
+			HeldUntil: at(-30)},
 		{Rule: "r", Lease: lease(3), Condition: "failed", State: "delivered", Repository: "", CreatedAt: at(3)},
 		{Rule: "r", Lease: lease(4), Condition: "waited", State: "delivered", Repository: "acme/api", CreatedAt: at(4),
 			SettledAt: at(4)},
@@ -133,7 +135,8 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 	got := alertsOf(t, code, body)
 
 	want := []api.AlertNotice{
-		{Rule: "r", Lease: lease(1), Condition: "failed", State: "pending", At: at(1).Format(time.RFC3339)},
+		{Rule: "r", Lease: lease(1), Condition: "failed", State: "pending", At: at(1).Format(time.RFC3339),
+			HeldUntil: at(-20).Format(time.RFC3339)},
 		{Rule: "r", Lease: lease(4), Condition: "waited", State: "failed", At: at(5).Format(time.RFC3339),
 			SettledAt: at(3).Format(time.RFC3339)},
 		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", At: at(6).Format(time.RFC3339),
@@ -151,7 +154,7 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 	if strings.Contains(string(body), `"read"`) {
 		t.Errorf("the answer says how many notices were read, which is every repository's: %s", body)
 	}
-	for _, l := range []string{lease(2), lease(3), "oncall", "slack"} {
+	for _, l := range []string{lease(2), lease(3), "oncall", "slack", at(-30).Format(time.RFC3339)} {
 		if strings.Contains(string(body), l) {
 			t.Errorf("the answer names %s", l)
 		}

@@ -123,4 +123,38 @@ func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
 	if len(got.Notices) != 1 || got.Notices[0].Lease != seen || strings.Contains(rec.Body.String(), other.ID) {
 		t.Errorf("notices = %+v; want acme/api's alone, nothing of acme/secret's job", got.Notices)
 	}
+	if got.Notices[0].HeldUntil != "" {
+		t.Errorf("a job whose VM is not held = %+v; want no hold", got.Notices[0])
+	}
+
+	// A JOB WHOSE FAILED VM IS HELD says until when; one whose hold has ended, or another
+	// repository's, says nothing of it.
+	until := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
+	for _, lease := range []string{seen, other.ID} {
+		if _, err := a.OpenLeaseHold(t.Context(), lease, "t", until); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() api.AlertNotice {
+		t.Helper()
+
+		rec := httptest.NewRecorder()
+		served.ServeHTTP(rec, httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), g), http.MethodGet,
+			"/api/v1/alerts", http.NoBody))
+		var got api.AlertsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Notices) != 1 {
+			t.Fatalf("%d %v %s", rec.Code, err, rec.Body)
+		}
+
+		return got.Notices[0]
+	}
+	if n := read(); n.HeldUntil != until.Format(time.RFC3339) {
+		t.Errorf("a held job's notice = %+v; want held until %s", n, until.Format(time.RFC3339))
+	}
+	if _, err := a.EndLeaseHold(t.Context(), seen, alloc.HoldEndedByDrain); err != nil {
+		t.Fatal(err)
+	}
+	if n := read(); n.HeldUntil != "" {
+		t.Errorf("a notice after its hold ended = %+v; want no hold", n)
+	}
 }

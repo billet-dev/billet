@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
@@ -40,14 +42,54 @@ func (e *edgeAlerts) Read(ctx context.Context, admit func(string) bool, notices 
 				WaitedLongerThan: r.On.WaitedLongerThan}})
 	}
 
+	leases := make(map[string]bool, len(recent))
+	for i := range recent {
+		leases[recent[i].LeaseID] = true
+	}
+
+	held, err := e.heldUntil(ctx, leases)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	out := make([]api.AlertNoticeSource, 0, len(recent))
 	for i := range recent {
 		n := &recent[i]
 		out = append(out, api.AlertNoticeSource{Rule: n.Rule, Lease: n.LeaseID, Condition: n.Condition, State: n.State,
-			Repository: n.Repo, CreatedAt: n.CreatedAt, SettledAt: n.SettledAt})
+			Repository: n.Repo, CreatedAt: n.CreatedAt, SettledAt: n.SettledAt, HeldUntil: held[n.LeaseID]})
 	}
 
 	return rules, out, nil
+}
+
+// heldUntil is when the hold of each of leases' failed VMs ends, for those held now: a hold
+// still holding, of a lease the ledger still holds, as `billet status` lists them, since a force
+// operation or a teardown can take a held VM before its row says so. A READ THAT FAILED FAILS
+// THE ALERTS, since a hold left out would read as none.
+func (e *edgeAlerts) heldUntil(ctx context.Context, leases map[string]bool) (map[string]time.Time, error) {
+	holds, err := e.a.HoldingLeaseHolds(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	out := map[string]time.Time{}
+	for _, h := range holds {
+		if !leases[h.LeaseID] {
+			continue
+		}
+
+		_, err := e.a.Lease(ctx, h.LeaseID)
+		switch {
+		case errors.Is(err, alloc.ErrLeaseNotFound):
+			continue
+		case err != nil:
+			return nil, err
+		}
+
+		out[h.LeaseID] = h.Until
+	}
+
+	return out, nil
 }
 
 // alertsOption is the API's reader of the alert rules where the configuration names some.

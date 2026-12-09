@@ -77,6 +77,10 @@
           "condition": {
             "type": "string"
           },
+          "held_until": {
+            "description": "HeldUntil is when the hold of the job's failed VM ends (its tier's debug.hold_on_failure), RFC 3339 in UTC, so the person who triggered its run can open a terminal in it meanwhile; empty for a VM not held. Whether this person may open one is the terminal's own to say.",
+            "type": "string"
+          },
           "lease": {
             "type": "string"
           },
@@ -93,6 +97,7 @@
         "required": [
           "at",
           "condition",
+          "held_until",
           "lease",
           "rule",
           "settled_at",
