@@ -65,8 +65,6 @@ func premergeTools() map[string]string {
 		// in its place), and fails where FAKE_ANSIBLE_FAIL is set.
 		"bin/ansible-playbook": "#!/bin/sh\n[ -z \"${FAKE_ANSIBLE_FAIL-}\" ] || exit 1\n[ \"$1\" = --version ] && " +
 			"{ echo \"ansible-playbook [core ${FAKE_ANSIBLE_PIN:-2.21.2}]\"; echo '  config file = None'; exit 0; }\nexit 1\n",
-		// sudo answers -n true, and fails where FAKE_SUDO_FAIL is set.
-		"bin/sudo": "#!/bin/sh\n[ -z \"${FAKE_SUDO_FAIL-}\" ] || exit 1\n[ \"$*\" = \"-n true\" ]\n",
 		// find fails a removal where FAKE_FIND_FAIL is set, and is the host's otherwise.
 		"bin/find": "#!/bin/sh\ncase \" $* \" in *\" -delete \"*) [ -z \"${FAKE_FIND_FAIL-}\" ] || exit 1 ;; esac\n" +
 			"exec /usr/bin/find \"$@\"\n",
@@ -246,40 +244,22 @@ func premergeSteps(base, changed string, docs bool, collection collectionChecks)
 	}
 
 	if collection == hostRoleShards {
-		for _, shard := range []string{"parity-basic", "parity-negative", "parity-network", "resume"} {
-			steps = append(steps, "scenario shard="+shard+" heavy=yes"+argv("converge-guard-check"))
-		}
-
 		steps = append(steps, "scenario"+argv("host-upgrade-order"))
 	}
 
 	return steps
 }
 
-// premergeScenario is the scenario.sh stand-in: it records its arguments, and for a
-// retirement shard the shard and whether the run's heavy lock was held while it ran;
-// it fails where FAIL is scenario, and for the shard FAIL_SHARD names.
+// premergeScenario is the scenario.sh stand-in: it records its arguments, and fails
+// where FAIL is scenario.
 const premergeScenario = `#!/bin/sh
-shard=
-if [ -n "${BILLET_RETIREMENT_SHARD-}" ]; then
-	held=no
-	if command -v flock >/dev/null 2>&1; then
-		flock -n -E 75 "$PREMERGE_HEAVY_LOCK" true; [ $? -eq 75 ] && held=yes
-	else
-		held=yes
-	fi
-	shard=" shard=$BILLET_RETIREMENT_SHARD heavy=$held"
-	[ "${BILLET_GATE_ONLY-}" = retirement ] && [ "${BILLET_GATE_SKIP-}" = retirement-request ] &&
-		[ "${BILLET_GATE_REQUIRE_ROOT-}" = 1 ] && [ -d "$(dirname "${BILLET_RETIREMENT_REPORT:-/nonexistent/x}")" ] || shard="$shard env=wrong"
-fi
-line="scenario$shard$(for a; do printf ' [%s]' "$a"; done)"
-printf '%s\n' "$line" >> "$STEPS"
-[ "${FAIL-}" != scenario ] && { [ -z "${FAIL_SHARD-}" ] || [ "$FAIL_SHARD" != "${BILLET_RETIREMENT_SHARD-}" ]; }
+{ printf %s scenario; ` + recordArgv + `; } >> "$STEPS"
+[ "${FAIL-}" != scenario ]
 `
 
 // collectionChecks is which of the Ansible collection's checks a run makes: none, the
-// retirement shards alone (ansible-core off its pin), every static one, or those and
-// the host role's host-lifecycle shards.
+// retirement shards' coverage alone (ansible-core off its pin), every static one, or
+// those and the host role's host-upgrade-order.
 type collectionChecks int
 
 const (
@@ -934,21 +914,14 @@ func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
 		// THE HOST ROLE'S SHARDS: its tasks, and the collection's tests, run them; a role
 		// other than the host's, and the rest of the collection, do not.
 		"the host role's tasks": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
-			runs: hostRoleShards, says: "running CI's host-lifecycle retirement shards"},
+			runs: hostRoleShards, says: "let this pull request's own CI run finish green before it merges"},
 		"a scenario": {path: "ansible_collections/junioryono/billet/tests/x-check.yml", runs: hostRoleShards},
 		"another role's task": {path: "ansible_collections/junioryono/billet/roles/ssh_access/tasks/main.yml",
-			runs: everyCheck, says: "neither the host role nor the collection's tests changed"},
+			runs: everyCheck, says: "; host-upgrade-order is not run"},
 		"no ansible.posix": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
 			env: "PREMERGE_ANSIBLE_COLLECTIONS=/nonexistent", code: 1, runs: everyCheck,
 			says:    "ansible.posix is not the collection's pinned 2.2.2 (none found)",
 			failure: "ansible.posix at its pin"},
-		"one shard failing": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
-			env: "FAIL_SHARD=parity-network", code: 1, runs: hostRoleShards,
-			failure: "the collection's retirement parity-network"},
-		"no sudo": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
-			env: "FAKE_SUDO_FAIL=1", code: 1, runs: everyCheck,
-			says:    "sudo -n is refused here, which the host-lifecycle retirement shards need",
-			failure: "sudo for the host-lifecycle shards"},
 	} {
 		root, remote, base := premergeFixture(t)
 
@@ -1009,64 +982,5 @@ func appendChange(t *testing.T, root, path string) {
 
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// A HEAVY LOCK ANOTHER RUN HOLDS IS SAID, AND WAITED FOR ONCE: with the host role
-// changed and the lock held past PREMERGE_HEAVY_WAIT, the first shard says the lock did
-// not come, the other three are not run and say why, every one of the four fails the
-// run, and the scenario stand-in is never asked for a shard.
-func TestThePreMergeGateSaysAHeavyLockItCouldNotTake(t *testing.T) {
-	t.Parallel()
-	requireLockTool(t)
-
-	if !lookPath("flock") {
-		t.Skip("the heavy lock needs flock")
-	}
-
-	root, remote, base := premergeFixture(t)
-	appendChange(t, root, "ansible_collections/junioryono/billet/roles/host/tasks/main.yml")
-
-	lock := filepath.Join(t.TempDir(), "heavy.lock")
-	ready := filepath.Join(t.TempDir(), "held")
-	holder := exec.CommandContext(t.Context(), "flock", lock, "sh", "-c", "touch "+ready+"; sleep 60")
-	if err := holder.Start(); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		_ = holder.Process.Kill()
-		_ = holder.Wait()
-	})
-
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatal("the lock's holder never took it")
-		}
-	}
-
-	code, out, steps := runPremerge(t, root, remote, []string{base}, "PREMERGE_HEAVY_LOCK="+lock, "PREMERGE_HEAVY_WAIT=1")
-	if code != 1 || !strings.Contains(out, "was held by another run for all of PREMERGE_HEAVY_WAIT (1 s)") {
-		t.Errorf("exit %d, want 1 saying the lock was held\n%s", code, out)
-	}
-
-	for _, shard := range []string{"parity-basic", "parity-negative", "parity-network", "resume"} {
-		if !strings.Contains(out, "premerge:   the collection's retirement "+shard) {
-			t.Errorf("the run's failures do not name the %s shard:\n%s", shard, out)
-		}
-	}
-
-	if got := strings.Count(out, "is not run: the heavy lock did not come for an earlier shard"); got != 3 {
-		t.Errorf("%d shards said they were not run for the lock, want the three after the first:\n%s", got, out)
-	}
-
-	for _, step := range steps {
-		if strings.HasPrefix(step, "scenario shard=") {
-			t.Errorf("the scenario was asked for a shard while the lock was held: %s", step)
-		}
 	}
 }

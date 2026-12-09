@@ -31,9 +31,8 @@
 #     retirement-node-shape, unit-parity, fetch-retry-check, ledger-mount-render,
 #     postgres-profile) when the collection, deploy/, ci.yml, internal/ops/host or the
 #     scripts that run them changed against BASE; and when its host role or its tests
-#     did, CI's host-lifecycle retirement shards parity-basic, parity-negative,
-#     parity-network and resume, one after another under the heavy lock, and host-upgrade-order
-#     (THE HOST ROLE'S SHARDS).
+#     did, host-upgrade-order, saying that CI's host-lifecycle retirement shards are the
+#     pull request's own CI's to run green before it merges (THE HOST ROLE).
 # golangci-lint and sqlc are held to their pins: either one at another version fails
 # the run, and neither lint.sh nor sqlc diff is then asked for a verdict.
 # CI runs more (the race suite, PostgreSQL, the rehearsals, terraform); this is the
@@ -407,7 +406,7 @@ if ! collection_diff=$(git diff --name-only --no-renames "$base" -- "${collectio
 fi
 
 # WHETHER THE HOST ROLE OR THE COLLECTION'S TESTS CHANGED, which the host-lifecycle
-# shards below converge (THE HOST ROLE'S SHARDS). Read with its status, as docs/ is.
+# shards converge and host-upgrade-order reads (THE HOST ROLE). Read with its status, as docs/ is.
 hostrole_inputs=(ansible_collections/junioryono/billet/roles/host ansible_collections/junioryono/billet/tests)
 if ! hostrole_diff=$(git diff --name-only --no-renames "$base" -- "${hostrole_inputs[@]}") ||
 	! hostrole_new=$(git ls-files --others --exclude-standard -- "${hostrole_inputs[@]}"); then
@@ -565,24 +564,26 @@ if [ -n "$docs_diff$docs_new" ]; then
 else
 	say "docs/ did not change against $base; the docs build is not run"
 fi
-# THE HOST ROLE'S SHARDS, as CI's host-lifecycle groups run them, when the host role or
-# the collection's tests changed: the retirement shards parity-basic, parity-negative,
-# parity-network and resume (converge-guard-check, which builds billet from this tree and
-# runs each case in a mount namespace of its own over tmpfs overlays of /usr/bin and
-# /var/lib, and proves after that it changed nothing of the host's), and
-# host-upgrade-order, which reads the role's task files and converges nothing. Two
-# changes to the role broke them on main on 2026-12-08 (#1736, #1742), with this gate
-# green, and held a release. The shards need sudo -n, and ansible.posix at the
-# collection's pin where the scenarios look for it (PREMERGE_ANSIBLE_COLLECTIONS, by
-# default the user's and the system's: billet-testenv keeps one under
-# /usr/share/ansible/collections for every account); either missing fails the run,
-# naming it. Each shard runs under PREMERGE_HEAVY_LOCK, waited for at most
-# PREMERGE_HEAVY_WAIT, since each builds billet and starts plays case after case.
-host_role_shards() {
+# THE HOST ROLE, when it or the collection's tests changed: host-upgrade-order, which
+# reads the role's task files and converges nothing, here; and the rule for the rest.
+# Two changes to the role broke CI's host-lifecycle retirement shards and
+# host-upgrade-order on main on 2026-12-08 (#1736, #1742), with this gate green, and
+# held a release. The shards are not run here: one after another they take about 74
+# minutes on billet-testenv, each under its heavy lock, which a mutation run held for
+# hours that day while six more waited. CI runs them, on GitHub's hosted runners, side
+# by side and at no cost, so such a change lets its pull request's own CI run finish
+# green before it merges, rather than cancelling it, and this run says so.
+# host-upgrade-order needs ansible.posix at the collection's pin where the scenarios
+# look for it (PREMERGE_ANSIBLE_COLLECTIONS, by default the user's and the system's:
+# billet-testenv keeps one under /usr/share/ansible/collections for every account), or
+# the run fails, naming it.
+host_role_checks() {
 	if [ -z "$hostrole_diff$hostrole_new" ]; then
-		say "neither the host role nor the collection's tests changed against $base; its host-lifecycle shards are not run"
+		say "neither the host role nor the collection's tests changed against $base; host-upgrade-order is not run"
 		return 0
 	fi
+
+	say "the host role or the collection's tests changed: CI's host-lifecycle retirement shards are not run here; let this pull request's own CI run finish green before it merges, rather than cancelling it"
 
 	local posix_pin posix_found="" dir manifest
 	posix_pin=$(cat ansible_collections/junioryono/billet/tests/ansible-posix-version 2>/dev/null)
@@ -590,72 +591,19 @@ host_role_shards() {
 	for dir in ${PREMERGE_ANSIBLE_COLLECTIONS:-$HOME/.ansible/collections:/usr/share/ansible/collections}; do
 		manifest=$dir/ansible_collections/ansible/posix/MANIFEST.json
 		[ -f "$manifest" ] || continue
-		posix_found=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["collection_info"]["version"])' 			"$manifest" 2>/dev/null) || posix_found="(unread at $dir)"
+		posix_found=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["collection_info"]["version"])' \
+			"$manifest" 2>/dev/null) || posix_found="(unread at $dir)"
 		break
 	done
 	unset IFS
 
 	if [ -z "$posix_pin" ] || [ "$posix_found" != "$posix_pin" ]; then
-		say "ansible.posix is not the collection's pinned ${posix_pin:-(unread)} (${posix_found:-none found}); its host-lifecycle shards are not run"
+		say "ansible.posix is not the collection's pinned ${posix_pin:-(unread)} (${posix_found:-none found}); host-upgrade-order is not run"
 		failed+=("ansible.posix at its pin")
 		return 0
 	fi
 
-	if ! sudo -n true 2>/dev/null; then
-		say "sudo -n is refused here, which the host-lifecycle retirement shards need; they are not run"
-		failed+=("sudo for the host-lifecycle shards")
-		return 0
-	fi
-
-	# ONE AFTER ANOTHER, each under the heavy lock: side by side on one host, two of the
-	# four failed with every task of their plays passed, where one after another all four
-	# pass (2026-12-08). They took 1239, 748, 1756 and 644 seconds there, about 74
-	# minutes, and the run says so before it starts them, so a quiet hour is not taken
-	# for a hung gate.
-	say "the host role or the collection's tests changed: running CI's host-lifecycle retirement shards (parity-basic, parity-negative, parity-network, resume) one after another, which took about 74 minutes on billet-testenv"
-
-	# A LOCK THAT DID NOT COME FOR ONE SHARD is not waited for again by the next: the run
-	# fails each shard left, naming why, rather than spending the bound on each.
-	local shard report rc locked_out=0
-	for shard in parity-basic parity-negative parity-network resume; do
-		if [ "$locked_out" = 1 ]; then
-			say "the collection's retirement $shard is not run: the heavy lock did not come for an earlier shard"
-			failed+=("the collection's retirement $shard")
-			continue
-		fi
-
-		if ! report=$(mktemp "${TMPDIR:-/tmp}/premerge-retirement-$shard.XXXXXX"); then
-			failed+=("the collection's retirement $shard")
-			continue
-		fi
-
-		printf '\npremerge: == %s\n' "the collection's retirement $shard"
-		heavy env -u RUNNER_NAME BILLET_GATE_REQUIRE_ROOT=1 BILLET_GATE_ONLY=retirement \
-			BILLET_GATE_SKIP=retirement-request BILLET_RETIREMENT_SHARD="$shard" BILLET_RETIREMENT_REPORT="$report" \
-			"$here/scenario.sh" converge-guard-check
-		rc=$?
-		[ "$rc" -eq 0 ] || failed+=("the collection's retirement $shard")
-		[ "$rc" -ne 75 ] || locked_out=1
-		rm -f "$report"
-	done
-
 	step "the collection's host-upgrade-order" "$here/scenario.sh" host-upgrade-order
-}
-
-# heavy runs a command under PREMERGE_HEAVY_LOCK, waited for at most PREMERGE_HEAVY_WAIT
-# seconds; without the lock or flock, as it is.
-# A WAIT THAT RAN OUT SAYS SO and answers 75, never the command's own failure: four
-# shards each waiting out the bound in silence read as four shards that failed, over two
-# hours of a run that printed nothing (2026-12-08).
-heavy() {
-	if [ -n "${PREMERGE_HEAVY_LOCK-}" ] && command -v flock >/dev/null 2>&1; then
-		flock -w "$heavy_wait" -E 75 -o "$PREMERGE_HEAVY_LOCK" "$@"
-		local rc=$?
-		[ "$rc" -ne 75 ] || say "the heavy lock $PREMERGE_HEAVY_LOCK was held by another run for all of PREMERGE_HEAVY_WAIT ($heavy_wait s); not run"
-		return "$rc"
-	else
-		"$@"
-	fi
 }
 
 # THE COLLECTION'S CHECKS THAT CONVERGE NOTHING, as CI's host-lifecycle groups run them
@@ -682,7 +630,7 @@ if [ -n "$collection_diff$collection_new" ]; then
 		for scenario in retirement-node-shape unit-parity fetch-retry-check ledger-mount-render postgres-profile; do
 			step "the collection's $scenario" "$here/scenario.sh" "$scenario"
 		done
-		host_role_shards
+		host_role_checks
 	fi
 else
 	say "nothing the Ansible collection's checks read changed against $base; they are not run"
