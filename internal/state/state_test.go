@@ -343,7 +343,9 @@ func TestUnknownFutureMigrationIsRejected(t *testing.T) {
 // file, so a reader reports "wal" regardless of whether the writer's DSN
 // configured anything.
 func TestWriterDurabilityPragmas(t *testing.T) {
-	db := open(t)
+	// FRESH, for the same reason: a copied ledger's header would answer "wal" for the
+	// template's open, not this one's.
+	db := openFresh(t)
 	ctx := t.Context()
 
 	var journal string

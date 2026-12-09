@@ -92,7 +92,11 @@ jobs:
     # FIVE SHARDS ON A HOSTED RUNNER'S FOUR CORES, where the whole suite under -race
     # and coverage took 69 minutes and internal/state alone passed its 35-minute
     # package timeout (2026-12-08). Split by what each package took there: the two
-    # slowest alone, the next two together, the next five, and the rest.
+    # slowest alone, the next two together, the next five, and the rest. Then
+    # internal/state ran into that timeout (run 48370445377), its tests migrating
+    # some two hundred ledgers from empty; seeded from ledgertest's template it took
+    # 903 s rather than 1764 s under -race and coverage on four cores of the shared
+    # Linux host (2026-12-09).
     name: test (${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -564,8 +568,8 @@ jobs:
     # 20m again. The ledger backend grew from 789 s to 1129 s there, all but 20 s
     # of it SQLite tests under -race that migrate from empty, which the copy did
     # not reach until internal/state's own tests took ledgertest's template through
-    # an external test file (seedhook_test.go): on four cores under -race and
-    # coverage the package went from 1764 s to 903 s (2026-12-09). It keeps 35m.
+    # an external test file (seedhook_test.go, 2026-12-09; the `test` job's state
+    # shard measures it). It keeps 35m.
     timeout-minutes: 85
     services:
       postgres:
