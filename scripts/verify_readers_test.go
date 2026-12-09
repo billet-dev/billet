@@ -486,7 +486,7 @@ var notReads = map[[2]string]string{
 	{"internal/nodeclient", "internal/app"}:         "record_drain_test.go reads its Go source",
 	{"internal/nodeclient", "internal/ops/host"}:    "record_drain_test.go reads its Go source",
 	{"cmd/billet", "internal/ops"}:                  "cliSources globs it for each family's Go source",
-	{"internal/realsandbox", "internal/store/ceph"}: "rbdcalls_test.go parses its Go source for the lock images' constants",
+	{"internal/realsandbox", "internal/store/ceph"}: "rbdcalls_test.go parses its Go source for the lock images' constants, and imports it, so a change there selects it",
 	{"internal/guestclone", "internal/api"}:         "\"../api\" is a repository name guestclone refuses, not a path",
 }
 

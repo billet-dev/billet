@@ -285,6 +285,8 @@ func TestTheLockImagesReadAreTheStores(t *testing.T) {
 
 	slices.Sort(declared)
 
+	// THE STORE'S EXPORTED NAMES TOO, which keep this test an importer of the store, so a
+	// change to its source selects it (scripts/verify_readers_test.go's notReads).
 	read := slices.Sorted(slices.Values(rbdLockImages))
 	if !slices.Equal(read, declared) || !slices.Contains(declared, ceph.LockImageName) ||
 		!slices.Contains(declared, ceph.GenerationLockName) {

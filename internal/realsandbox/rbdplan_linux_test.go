@@ -294,8 +294,8 @@ func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
 // image on its first use and answers an error for one already there, so every run on a
 // cluster that holds them asks a create no other image is named like, and a plan that
 // could not read it refused every unmap. Read through the parser as the records are, the
-// run's own clone, which took the cache index's lock, is unmapped and the lock images,
-// which nothing maps, are not.
+// run's own clone is unmapped, and a lock image is never, whether its create here was
+// refused or made it: every party on its pool shares it by name.
 func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
 	t.Parallel()
 
@@ -314,6 +314,7 @@ func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
 		// A LOCK IMAGE ANOTHER HOLDER MADE, its create here refused, is never the run's: a
 		// map of it is reported, never unmapped.
 		call("call.07", 0, "device", "map", "testcache/.cache-index"),
+		call("call.08", 0, "device", "map", "testimages/.publish-lock"),
 	})
 
 	if plan.refused != "" {
@@ -324,7 +325,12 @@ func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
 		t.Fatalf("the plan unmaps %v, want the run's clone once and nothing else", plan.unmap)
 	}
 
-	if !slices.ContainsFunc(plan.report, func(r string) bool { return strings.Contains(r, "testcache/.cache-index") }) {
-		t.Fatalf("the plan reports %q, want the map of the lock image its run did not make", plan.report)
+	for _, want := range []string{
+		"call.07: a map of testcache/.cache-index, which no call recorded before it made on its cluster",
+		"call.08: a map of testimages/.publish-lock, which no call recorded before it made on its cluster",
+	} {
+		if !slices.Contains(plan.report, want) {
+			t.Errorf("the plan reports %q, want %q", plan.report, want)
+		}
 	}
 }
