@@ -18,7 +18,9 @@ import (
 func TestTheLedgerPoolsSayWhoWaitedForAConnection(t *testing.T) {
 	t.Parallel()
 
-	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	const readers = 4
+
+	db, err := state.Open(t.Context(), ledgertest.Dir(t), state.WithReaderConns(readers))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}
@@ -51,7 +53,6 @@ func TestTheLedgerPoolsSayWhoWaitedForAConnection(t *testing.T) {
 	holding := sync.WaitGroup{}
 	held := make(chan struct{}, 8)
 
-	readers := 4
 	for range readers {
 		holding.Go(func() {
 			_ = db.View(t.Context(), func(state.Querier) error {

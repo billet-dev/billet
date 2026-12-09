@@ -207,13 +207,18 @@ func TestAListenerReportsItsLoopsTimes(t *testing.T) {
 						n := polls
 						mu.Unlock()
 
-						if n > 2 {
+						if n > 3 {
 							time.Sleep(time.Hour)
 
 							return nil, ErrNoMessage
 						}
 
 						time.Sleep(polled)
+
+						// THE THIRD POLL IS EMPTY, so the idle pass's steps are said too.
+						if n == 3 {
+							return nil, ErrNoMessage
+						}
 
 						return &Message{MessageID: int64(n)}, nil
 					},
@@ -247,7 +252,7 @@ func TestAListenerReportsItsLoopsTimes(t *testing.T) {
 				recorded.mu.Lock()
 				defer recorded.mu.Unlock()
 
-				if want := []time.Duration{polled, polled}; !slices.Equal(recorded.polls, want) {
+				if want := []time.Duration{polled, polled, polled}; !slices.Equal(recorded.polls, want) {
 					t.Fatalf("polls took %v, want %v", recorded.polls, want)
 				}
 				if recorded.tiers[0] != tiers[0].Label {
@@ -256,31 +261,42 @@ func TestAListenerReportsItsLoopsTimes(t *testing.T) {
 				if want := []time.Duration{handled, handled}; !slices.Equal(recorded.messages, want) {
 					t.Fatalf("messages took %v, want %v", recorded.messages, want)
 				}
-				if want := []time.Duration{handled, handled}; !slices.Equal(recorded.gaps, want) {
+				if want := []time.Duration{handled, handled, 0}; !slices.Equal(recorded.gaps, want) {
 					t.Fatalf("gaps took %v, want the time each message held the loop, %v", recorded.gaps, want)
 				}
 
-				// EVERY STEP ON THE WAY TO A POLL IS SAID, by a name of the closed set, and
-				// none holds the message's handling, which is the gap's but its own metric's.
-				said := map[string]bool{}
+				// EVERY MOMENT BETWEEN POLLS IS ONE STEP'S, in the loop's order, and none
+				// holds a poll or the message's handling, which have metrics of their own.
+				pass := []string{StepDrain, StepStrandedEscrow, StepAdoptedCapacity, StepAdmission,
+					StepForceDestroy, StepReconcilePool, StepReportCapacity}
+				delivered := append(slices.Clone(pass), StepPublishCapacity, StepMessageAdmission)
+				var want []string
+				want = append(want, StepCarried)
+				want = append(want, delivered...)
+				want = append(want, StepAfterMessage)
+				want = append(want, delivered...)
+				want = append(want, StepAfterMessage)
+				want = append(want, pass...)
+				want = append(want, StepPublishCapacity, StepHandBackEscrow, StepIdleReconcilePool,
+					StepReleaseEscrow, StepIdleReportCapacity, StepCarried)
+				want = append(want, pass...)
+
+				var said []string
 				for _, s := range recorded.steps {
 					if !slices.Contains(Steps, s.name) {
 						t.Errorf("a step was reported as %q, which is not one of %v", s.name, Steps)
 					}
 
 					if s.took >= time.Second {
-						t.Errorf("step %s took %v, want no step to hold the message's handling of %v",
-							s.name, s.took, handled)
+						t.Errorf("step %s took %v, want no step to hold a poll of %v or a handling of %v",
+							s.name, s.took, polled, handled)
 					}
 
-					said[s.name] = true
+					said = append(said, s.name)
 				}
 
-				for _, want := range []string{StepDrain, StepStrandedEscrow, StepAdoptedCapacity, StepAdmission,
-					StepForceDestroy, StepReconcilePool, StepReportCapacity, StepPublishCapacity} {
-					if !said[want] {
-						t.Errorf("step %s was never reported; reported %v", want, recorded.steps)
-					}
+				if !slices.Equal(said, want) {
+					t.Errorf("steps were said as\n%v\nwant\n%v", said, want)
 				}
 			})
 		})

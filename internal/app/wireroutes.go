@@ -19,6 +19,25 @@ type wireRoutes struct {
 	observer atomic.Pointer[nodeplane.RouteObserver]
 }
 
+// WireMetrics is how long the node wire kept each node waiting, by route, told by the
+// wire as it happens: a node's kill-switch lookup among them (#1772). It reads nothing
+// at a scrape.
+func (cp *ControlPlane) WireMetrics() MetricsSource {
+	return MetricsSource{
+		name: "node_wire",
+		attach: func(reg *metrics.Registry) error {
+			o, err := reg.WireObserver()
+			if err != nil {
+				return err
+			}
+
+			cp.wireRoutes.observe(o)
+
+			return nil
+		},
+	}
+}
+
 // observe sets what these times tell.
 func (w *wireRoutes) observe(o nodeplane.RouteObserver) { w.observer.Store(&o) }
 

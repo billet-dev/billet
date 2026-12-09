@@ -38,9 +38,16 @@ type ListenerObserver interface {
 }
 
 // The steps between one poll's answer and the next poll, in the order the loop takes
-// them, a closed set a metric is labelled by. A delivered message's own handling is
-// MessageHandled's, and is between StepPublishCapacity and the next StepDrain.
+// them, a closed set a metric is labelled by. Every moment of the gap is one step's
+// but a delivered message's own handling, which is MessageHandled's, between
+// StepMessageAdmission and StepAfterMessage.
 const (
+	// StepCarried is what a pass ran after the last step it named when it ended early:
+	// a cancellation, a drain's end, a message left unacknowledged for redelivery.
+	StepCarried = "carried"
+	// StepRecoverSession is a failed poll's or acknowledgement's recovery: the
+	// capacity reported unknown and the session replaced, its backoff included.
+	StepRecoverSession = "recover_session"
 	// StepDrain is the top of the loop: a launch's failure, and the drain's checks.
 	StepDrain = "drain"
 	// StepStrandedEscrow is releasing escrow no lease will use.
@@ -57,6 +64,12 @@ const (
 	StepReportCapacity = "report_capacity"
 	// StepPublishCapacity is publishing the capacity a poll's answer confirmed.
 	StepPublishCapacity = "publish_capacity"
+	// StepMessageAdmission is asking admission again and releasing escrow above what a
+	// delivered message can use, before it is handled.
+	StepMessageAdmission = "message_admission"
+	// StepAfterMessage is what follows a handled message: escrow handed back, the
+	// acknowledgement's failure if any, escrow released and the capacity reported.
+	StepAfterMessage = "after_message"
 	// StepHandBackEscrow is handing back escrow an empty poll left idle.
 	StepHandBackEscrow = "hand_back_escrow"
 	// StepIdleReconcilePool is reconciling the pool after an empty poll.
@@ -68,9 +81,10 @@ const (
 )
 
 // Steps is every step name, for a metric that declares its labels.
-var Steps = []string{StepDrain, StepStrandedEscrow, StepAdoptedCapacity, StepAdmission, StepForceDestroy,
-	StepReconcilePool, StepReportCapacity, StepPublishCapacity, StepHandBackEscrow, StepIdleReconcilePool,
-	StepReleaseEscrow, StepIdleReportCapacity}
+var Steps = []string{StepCarried, StepRecoverSession, StepDrain, StepStrandedEscrow, StepAdoptedCapacity,
+	StepAdmission, StepForceDestroy, StepReconcilePool, StepReportCapacity, StepPublishCapacity,
+	StepMessageAdmission, StepAfterMessage, StepHandBackEscrow, StepIdleReconcilePool, StepReleaseEscrow,
+	StepIdleReportCapacity}
 
 // stepped tells how long since *since one step took, and starts the next from now.
 func (l *Listener) stepped(since *time.Time, step string) {

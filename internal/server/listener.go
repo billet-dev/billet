@@ -917,8 +917,14 @@ func (l *Listener) Run(ctx context.Context) error {
 	// spends not asking GitHub for its messages, which every tier of the reference
 	// plane spent at least a second in, idle ones too.
 	step := time.Now()
+	// carried names what ran from the last step a pass named to its end, when the pass
+	// ended early or after a message: a session's recovery, or StepCarried.
+	carried := StepCarried
 
 	for {
+		l.stepped(&step, carried)
+		carried = StepCarried
+
 		// A BACKGROUND LAUNCH'S FAILURE IS TREATED AS THE LOOP WOULD TREAT IT HAD THE
 		// LOOP WAITED FOR IT, as a failed reconciliation below is.
 		if err := l.takeLaunchFailure(); err != nil && !cancelledWhileServing(ctx, draining, err) &&
@@ -1107,6 +1113,7 @@ func (l *Listener) Run(ctx context.Context) error {
 		// A RECOVERY THE DRAIN'S START CUT SHORT RESUMES BEFORE ANY POLL, because
 		// the session in hand is the one it was replacing.
 		if l.recoverCause != nil {
+			carried = StepRecoverSession
 			if stop, rerr := l.recoverOrStop(ctx, pollCtx, draining, l.recoverCause); stop {
 				return rerr
 			}
@@ -1171,6 +1178,7 @@ func (l *Listener) Run(ctx context.Context) error {
 				}
 			}
 		} else {
+			carried = StepRecoverSession
 			l.reportCapacity(context.WithoutCancel(pollCtx), nil, "ambiguous")
 		}
 
@@ -1284,8 +1292,9 @@ func (l *Listener) Run(ctx context.Context) error {
 		if !draining && !quiesced {
 			l.releaseIdleEscrowAbove(pollCtx, l.messageCapacityTarget(msg))
 		}
+		l.stepped(&step, StepMessageAdmission)
 
-		handlingBegan := time.Now()
+		handlingBegan := step
 
 		// A KEPT ASSIGNMENT IS DATED WHEN ITS POLL RETURNED, not when handling reached
 		// it: a message whose start waits on a launch can be minutes in handling.
@@ -1295,6 +1304,7 @@ func (l *Listener) Run(ctx context.Context) error {
 		l.timings.messageHandled(l.tier, time.Since(handlingBegan))
 		// A MESSAGE'S HANDLING IS ITS OWN METRIC'S, and is no step's.
 		step = time.Now()
+		carried = StepAfterMessage
 
 		// AFTER handle, so an assignment in that message kept its backing — and
 		// only if the advertisement THIS poll sent was already the withdrawn one.
@@ -1342,6 +1352,7 @@ func (l *Listener) Run(ctx context.Context) error {
 						continue
 					}
 
+					carried = StepRecoverSession
 					if recovered, stop, rerr := l.recoverUnacknowledged(ctx, pollCtx, draining, err); recovered {
 						if stop {
 							return rerr
@@ -1375,6 +1386,7 @@ func (l *Listener) Run(ctx context.Context) error {
 			// A REFUSED ACKNOWLEDGEMENT IS THIS TIER'S OWN TROUBLE WITH GITHUB, as
 			// a failed poll is: the work is done and GitHub redelivers the message,
 			// so the session is replaced and no other tier stops.
+			carried = StepRecoverSession
 			if recovered, stop, rerr := l.recoverUnacknowledged(ctx, pollCtx, draining, err); recovered {
 				if stop {
 					return rerr

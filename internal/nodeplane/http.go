@@ -345,7 +345,9 @@ func WithRouteObserver(o RouteObserver) HandlerOption {
 }
 
 // timedRoutes serves next, telling o how long each request took under the pattern the
-// router matched it to; one it matched none of is told as "unmatched".
+// router matched it to; one it matched none of is told as "unmatched". A redirect the
+// router answers is told by the pattern it matched too, never the request's path
+// (measured on Go 1.26, 2026-12-08, TestTheRouterTellsARedirectByItsPattern).
 func timedRoutes(next *http.ServeMux, o RouteObserver) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		began := time.Now()

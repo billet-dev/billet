@@ -39,23 +39,8 @@ type ledgerPoolStats interface {
 // LedgerPoolMetrics is how the control plane's ledger lends its connections: a source of
 // its own, which reads no ledger and so answers while the ledger's own gauges cannot be
 // read, which is when a reader pool that queues is the question (#1772).
-//
-// AND HOW LONG THE NODE WIRE KEPT EACH NODE WAITING, by route, told by the wire as it
-// happens: a node's kill-switch lookup among them.
 func (cp *ControlPlane) LedgerPoolMetrics() MetricsSource {
-	source := ledgerPoolSource(cp.db)
-	source.attach = func(reg *metrics.Registry) error {
-		o, err := reg.WireObserver()
-		if err != nil {
-			return err
-		}
-
-		cp.wireRoutes.observe(o)
-
-		return nil
-	}
-
-	return source
+	return ledgerPoolSource(cp.db)
 }
 
 func ledgerPoolSource(pools ledgerPoolStats) MetricsSource {
@@ -82,6 +67,5 @@ func ledgerPoolSource(pools ledgerPoolStats) MetricsSource {
 
 			return snap, nil
 		},
-		attach: func(*metrics.Registry) error { return nil },
 	}
 }

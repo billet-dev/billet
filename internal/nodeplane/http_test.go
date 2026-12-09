@@ -2994,6 +2994,13 @@ func TestEveryRequestOfTheWireIsToldByItsRoutesPattern(t *testing.T) {
 		t.Fatalf("ActionsCacheAllowed: %v", err)
 	}
 
+	// A PATH THE ROUTER CLEANS IS REDIRECTED, and the redirect names the node too.
+	dotted, err := http.Get(srv.URL + "/v1/nodes/n1/./cache-policy?kind=actions&owner=Acme&repository=API")
+	if err != nil {
+		t.Fatalf("GET a path the router cleans: %v", err)
+	}
+	_ = dotted.Body.Close()
+
 	resp, err := http.Get(srv.URL + "/v1/no-such-route")
 	if err != nil {
 		t.Fatalf("GET an unrouted path: %v", err)
@@ -3003,8 +3010,8 @@ func TestEveryRequestOfTheWireIsToldByItsRoutesPattern(t *testing.T) {
 	times.mu.Lock()
 	defer times.mu.Unlock()
 
-	if len(times.routes) < 3 {
-		t.Fatalf("told %v, want the registration, the lookup and the unrouted request", times.routes)
+	if len(times.routes) < 4 {
+		t.Fatalf("told %v, want the registration, the lookup, the redirect and the unrouted request", times.routes)
 	}
 
 	var lookup bool
