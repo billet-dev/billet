@@ -19,7 +19,13 @@ var connectorHand = schedule.Attribution{Client: "billet-client.eyJuIjoiQ2xhdWRl
 func TestAScheduleRecordsWhoMadeAndLastChangedIt(t *testing.T) {
 	t.Parallel()
 
-	a, clock, g, _ := scheduled(t)
+	a, clock, g, made := scheduled(t)
+
+	// MADE THROUGH BILLET'S COMMAND LINE, ITS OWNER'S OWN HAND, as scheduled() made it.
+	if got, err := a.Schedule(t.Context(), made.ID); err != nil || got.MadeBy != cliHand || got.ChangedBy != cliHand {
+		t.Fatalf("a schedule made through billet's command line reads made by %+v, changed by %+v (%v)", got.MadeBy,
+			got.ChangedBy, err)
+	}
 
 	req := scheduleRequest("weekly")
 	req.By = connectorHand

@@ -9,6 +9,8 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/workspace"
 	"github.com/junioryono/billet/internal/workspacectl"
@@ -245,5 +247,56 @@ func TestAConfirmWaitsForAScheduledRun(t *testing.T) {
 	if after, err := a.TaskRequest(t.Context(), req.ID); err != nil || after.State != workspace.TaskWaiting ||
 		asked != 0 {
 		t.Errorf("the task is %+v (%v) after %d asks, want waiting and nothing asked", after, err, asked)
+	}
+}
+
+// A CONFIRM THAT RIDES A WORKSPACE'S FIRST LAUNCH RECORDS THE GRANT THAT CONFIRMED IT (#1656): a
+// workspace the controller created and has not launched, on a host at the task's wire, carries the
+// task on that launch, and the request is recorded decided by the confirming grant's client and
+// own hand, as every other decision is.
+func TestAConfirmThatRidesRecordsItsGrant(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _ := controllerOver(t)
+	running := runningRow(t, ctl, a)
+
+	made, err := ctl.Create(t.Context(), workspacectl.CreateRequest{Owner: "octocat", Organisation: "acme",
+		Repository: "acme/web", Name: "starting", GoldenID: running.GoldenID, By: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ITS HOST AT THE TASK'S WIRE, so its first launch may carry the task.
+	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: ctlNode, Provider: config.ProviderFirecracker, VCPU: 16, Memory: 64 * config.GiB,
+		WireMin: nodeapi.MinVersion, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+		RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: ctlStore, SuspendsWorkspaces: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	creating, err := a.Workspace(t.Context(), made.ID)
+	if err != nil || creating.State != workspace.StateCreating {
+		t.Fatalf("the new workspace is %+v (%v), want creating", creating, err)
+	}
+
+	e := &edgeWorkspaces{a: a, now: time.Now}
+
+	req, err := e.AskTask(t.Context(), creating, alloc.TaskAsk{Prompt: "Fix it.", Mode: schedule.PermissionAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	session := api.Decider{By: "octocat", Client: "session", OwnHand: true}
+
+	got, err := e.ConfirmTask(t.Context(), creating, req.ID, false, session)
+	if err != nil || !got.Rode {
+		t.Fatalf("a confirm its first launch can carry answered %+v (%v), want it ridden", got, err)
+	}
+
+	after, err := a.TaskRequest(t.Context(), req.ID)
+	if err != nil || after.State != workspace.TaskDelivered || after.DecidedBy != "octocat" ||
+		after.DecidedByClient != "session" || !after.DecidedOwnHand {
+		t.Errorf("the ridden task reads %+v (%v); want delivered, decided by the session's grant", after, err)
 	}
 }
