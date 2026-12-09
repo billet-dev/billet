@@ -313,3 +313,32 @@ func TestAnEndedInstanceIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
 		t.Errorf("at the wire answered %+v, want said ended", at.Workspace)
 	}
 }
+
+// endedAbortCompute answers every workspace command as a suspend aborted because its VMM ended.
+type endedAbortCompute struct{ workspaceCompute }
+
+func (endedAbortCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	return nodeapi.CommandResult{Error: "the VMM has ended", Workspace: &nodeapi.WorkspaceResult{Aborted: true,
+		Ended: true, AbortedFor: nodeapi.AbortedForAgent}}
+}
+
+// A SUSPEND ABORTED FOR ITS VMM'S END IS NO ABORT BELOW THE WIRE THAT SAYS SO (#1800): a plane below it
+// would read the abort as its VMM running on, so it hears could-not-tell, and asks again.
+func TestASuspendAbortedForItsVMMsEndIsNoAbortBelowItsWire(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "s1", Kind: nodeapi.CommandWorkspaceSuspend,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), endedAbortCompute{}, cmd, false, nodeapi.VersionVMMEnded-1)
+	if below.Workspace == nil || below.Workspace.Aborted || below.Workspace.Ended || below.Workspace.AbortedFor != "" {
+		t.Errorf("below the wire answered %+v, want neither aborted nor ended", below.Workspace)
+	}
+
+	at := execute(t.Context(), endedAbortCompute{}, cmd, false, nodeapi.VersionVMMEnded)
+	if at.Workspace == nil || !at.Workspace.Aborted || !at.Workspace.Ended {
+		t.Errorf("at the wire answered %+v, want aborted and said ended", at.Workspace)
+	}
+}

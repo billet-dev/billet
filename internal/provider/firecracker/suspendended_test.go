@@ -49,12 +49,31 @@ func TestASuspensionWhoseVMMEndedBeforeItsRecordIsUndoneOfItsStorage(t *testing.
 	h, guest, vmm, host, mounts := suspendTestHarness(t)
 	suspensionLeftWithItsScratch(t, h)
 
-	// THEN ITS VMM ENDS: its cgroup empties.
+	// THEN ITS VMM ENDS: its cgroup empties, and its namespace, the scratch's mount with it, is not
+	// yet gone, so its mapping is busy and the undo cannot be proved.
 	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupEmpty, nil }
 
 	guestBefore, mountsBefore, vmmBefore := len(guest.asked()), len(mounts.asked()), len(vmm.since())
 
 	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if err == nil || errors.Is(err, provider.ErrSuspendAborted) || errors.Is(err, provider.ErrSuspendVMMEnded) {
+		t.Fatalf("an undo of an ended VMM whose scratch is still mounted = %v, want could-not-tell", err)
+	}
+
+	if res, err := resourcesOf(h.p.jailFor(theInstance)); err != nil || res.Scratch == nil || res.Suspend == nil {
+		t.Fatalf("a busy scratch's undo left %+v, %v; want the suspension and its scratch recorded", res, err)
+	}
+
+	// ITS NAMESPACE GONE, the suspension asked again is undone of its storage alone.
+	h.p.cgroupStateFn = func(jail) (cgroupState, error) {
+		mounts.vmmEnded()
+
+		return cgroupEmpty, nil
+	}
+
+	_, _, err = h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) || !errors.Is(err, provider.ErrSuspendVMMEnded) {
@@ -85,15 +104,17 @@ func TestASuspensionWhoseVMMEndedBeforeItsRecordIsUndoneOfItsStorage(t *testing.
 func TestALostPauseOfAVMMThatEndedIsUndoneAtOnce(t *testing.T) {
 	t.Parallel()
 
-	h, guest, vmm, _, _ := suspendTestHarness(t)
+	h, guest, vmm, _, mounts := suspendTestHarness(t)
 
 	vmm.v.mu.Lock()
 	vmm.v.dropPauseAnswer = true
 	vmm.v.mu.Unlock()
 
-	// ITS CGROUP EMPTIES ONCE ITS PAUSE WAS ASKED: a VMM that died under it.
+	// ITS CGROUP EMPTIES ONCE ITS PAUSE WAS ASKED: a VMM that died under it, its namespace with it.
 	h.p.cgroupStateFn = func(jail) (cgroupState, error) {
 		if len(vmm.since()) > 0 {
+			mounts.vmmEnded()
+
 			return cgroupEmpty, nil
 		}
 

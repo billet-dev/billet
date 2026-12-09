@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -243,6 +244,24 @@ func (m *mountsInVMM) unmount(pid int, target string) error {
 	return nil
 }
 
+// calledFrom says whether fn, a method's name as the runtime spells it after its package's, is
+// on the calling goroutine's stack.
+func calledFrom(fn string) bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, "."+fn) {
+			return true
+		}
+
+		if !more {
+			return false
+		}
+	}
+}
+
 // vmmEnded is the VMM's namespace gone with it, and the mount with that.
 func (m *mountsInVMM) vmmEnded() {
 	m.mu.Lock()
@@ -304,11 +323,13 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 	h.p.mountInVMM, h.p.unmountInVMM = mounts.mount, mounts.unmount
 
 	// A VMM STOPPED TAKES ITS NAMESPACE'S MOUNTS WITH IT. The harness's VMM is no process, so its
-	// stop proves it gone from the first read of its cgroup's state, which a suspension never
-	// makes: that read is where it ends.
+	// stop proves it gone from the first read of its cgroup's state, and that read, the stop's
+	// alone, is where it ends: an undo's read of whether its VMM ended (#1800) ends nothing.
 	state := h.p.cgroupStateFn
 	h.p.cgroupStateFn = func(j jail) (cgroupState, error) {
-		mounts.vmmEnded()
+		if calledFrom("(*Provider).stopVMM") {
+			mounts.vmmEnded()
+		}
 
 		return state(j)
 	}

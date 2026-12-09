@@ -2603,8 +2603,14 @@ func execute(
 			}
 
 			// AN INSTANCE PROVED ENDED ONLY ON THE WIRE THAT CARRIES IT (#1798): a plane below it would
-			// refuse the whole answer, and reads the instance as found, as before.
+			// refuse the whole answer, and reads the instance as found, as before. A suspend aborted for
+			// its VMM's end (#1800) is no abort there, which a plane below reads as its VMM running on: it
+			// is could-not-tell, and asked again, as it was before either.
 			if out.Workspace != nil && negotiated < nodeapi.VersionVMMEnded {
+				if out.Workspace.Ended && out.Workspace.Aborted {
+					out.Workspace.Aborted, out.Workspace.AbortedFor = false, ""
+				}
+
 				out.Workspace.Ended = false
 			}
 
