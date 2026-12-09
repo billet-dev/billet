@@ -51,12 +51,13 @@ function parts(): Map<string, Record<string, unknown>> {
 }
 
 describe("the overview's figures", () => {
-  it("says a bucket's start as its window's length says it, in the browser's time", () => {
+  it("says a bucket's start with its day and date whatever the window, in the browser's time", () => {
     const at = new Date(2026, 11, 8, 9, 5);
-    expect(bucketWords(at.toISOString(), "24h")).toBe("09:05");
-    expect(bucketWords(at.toISOString(), "7d")).toBe("Tue 09:05");
-    expect(bucketWords(at.toISOString(), "30d")).toBe("Dec 8 09:05");
-    expect(stretchWords(at.toISOString(), 3_600_000, "24h")).toBe("09:05 – 10:05");
+    expect(bucketWords(at.toISOString(), "24h")).toBe("Tue Dec 8 09:05");
+    expect(bucketWords(at.toISOString(), "7d")).toBe("Tue Dec 8 09:05");
+    expect(bucketWords(at.toISOString(), "30d")).toBe("Tue Dec 8 09:05");
+    expect(stretchWords(at.toISOString(), 3_600_000, "24h")).toBe("Tue Dec 8 09:05 – 10:05");
+    expect(stretchWords(new Date(2026, 11, 8, 21, 0).toISOString(), 6 * 3_600_000, "7d")).toBe("Tue Dec 8 21:00 – Wed Dec 9 03:00");
     expect(bucketWords("not a time", "24h")).toBe("not a time");
   });
 
@@ -85,7 +86,7 @@ describe("the overview", () => {
     expect(screen.getByText("p50 2s")).toBeTruthy();
     expect(screen.getByText("9m00s")).toBeTruthy();
     // THE LATEST STRETCH IS SAID UNTIL ANOTHER IS CHOSEN.
-    expect(screen.getByText(/^\d\d:\d\d – \d\d:\d\d · 8 jobs · 1 failed · wait p50 2s p90 30s · run p50 4m00s p90 9m00s$/)).toBeTruthy();
+    expect(screen.getByText(/^\w{3} \w{3} \d+ \d\d:\d\d – (\w{3} \w{3} \d+ )?\d\d:\d\d · 8 jobs · 1 failed · wait p50 2s p90 30s · run p50 4m00s p90 9m00s$/)).toBeTruthy();
     const drawn = parts();
     expect(drawn.has("succeeded-0")).toBe(true);
     expect(drawn.has("failed-0")).toBe(true);

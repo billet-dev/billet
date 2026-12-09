@@ -122,11 +122,31 @@ describe("the jobs' statistics", () => {
     // A TIER THAT RAN NONE BEFORE is new; one that ran only before is said apart.
     expect(screen.getByText("new")).toBeTruthy();
     expect(screen.getByText("Ran before, none now: gpu (3)")).toBeTruthy();
+    expect(screen.getByText("Wait (10)")).toBeTruthy();
     expect(screen.getByText("1.8")).toBeTruthy();
     expect(screen.getByText("38%")).toBeTruthy();
     expect(screen.getByText("not measured")).toBeTruthy();
     expect(screen.getByText("acme/web/.github/workflows/ci.yml")).toBeTruthy();
     expect(screen.queryByText("partial")).toBeNull();
+  });
+
+  it("aligns each figure's header with its figures, to the right, and lets a tier's name take the row's spare width", async () => {
+    const cp = aControlPlane(200, someStats());
+    await render(<JobStatsScreen api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("small");
+
+    const styleOf = (el: { props: { style?: unknown } }) => Object.assign({}, ...[el.props.style].flat(Infinity).filter(Boolean));
+    // EVERY TABLE'S FIGURE HEADERS, both the tiers' and the workflows'.
+    const heads = (t: string) => screen.getAllByText(t).map(styleOf).filter((s) => s.textTransform === "uppercase");
+    for (const head of ["Jobs", "Wait p50", "Wait p90", "Run p50", "Run p90", "Run p99", "vCPU-h", "CPU used"]) {
+      const found = heads(head);
+      expect(found.length).toBeGreaterThan(0);
+      for (const s of found) {
+        expect([head, s.textAlign, s.width]).toEqual([head, "right", 82]);
+      }
+    }
+    expect(heads("Tier")[0]!.flexGrow).toBe(1);
+    expect(styleOf(screen.getByText("small")).flexGrow).toBe(1);
   });
 
   it("draws each tier's histograms, and says every bucket's count to a screen reader", async () => {

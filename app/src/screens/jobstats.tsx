@@ -10,7 +10,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
 import type { components } from "../api/schema";
-import { shortDuration } from "../jobs/words";
+import { grouped, shortDuration } from "../jobs/words";
 import { Chips, colors, Hint, Loading, Refused, Screen, Title, ToolbarField } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { radius, space, type } from "../ui/theme";
@@ -211,7 +211,7 @@ export function bucketNames(edges: number[]): string[] {
 
 // vcpuWords is the vCPU-hours a tier's jobs were charged, or a dash for none recorded.
 export function vcpuWords(t: Pick<TierStats, "vcpu_hours" | "vcpu_jobs">): string {
-  return t.vcpu_hours === null || t.vcpu_hours === undefined ? "–" : t.vcpu_hours.toFixed(1);
+  return t.vcpu_hours === null || t.vcpu_hours === undefined ? "–" : grouped(t.vcpu_hours, 1);
 }
 
 // cpuWords is the CPU a tier's jobs used over what they were charged, or "not measured".
@@ -255,7 +255,7 @@ function StatsView({ stats, asked, again }: { stats: JobStats; asked: Asked; aga
           <View style={styles.table}>
             <View style={[styles.row, styles.headRow]}>
               {["Tier", "Jobs", "Wait p50", "Wait p90", "Run p50", "Run p90", "vCPU-h", "CPU used"].map((c, i) => (
-                <Text key={c} style={[styles.head, i === 0 ? styles.nameCell : styles.cell]}>
+                <Text key={c} style={[styles.head, i === 0 ? styles.nameCell : styles.headFigure]}>
                   {c}
                 </Text>
               ))}
@@ -267,7 +267,7 @@ function StatsView({ stats, asked, again }: { stats: JobStats; asked: Asked; aga
         </ScrollView>
       ) : null}
       {gone.length > 0 ? (
-        <Text style={styles.empty}>{`Ran before, none now: ${gone.map((t) => `${t.tier} (${t.jobs})`).join(", ")}`}</Text>
+        <Text style={styles.empty}>{`Ran before, none now: ${gone.map((t) => `${t.tier} (${grouped(t.jobs)})`).join(", ")}`}</Text>
       ) : null}
 
       <Text style={styles.section}>Slowest workflows, by run p90</Text>
@@ -277,7 +277,7 @@ function StatsView({ stats, asked, again }: { stats: JobStats; asked: Asked; aga
           <View style={styles.table}>
             <View style={[styles.row, styles.headRow]}>
               {["Workflow", "Jobs", "Run p50", "Run p90", "Run p99"].map((c, i) => (
-                <Text key={c} style={[styles.head, i === 0 ? styles.workflowCell : styles.cell]}>
+                <Text key={c} style={[styles.head, i === 0 ? styles.workflowCell : styles.headFigure]}>
                   {c}
                 </Text>
               ))}
@@ -287,7 +287,7 @@ function StatsView({ stats, asked, again }: { stats: JobStats; asked: Asked; aga
                 <Text numberOfLines={1} style={[styles.name, styles.workflowCell]}>
                   {w.workflow}
                 </Text>
-                <Text style={[styles.figure, styles.cell]}>{String(w.jobs)}</Text>
+                <Text style={[styles.figure, styles.cell]}>{grouped(w.jobs)}</Text>
                 <Figure label={`${w.workflow} run p50`} ms={w.run.p50_ms} lease={w.run.p50_lease} />
                 <Figure label={`${w.workflow} run p90`} ms={w.run.p90_ms} lease={w.run.p90_lease} />
                 <Figure label={`${w.workflow} run p99`} ms={w.run.p99_ms} lease={w.run.p99_lease} />
@@ -310,7 +310,7 @@ function TierRow({ tier, before, compared, names }: { tier: TierStats; before: T
         <Text numberOfLines={1} style={[styles.name, styles.nameCell]}>
           {tier.tier}
         </Text>
-        <Cell value={String(tier.jobs)} change={countChange(tier.jobs, jobsBefore)} />
+        <Cell value={grouped(tier.jobs)} change={countChange(tier.jobs, jobsBefore)} />
         <Figure label={`${tier.tier} wait p50`} ms={tier.wait.p50_ms} lease={tier.wait.p50_lease} />
         <Figure label={`${tier.tier} wait p90`} ms={tier.wait.p90_ms} lease={tier.wait.p90_lease} change={timeChange(tier.wait.p90_ms, before?.wait.p90_ms)} />
         <Figure label={`${tier.tier} run p50`} ms={tier.run.p50_ms} lease={tier.run.p50_lease} />
@@ -368,11 +368,11 @@ function Figure({ label, ms, lease, change = "" }: { label: string; ms: number |
 // is every bucket's count.
 function Histogram({ title, tier, counts, names, p, tone }: { title: string; tier: string; counts: number[]; names: string[]; p: Percentiles; tone: string }) {
   const top = Math.max(1, ...counts);
-  const heard = counts.map((n, i) => `${names[i] ?? i} ${n}`).join(", ");
+  const heard = counts.map((n, i) => `${names[i] ?? i} ${grouped(n)}`).join(", ");
 
   return (
     <View style={styles.histogram} role="img" aria-label={`${tier} ${title.toLowerCase()} by bucket: ${p.count === 0 ? "none recorded" : heard}`}>
-      <Text style={styles.histTitle}>{`${title} (${p.count})`}</Text>
+      <Text style={styles.histTitle}>{`${title} (${grouped(p.count)})`}</Text>
       <View style={styles.bars}>
         {counts.map((n, i) => (
           <View key={names[i] ?? i} style={styles.barSlot}>
@@ -407,9 +407,13 @@ const styles = StyleSheet.create({
   headRow: { borderBottomWidth: 1, borderBottomColor: colors.line },
   head: { fontSize: 11, fontWeight: "600", color: colors.muted, letterSpacing: 0.4, textTransform: "uppercase" },
   tierBlock: { borderBottomWidth: 1, borderBottomColor: colors.line, paddingBottom: space.s },
-  nameCell: { width: 140 },
+  // THE NAME TAKES THE ROW'S SPARE WIDTH, so a long tier is shown whole and every figure sits
+  // under its header at the row's right.
+  nameCell: { flexGrow: 1, flexBasis: 0, minWidth: 160 },
   workflowCell: { flexGrow: 1, flexBasis: 0, minWidth: 260 },
   cell: { width: 82, alignItems: "flex-end" },
+  // A FIGURE'S HEADER IS ALIGNED AS ITS FIGURES ARE, to the column's right edge.
+  headFigure: { width: 82, textAlign: "right" },
   name: { fontSize: type.body, fontWeight: "600", color: colors.text },
   figure: { fontSize: 13, color: colors.text, fontFamily: type.mono },
   mutedFigure: { fontSize: 13, color: colors.muted, fontFamily: type.mono },

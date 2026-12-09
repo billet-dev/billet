@@ -23,23 +23,31 @@ const shownDestinations = 20
 // only a Firecracker host totals a job's flows, so a job on any other says it ran where none
 // are counted, rather than naming a setting that would not have counted them.
 func destinationsUnmeasured(provider string) string {
-	const only = "destinations not measured: only a Firecracker host counts where a job's connections went, and "
-	switch config.ProviderKind(provider) {
-	case config.ProviderFirecracker:
+	if config.ProviderKind(provider) == config.ProviderFirecracker {
 		return "destinations not measured (node.monitoring.flows, on a firecracker node)"
-	case "":
-		return only + "where this job ran is not recorded"
-	case config.ProviderTart:
-		return only + "this job ran on a macOS (Tart) host"
-	case config.ProviderDocker:
-		return only + "this job ran on a Docker host"
-	case config.ProviderEC2:
-		return only + "this job ran on an EC2 instance"
-	case config.ProviderCodeBuild:
-		return only + "this job ran on CodeBuild"
 	}
 
-	return only + "this job ran on " + strconv.Quote(provider)
+	return "destinations not measured: only a Firecracker host counts where a job's connections went, and " +
+		ranOn(provider)
+}
+
+// ranOn says where a job ran, by the provider its lease chose, for a sentence about what that
+// host does not measure.
+func ranOn(provider string) string {
+	switch config.ProviderKind(provider) {
+	case "":
+		return "where this job ran is not recorded"
+	case config.ProviderTart:
+		return "this job ran on a macOS (Tart) host"
+	case config.ProviderDocker:
+		return "this job ran on a Docker host"
+	case config.ProviderEC2:
+		return "this job ran on an EC2 instance"
+	case config.ProviderCodeBuild:
+		return "this job ran on CodeBuild"
+	}
+
+	return "this job ran on " + strconv.Quote(provider)
 }
 
 // renderDestinations writes where a job's traffic went: the largest
