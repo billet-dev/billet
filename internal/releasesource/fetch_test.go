@@ -125,7 +125,7 @@ func (r rewriteHost) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	inner := r.inner
 	if inner == nil {
-		inner = http.DefaultTransport
+		inner = ownTransport
 	}
 
 	return inner.RoundTrip(clone)

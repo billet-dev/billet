@@ -226,6 +226,7 @@ func probe(ctx context.Context, bearer, method, path string) adminRead {
 	req.Header.Set("X-Github-Api-Version", "2022-11-28")
 
 	client := &http.Client{
+		Transport:     ownTransport,
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

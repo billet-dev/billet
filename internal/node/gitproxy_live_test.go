@@ -185,7 +185,7 @@ func (l liveGit) call(t *testing.T, method, path string, body, out any) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+l.token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		return errors.New(l.redact(err.Error()))
 	}

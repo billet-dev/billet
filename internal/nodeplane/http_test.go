@@ -3004,7 +3004,7 @@ func TestEveryRequestOfTheWireIsToldByItsRoutesPattern(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := ownClient.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
 		}

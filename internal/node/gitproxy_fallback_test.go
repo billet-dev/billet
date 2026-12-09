@@ -311,7 +311,7 @@ func forwardSlowBody(t *testing.T, github, repo string, limit int64, idle time.D
 		t.Fatal(err)
 	}
 	req.SetBasicAuth(token, githubBasic)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestAStalledGitRequestEndsAndAMovingOneDoesNot(t *testing.T) {
 			return nil, err
 		}
 		req.SetBasicAuth(token, githubBasic)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := ownClient.Do(req)
 		if err != nil {
 			return nil, err
 		}

@@ -48,7 +48,7 @@ func TestARealPresignedURLIsFetchable(t *testing.T) {
 		bucket: bucket,
 		region: region,
 		creds:  creds,
-		http:   &http.Client{Timeout: 60 * time.Second},
+		http:   &http.Client{Transport: ownTransport, Timeout: 60 * time.Second},
 		now:    time.Now,
 	}
 
@@ -83,7 +83,7 @@ func TestARealPresignedURLIsFetchable(t *testing.T) {
 		t.Fatalf("build the fetch: %v", err)
 	}
 
-	resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: ownTransport, Timeout: 60 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatalf("fetching the presigned url: %v", err)
 	}

@@ -55,7 +55,7 @@ func TestAMetricsBlockServesTheRole(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestAMetricsBlockServesTheRole(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if resp, err := http.DefaultClient.Do(req); err == nil {
+	if resp, err := ownClient.Do(req); err == nil {
 		resp.Body.Close()
 
 		t.Error("the endpoint still answers after Close")
@@ -193,7 +193,7 @@ func TestCloseLetsAScrapeInFlightFinish(t *testing.T) {
 			return
 		}
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := ownClient.Do(req)
 		if err != nil {
 			answered <- -1
 

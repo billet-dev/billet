@@ -544,7 +544,7 @@ func registerAtWire(t *testing.T, addr, deployment, name string, version int) {
 
 	req.Header.Set("Content-Type", "application/json")
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := ownClient.Do(req)
 	if err != nil {
 		t.Fatalf("register %s at wire %d: %v", name, version, err)
 	}
