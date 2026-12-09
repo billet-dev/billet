@@ -52,7 +52,8 @@ type WorkspaceResponse struct {
 	// forked from.
 	Branch     string `json:"branch"`
 	ForkedFrom string `json:"forked_from"`
-	// Recovery says why a workspace needs recovery, which its owner's recovery or a removal ends.
+	// Recovery says why a workspace needs recovery, which its owner's or an operator's recovery, or a
+	// removal, ends.
 	Recovery string `json:"recovery"`
 	// StartWaiting is what its resume waits for, as its host keeps answering it not attempted
 	// (no room for its scratch, a host draining), once it has waited ten minutes (#1687's
@@ -434,7 +435,6 @@ type CreateWorkspaceRequest struct {
 	PermissionMode string `json:"permission_mode,omitempty"`
 }
 
-// SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it.
 // RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770).
 type RecoverWorkspaceRequest struct {
 	// AcknowledgeLoss is the owner's acknowledgement that a recovery gives up the workspace's
@@ -444,6 +444,7 @@ type RecoverWorkspaceRequest struct {
 	AcknowledgeLoss bool `json:"acknowledge_loss,omitempty"`
 }
 
+// SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it.
 type SuspendWorkspaceRequest struct {
 	// EndHolders ends the processes holding the workspace's home rather than have the suspension
 	// refused for them (#514 (d)).

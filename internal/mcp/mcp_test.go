@@ -661,3 +661,36 @@ func TestARecoveryThroughMCPIsItsOwnersAcknowledged(t *testing.T) {
 		t.Errorf("an acknowledged recovery of my own answered %+v, recorded %v", got, recovered())
 	}
 }
+
+// A RECOVERY THROUGH MCP IS ACKNOWLEDGED WHATEVER CLIENT ITS TOKEN WAS MINTED TO (#1770): billet's
+// command line can mint a token for MCP, which the API takes as its owner's own hand; through MCP it is
+// refused without acknowledge_loss all the same.
+func TestARecoveryThroughMCPIsAcknowledgedEvenByBilletsOwnToken(t *testing.T) {
+	t.Parallel()
+
+	g := webauth.NewTokenGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "p1001", SubjectID: "1001", TokenID: strings.Repeat("c", 32), TokenClient: webauth.CLIClientID},
+		"https://billet.example.com/mcp", []string{webauth.ScopeWorkspaces}, time.Now().Add(time.Hour))
+	t.Cleanup(g.End)
+
+	if !g.OwnHand() {
+		t.Fatal("billet's command line's token is not its owner's own hand, so this tests nothing")
+	}
+
+	b := newBackend()
+	srv := edge(t, Handler(api.NewWorkspaceOps(b), api.NewScheduleOps(nil, time.Now), "test"), grants{"me": g})
+	me := session(t, srv, "me", "", nil)
+
+	if res := call(t, me, "recover_workspace", map[string]any{"id": mine}); !res.IsError ||
+		!strings.Contains(textOf(res), "acknowledge_loss") {
+		t.Errorf("a recovery through MCP by billet's own token, unacknowledged, answered %+v", res)
+	}
+
+	b.mu.Lock()
+	recovered := len(b.recovered)
+	b.mu.Unlock()
+
+	if recovered != 0 {
+		t.Errorf("an unacknowledged recovery through MCP was recorded %d times", recovered)
+	}
+}

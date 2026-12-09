@@ -253,7 +253,13 @@ func tools(ops *api.WorkspaceOps) []tool {
 			Annotations: &sdk.ToolAnnotations{Title: "Recover a workspace", DestructiveHint: boolPtr(true),
 				IdempotentHint: true, OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in recoverArgs) (api.WorkspaceResponse, *api.Refusal) {
-				return ops.Recover(ctx, g, in.ID, api.RecoverWorkspaceRequest{AcknowledgeLoss: in.Ack})
+				// ALWAYS ACKNOWLEDGED THROUGH MCP, whatever client the token was minted to: billet's command
+				// line can mint one for /mcp, which the API would take as its owner's own hand.
+				if !in.Ack {
+					return api.WorkspaceResponse{}, refuseRecoverUnacknowledged
+				}
+
+				return ops.Recover(ctx, g, in.ID, api.RecoverWorkspaceRequest{AcknowledgeLoss: true})
 			}),
 		add(sdk.Tool{Name: "remove_workspace", Description: "Ask to remove one of your workspaces for good: its VM is " +
 			"stopped and its checkout discarded, and the workspace's state and storage say how its removal ended. " +

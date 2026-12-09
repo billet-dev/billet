@@ -1762,7 +1762,7 @@ export interface components {
             port: number;
             url: string;
         };
-        /** @description SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it. RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770). */
+        /** @description RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770). */
         "apiwire.RecoverWorkspaceRequest": {
             /** @description AcknowledgeLoss is the owner's acknowledgement that a recovery gives up the workspace's memory, its system disk and its suspensions for good, required of every client but the owner's own hand (billet's command line and a session): a connector's call may be an agent's, reading what someone else wrote. */
             acknowledge_loss?: boolean;
@@ -1954,6 +1954,7 @@ export interface components {
             restart: boolean;
             workspace: string;
         };
+        /** @description SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it. */
         "apiwire.SuspendWorkspaceRequest": {
             /** @description EndHolders ends the processes holding the workspace's home rather than have the suspension refused for them (#514 (d)). */
             end_holders?: boolean;
@@ -2026,7 +2027,7 @@ export interface components {
             previews: components["schemas"]["apiwire.PreviewURL"][];
             /** @description RecoveredAt is when its last recovery was begun (#1688), empty for one never recovered: one started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up, and, restored from the base golden, its repository's setup not run over the checkout it kept. */
             recovered_at?: string;
-            /** @description Recovery says why a workspace needs recovery, which its owner's recovery or a removal ends. */
+            /** @description Recovery says why a workspace needs recovery, which its owner's or an operator's recovery, or a removal, ends. */
             recovery: string;
             /** @description Ref is the ref its checkout was asked to be cloned at, empty for the repository's default branch; Clone is what became of that clone (pending, cloned or refused, empty when none was asked, as for a fork), and CloneRefusal why a refused one was, labelled where it is the guest's word (#1150). */
             ref: string;

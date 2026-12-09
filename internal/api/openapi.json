@@ -2979,7 +2979,7 @@
       },
       "apiwire.RecoverWorkspaceRequest": {
         "additionalProperties": false,
-        "description": "SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it. RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770).",
+        "description": "RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770).",
         "properties": {
           "acknowledge_loss": {
             "description": "AcknowledgeLoss is the owner's acknowledgement that a recovery gives up the workspace's memory, its system disk and its suspensions for good, required of every client but the owner's own hand (billet's command line and a session): a connector's call may be an agent's, reading what someone else wrote.",
@@ -3603,6 +3603,7 @@
       },
       "apiwire.SuspendWorkspaceRequest": {
         "additionalProperties": false,
+        "description": "SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it.",
         "properties": {
           "end_holders": {
             "description": "EndHolders ends the processes holding the workspace's home rather than have the suspension refused for them (#514 (d)).",
@@ -3829,7 +3830,7 @@
             "type": "string"
           },
           "recovery": {
-            "description": "Recovery says why a workspace needs recovery, which its owner's recovery or a removal ends.",
+            "description": "Recovery says why a workspace needs recovery, which its owner's or an operator's recovery, or a removal, ends.",
             "type": "string"
           },
           "ref": {
