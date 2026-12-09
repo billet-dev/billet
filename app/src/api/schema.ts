@@ -1335,7 +1335,7 @@ export interface components {
             lines: components["schemas"]["api.LogSearchLine"][] | null;
             /**
              * Format: int64
-             * @description Matches counts the lines that matched, past those answered; AtLeast says the search stopped counting at its bound. Partial says a bound stopped it first: the window held more jobs than one read takes, or the search read as many of their rows as one search reads, or ran out of its time.
+             * @description Matches counts the lines that matched, past those answered; AtLeast says the search stopped counting at its bound. Partial says the search may have missed lines: the window held more of the deployment's jobs than one read takes (as the statistics say it, the deployment's), or the search matched as many of their rows as one search reads, or ran out of its time, or the index holds no day as early as the window's start.
              */
             matches: number;
             notice: string;
@@ -1345,7 +1345,7 @@ export interface components {
             /** @description Window is the window asked for, and Since and Until its ends: the jobs searched are those the caller may see that started in it. */
             window: string;
         };
-        /** @description LogSearchLine is one matching line: WHAT THE JOB WROTE, as Text, or why it is not read (Unread: node_away, its node cannot be asked now; not_held, its node no longer keeps the job's log; unreadable; not_in_time, the search's time to read text ran out; busy, every place to ask nodes was taken), and whose it is. The step's name is the runner's, which the job could have written. */
+        /** @description LogSearchLine is one matching line: WHAT THE JOB WROTE, as Text, or why it is not read (Unread: node_away, its node cannot be asked now; not_held, its node no longer keeps the job's log; unreadable; not_in_time, the search's time to read text ran out), and whose it is. The step's name is the runner's, which the job could have written. */
         "api.LogSearchLine": {
             job: string;
             lease: string;
