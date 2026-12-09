@@ -103,8 +103,10 @@ type scriptedWire struct {
 	// its guest ended (#514 (d)).
 	suspendAborts                bool
 	suspendHolders, endedHolders *nodeapi.WorkspaceHolders
-	// suspendAbortedFor is why every aborted suspend says its guest refused it (#1682).
+	// suspendAbortedFor is why every aborted suspend says its guest refused it (#1682), and
+	// suspendEnded whether it says its VMM was proved ended (#1798).
 	suspendAbortedFor string
+	suspendEnded      bool
 	// hold is what every golden_held answers (#518), nil for an answer that carries none,
 	// and heldHangs answers none until its asker gives up.
 	hold      *nodeapi.GoldenHold
@@ -319,6 +321,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 		if w.suspendAborts {
 			res.Workspace.Aborted, res.Workspace.Holders = true, w.suspendHolders
 			res.Workspace.AbortedFor = w.suspendAbortedFor
+			res.Workspace.Ended = w.suspendEnded
 
 			return nodeapi.CommandResult{Error: "the capture was undone", Workspace: res.Workspace}, incarnation, nil
 		}

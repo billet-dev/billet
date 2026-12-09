@@ -1430,6 +1430,11 @@ func (r *Runner) workspaceSuspend(ctx context.Context, cmd nodeapi.WorkspaceComm
 			out.AbortedFor = nodeapi.AbortedForAgent
 		}
 
+		// A VMM PROVED ENDED IS SAID SO (#1798): its workspace runs on nothing, and needs recovery.
+		if errors.Is(err, provider.ErrSuspendVMMEnded) {
+			out.Ended = true
+		}
+
 		return err
 	}
 

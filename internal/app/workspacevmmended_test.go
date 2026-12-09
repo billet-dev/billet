@@ -191,3 +191,44 @@ func TestAnEndedVMMMovesNoWorkspaceAlreadyNeedingRecovery(t *testing.T) {
 			got.Request, got.Recovery, err, asked.Recovery)
 	}
 }
+
+// A SUSPEND REFUSED BECAUSE ITS VMM ENDED LEAVES ITS WORKSPACE NEEDING RECOVERY (#1798), never running on
+// nothing: its generation is given up, and its VMM is stopped and released on its teardown's proof.
+func TestASuspendRefusedForAnEndedVMMNeedsRecovery(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, wire := controllerOver(t, workspacectl.WithAbsence(0, time.Hour))
+	ws := runningWorkspace(t, ctl, a)
+
+	sealable(t, a)
+	atAgentWire(t, a, wire, nodeapi.VersionVMMEnded)
+
+	wire.mu.Lock()
+	wire.suspendAborts, wire.suspendEnded = true, true
+	wire.found, wire.running, wire.ended = true, false, true
+	wire.mu.Unlock()
+
+	if err := ctl.Suspend(ctx, ws.ID, "octocat", false); err != nil {
+		t.Fatalf("request a suspend: %v", err)
+	}
+
+	passes(t, ctl, 1)
+
+	got, err := a.Workspace(ctx, ws.ID)
+	if err != nil || got.State != workspace.StateNeedsRecovery {
+		t.Fatalf("a suspend refused for its VMM's end left the workspace %s (%v), want needing recovery at once",
+			got.State, err)
+	}
+
+	gens, err := a.Generations(ctx, ws.ID)
+	if err != nil || len(gens) != 1 || gens[0].State != workspace.GenerationInvalid {
+		t.Errorf("its generations are %+v (%v), want the one given up", gens, err)
+	}
+
+	passes(t, ctl, 3)
+
+	if cmp, err := a.WorkspaceCompute(ctx, ws.CurrentCompute); err != nil || cmp.Phase != workspace.PhaseGone {
+		t.Errorf("its VMM's compute is %s (%v), want released on its teardown's proof", cmp.Phase, err)
+	}
+}

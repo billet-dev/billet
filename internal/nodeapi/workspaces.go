@@ -1279,7 +1279,9 @@ type WorkspaceResult struct {
 	Found   bool `json:"found,omitempty"`
 	Running bool `json:"running,omitempty"`
 	// Ended, from VersionVMMEnded, says the instance found has ended, its process proved exited
-	// by its backend (provider.Instance.Ended, #1798); false is not proof of anything.
+	// by its backend (provider.Instance.Ended, #1798), or, beside Aborted, that the suspend was
+	// refused because its VMM was proved ended (provider.ErrSuspendVMMEnded); false is not proof
+	// of anything.
 	Ended bool `json:"ended,omitempty"`
 	// Evidence is a capture's, and Generation a suspend's.
 	Evidence *SnapshotEvidence `json:"evidence,omitempty"`
