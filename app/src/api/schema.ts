@@ -1113,6 +1113,14 @@ export interface components {
         "api.EmbedOriginsResponse": {
             embed_origins: string[];
         };
+        /** @description EnergyFigure is one job's energy by one source: its active energy and the host's idle draw the source split off, zero for a source that splits none. */
+        "api.EnergyFigure": {
+            /** Format: int64 */
+            active_uj: number;
+            /** Format: int64 */
+            idle_uj: number;
+            source: string;
+        };
         /** @description EnergyGroup is one group's jobs and their energy by source. Unmeasured counts the jobs whose energy no host measured and no model estimated, which is not energy none: they are in Jobs and in no source. */
         "api.EnergyGroup": {
             /** Format: int64 */
@@ -1291,6 +1299,8 @@ export interface components {
             cache: components["schemas"]["api.CacheSummary"];
             conclusion: string;
             disruption: string;
+            /** @description Energy is the job's energy and where it came from: its host's measurement, or for a bought shape no host measured an estimate, said as one; null for neither, which is not energy none. */
+            energy: components["schemas"]["api.EnergyFigure"] | null;
             finished_at: string;
             head_branch: string;
             /** @description HeadSHA and HeadBranch are the commit and the branch GitHub records the run at; empty until recorded. */

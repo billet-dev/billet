@@ -88,6 +88,36 @@ func TestEnergyKeepsEachSourceApartAndCountsTheUnmeasured(t *testing.T) {
 	}
 }
 
+// A LISTED JOB SAYS ITS ENERGY: its host's measurement with its source, an estimate for a bought
+// shape no host measured, said as one, and null for a job with neither, never energy none.
+func TestAListedJobSaysItsEnergyOrAnEstimateOrNone(t *testing.T) {
+	t.Parallel()
+
+	measured := row(1, "acme/api", 1)
+	measured.Usage = &alloc.JobUsage{EnergySource: alloc.EnergyRAPL, EnergyActiveMicrojoules: 5_000, EnergyIdleMicrojoules: 700}
+	bought := row(2, "acme/api", 2)
+	bought.InstanceType, bought.VCPU = "c7g.xlarge", 4
+	bought.Usage = &alloc.JobUsage{Unmeasured: []string{alloc.UsageEnergy}}
+	bought.StartedAt, bought.ResultAt = stamp(now.Add(-10*time.Minute)), stamp(now.Add(-5*time.Minute))
+	neither := row(3, "acme/api", 3)
+	jobs := &fakeJobs{rows: []alloc.JobSummary{measured, bought, neither}}
+	code, body := get(t, newAPI(t, jobs), grantFor(t, "acme/api"), "/api/v1/jobs", "/api/v1/jobs")
+
+	var got api.JobList
+	if err := json.Unmarshal(body, &got); code != http.StatusOK || err != nil || len(got.Jobs) != 3 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if e := got.Jobs[0].Energy; e == nil || e.Source != alloc.EnergyRAPL || e.ActiveMicrojoules != 5_000 || e.IdleMicrojoules != 700 {
+		t.Errorf("measured = %+v", e)
+	}
+	if e := got.Jobs[1].Energy; e == nil || e.Source != "estimate" || e.ActiveMicrojoules <= 0 || e.IdleMicrojoules != 0 {
+		t.Errorf("bought = %+v; want an estimate, said as one", e)
+	}
+	if got.Jobs[2].Energy != nil {
+		t.Errorf("neither = %+v; want null", got.Jobs[2].Energy)
+	}
+}
+
 // ENERGY ASKED TO COMPARE is refused: it has no window before.
 func TestEnergyRefusesACompare(t *testing.T) {
 	t.Parallel()

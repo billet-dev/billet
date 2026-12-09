@@ -94,6 +94,18 @@ type JobSummary struct {
 	Cache       CacheSummary `json:"cache"`
 	// Usage is what the host measured, null when no report was recorded.
 	Usage *UsageSummary `json:"usage"`
+	// Energy is the job's energy and where it came from: its host's measurement, or
+	// for a bought shape no host measured an estimate, said as one; null for
+	// neither, which is not energy none.
+	Energy *EnergyFigure `json:"energy"`
+}
+
+// EnergyFigure is one job's energy by one source: its active energy and the
+// host's idle draw the source split off, zero for a source that splits none.
+type EnergyFigure struct {
+	Source            string `json:"source"`
+	ActiveMicrojoules int64  `json:"active_uj"`
+	IdleMicrojoules   int64  `json:"idle_uj"`
 }
 
 // CacheSummary is what each cache did for the job, as the node observed it; an
@@ -422,6 +434,15 @@ func summaryOf(r *alloc.JobSummary) JobSummary {
 		}
 		s.Usage = &UsageSummary{Unmeasured: unmeasured, WindowMillis: u.WindowMillis,
 			CPUUserMicros: u.CPUUserMicros, CPUSystemMicros: u.CPUSystemMicros, MemoryPeakBytes: u.MemoryPeakBytes}
+	}
+	switch d, ran := r.Duration(); {
+	case r.Usage != nil && r.Usage.Measured(alloc.UsageEnergy):
+		s.Energy = &EnergyFigure{Source: r.Usage.EnergySource, ActiveMicrojoules: r.Usage.EnergyActiveMicrojoules,
+			IdleMicrojoules: r.Usage.EnergyIdleMicrojoules}
+	default:
+		if e, ok := jobrecord.EnergyEstimate(r.InstanceType, r.Usage, r.VCPU, d, ran); ok {
+			s.Energy = &EnergyFigure{Source: energyEstimate, ActiveMicrojoules: e.Microjoules}
+		}
 	}
 
 	return s

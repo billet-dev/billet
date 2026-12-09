@@ -7,7 +7,7 @@ import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-na
 
 import type { Api } from "../api/client";
 import { Refusal } from "../api/client";
-import { agoWords, durationWords, grouped, type Job, refWords, runUrl, shortDuration, when, windowOf, windows, workflowOf } from "../jobs/words";
+import { agoWords, durationWords, grouped, type Job, joulesWords, refWords, runUrl, shortDuration, when, windowOf, windows, workflowOf } from "../jobs/words";
 import { spanTop, WaitRunBar } from "../ui/charts";
 import { Body, Button, Chips, colors, Hint, Loading, OutLink, Refused, Screen, Title, ToolbarField } from "../ui/kit";
 import { useLoad } from "../ui/load";
@@ -449,6 +449,17 @@ export function stateShort(job: Job): string {
   }
 }
 
+// listEnergyWords is a listed job's energy, tersely: its host's measurement, an estimate marked
+// with a tilde, and a dash for neither, which is not energy none.
+export function listEnergyWords(job: Job): string {
+  const e = job.energy;
+  if (!e) {
+    return "-";
+  }
+
+  return `${e.source === "estimate" ? "~" : ""}${joulesWords(e.active_uj)}`;
+}
+
 function HeaderRow() {
   return (
     <View style={[styles.row, styles.headerRow]}>
@@ -458,6 +469,7 @@ function HeaderRow() {
       <Text style={[styles.head, styles.cellBar]}>Wait · run</Text>
       <Text style={[styles.head, styles.cellNum]}>Wait</Text>
       <Text style={[styles.head, styles.cellNum]}>Run</Text>
+      <Text style={[styles.head, styles.cellEnergy]}>Energy</Text>
       <Text style={[styles.head, styles.cellState]}>State</Text>
       <Text style={[styles.head, styles.cellAgo]}>Ago</Text>
     </View>
@@ -500,7 +512,7 @@ function JobRow({ job, top, stacked, now }: { job: Job; top: number; stacked: bo
               {[file, job.repository || "(no repository recorded)", where, `tier ${job.tier}`].filter((w) => w !== "").join(" · ")}
             </Text>
             <WaitRunBar wait={job.wait_ms} run={job.run_ms} top={top} tone={toneOf(kind)} />
-            <Text style={styles.mono}>{`wait ${shortDuration(job.wait_ms)} · run ${shortDuration(job.run_ms)}${ago === "" ? "" : ago === "now" ? " · now" : ` · ${ago} ago`}`}</Text>
+            <Text style={styles.mono}>{`wait ${shortDuration(job.wait_ms)} · run ${shortDuration(job.run_ms)}${job.energy ? ` · ${listEnergyWords(job)}` : ""}${ago === "" ? "" : ago === "now" ? " · now" : ` · ${ago} ago`}`}</Text>
           </>
         ) : (
           <>
@@ -524,6 +536,9 @@ function JobRow({ job, top, stacked, now }: { job: Job; top: number; stacked: bo
             </View>
             <Text style={[styles.monoNum, styles.cellNum]}>{shortDuration(job.wait_ms)}</Text>
             <Text style={[styles.monoNum, styles.cellNum]}>{shortDuration(job.run_ms)}</Text>
+            <Text numberOfLines={1} style={[styles.monoNum, styles.cellEnergy, job.energy?.source === "estimate" ? styles.estimate : null]}>
+              {listEnergyWords(job)}
+            </Text>
             <Text numberOfLines={1} style={[styles.stateText, styles.cellState, { color: toneOf(kind) }]}>
               {stateShort(job)}
             </Text>
@@ -617,6 +632,8 @@ const styles = StyleSheet.create({
   cellCommit: { flexGrow: 2, flexShrink: 1, flexBasis: 0, minWidth: 0 },
   cellBar: { width: 96, flexShrink: 0 },
   cellNum: { width: 58, flexShrink: 0, textAlign: "right" },
+  cellEnergy: { width: 72, flexShrink: 0, textAlign: "right" },
+  estimate: { color: colors.muted },
   cellState: { width: 84, flexShrink: 0 },
   cellAgo: { width: 36, flexShrink: 0, textAlign: "right" },
   name: { fontSize: 13, fontWeight: "600", color: colors.text },

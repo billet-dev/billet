@@ -32,6 +32,7 @@ export function aJob(over: Partial<Job> = {}): Job {
     memory_bytes: 4 << 30,
     cache: { image: "", actions: "", sticky: "", git: "", bazel: "", go: "", npm: "" },
     usage: null,
+    energy: null,
     ...over,
   };
 }

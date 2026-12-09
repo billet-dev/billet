@@ -1,7 +1,9 @@
 import { render, screen, within } from "@testing-library/react-native";
 
 import { EnergyView, type JobEnergy, kwhWords } from "../src/screens/energy";
+import { listEnergyWords } from "../src/screens/jobs";
 import { LiveStrip, techniques } from "../src/screens/savings";
+import { aJob } from "./fixtures";
 import type { JobStats } from "../src/screens/jobstats";
 
 const source = (s: string, jobs: number, active: number, idle = 0, p50 = 0, p90 = 0) => ({
@@ -74,5 +76,13 @@ describe("the savings page", () => {
     expect(screen.getByText("150")).toBeTruthy();
     expect(screen.getByText("50%")).toBeTruthy();
     expect(within(screen.getByText("35%").parent!.parent!).getByText(/over 20 measured jobs/)).toBeTruthy();
+  });
+});
+
+describe("a listed job's energy", () => {
+  it("says its host's measurement, an estimate with a tilde, and a dash for neither", () => {
+    expect(listEnergyWords(aJob({ energy: { source: "rapl", active_uj: 5_800_000_000, idle_uj: 1 } }))).toBe("5.8 kJ");
+    expect(listEnergyWords(aJob({ energy: { source: "estimate", active_uj: 567_000_000, idle_uj: 0 } }))).toBe("~567.0 J");
+    expect(listEnergyWords(aJob({ energy: null }))).toBe("-");
   });
 });

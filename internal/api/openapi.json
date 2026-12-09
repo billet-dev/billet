@@ -852,6 +852,29 @@
         ],
         "type": "object"
       },
+      "api.EnergyFigure": {
+        "additionalProperties": false,
+        "description": "EnergyFigure is one job's energy by one source: its active energy and the host's idle draw the source split off, zero for a source that splits none.",
+        "properties": {
+          "active_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idle_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active_uj",
+          "idle_uj",
+          "source"
+        ],
+        "type": "object"
+      },
       "api.EnergyGroup": {
         "additionalProperties": false,
         "description": "EnergyGroup is one group's jobs and their energy by source. Unmeasured counts the jobs whose energy no host measured and no model estimated, which is not energy none: they are in Jobs and in no source.",
@@ -1449,6 +1472,17 @@
           "disruption": {
             "type": "string"
           },
+          "energy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api.EnergyFigure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Energy is the job's energy and where it came from: its host's measurement, or for a bought shape no host measured an estimate, said as one; null for neither, which is not energy none."
+          },
           "finished_at": {
             "type": "string"
           },
@@ -1553,6 +1587,7 @@
           "cache",
           "conclusion",
           "disruption",
+          "energy",
           "finished_at",
           "head_branch",
           "head_sha",
