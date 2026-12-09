@@ -77,6 +77,17 @@ export function readAppearance(where: Place = place()): Appearance {
   }
 }
 
+// applyAppearance puts an appearance on the page's root without keeping it: the attribute for
+// light or the system's, none for dark.
+export function applyAppearance(a: Appearance, where: Place = place()) {
+  const root = where.document?.documentElement;
+  if (a === "dark") {
+    root?.removeAttribute("data-theme");
+  } else {
+    root?.setAttribute("data-theme", a);
+  }
+}
+
 // chooseAppearance keeps a choice and applies it at once: the root's data-theme for light or the
 // system's, none for dark, the default.
 export function chooseAppearance(a: Appearance, where: Place = place()) {
@@ -89,10 +100,5 @@ export function chooseAppearance(a: Appearance, where: Place = place()) {
   } catch {
     // Not kept, but applied to this page all the same.
   }
-  const root = where.document?.documentElement;
-  if (a === "dark") {
-    root?.removeAttribute("data-theme");
-  } else {
-    root?.setAttribute("data-theme", a);
-  }
+  applyAppearance(a, where);
 }
