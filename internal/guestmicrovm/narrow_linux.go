@@ -556,18 +556,22 @@ func seccompFilter(cred Credential) []unix.SockFilter {
 			unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_KILL_PROCESS})
 	}
 
-	f = append(f,
-		unix.SockFilter{Code: jeq, Jt: 0, Jf: 9, K: unix.SYS_SOCKET},
-		unix.SockFilter{Code: ldW, K: arg0},
-		unix.SockFilter{Code: jeq, Jt: 5, Jf: 0, K: unix.AF_PACKET},
-		unix.SockFilter{Code: jeq, Jt: 4, Jf: 0, K: unix.AF_KEY},
-		unix.SockFilter{Code: jeq, Jt: 0, Jf: 4, K: unix.AF_NETLINK},
-		unix.SockFilter{Code: ldW, K: arg2},
-		unix.SockFilter{Code: jeq, Jt: 1, Jf: 0, K: unix.NETLINK_NETFILTER},
-		unix.SockFilter{Code: jeq, Jt: 0, Jf: 1, K: unix.NETLINK_XFRM},
-		unix.SockFilter{Code: ret, K: eperm},
-		unix.SockFilter{Code: ldW, K: nr},
-	)
+	if cred.Switch != nil {
+		f = append(f, socketsAllowed()...)
+	} else {
+		f = append(f,
+			unix.SockFilter{Code: jeq, Jt: 0, Jf: 9, K: unix.SYS_SOCKET},
+			unix.SockFilter{Code: ldW, K: arg0},
+			unix.SockFilter{Code: jeq, Jt: 5, Jf: 0, K: unix.AF_PACKET},
+			unix.SockFilter{Code: jeq, Jt: 4, Jf: 0, K: unix.AF_KEY},
+			unix.SockFilter{Code: jeq, Jt: 0, Jf: 4, K: unix.AF_NETLINK},
+			unix.SockFilter{Code: ldW, K: arg2},
+			unix.SockFilter{Code: jeq, Jt: 1, Jf: 0, K: unix.NETLINK_NETFILTER},
+			unix.SockFilter{Code: jeq, Jt: 0, Jf: 1, K: unix.NETLINK_XFRM},
+			unix.SockFilter{Code: ret, K: eperm},
+			unix.SockFilter{Code: ldW, K: nr},
+		)
+	}
 
 	f = append(f, setids(cred)...)
 
@@ -577,6 +581,51 @@ func seccompFilter(cred Credential) []unix.SockFilter {
 	}
 
 	return append(f, unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_ALLOW})
+}
+
+// socketsAllowed is a switching process's rule for socket, run with the call's number loaded
+// and leaving it loaded for any other call: only AF_UNIX, AF_INET (but SOCK_PACKET, the old
+// packet socket's type), AF_INET6, and AF_NETLINK's NETLINK_ROUTE; anything else EPERM. A
+// switching process is the browser engine and, after it, Chrome, which need no other family,
+// and a network namespace confines none of AF_VSOCK, which reaches the host over the MicroVM's
+// own transport (Linux 6.1 does not namespace vsock).
+func socketsAllowed() []unix.SockFilter {
+	const (
+		ldW   = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
+		jeq   = unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K
+		and   = unix.BPF_ALU | unix.BPF_AND | unix.BPF_K
+		ret   = unix.BPF_RET | unix.BPF_K
+		eperm = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+
+		// offsetof(struct seccomp_data, ...), an argument's low word on a little-endian CPU.
+		nr   = 0
+		arg0 = 16
+		arg1 = 24
+		arg2 = 32
+
+		// typeMask is the bits of socket's type that name it, without SOCK_NONBLOCK and
+		// SOCK_CLOEXEC.
+		typeMask   = 0xf
+		sockPacket = 10
+	)
+
+	// THE OFFSETS ARE COUNTED FROM EACH JUMP'S NEXT INSTRUCTION: [12] reloads the call's number
+	// for a family allowed, [11] refuses, and a call that is not socket passes [0] to the end.
+	return []unix.SockFilter{
+		{Code: jeq, Jt: 0, Jf: 12, K: unix.SYS_SOCKET},   // 0
+		{Code: ldW, K: arg0},                             // 1
+		{Code: jeq, Jt: 9, Jf: 0, K: unix.AF_UNIX},       // 2 -> 12
+		{Code: jeq, Jt: 8, Jf: 0, K: unix.AF_INET6},      // 3 -> 12
+		{Code: jeq, Jt: 0, Jf: 3, K: unix.AF_INET},       // 4 -> 5 or 8
+		{Code: ldW, K: arg1},                             // 5
+		{Code: and, K: typeMask},                         // 6
+		{Code: jeq, Jt: 3, Jf: 4, K: sockPacket},         // 7 -> 11 or 12
+		{Code: jeq, Jt: 0, Jf: 2, K: unix.AF_NETLINK},    // 8 -> 9 or 11
+		{Code: ldW, K: arg2},                             // 9
+		{Code: jeq, Jt: 1, Jf: 0, K: unix.NETLINK_ROUTE}, // 10 -> 12 or 11
+		{Code: ret, K: eperm},                            // 11
+		{Code: ldW, K: nr},                               // 12
+	}
 }
 
 // setids is the filter's rule for the calls that set an account or a group, run with the call's
