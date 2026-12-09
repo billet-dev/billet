@@ -122,7 +122,7 @@ func TestALogChunkIsIndexedOnlyFromItsJobsNode(t *testing.T) {
 	}
 
 	var hits []state.LogHit
-	if _, err := state.SearchLogIndex(t.Context(), dir, state.LogSearch{Match: match, Since: time.Now().Add(-time.Hour),
+	if _, err := state.SearchLogIndex(t.Context(), dir, state.LogSearch{Match: match, All: true, Since: time.Now().Add(-time.Hour),
 		MaxScan: 10, Visit: func(h state.LogHit) bool {
 			hits = append(hits, h)
 
@@ -201,7 +201,7 @@ func TestALineReachesASearchAndReadsBack(t *testing.T) {
 			t.Fatal("the line never reached the index")
 		}
 
-		_, err := state.SearchLogIndex(ctx, dir, state.LogSearch{Match: match, Since: time.Now().Add(-time.Hour),
+		_, err := state.SearchLogIndex(ctx, dir, state.LogSearch{Match: match, All: true, Since: time.Now().Add(-time.Hour),
 			MaxScan: 10, Visit: func(h state.LogHit) bool {
 				hit = &h
 
