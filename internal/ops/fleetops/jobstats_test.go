@@ -652,8 +652,6 @@ func TestAReportWindowIsDaysOrADuration(t *testing.T) {
 func TestJobsStatsThroughTheCommand(t *testing.T) {
 	stateDir := t.TempDir()
 	cfg := writeJobsConfig(t, stateDir)
-	seedLedger(t, stateDir)
-
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -668,8 +666,6 @@ func TestJobsStatsThroughTheCommand(t *testing.T) {
 			t.Errorf("billet jobs stats %v = %v, want it refused saying %q", tc.args, err, tc.want)
 		}
 	}
-
-	seedLedger(t, stateDir)
 
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {

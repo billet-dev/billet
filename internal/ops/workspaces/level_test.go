@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -87,8 +86,7 @@ func TestANetworkIsShownByItsLevel(t *testing.T) {
 func TestShowSaysWhatTheConfigurationDenies(t *testing.T) {
 	t.Parallel()
 
-	cfgPath, stateDir := goldenHost(t)
-	ledgertest.Seed(t, stateDir)
+	cfgPath, _ := goldenHost(t)
 
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {

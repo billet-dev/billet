@@ -28,8 +28,6 @@ func TestAReaderIsAdmittedBeforeAPartIsReadAndAStrictReadRefusesWhatFailed(t *te
 		WorkflowRef: "acme/api/.github/workflows/ci.yml@refs/heads/main", Name: "test",
 	}, egress: &alloc.JobEgress{Queries: 7}})
 
-	seedLedger(t, stateDir)
-
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {
 		t.Fatalf("open the ledger: %v", err)

@@ -264,8 +264,6 @@ func TestJobsShowPrintsAJobsNetwork(t *testing.T) {
 		}
 	}
 
-	seedLedger(t, stateDir)
-
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {
 		t.Fatalf("open the ledger: %v", err)
