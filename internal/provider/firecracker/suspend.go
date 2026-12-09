@@ -391,8 +391,8 @@ func (p *Provider) reserve(what string, memory, scratch, sealed int64) (func(), 
 	switch {
 	case scratchDev == sealedDev && held(scratchFree, r.scratch+r.sealed) < uint64(scratch+sealed):
 		return nil, fmt.Errorf("firecracker: %s has %d bytes free, %d of them held by suspensions and resumes in "+
-			"flight, and %s of %d bytes of memory needs %d there", p.scratchDir, scratchFree, r.scratch+r.sealed,
-			what, memory, scratch+sealed)
+			"flight, and %s of %d bytes of memory needs %d there for its scratch and its sealed files", p.scratchDir,
+			scratchFree, r.scratch+r.sealed, what, memory, scratch+sealed)
 	case scratchDev != sealedDev && (held(scratchFree, r.scratch) < uint64(scratch) ||
 		held(sealedFree, r.sealed) < uint64(sealed)):
 		return nil, fmt.Errorf("firecracker: %s of %d bytes of memory needs %d free in %s and %d in %s, and they have "+

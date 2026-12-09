@@ -263,8 +263,23 @@ func TestAResumeIsAdmittedAgainstTheRoomOthersHold(t *testing.T) {
 
 	held()
 
+	// HELD WHILE IT STARTS, read at its guest's wake.
+	var during int64
+
+	r.guest.mu.Lock()
+	r.guest.onWake = func() {
+		r.p.suspendRoom.mu.Lock()
+		during = r.p.suspendRoom.scratch
+		r.p.suspendRoom.mu.Unlock()
+	}
+	r.guest.mu.Unlock()
+
 	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
 		t.Fatalf("the resume asked again once the room was given back: %v", err)
+	}
+
+	if during != int64(need) {
+		t.Errorf("the resume held %d bytes of scratch while it started, want its own %d", during, need)
 	}
 
 	if r.p.suspendRoom.scratch != 0 || r.p.suspendRoom.sealed != 0 {
