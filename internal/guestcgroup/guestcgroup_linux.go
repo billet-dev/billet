@@ -294,7 +294,50 @@ func (l *Launch) Populated() (bool, error) {
 	return parsePopulated(string(raw))
 }
 
-// endPoll is how often End reads the leaf again while it is populated.
+// Pids is how many tasks the launch's leaf is charged for, as its pids.current says: a zombie not
+// yet reaped among them, which populated does not count. An error is could-not-tell, never none.
+func (l *Launch) Pids() (int, error) {
+	raw, err := l.root.ReadFile(l.name + "/pids.current")
+	if err != nil {
+		return 0, err
+	}
+
+	return parsePids(string(raw))
+}
+
+// Reap calls reap, which reaps what its caller was handed, until the leaf is charged for no task,
+// reading it again every endPoll, or answers ctx's error or a read's. Its caller has ended the
+// launch first: a leaf reads unpopulated a moment before its last process can be waited for (the
+// kernel leaves the cgroup before it notifies the parent), and until each is reaped it stays
+// charged to the launches' pids.max.
+func (l *Launch) Reap(ctx context.Context, reap func()) error {
+	wait := time.NewTimer(endPoll)
+	defer wait.Stop()
+
+	for {
+		reap()
+
+		n, err := l.Pids()
+		if err != nil {
+			return err
+		}
+
+		if n == 0 {
+			return nil
+		}
+
+		wait.Reset(endPoll)
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wait.C:
+		}
+	}
+}
+
+// endPoll is how often End reads the leaf again while it is populated, and Reap while it is
+// charged for a task.
 const endPoll = 20 * time.Millisecond
 
 // End kills every process of the launch and answers once none remains, or ctx's error, the
