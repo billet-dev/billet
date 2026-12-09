@@ -139,8 +139,12 @@ func TestRealFirecrackerApplicationBuildKeepsWhatItsWarmUpSaid(t *testing.T) {
 	t.Logf("MEASURED: the build failed in %s: %s; it kept %d bytes at %s:\n%s",
 		time.Since(began).Round(time.Second), golden.Detail, len(output), recordedAt, output)
 
-	if golden.Detail != "its guest refused at its hold: build" {
-		t.Errorf("the golden failed saying %q, want its build's reason alone", golden.Detail)
+	// ITS BUILD'S REASON FIRST: what follows names any host its resolver refused (#1513), such
+	// as the image's own entropy service, which a build's list never names (measured on the
+	// reference host, 2026-12-09).
+	if !strings.HasPrefix(golden.Detail, "its guest refused at its hold: build") ||
+		strings.Contains(golden.Detail, "withheld") {
+		t.Errorf("the golden failed saying %q, want its build's reason and its output kept", golden.Detail)
 	}
 
 	for _, want := range []string{
