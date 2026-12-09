@@ -6,7 +6,7 @@ Converge a billet fleet from GitHub Actions with one `uses:` line. The action re
 - uses: actions/checkout@v6
   with:
     fetch-depth: 0                    # each host's recorded inventory is judged against this history
-- uses: billet-dev/billet/actions/converge-fleet@v0.63.0
+- uses: billet-dev/billet/actions/converge-fleet@v0.63.1
   with:
     mode: check                       # or converge
     inventory: fleet/inventory.yml

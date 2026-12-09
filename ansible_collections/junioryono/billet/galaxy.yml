@@ -1,7 +1,7 @@
 ---
 namespace: junioryono
 name: billet
-version: 0.63.0
+version: 0.63.1
 readme: README.md
 authors:
   - junioryono
