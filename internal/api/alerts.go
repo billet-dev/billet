@@ -33,10 +33,11 @@ type AlertRuleSource struct {
 	MutedUntil time.Time
 }
 
-// AlertNoticeSource is one notice a rule owed one destination.
+// AlertNoticeSource is one notice a rule owed one destination, and until when its job's failed
+// VM is held, zero for one not held.
 type AlertNoticeSource struct {
 	Rule, Lease, Condition, State, Repository string
-	CreatedAt, SettledAt                      time.Time
+	CreatedAt, SettledAt, HeldUntil           time.Time
 }
 
 // AlertsResponse is the deployment's alert rules and the newest notices, as a person who may
@@ -98,6 +99,12 @@ type AlertNotice struct {
 	State     string `json:"state"`
 	At        string `json:"at"`
 	SettledAt string `json:"settled_at"`
+	// HeldUntil is when the hold of the job's failed VM ends (its tier's debug.hold_on_failure),
+	// RFC 3339 in UTC, on a tier that opens a terminal in a browser (debug.ssh), so the person
+	// who triggered its run can open one in it meanwhile; empty for a VM not held, or held on a
+	// tier that offers its operator alone a terminal. Whether this person may open one is the
+	// terminal's own to say.
+	HeldUntil string `json:"held_until"`
 }
 
 var (
@@ -202,7 +209,7 @@ func noticesFor(rows []AlertNoticeSource, scope webauth.Scope) []AlertNotice {
 				continue
 			}
 			n = &AlertNotice{Rule: r.Rule, Lease: r.Lease, Condition: r.Condition, State: r.State,
-				At: stampOf(r.CreatedAt), SettledAt: stampOf(r.SettledAt)}
+				At: stampOf(r.CreatedAt), SettledAt: stampOf(r.SettledAt), HeldUntil: stampOf(r.HeldUntil)}
 			byKey[k] = n
 			order = append(order, k)
 
@@ -210,6 +217,10 @@ func noticesFor(rows []AlertNoticeSource, scope webauth.Scope) []AlertNotice {
 		}
 
 		n.State = worseNotice(n.State, r.State)
+		// A HOLD ANY OF A NOTICE'S ROWS CARRIES IS ITS JOB'S: every row is the one lease's.
+		if held := stampOf(r.HeldUntil); held > n.HeldUntil {
+			n.HeldUntil = held
+		}
 		if at := stampOf(r.CreatedAt); at != "" && (n.At == "" || at < n.At) {
 			n.At = at
 		}
