@@ -50,8 +50,8 @@ func builderPasses(t *testing.T, ctl *workspacectl.Controller, wire *scriptedWir
 	wire.mu.Lock()
 	defer wire.mu.Unlock()
 
-	for _, c := range wire.asked {
-		switch c.Kind {
+	for i := range wire.asked {
+		switch wire.asked[i].Kind {
 		case nodeapi.CommandWorkspaceDestroy:
 			destroys++
 		case nodeapi.CommandWorkspaceFind:
