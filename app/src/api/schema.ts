@@ -1474,7 +1474,7 @@ export interface components {
             result: string;
             state: string;
         };
-        /** @description StatsBefore is the window just before a statistics answer's, over the same jobs the caller may see and asked for. Since and Until are its own ends: it is read apart, within a minute of the window it is before. Tiers are its tiers' figures, as the answer's, given only when State is compared. */
+        /** @description StatsBefore is the window just before a statistics answer's, over the same jobs the caller may see and asked for. Since and Until are its own ends, empty where it was not read (this window partial, the one before unreadable or not in time): it is read apart, within a minute of the window it is before. Tiers are its tiers' figures, as the answer's, given only when State is compared. The state is the deployment's, as Partial is: whether it recorded any job before the window before began, or held more than one read takes in either window, says nothing of any one repository. */
         "api.StatsBefore": {
             since: string;
             /** @description State is compared, partial, unrecorded, unreadable or not_in_time. */
