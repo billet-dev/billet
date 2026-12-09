@@ -66,10 +66,13 @@ func noSwap(procSwaps string) error {
 	return nil
 }
 
-// parsePids reads pids.current: one count, a non-negative integer, and nothing else.
+// parsePids reads pids.current: one count in decimal digits as the kernel writes it (no sign, no
+// leading zero), with its newline, and nothing else.
 func parsePids(data string) (int, error) {
-	n, err := strconv.Atoi(strings.TrimSuffix(data, "\n"))
-	if err != nil || n < 0 {
+	digits := strings.TrimSuffix(data, "\n")
+
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 0 || strconv.Itoa(n) != digits {
 		return 0, fmt.Errorf("guestcgroup: pids.current holds %q", data)
 	}
 

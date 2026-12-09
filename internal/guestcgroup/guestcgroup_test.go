@@ -73,7 +73,7 @@ func TestPidsCurrentIsReadStrictly(t *testing.T) {
 		}
 	}
 
-	for _, in := range []string{"", "\n", "-1\n", "max\n", "1 2\n", " 1\n", "1\n\n"} {
+	for _, in := range []string{"", "\n", "-1\n", "max\n", "1 2\n", " 1\n", "1\n\n", "+1\n", "01\n", "-0\n"} {
 		if got, err := parsePids(in); err == nil {
 			t.Errorf("%q read as %d", in, got)
 		}

@@ -336,7 +336,8 @@ func (l *Launch) Reap(ctx context.Context, reap func()) error {
 	}
 }
 
-// endPoll is how often End reads the leaf again while it is populated.
+// endPoll is how often End reads the leaf again while it is populated, and Reap while it is
+// charged for a task.
 const endPoll = 20 * time.Millisecond
 
 // End kills every process of the launch and answers once none remains, or ctx's error, the

@@ -370,8 +370,9 @@ func TestALeafWhoseChargeCannotBeReadIsNoEnd(t *testing.T) {
 // agent that never reaps it, and no stop could be proved.
 func TestAnEngineThatIsNotASubreaperMakesNoLeaf(t *testing.T) {
 	var subreaper int32
-	if err := unix.Prctl(unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&subreaper)), 0, 0, 0); err != nil || subreaper != 0 {
-		t.Skipf("the test's process is a subreaper already: %d, %v", subreaper, err)
+	if _, _, errno := unix.Syscall(unix.SYS_PRCTL, unix.PR_GET_CHILD_SUBREAPER,
+		uintptr(unsafe.Pointer(&subreaper)), 0); errno != 0 || subreaper != 0 {
+		t.Skipf("the test's process is a subreaper already: %d, %v", subreaper, errno)
 	}
 
 	e := NewEngine(Config{Launches: t.TempDir()})

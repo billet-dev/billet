@@ -939,9 +939,12 @@ func (e *Engine) makeLeaf(b *browser) error {
 		return nil
 	}
 
+	// THE KERNEL WRITES AN INT THROUGH THE POINTER, so the call is the syscall itself, which
+	// keeps what the pointer names in place for its length (unsafe.Pointer's rule for Syscall).
 	var subreaper int32
-	if err := unix.Prctl(unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&subreaper)), 0, 0, 0); err != nil {
-		return err
+	if _, _, errno := unix.Syscall(unix.SYS_PRCTL, unix.PR_GET_CHILD_SUBREAPER,
+		uintptr(unsafe.Pointer(&subreaper)), 0); errno != 0 {
+		return errno
 	}
 
 	if subreaper == 0 {
