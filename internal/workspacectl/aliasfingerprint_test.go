@@ -23,9 +23,10 @@ type fingerprintWire struct {
 }
 
 type fingerprintAsk struct {
-	node string
-	kind nodeapi.CommandKind
-	body nodeapi.WorkspaceCommand
+	node  string
+	kind  nodeapi.CommandKind
+	body  nodeapi.WorkspaceCommand
+	fence nodeplane.WorkspaceDispatch
 }
 
 func (w *fingerprintWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
@@ -38,12 +39,12 @@ func (w *fingerprintWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTar
 }
 
 func (w *fingerprintWire) WorkspaceCommand(_ context.Context, node string, kind nodeapi.CommandKind,
-	body nodeapi.WorkspaceCommand, _ nodeplane.WorkspaceDispatch,
+	body nodeapi.WorkspaceCommand, fence nodeplane.WorkspaceDispatch,
 ) (nodeapi.CommandResult, string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	w.asked = append(w.asked, fingerprintAsk{node: node, kind: kind, body: body})
+	w.asked = append(w.asked, fingerprintAsk{node: node, kind: kind, body: body, fence: fence})
 
 	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Fingerprint: "sha256:of-" + node}},
 		w.targets[node].Incarnation, nil
@@ -139,6 +140,12 @@ func TestAnAliasGoldenIsFingerprintedByItsOwnGeneration(t *testing.T) {
 		if a.body.Snapshot != g.Snapshot || a.body.Golden == nil || *a.body.Golden != *goldenEvidence(g) {
 			t.Errorf("%s was asked %+v; want the golden's snapshot and evidence", a.node, a.body)
 		}
+
+		// HELD TO THE PROCESS THAT TAKES IT, not only the registration read.
+		if a.fence.MinWire != nodeapi.VersionGoldenFingerprint || a.fence.Incarnation != wire.targets[a.node].Incarnation {
+			t.Errorf("%s's ask was fenced %+v; want wire %d and its incarnation", a.node, a.fence,
+				nodeapi.VersionGoldenFingerprint)
+		}
 	}
 
 	if slices.Contains(nodes, old) || !slices.Contains(nodes, far) {
@@ -152,6 +159,17 @@ func TestAnAliasGoldenIsFingerprintedByItsOwnGeneration(t *testing.T) {
 
 	if byImage, err := h.a.NodeFingerprints(ctx, g.Image); err != nil || len(byImage) != 0 {
 		t.Errorf("recorded under the alias itself: %v (%v); want nothing, since it names no generation", byImage, err)
+	}
+
+	// KNOWN BY ITS KEY, so a host that said one is not asked again.
+	before := len(wire.fingerprintsAsked())
+
+	if err := c.fingerprints(ctx); err != nil {
+		t.Fatalf("the third pass: %v", err)
+	}
+
+	if again := wire.fingerprintsAsked()[before:]; len(again) != 0 {
+		t.Errorf("the third pass asked %+v again; want no host whose fingerprint its key holds", again)
 	}
 }
 
@@ -183,11 +201,47 @@ func TestAPinnedGoldenIsFingerprintedByItsImage(t *testing.T) {
 	}
 
 	asked := wire.fingerprintsAsked()
-	if len(asked) != 1 || asked[0].body.Image != netImage || asked[0].body.Snapshot != "" || asked[0].body.Golden != nil {
-		t.Fatalf("the pass asked %+v; want the image alone", asked)
+	if len(asked) != 1 || asked[0].body.Image != netImage || asked[0].body.Snapshot != "" || asked[0].body.Golden != nil ||
+		asked[0].fence.MinWire != 0 {
+		t.Fatalf("the pass asked %+v; want the image alone, at any wire", asked)
 	}
 
 	if known, err := h.a.NodeFingerprints(ctx, netImage); err != nil || known[netHost] != "sha256:of-"+netHost {
 		t.Errorf("recorded under the image: %v (%v)", known, err)
+	}
+}
+
+// A REMOVED GOLDEN IS ASKED NOTHING (#1781), though a workspace still destroying names it: its
+// record is gone, and nothing restores from it.
+func TestARemovedGoldenIsAskedNoFingerprint(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newNetworkHarness(t, workspace.Network{})
+	h.image, h.unasked = netAlias, true
+	g := h.publish(t, nil)
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{
+		netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: h.epoch, Wire: nodeapi.Version},
+	}}
+
+	c, err := New(h.a, wire, h.cfg, netDeployment, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, step := range []func(context.Context, string) error{h.a.RetireGolden, h.a.BeginGoldenRemoval} {
+		if err := step(ctx, g.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	removing, err := c.neededGoldens(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if slices.ContainsFunc(removing, func(n workspace.Golden) bool { return n.ID == g.ID }) {
+		t.Errorf("a golden being removed is still needed: %+v", removing)
 	}
 }

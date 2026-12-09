@@ -79,9 +79,10 @@ func TestARemovedAliasGoldenTakesItsFingerprints(t *testing.T) {
 			a, epoch := newWorkspaceAllocator(t)
 			g := publishedGoldenOf(t, a, epoch, image)
 
-			if err := a.RecordNodeFingerprint(t.Context(), wsHost, epoch, g.FingerprintKey(), wsFingerprint); err != nil {
-				t.Fatal(err)
-			}
+			// OTHERS BESIDE IT, whose fingerprints are theirs: another of the same alias, and one
+			// of another pinned image.
+			sibling := publishedGoldenOf(t, a, epoch, "golden-image@verified")
+			pinned := publishedGoldenOf(t, a, epoch, "another-image@g1")
 
 			removeGolden(t, a, g)
 
@@ -89,6 +90,13 @@ func TestARemovedAliasGoldenTakesItsFingerprints(t *testing.T) {
 			if err != nil || (len(known) == 0) != !g.PinnedImage() {
 				t.Errorf("after its removal the golden's key holds %v (%v); want none for an alias, its own for a "+
 					"pinned image", known, err)
+			}
+
+			for _, other := range []workspace.Golden{sibling, pinned} {
+				if kept, err := a.NodeFingerprints(t.Context(), other.FingerprintKey()); err != nil || len(kept) != 1 {
+					t.Errorf("another golden's key %s holds %v (%v) after a removal; want its own", other.FingerprintKey(),
+						kept, err)
+				}
 			}
 		})
 	}

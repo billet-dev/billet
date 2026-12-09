@@ -1797,6 +1797,12 @@ func (c *Controller) neededGoldens(ctx context.Context) ([]workspace.Golden, err
 			return nil, err
 		}
 
+		// NOT ONE REMOVED OR BEING REMOVED (#1781): nothing restores or resumes from it, since its
+		// computes and live generations hold its removal, and its record is gone or going.
+		if g.State == workspace.GoldenRemoving || g.State == workspace.GoldenRemoved {
+			continue
+		}
+
 		out = append(out, g)
 	}
 
