@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -63,6 +64,16 @@ func noSwap(procSwaps string) error {
 	}
 
 	return nil
+}
+
+// parsePids reads pids.current: one count, a non-negative integer, and nothing else.
+func parsePids(data string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSuffix(data, "\n"))
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("guestcgroup: pids.current holds %q", data)
+	}
+
+	return n, nil
 }
 
 // parsePopulated reads cgroup.events: one "populated 0" or "populated 1" among its lines, each

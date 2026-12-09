@@ -302,12 +302,38 @@ func (l *Launch) Pids() (int, error) {
 		return 0, err
 	}
 
-	n, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("guestcgroup: pids.current holds %q", raw)
-	}
+	return parsePids(string(raw))
+}
 
-	return n, nil
+// Reap calls reap, which reaps what its caller was handed, until the leaf is charged for no task,
+// reading it again every endPoll, or answers ctx's error or a read's. Its caller has ended the
+// launch first: a leaf reads unpopulated a moment before its last process can be waited for (the
+// kernel leaves the cgroup before it notifies the parent), and until each is reaped it stays
+// charged to the launches' pids.max.
+func (l *Launch) Reap(ctx context.Context, reap func()) error {
+	wait := time.NewTimer(endPoll)
+	defer wait.Stop()
+
+	for {
+		reap()
+
+		n, err := l.Pids()
+		if err != nil {
+			return err
+		}
+
+		if n == 0 {
+			return nil
+		}
+
+		wait.Reset(endPoll)
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wait.C:
+		}
+	}
 }
 
 // endPoll is how often End reads the leaf again while it is populated.

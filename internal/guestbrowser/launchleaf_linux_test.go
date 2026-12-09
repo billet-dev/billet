@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -80,12 +81,7 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 		}
 	})
 
-	// THIS PROCESS AS THE ENGINE IS IN A MICROVM: a subreaper for the test's length.
-	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0) }) //nolint:errcheck // the test ends either way
+	asSubreaper(t)
 
 	// THE DISPLAY: says it is :7, leaves a process of its own behind, and waits. THE BROWSER:
 	// leaves one too, and exits.
@@ -123,6 +119,17 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 
 	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir})
 	e.accountEnded = func(uint32) error { return nil }
+
+	// THE REAP GOES ON UNTIL THE LEAF IS CHARGED FOR NOTHING: its first pass reaps nothing, so
+	// only a reap asked again can leave the engine no child.
+	reaps := 0
+	e.reapOrphans = func() {
+		reaps++
+		if reaps > 1 {
+			reapExited()
+		}
+	}
+
 	b := &browser{id: validIdentity(), uid: testAccount, gid: testAccount, launch: launch, dir: work, home: home,
 		profile: profile, exited: make(chan struct{}), reaped: make(chan struct{}), attached: map[string]string{},
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
@@ -158,6 +165,10 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 
 	if !e.stopProcesses(t.Context(), b) {
 		t.Fatal("the launch was not proved ended")
+	}
+
+	if reaps < 2 {
+		t.Errorf("the launch was reaped %d times, want until its leaf was charged for nothing", reaps)
 	}
 
 	// AND A STOP ASKED AGAIN, as of a launch kept, finds it ended: its leaf is gone, not asked
@@ -220,6 +231,8 @@ func TestALeafNotProvedEmptyIsNoEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	asSubreaper(t)
+
 	e := NewEngine(Config{State: t.TempDir(), Launches: dir})
 	e.accountEnded = func(uint32) error { return nil }
 	e.reapOrphans = func() {}
@@ -268,6 +281,8 @@ func TestALeafThatCannotBeRemovedIsNoEnd(t *testing.T) {
 		}
 	})
 
+	asSubreaper(t)
+
 	e := NewEngine(Config{State: t.TempDir(), Launches: dir})
 	e.accountEnded = func(uint32) error { return nil }
 	e.reapOrphans = func() {}
@@ -283,5 +298,84 @@ func TestALeafThatCannotBeRemovedIsNoEnd(t *testing.T) {
 
 	if e.processesEnded(t.Context(), b) {
 		t.Error("a launch whose leaf the kernel would not remove was taken as ended")
+	}
+}
+
+// asSubreaper makes the test's process a child subreaper, as ServeOn makes a MicroVM's engine,
+// until the test ends.
+func asSubreaper(t *testing.T) {
+	t.Helper()
+
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0) }) //nolint:errcheck // the test ends either way
+}
+
+// A LEAF WHOSE CHARGE CANNOT BE READ IS NO END: with the pids controller taken from the
+// launches, a leaf has no pids.current, so what its launch left cannot be shown reaped, and the
+// launch is unproved.
+func TestALeafWhoseChargeCannotBeReadIsNoEnd(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which delegates the subtree")
+	}
+
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:])
+
+	dir, err := guestcgroup.Delegate("/sys/fs/cgroup", "billet-test-"+hex.EncodeToString(suffix[:]), 0, 0,
+		guestcgroup.Limits{Pids: 64, MemoryBytes: 256 << 20, EnginePids: 64, EngineMemoryBytes: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	launch, err := newLaunch()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		for _, d := range []string{filepath.Join(guestcgroup.Launches, launch), guestcgroup.Launches,
+			guestcgroup.EngineLeaf, ""} {
+			_ = os.Remove(filepath.Join(dir, d))
+		}
+	})
+
+	asSubreaper(t)
+
+	e := NewEngine(Config{State: t.TempDir(), Launches: dir})
+	e.accountEnded = func(uint32) error { return nil }
+	e.reapOrphans = func() {}
+	b := &browser{uid: testAccount, gid: testAccount, launch: launch}
+
+	if err := e.makeLeaf(b); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, guestcgroup.Launches, "cgroup.subtree_control"), []byte("-pids"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, guestcgroup.Launches, launch, "pids.current")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the leaf's pids.current is still there: %v", err)
+	}
+
+	if e.processesEnded(t.Context(), b) {
+		t.Error("a launch whose leaf's charge could not be read was taken as ended")
+	}
+}
+
+// AN ENGINE THAT IS NOT ITS LAUNCHES' SUBREAPER MAKES NO LEAF: what a launch left would go to an
+// agent that never reaps it, and no stop could be proved.
+func TestAnEngineThatIsNotASubreaperMakesNoLeaf(t *testing.T) {
+	var subreaper int32
+	if err := unix.Prctl(unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&subreaper)), 0, 0, 0); err != nil || subreaper != 0 {
+		t.Skipf("the test's process is a subreaper already: %d, %v", subreaper, err)
+	}
+
+	e := NewEngine(Config{Launches: t.TempDir()})
+	if err := e.makeLeaf(&browser{launch: "x"}); !errors.Is(err, errNotSubreaper) {
+		t.Errorf("an engine that is not a subreaper: %v, want errNotSubreaper", err)
 	}
 }

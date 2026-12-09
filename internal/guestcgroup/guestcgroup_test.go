@@ -61,3 +61,21 @@ func TestACgroupNameIsNeverAPath(t *testing.T) {
 		}
 	}
 }
+
+// PIDS.CURRENT IS READ STRICTLY: one non-negative count and its newline, nothing else read as
+// one.
+func TestPidsCurrentIsReadStrictly(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]int{"0\n": 0, "17\n": 17, "3": 3} {
+		if got, err := parsePids(in); err != nil || got != want {
+			t.Errorf("%q: %d, %v, want %d", in, got, err, want)
+		}
+	}
+
+	for _, in := range []string{"", "\n", "-1\n", "max\n", "1 2\n", " 1\n", "1\n\n"} {
+		if got, err := parsePids(in); err == nil {
+			t.Errorf("%q read as %d", in, got)
+		}
+	}
+}

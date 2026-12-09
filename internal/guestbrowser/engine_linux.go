@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -925,11 +926,26 @@ func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred
 	return nil
 }
 
+// errNotSubreaper is an engine asked for a MicroVM's launch that is not its launches' subreaper:
+// what a launch left would go to the agent above it, which reaps nothing it did not start, and no
+// stop could prove the launch ended.
+var errNotSubreaper = errors.New("guestbrowser: the engine is not its launches' subreaper")
+
 // makeLeaf makes b's leaf of the delegated subtree, in a MicroVM; elsewhere it makes nothing.
-// The leaf is named for the launch, which no other launch shares.
+// The leaf is named for the launch, which no other launch shares. It refuses unless the engine
+// is a child subreaper, as ServeOn makes it.
 func (e *Engine) makeLeaf(b *browser) error {
 	if e.cfg.Launches == "" {
 		return nil
+	}
+
+	var subreaper int32
+	if err := unix.Prctl(unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&subreaper)), 0, 0, 0); err != nil {
+		return err
+	}
+
+	if subreaper == 0 {
+		return errNotSubreaper
 	}
 
 	cg, err := guestcgroup.NewLaunch(e.cfg.Launches, b.launch)
@@ -981,7 +997,7 @@ func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
 	// parent, once the launch's processes are gone, is the engine. A leaf reads unpopulated a
 	// moment before its last process can be waited for (the kernel leaves the cgroup before it
 	// notifies its parent), so the reap goes on until the leaf is charged for nothing.
-	if err := e.reapLeaf(ctx, b); err != nil {
+	if err := b.cg.Reap(ctx, e.reapOrphans); err != nil {
 		e.cfg.Log.Warn("what the launch left could not be reaped", "error", ioClass(err))
 
 		return false
@@ -997,37 +1013,6 @@ func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
 
 	return true
 }
-
-// reapLeaf reaps until b's leaf is charged for no task, reading it again every endPoll, or
-// answers ctx's error.
-func (e *Engine) reapLeaf(ctx context.Context, b *browser) error {
-	wait := time.NewTimer(0)
-	defer wait.Stop()
-
-	for {
-		e.reapOrphans()
-
-		n, err := b.cg.Pids()
-		if err != nil {
-			return err
-		}
-
-		if n == 0 {
-			return nil
-		}
-
-		wait.Reset(endPoll)
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-wait.C:
-		}
-	}
-}
-
-// endPoll is how often a launch's leaf is read again while what it left is reaped.
-const endPoll = 20 * time.Millisecond
 
 // reapExited reaps every child of the process that has exited, and returns once none that
 // has is left. It is asked only once a launch's own Chrome and display are reaped, so what it
