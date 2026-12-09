@@ -399,6 +399,21 @@ func narrowThread(cred Credential, keep []uintptr, last uintptr) error {
 	return installFilter(seccompFilter(cred))
 }
 
+// CloseInheritedOnExec marks every descriptor above standard error close-on-exec, which a
+// process the agent started does first: the agent hands it descriptors (the engine's
+// listeners, the forwarder's socket, a pack to restore) that are not, and Go's fork closes
+// nothing that is not, so without it every child (Chrome, Xvfb, a helper) would hold the
+// engine's listeners (measured in a MicroVM, 2026-12-09) and could answer the node as the
+// engine. One close_range call, so a descriptor opened meanwhile by another thread is no
+// matter: the caller runs it before anything else.
+func CloseInheritedOnExec() error {
+	if err := unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
+		return fmt.Errorf("mark inherited descriptors close-on-exec: %w", err)
+	}
+
+	return nil
+}
+
 // ShedForChildren ends every thread's ambient and inheritable sets, keeping its permitted and
 // effective ones: what a process narrowed with a Switch does before it starts anything, since a
 // change from one account that is not root's to another clears no capability, and a child

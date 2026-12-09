@@ -1593,6 +1593,17 @@ linters:
             - golang.org/x/sys/unix$
             - github.com/junioryono/billet/internal/kmsg$
 
+        # A MICROVM'S BROWSER ACCOUNT RUNS ONLY IN THE CGROUP SUBTREE ITS AGENT DELEGATES (#1031): the
+        # agent's delegation and the engine's launch leaves, of the kernel's files alone.
+        guestcgroup:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/guestcgroup/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+
         # A NODE REACHES A MICROVM'S ENGINE OVER ONE BRIDGE (ADR-057, #1031), whose guest's
         # half and node's half are one package so they cannot disagree: the standard
         # library, the one WebSocket implementation and the relay's multiplexer.
