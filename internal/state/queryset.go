@@ -329,6 +329,7 @@ type ReadOps interface {
 	ListWorkspaceComputesOf(ctx context.Context, workspaceID string) ([]ledgerdb.WorkspaceCompute, error)
 	ListWorkspaceGenerations(ctx context.Context, workspaceID string) ([]ledgerdb.WorkspaceGeneration, error)
 	ListWorkspaceNodes(ctx context.Context) ([]ledgerdb.ListWorkspaceNodesRow, error)
+	ListCordonedWorkspaceNodes(ctx context.Context) ([]ledgerdb.ListCordonedWorkspaceNodesRow, error)
 	ListWorkspaces(ctx context.Context, arg ledgerdb.ListWorkspacesParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfOwner(ctx context.Context, arg ledgerdb.ListWorkspacesOfOwnerParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListWorkspacesOfConversationParams) ([]ledgerdb.Workspace, error)

@@ -374,6 +374,23 @@ SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectur
  WHERE live = 1 AND drained = 0
  ORDER BY name;
 
+-- name: ListCordonedWorkspaceNodes :many
+-- The hosts out of placement for an operator's cordon alone (#1673): in contact, not
+-- decommissioned, and with no pool release asked for or sealed, so the cordon is the only
+-- reason `drained` is set. A suspend may still be asked of one, since it ends a compute and
+-- empties the host the cordon is waiting on; nothing that adds to it (a launch, a resume,
+-- a fork's view) reads this. A node process draining under the cordon is not told apart,
+-- and needs not be: a draining process refuses only what starts (internal/node).
+SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectures,
+       runs_workspaces, builds_goldens, golden_store, suspends_workspaces, runs_browsers,
+       forks_workspaces, own_address
+  FROM nodes n
+ WHERE live = 1 AND cordoned_at != '' AND decommissioned_at = ''
+   AND NOT EXISTS (SELECT 1 FROM pool_orders p
+                    WHERE (p.node_name = n.name OR 'pool-' || p.order_id = n.name)
+                      AND (p.release_requested_at != '' OR p.state IN ('sealed', 'released', 'gone')))
+ ORDER BY name;
+
 -- name: RecordNodeWorkspaceCapability :exec
 -- What a registration said it can do with workspaces, written in the registration's
 -- own transaction, so a re-registration that says less is held to it at once.

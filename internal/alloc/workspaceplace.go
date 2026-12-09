@@ -228,6 +228,24 @@ func readWorkspaceCaps(ctx context.Context, tx querier) (map[string]workspaceCap
 	return out, nil
 }
 
+// readCordonedSuspendCaps is what each host out of placement for an operator's cordon
+// alone said it can do with workspaces (#1673), read in the caller's transaction. Only
+// a suspend reads it: it ends a compute, which is what the cordon waits for.
+func readCordonedSuspendCaps(ctx context.Context, tx querier) (map[string]workspaceCaps, error) {
+	rows, err := state.ReadQueries(tx).ListCordonedWorkspaceNodes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("alloc: list the cordoned hosts that run workspaces: %w", err)
+	}
+
+	out := make(map[string]workspaceCaps, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		out[row.Name] = workspaceCaps{suspends: row.SuspendsWorkspaces == 1, wire: row.WireVersion}
+	}
+
+	return out, nil
+}
+
 // suspensionSealable refuses a suspend on a deployment with no sealing key (#514): its
 // generation is sealed under a key wrapped under one, and nothing is written in the clear,
 // so a suspend recorded without one could never be carried out. Read in the caller's
@@ -251,8 +269,25 @@ func suspensionSealable(ctx context.Context, tx querier) error {
 // cannot be read, is never given a suspend, which would leave a generation nothing can
 // discard. floor is the wire what is asked needs: a suspend, the one a workspace resumes
 // at, since a generation is pinned to the host that made it.
+//
+// A HOST CORDONED, AND OUT FOR NOTHING ELSE, IS ASKED TOO (#1673): a suspend empties the
+// host its operator is draining, and refusing it would leave the owner only a removal.
 func hostSuspends(ctx context.Context, tx querier, node, what string, floor int64) error {
-	return hostDoes(ctx, tx, node, what, floor, func(c workspaceCaps) bool { return c.suspends })
+	err := hostDoes(ctx, tx, node, what, floor, func(c workspaceCaps) bool { return c.suspends })
+	if err == nil || errors.Is(err, ErrHostCannot) {
+		return err
+	}
+
+	cordoned, rerr := readCordonedSuspendCaps(ctx, tx)
+	if rerr != nil {
+		return rerr
+	}
+
+	if _, ok := cordoned[node]; !ok {
+		return err
+	}
+
+	return judgeHost(cordoned, node, what, floor, func(c workspaceCaps) bool { return c.suspends })
 }
 
 // hostForks refuses unless node is a host in contact that said it takes views of a
@@ -272,6 +307,11 @@ func hostDoes(ctx context.Context, tx querier, node, what string, floor int64, c
 		return err
 	}
 
+	return judgeHost(caps, node, what, floor, can)
+}
+
+// judgeHost is hostDoes's judgement of node among caps, the hosts it may be asked of.
+func judgeHost(caps map[string]workspaceCaps, node, what string, floor int64, can func(workspaceCaps) bool) error {
 	// A HOST NOT IN CONTACT, OR DRAINED, CANNOT SAY NOW: refused, never ErrHostCannot, which
 	// only a host in contact that said it does not earns.
 	c, ok := caps[node]

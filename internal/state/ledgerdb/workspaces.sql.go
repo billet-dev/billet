@@ -416,6 +416,79 @@ func (q *Queries) InvalidateWorkspaceGenerations(ctx context.Context, arg Invali
 	return result.RowsAffected()
 }
 
+const listCordonedWorkspaceNodes = `-- name: ListCordonedWorkspaceNodes :many
+SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectures,
+       runs_workspaces, builds_goldens, golden_store, suspends_workspaces, runs_browsers,
+       forks_workspaces, own_address
+  FROM nodes n
+ WHERE live = 1 AND cordoned_at != '' AND decommissioned_at = ''
+   AND NOT EXISTS (SELECT 1 FROM pool_orders p
+                    WHERE (p.node_name = n.name OR 'pool-' || p.order_id = n.name)
+                      AND (p.release_requested_at != '' OR p.state IN ('sealed', 'released', 'gone')))
+ ORDER BY name
+`
+
+type ListCordonedWorkspaceNodesRow struct {
+	Name               string
+	Provider           string
+	Site               string
+	TotalVcpu          int64
+	TotalMemory        int64
+	WireVersion        int64
+	Architectures      string
+	RunsWorkspaces     int64
+	BuildsGoldens      int64
+	GoldenStore        string
+	SuspendsWorkspaces int64
+	RunsBrowsers       int64
+	ForksWorkspaces    int64
+	OwnAddress         string
+}
+
+// The hosts out of placement for an operator's cordon alone (#1673): in contact, not
+// decommissioned, and with no pool release asked for or sealed, so the cordon is the only
+// reason `drained` is set. A suspend may still be asked of one, since it ends a compute and
+// empties the host the cordon is waiting on; nothing that adds to it (a launch, a resume,
+// a fork's view) reads this. A node process draining under the cordon is not told apart,
+// and needs not be: a draining process refuses only what starts (internal/node).
+func (q *Queries) ListCordonedWorkspaceNodes(ctx context.Context) ([]ListCordonedWorkspaceNodesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCordonedWorkspaceNodes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCordonedWorkspaceNodesRow
+	for rows.Next() {
+		var i ListCordonedWorkspaceNodesRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Provider,
+			&i.Site,
+			&i.TotalVcpu,
+			&i.TotalMemory,
+			&i.WireVersion,
+			&i.Architectures,
+			&i.RunsWorkspaces,
+			&i.BuildsGoldens,
+			&i.GoldenStore,
+			&i.SuspendsWorkspaces,
+			&i.RunsBrowsers,
+			&i.ForksWorkspaces,
+			&i.OwnAddress,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIdleWorkspaces = `-- name: ListIdleWorkspaces :many
 SELECT id, owner, organisation, repository, name, last_activity_at, created_at
   FROM workspaces
