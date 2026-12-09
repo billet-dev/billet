@@ -70,7 +70,7 @@ describe("a job's log", () => {
 
     expect(cp.asked.map((u) => u.pathname)).toEqual([`/api/v1/jobs/${lease}/logs`]);
     expect(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: `Run tests (${maxLines + 10} lines)` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run tests (2,058 lines)" })).toBeTruthy();
   });
 
   it("reads a step's lines when it is opened, at most the API's bound at a time, and the rest when asked", async () => {
@@ -83,7 +83,7 @@ describe("a job's log", () => {
     await mount(cp);
     await screen.findByText(notice);
 
-    await fireEvent.press(screen.getByRole("button", { name: `Run tests (${maxLines + 10} lines)` }));
+    await fireEvent.press(screen.getByRole("button", { name: "Run tests (2,058 lines)" }));
     await screen.findByText("4  ok <b>bold</b>");
     expect(screen.getByText("5  second")).toBeTruthy();
     expect(cp.linesAsked()).toEqual([`4-${4 + maxLines - 1}`]);
@@ -127,7 +127,7 @@ describe("a job's log", () => {
     await mount(cp);
     await screen.findByText(notice);
 
-    await fireEvent.press(screen.getByRole("button", { name: `Run tests (${maxLines + 10} lines)` }));
+    await fireEvent.press(screen.getByRole("button", { name: "Run tests (2,058 lines)" }));
     await screen.findByText("5  line 5");
     await fireEvent.press(screen.getByRole("button", { name: "More lines" }));
     await screen.findByText("The node that ran this job no longer keeps these lines.");
@@ -250,8 +250,8 @@ describe("a job's log, by its bar and its search", () => {
     const bar = JSON.stringify(screen.getByTestId("segment-1", { includeHiddenElements: true }));
     expect(bar).toContain(`"flexGrow":${maxLines + 10}`);
     expect(JSON.stringify(screen.getByTestId("segment-0", { includeHiddenElements: true }))).toContain('"flexGrow":4');
-    expect(screen.queryByText(`Each step as wide as the lines it wrote, of ${maxLines + 14} in all; press one to open it.`)).toBeNull();
-    expect(screen.getByText(`Each step as wide as the lines it wrote, of ${maxLines + 14} in all; press one to open it.`, { includeHiddenElements: true })).toBeTruthy();
+    expect(screen.queryByText(`Each step as wide as the lines it wrote, of 2,062 in all; press one to open it.`)).toBeNull();
+    expect(screen.getByText(`Each step as wide as the lines it wrote, of 2,062 in all; press one to open it.`, { includeHiddenElements: true })).toBeTruthy();
 
     await fireEvent.press(screen.getByTestId("segment-0", { includeHiddenElements: true }));
     await screen.findByText("2  line 2");
@@ -265,7 +265,7 @@ describe("a job's log, by its bar and its search", () => {
     // is staged for this one, so its read is refused and nothing of it is shown.
     await fireEvent.press(screen.getByTestId("segment-1", { includeHiddenElements: true }));
     await screen.findByText("Refused");
-    expect(screen.getByRole("button", { name: `Run tests (${maxLines + 10} lines)` }).props["aria-pressed"]).toBe(true);
+    expect(screen.getByRole("button", { name: "Run tests (2,058 lines)" }).props["aria-pressed"]).toBe(true);
     expect(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }).props["aria-pressed"]).toBe(false);
     expect(cp.linesAsked()).toEqual(["0-3", `4-${4 + maxLines - 1}`]);
   });
