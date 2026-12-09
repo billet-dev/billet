@@ -72,10 +72,23 @@ export DEBIAN_FRONTEND=noninteractive
 # lists it; arm64's ports archive has no second mirror there and keeps one, HTTPS)
 # a strict update fails while EITHER is down, measured on a fleet guest 2026-09-11,
 # which is the outage this shape exists to survive.
-APT="timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt"
+APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt"
+APT="timeout -v -k 10 300 apt-get ${APT_OPTS}"
+# THE DOWNLOAD HAS A DEADLINE OF ITS OWN, so a slow mirror cannot starve the
+# installation of the time it needs: on a hosted runner (2026-12-09, run 48245584872)
+# 96.8 MB came at 341 kB/s, 4 min 44 s of the one 300 s cap, and the cap killed the
+# packages' setup sixteen seconds in. The download's "Fetched" line is printed
+# whatever happens, so its speed is measured on every run, not only on a failure.
+# The installation then needs 0 B of the archives. It is not given --no-download,
+# which apt 2.7 refuses beside a local .deb ("Internal Error, Pathname to install is
+# not absolute"), measured in ubuntu:24.04 the same day.
+APT_FETCH="timeout -v -k 10 600 apt-get ${APT_OPTS}"
 sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
 ${APT} update >/dev/null
 ls /var/lib/apt/lists/*InRelease >/dev/null
+${APT_FETCH} install --yes --download-only /tmp/billet.deb openssl >/tmp/apt-fetch.log 2>&1 ||
+    { cat /tmp/apt-fetch.log >&2; fail "apt-get could not download the packages (its output above)"; }
+grep -E '^Fetched ' /tmp/apt-fetch.log || true
 ${APT} install --yes /tmp/billet.deb openssl >/tmp/apt-install.log 2>&1 ||
     { cat /tmp/apt-install.log >&2; fail "apt-get install failed (its output above)"; }
 
