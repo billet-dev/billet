@@ -2491,6 +2491,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "energy_uj": {
+            "description": "EnergyMicrojoules is the job's active energy so far, as its host attributed it; zero throughout where energy is among the series' Unmeasured, never measured as none.",
+            "format": "int64",
+            "type": "integer"
+          },
           "gap": {
             "type": "string"
           },
@@ -2515,6 +2520,7 @@
           "cpu_us",
           "disk_read_bytes",
           "disk_write_bytes",
+          "energy_uj",
           "gap",
           "memory_bytes",
           "net_rx_bytes",

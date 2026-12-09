@@ -1597,6 +1597,11 @@ export interface components {
             disk_read_bytes: number;
             /** Format: int64 */
             disk_write_bytes: number;
+            /**
+             * Format: int64
+             * @description EnergyMicrojoules is the job's active energy so far, as its host attributed it; zero throughout where energy is among the series' Unmeasured, never measured as none.
+             */
+            energy_uj: number;
             gap: string;
             /** Format: int64 */
             memory_bytes: number;
