@@ -248,7 +248,7 @@ func testEFSHomes(t *testing.T) (*EFSHomes, *fakeEFS, *fakeSTS, *alloc.Allocator
 func newHomesAllocator(t *testing.T) *alloc.Allocator {
 	t.Helper()
 
-	_, a, _ := controllerWith(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	_, a, _ := controllerWith(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}})
 
 	return a

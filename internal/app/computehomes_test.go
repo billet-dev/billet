@@ -198,7 +198,7 @@ func cephHomesController(t *testing.T) (*workspacectl.Controller, *scriptedWire,
 	clock := &tokenClock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	homes := &fakeCephHomes{place: cephPlace}
 
-	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		workspacectl.WithClock(clock.now), workspacectl.WithHomes(homes))
 
@@ -627,7 +627,7 @@ func TestAFailedRevocationIsAskedAgainAndAnUnrevokableOneIsSaid(t *testing.T) {
 
 	// A CONTROL PLANE WITH NO CEPHFS HOMES CANNOT REVOKE THE KEY, and says so every pass
 	// rather than forget it.
-	bare, err := workspacectl.New(a, wire, &config.WorkspacesConfig{GoldenImages: []string{"img"}}, ctlDeployment,
+	bare, err := workspacectl.New(a, wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"}}, ctlDeployment,
 		nil, workspacectl.WithClock(clock.now))
 	if err != nil {
 		t.Fatalf("workspacectl.New: %v", err)
@@ -734,7 +734,7 @@ func TestARevocableKeyIsNeverMadeByARenewal(t *testing.T) {
 	clock := &tokenClock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	homes := &fakeCephHomes{place: cephPlace, renew: time.Minute}
 
-	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		workspacectl.WithClock(clock.now), workspacectl.WithHomes(homes))
 
@@ -880,7 +880,7 @@ func TestACephFSConversationIsKeptInItsVolumeAndGroup(t *testing.T) {
 			t.Parallel()
 
 			homes := &fakeCephHomes{place: cephPlace}
-			ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+			ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 				Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}},
 				Homes: &config.HomesConfig{Backend: config.HomesCephFS,
 					CephFS: &config.CephFSHomesConfig{FS: tc.fs, Group: "billet"}}},

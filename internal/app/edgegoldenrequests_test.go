@@ -76,7 +76,7 @@ func TestAShowSaysItsRepositorysRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Scope: "acme/web", RepositoryID: 7777, Image: "img",
+	g := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Scope: "acme/web", RepositoryID: 7777, Image: "img@g1",
 		VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test"})
 
 	if st, err := a.SettleGoldenRequest(t.Context(), built.ID); err != nil || st != workspace.GoldenRequestBuilt {

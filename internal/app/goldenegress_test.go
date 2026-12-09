@@ -18,7 +18,7 @@ import (
 func TestABuildsEgressIsHeldToTheCeilingAtItsLaunch(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"registry.npmjs.org"}}}}
 	h := newAppBuildOver(t, nodeapi.Version, cfg)
 

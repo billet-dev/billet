@@ -128,7 +128,7 @@ func conversationControllerOf(t *testing.T, access *renamedAccess) (*workspacect
 	access.clock = clock
 	access.mu.Unlock()
 
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}},
 		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: fakeEFSRegion,
 			FileSystemID: fakeEFSFileSystem}}}

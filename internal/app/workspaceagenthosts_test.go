@@ -24,7 +24,7 @@ func agentsCtl(t *testing.T, omit []config.ImageComponent) (*workspacectl.Contro
 ) {
 	t.Helper()
 
-	ctl, a, wire, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, wire, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"registry.npmjs.org"}},
 			OmitAgentHosts: omit}})
 
@@ -69,7 +69,7 @@ func capturedGolden(t *testing.T, ctl *workspacectl.Controller, a *alloc.Allocat
 	ctx := t.Context()
 
 	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
-		Scope: "acme/web", RepositoryID: 7777, Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: "acme/web", RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)
@@ -251,7 +251,7 @@ func TestAResumeTooLongForItsAgentsHostsWaitsUntilOneIsOmitted(t *testing.T) {
 
 	ctx := t.Context()
 	claude := []string{"claude-code"}
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"*.example.com"}}}}
 
 	ctl, a, wire, db, _ := controllerOnLedger(t, cfg)
@@ -390,7 +390,7 @@ func TestALegacyListIsNeverANewWorkspaces(t *testing.T) {
 
 	ctx := t.Context()
 	claude := []string{"claude-code"}
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"*.example.com"}}}}
 
 	ctl, a, wire, db, _ := controllerOnLedger(t, cfg)

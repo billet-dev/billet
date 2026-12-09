@@ -72,7 +72,7 @@ func secretsController(t *testing.T) secretsFixture {
 	access := &tokenAccess{clock: clock}
 	sets := &fakeSets{entries: twoSecrets()}
 
-	ctl, a, wire, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, wire, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		workspacectl.WithWriteAccess(access), workspacectl.WithClock(clock.now), workspacectl.WithSecrets(sets))
 
@@ -705,7 +705,7 @@ func TestASuccessorOwesTheRemovalTheLedgerRecords(t *testing.T) {
 	// A SUCCESSOR, knowing nothing of its own, whose first ask GitHub does not answer.
 	f.access.set(errors.New("github: the installation's token could not be minted: timeout"))
 
-	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
 		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(f.access),
 		workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
@@ -781,7 +781,7 @@ func TestASuccessorWithNoRefusalOwesNothing(t *testing.T) {
 
 	f.access.set(errors.New("github: the installation's token could not be minted: timeout"))
 
-	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
 		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(f.access),
 		workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
@@ -811,7 +811,7 @@ func TestASuccessorWhoseOwnerGitHubProvesSendsNoRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
 		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(f.access),
 		workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
@@ -845,7 +845,7 @@ func TestAnOwnerProvedThroughAScopeMismatchOwesNoRemoval(t *testing.T) {
 
 	f.access.set(fmt.Errorf("%w: the token reaches every repository", github.ErrScopeMismatch))
 
-	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
 		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(f.access),
 		workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
@@ -889,7 +889,7 @@ func TestARemovalAnOldNodeCannotCarryIsSaid(t *testing.T) {
 
 	var logged bytes.Buffer
 
-	ctl, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment,
 		slog.New(slog.NewTextHandler(&logged, nil)), workspacectl.WithInterval(time.Hour, time.Nanosecond),
 		workspacectl.WithWriteAccess(f.access), workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
@@ -1380,7 +1380,7 @@ func TestASuccessorOwesALostStartTheRemovalTheLedgerRecords(t *testing.T) {
 
 	f.access.set(errors.New("github: the installation's token could not be minted: timeout"))
 
-	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
 		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(f.access),
 		workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
@@ -1661,7 +1661,7 @@ func TestADispatchedStartsOwnerIsNotAskedAgainWithinItsMintsCadence(t *testing.T
 func successorOf(t *testing.T, f secretsFixture) *workspacectl.Controller {
 	t.Helper()
 
-	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
 		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(f.access),
 		workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
