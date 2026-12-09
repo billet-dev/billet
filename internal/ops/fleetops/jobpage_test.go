@@ -562,7 +562,7 @@ func TestTheJobPageSaysWhenCountersAndDestinationsWereNotMeasured(t *testing.T) 
 	points := exampleSeries()
 	measured := &alloc.RecordedUsage{Node: "epyc-1", JobUsage: exampleUsage(points)}
 	measured.Counters, measured.Destinations = nil, nil
-	page := renderPage(t, alloc.JobRecord{LeaseID: "l1"}, measured, jobSteps{none: "no GitHub job"}, nil,
+	page := renderPage(t, alloc.JobRecord{LeaseID: "l1", ChosenProvider: "firecracker"}, measured, jobSteps{none: "no GitHub job"}, nil,
 		"the series was recorded without its start")
 
 	if !strings.Contains(section(t, page, "usage"),

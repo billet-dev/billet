@@ -364,7 +364,7 @@ func renderJob(w io.Writer, rec alloc.JobRecord, u *alloc.RecordedUsage, names m
 		fmt.Fprintln(w, "destinations "+jobrecord.DetailRetired(rec))
 		return
 	}
-	renderDestinations(w, u.Destinations, names)
+	renderDestinations(w, u.Destinations, names, rec.ChosenProvider)
 }
 
 // noUsageReport is what a job with no usage report says in place of one.

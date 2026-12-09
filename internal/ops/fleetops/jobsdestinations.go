@@ -7,15 +7,40 @@ import (
 	"math"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/config"
 )
 
 // shownDestinations is how many destinations `jobs show` lists by name; the
 // rest are counted and totalled on one line.
 const shownDestinations = 20
+
+// destinationsUnmeasured is why a job has no destinations, for the provider its lease chose:
+// only a Firecracker host totals a job's flows, so a job on any other says it ran where none
+// are counted, rather than naming a setting that would not have counted them.
+func destinationsUnmeasured(provider string) string {
+	const only = "destinations not measured: only a Firecracker host counts where a job's connections went, and "
+	switch config.ProviderKind(provider) {
+	case config.ProviderFirecracker:
+		return "destinations not measured (node.monitoring.flows, on a firecracker node)"
+	case "":
+		return only + "where this job ran is not recorded"
+	case config.ProviderTart:
+		return only + "this job ran on a macOS (Tart) host"
+	case config.ProviderDocker:
+		return only + "this job ran on a Docker host"
+	case config.ProviderEC2:
+		return only + "this job ran on an EC2 instance"
+	case config.ProviderCodeBuild:
+		return only + "this job ran on CodeBuild"
+	}
+
+	return only + "this job ran on " + strconv.Quote(provider)
+}
 
 // renderDestinations writes where a job's traffic went: the largest
 // destinations by total bytes, the traffic beyond the ones the node kept by
@@ -28,10 +53,10 @@ const shownDestinations = 20
 // names is what each address answered for, nil when nothing watched the job's
 // resolver: the column then is not there, rather than saying of every destination
 // that it has no known name.
-func renderDestinations(w io.Writer, d *alloc.JobDestinations, names map[string][]string) {
+func renderDestinations(w io.Writer, d *alloc.JobDestinations, names map[string][]string, provider string) {
 	fmt.Fprintln(w)
 	if d == nil {
-		fmt.Fprintln(w, "destinations not measured (node.monitoring.flows, on a firecracker node)")
+		fmt.Fprintln(w, destinationsUnmeasured(provider))
 		return
 	}
 	pad := strings.Repeat(" ", 11)
