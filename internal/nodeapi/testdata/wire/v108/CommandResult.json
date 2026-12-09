@@ -36,8 +36,7 @@
       "refused": [
         "CommandResult.workspace.hold.refused[0]"
       ],
-      "refused_incomplete": true,
-      "output": "CommandResult.workspace.hold.output"
+      "refused_incomplete": true
     },
     "stopped": true,
     "nothing_started": true,
@@ -71,6 +70,7 @@
     "golden_revision": 1200859975,
     "found": true,
     "running": true,
+    "ended": true,
     "evidence": {
       "deployment": "CommandResult.workspace.evidence.deployment",
       "builder": "CommandResult.workspace.evidence.builder",

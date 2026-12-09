@@ -13,6 +13,5 @@
   "refused": [
     "GoldenHold.refused[0]"
   ],
-  "refused_incomplete": true,
-  "output": "GoldenHold.output"
+  "refused_incomplete": true
 }

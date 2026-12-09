@@ -14,8 +14,7 @@
     "refused": [
       "WorkspaceResult.hold.refused[0]"
     ],
-    "refused_incomplete": true,
-    "output": "WorkspaceResult.hold.output"
+    "refused_incomplete": true
   },
   "stopped": true,
   "nothing_started": true,
@@ -49,6 +48,7 @@
   "golden_revision": 1940221660,
   "found": true,
   "running": true,
+  "ended": true,
   "evidence": {
     "deployment": "WorkspaceResult.evidence.deployment",
     "builder": "WorkspaceResult.evidence.builder",

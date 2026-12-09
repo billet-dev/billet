@@ -13,8 +13,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted": true,
     "aborted_for": "WorkspaceResult.aborted_for",
@@ -127,8 +126,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -241,8 +239,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -355,8 +352,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -469,8 +465,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -583,8 +578,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -697,8 +691,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -811,8 +804,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -925,8 +917,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -1025,6 +1016,119 @@
     "fork_refused": "WorkspaceResult.fork_refused",
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
+  "WorkspaceResult.ended": {
+    "hold": {
+      "state": "WorkspaceResult.hold.state",
+      "reason": "WorkspaceResult.hold.reason",
+      "commit": "WorkspaceResult.hold.commit",
+      "digest": "WorkspaceResult.hold.digest",
+      "tokens": [
+        {
+          "fingerprint": "WorkspaceResult.hold.tokens[0].fingerprint",
+          "expires_at": "2042-07-14T02:38:58Z"
+        }
+      ],
+      "refused": [
+        "WorkspaceResult.hold.refused[0]"
+      ]
+    },
+    "aborted_for": "WorkspaceResult.aborted_for",
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
+    "golden_revision": 1940221660,
+    "ended": true,
+    "evidence": {
+      "deployment": "WorkspaceResult.evidence.deployment",
+      "builder": "WorkspaceResult.evidence.builder",
+      "scope": "WorkspaceResult.evidence.scope",
+      "disk": "WorkspaceResult.evidence.disk",
+      "fingerprint": "WorkspaceResult.evidence.fingerprint",
+      "record": "WorkspaceResult.evidence.record",
+      "state": "WorkspaceResult.evidence.state",
+      "memory": "WorkspaceResult.evidence.memory"
+    },
+    "golden_components": [
+      "WorkspaceResult.golden_components[0]"
+    ],
+    "generation": {
+      "workspace": "WorkspaceResult.generation.workspace",
+      "generation": "WorkspaceResult.generation.generation",
+      "source": "WorkspaceResult.generation.source",
+      "fingerprint": "WorkspaceResult.generation.fingerprint",
+      "record": "WorkspaceResult.generation.record",
+      "state": "WorkspaceResult.generation.state",
+      "memory": "WorkspaceResult.generation.memory",
+      "system_snap": "WorkspaceResult.generation.system_snap",
+      "volume_snap": "WorkspaceResult.generation.volume_snap"
+    },
+    "view_snap": "WorkspaceResult.view_snap",
+    "fingerprint": "WorkspaceResult.fingerprint",
+    "disks": [
+      {
+        "builder": "WorkspaceResult.disks[0].builder",
+        "deployment": "WorkspaceResult.disks[0].deployment",
+        "snapshot": "WorkspaceResult.disks[0].snapshot",
+        "scope": "WorkspaceResult.disks[0].scope"
+      }
+    ],
+    "reclaimed": [
+      "WorkspaceResult.reclaimed[0]"
+    ],
+    "browser": {
+      "launch": "WorkspaceResult.browser.launch",
+      "product": "WorkspaceResult.browser.product",
+      "identity": "WorkspaceResult.browser.identity",
+      "restore_ms": 104586563,
+      "start_ms": 744841421
+    },
+    "saved": {
+      "profile": {
+        "size": 439974146,
+        "digest": "WorkspaceResult.saved.profile.digest"
+      }
+    },
+    "probed": {
+      "answer": "WorkspaceResult.probed.answer",
+      "reason": "WorkspaceResult.probed.reason"
+    },
+    "secrets_held": {
+      "epoch": 156173310,
+      "sequence": 922784951
+    },
+    "clone": {
+      "state": "WorkspaceResult.clone.state",
+      "reason": "WorkspaceResult.clone.reason",
+      "commit": "WorkspaceResult.clone.commit"
+    },
+    "probes": [
+      {
+        "target": "WorkspaceResult.probes[0].target",
+        "outcome": "WorkspaceResult.probes[0].outcome"
+      }
+    ],
+    "fork_refused": "WorkspaceResult.fork_refused",
+    "home_unsettled": "WorkspaceResult.home_unsettled"
+  },
   "WorkspaceResult.found": {
     "hold": {
       "state": "WorkspaceResult.hold.state",
@@ -1039,8 +1143,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -1153,8 +1256,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -1268,8 +1370,7 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ],
-      "refused_incomplete": true,
-      "output": "WorkspaceResult.hold.output"
+      "refused_incomplete": true
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -1382,8 +1483,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -1495,8 +1595,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -1609,8 +1708,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -1723,8 +1821,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "not_attempted": true,
     "aborted_for": "WorkspaceResult.aborted_for",
@@ -1837,8 +1934,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "nothing_started": true,
     "aborted_for": "WorkspaceResult.aborted_for",
@@ -1951,8 +2047,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -2065,8 +2160,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -2179,8 +2273,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -2293,8 +2386,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {
@@ -2407,8 +2499,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "stopped": true,
     "aborted_for": "WorkspaceResult.aborted_for",
@@ -2521,8 +2612,7 @@
       ],
       "refused": [
         "WorkspaceResult.hold.refused[0]"
-      ],
-      "output": "WorkspaceResult.hold.output"
+      ]
     },
     "aborted_for": "WorkspaceResult.aborted_for",
     "holders": {

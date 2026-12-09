@@ -13,8 +13,7 @@
     "refused": [
       "GoldenHold.refused[0]"
     ],
-    "refused_incomplete": true,
-    "output": "GoldenHold.output"
+    "refused_incomplete": true
   },
   "GoldenHold.token_held": {
     "state": "GoldenHold.state",
@@ -30,7 +29,6 @@
     ],
     "refused": [
       "GoldenHold.refused[0]"
-    ],
-    "output": "GoldenHold.output"
+    ]
   }
 }

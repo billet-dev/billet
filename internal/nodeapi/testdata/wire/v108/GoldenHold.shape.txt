@@ -16,5 +16,3 @@ GoldenHold.refused slice
 GoldenHold.refused[] string
 GoldenHold.refused_incomplete tag omitempty
 GoldenHold.refused_incomplete bool
-GoldenHold.output tag omitempty
-GoldenHold.output string

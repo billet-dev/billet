@@ -18,8 +18,6 @@ WorkspaceResult.hold.refused slice
 WorkspaceResult.hold.refused[] string
 WorkspaceResult.hold.refused_incomplete tag omitempty
 WorkspaceResult.hold.refused_incomplete bool
-WorkspaceResult.hold.output tag omitempty
-WorkspaceResult.hold.output string
 WorkspaceResult.stopped tag omitempty
 WorkspaceResult.stopped bool
 WorkspaceResult.nothing_started tag omitempty
@@ -60,6 +58,8 @@ WorkspaceResult.found tag omitempty
 WorkspaceResult.found bool
 WorkspaceResult.running tag omitempty
 WorkspaceResult.running bool
+WorkspaceResult.ended tag omitempty
+WorkspaceResult.ended bool
 WorkspaceResult.evidence tag omitempty
 WorkspaceResult.evidence pointer
 WorkspaceResult.evidence.deployment string

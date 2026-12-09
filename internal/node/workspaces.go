@@ -1434,6 +1434,11 @@ func (r *Runner) workspaceSuspend(ctx context.Context, cmd nodeapi.WorkspaceComm
 			out.AbortedFor = nodeapi.AbortedForAgent
 		}
 
+		// A VMM PROVED ENDED IS SAID SO (#1798): its workspace runs on nothing, and needs recovery.
+		if errors.Is(err, provider.ErrSuspendVMMEnded) {
+			out.Ended = true
+		}
+
 		return err
 	}
 
@@ -1811,6 +1816,7 @@ func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 	out.Found = found
 	out.Running = found && inst.Running
+	out.Ended = found && !inst.Running && inst.Ended
 
 	// RUNNING ONLY ONCE RELEASED, where the backend can say (#938, #1070): the plane
 	// finishes a resume whose answer was lost on this answer, and a restored fork runs
