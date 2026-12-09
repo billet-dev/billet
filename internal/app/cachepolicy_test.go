@@ -92,8 +92,9 @@ func TestTheKillSwitchIsAnsweredFromACopyReadAgainEveryFewSeconds(t *testing.T) 
 	source.set(false, state.CacheBlock{Kind: "go", Owner: "acme"})
 
 	now = now.Add(policyRefresh - time.Second)
-	if allowed, _ := ask(); !allowed {
-		t.Fatal("a copy younger than policyRefresh was read again")
+	if allowed, err := ask(); !allowed || err != nil || source.reads.Load() != 1 {
+		t.Fatalf("a copy younger than policyRefresh answered %t, %v after %d reads, want the copy unread",
+			allowed, err, source.reads.Load())
 	}
 
 	now = now.Add(time.Second)
