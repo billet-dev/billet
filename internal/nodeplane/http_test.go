@@ -1685,6 +1685,14 @@ func (b *recordingBarriers) RecordPoolClearance(context.Context, alloc.PoolClear
 	return nil
 }
 
+func (b *recordingBarriers) CordonClearanceTargets(context.Context) ([]alloc.CordonClearanceTarget, error) {
+	return nil, nil
+}
+
+func (b *recordingBarriers) RecordCordonClearance(context.Context, alloc.CordonClearanceObservation) error {
+	return nil
+}
+
 // A REGISTRATION OVER THE WIRE DISCARDS WHAT THE HOST HAD PROVED, BEFORE IT
 // COMMITS ITS EPOCH.
 //

@@ -8,7 +8,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
 import type { components } from "../api/schema";
-import { shortDuration } from "../jobs/words";
+import { grouped, shortDuration } from "../jobs/words";
 import { Chips, colors, Hint, Loading, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
@@ -35,34 +35,40 @@ const h = 120;
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// bucketWords is a moment of a window, in the browser's time, as its window's length says it: a
-// time of a day, a day and time of a week, a date and time of a month. ALWAYS WITH ITS TIME: a
-// window's stretches run from when the control plane read it, never from a clock's boundary, so
-// a month's stretch is a day from that time, and a date alone would name a day it is mostly not.
-export function bucketWords(start: string, window: string): string {
+// bucketWords is a moment of a window, in the browser's time, with its day and date whatever the
+// window's length, so a reader never has to work out which Thursday a stretch was on. ALWAYS
+// WITH ITS TIME: a window's stretches run from when the control plane read it, never from a
+// clock's boundary, so a date alone would name a day a stretch is mostly not.
+export function bucketWords(start: string, _window?: string): string {
   const t = new Date(start);
   if (Number.isNaN(t.getTime())) {
     return start;
   }
-  const hh = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
-  switch (window) {
-    case "24h":
-      return hh;
-    case "7d":
-      return `${weekdays[t.getDay()]} ${hh}`;
-    default:
-      return `${months[t.getMonth()]} ${t.getDate()} ${hh}`;
-  }
+
+  return `${dayWords(t)} ${timeWords(t)}`;
 }
 
-// stretchWords is a stretch from its start to its end, as bucketWords says each.
-export function stretchWords(start: string, millis: number, window: string): string {
+function dayWords(t: Date): string {
+  return `${weekdays[t.getDay()]} ${months[t.getMonth()]} ${t.getDate()}`;
+}
+
+function timeWords(t: Date): string {
+  return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+}
+
+// stretchWords is a stretch from its start to its end, its date said once where both are on one
+// day.
+export function stretchWords(start: string, millis: number, window?: string): string {
   const t = new Date(start);
   if (Number.isNaN(t.getTime())) {
     return start;
   }
+  const end = new Date(t.getTime() + millis);
+  if (dayWords(end) === dayWords(t)) {
+    return `${bucketWords(start, window)} – ${timeWords(end)}`;
+  }
 
-  return `${bucketWords(start, window)} – ${bucketWords(new Date(t.getTime() + millis).toISOString(), window)}`;
+  return `${bucketWords(start, window)} – ${bucketWords(end.toISOString(), window)}`;
 }
 
 // failedShare is the failed jobs' share of those GitHub gave a result of succeeded, failed or
@@ -149,10 +155,10 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
   return (
     <View style={styles.body}>
       <View style={styles.tiles}>
-        <Tile title="Jobs" value={String(total.jobs)} note={trends.partial ? "at least" : ""} />
+        <Tile title="Jobs" value={grouped(total.jobs)} note={trends.partial ? "at least" : ""} />
         <Tile
           title="Failed"
-          value={String(total.failed)}
+          value={grouped(total.failed)}
           note={[trends.partial ? "at least" : "", share === null ? "" : `${share}%`].filter((w) => w !== "").join(" · ")}
           tone={total.failed > 0 ? colors.bad : undefined}
         />
@@ -168,8 +174,8 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
           <Text aria-live="polite" style={styles.readoutText}>
             {[
               stretchWords(b.start, trends.bucket_ms, trends.window),
-              `${b.jobs} ${b.jobs === 1 ? "job" : "jobs"}`,
-              `${b.failed} failed`,
+              `${grouped(b.jobs)} ${b.jobs === 1 ? "job" : "jobs"}`,
+              `${grouped(b.failed)} failed`,
               `wait p50 ${shortDuration(b.wait_p50_ms)} p90 ${shortDuration(b.wait_p90_ms)}`,
               `run p50 ${shortDuration(b.run_p50_ms)} p90 ${shortDuration(b.run_p90_ms)}`,
             ].join("  ·  ")}
@@ -271,7 +277,7 @@ function Chart({
   const p50 = kind === "results" ? [] : buckets.map((b) => timeOf(b, kind, 50));
   const p90 = kind === "results" ? [] : buckets.map((b) => timeOf(b, kind, 90));
   const top = kind === "results" ? Math.max(1, ...buckets.map((b) => b.jobs)) : Math.max(0, ...p90.map((v) => v ?? 0), ...p50.map((v) => v ?? 0)) * 1.1;
-  const topWords = kind === "results" ? `${Math.max(0, ...buckets.map((b) => b.jobs))} jobs` : shortDuration(top / 1.1);
+  const topWords = kind === "results" ? `${grouped(Math.max(0, ...buckets.map((b) => b.jobs)))} jobs` : shortDuration(top / 1.1);
 
   return (
     <View style={styles.chart}>
