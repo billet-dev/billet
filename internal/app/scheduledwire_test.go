@@ -31,7 +31,7 @@ func scheduledWorkspace(t *testing.T, a *alloc.Allocator, ws workspace.Workspace
 		Agent: schedule.AgentClaudeCode, PermissionMode: schedule.PermissionAuto, TimeLimit: time.Hour,
 		End: schedule.EndDestroy, Rule: schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays,
 			At: 9 * 60},
-		Timezone: "UTC", CreatedBy: ws.Owner,
+		Timezone: "UTC", CreatedBy: ws.Owner, By: cliHand,
 	}, quotas)
 	if err != nil {
 		t.Fatalf("CreateSchedule: %v", err)

@@ -123,7 +123,7 @@ func TestARunOfAScheduleSavedInTheDefaultIsRefused(t *testing.T) {
 
 	h := newHarness(t, schedule.EndDestroy, 0)
 
-	s, err := h.a.EditSchedule(t.Context(), h.s.ID, h.s.Epoch, func(s *schedule.Schedule) error {
+	s, err := h.a.EditSchedule(t.Context(), h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.PermissionMode = schedule.PermissionDefault
 
 		return nil

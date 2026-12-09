@@ -127,7 +127,7 @@ func (h *harness) rebuild(t *testing.T, b Branches, prs PullRequests, pubs Publi
 func (h *harness) rebuildAt(t *testing.T, ref string, b Branches, prs PullRequests, pubs Publishes) {
 	t.Helper()
 
-	s, err := h.a.EditSchedule(t.Context(), h.s.ID, h.s.Epoch, func(s *schedule.Schedule) error {
+	s, err := h.a.EditSchedule(t.Context(), h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.Ref = ref
 
 		return nil
