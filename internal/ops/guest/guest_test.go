@@ -226,7 +226,7 @@ func TestSIGTERMEndsTheMonitorWithOneFinalBatchAndStatusZero(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	assertNice(t, cmd.Process.Pid, defaultNice)
+	assertNice(t, cmd.Process.Pid, agentNice(t))
 
 	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/cmdline")
 	if err != nil || bytes.Contains(cmdline, []byte("child-bearer")) || bytes.Contains(cmdline, []byte(server.URL)) {
@@ -449,6 +449,43 @@ func TestMonitorChild(t *testing.T) {
 }
 
 // assertNice checks every thread of pid runs at nice.
+// agentNice is the nice value a monitor started from this test runs at: defaultNice, which it
+// sets for itself, unless it started above it without the privilege to lower its own priority,
+// where Linux refuses the change and the agent runs at the value it started with, which is this
+// test's own (a gate running under nice, measured at 19 on billet-testenv, 2026-12-09).
+func agentNice(t *testing.T) int {
+	t.Helper()
+
+	start := niceOf(t, os.Getpid())
+	if start > defaultNice && os.Geteuid() != 0 {
+		return start
+	}
+
+	return defaultNice
+}
+
+// niceOf is the nice value /proc says the process pid's main thread runs at.
+func niceOf(t *testing.T, pid int) int {
+	t.Helper()
+
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 17 {
+		t.Fatalf("/proc/%d/stat has %d fields after its name", pid, len(fields))
+	}
+
+	nice, err := strconv.Atoi(fields[16])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return nice
+}
+
 func assertNice(t *testing.T, pid, nice int) {
 	t.Helper()
 
