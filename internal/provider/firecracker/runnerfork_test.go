@@ -1,9 +1,11 @@
 package firecracker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,9 +14,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/provider"
 )
@@ -81,20 +85,21 @@ func TestARunnersForkRunsInANamespaceWithItsForwarder(t *testing.T) {
 	service := echoService(t)
 	h.p.guestService = service
 
-	// WHAT THE VMM WAS ASKED BY THE TIME THE RELEASE IS WRITTEN.
+	// WHAT THE VMM WAS ASKED BY THE TIME THE FORK PROVED ITSELF, AND BY ITS RELEASE.
 	var (
-		mu             sync.Mutex
-		vmm            *fakeVMM
-		patchedRelease bool
+		mu                    sync.Mutex
+		vmm                   *fakeVMM
+		patchedProof          bool
+		patchedRelease        bool
+		proofSeen, releaseSaw bool
 	)
 
-	h.hold.mu.Lock()
-	h.hold.beforeRelease = func(string) {
+	patched := func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 
 		if vmm == nil {
-			return
+			return false
 		}
 
 		vmm.mu.Lock()
@@ -102,9 +107,27 @@ func TestARunnersForkRunsInANamespaceWithItsForwarder(t *testing.T) {
 
 		for _, call := range vmm.puts {
 			if call.method == http.MethodPatch && call.path == "/drives/cache0" {
-				patchedRelease = true
+				return true
 			}
 		}
+
+		return false
+	}
+
+	h.hold.mu.Lock()
+	h.hold.whileProving = func(string) {
+		was := patched()
+
+		mu.Lock()
+		patchedProof, proofSeen = was, true
+		mu.Unlock()
+	}
+	h.hold.beforeRelease = func(string) {
+		was := patched()
+
+		mu.Lock()
+		patchedRelease, releaseSaw = was, true
+		mu.Unlock()
 	}
 	h.hold.mu.Unlock()
 
@@ -136,9 +159,18 @@ func TestARunnersForkRunsInANamespaceWithItsForwarder(t *testing.T) {
 		t.Errorf("the fork is recorded released %v and proved %v, want both", res.Released, res.Unique.proved())
 	}
 
+	// AFTER ITS PROOF, BEFORE ITS RELEASE: no device a fork's golden identity could see.
 	mu.Lock()
-	attached := patchedRelease
+	early, attached, sawProof, sawRelease := patchedProof, patchedRelease, proofSeen, releaseSaw
 	mu.Unlock()
+
+	if !sawProof || !sawRelease {
+		t.Fatalf("the guest was seen proving %v and released %v, want both", sawProof, sawRelease)
+	}
+
+	if early {
+		t.Error("the fork's cache was attached before it proved itself unique")
+	}
 
 	if !attached {
 		t.Error("the fork's cache was not attached by the time its release was written")
@@ -328,7 +360,7 @@ func TestOnlyAForkNeverReleasedMayStartCold(t *testing.T) {
 				// THE FIRST APPLICATION, HELD, IS IN FORCE; the second, which opens it, is not.
 				w.onInside = func(string) { w.shortInside = "inet billet_ws input" }
 			},
-			says: "open", event: "released " + theInstance, begun: true, want: false,
+			says: "open " + theInstance + "'s namespace", event: "released " + theInstance, begun: true, want: false,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -512,6 +544,10 @@ func TestARunnersForkIsRefusedWhatItCannotUse(t *testing.T) {
 		"an endpoint with no port": {change: func(_ *testing.T, _ *harness, s *provider.Spec) {
 			s.CacheEndpoint = "http://172.31.0.1"
 		}, says: "not an http origin with a port"},
+		"a tier with registry mirrors": {change: func(_ *testing.T, _ *harness, s *provider.Spec) {
+			s.RegistryMirrors = config.RegistryMirrors{DockerIO: "https://mirror.example",
+				GHCRIO: "https://mirror.example:5001", QuayIO: "https://mirror.example:5002"}
+		}, says: "names registry mirrors"},
 		"an endpoint on a name": {change: func(_ *testing.T, h *harness, s *provider.Spec) {
 			s.CacheEndpoint = fmt.Sprintf("http://gateway:%d", h.p.guestService.Port())
 		}, says: "names no address"},
@@ -659,5 +695,199 @@ func TestARunnersForkIsNoWorkspacesOwn(t *testing.T) {
 
 	if err := h.p.ownedByWorkspace(theInstance, theWorkspaceID); !errors.Is(err, errNotThisWorkspace) {
 		t.Errorf("a workspace's launch over a runner's fork = %v, want it refused", err)
+	}
+}
+
+// THE NEVER-RELEASED JUDGEMENT SEES WHAT IS ON THE HOST, under the lease's lock: only a
+// failure whose release never began, with no jail of the lease under any executable's
+// directory and no cgroup at its jail's path, is marked; a lock it cannot take, a refusal
+// naming a jail, or anything found says nothing.
+func TestTheNeverReleasedJudgementSeesWhatIsOnTheHost(t *testing.T) {
+	t.Parallel()
+
+	failed := errors.New("the restore failed")
+
+	for name, tc := range map[string]struct {
+		arrange func(*testing.T, *harness) func()
+		err     error
+		held    bool
+		want    bool
+	}{
+		"nothing of it on the host":      {err: failed, want: true},
+		"nothing of it, the lock held":   {err: failed, held: true, want: true},
+		"a release begun":                {err: errors.Join(errReleaseBegun, failed)},
+		"a refusal that names a jail":    {err: fmt.Errorf("%w: claimed", ErrJailExists)},
+		"its jail under another version": {err: failed, arrange: jailUnder("firecracker-v0.0.1")},
+		"its jail under this version":    {err: failed, arrange: jailUnder("")},
+		"a cgroup at its path": {err: failed, arrange: func(_ *testing.T, h *harness) func() {
+			h.mu.Lock()
+			h.cgroups[theInstance] = &fakeCgroup{populated: true}
+			h.mu.Unlock()
+
+			return func() {}
+		}},
+		"a cgroup that cannot be read": {err: failed, arrange: func(_ *testing.T, h *harness) func() {
+			h.mu.Lock()
+			h.cgroups[theInstance] = &fakeCgroup{readErr: errors.New("EACCES")}
+			h.mu.Unlock()
+
+			return func() {}
+		}},
+		"a lock someone else holds": {err: failed, arrange: func(t *testing.T, h *harness) func() {
+			t.Helper()
+
+			unlock, err := h.p.lockLease(t.Context(), theInstance)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			return unlock
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+
+			h.mu.Lock()
+			if h.cgroups == nil {
+				h.cgroups = map[string]*fakeCgroup{}
+			}
+			h.mu.Unlock()
+
+			if tc.arrange != nil {
+				defer tc.arrange(t, h)()
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+
+			err := h.p.neverReleased(ctx, theInstance, tc.held, tc.err)
+
+			if got := errors.Is(err, provider.ErrNeverReleased); got != tc.want {
+				t.Errorf("neverReleased = %v: marked %v, want %v", err, got, tc.want)
+			}
+
+			if !errors.Is(err, tc.err) {
+				t.Errorf("neverReleased = %v, which lost %v", err, tc.err)
+			}
+		})
+	}
+}
+
+// A RESTORE REFUSED BEFORE ANYTHING IS CLAIMED, BESIDE A LIVE JAIL OF ITS LEASE, SAYS
+// NOTHING: the jail is an earlier fork's, which may be running the job.
+func TestARestoreRefusalBesideALiveJailSaysNothing(t *testing.T) {
+	t.Parallel()
+
+	h, _, _ := workspaceHarness(t)
+	want := publishWorkspaceGolden(t, h)
+	h.p.guestService = echoService(t)
+
+	defer jailUnder("firecracker-v0.0.1")(t, h)()
+
+	spec := aRunnerForkSpec(t, h.p.guestService)
+	spec.Trust = provider.TrustUntrusted
+
+	_, err := restoreWorkspace(t, h, spec, want)
+	if err == nil || !strings.Contains(err.Error(), "only trusted work") {
+		t.Fatalf("Restore = %v, want it refused for its trust", err)
+	}
+
+	if errors.Is(err, provider.ErrNeverReleased) {
+		t.Errorf("a refusal beside a live jail of its lease was said never released: %v", err)
+	}
+}
+
+// jailUnder makes a jail directory of the lease under the chroot base's executable directory
+// exec, this provider's own when empty.
+func jailUnder(exec string) func(*testing.T, *harness) func() {
+	return func(t *testing.T, h *harness) func() {
+		t.Helper()
+
+		j := h.p.jailFor(theInstance)
+		if exec != "" {
+			j = jail{base: h.p.cfg.ChrootBase, execName: exec, id: theInstance}
+		}
+
+		if err := os.MkdirAll(j.dir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		return func() {}
+	}
+}
+
+// flakyListener refuses its first Accept as a descriptor limit would, then accepts.
+type flakyListener struct {
+	net.Listener
+	mu    sync.Mutex
+	fails int
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	fail := l.fails > 0
+	if fail {
+		l.fails--
+	}
+	l.mu.Unlock()
+
+	if fail {
+		return nil, syscall.EMFILE
+	}
+
+	return l.Listener.Accept()
+}
+
+// A FORWARDER WHOSE ACCEPT IS REFUSED ASKS AGAIN, and carries the next connection: only its
+// close ends it.
+func TestAForwarderOutlivesARefusedAccept(t *testing.T) {
+	t.Parallel()
+
+	service := echoService(t)
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	flaky := &flakyListener{Listener: ln, fails: 2}
+	ctx, cancel := context.WithCancel(t.Context())
+	f := &forwarder{ln: flaky, to: service, log: slog.New(slog.DiscardHandler), cancel: cancel}
+
+	f.wg.Add(1)
+
+	go f.serve(ctx)
+
+	t.Cleanup(f.close)
+
+	c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := io.WriteString(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != "ping" {
+		t.Fatalf("after two refused accepts the forwarder answered %q, %v, want the service's echo", got, err)
+	}
+
+	flaky.mu.Lock()
+	left := flaky.fails
+	flaky.mu.Unlock()
+
+	if left != 0 {
+		t.Errorf("the forwarder carried a connection with %d refusals still to come", left)
 	}
 }

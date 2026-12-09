@@ -31,6 +31,41 @@ func runnerFork(spec provider.Spec, snapshot string) bool {
 	return snapshot != "" && spec.Workload == provider.WorkloadJob && spec.Forked
 }
 
+// neverReleased answers err marked provider.ErrNeverReleased when a runner's fork that
+// failed is proved never released and gone, so its job may start cold, and err as it is
+// otherwise. Both proofs, under the lease's lock (taken here unless the caller holds it):
+//   - its release never began, nor did its guest say it was released (errReleaseBegun);
+//   - nothing of the lease is on this host: no jail of its name under any of Firecracker's
+//     executables' directories (findJail, as the lifecycle's reservation looks) and no
+//     cgroup at its jail's path, where a VMM would be.
+//
+// ANYTHING ELSE IS SOMEONE'S, AND SAYS NOTHING: a jail found elsewhere, a refusal naming
+// one (ErrJailExists), a lock that could not be taken, or a look that could not tell.
+func (p *Provider) neverReleased(ctx context.Context, name string, held bool, err error) error {
+	if err == nil || errors.Is(err, errReleaseBegun) || errors.Is(err, provider.ErrNeverReleased) ||
+		errors.Is(err, ErrJailExists) {
+		return err
+	}
+
+	if !held {
+		unlock, lockErr := p.lockLease(ctx, name)
+		if lockErr != nil {
+			return err
+		}
+		defer unlock()
+	}
+
+	if _, found, findErr := p.findJail(name); findErr != nil || found {
+		return err
+	}
+
+	if state, stateErr := p.cgroupStateFn(p.jailFor(name)); stateErr != nil || state != cgroupAbsent {
+		return err
+	}
+
+	return fmt.Errorf("%w: %w", provider.ErrNeverReleased, err)
+}
+
 // forwardDialTimeout bounds the forwarder's connection to the node's guest service.
 const forwardDialTimeout = 5 * time.Second
 
@@ -48,6 +83,12 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 	case !spec.Egress.Listed():
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier has no network allowlist, and a runner's fork "+
 			"runs only where its egress is a list", spec.Name)
+	case !spec.RegistryMirrors.Empty():
+		// A MIRROR ON THE SITE'S OWN NETWORK, which a runner on the bridge reaches, is one the
+		// host's rules around a namespace refuse: a fork would pull what its cold runner pulls
+		// from its mirror from wherever its list allows instead, or fail to.
+		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier names registry mirrors, which a runner's "+
+			"fork does not reach from its namespace yet", spec.Name)
 	case !p.pool.IsValid():
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and this node has no "+
 			"node.firecracker.workspace_network to give its veth an address in", spec.Name)
@@ -241,11 +282,21 @@ func (f *forwarder) serve(ctx context.Context) {
 
 	wait := 5 * time.Millisecond
 
+	var said time.Time
+
 	for {
 		c, err := f.ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
 				return
+			}
+
+			// SAID AT ITS FIRST REFUSAL AND ONCE A MINUTE WHILE IT LASTS, so a job without its
+			// caches is visible without a line a second.
+			if time.Since(said) >= time.Minute {
+				said = time.Now()
+
+				f.log.Warn("a runner's fork's forwarder could not take a connection, and asks again", "error", err)
 			}
 
 			timer := time.NewTimer(wait)

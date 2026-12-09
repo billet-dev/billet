@@ -926,9 +926,9 @@ func (p *Provider) Restore(
 	ctx context.Context, spec provider.Spec, snapshot string, want provider.SnapshotEvidence,
 ) (*Instance, error) {
 	if err := refuseRestore(spec, snapshot); err != nil {
-		// NOTHING IS CLAIMED YET: a runner's fork refused here was never released (#939).
+		// A RUNNER'S FORK REFUSED HERE made nothing, and is judged as every other's (#939).
 		if spec.Forked && spec.Workload == provider.WorkloadJob {
-			return nil, fmt.Errorf("%w: %w", provider.ErrNeverReleased, err)
+			return nil, p.neverReleased(ctx, spec.Name, false, err)
 		}
 
 		return nil, err
@@ -987,29 +987,15 @@ func (p *Provider) start(
 	// A RESTORE LOADS A GUEST, a golden's or a suspension's, rather than boot one.
 	restored := snapshot != "" || resume != nil
 
-	// A RUNNER'S FORK THAT FAILED IS NEVER RELEASED (#939), so its job may start cold, only
-	// on two proofs: its release never began (nor did the guest say it was released), and no
-	// jail of its name is on this host, so nothing of it runs. A jail that cannot be told
-	// absent, or a lock this call could not take, is someone's, and says nothing.
+	// A RUNNER'S FORK THAT FAILED IS JUDGED NEVER RELEASED, OR NOT (#939, neverReleased),
+	// under the lease's lock: a refusal before this call takes it takes it to be judged, and
+	// a lock this call could not take says nothing.
 	forked := runnerFork(spec, snapshot)
 	locked, lockRefused := false, false
 
-	neverReleased := func(e error) error {
-		if e == nil || !forked || errors.Is(e, errReleaseBegun) || errors.Is(e, provider.ErrNeverReleased) {
-			return e
-		}
-
-		if _, statErr := os.Lstat(p.jailFor(spec.Name).dir()); !errors.Is(statErr, os.ErrNotExist) {
-			return e
-		}
-
-		return fmt.Errorf("%w: %w", provider.ErrNeverReleased, e)
-	}
-
-	// A REFUSAL BEFORE THE LEASE'S LOCK; one after is judged under it, below.
 	defer func() {
-		if !locked && !lockRefused {
-			err = neverReleased(err)
+		if forked && !locked && !lockRefused {
+			err = p.neverReleased(ctx, spec.Name, false, err)
 		}
 	}()
 
@@ -1108,7 +1094,11 @@ func (p *Provider) start(
 	// lease's can be made between the look and the answer.
 	locked = true
 
-	defer func() { err = neverReleased(err) }()
+	defer func() {
+		if forked {
+			err = p.neverReleased(ctx, spec.Name, true, err)
+		}
+	}()
 
 	lockWait := time.Since(started)
 
