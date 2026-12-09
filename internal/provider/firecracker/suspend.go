@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -196,6 +197,13 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		return provider.GenerationEvidence{}, err
 	}
 
+	// ITS ROOM HELD UNTIL ITS CAPTURE RETURNS, beside every other suspension's and resume's (#1687).
+	release, err := p.reserveRoom(shape.Memory)
+	if err != nil {
+		return provider.GenerationEvidence{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
+	}
+	defer release()
+
 	guest, err := p.jailKernelDigest(j)
 	if err != nil {
 		return provider.GenerationEvidence{}, err
@@ -228,7 +236,7 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 	}
 
 	res.Suspend = &suspendRecord{Workspace: workspace, Generation: req.Generation, Phase: suspendBegun,
-		Generations: p.generationsDir}
+		Generations: p.generationsDir, Unasked: true}
 
 	if err := p.writeResources(j, res); err != nil {
 		err = fmt.Errorf("firecracker: record %s's suspension: %w", req.Instance, err)
@@ -256,7 +264,7 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 // admitSuspend refuses, before the guest is touched, a jail no suspension of billet's may
 // capture: a workspace's VMM not proved unique and released, whose barrier is older than
 // the one that suspends, with no checkout, whose root is not where its record says, or a host
-// without the scratch's tools or the room for it and the sealed files.
+// without the scratch's tools. Its room is held after (reserveRoom).
 func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, instance string) (guestShape, error) {
 	switch {
 	case !res.Unique.proved() || !res.Released:
@@ -326,46 +334,84 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 		return guestShape{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
 	}
 
-	if err := p.roomToSuspend(shape.Memory); err != nil {
-		return guestShape{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
-	}
-
 	return shape, nil
 }
 
-// roomToSuspend refuses a host without room for a guest of memory bytes' scratch and its
-// sealed files, together when they share a filesystem: the plaintext and its sealed copy
-// both exist until the scratch is removed.
-func (p *Provider) roomToSuspend(memory int64) error {
-	scratch := scratchSize(memory)
-	sealed := memory + maxCapturedState + scratchSlack
+// roomReserved is the room the suspensions and resumes a process carries now hold, in its scratch
+// directory and its generations directory: each is admitted against what the filesystems have free
+// less what the others hold, so two at once never together need more than there is (#1687). Held
+// for a suspension's capture and a resume's start; once either returns, what it wrote is what
+// statfs reads.
+type roomReserved struct {
+	mu              sync.Mutex
+	scratch, sealed int64
+}
 
+// reserveRoom refuses a host without room for a guest of memory bytes' scratch and its sealed
+// files beside what every other suspension in flight holds, together when they share a
+// filesystem: the plaintext and its sealed copy both exist until the scratch is removed. It
+// answers the release of what it holds, which its caller calls once the suspension returns.
+func (p *Provider) reserveRoom(memory int64) (func(), error) {
+	return p.reserve("a suspension", memory, scratchSize(memory), memory+maxCapturedState+scratchSlack)
+}
+
+// reserve holds scratch bytes in the scratch directory and sealed bytes in the generations
+// directory for what, of a guest of memory bytes, beside what every other in flight holds.
+func (p *Provider) reserve(what string, memory, scratch, sealed int64) (func(), error) {
 	for _, dir := range []string{p.scratchDir, p.generationsDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("firecracker: make %s: %w", dir, err)
+			return nil, fmt.Errorf("firecracker: make %s: %w", dir, err)
 		}
 	}
 
+	r := &p.suspendRoom
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	scratchFree, scratchDev, err := p.freeBytes(p.scratchDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	sealedFree, sealedDev, err := p.freeBytes(p.generationsDir)
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	// WHAT THE OTHERS HOLD IS NOT FREE, wherever it lands.
+	held := func(free uint64, by int64) uint64 {
+		if uint64(by) >= free {
+			return 0
+		}
+
+		return free - uint64(by)
 	}
 
 	switch {
-	case scratchDev == sealedDev && scratchFree < uint64(scratch+sealed):
-		return fmt.Errorf("firecracker: %s has %d bytes free, and a suspension of %d bytes of memory needs %d there "+
-			"for its scratch and its sealed files", p.scratchDir, scratchFree, memory, scratch+sealed)
-	case scratchDev != sealedDev && (scratchFree < uint64(scratch) || sealedFree < uint64(sealed)):
-		return fmt.Errorf("firecracker: a suspension of %d bytes of memory needs %d free in %s and %d in %s, and "+
-			"they have %d and %d", memory, scratch, p.scratchDir, sealed, p.generationsDir, scratchFree, sealedFree)
+	case scratchDev == sealedDev && held(scratchFree, r.scratch+r.sealed) < uint64(scratch+sealed):
+		return nil, fmt.Errorf("firecracker: %s has %d bytes free, %d of them held by suspensions and resumes in "+
+			"flight, and %s of %d bytes of memory needs %d there for its scratch and its sealed files", p.scratchDir,
+			scratchFree, r.scratch+r.sealed, what, memory, scratch+sealed)
+	case scratchDev != sealedDev && (held(scratchFree, r.scratch) < uint64(scratch) ||
+		held(sealedFree, r.sealed) < uint64(sealed)):
+		return nil, fmt.Errorf("firecracker: %s of %d bytes of memory needs %d free in %s and %d in %s, and they have "+
+			"%d and %d, of which suspensions and resumes in flight hold %d and %d", what, memory, scratch, p.scratchDir,
+			sealed, p.generationsDir, scratchFree, sealedFree, r.scratch, r.sealed)
 	}
 
-	return nil
+	r.scratch, r.sealed = r.scratch+scratch, r.sealed+sealed
+
+	var once sync.Once
+
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+
+			r.scratch, r.sealed = r.scratch-scratch, r.sealed-sealed
+		})
+	}, nil
 }
 
 // capture514 is a suspension's capture, its jail recording it begun: the guest's barrier, the
@@ -394,7 +440,15 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 
 	// THE GUEST SETTLES ITS HOME AND FREEZES ITSELF, and answers suspended or refuses; a refusal
 	// is undone like every other step.
+	// ITS BARRIER RECORDED ASKED ONCE ITS GUEST'S SERVICE IS REACHED, before a byte of the request is
+	// written (#1687): one never reached holds nothing an undo should ask it to let go of.
 	report, err := p.askBarrier(ctx, j, res, func(stream io.ReadWriter) (guestcheckout.Report, error) {
+		res.Suspend.Unasked = false
+
+		if err := p.writeResources(j, res); err != nil {
+			return guestcheckout.Report{}, fmt.Errorf("record its barrier asked: %w", err)
+		}
+
 		return guestcheckout.Suspend(stream, req.Generation, req.EndHolders)
 	}, guestcheckout.SuspendBound)
 	if err != nil {
@@ -508,7 +562,7 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 	// resume's jail must hold again by the same paths.
 	host.DriveSlots = provider.MaxVolumes
 
-	if host.StateDigest, host.MemoryDigest, err = p.sealCapture(ctx, res, pid, workspace, req.Generation,
+	if host.StateDigest, host.MemoryDigest, err = p.sealCapture(ctx, res, pid, vmmIdentityOf(j), workspace, req.Generation,
 		shape.Memory, req.Sealer); err != nil {
 		return abort(err)
 	}
@@ -665,21 +719,29 @@ func (p *Provider) mountScratchForCapture(ctx context.Context, j jail, res *reso
 		return fmt.Errorf("make the scratch's mount point in the jail: %w", err)
 	}
 
-	if err := p.mountInVMM(pid, p.scratchDevice(s), "/"+scratchMount, res.UID, res.GID); err != nil {
+	is := vmmIdentityOf(j)
+
+	if err := p.mountInVMM(pid, is, p.scratchDevice(s), "/"+scratchMount, res.UID, res.GID); err != nil {
 		return fmt.Errorf("mount the scratch inside the VMM's namespace: %w", err)
 	}
 
+	root, done, err := p.vmmRoot(pid, is)
+	if err != nil {
+		return fmt.Errorf("open the VMM's view of its chroot: %w", err)
+	}
+	defer done()
+
 	// PROVED THE SCRATCH, as the VMM sees it, before it writes there: anything else under that name
 	// would take the guest's memory in the clear.
-	return p.scratchMounted(p.vmmRoot(pid), "/"+scratchMount, p.scratchDevice(s))
+	return p.scratchMounted(root, "/"+scratchMount, p.scratchDevice(s))
 }
 
 // sealCapture reads the VMM's capture through its own view of its chroot, each file proved
 // one its account wrote and no larger than the guest holds, and seals it through sealer into
 // the generation's directory, each sealed file written whole and durably. It answers the
 // digests of the sealed files as written.
-func (p *Provider) sealCapture(ctx context.Context, res resources, pid int, workspace, generation string,
-	memory int64, sealer provider.GenerationSealer,
+func (p *Provider) sealCapture(ctx context.Context, res resources, pid int, is vmmIdentity, workspace,
+	generation string, memory int64, sealer provider.GenerationSealer,
 ) (string, string, error) {
 	dir, err := p.generationDir(workspace, generation)
 	if err != nil {
@@ -691,11 +753,17 @@ func (p *Provider) sealCapture(ctx context.Context, res resources, pid int, work
 		return "", "", errors.New("the jail records no scratch to read the capture from")
 	}
 
-	if err := p.scratchMounted(p.vmmRoot(pid), "/"+scratchMount, p.scratchDevice(*res.Scratch)); err != nil {
+	view, done, err := p.vmmRoot(pid, is)
+	if err != nil {
+		return "", "", fmt.Errorf("open the VMM's view of its chroot: %w", err)
+	}
+	defer done()
+
+	if err := p.scratchMounted(view, "/"+scratchMount, p.scratchDevice(*res.Scratch)); err != nil {
 		return "", "", err
 	}
 
-	root, err := unix.Open(filepath.Join(p.vmmRoot(pid), scratchMount),
+	root, err := unix.Open(filepath.Join(view, scratchMount),
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return "", "", fmt.Errorf("open the scratch through the VMM's view: %w", err)
@@ -887,7 +955,7 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 			}
 
 			if !ended && pidErr == nil && pid > 0 {
-				if err := p.unmountInVMM(pid, "/"+scratchMount); err != nil {
+				if err := p.unmountInVMM(pid, vmmIdentityOf(j), "/"+scratchMount); err != nil {
 					undo = append(undo, fmt.Errorf("unmount the scratch inside the VMM: %w", err))
 				}
 			}
@@ -936,7 +1004,11 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 		undo = append(undo, resumeErr)
 	}
 
-	if !ended && resumeErr == nil {
+	// A BARRIER NEVER ASKED IS NEVER LET GO OF (#1687): its guest holds none, and a service not
+	// listening yet would keep the undo could-not-tell until it did.
+	asked := res.Suspend == nil || !res.Suspend.Unasked
+
+	if !ended && resumeErr == nil && asked {
 		report, err := p.askBarrier(ctx, j, res, func(stream io.ReadWriter) (guestcheckout.Report, error) {
 			return guestcheckout.Unsuspend(stream, generation, time.Now())
 		}, guestcheckout.WakeBound)
