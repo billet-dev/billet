@@ -63,10 +63,11 @@ var rbdQuietVerbs = map[string]bool{
 var rbdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // rbdLockImages are the store's lock images, the only names billet gives that begin with
-// a dot (internal/store/ceph's LockImageName and GenerationLockName, which a test holds
-// these to): read as an image's own name and nothing else, never a pool's or a
-// snapshot's, so every run that takes a lock is read whole (#1664).
-var rbdLockImages = []string{".publish-lock", ".golden-generation-lock"}
+// a dot (internal/store/ceph's LockImageName, GenerationLockName and cacheIndexName, which
+// a test holds these to by reading the store's own constants): read as an image's own name
+// and nothing else, never a pool's or a snapshot's, so every run that takes a lock is read
+// whole (#1664).
+var rbdLockImages = []string{".publish-lock", ".golden-generation-lock", ".cache-index"}
 
 // parseRBDCall reads one call's arguments, as the wrapper recorded them.
 func parseRBDCall(args []string) rbdCall {
@@ -139,7 +140,7 @@ func parseRBDCall(args []string) rbdCall {
 
 		lockImage := !hasSnap && slices.Contains(rbdLockImages, parts[1])
 
-		if !rbdName.MatchString(parts[0]) || !rbdName.MatchString(parts[1]) && !lockImage {
+		if !rbdName.MatchString(parts[0]) || (!rbdName.MatchString(parts[1]) && !lockImage) {
 			return "", false
 		}
 

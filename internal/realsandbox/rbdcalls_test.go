@@ -1,7 +1,12 @@
 package realsandbox
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,8 +37,10 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 		{"the store's generation lock", with("create", "images/.golden-generation-lock", "--size", "1",
 			"--image-feature", "layering"),
 			rbdCall{understood: true, created: "images/.golden-generation-lock", conf: conf, identity: id}},
-		{"the store's publish lock", with("create", "cache/.publish-lock", "--size", "1", "--image-feature", "layering"),
-			rbdCall{understood: true, created: "cache/.publish-lock", conf: conf, identity: id}},
+		{"the store's publish lock", with("create", "images/.publish-lock", "--size", "1", "--image-feature", "layering"),
+			rbdCall{understood: true, created: "images/.publish-lock", conf: conf, identity: id}},
+		{"the store's cache index", with("create", "cache/.cache-index", "--size", "1", "--image-feature", "layering"),
+			rbdCall{understood: true, created: "cache/.cache-index", conf: conf, identity: id}},
 		{"create by -p", with("-p", "images", "create", "g2", "--size", "1", "--object-size", "4M"),
 			rbdCall{understood: true, created: "images/g2", conf: conf, identity: id}},
 		{"import", with("import", "--image-feature", "layering", "-", "cache/golden-x"),
@@ -125,7 +132,8 @@ func TestEveryShapeTheStoreGivesIsRead(t *testing.T) {
 		"image-meta remove cache/i key",
 		"create cache/i --size 64M --image-feature layering,exclusive-lock,object-map,fast-diff",
 		"create cache/lock --size 1",
-		"create cache/.publish-lock --size 1 --image-feature layering",
+		"create images/.publish-lock --size 1 --image-feature layering",
+		"create cache/.cache-index --size 1 --image-feature layering",
 		"create images/.golden-generation-lock --size 1 --image-feature layering",
 		"lock add images/.golden-generation-lock cookie",
 		"-p images create g --size 100M --object-size 4M",
@@ -225,12 +233,61 @@ func TestARecordedIntentIsReadOnlyWhole(t *testing.T) {
 	}
 }
 
-// THE LOCK IMAGES READ ARE THE STORE'S, by its own names: a lock the store renamed would
-// be read as no image billet gives, and every run that takes it refused whole (#1664).
+// THE LOCK IMAGES READ ARE THE STORE'S, EVERY ONE: each constant internal/store/ceph's own
+// source declares whose value begins with a dot is a lock image's name, and the list is
+// exactly those, so a lock the store adds or renames fails here rather than refusing every
+// teardown of a run that takes it (#1664, where .cache-index was first left out).
 func TestTheLockImagesReadAreTheStores(t *testing.T) {
 	t.Parallel()
 
-	if want := []string{ceph.LockImageName, ceph.GenerationLockName}; !slices.Equal(rbdLockImages, want) {
-		t.Fatalf("realsandbox reads the lock images %q, and the store names %q", rbdLockImages, want)
+	files, err := filepath.Glob(filepath.Join("..", "store", "ceph", "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("list the store's source: %d files, %v", len(files), err)
+	}
+
+	var declared []string
+
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+
+				for _, value := range vs.Values {
+					lit, ok := value.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+
+					if v, err := strconv.Unquote(lit.Value); err == nil && strings.HasPrefix(v, ".") {
+						declared = append(declared, v)
+					}
+				}
+			}
+		}
+	}
+
+	slices.Sort(declared)
+
+	read := slices.Sorted(slices.Values(rbdLockImages))
+	if !slices.Equal(read, declared) || !slices.Contains(declared, ceph.LockImageName) ||
+		!slices.Contains(declared, ceph.GenerationLockName) {
+		t.Fatalf("realsandbox reads the lock images %q, and the store declares %q", read, declared)
 	}
 }

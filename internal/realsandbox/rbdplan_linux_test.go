@@ -294,7 +294,8 @@ func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
 // image on its first use and answers an error for one already there, so every run on a
 // cluster that holds them asks a create no other image is named like, and a plan that
 // could not read it refused every unmap. Read through the parser as the records are, the
-// run's own clone is unmapped and the lock images, which nothing maps, are not.
+// run's own clone, which took the cache index's lock, is unmapped and the lock images,
+// which nothing maps, are not.
 func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
 	t.Parallel()
 
@@ -307,8 +308,9 @@ func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
 		call("call.01", 1, "create", "testimages/.golden-generation-lock", "--size", "1", "--image-feature", "layering"),
 		call("call.02", 0, "lock", "add", "testimages/.golden-generation-lock", "cookie"),
 		call("call.03", 0, "create", "testcache/.publish-lock", "--size", "1", "--image-feature", "layering"),
-		call("call.04", 0, "clone", "testimages/g@1", "testcache/billet-l1"),
-		call("call.05", 0, "device", "map", "testcache/billet-l1"),
+		call("call.04", 1, "create", "testcache/.cache-index", "--size", "1", "--image-feature", "layering"),
+		call("call.05", 0, "clone", "testimages/g@1", "testcache/billet-l1"),
+		call("call.06", 0, "device", "map", "testcache/billet-l1"),
 	})
 
 	if plan.refused != "" {
