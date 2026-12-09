@@ -41,7 +41,6 @@ func TestARealLoopFromAnEndedNamespaceIsFoundByItsBackingDevice(t *testing.T) {
 	}
 
 	loop := strings.TrimPrefix(strings.TrimSpace(string(out)), "/dev/")
-	t.Cleanup(func() { cleanup(t, "losetup", "-d", "/dev/"+loop) })
 
 	pool, err := New("billet-test-pool", "/dev/null", "/dev/zero", execRunner)
 	if err != nil {
@@ -52,6 +51,14 @@ func TestARealLoopFromAnEndedNamespaceIsFoundByItsBackingDevice(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("the device's number: %v, %v", ok, err)
 	}
+
+	// ONLY WHILE IT IS STILL THIS TEST'S: a number freed by the detach below may be another
+	// session's loop by the time the cleanup runs, on a shared host.
+	t.Cleanup(func() {
+		if backing, bound, err := kernelLoopBacking(loop); err == nil && bound && backing == dev {
+			cleanup(t, "losetup", "-d", "/dev/"+loop)
+		}
+	})
 
 	backing, err := pool.readSys(loop, "backing_file")
 	if err != nil {

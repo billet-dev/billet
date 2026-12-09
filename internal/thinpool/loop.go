@@ -32,6 +32,11 @@ import (
 // until the last close lets the loop go.
 var ErrLoopHeld = errors.New("thinpool: a loop device over the volume is still held open")
 
+// errLoopSettling is a loop the kernel is tearing down (its last close, or its deletion),
+// which an open refuses with ENXIO: what it was over cannot be read until it is gone, so it is
+// waited out, and past the wait it is could-not-tell, never none.
+var errLoopSettling = errors.New("thinpool: a loop device is being torn down")
+
 // WithSysBlock answers the pool reading the kernel's block devices under dir rather than
 // /sys/block, as a test's host stands in for the kernel's.
 func (p *Pool) WithSysBlock(dir string) *Pool {
@@ -144,7 +149,7 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 		return err
 	}
 
-	loops, err := p.loopsOver(dev)
+	loops, _, err := p.loopsOver(dev)
 	if err != nil {
 		return err
 	}
@@ -161,7 +166,7 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 	// teardown is asynchronous: measured on kernel 7.0 on 2026-12-08, a loop read as still
 	// attached right after its last close), so the listing is read again for at most
 	// openSettle, as closed waits for an open count.
-	left, err := p.loopsLeft(ctx, dev)
+	left, settling, err := p.loopsLeft(ctx, dev)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
@@ -170,17 +175,24 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 		errs = append(errs, fmt.Errorf("%w: %s over %s", ErrLoopHeld, strings.Join(left, ", "), name))
 	}
 
+	// A LOOP STILL BEING TORN DOWN past the wait may be this volume's: could-not-tell, never none.
+	if len(settling) > 0 {
+		errs = append(errs, fmt.Errorf("%w: %s, so whether a loop is still over %s cannot be told",
+			errLoopSettling, strings.Join(settling, ", "), name))
+	}
+
 	return errors.Join(errs...)
 }
 
-// loopsLeft is loopsOver read until it lists none or openSettle has passed, every openPoll.
-func (p *Pool) loopsLeft(ctx context.Context, dev string) ([]string, error) {
+// loopsLeft is loopsOver read until it lists no loop over dev and none being torn down, or
+// openSettle has passed, every openPoll.
+func (p *Pool) loopsLeft(ctx context.Context, dev string) ([]string, []string, error) {
 	deadline := time.Now().Add(openSettle)
 
 	for {
-		left, err := p.loopsOver(dev)
-		if err != nil || len(left) == 0 || time.Now().After(deadline) {
-			return left, err
+		left, settling, err := p.loopsOver(dev)
+		if err != nil || len(left)+len(settling) == 0 || time.Now().After(deadline) {
+			return left, settling, err
 		}
 
 		timer := time.NewTimer(openPoll)
@@ -188,7 +200,7 @@ func (p *Pool) loopsLeft(ctx context.Context, dev string) ([]string, error) {
 		case <-ctx.Done():
 			timer.Stop()
 
-			return nil, fmt.Errorf("thinpool: read whether a loop is still over the volume: %w", ctx.Err())
+			return nil, nil, fmt.Errorf("thinpool: read whether a loop is still over the volume: %w", ctx.Err())
 		case <-timer.C:
 		}
 	}
@@ -217,34 +229,65 @@ func (p *Pool) devOf(ctx context.Context, name string) (string, bool, error) {
 }
 
 // loopsOver lists the loop devices whose backing is the device dev (`MAJOR:MINOR`), from the
-// kernel's block devices and each loop's status; a loop with no backing (detached) is none.
-// Any read but a loop gone meanwhile is an error.
-func (p *Pool) loopsOver(dev string) ([]string, error) {
+// kernel's block devices and each loop's status, and apart those being torn down, which cannot
+// say. A loop with no `loop` group in sysfs is bound to nothing and is not opened at all, so a
+// listing never reads through an unrelated loop's backing it need not; any other read that
+// fails is an error, never none.
+func (p *Pool) loopsOver(dev string) ([]string, []string, error) {
 	entries, err := os.ReadDir(p.sysBlockDir())
 	if err != nil {
-		return nil, fmt.Errorf("thinpool: list the kernel's block devices: %w", err)
+		return nil, nil, fmt.Errorf("thinpool: list the kernel's block devices: %w", err)
 	}
 
-	var over []string
+	var over, settling []string
 
 	for _, e := range entries {
 		if !loopName(e.Name()) {
 			continue
 		}
 
+		bound, err := p.loopBound(e.Name())
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if !bound {
+			continue
+		}
+
 		backing, bound, err := p.backingOf(e.Name())
 
 		switch {
+		case errors.Is(err, errLoopSettling):
+			settling = append(settling, e.Name())
 		case errors.Is(err, os.ErrNotExist):
-			continue
+			// GONE BETWEEN THE TWO READS, or a /dev without it: only the first is none.
+			if stillBound, serr := p.loopBound(e.Name()); serr != nil || stillBound {
+				return nil, nil, errors.Join(err, serr)
+			}
 		case err != nil:
-			return nil, err
+			return nil, nil, err
 		case bound && backing == dev:
 			over = append(over, e.Name())
 		}
 	}
 
-	return over, nil
+	return over, settling, nil
+}
+
+// loopBound answers whether the kernel lists loop as bound: its sysfs `loop` group exists
+// only while it is.
+func (p *Pool) loopBound(loop string) (bool, error) {
+	_, err := os.Stat(filepath.Join(p.sysBlockDir(), loop, "loop"))
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("thinpool: read whether %s is bound: %w", loop, err)
+	}
+
+	return true, nil
 }
 
 // readSys reads loop's attribute attr (/sys/block/<loop>/loop/<attr>), trimmed.

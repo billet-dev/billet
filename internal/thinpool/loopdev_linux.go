@@ -3,6 +3,7 @@
 package thinpool
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -25,6 +26,11 @@ const (
 // number is what names its backing.
 func kernelLoopBacking(loop string) (string, bool, error) {
 	f, err := os.OpenFile("/dev/"+loop, os.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, syscall.ENXIO) {
+		// BEING TORN DOWN: its last close or its deletion refuses an open.
+		return "", false, fmt.Errorf("%w: open %s: %w", errLoopSettling, loop, err)
+	}
+
 	if err != nil {
 		return "", false, fmt.Errorf("thinpool: open %s: %w", loop, err)
 	}
@@ -42,7 +48,7 @@ func kernelLoopBacking(loop string) (string, bool, error) {
 		return "", false, fmt.Errorf("thinpool: read %s's status: %w", loop, errno)
 	}
 
-	rdev := *(*uint64)(unsafe.Pointer(&info[16]))
+	rdev := binary.NativeEndian.Uint64(info[16:24])
 
 	return decodeDev(rdev), true, nil
 }
