@@ -1,10 +1,35 @@
 /* billet's visual system (#519): every colour the app draws with, as a custom property the
-   app's components name (app/src/ui/theme.ts), in a light and a dark set. The dark set applies
-   when the person chose dark, or chose nothing and their system is dark; data-theme on the root
-   is the person's choice, set before the first paint by appearance.js. A file of the app's own,
-   which the app's policy (style-src 'self') admits; nothing here is inline. */
+   app's components name (app/src/ui/theme.ts), in a dark and a light set. DARK BY DEFAULT: the
+   dark set applies unless the person chose light, or chose the system's and their system is
+   light; data-theme on the root is the person's choice, set before the first paint by
+   appearance.js. A file of the app's own, which the app's policy (style-src 'self') admits;
+   nothing here is inline. */
 
 :root {
+  color-scheme: dark;
+  --b-bg: #0f1115;
+  --b-side: #13161b;
+  --b-panel: #171a20;
+  --b-raise: #1a1e25;
+  --b-line: #262b33;
+  --b-line-strong: #363c46;
+  --b-ink: #e8eaee;
+  --b-ink-2: #c4c9d1;
+  --b-mute: #8e96a2;
+  --b-accent: #7f9cff;
+  --b-accent-ink: #0b0d12;
+  --b-accent-soft: #1b2645;
+  --b-ok: #4bc389;
+  --b-ok-soft: #11301f;
+  --b-bad: #f2716d;
+  --b-bad-soft: #3a1817;
+  --b-warn: #e6b24c;
+  --b-warn-soft: #33270e;
+  --b-quiet: #8e96a2;
+  --b-quiet-soft: #1f232a;
+}
+
+:root[data-theme="light"] {
   color-scheme: light;
   --b-bg: #ffffff;
   --b-side: #f4f5f7;
@@ -28,54 +53,30 @@
   --b-quiet-soft: #eceef1;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --b-bg: #0f1115;
-    --b-side: #13161b;
-    --b-panel: #171a20;
-    --b-raise: #1a1e25;
-    --b-line: #262b33;
-    --b-line-strong: #363c46;
-    --b-ink: #e8eaee;
-    --b-ink-2: #c4c9d1;
-    --b-mute: #8e96a2;
-    --b-accent: #7f9cff;
-    --b-accent-ink: #0b0d12;
-    --b-accent-soft: #1b2645;
-    --b-ok: #4bc389;
-    --b-ok-soft: #11301f;
-    --b-bad: #f2716d;
-    --b-bad-soft: #3a1817;
-    --b-warn: #e6b24c;
-    --b-warn-soft: #33270e;
-    --b-quiet: #8e96a2;
-    --b-quiet-soft: #1f232a;
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --b-bg: #ffffff;
+    --b-side: #f4f5f7;
+    --b-panel: #f4f5f7;
+    --b-raise: #ffffff;
+    --b-line: #e1e4e9;
+    --b-line-strong: #c8cdd5;
+    --b-ink: #15171c;
+    --b-ink-2: #3b414b;
+    --b-mute: #676f7b;
+    --b-accent: #2c52d0;
+    --b-accent-ink: #ffffff;
+    --b-accent-soft: #e7ecfb;
+    --b-ok: #1b7a4b;
+    --b-ok-soft: #e2f2e9;
+    --b-bad: #c42d29;
+    --b-bad-soft: #fbe5e4;
+    --b-warn: #a15f00;
+    --b-warn-soft: #fbefdb;
+    --b-quiet: #7a828e;
+    --b-quiet-soft: #eceef1;
   }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --b-bg: #0f1115;
-  --b-side: #13161b;
-  --b-panel: #171a20;
-  --b-raise: #1a1e25;
-  --b-line: #262b33;
-  --b-line-strong: #363c46;
-  --b-ink: #e8eaee;
-  --b-ink-2: #c4c9d1;
-  --b-mute: #8e96a2;
-  --b-accent: #7f9cff;
-  --b-accent-ink: #0b0d12;
-  --b-accent-soft: #1b2645;
-  --b-ok: #4bc389;
-  --b-ok-soft: #11301f;
-  --b-bad: #f2716d;
-  --b-bad-soft: #3a1817;
-  --b-warn: #e6b24c;
-  --b-warn-soft: #33270e;
-  --b-quiet: #8e96a2;
-  --b-quiet-soft: #1f232a;
 }
 
 html,

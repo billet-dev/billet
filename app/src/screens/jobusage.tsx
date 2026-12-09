@@ -20,7 +20,7 @@ import {
   type UsageSeries,
 } from "../jobs/series";
 import { bytesWords, durationWords, when } from "../jobs/words";
-import { Body, colors, Heading, Loading, Refused } from "../ui/kit";
+import { Body, colors, Hint, Loading, Refused } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { radius, space, type } from "../ui/theme";
 
@@ -86,11 +86,14 @@ export function SeriesView({ series, vcpu, memoryBytes, ended = true }: { series
 
   return (
     <View style={styles.charts}>
-      <Body muted>
-        {`Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${series.samples} points kept`}
-        {thinned ? `, drawn as ${points.length}, each about ${stretch} with every total kept.` : "."}
-        {unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}
-      </Body>
+      <View style={styles.summary}>
+        <Text style={styles.summaryText}>
+          {[`every ${spanWords(series.interval_ms, durationWords)}`, spanWords(span, durationWords), `${series.samples} points`].join("  ·  ")}
+        </Text>
+        <Hint about="these charts">
+          {`Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${series.samples} points kept${thinned ? `, drawn as ${points.length}, each about ${stretch} with every total kept` : ""}.${unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}`}
+        </Hint>
+      </View>
 
       <Chart
         title="CPU"
@@ -175,7 +178,9 @@ function Chart({
   if (!shown) {
     return (
       <View style={styles.chart}>
-        <Heading>{title}</Heading>
+        <Text role="heading" aria-level={2} style={styles.title}>
+          {title}
+        </Text>
         <Body muted>Not measured by its host.</Body>
       </View>
     );
@@ -189,7 +194,12 @@ function Chart({
 
   return (
     <View style={styles.chart}>
-      <Heading>{title}</Heading>
+      <View style={styles.titleLine}>
+        <Text role="heading" aria-level={2} style={styles.title}>
+          {title}
+        </Text>
+        {note ? <Hint about={`the ${title.toLowerCase()} chart`}>{note}</Hint> : null}
+      </View>
       <View style={styles.plot}>
         <svg width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
           {unseen.map((u, i) => (
@@ -231,12 +241,16 @@ function Chart({
         })}
         {limit ? <Text style={styles.figure}>{`- - ${limit.name}`}</Text> : null}
       </View>
-      {note ? <Text style={styles.note}>{note}</Text> : null}
+
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  summary: { flexDirection: "row", alignItems: "center", gap: space.s, zIndex: 2 },
+  summaryText: { fontSize: type.small, color: colors.muted, fontFamily: type.mono },
+  titleLine: { flexDirection: "row", alignItems: "center", gap: space.s, zIndex: 1 },
+  title: { fontSize: type.body, fontWeight: "700", color: colors.text },
   charts: { gap: space.l },
   chart: { gap: space.xs },
   plot: { borderWidth: 1, borderColor: colors.line, borderRadius: radius, overflow: "hidden", backgroundColor: colors.raise },

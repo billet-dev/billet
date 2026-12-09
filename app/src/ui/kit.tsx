@@ -151,6 +151,112 @@ export function OutLink({ href, children }: { href: string; children: ReactNode 
   );
 }
 
+// Hint is an explanation kept behind a small mark beside what it explains: shown while the mark is
+// hovered, and pinned open or closed by pressing it (Enter or Space from the keyboard), so it reads
+// on a touch screen and from the keyboard too. Pressing an open hint closes it even while the
+// pointer is still over its mark, so it never stays over the next control; the pointer leaving
+// lets hovering open it again. The mark is a button named for what it explains.
+export function Hint({ about, children, align = "start" }: { about: string; children: string; align?: "start" | "end" }) {
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  // dismissed is a press that closed the hint while hovered, kept until the pointer leaves.
+  const [dismissed, setDismissed] = useState(false);
+  const open = pinned || (hovered && !dismissed);
+
+  return (
+    <View style={styles.hintBox}>
+      <Pressable
+        role="button"
+        aria-label={`About ${about}`}
+        aria-expanded={open}
+        onPress={() => {
+          if (open) {
+            setPinned(false);
+            setDismissed(true);
+          } else {
+            setPinned(true);
+          }
+        }}
+        onHoverIn={() => setHovered(true)}
+        onHoverOut={() => {
+          setHovered(false);
+          setDismissed(false);
+        }}
+        style={StyleSheet.flatten([styles.hintMark, open ? styles.hintMarkOn : null])}
+      >
+        <Text style={styles.hintMarkText}>?</Text>
+      </Pressable>
+      {open ? (
+        <View role="note" style={StyleSheet.flatten([styles.hintPanel, align === "end" ? styles.hintPanelEnd : null])}>
+          <Text style={styles.hintText}>{children}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+// ToolbarField is a compact text field of a toolbar: its name heard, never shown, its placeholder saying
+// what it takes; what was typed is applied when it is submitted or left.
+export function ToolbarField({
+  label,
+  value,
+  onChange,
+  onApply,
+  placeholder,
+  width = 180,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  onApply: () => void;
+  placeholder: string;
+  width?: number;
+}) {
+  return (
+    <TextInput
+      accessibilityLabel={label}
+      value={value}
+      onChangeText={onChange}
+      onSubmitEditing={onApply}
+      onBlur={onApply}
+      placeholder={placeholder}
+      placeholderTextColor={colors.muted}
+      autoCapitalize="none"
+      autoCorrect={false}
+      style={[styles.compactField, { width }]}
+    />
+  );
+}
+
+// Chips are a toolbar's choice of one, applied as it is pressed.
+export function Chips({
+  label,
+  options,
+  chosen,
+  onChoose,
+}: {
+  label: string;
+  options: readonly { value: string; title: string }[];
+  chosen: string;
+  onChoose: (value: string) => void;
+}) {
+  return (
+    <View role="group" aria-label={label} style={styles.chips}>
+      {options.map((o) => (
+        <Pressable
+          key={o.value}
+          role="button"
+          aria-pressed={o.value === chosen}
+          onPress={() => onChoose(o.value)}
+          style={StyleSheet.flatten([styles.chip, o.value === chosen ? styles.chipOn : null])}
+        >
+          <Text style={[styles.chipText, o.value === chosen ? styles.chipTextOn : null]}>{o.title}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 // Input is one labelled text field of a form.
 export function Input({
   label,
@@ -242,6 +348,47 @@ export function Refused({ refusal, retry }: { refusal: Refusal; retry?: () => vo
 }
 
 const styles = StyleSheet.create({
+  hintBox: { position: "relative", alignSelf: "center" },
+  hintMark: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  hintMarkOn: { borderColor: colors.accent },
+  hintMarkText: { fontSize: 10, fontWeight: "700", color: colors.muted, lineHeight: 12 },
+  hintPanel: {
+    position: "absolute",
+    top: 20,
+    left: -8,
+    zIndex: 20,
+    width: 280,
+    padding: space.s,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    borderRadius: radius,
+    backgroundColor: colors.raise,
+  },
+  hintPanelEnd: { left: undefined, right: -8 },
+  hintText: { fontSize: type.small, lineHeight: 17, color: colors.text2 },
+  compactField: {
+    height: 30,
+    paddingHorizontal: space.s,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius,
+    fontSize: 13,
+    color: colors.text,
+    backgroundColor: colors.raise,
+  },
+  chips: { flexDirection: "row", borderWidth: 1, borderColor: colors.line, borderRadius: radius, overflow: "hidden" },
+  chip: { height: 28, paddingHorizontal: 10, justifyContent: "center", backgroundColor: colors.raise },
+  chipOn: { backgroundColor: colors.accentSoft },
+  chipText: { fontSize: 13, fontWeight: "500", color: colors.muted },
+  chipTextOn: { color: colors.accent },
   page: { flex: 1, backgroundColor: colors.page },
   content: { paddingVertical: space.xl, paddingHorizontal: space.xl, alignItems: "center" },
   column: { width: "100%", maxWidth: 1120, gap: space.m },

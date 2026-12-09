@@ -142,16 +142,20 @@ describe("a job's usage tab", () => {
       </View>,
     );
 
-    expect(screen.getByText(/Measured by its host every 1s from .+, over 4s: 4 points kept\./)).toBeTruthy();
-    expect(screen.getByText(/Shaded stretches are ones the host did not see/)).toBeTruthy();
+    expect(screen.getByText("every 1s  ·  4s  ·  4 points")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "About these charts" }));
+    expect(screen.getByText(/Measured by its host every 1s from .+, over 4s: 4 points kept\. Shaded stretches are ones the host did not see/)).toBeTruthy();
     expect(screen.getByText(/used: peak 2\.00 cores, average 1\.25 cores over the time seen$/)).toBeTruthy();
     // MEMORY IS A LEVEL: its highest is a sample's, never a peak.
     expect(screen.getByText(/in use: highest sampled 300\.0 MiB, average .+ over the time seen$/)).toBeTruthy();
     expect(screen.queryByText(/in use: peak/)).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "About the cpu chart" }));
     expect(screen.getByText(/Its cgroup's CPU: its vCPUs and, for a microVM, the VMM's own threads/)).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "About the network chart" }));
     expect(screen.getByText("From the guest's side, as the host counted its interface.")).toBeTruthy();
     expect(screen.getByText("- - 4 vCPU charged")).toBeTruthy();
     expect(screen.getByText("- - 1.0 GiB charged")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "About the disk chart" }));
     expect(screen.getByText(/Written is what the job asked of its devices.+not what reached the drive\./)).toBeTruthy();
     const drawn = parts();
     expect(drawn.filter((d) => d.part === "unseen")).toHaveLength(4);
@@ -179,6 +183,7 @@ describe("a job's usage tab", () => {
         <SeriesView series={aSeries({ samples: 101, points })} vcpu={1} memoryBytes={2 << 30} />
       </View>,
     );
+    await fireEvent.press(screen.getByRole("button", { name: "About these charts" }));
     expect(screen.getByText(/101 points kept, drawn as 11, each about 10s with every total kept\./)).toBeTruthy();
     expect(screen.getByText(/used: highest 10s mean 0\.50 cores, average 0\.50 cores$/)).toBeTruthy();
   });
@@ -254,7 +259,7 @@ describe("a job's usage tab, as its job ends", () => {
     expect(asked).toBe(1);
 
     await rerender(view("2026-12-08T09:05:00Z"));
-    await screen.findByText(/4 points kept/);
+    await screen.findByText(/4 points/);
     expect(asked).toBe(2);
   });
 });
