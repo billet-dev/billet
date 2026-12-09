@@ -50,6 +50,8 @@ func (*listenerTimes) KeptBoughtOutOfTurn(string) {}
 
 func (*listenerTimes) KeptCancelled(string) {}
 
+func (*listenerTimes) StepTook(string, string, time.Duration) {}
+
 func (l *listenerTimes) all() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

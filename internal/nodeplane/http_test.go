@@ -2960,3 +2960,81 @@ func TestQuarantinedLeasesCrossTheWire(t *testing.T) {
 		t.Errorf("the launched set is %v; the two answers have been conflated", open)
 	}
 }
+
+// routeTimes is what a wire told its route observer.
+type routeTimes struct {
+	mu     sync.Mutex
+	routes []string
+}
+
+func (r *routeTimes) RouteServed(route string, _ time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.routes = append(r.routes, route)
+}
+
+// EVERY REQUEST OF THE WIRE IS TOLD BY ITS ROUTE'S PATTERN, never its path: a node's
+// kill-switch lookup is told as the routing table names it, so a node's name or a
+// repository never becomes a metric's label, and a path no route matches is told as
+// "unmatched".
+func TestEveryRequestOfTheWireIsToldByItsRoutesPattern(t *testing.T) {
+	t.Parallel()
+
+	log := slog.New(slog.DiscardHandler)
+	p := nodeplane.New(log, deployment, time.Minute)
+	policy := cachePolicyFunc(func(context.Context, string, string, string) (bool, error) { return true, nil })
+	times := &routeTimes{}
+	srv := httptest.NewServer(nodeplane.Handler(log, p, &fakeStore{}, nil,
+		nodeplane.WithCachePolicy(policy), nodeplane.WithRouteObserver(times)))
+	t.Cleanup(srv.Close)
+	c := dial(t, srv.URL)
+
+	if _, err := c.ActionsCacheAllowed(t.Context(), "Acme", "API"); err != nil {
+		t.Fatalf("ActionsCacheAllowed: %v", err)
+	}
+
+	// A PATH THE ROUTER CLEANS IS REDIRECTED, and the redirect names the node too.
+	for _, path := range []string{
+		"/v1/nodes/n1/./cache-policy?kind=actions&owner=Acme&repository=API",
+		"/v1/no-such-route",
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+
+		_ = resp.Body.Close()
+	}
+
+	times.mu.Lock()
+	defer times.mu.Unlock()
+
+	if len(times.routes) < 4 {
+		t.Fatalf("told %v, want the registration, the lookup, the redirect and the unrouted request", times.routes)
+	}
+
+	var lookup bool
+	for _, route := range times.routes {
+		if strings.Contains(route, "n1") || strings.Contains(route, "Acme") {
+			t.Errorf("a route was told as %q, which names what its request named", route)
+		}
+
+		if strings.Contains(route, "cache-policy") && strings.Contains(route, "{node}") {
+			lookup = true
+		}
+	}
+
+	if !lookup {
+		t.Errorf("the kill-switch lookup was not told by its pattern; told %v", times.routes)
+	}
+
+	if last := times.routes[len(times.routes)-1]; last != "unmatched" {
+		t.Errorf("an unrouted request was told as %q, want unmatched", last)
+	}
+}

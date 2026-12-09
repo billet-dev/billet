@@ -1465,6 +1465,20 @@ func (db *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return nil
 }
 
+// Pools is database/sql's account of the ledger's two pools: the reader pool and the
+// writer's one connection.
+type Pools struct {
+	Reader, Writer sql.DBStats
+}
+
+// PoolStats is how the pools have lent their connections: how many borrowed one and had
+// to wait, for how long in all, and how many are in use and open now. It reads nothing
+// of the ledger, so it answers whatever the ledger is doing, which is when it is wanted
+// (#1772).
+func (db *DB) PoolStats() Pools {
+	return Pools{Reader: db.r.Stats(), Writer: db.w.Stats()}
+}
+
 // View runs fn inside a READ-ONLY transaction on the query-only pool.
 //
 // THE COMPANION TO Tx, AND NOT AN OPTIMISATION. Every write transaction now
