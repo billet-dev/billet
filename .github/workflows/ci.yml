@@ -562,8 +562,10 @@ jobs:
     # (ledgertest.PostgresDSN), which took it to 211 s there; on CI's ratio to
     # that host (1171 s here against 653 s there) about 380 s, so its bound is
     # 20m again. The ledger backend grew from 789 s to 1129 s there, all but 20 s
-    # of it SQLite tests under -race that migrate from empty, which the copy does
-    # not reach (internal/state cannot import ledgertest); it keeps 35m.
+    # of it SQLite tests under -race that migrate from empty, which the copy did
+    # not reach until internal/state's own tests took ledgertest's template through
+    # an external test file (seedhook_test.go): on four cores under -race and
+    # coverage the package went from 1764 s to 903 s (2026-12-09). It keeps 35m.
     timeout-minutes: 85
     services:
       postgres:
