@@ -12,12 +12,7 @@ import (
 func cordonAnswer(t *testing.T, a *Allocator, now time.Time, empty bool) {
 	t.Helper()
 
-	fence, found, err := a.NodeFenceOf(t.Context(), "epyc-1")
-	if err != nil || !found {
-		t.Fatalf("NodeFenceOf: %v, %v", found, err)
-	}
-
-	cordonAnswerUnder(t, a, now, empty, fence, cordonedAt(t, a))
+	cordonAnswerUnder(t, a, now, empty, fenceOf(t, a, "epyc-1"), cordonedAt(t, a))
 }
 
 func cordonAnswerUnder(t *testing.T, a *Allocator, now time.Time, empty bool, fence NodeFence, cordon string) {
@@ -106,7 +101,7 @@ func TestACordonedHostIsDrainedOnlyOnItsOwnProof(t *testing.T) {
 	}
 
 	// AN ANSWER UNDER ANOTHER CORDON IS NOT ONE, even listing compute.
-	fence, _, _ := a.NodeFenceOf(ctx, "epyc-1")
+	fence := fenceOf(t, a, "epyc-1")
 	cordonAnswerUnder(t, a, now, false, fence, "2000-01-01T00:00:00Z")
 	if !drainedNow(t, a) {
 		t.Fatal("an answer under another cordon ended the run")
@@ -120,7 +115,7 @@ func TestACordonedHostIsDrainedOnlyOnItsOwnProof(t *testing.T) {
 
 	// A LAUNCH DISPATCHED AFTER THE FENCE WAS READ: answers taken under the old fence are
 	// no answers, however long they span.
-	stale, _, _ := a.NodeFenceOf(ctx, "epyc-1")
+	stale := fenceOf(t, a, "epyc-1")
 	if _, err := a.BumpDispatch(ctx, "epyc-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +211,7 @@ func TestACordonedHostTheLedgerHoldsIsNotProvedAndAResumeEndsTheRun(t *testing.T
 		t.Fatal("a new cordon kept the old cordon's proof")
 	}
 
-	fence, _, _ := a.NodeFenceOf(ctx, "epyc-1")
+	fence := fenceOf(t, a, "epyc-1")
 	cordonAnswerUnder(t, a, now, true, fence, old)
 	now = now.Add(CordonProofSpan)
 	cordonAnswerUnder(t, a, now, true, fence, old)

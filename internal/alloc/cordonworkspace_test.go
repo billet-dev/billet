@@ -74,7 +74,6 @@ func TestACordonedHostTakesASuspendAndNoFork(t *testing.T) {
 	if _, err := a.BeginSuspend(ctx, ws.ID, asked.Epoch); err != nil {
 		t.Fatalf("BeginSuspend on a cordoned host = %v, want begun", err)
 	}
-
 }
 
 // A CORDON IS THE ONLY REASON A SUSPEND IS TAKEN ON A HOST OUT OF PLACEMENT (#1673): a pool
