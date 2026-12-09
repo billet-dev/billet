@@ -80,6 +80,7 @@ func (a *Allocator) CreateSchedule(ctx context.Context, req ScheduleRequest, quo
 		Rule: req.Rule, Anchor: now, Timezone: req.Timezone, CreatedBy: req.CreatedBy, CreatedAt: now,
 		UpdatedAt: now, MadeBy: req.By, ChangedBy: req.By,
 	}
+	s.TimeLimit = storedTimeLimit(s.TimeLimit)
 
 	// A SCHEDULE IS MADE ONLY BY A GRANT BILLET RECORDS (#1656).
 	if err := req.By.Check(); err != nil {
@@ -170,6 +171,8 @@ func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64, by
 		if err := edit(&s); err != nil {
 			return err
 		}
+
+		s.TimeLimit = storedTimeLimit(s.TimeLimit)
 
 		if s.ID != before.ID || s.OwnerID != before.OwnerID || s.OrganisationID != before.OrganisationID ||
 			s.RepositoryID != before.RepositoryID || s.Repository != before.Repository || s.Name != before.Name ||
@@ -1082,6 +1085,10 @@ func scheduleFrom(r *ledgerdb.WorkspaceSchedule) (schedule.Schedule, error) {
 
 	return s, p.err
 }
+
+// storedTimeLimit is d as the ledger stores a time limit, whole seconds, so what is compared, answered
+// and run is what is held, and an edit naming a fraction of a second changes nothing.
+func storedTimeLimit(d time.Duration) time.Duration { return d.Truncate(time.Second) }
 
 // attributionFrom is a recorded grant as the ledger holds it, none where no client is recorded,
 // whatever its own_hand reads.

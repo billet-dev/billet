@@ -70,6 +70,15 @@ describe("a schedule's screen", () => {
     expect(screen.getByText("through a browser session, your own hand (billet's record)")).toBeTruthy();
   });
 
+  it("says nothing of who made it where its control plane keeps no record", async () => {
+    const older = { ...s, made_by: undefined, changed_by: undefined } as unknown as Schedule;
+
+    await render(<ScheduleView schedule={older} runs={[]} busy="" refusal={null} actions={actions()} />);
+
+    expect(screen.queryByText(/billet's record/)).toBeNull();
+    expect(screen.getByText("Every Monday at 9:00 AM (UTC)")).toBeTruthy();
+  });
+
   it("says why a paused schedule in auto waits for its owner", async () => {
     const waiting: Schedule = {
       ...s,

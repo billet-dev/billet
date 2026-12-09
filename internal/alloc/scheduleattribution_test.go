@@ -238,7 +238,7 @@ func TestATaskRequestRecordsTheGrantThatDecidedIt(t *testing.T) {
 func TestAnEditThatChangesNothingKeepsItsLastChanger(t *testing.T) {
 	t.Parallel()
 
-	a, _, _, s := scheduled(t)
+	a, clock, _, s := scheduled(t)
 
 	if _, err := a.EditSchedule(t.Context(), s.ID, s.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.PausedAt = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
@@ -253,10 +253,17 @@ func TestAnEditThatChangesNothingKeepsItsLastChanger(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// LATER, so a no-op that was written would move its update time.
+	clock.set(time.Date(2026, 12, 3, 8, 30, 0, 0, time.UTC))
+
 	for name, edit := range map[string]func(*schedule.Schedule){
 		"an empty change":         func(*schedule.Schedule) {},
 		"a pause of a paused one": func(s *schedule.Schedule) { s.PausedAt = paused.PausedAt },
 		"its own prompt, again":   func(s *schedule.Schedule) { s.Prompt = paused.Prompt },
+		// A FRACTION OF A SECOND, which the ledger does not hold.
+		"its time limit and half a second": func(s *schedule.Schedule) {
+			s.TimeLimit = paused.TimeLimit + 500*time.Millisecond
+		},
 	} {
 		got, err := a.EditSchedule(t.Context(), s.ID, paused.Epoch, connectorHand, func(s *schedule.Schedule) error {
 			edit(s)

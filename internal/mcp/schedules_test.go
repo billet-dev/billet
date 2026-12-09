@@ -10,6 +10,7 @@ import (
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/schedule"
+	"github.com/junioryono/billet/internal/webauth"
 )
 
 // The schedules the tools reach: one of 1001's in bypassPermissions, another of theirs in
@@ -168,9 +169,16 @@ func TestMCPNeverChangesOrFiresABypassSchedule(t *testing.T) {
 func TestAnMCPChangeIsRecordedAsItsConnectors(t *testing.T) {
 	t.Parallel()
 
+	const connector = "billet-client.eyJuIjoiQ2xhdWRlIn0"
+
+	g := webauth.NewTokenGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "p1001", SubjectID: "1001", TokenID: strings.Repeat("a", 32), TokenClient: connector},
+		"https://billet.example.com/mcp", []string{webauth.ScopeWorkspaces}, time.Now().Add(time.Hour))
+	t.Cleanup(g.End)
+
 	b := newSchedulesBackend()
 	srv := edge(t, Handler(api.NewWorkspaceOps(newBackend()), api.NewScheduleOps(b, time.Now), "test"),
-		grants{"me": token(t, "1001")})
+		grants{"me": g})
 	cs := session(t, srv, "me", "", nil)
 
 	if res := call(t, cs, "update_schedule", map[string]any{"id": accepted,
@@ -181,7 +189,7 @@ func TestAnMCPChangeIsRecordedAsItsConnectors(t *testing.T) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.by != (schedule.Attribution{Client: "token"}) {
+	if b.by != (schedule.Attribution{Client: connector}) {
 		t.Errorf("an MCP change handed the backend %+v; want the token's grant, not its owner's own hand", b.by)
 	}
 }

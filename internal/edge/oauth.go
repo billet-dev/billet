@@ -74,7 +74,7 @@ func (s *Server) clientNamed(id string) (client, bool) {
 	}
 
 	raw, ok := strings.CutPrefix(id, registeredPrefix)
-	if !ok || raw == "" {
+	if !ok || raw == "" || len(id) > maxClientIDLength || strings.ContainsFunc(raw, notBase64URL) {
 		return client{}, false
 	}
 
@@ -89,6 +89,18 @@ func (s *Server) clientNamed(id string) (client, bool) {
 	}
 
 	return client{ID: id, Name: reg.Name, Redirects: reg.Redirects}, true
+}
+
+// maxClientIDLength bounds a registered client's id the edge reads back: above the largest one
+// registeredClientID makes (about 8.8 KiB, every byte of a name and four redirects at their bounds
+// escaped), and what a schedule records of the client that made it (#1656), so no id the edge
+// takes is one billet cannot record.
+const maxClientIDLength = 16 << 10
+
+// notBase64URL says r is no byte of unpadded base64url, the only bytes an id registeredClientID
+// makes holds after its prefix; the decoder would otherwise skip a line break.
+func notBase64URL(r rune) bool {
+	return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_')
 }
 
 // registeredClientID is the id a registration is given: its encoding, which clientNamed reads

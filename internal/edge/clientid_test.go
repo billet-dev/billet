@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -30,8 +31,16 @@ func TestTheLargestRegisteredClientIDIsRecordable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(id) <= maxClientName+maxRedirects*maxRedirectLength {
-		t.Fatalf("an id of %d bytes is no larger than what it encodes, so no escape was counted", len(id))
+	// EVERY BYTE ESCAPED, so this is the worst case and not an ordinary one.
+	body, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(id, registeredPrefix))
+	if err != nil || strings.Count(string(body), `\u003c`) != maxClientName ||
+		strings.Count(string(body), `\u0026`) != maxRedirects*(maxRedirectLength-len("https://a.example/")) {
+		t.Fatalf("the registration was not encoded with every byte escaped (%v): %d bytes", err, len(body))
+	}
+
+	if len(id) > maxClientIDLength || maxClientIDLength != schedule.MaxAttributionClient {
+		t.Errorf("an id of %d bytes against a bound of %d the edge reads and %d a schedule records", len(id),
+			maxClientIDLength, schedule.MaxAttributionClient)
 	}
 
 	if err := (schedule.Attribution{Client: id}).Check(); err != nil {
@@ -40,5 +49,31 @@ func TestTheLargestRegisteredClientIDIsRecordable(t *testing.T) {
 
 	if c, ok := (&Server{}).clientNamed(id); !ok || c.Name != reg.Name {
 		t.Errorf("the id is not read back as its registration: %+v, %t", c, ok)
+	}
+}
+
+// THE EDGE READS BACK ONLY AN ID OF THE SHAPE IT ISSUES (#1656): one carrying a line break the
+// decoder would skip, or longer than a schedule records, names no client, whatever it decodes to.
+func TestAClientIDNotOfTheIssuedShapeNamesNoClient(t *testing.T) {
+	t.Parallel()
+
+	id, err := registeredClientID(registration{Name: "Claude", Redirects: []string{"https://claude.ai/cb"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := (&Server{}).clientNamed(id); !ok {
+		t.Fatalf("an issued id %q names no client", id)
+	}
+
+	raw := strings.TrimPrefix(id, registeredPrefix)
+
+	for name, forged := range map[string]string{
+		"a line break inside":   registeredPrefix + raw[:4] + "\r\n" + raw[4:],
+		"padded past the bound": registeredPrefix + raw + strings.Repeat("\n", maxClientIDLength),
+	} {
+		if _, ok := (&Server{}).clientNamed(forged); ok {
+			t.Errorf("%s: an id of %d bytes names a client", name, len(forged))
+		}
 	}
 }

@@ -40,8 +40,8 @@ type ScheduleCreate struct {
 	Rule                                    schedule.Rule
 	// Paused records it paused, awaiting its owner's confirmation (CreatePaused, #1321).
 	Paused bool
-	// By is the grant that makes it (#1656), set from the caller's grant once the request is
-	// parsed, never from the request.
+	// By is the grant that makes it (#1656), set from the caller's grant once any guard has
+	// decided, never from the request.
 	By schedule.Attribution
 }
 

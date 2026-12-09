@@ -10,8 +10,9 @@
 -- application's key acts on no schedule. made_own_hand and changed_own_hand say whether that grant
 -- was its person's own hand (webauth.Grant.OwnHand) when it acted. They are written from the
 -- grant the API is handed, never from a request's body: the create's insert writes both pairs,
--- and every edit's transaction (a change, a pause or resume, a deletion) the changed pair. A
--- firing, a run and anything the plane writes changes neither.
+-- and every edit's transaction (a change, a pause or resume, a deletion) the changed pair; an
+-- edit that changes nothing writes nothing. A firing, a run and anything the plane writes
+-- changes neither.
 --
 -- decided_by_client and decided_own_hand are the same of the grant that last decided a task
 -- request (a confirm or a discard), written with decided_by in the decision's own transaction;
