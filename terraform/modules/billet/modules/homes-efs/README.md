@@ -23,7 +23,7 @@ The root composes it behind `enable_homes`. A root of your own pins it to a rele
 
 ```hcl
 module "homes" {
-  source = "github.com/billet-dev/billet//terraform/modules/billet/modules/homes-efs?ref=v0.66.0"
+  source = "github.com/billet-dev/billet//terraform/modules/billet/modules/homes-efs?ref=v0.66.1"
 
   name                   = "acme-ci"
   vpc_id                 = "vpc-0123456789abcdef0"

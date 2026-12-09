@@ -15,7 +15,7 @@ Outputs are the non-secret facts your `billet.yaml` needs: `control_plane_privat
 
 ```hcl
 module "billet" {
-  source = "github.com/billet-dev/billet//terraform/modules/billet?ref=v0.66.0"
+  source = "github.com/billet-dev/billet//terraform/modules/billet?ref=v0.66.1"
   # see the module README for inputs
 }
 ```
