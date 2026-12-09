@@ -501,7 +501,7 @@ func scrapeMetric(t *testing.T, addr, series string) string {
 		t.Fatal(err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		t.Fatalf("scrape %s: %v", addr, err)
 	}

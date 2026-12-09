@@ -5,6 +5,8 @@ RegisterRequest.installed_digest tag omitempty
 RegisterRequest.installed_digest string
 RegisterRequest.guest_contract tag omitempty
 RegisterRequest.guest_contract string
+RegisterRequest.guest_disks tag omitempty
+RegisterRequest.guest_disks string
 RegisterRequest.node string
 RegisterRequest.provider string
 RegisterRequest.guest_os tag omitempty

@@ -74,7 +74,7 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	// before anything is sent, the lease is released and the job waits for a
 	// node that understands it.
 	r.plane.mu.Lock()
-	wire, archs := n.wireVersion, n.architectures
+	wire, archs, provider, disks := n.wireVersion, n.architectures, n.provider, n.guestDisks
 	r.plane.mu.Unlock()
 	// NOR IS A TIER NAMING AN ARCHITECTURE, which an older node would launch on
 	// whatever its shapes or host are (ADR-022); and a current node is held to
@@ -89,6 +89,21 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	if tier.Arch != "" && !slices.Contains(archs, tier.Arch) {
 		return fmt.Errorf("%w: tier %s runs on %s, and node %s now reports launching %v",
 			ErrNoNode, tier.Label, tier.Arch, n.name, archs)
+	}
+
+	// NOR AN UNTRUSTED TIER'S RUNNER TO A FIRECRACKER HOST AT VersionGuestDisks THAT DOES NOT
+	// NOW SAY ITS GUEST-DISKS RULES HOLD (#1761), for the architecture's reason: placement read
+	// the ledger at escrow, and the host may have registered since saying they do not. Its udev
+	// would read what the guest writes to its disks; the lease is released and placed again.
+	if tier.Trust.Effective() == config.WorkloadUntrusted && provider == config.ProviderFirecracker &&
+		wire >= nodeapi.VersionGuestDisks && disks != config.GuestDisksHolds {
+		said := string(disks)
+		if said == "" {
+			said = "nothing"
+		}
+
+		return fmt.Errorf("%w: tier %s is untrusted, and node %s now says %s of its guest-disks rules, which "+
+			"must hold for its udev to leave a guest's disks alone", ErrNoNode, tier.Label, n.name, said)
 	}
 
 	// NOR A WINDOWS LEASE, whose boot script an older node would write for Linux, on an
@@ -195,6 +210,10 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		pend.minWire = max(pend.minWire, nodeapi.VersionArchitectures)
 		pend.arch = tier.Arch
 	}
+
+	// AN UNTRUSTED RUNNER IS HELD AT DELIVERY TO WHAT ITS HOST THEN SAYS OF ITS GUEST-DISKS
+	// RULES (#1761), as it was held here to what it said at dispatch.
+	pend.needsGuestDisks = tier.Trust.Effective() == config.WorkloadUntrusted
 
 	if tier.NeedsEgressAwareNode() {
 		pend.minWire = max(pend.minWire, nodeapi.VersionEgress)

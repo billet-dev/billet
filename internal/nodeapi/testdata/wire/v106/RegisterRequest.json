@@ -4,6 +4,7 @@
   "release": "RegisterRequest.release",
   "installed_digest": "RegisterRequest.installed_digest",
   "guest_contract": "RegisterRequest.guest_contract",
+  "guest_disks": "RegisterRequest.guest_disks",
   "node": "RegisterRequest.node",
   "provider": "RegisterRequest.provider",
   "guest_os": [

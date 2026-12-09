@@ -167,7 +167,7 @@ func scrapeMetrics(t *testing.T, m *Metrics) string {
 		t.Fatal(err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

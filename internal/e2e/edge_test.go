@@ -335,7 +335,7 @@ func (b *browser) signIn() (int, *http.Cookie) {
 func authorise(t *testing.T, location string) *url.URL {
 	t.Helper()
 
-	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+	noFollow := &http.Client{Transport: ownTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, location, http.NoBody)

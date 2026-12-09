@@ -1061,7 +1061,7 @@ func TestCredentialHoldingAWSStoresRedactEveryRenderingPath(t *testing.T) {
 
 	const secret = "must-never-render"
 	creds := leakyCredentialSource{Secret: secret}
-	httpClient := &http.Client{}
+	httpClient := &http.Client{Transport: ownTransport}
 	cfg := config.EBSS3Config{
 		Region: "us-west-2", AvailabilityZone: "us-west-2a", Bucket: "billet-cache-example",
 	}

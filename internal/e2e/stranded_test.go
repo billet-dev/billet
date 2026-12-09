@@ -189,7 +189,7 @@ func registerSilentHost(t *testing.T, addr, deployment, name, incarnation string
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := ownClient.Do(req)
 	if err != nil {
 		t.Fatalf("register %s: %v", name, err)
 	}

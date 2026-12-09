@@ -134,7 +134,7 @@ UPDATE nodes
 -- can this host be reached, and does it take new work.
 SELECT name, provider, site, total_vcpu, total_memory, ec2_shapes, wire_version, architectures,
        incarnation, memory_guard_min_available, memory_guard_max_full_centi,
-       guest_images, guest_images_known
+       guest_images, guest_images_known, guest_disks
   FROM nodes
  WHERE live = 1 AND drained = 0
  ORDER BY name;
@@ -294,9 +294,9 @@ SELECT total_vcpu, total_memory, ec2_shapes FROM nodes WHERE name = @name;
 
 -- name: ReadNodeRegistration :one
 -- The facts a re-registration has to be checked against, and what the process it last
--- recorded said of its guest images (#1544).
+-- recorded said of its guest images (#1544) and of its guest-disks rules (#1761).
 SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
-       incarnation, guest_images, guest_images_known
+       incarnation, guest_images, guest_images_known, guest_disks
   FROM nodes WHERE name = @name;
 
 -- name: ListCodeBuildRegistrationPaths :many
@@ -374,12 +374,12 @@ INSERT INTO nodes
    (name, provider, site, total_vcpu, total_memory, ec2_shapes, last_seen_at, live,
     node_release, wire_min, wire_max, wire_version, node_digest, codebuild_fleet,
     codebuild_jit_path, codebuild_region, incarnation, highest_release, architectures,
-    memory_guard_min_available, memory_guard_max_full_centi, guest_contract, epoch, drained)
+    memory_guard_min_available, memory_guard_max_full_centi, guest_contract, guest_disks, epoch, drained)
 VALUES (@name, @provider, @site, @total_vcpu, @total_memory, @ec2_shapes, @last_seen_at, 1,
         @node_release, @wire_min, @wire_max, @wire_version, @node_digest,
         @codebuild_fleet, @codebuild_jit_path, @codebuild_region, @incarnation,
         @highest_release, @architectures, @memory_guard_min_available, @memory_guard_max_full_centi,
-        @guest_contract, 1,
+        @guest_contract, @guest_disks, 1,
         CASE WHEN EXISTS (
             SELECT 1 FROM pool_orders p
              WHERE (p.node_name = @name OR 'pool-' || p.order_id = @name)
@@ -408,6 +408,9 @@ ON CONFLICT (name) DO UPDATE SET
    -- OVERWRITTEN, NEVER KEPT (#1555): a node downgraded to a build that does not say its
    -- guest contract reads as not said, never as the newer contract it spoke before.
    guest_contract = excluded.guest_contract,
+   -- WHAT THE REGISTRATION DECIDED (#1761): what its node said, or what the same process said
+   -- before when it says nothing (alloc.keepsGuestDisks), else not said.
+   guest_disks  = excluded.guest_disks,
    epoch        = nodes.epoch + 1,
    decommissioned_at   = '',
    decommission_proven = 0,

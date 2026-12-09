@@ -147,6 +147,13 @@ func (f guestDisksFixture) check(maintenance bool) (string, error) {
 // missing or not this billet's fails, naming the file and what puts it right; one that could
 // not be read is could-not-tell; and in the upgrade's maintenance probe every failure is said
 // and fails nothing, since a rollout cannot install the rule.
+// guestDisksRefused and guestDisksMayRefuse are what the check says rules not in force, and rules it
+// could not read, cost the host in untrusted work (#1761).
+const (
+	guestDisksRefused   = "THIS HOST TAKES NO UNTRUSTED WORK"
+	guestDisksMayRefuse = "this host may take no untrusted work"
+)
+
 func TestTheGuestDisksRulesMustBeTheShippedOnes(t *testing.T) {
 	t.Parallel()
 
@@ -154,28 +161,41 @@ func TestTheGuestDisksRulesMustBeTheShippedOnes(t *testing.T) {
 		arrange func(guestDisksFixture)
 		fails   bool
 		says    string
+		// cost is what the check says the host's rules cost it in untrusted work (#1761).
+		cost string
 	}{
-		"both shipped": {func(f guestDisksFixture) { f.shipped() }, false, "keeps guests' disks"},
+		"both shipped": {func(f guestDisksFixture) { f.shipped() }, false, "keeps guests' disks", ""},
 		"the 12 rule missing": {func(f guestDisksFixture) {
 			f.write("usr/lib/udev/rules.d/59-billet-guest-disks.rules", deploy.GuestDisksRules)
-		}, true, "12-billet-guest-disks-dm.rules is installed nowhere"},
+		}, true, "12-billet-guest-disks-dm.rules is installed nowhere", guestDisksRefused},
 		"an older 59 in /etc": {func(f guestDisksFixture) {
 			f.shipped()
 			f.write("etc/udev/rules.d/59-billet-guest-disks.rules", strings.Replace(deploy.GuestDisksRules, `KERNEL=="rbd*"`, `KERNEL=="rbdx*"`, 1))
-		}, true, "converge the host role, which rewrites it"},
+		}, true, "converge the host role, which rewrites it", guestDisksRefused},
 		"a line prepended": {func(f guestDisksFixture) {
 			f.shipped()
 			f.write("usr/lib/udev/rules.d/59-billet-guest-disks.rules", "KERNEL==\"rbd*\", GOTO=\"billet_guest_disks_end\"\n"+deploy.GuestDisksRules)
-		}, true, `adds KERNEL=="rbd*"`},
+		}, true, `adds KERNEL=="rbd*"`, guestDisksRefused},
 		"a directory at the rule's name": {func(f guestDisksFixture) {
 			f.shipped()
 			if err := os.Mkdir(filepath.Join(f.dir, "etc", "udev", "rules.d", "59-billet-guest-disks.rules"), 0o755); err != nil {
 				f.t.Fatal(err)
 			}
-		}, true, `missing KERNEL=="rbd*"`},
+		}, true, `missing KERNEL=="rbd*"`, guestDisksRefused},
+		"the 12 rule unreadable": {func(f guestDisksFixture) {
+			f.shipped()
+			if err := os.Chmod(filepath.Join(f.dir, "usr", "lib", "udev", "rules.d", "12-billet-guest-disks-dm.rules"),
+				0o000); err != nil {
+				f.t.Fatal(err)
+			}
+		}, false, "could not tell whether 12-billet-guest-disks-dm.rules", guestDisksMayRefuse},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
+			if tc.cost == guestDisksMayRefuse && os.Geteuid() == 0 {
+				t.Skip("root reads a file its mode refuses")
+			}
 
 			f := newGuestDisksFixture(t)
 			tc.arrange(f)
@@ -183,6 +203,12 @@ func TestTheGuestDisksRulesMustBeTheShippedOnes(t *testing.T) {
 			said, err := f.check(false)
 			if (err != nil) != tc.fails {
 				t.Fatalf("the check answered %v, want a failure: %v (said %q)", err, tc.fails, said)
+			}
+			// AND WHAT A RULE NOT IN FORCE, OR NOT READ, COSTS (#1761), said beside it.
+			for _, cost := range []string{guestDisksRefused, guestDisksMayRefuse} {
+				if got := strings.Contains(said, cost); got != (cost == tc.cost) {
+					t.Fatalf("the check said %q: %t, want %t (said %q)", cost, got, cost == tc.cost, said)
+				}
 			}
 			if err != nil {
 				said = err.Error()
@@ -197,6 +223,9 @@ func TestTheGuestDisksRulesMustBeTheShippedOnes(t *testing.T) {
 			}
 			if tc.fails && !strings.Contains(said, "NOT KEPT (said, not failed, in the upgrade's probe)") {
 				t.Fatalf("the maintenance probe did not say it: %q", said)
+			}
+			if tc.cost != "" && !strings.Contains(said, tc.cost) {
+				t.Fatalf("the maintenance probe did not say %q: %q", tc.cost, said)
 			}
 		})
 	}

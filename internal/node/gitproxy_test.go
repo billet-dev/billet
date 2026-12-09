@@ -898,7 +898,7 @@ func negotiate(t *testing.T, node *httptest.Server, token, header, want string) 
 	}
 	req.SetBasicAuth(token, header)
 	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1086,7 +1086,7 @@ func TestAShallowNegotiationIsServedWhenTheMirrorHoldsItsBoundary(t *testing.T) 
 			t.Fatal(err)
 		}
 		req.SetBasicAuth(token, githubBasic)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := ownClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1444,7 +1444,7 @@ func advertisementFrom(ctx context.Context, node *httptest.Server, token, repo s
 		return nil, err
 	}
 	req.SetBasicAuth(token, githubBasic)
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: ownTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

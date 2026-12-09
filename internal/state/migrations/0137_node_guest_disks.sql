@@ -1,0 +1,23 @@
+-- migration 137: node_guest_disks
+--
+-- What each host's node said of the guest-disks rules its udev reads (#1761): whether they
+-- are the ones its billet ships, which keep every disk the node hands a guest from the
+-- host's own probe (blkid's /dev/disk links, LVM, md). A Firecracker node judges them at
+-- each registration from wire 106, saying holds, differs, absent or unread, and any other
+-- says not_applicable. Placement gives an untrusted tier's runner to a Firecracker host at
+-- wire 106 only while this says holds.
+--
+-- EMPTY MEANS THE HOST HAS NOT SAID: every row from before this migration, a node whose
+-- registration negotiated a wire below 106, a first registration of a new process, which
+-- does not yet know its plane's wire, and a value that is not a state. A registration
+-- overwrites it with what it said, except that the same process saying nothing keeps what
+-- it said before, which is a plane that forgot it registering it again (a restart, a
+-- failover). Placement reads empty on a host at wire 106 as could-not-tell, and refuses it
+-- untrusted work; a host below 106 is not judged.
+--
+-- Everything between the markers below is PUBLISHED BYTES; the prose is not.
+-- Reformat one tab and every ledger that applied this migration refuses to open.
+
+-- +billet:statement
+ALTER TABLE nodes ADD COLUMN guest_disks TEXT NOT NULL DEFAULT ''
+-- +billet:end

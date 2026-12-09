@@ -522,6 +522,10 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 		// THE GUEST CONTRACT IT BOOTS IMAGES BY, a Firecracker node's alone (#1555), which
 		// `billet images reap --contracts-below` proves no node still speaks below.
 		GuestContract: NodeGuestContract(cfg),
+		// WHAT IT FINDS OF ITS HOST'S GUEST-DISKS RULES (#1761), judged afresh for every
+		// registration: placement gives an untrusted runner only to a Firecracker host whose
+		// rules hold.
+		ReadGuestDisks: nodeGuestDisksReader(cfg),
 		ReadMemory: func() (nodeapi.MemoryReportRequest, bool) {
 			return nodeMemoryReading(runner, hostMeminfoPath, psi.MemoryPath, memorySampleBound)
 		},

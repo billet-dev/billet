@@ -80,7 +80,7 @@ func serveEdgeOnce(t *testing.T) (int, int) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Transport: ownTransport, Timeout: 5 * time.Second}
 	var health, api int
 
 	run := stopTestRun(t, ctx, cfg, stopHooks{ready: func() error {

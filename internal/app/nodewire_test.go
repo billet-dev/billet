@@ -193,7 +193,7 @@ func TestTheWireHandsNodesTheWholeTrustBundleAndTheIssuingAuthority(t *testing.T
 	srv := httptest.NewServer(wire.Bootstrap)
 	t.Cleanup(srv.Close)
 
-	res, err := http.Get(srv.URL + "/v1/ca") //nolint:noctx // httptest server in a test
+	res, err := ownClient.Get(srv.URL + "/v1/ca") //nolint:noctx // httptest server in a test
 	if err != nil {
 		t.Fatalf("GET /v1/ca: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestTheWireRefusesAnAnonymousCallerOnEverythingButTheTwoWayIn(t *testing.T)
 	t.Cleanup(srv.Close)
 
 	// No TLS at all, which is the strongest form of "no verified chain".
-	res, err := http.Post(srv.URL+"/v1/nodes/epyc-1/poll", "application/json", //nolint:noctx // httptest
+	res, err := ownClient.Post(srv.URL+"/v1/nodes/epyc-1/poll", "application/json", //nolint:noctx // httptest
 		strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatalf("POST poll: %v", err)
@@ -361,7 +361,7 @@ func TestTheWireLetsAMachineWithNothingAskToJoin(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 
-	res, err := http.Post(srv.URL+"/v1/enroll", "application/json", //nolint:noctx // httptest
+	res, err := ownClient.Post(srv.URL+"/v1/enroll", "application/json", //nolint:noctx // httptest
 		bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("POST enroll: %v", err)
@@ -440,7 +440,7 @@ func TestALoopbackWireHasNoCertificatesAndAsksForNoAuthority(t *testing.T) {
 	srv := httptest.NewServer(wire.Handler)
 	t.Cleanup(srv.Close)
 
-	res, err := http.Post(srv.URL+"/v1/nodes/epyc-1/poll", "application/json", //nolint:noctx // httptest
+	res, err := ownClient.Post(srv.URL+"/v1/nodes/epyc-1/poll", "application/json", //nolint:noctx // httptest
 		strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatalf("POST poll: %v", err)
@@ -473,7 +473,7 @@ func TestALoopbackWireHasNoCertificatesAndAsksForNoAuthority(t *testing.T) {
 	// loopback wire has ever had. Moving it inside the authenticated branch would
 	// take interception control away from every single-machine deployment, and
 	// nothing else here would notice.
-	res, err = http.Get(srv.URL + "/v1/nodes/epyc-1/cache-policy?owner=acme&repository=x") //nolint:noctx // httptest
+	res, err = ownClient.Get(srv.URL + "/v1/nodes/epyc-1/cache-policy?owner=acme&repository=x") //nolint:noctx // httptest
 	if err != nil {
 		t.Fatalf("GET cache-policy: %v", err)
 	}

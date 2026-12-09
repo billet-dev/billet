@@ -44,7 +44,6 @@
   "generations": [
     "WorkspaceCommand.generations[0]"
   ],
-  "keep_volume": true,
   "store": "WorkspaceCommand.store",
   "builders": [
     "WorkspaceCommand.builders[0]"

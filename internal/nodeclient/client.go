@@ -102,6 +102,12 @@ type Client struct {
 	// first attempt for its guest contract, under regMu: it is not asked to again until an
 	// ordinary registration (GuestContractUnsaid).
 	contractRefused bool
+	// disksSaid is what the last accepted registration said of the host's guest-disks rules
+	// at a wire that records them, empty when it said nothing (#1761), and disksRefused
+	// whether the controller refused that registration's first attempt for them; both under
+	// regMu (GuestDisksUnsaid).
+	disksSaid    config.GuestDisks
+	disksRefused bool
 	// incarnation identifies THIS node process, for the whole of its life.
 	//
 	// Minted once, here, rather than per registration: a node that re-registers
@@ -727,6 +733,10 @@ type Registration struct {
 	// only once that wire was negotiated, by the registration after the one that was, as
 	// the images are.
 	GuestContract string
+	// GuestDisks is what this node found of the guest-disks rules its host's udev reads
+	// (nodeapi.VersionGuestDisks, #1761), judged for this registration: sent only once that
+	// wire was negotiated, as the contract is.
+	GuestDisks config.GuestDisks
 }
 
 // installedDigest reports which manifest produced this binary, or nothing.
@@ -787,26 +797,33 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 
 		// DECIDED ONCE AN ATTEMPT, so the retry below asks about what was sent: another
 		// request answered unregistered meanwhile clears the wire this reads.
-		carries := c.carriesImagesTo(at, reg)
-		carriesContract := c.carriesContractTo(at, reg)
-		err := c.registerWith(ctx, at, reg, carries, carriesContract, false)
-		// A CONTROLLER THAT REFUSED THE CONTRACT OR THE IMAGES IS ASKED AGAIN WITHOUT THEM,
-		// the contract first (#1544, #1555): a plane rolled back under a node that has not
-		// yet heard decodes strictly, and the refusal would stop the node undrained. One
-		// rolled back below the contract alone still takes the images; without the images
-		// the node is held from the work they boot until its next registration says them.
-		//
-		// A CONTRACT THIS CONTROLLER REFUSED IS NOT SAID AGAIN UNTIL AN ORDINARY REGISTRATION,
-		// or the loop would register twice on every turn without polling (GuestContractUnsaid):
-		// a node that has not said reads could-not-tell to the reap. Recorded with the
-		// registration the retry's acceptance publishes, under the same lock.
-		refusedContract := false
-		if errors.Is(err, ErrRefused) && carriesContract {
-			refusedContract = true
-			err = c.registerWith(ctx, at, reg, carries, false, true)
+		send := carried{
+			images: c.carriesImagesTo(at, reg), contract: c.carriesContractTo(at, reg),
+			disks: c.carriesGuestDisksTo(at, reg),
 		}
-		if errors.Is(err, ErrRefused) && carries {
-			err = c.registerWith(ctx, at, reg, false, false, refusedContract)
+		err := c.registerWith(ctx, at, reg, send)
+		// A CONTROLLER THAT REFUSED THE GUEST DISKS, THE CONTRACT OR THE IMAGES IS ASKED AGAIN
+		// WITHOUT THEM, the newest first (#1544, #1555, #1761): a plane rolled back under a node
+		// that has not yet heard decodes strictly, and the refusal would stop the node
+		// undrained. One rolled back below the guest disks alone still takes the contract and
+		// the images; without the images the node is held from the work they boot until its
+		// next registration says them.
+		//
+		// WHAT THIS CONTROLLER REFUSED IS NOT SAID AGAIN UNTIL AN ORDINARY REGISTRATION, or the
+		// loop would register twice on every turn without polling (GuestContractUnsaid,
+		// GuestDisksUnsaid): a node that has not said reads could-not-tell. Recorded with the
+		// registration the retry's acceptance publishes, under the same lock.
+		if errors.Is(err, ErrRefused) && send.disks {
+			send.disks, send.disksRefused = false, true
+			err = c.registerWith(ctx, at, reg, send)
+		}
+		if errors.Is(err, ErrRefused) && send.contract {
+			send.contract, send.contractRefused = false, true
+			err = c.registerWith(ctx, at, reg, send)
+		}
+		if errors.Is(err, ErrRefused) && send.images {
+			send.images = false
+			err = c.registerWith(ctx, at, reg, send)
 		}
 		if err == nil {
 			return nil
@@ -822,27 +839,37 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 	return errors.Join(errs...)
 }
 
-// registerWith registers with the controller at index at, and on its
-// acceptance makes it the one every later request goes to. sendsImages is whether it says
-// reg's guest images, which Register decides (carriesImagesTo), and sendsContract whether it
-// says reg's guest contract (carriesContractTo); contractRefused is whether this attempt
-// follows one this controller refused while it said the contract.
-func (c *Client) registerWith(
-	ctx context.Context, at int, reg Registration, sendsImages, sendsContract, contractRefused bool,
-) error {
+// carried is what one registration attempt says beyond what every registration does, which
+// Register decides: reg's guest images (carriesImagesTo), its guest contract
+// (carriesContractTo) and its guest disks (carriesGuestDisksTo). contractRefused and
+// disksRefused are whether the attempt follows one this controller refused while it said the
+// contract, or the guest disks.
+type carried struct {
+	images, contract, disks       bool
+	contractRefused, disksRefused bool
+}
+
+// registerWith registers with the controller at index at, saying what send carries, and on
+// its acceptance makes it the one every later request goes to.
+func (c *Client) registerWith(ctx context.Context, at int, reg Registration, send carried) error {
 	var res nodeapi.RegisterResponse
 
 	// THE IMAGES ONLY ON A WIRE ALREADY NEGOTIATED AT THEIR VERSION: a first
 	// registration does not know its plane's, and an older plane's strict decoder would
 	// refuse the fields and so the node (#1544). The answer asks again until they are said.
 	var images []string
-	if sendsImages && reg.ImagesKnown {
+	if send.images && reg.ImagesKnown {
 		images = slices.Clone(reg.Images)
 	}
 
 	var contract string
-	if sendsContract {
+	if send.contract {
 		contract = reg.GuestContract
+	}
+
+	var disks config.GuestDisks
+	if send.disks {
+		disks = reg.GuestDisks
 	}
 
 	self := nodeapi.Self()
@@ -885,7 +912,8 @@ func (c *Client) registerWith(
 		Workspaces:                reg.Workspaces,
 		MemoryGuard:               reg.MemoryGuard,
 		Images:                    images,
-		ImagesKnown:               sendsImages && reg.ImagesKnown,
+		ImagesKnown:               send.images && reg.ImagesKnown,
+		GuestDisks:                disks,
 	}, &res)
 	if err != nil {
 		// THE RANGE IS ADDED TO EVERY FAILURE, unconditionally, rather than
@@ -947,12 +975,20 @@ func (c *Client) registerWith(
 	// in may hold less (a restored ledger, a promoted standby). A node its plane forgot so
 	// says its images once more, and the ledger keeps the same process's record meanwhile
 	// (alloc.keepsGuestImages), so it is placed throughout.
-	c.imagesReported = res.Version >= nodeapi.VersionGuestImages && sendsImages && reg.ImagesKnown
+	c.imagesReported = res.Version >= nodeapi.VersionGuestImages && send.images && reg.ImagesKnown
 	// AND THE CONTRACT, which this registration said or did not: one held and not said at the
 	// wire that records it is said by the next (GuestContractUnsaid).
 	c.contractHeld = reg.GuestContract != ""
 	c.contractSaid = res.Version >= nodeapi.VersionGuestContract && contract != ""
-	c.contractRefused = contractRefused
+	c.contractRefused = send.contractRefused
+	// AND THE GUEST DISKS, as the contract: what this registration said of them at the wire
+	// that records them, so a change since, or a first registration that said none, is said
+	// by the next (GuestDisksUnsaid).
+	c.disksSaid = ""
+	if res.Version >= nodeapi.VersionGuestDisks {
+		c.disksSaid = disks
+	}
+	c.disksRefused = send.disksRefused
 	c.logIndexID = ""
 	if res.Version >= nodeapi.VersionJobLogs {
 		c.logIndexID = res.LogIndexID
@@ -1000,6 +1036,26 @@ func (c *Client) carriesImagesTo(at int, reg Registration) bool {
 func (c *Client) carriesContractTo(at int, reg Registration) bool {
 	return reg.GuestContract != "" && int(c.current.Load()) == at &&
 		c.wire.Load() >= nodeapi.VersionGuestContract
+}
+
+// carriesGuestDisksTo reports whether a registration with the controller at index at says
+// reg's guest disks (#1761), on the contract's terms (carriesContractTo): only to the
+// controller this node last registered with, and only once their registration settled at
+// nodeapi.VersionGuestDisks.
+func (c *Client) carriesGuestDisksTo(at int, reg Registration) bool {
+	return reg.GuestDisks != "" && int(c.current.Load()) == at && c.wire.Load() >= nodeapi.VersionGuestDisks
+}
+
+// GuestDisksUnsaid reports whether now, what this node finds of its host's guest-disks rules,
+// is not what its last accepted registration said at a wire that records them (#1761): a
+// first registration, which knows no wire, says none, and a rule a converge installed or a
+// rollout left behind since changes it. False below that wire, where nothing would record
+// it, and after a controller refused it, until an ordinary registration.
+func (c *Client) GuestDisksUnsaid(now config.GuestDisks) bool {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	return now != "" && now != c.disksSaid && !c.disksRefused && c.wire.Load() >= nodeapi.VersionGuestDisks
 }
 
 // GuestContractUnsaid reports whether this node holds a guest contract its last accepted
@@ -1127,6 +1183,11 @@ type noAnswer struct{ err error }
 func (e noAnswer) Error() string        { return e.err.Error() }
 func (e noAnswer) Unwrap() error        { return e.err }
 func (e noAnswer) Is(target error) bool { return target == errNoAnswer }
+
+// NoAnswer marks an error the controller gave no answer to (it was not reached or
+// stopped answering), for a package that cannot import this one: the node's caches
+// ask again only a kill switch that gave no answer (#1773).
+func (noAnswer) NoAnswer() {}
 
 // Incarnation identifies this node process.
 func (c *Client) Incarnation() string { return c.incarnation }

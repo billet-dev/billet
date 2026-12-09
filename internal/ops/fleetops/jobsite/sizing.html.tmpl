@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{.Policy}}">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>billet job sizing</title>
+<style>{{.Style}}</style>
+</head>
+<body>
+<nav class="site">{{range $i, $l := .Nav}}{{if $i}} | {{end}}<a href="{{$l.Href}}">{{$l.Label}}</a>{{end}}</nav>
+<header>
+<p class="kicker">billet job sizing</p>
+<h1>{{.Heading}}</h1>
+{{- if .Partial}}
+<p class="partial">{{.Partial}}</p>
+{{- end}}
+<p class="note">{{.Thresholds}}</p>
+<p class="note">{{.Covers}}</p>
+</header>
+{{- if not .Groups}}
+<p class="why">{{.Empty}}</p>
+{{- end}}
+{{- range .Groups}}
+<section>
+<h2>{{.Heading}}</h2>
+{{- if .Jobs}}
+<p class="jobs"><a href="{{.Jobs}}">{{.JobsText}}</a></p>
+{{- else}}
+<p class="jobs note">{{.JobsText}}</p>
+{{- end}}
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">Job</th><th scope="col">Tier</th><th scope="col">Measured runs</th><th scope="col">CPU busy p90</th><th scope="col">VM memory p95</th><th scope="col">Host memory peak p95</th><th scope="col">Suggestion</th><th scope="col">Why</th></tr></thead>
+<tbody>
+{{- range .Rows}}
+<tr><th scope="row">{{.Job}}</th><td>{{.Tier}}</td><td>{{.Runs}}</td><td{{if .CPUMissing}} class="unmeasured"{{end}}>{{.CPU}}</td><td{{if .VMMissing}} class="unmeasured"{{end}}>{{.VMMemory}}</td><td{{if .HostMissing}} class="unmeasured"{{end}}>{{.HostMemory}}</td><td><strong>{{.Suggestion}}</strong></td><td>{{.Why}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+</section>
+{{- end}}
+</body>
+</html>

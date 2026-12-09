@@ -178,7 +178,7 @@ func TestAPoolLaunchIsSentOnce(t *testing.T) {
 			p := newTestProvider(t, f, nil)
 			rewound := &rewindRecorder{next: p.api.http.Transport}
 			if rewound.next == nil {
-				rewound.next = http.DefaultTransport
+				rewound.next = ownTransport
 			}
 			p.api.http = &http.Client{Transport: rewound, CheckRedirect: p.api.http.CheckRedirect, Timeout: p.api.http.Timeout}
 			h := p.Hosts()

@@ -17,9 +17,9 @@
 #     lint, and everything else the check while working selects, its
 #     timing-sensitive packages last and under the heavy lock (below);
 #   - lint.sh (golangci-lint over the module, for the host and each of darwin/arm64
-#     and linux/amd64 it is not) and lint-custom.sh (billetlint -forksafe
-#     -parallelshared -rawsql ./... for darwin/arm64 and linux/amd64, and the
-#     analyzers' own tests);
+#     and linux/amd64 it is not) and lint-custom.sh (billetlint
+#     -defaulthttp -forksafe -parallelshared -rawsql ./... for darwin/arm64 and
+#     linux/amd64, and the analyzers' own tests);
 #   - sqlc diff;
 #   - the skills' tests, the reader map's tests and cmd/billet's CLI-reference
 #     tests, by name, whatever changed;

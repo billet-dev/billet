@@ -189,7 +189,7 @@ var printedStart = regexp.MustCompile(`http://127\.0\.0\.1:\d+/start\?key=\S+`)
 func openStart(t *testing.T, start string) string {
 	t.Helper()
 
-	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+	noFollow := &http.Client{Transport: ownTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	resp, err := noFollow.Get(start) //nolint:noctx // a test's browser
@@ -392,7 +392,7 @@ func (o *ownerStack) signedInCLI(t *testing.T) (*browser, *http.Cookie, cli.Env)
 		return start != ""
 	})
 	back := b.approve(openStart(t, start), session)
-	resp, err := http.Get(back) //nolint:noctx // the person's browser following the edge's redirect
+	resp, err := ownClient.Get(back) //nolint:noctx // the person's browser following the edge's redirect
 	if err != nil {
 		t.Fatalf("the browser returning to the command: %v", err)
 	}

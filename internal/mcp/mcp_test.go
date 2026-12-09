@@ -263,7 +263,7 @@ func (h headers) RoundTrip(r *http.Request) (*http.Response, error) {
 	if h.host != "" {
 		r.Host = h.host
 	}
-	resp, err := http.DefaultTransport.RoundTrip(r)
+	resp, err := ownTransport.RoundTrip(r)
 	if err == nil && h.seen != nil && resp.Header.Get("Mcp-Session-Id") != "" {
 		h.seen.Store("session", resp.Header.Get("Mcp-Session-Id"))
 	}
