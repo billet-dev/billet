@@ -438,12 +438,12 @@ func (ws *Workspace) GuardedRemoval() bool { return ws.Request == RequestDestroy
 // WaitingStart is what ws's start waits for, as its host last said, and since when (#1687's
 // follow-up), both empty unless it is starting now: a start that ran, or one given up, waits on
 // nothing whatever was last recorded.
-func (w *Workspace) WaitingStart() (string, string) {
-	if w.StartWaiting == "" || (w.State != StateCreating && w.State != StateResuming) {
+func (ws *Workspace) WaitingStart() (string, string) {
+	if ws.StartWaiting == "" || (ws.State != StateCreating && ws.State != StateResuming) {
 		return "", ""
 	}
 
-	return w.StartWaiting, w.StartWaitingSince
+	return ws.StartWaiting, ws.StartWaitingSince
 }
 
 // RemovalRefusal is why a guarded removal was refused when it was carried out (#1039): a

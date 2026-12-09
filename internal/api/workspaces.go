@@ -901,7 +901,7 @@ func (o *WorkspaceOps) request(ctx context.Context, g *webauth.Grant, id string,
 func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 	waiting, waitingSince := ws.WaitingStart()
 
-	return WorkspaceResponse{StartWaiting: waiting, StartWaitingSince: stamp(waitingSince),Role: workspace.BasisOwner, ID: ws.ID, Name: ws.Name, Repository: ws.Repository, Organisation: ws.Organisation,
+	return WorkspaceResponse{StartWaiting: waiting, StartWaitingSince: stamp(waitingSince), Role: workspace.BasisOwner, ID: ws.ID, Name: ws.Name, Repository: ws.Repository, Organisation: ws.Organisation,
 		Owner: ws.Owner, Golden: ws.GoldenID, State: ws.ShownState(), Storage: ws.DestroyProof.Describe(),
 		Request:     string(ws.Request),
 		RequestedBy: ws.RequestedBy, RequestedAt: stamp(ws.RequestedAt), Branch: ws.Branch,
