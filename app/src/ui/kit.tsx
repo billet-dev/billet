@@ -152,12 +152,16 @@ export function OutLink({ href, children }: { href: string; children: ReactNode 
 }
 
 // Hint is an explanation kept behind a small mark beside what it explains: shown while the mark is
-// hovered, and pinned open or closed by pressing it, so it reads on a touch screen and from the
-// keyboard too. The mark is a button named for what it explains.
-export function Hint({ about, children }: { about: string; children: string }) {
+// hovered, and pinned open or closed by pressing it (Enter or Space from the keyboard), so it reads
+// on a touch screen and from the keyboard too. Pressing an open hint closes it even while the
+// pointer is still over its mark, so it never stays over the next control; the pointer leaving
+// lets hovering open it again. The mark is a button named for what it explains.
+export function Hint({ about, children, align = "start" }: { about: string; children: string; align?: "start" | "end" }) {
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
-  const open = hovered || pinned;
+  // dismissed is a press that closed the hint while hovered, kept until the pointer leaves.
+  const [dismissed, setDismissed] = useState(false);
+  const open = pinned || (hovered && !dismissed);
 
   return (
     <View style={styles.hintBox}>
@@ -165,15 +169,25 @@ export function Hint({ about, children }: { about: string; children: string }) {
         role="button"
         aria-label={`About ${about}`}
         aria-expanded={open}
-        onPress={() => setPinned(!pinned)}
+        onPress={() => {
+          if (open) {
+            setPinned(false);
+            setDismissed(true);
+          } else {
+            setPinned(true);
+          }
+        }}
         onHoverIn={() => setHovered(true)}
-        onHoverOut={() => setHovered(false)}
+        onHoverOut={() => {
+          setHovered(false);
+          setDismissed(false);
+        }}
         style={StyleSheet.flatten([styles.hintMark, open ? styles.hintMarkOn : null])}
       >
         <Text style={styles.hintMarkText}>?</Text>
       </Pressable>
       {open ? (
-        <View role="note" style={styles.hintPanel}>
+        <View role="note" style={StyleSheet.flatten([styles.hintPanel, align === "end" ? styles.hintPanelEnd : null])}>
           <Text style={styles.hintText}>{children}</Text>
         </View>
       ) : null}
@@ -358,6 +372,7 @@ const styles = StyleSheet.create({
     borderRadius: radius,
     backgroundColor: colors.raise,
   },
+  hintPanelEnd: { left: undefined, right: -8 },
   hintText: { fontSize: type.small, lineHeight: 17, color: colors.text2 },
   compactField: {
     height: 30,

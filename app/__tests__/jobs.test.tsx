@@ -144,13 +144,13 @@ describe("the jobs list", () => {
     await settle();
     expect(cp.asked).toHaveLength(4);
 
-    // CLEAR ASKS FOR EVERY JOB OF THE WINDOW AGAIN.
+    // CLEAR ASKS FOR EVERY JOB OF THE WINDOW AGAIN, the window as it was chosen.
     await fireEvent.press(screen.getByText("Clear"));
     await settle();
     expect(cp.asked).toHaveLength(5);
     expect(cp.asked[4]!.searchParams.has("repository")).toBe(false);
     expect(cp.asked[4]!.searchParams.has("workflow")).toBe(false);
-    expect(cp.asked[4]!.searchParams.get("since")).toBe("2026-11-30T12:00:00Z");
+    expect(cp.asked[4]!.searchParams.get("since")).toBe("2026-11-07T12:00:00Z");
   });
 
   it("reads further by the cursor over the same window, and says a short page with a cursor may not be all", async () => {
@@ -277,6 +277,126 @@ describe("the jobs list", () => {
       });
       expect(cp.asked).toHaveLength(3);
       expect(cp.counted).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("never reads its newest page over a read still unanswered, whatever renders meanwhile and with no clock given", async () => {
+    jest.useFakeTimers();
+    try {
+      const cp = aControlPlane();
+      cp.stage(list, 200, { jobs: [aJob({ job_name: "first" })], next_cursor: "" });
+      await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} />);
+      await screen.findByText("first");
+
+      const release = cp.hold(list, 200, { jobs: [aJob({ job_name: "fresh" })], next_cursor: "" });
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod);
+      });
+      expect(cp.asked).toHaveLength(2);
+
+      // A RENDER WHILE IT IS UNANSWERED, and another period after it, asks nothing more.
+      await fireEvent.changeText(screen.getByLabelText("Tier"), "sm");
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod * 2);
+      });
+      expect(cp.asked).toHaveLength(2);
+
+      release();
+      await screen.findByText("fresh");
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod);
+      });
+      expect(cp.asked).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("reads further over the window of the page it shows, after a read of the newest failed", async () => {
+    jest.useFakeTimers();
+    try {
+      let t = now;
+      const full = Array.from({ length: pageSize }, (_, i) => aJob({ lease: i.toString(16).padStart(32, "0"), job_name: `job ${i}` }));
+      const cp = aControlPlane();
+      cp.stage(list, 200, { jobs: full, next_cursor: "c1" });
+      await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => t} />);
+      await screen.findByText("job 0");
+
+      t = new Date(now.getTime() + 30_000);
+      cp.stage(list, 503, { error: { code: "unavailable", message: "the jobs could not be read; try again" } });
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod);
+      });
+      await screen.findByText("Not live");
+
+      cp.stage((u) => list(u) && u.searchParams.get("cursor") === "c1", 200, { jobs: [aJob({ lease: "f".repeat(32), job_name: "older" })], next_cursor: "" });
+      await fireEvent.press(screen.getByRole("button", { name: "More" }));
+      await screen.findByText("older");
+      const more = cp.asked[cp.asked.length - 1]!.searchParams;
+      expect(more.get("cursor")).toBe("c1");
+      expect(more.get("until")).toBe(cp.asked[0]!.searchParams.get("until"));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("keeps the list it shows when a read of the newest page fails, says it is not live, and reads again", async () => {
+    jest.useFakeTimers();
+    try {
+      const cp = aControlPlane();
+      cp.stage(list, 200, { jobs: [aJob({ job_name: "first" })], next_cursor: "" });
+      await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+      await screen.findByText("first");
+
+      cp.stage(list, 429, { error: { code: "too_many_requests", message: "too many requests just now" } });
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod);
+      });
+      await screen.findByText("Not live");
+      expect(screen.getByText("first")).toBeTruthy();
+      expect(screen.queryByText("Could not tell")).toBeNull();
+      await fireEvent.press(screen.getByRole("button", { name: "About why it is not live" }));
+      expect(screen.getByText(/too many requests just now/)).toBeTruthy();
+
+      cp.stage(list, 200, { jobs: [aJob({ job_name: "fresh" })], next_cursor: "" });
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod);
+      });
+      await screen.findByText("fresh");
+      expect(screen.getByText("Live")).toBeTruthy();
+      expect(cp.asked).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("reads no newest page while More is reading, and More reads over its page's own window", async () => {
+    jest.useFakeTimers();
+    try {
+      let t = now;
+      const full = Array.from({ length: pageSize }, (_, i) => aJob({ lease: i.toString(16).padStart(32, "0"), job_name: `job ${i}` }));
+      const cp = aControlPlane();
+      cp.stage(list, 200, { jobs: full, next_cursor: "c1" });
+      await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => t} />);
+      await screen.findByText("job 0");
+
+      const release = cp.hold((u) => list(u) && u.searchParams.get("cursor") === "c1", 200, {
+        jobs: [aJob({ lease: "f".repeat(32), job_name: "older" })],
+        next_cursor: "",
+      });
+      t = new Date(now.getTime() + 60_000);
+      await fireEvent.press(screen.getByRole("button", { name: "More" }));
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod * 2);
+      });
+      expect(cp.asked).toHaveLength(2);
+      expect(cp.asked[1]!.searchParams.get("until")).toBe(cp.asked[0]!.searchParams.get("until"));
+
+      release();
+      await screen.findByText("older");
+      expect(screen.getByText("job 0")).toBeTruthy();
     } finally {
       jest.useRealTimers();
     }

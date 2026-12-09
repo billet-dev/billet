@@ -5,7 +5,7 @@ import { Link } from "expo-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 
-import { appearances, chooseAppearance, colors, readAppearance, radius, space, type, type Appearance } from "./theme";
+import { appearances, applyAppearance, chooseAppearance, colors, readAppearance, radius, space, type, type Appearance } from "./theme";
 
 // wideFrom is the narrowest window the sidebar is shown in beside the screen.
 export const wideFrom = 900;
@@ -111,6 +111,9 @@ export function AppearanceSwitch({ value, onChoose }: { value: Appearance; onCho
 
 function useAppearance(): [Appearance, (a: Appearance) => void] {
   const [value, setValue] = useState<Appearance>(() => readAppearance());
+  // APPLIED BY THE APP TOO, should the first-paint script not have run: the choice kept, never a
+  // light person's page left dark.
+  useEffect(() => applyAppearance(value), []);
 
   return [
     value,

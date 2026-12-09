@@ -41,9 +41,19 @@ interface Pages {
   jobs: Job[];
   cursor: string;
   short: boolean;
+  // window is what the first page was read over, which More reads further over.
+  window: { since: string; until: string };
 }
 
-export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask: Ask; now?: () => Date }) {
+// systemNow is the clock a list reads by when it is given none: one function, so a render never
+// makes a new one for the live read to restart on.
+const systemNow = () => new Date();
+
+export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; now?: () => Date }) {
+  // THE CLOCK IN A REF: the live read takes it from here, so even a new clock each render never
+  // restarts the poll and lets a read start over one still unanswered.
+  const clock = useRef(now);
+  clock.current = now;
   const [draft, setDraft] = useState<Filters>(noFilters);
   const [asked, setAsked] = useState<{ filters: Filters; since: string; until: string }>(() => ({
     filters: noFilters,
@@ -65,30 +75,31 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
     window.current = { since: asked.since, until: asked.until };
   }, [asked]);
 
-  const query = (cursor: string) => ({
+  const query = (cursor: string, over: { since: string; until: string }) => ({
     ...(asked.filters.repository ? { repository: asked.filters.repository } : {}),
     ...(asked.filters.workflow ? { workflow: asked.filters.workflow } : {}),
     ...(asked.filters.tier ? { tier: asked.filters.tier } : {}),
-    since: window.current.since,
-    until: window.current.until,
+    since: over.since,
+    until: over.until,
     limit: pageSize,
     ...(cursor ? { cursor } : {}),
   });
 
-  const [first, reload] = useLoad(async () => {
+  const [first, reload, refreshFirst] = useLoad(async () => {
     generation.current++;
     setMore(null);
     setMoreBusy(false);
     setMoreRefusal(null);
-    const page = await ask(api.GET("/api/v1/jobs", { params: { query: query("") } }));
+    const over = { ...window.current };
+    const page = await ask(api.GET("/api/v1/jobs", { params: { query: query("", over) } }));
 
-    return { jobs: page.jobs ?? [], cursor: page.next_cursor, short: (page.jobs ?? []).length < pageSize };
+    return { jobs: page.jobs ?? [], cursor: page.next_cursor, short: (page.jobs ?? []).length < pageSize, window: over };
   }, [asked]);
 
   // THE COUNTS OF THE LIST'S REPOSITORY, TIER AND DAYS, read beside it and never in its way: a
   // count that cannot be read is said under the filters, and the list is shown whatever became of
   // it. Their window ends when the control plane read it, up to a minute before the list's.
-  const [counts, recount] = useLoad(
+  const [counts, recount, refreshCounts] = useLoad(
     () =>
       ask(
         api.GET("/api/v1/jobs/counts", {
@@ -127,14 +138,16 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
   // moved on to now, and the counts every minute, as the control plane shares them; never a new read
   // over one unanswered, never while the page is hidden, and not once More has read older pages,
   // whose window the newest would no longer meet.
-  const live = more === null && first.state === "ok";
+  // NOR WHILE MORE IS READING, whose answer the newest page's read would drop.
+  const live = more === null && !moreBusy && first.state === "ok";
   const refresh = useCallback(() => {
-    window.current = windowOf(Number(asked.filters.days), now());
+    window.current = windowOf(Number(asked.filters.days), clock.current());
 
-    return reload();
-  }, [asked, reload, now]);
+    return refreshFirst();
+  }, [asked, refreshFirst]);
   usePoll(live, refresh, livePeriod);
-  usePoll(counts.state === "ok", recount, countsPeriod);
+  usePoll(counts.state === "ok", refreshCounts, countsPeriod);
+  const stale = first.state === "ok" ? first.stale : undefined;
 
   const loadMore = () => {
     if (!pages || pages.cursor === "") {
@@ -143,13 +156,13 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
     const mine = generation.current;
     setMoreBusy(true);
     setMoreRefusal(null);
-    ask(api.GET("/api/v1/jobs", { params: { query: query(pages.cursor) } })).then(
+    ask(api.GET("/api/v1/jobs", { params: { query: query(pages.cursor, pages.window) } })).then(
       (page) => {
         if (mine !== generation.current) {
           return;
         }
         const jobs = page.jobs ?? [];
-        setMore({ jobs: [...pages.jobs, ...jobs], cursor: page.next_cursor, short: jobs.length < pageSize });
+        setMore({ jobs: [...pages.jobs, ...jobs], cursor: page.next_cursor, short: jobs.length < pageSize, window: pages.window });
         setMoreBusy(false);
       },
       (err: unknown) => {
@@ -167,12 +180,21 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
       <View style={styles.header}>
         <Title>Jobs</Title>
         <View style={styles.headRight}>
-          {live ? (
+          {live && !stale ? (
             <View style={styles.live}>
               <View style={styles.liveDot} />
               <Text style={styles.liveText}>Live</Text>
-              <Hint about="live">
+              <Hint about="live" align="end">
                 The newest jobs are read again every 30 seconds while this page is shown, and the counts every minute. More stops it, since older pages would no longer meet the newest.
+              </Hint>
+            </View>
+          ) : null}
+          {live && stale ? (
+            <View style={styles.live}>
+              <View style={[styles.liveDot, styles.staleDot]} />
+              <Text style={[styles.liveText, styles.staleText]}>Not live</Text>
+              <Hint about="why it is not live" align="end">
+                {`The last read of the newest jobs failed, so what is shown is as it was; it is read again every 30 seconds. ${stale.message}`}
               </Hint>
             </View>
           ) : null}
@@ -198,14 +220,15 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
           <Pressable
             role="button"
             onPress={() => {
-              setDraft(noFilters);
-              applyFilters(noFilters);
+              // THE DAYS STAY: Clear clears what narrows the window, not the window.
+              setDraft({ ...noFilters, days: asked.filters.days });
+              applyFilters({ ...noFilters, days: asked.filters.days });
             }}
           >
             <Text style={styles.link}>Clear</Text>
           </Pressable>
         ) : null}
-        <Hint about="the filters">
+        <Hint about="the filters" align="end">
           A repository is owner/name, compared without case. A workflow is owner/name/.github/workflows/file.yml, with @ref for one ref. A field applies when you press Enter or leave it; the days apply at once.
         </Hint>
       </View>
@@ -270,7 +293,7 @@ function CountsStrip({ counts, byWorkflow }: { counts: Counts; byWorkflow: boole
         </View>
       ))}
       {byWorkflow ? <Text style={styles.muted}>all workflows</Text> : null}
-      <Hint about="the counts">
+      <Hint about="the counts" align="end">
         {`The jobs you may see that were assigned in the window, counted as of ${when(counts.until)} and shared by everyone for a minute.${counts.partial ? " The window held more jobs than one count reads, so each count is at least what it says." : ""}${byWorkflow ? " The counts are of every workflow; the list below is narrowed to one." : ""}`}
       </Hint>
     </View>
@@ -390,7 +413,7 @@ function Legend({ top }: { top: number }) {
       <View style={[styles.swatch, styles.swatchRun]} />
       <Text style={styles.muted}>run</Text>
       {top > 0 ? <Text style={styles.mono}>{`scale ${shortDuration(top)}`}</Text> : null}
-      <Hint about="the bars">
+      <Hint about="the bars" align="end">
         {`Each bar is the job's wait, then its run in its state's colour, on one scale for every job loaded${top > 0 ? `: the longest loaded wait and run together, ${durationWords(top)}` : ""}. A wait or run not recorded draws no bar.`}
       </Hint>
     </View>
@@ -448,10 +471,22 @@ function JobRow({ job, top, stacked, now }: { job: Job; top: number; stacked: bo
   const name = job.job_name || "(no name recorded)";
   const file = workflow.file ? `${workflow.file}${workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}` : "";
   const ago = agoWords(job.queued_at, now);
+  const label = [
+    name,
+    stateShort(job),
+    job.repository,
+    where,
+    `tier ${job.tier}`,
+    `wait ${shortDuration(job.wait_ms)}`,
+    `run ${shortDuration(job.run_ms)}`,
+    ago === "" ? "" : ago === "now" ? "assigned now" : `assigned ${ago} ago`,
+  ]
+    .filter((w) => w !== "")
+    .join(", ");
 
   return (
     <Link href={{ pathname: "/jobs/[lease]", params: { lease: job.lease } }} asChild>
-      <Pressable role="link" style={StyleSheet.flatten([styles.row, stacked ? styles.rowStacked : null])}>
+      <Pressable role="link" aria-label={label} style={StyleSheet.flatten([styles.row, stacked ? styles.rowStacked : null])}>
         {stacked ? (
           <>
             <View style={styles.line}>
@@ -462,23 +497,21 @@ function JobRow({ job, top, stacked, now }: { job: Job; top: number; stacked: bo
               <Text style={[styles.stateText, { color: toneOf(kind) }]}>{stateShort(job)}</Text>
             </View>
             <Text numberOfLines={1} style={styles.muted}>
-              {[job.repository || "(no repository recorded)", where, `tier ${job.tier}`].filter((w) => w !== "").join(" · ")}
+              {[file, job.repository || "(no repository recorded)", where, `tier ${job.tier}`].filter((w) => w !== "").join(" · ")}
             </Text>
             <WaitRunBar wait={job.wait_ms} run={job.run_ms} top={top} tone={toneOf(kind)} />
-            <Text style={styles.mono}>{`wait ${shortDuration(job.wait_ms)} · run ${shortDuration(job.run_ms)}${ago ? ` · ${ago} ago` : ""}`}</Text>
+            <Text style={styles.mono}>{`wait ${shortDuration(job.wait_ms)} · run ${shortDuration(job.run_ms)}${ago === "" ? "" : ago === "now" ? " · now" : ` · ${ago} ago`}`}</Text>
           </>
         ) : (
           <>
             <View style={[styles.cellName, styles.line]}>
               <StatusMark kind={kind} />
-              <Text numberOfLines={1} style={[styles.name, styles.shrink]}>
+              <Text numberOfLines={1} style={[styles.name, styles.nameHeld]}>
                 {name}
               </Text>
-              {file ? (
-                <Text numberOfLines={1} style={[styles.muted, styles.shrink]}>
-                  {file}
-                </Text>
-              ) : null}
+              <Text numberOfLines={1} style={[styles.muted, styles.shrink]}>
+                {[file, `tier ${job.tier}`].filter((w) => w !== "").join(" · ")}
+              </Text>
             </View>
             <Text numberOfLines={1} style={[styles.repo, styles.cellRepo]}>
               {job.repository || "(no repository recorded)"}
@@ -541,13 +574,16 @@ function RunGroup({ run, top, stacked, now }: { run: Run; top: number; stacked: 
 }
 
 const styles = StyleSheet.create({
-  header: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: space.s },
+  // STACKED SO A HINT OPENS OVER WHAT FOLLOWS IT: each later row of the screen lower.
+  header: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: space.s, zIndex: 4 },
   headRight: { flexDirection: "row", alignItems: "center", gap: space.l },
   live: { flexDirection: "row", alignItems: "center", gap: 6 },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.ok },
   liveText: { fontSize: type.small, fontWeight: "600", color: colors.ok },
+  staleDot: { backgroundColor: colors.warn },
+  staleText: { color: colors.warn },
   link: { fontSize: 13, color: colors.accent },
-  toolbar: { flexDirection: "row", flexWrap: "wrap", gap: space.s, alignItems: "center", zIndex: 2 },
+  toolbar: { flexDirection: "row", flexWrap: "wrap", gap: space.s, alignItems: "center", zIndex: 3 },
   list: { gap: space.m },
   listBar: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center", justifyContent: "space-between", zIndex: 1 },
   legend: { flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" },
@@ -572,6 +608,8 @@ const styles = StyleSheet.create({
   line: { flexDirection: "row", alignItems: "center", gap: space.s, minWidth: 0 },
   grow: { flexGrow: 1, flexShrink: 1 },
   shrink: { flexShrink: 1 },
+  // A JOB'S NAME KEEPS ITS WIDTH, up to most of its cell: what beside it gives way first.
+  nameHeld: { flexShrink: 0, maxWidth: "60%" },
   // LONGHANDS ONLY, never flex: a shorthand beside its longhands in one inline style is left behind
   // when a row's layout changes.
   cellName: { flexGrow: 4, flexShrink: 1, flexBasis: 0, minWidth: 0 },
@@ -592,6 +630,6 @@ const styles = StyleSheet.create({
   counts: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center" },
   count: { flexDirection: "row", gap: 4, alignItems: "center" },
   countText: { fontSize: type.small, color: colors.text2 },
-  countsLine: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center", zIndex: 1 },
+  countsLine: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center", zIndex: 2 },
   countsTotal: { fontSize: type.body, fontWeight: "700", color: colors.text },
 });

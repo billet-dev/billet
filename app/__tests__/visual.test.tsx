@@ -8,7 +8,7 @@ import { rangeTop, RangeBar, share } from "../src/ui/charts";
 import { Hint } from "../src/ui/kit";
 import { AppearanceSwitch, Frame, Nav } from "../src/ui/shell";
 import { jobStatus, StatusMark, workspaceStatus, type StatusKind } from "../src/ui/status";
-import { appearanceKey, appearanceOf, chooseAppearance, colors, readAppearance } from "../src/ui/theme";
+import { appearanceKey, appearanceOf, applyAppearance, chooseAppearance, colors, readAppearance } from "../src/ui/theme";
 
 // marks are the SVG marks a render drew, as the renderer holds them: the testing library looks
 // only at React Native's own components, and a mark is the browser's own SVG.
@@ -140,6 +140,15 @@ describe("an appearance", () => {
     expect(p.attrs.get("data-theme")).toBe("system");
     chooseAppearance("dark", p);
     expect(p.kept.has(appearanceKey)).toBe(false);
+    expect(p.attrs.has("data-theme")).toBe(false);
+  });
+
+  it("is applied by the app without being kept, dark by taking the attribute away", () => {
+    const p = aPlace(null);
+    applyAppearance("light", p);
+    expect(p.attrs.get("data-theme")).toBe("light");
+    expect(p.kept.has(appearanceKey)).toBe(false);
+    applyAppearance("dark", p);
     expect(p.attrs.has("data-theme")).toBe(false);
   });
 
@@ -321,6 +330,9 @@ describe("the stylesheet and the first paint", () => {
       expect([name, dark![name] !== undefined, chosenLight![name] !== undefined, systemLight![name] !== undefined]).toEqual([name, true, true, true]);
     }
     expect(systemLight).toEqual(chosenLight);
+    // THE DEFAULT IS DARK INDEED, never the light set under the dark set's name.
+    expect(dark!["--b-bg"]).toBe("#0f1115");
+    expect(chosenLight!["--b-bg"]).toBe("#ffffff");
     expect(Object.keys(dark!).sort()).toEqual(Object.keys(chosenLight!).sort());
     // DARK IS THE ROOT'S OWN, light only where the root says so.
     expect(css).toMatch(/^:root \{\n  color-scheme: dark;/m);
@@ -339,20 +351,36 @@ describe("the stylesheet and the first paint", () => {
 describe("a hint", () => {
   it("is shown while its mark is hovered and pinned by pressing it, and its mark is named for what it explains", async () => {
     await render(<Hint about="the counts">Counted once a minute.</Hint>);
-    const mark = screen.getByRole("button", { name: "About the counts" });
-    expect(screen.getByRole("button", { name: "About the counts", expanded: false })).toBe(mark);
+    const mark = () => screen.getByRole("button", { name: "About the counts" });
+    expect(screen.getByRole("button", { name: "About the counts", expanded: false })).toBe(mark());
     expect(screen.queryByText("Counted once a minute.")).toBeNull();
 
-    await fireEvent(mark, "hoverIn");
+    await fireEvent(mark(), "hoverIn");
     expect(screen.getByText("Counted once a minute.")).toBeTruthy();
-    await fireEvent(mark, "hoverOut");
+    await fireEvent(mark(), "hoverOut");
     expect(screen.queryByText("Counted once a minute.")).toBeNull();
 
-    await fireEvent.press(mark);
+    // PRESSED SHUT, it stays shut, the keyboard's Enter or Space alike.
+    await fireEvent.press(mark());
     expect(screen.getByRole("button", { name: "About the counts", expanded: true })).toBeTruthy();
-    await fireEvent(screen.getByRole("button", { name: "About the counts" }), "hoverOut");
+    await fireEvent(mark(), "hoverOut");
     expect(screen.getByText("Counted once a minute.")).toBeTruthy();
-    await fireEvent.press(screen.getByRole("button", { name: "About the counts" }));
+    await fireEvent.press(mark());
     expect(screen.queryByText("Counted once a minute.")).toBeNull();
+  });
+
+  it("closes when pressed while hovered, so it never stays over the next control, and opens again on the next hover", async () => {
+    await render(<Hint about="the counts">Counted once a minute.</Hint>);
+    const mark = () => screen.getByRole("button", { name: "About the counts" });
+
+    await fireEvent(mark(), "hoverIn");
+    expect(screen.getByText("Counted once a minute.")).toBeTruthy();
+    await fireEvent.press(mark());
+    expect(screen.queryByText("Counted once a minute.")).toBeNull();
+    expect(screen.getByRole("button", { name: "About the counts", expanded: false })).toBeTruthy();
+
+    await fireEvent(mark(), "hoverOut");
+    await fireEvent(mark(), "hoverIn");
+    expect(screen.getByText("Counted once a minute.")).toBeTruthy();
   });
 });
