@@ -465,9 +465,10 @@ var (
 	// within its bound (#1682), joined to ErrSuspendAborted: an agent whose start had just
 	// finished, measured slow to end, which a suspension asked again a little later finds ended.
 	ErrSuspendAgentBusy = errors.New("the guest's coding agent did not end within its bound")
-	// ErrSuspendVMMEnded is a suspend refused, joined to ErrSuspendAborted, because the VMM it was
-	// asked of was proved ended before anything was touched (#1798): its workspace runs on nothing,
-	// and needs recovery rather than running on.
+	// ErrSuspendVMMEnded is a suspend refused or undone, joined to ErrSuspendAborted, because the VMM
+	// it was asked of was proved ended: before anything was touched (#1798), or before its record,
+	// its storage then undone alone (#1800). Its workspace runs on nothing, and needs recovery
+	// rather than running on.
 	ErrSuspendVMMEnded = errors.New("the VMM has ended")
 	// ErrResumeMayHaveRun is a resume ended after its guest was asked to wake: whatever its
 	// VMM's state now, the guest may have run its owner's work, so it is never answered as one
