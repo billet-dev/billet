@@ -36,6 +36,8 @@ func TestASeriesReaderIsAdmittedBeforeTheSeriesIsRead(t *testing.T) {
 		Unmeasured: []string{alloc.UsageNet, alloc.UsageEnergy}},
 		series: clockedSeriesOf(t, points)})
 
+	seedLedger(t, stateDir)
+
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {
 		t.Fatalf("open the ledger: %v", err)
@@ -112,6 +114,8 @@ func TestARetiredJobsSeriesSaysItWasRetired(t *testing.T) {
 	}, usage: &alloc.JobUsage{Source: alloc.UsageSourceHost, Samples: 1, IntervalMillis: 1000,
 		Unmeasured: []string{alloc.UsageEnergy}}, series: clockedSeriesOf(t, []usage.Point{{OffsetMillis: 0}, {OffsetMillis: 1000}})})
 	retireEveryJob(t, stateDir, lease)
+
+	seedLedger(t, stateDir)
 
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {
