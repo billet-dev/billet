@@ -305,10 +305,10 @@
       ansible.builtin.fail:
         msg: >-
           billet could not hold billet.devices to this host's PVs
-          {{ 'and the next boot would leave a host PV unactivated, so LVM\'s devices file is taken
-          back out of lvmlocal.conf and LVM reads every device again'
+          {{ "and the next boot would leave a host PV unactivated, so LVM's devices file is taken
+          back out of lvmlocal.conf and LVM reads every device again"
           if billet_lvm_devices_reconcile.rc | default(1) == 3 else
-          'and LVM\'s devices file stays in use' }}
+          "and LVM's devices file stays in use" }}
           (junioryono/billet#1760): {{ billet_lvm_devices_reconcile.stderr | default('') }}
 
 # NOT IN CHECK MODE: the block was predicted rather than written, so what LVM

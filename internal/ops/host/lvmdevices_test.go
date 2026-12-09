@@ -447,11 +447,15 @@ func TestABuildRefusesWhereLVMReadsADevicesFileOrCannotBeRead(t *testing.T) {
 		file     string
 		failPVs  int
 		dropAdds bool
+		unjudged bool
 		want     string
 	}{
 		"billet's, already read": {use: true, file: billetDevicesFile, want: "LVM already reads billet.devices"},
 		"the operator's":         {use: true, file: "", want: "LVM uses the devices file system.devices, which is not billet's"},
 		"pvs failing":            {failPVs: 5, want: "could not read this host's PVs"},
+		// A DEVICE THE KERNEL LISTS THAT CANNOT BE JUDGED is never taken for the host's: a dm
+		// device whose name cannot be read refuses the build.
+		"a device that cannot be judged": {unjudged: true, want: "could not read this host's PVs: dm-9"},
 		// lvmdevices answering success for a PV its file then does not list.
 		"a read-back short of the host": {dropAdds: true,
 			want: "billet.devices read back lists 0 PVs where this host has 2 (missing: "},
@@ -462,6 +466,9 @@ func TestABuildRefusesWhereLVMReadsADevicesFileOrCannotBeRead(t *testing.T) {
 			f, d := newFakeLVM(t), newLVMDisks(t)
 			pvs := plantCephHost(f, d)
 			f.use, f.name, f.failPVs, f.dropAdds = tc.use, tc.file, tc.failPVs, tc.dropAdds
+			if tc.unjudged {
+				d.write(filepath.Join(d.sys, "dm-9", "size"), "1\n")
+			}
 
 			// THE FILE LVM READS, where it reads one, is left exactly as it was.
 			if tc.use {
@@ -532,6 +539,8 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 		want  string
 		// status is what billet exits with: exitLVMDevicesUnsafe alone takes the setting out.
 		status int
+		// unjudged plants a listed PV on a dm device whose name cannot be read.
+		unjudged bool
 	}{
 		"a guest's root listed": {
 			plant: func(f *fakeLVM, pvs cephHostPVs) {
@@ -579,6 +588,14 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 			want:   "no-such-device (gone-uuid)",
 			status: 1,
 		},
+		"a listed PV on a device that cannot be judged": {
+			plant: func(f *fakeLVM, pvs cephHostPVs) {
+				f.files[billetDevicesFile] = []string{pvs.osd0.uuid, "unjudged-uuid"}
+			},
+			unjudged: true,
+			want:     "dm-8 (unjudged-uuid)",
+			status:   1,
+		},
 		"a directory where the file belongs": {
 			plant: func(f *fakeLVM, _ cephHostPVs) {
 				path := filepath.Join(f.dir, "devices", billetDevicesFile)
@@ -609,6 +626,10 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 			f.use, f.name = true, billetDevicesFile
 			f.plantFile(billetDevicesFile, "")
 			f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.osd1.uuid}
+			if tc.unjudged {
+				d.write(filepath.Join(d.dev, "dm-8"), "")
+				f.filtered = append(f.filtered, lvmPV{name: filepath.Join(d.dev, "dm-8"), uuid: "unjudged-uuid"})
+			}
 			tc.plant(f, pvs)
 			before := slices.Clone(f.files[billetDevicesFile])
 
