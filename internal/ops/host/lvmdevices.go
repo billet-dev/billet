@@ -587,6 +587,27 @@ func nodeLVMDevicesReconcile(ctx context.Context, env cli.Env, args []string, h 
 	return nil
 }
 
+// retiredDevicesFiles is each file LVM renamed path to when it retired it (path-unused.<date>),
+// read from path's directory by name, never as a pattern: a directory that cannot be read
+// names none, since what is said of it is a hint beside the refusal.
+func retiredDevicesFiles(path string) []string {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return nil
+	}
+
+	var out []string
+
+	prefix := filepath.Base(path) + "-unused."
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			out = append(out, filepath.Join(filepath.Dir(path), entry.Name()))
+		}
+	}
+
+	return out
+}
+
 // errDevicesFileGone is a devices file LVM is configured to read that is not there.
 var errDevicesFileGone = errors.New("gone, so LVM reads every device")
 
@@ -598,7 +619,7 @@ func requireDevicesFile(path string) error {
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		retired, _ := filepath.Glob(path + "-unused.*")
+		retired := retiredDevicesFiles(path)
 		if len(retired) > 0 {
 			return fmt.Errorf("%s is %w; it was retired as %s, which any LVM command run with its devices file "+
 				"turned off does", path, errDevicesFileGone, strings.Join(retired, ", "))

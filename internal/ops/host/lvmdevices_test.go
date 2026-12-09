@@ -2,18 +2,17 @@ package host
 
 import (
 	"context"
-	"regexp"
-
-	"github.com/junioryono/billet/internal/store/ebss3"
-
 	"fmt"
-	"github.com/junioryono/billet/internal/cli"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/store/ebss3"
 )
 
 // fakeLVM answers lvmconfig and lvm as lvm2 2.03.31 did on 2026-12-09 for the questions billet
@@ -392,7 +391,7 @@ func TestTheDevicesFileIsBuiltFromTheHostsOwnPVs(t *testing.T) {
 	pvs := plantCephHost(f, d)
 
 	env, out := guestDisksEnv()
-	if err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d)); err != nil {
+	if err := nodeLVMDevicesBuild(t.Context(), env, nil, f.host(d)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -423,7 +422,7 @@ func TestABuildReplacesAStaleDevicesFile(t *testing.T) {
 	f.files[billetDevicesFile] = []string{pvs.root.uuid}
 
 	env, _ := guestDisksEnv()
-	if err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d)); err != nil {
+	if err := nodeLVMDevicesBuild(t.Context(), env, nil, f.host(d)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -442,7 +441,7 @@ func TestABuildOnAHostWithNoPVWritesAnEmptyFile(t *testing.T) {
 	f.pvs = []lvmPV{{name: d.billetDM("1", "billet-job-2"), uuid: "guest-uuid"}}
 
 	env, _ := guestDisksEnv()
-	if err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d)); err != nil {
+	if err := nodeLVMDevicesBuild(t.Context(), env, nil, f.host(d)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -495,7 +494,7 @@ func TestABuildRefusesWhereLVMReadsADevicesFileOrCannotBeRead(t *testing.T) {
 			}
 
 			env, _ := guestDisksEnv()
-			err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d))
+			err := nodeLVMDevicesBuild(t.Context(), env, nil, f.host(d))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want an error saying %q", err, tc.want)
 			}
@@ -524,7 +523,7 @@ func TestAReconcileAddsAHostPVTheFileLacks(t *testing.T) {
 	f.files[billetDevicesFile] = []string{pvs.osd0.uuid}
 
 	env, out := guestDisksEnv()
-	if err := nodeLVMDevicesReconcile(context.Background(), env, nil, f.host(d)); err != nil {
+	if err := nodeLVMDevicesReconcile(t.Context(), env, nil, f.host(d)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -538,7 +537,7 @@ func TestAReconcileAddsAHostPVTheFileLacks(t *testing.T) {
 
 	// AND A SECOND ONE ADDS NOTHING, which the role reads as unchanged.
 	env, out = guestDisksEnv()
-	if err := nodeLVMDevicesReconcile(context.Background(), env, nil, f.host(d)); err != nil {
+	if err := nodeLVMDevicesReconcile(t.Context(), env, nil, f.host(d)); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "; 0 added)") {
@@ -674,7 +673,7 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 			before := slices.Clone(f.files[billetDevicesFile])
 
 			env, _ := guestDisksEnv()
-			err := nodeLVMDevicesReconcile(context.Background(), env, nil, f.host(d))
+			err := nodeLVMDevicesReconcile(t.Context(), env, nil, f.host(d))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want an error saying %q", err, tc.want)
 			}
@@ -704,7 +703,7 @@ func TestAGuestsDuplicateOfAHostPVIsNeverScanned(t *testing.T) {
 	f.pvs = append(f.pvs, lvmPV{name: d.billetDM("7", "billet-job-dup"), uuid: pvs.osd1.uuid})
 
 	env, _ := guestDisksEnv()
-	if err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d)); err != nil {
+	if err := nodeLVMDevicesBuild(t.Context(), env, nil, f.host(d)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -731,7 +730,7 @@ func TestADeviceBilletsDMHoldsIsAGuestsDisk(t *testing.T) {
 	f.pvs = append(f.pvs, under)
 
 	env, _ := guestDisksEnv()
-	if err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d)); err != nil {
+	if err := nodeLVMDevicesBuild(t.Context(), env, nil, f.host(d)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -759,7 +758,7 @@ func TestAHostVolumeGroupNamedBilletKeepsItsPVs(t *testing.T) {
 	f.pvs = append(f.pvs, data)
 
 	env, _ := guestDisksEnv()
-	if err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d)); err != nil {
+	if err := nodeLVMDevicesBuild(t.Context(), env, nil, f.host(d)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -782,7 +781,7 @@ func TestADeviceAGuestTookDuringTheScanRefusesTheBuild(t *testing.T) {
 	f.afterScan = func() { d.write(filepath.Join(d.sys, "loop3", "holders", "dm-4"), "") }
 
 	env, _ := guestDisksEnv()
-	err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d))
+	err := nodeLVMDevicesBuild(t.Context(), env, nil, f.host(d))
 	if err == nil || !strings.Contains(err.Error(), "loop3 (taken-uuid) was found on a device a guest's disk took meanwhile") {
 		t.Fatalf("got %v, want the build refused for the device a guest took", err)
 	}
@@ -852,7 +851,7 @@ func TestBilletCheckJudgesLVMsDevicesFile(t *testing.T) {
 			}
 
 			env, out := guestDisksEnv()
-			err := checkLVMDevices(context.Background(), env, f.host(d))
+			err := checkLVMDevices(t.Context(), env, f.host(d))
 
 			switch {
 			case tc.fail != "" && (err == nil || !strings.Contains(err.Error(), tc.fail)):
@@ -986,7 +985,7 @@ func TestTheRoleReadsAReconcilesChangeFromItsWords(t *testing.T) {
 		}
 
 		env, out := guestDisksEnv()
-		if err := nodeLVMDevicesReconcile(context.Background(), env, nil, f.host(d)); err != nil {
+		if err := nodeLVMDevicesReconcile(t.Context(), env, nil, f.host(d)); err != nil {
 			t.Fatal(err)
 		}
 
