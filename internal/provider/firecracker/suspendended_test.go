@@ -47,30 +47,7 @@ func TestASuspensionWhoseVMMEndedBeforeItsRecordIsUndoneOfItsStorage(t *testing.
 	t.Parallel()
 
 	h, guest, vmm, host, mounts := suspendTestHarness(t)
-
-	// ITS FIRST UNDO CANNOT FIND ITS VMM, so the suspension stays recorded, its scratch kept.
-	h.p.scratchMounted = func(string, string, string) error { return errors.New("another filesystem") }
-
-	var asked int
-
-	h.p.vmmProcess = func(jail) (int, error) {
-		asked++
-		if asked > 1 {
-			return 0, errors.New("its process could not be read")
-		}
-
-		return theVMMPID, nil
-	}
-
-	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
-	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) {
-		t.Fatalf("the first undo = %v, want could-not-tell", err)
-	}
-
-	if res, err := resourcesOf(h.p.jailFor(theInstance)); err != nil || res.Scratch == nil || res.Suspend == nil {
-		t.Fatalf("the first undo left %+v, %v; want the suspension and its scratch recorded", res, err)
-	}
+	suspensionLeftWithItsScratch(t, h)
 
 	// THEN ITS VMM ENDS: its cgroup empties.
 	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupEmpty, nil }
@@ -139,4 +116,61 @@ func TestALostPauseOfAVMMThatEndedIsUndoneAtOnce(t *testing.T) {
 	}
 
 	assertUndone(t, h)
+}
+
+// suspensionLeftWithItsScratch leaves h's suspension recorded with its scratch kept: its first undo
+// cannot find its VMM, and every later ask of its process fails.
+func suspensionLeftWithItsScratch(t *testing.T, h *harness) {
+	t.Helper()
+
+	h.p.scratchMounted = func(string, string, string) error { return errors.New("another filesystem") }
+
+	var asked int
+
+	h.p.vmmProcess = func(jail) (int, error) {
+		asked++
+		if asked > 1 {
+			return 0, errors.New("its process could not be read")
+		}
+
+		return theVMMPID, nil
+	}
+
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("the first undo = %v, want could-not-tell", err)
+	}
+
+	if res, err := resourcesOf(h.p.jailFor(theInstance)); err != nil || res.Scratch == nil || res.Suspend == nil {
+		t.Fatalf("the first undo left %+v, %v; want the suspension and its scratch recorded", res, err)
+	}
+}
+
+// AN UNDO WHOSE VMM CANNOT BE TOLD IS NEVER ONE OF AN ENDED VMM (#1800): a socket another VMM answers
+// says nothing of whether this one ended, so its scratch is kept and nothing is answered aborted.
+func TestAnUndoWhoseVMMCannotBeToldIsNoEndedOne(t *testing.T) {
+	t.Parallel()
+
+	h, _, vmm, host, _ := suspendTestHarness(t)
+	suspensionLeftWithItsScratch(t, h)
+
+	vmm.v.mu.Lock()
+	vmm.v.id = "billet-ffffffffffffffffffffffffffffffff"
+	vmm.v.mu.Unlock()
+
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if err == nil || errors.Is(err, provider.ErrSuspendAborted) || errors.Is(err, provider.ErrSuspendVMMEnded) {
+		t.Fatalf("an undo whose VMM cannot be told = %v, want could-not-tell", err)
+	}
+
+	if host.index(dmsetupBinary, "remove", "--retry", scratchMapperPrefix+theLease) >= 0 {
+		t.Error("the scratch of a VMM that cannot be told was removed")
+	}
+
+	if res, err := resourcesOf(h.p.jailFor(theInstance)); err != nil || res.Scratch == nil || res.Suspend == nil {
+		t.Errorf("the jail no longer records the scratch and the suspension: %+v, %v", res, err)
+	}
 }
