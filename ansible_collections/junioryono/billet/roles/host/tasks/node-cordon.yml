@@ -1,0 +1,125 @@
+---
+# THE CONTROL PLANE IS TOLD BEFORE THE NODE STOPS (#1673). The drain request
+# (request-node-drain.yml) changes only what a stopping node process does: the
+# plane keeps placing work on the host until the draining process refuses some,
+# and a process restarted mid-drain registers and is placed on again. So the
+# operation that asked for a drain also cordons the host on its controller,
+# `billet drain --node NAME --json`, which the ledger holds through every
+# registration until `billet resume --node`. The drain request stays: it is what
+# keeps a stop from handing guests over.
+#
+# THE CORDON ONLY ADDS, so a cordon that cannot be taken is said and the
+# operation goes on as it did without one (no controller named or in the
+# inventory, one unreachable, a release without `--node --json`, a node with no
+# name to give, an answer this parser refuses): the rescue warns and records no
+# cordon of this converge's.
+#
+# ONLY A CORDON THIS CONVERGE TOOK IS LIFTED (node-resume.yml), by the time
+# billet answered for it: a host an operator had already cordoned answers
+# `already`, and its cordon is theirs. Taken once a converge; asked again by a
+# later operation of the same converge it is not asked twice.
+#
+# AS THE LEDGER'S OWNER on the controller (runuser), so a SQLite ledger is never
+# left with a file root owns, and with the server's environment, which carries
+# a PostgreSQL ledger's connection string (no_log).
+#
+# The node's name is billet's: `release inspect`'s host.node_effective_name on
+# this host, the name it registers under, from its configuration or its
+# certificate.
+#
+# NOT ON A RETIRING HOST'S RETAINED ROUTE, which admits its commands one by one
+# (tests/retirement-role-observe.py) and keeps the drain it always took.
+- name: Cordon this node on its controller for the operation
+  when:
+    - not ansible_check_mode
+    - not billet_node_prepare_only | default(false) | bool
+    - not billet_retirement_node_ordinary | default(false) | bool
+    - billet_node_cordoned_at_here | default('') | length == 0
+  vars:
+    billet_cordon_controller: >-
+      {{ billet_migration_controller | default('', true)
+         or (groups['control_plane'] | default([]) | first | default('')) }}
+    billet_cordon_executable: >-
+      {{ hostvars[billet_cordon_controller].billet_managed_binary | default('', true)
+         if billet_cordon_controller | length > 0
+            and hostvars[billet_cordon_controller].billet_managed_binary | default('', true) | length > 0
+         else '/usr/bin/billet' }}
+    billet_cordon_user: >-
+      {{ hostvars[billet_cordon_controller].billet_service_user | default('billet', true)
+         if billet_cordon_controller | length > 0 else 'billet' }}
+  block:
+    - name: Refuse a cordon with no controller to take it on
+      ansible.builtin.assert:
+        that:
+          - billet_cordon_controller | length > 0
+          - billet_exclusion_answerer | default('') | length > 0
+        fail_msg: >-
+          {{ 'no controller is named (billet_migration_controller) or in the control_plane group'
+             if billet_cordon_controller | length == 0 else 'this host has no billet to name its node' }}
+        quiet: true
+
+    - name: Ask billet the name this node registers under
+      ansible.builtin.command:
+        argv: [timeout, '-k', '10', '120', "{{ billet_exclusion_answerer }}", release, inspect, --json, --config,
+               /etc/billet/billet.yaml]
+      register: billet_cordon_inspect_raw
+      changed_when: false
+      become: true
+
+    - name: Read the node's name from billet's answer
+      ansible.builtin.set_fact:
+        billet_cordon_node: >-
+          {{ (billet_cordon_inspect_raw.stdout | junioryono.billet.from_json_strict).host.node_effective_name }}
+
+    - name: Refuse a node with no name to cordon
+      ansible.builtin.assert:
+        that:
+          - billet_cordon_node is string
+          - billet_cordon_node | length > 0
+        fail_msg: billet could not say the name this node registers under ({{ billet_cordon_node }})
+        quiet: true
+
+    - name: Cordon the node on the controller
+      ansible.builtin.command:
+        argv: [timeout, '-k', '10', '120', runuser, -u, "{{ billet_cordon_user }}", --,
+               "{{ billet_cordon_executable }}", drain, --node, "{{ billet_cordon_node }}", --json, --config,
+               /etc/billet/billet.yaml]
+      delegate_to: "{{ billet_cordon_controller | default(inventory_hostname, true) }}"
+      environment: >-
+        {{ hostvars[billet_cordon_controller | default(inventory_hostname, true)].billet_server_environment
+           | default({}) }}
+      register: billet_cordon_raw
+      changed_when: false
+      failed_when: false
+      ignore_unreachable: true
+      become: true
+      no_log: true
+
+    - name: Judge the controller's cordon
+      ansible.builtin.import_tasks: node-cordon-answer.yml
+      vars:
+        billet_cordon_answer_raw: "{{ billet_cordon_raw }}"
+        billet_cordon_answer_call: drain
+
+    - name: Take the cordon as this converge's
+      ansible.builtin.set_fact:
+        billet_node_cordoned_at_here: "{{ '' if billet_cordon_answer.already else billet_cordon_answer.cordoned_at }}"
+        billet_node_cordon_name: "{{ billet_cordon_node }}"
+        billet_node_cordon_controller: "{{ billet_cordon_controller }}"
+
+    - name: Report the cordon
+      ansible.builtin.debug:
+        msg: >-
+          {{ ('Cordoned ' ~ billet_cordon_node ~ ' on ' ~ billet_cordon_controller ~ ' at ' ~ billet_cordon_answer.cordoned_at
+              ~ ': nothing new is placed on it until this operation is done')
+             if not billet_cordon_answer.already else
+             (billet_cordon_node ~ ' was already cordoned by ' ~ billet_cordon_answer.actor ~ ' at '
+              ~ billet_cordon_answer.cordoned_at ~ '; that cordon stands, and this converge will not lift it') }}
+  rescue:
+    - name: Say the operation goes on without a cordon
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: this node could not be cordoned on its controller
+          ({{ ansible_failed_task.name | default('?') }}: {{ ansible_failed_result.msg | default('no answer') }}).
+          The drain request still keeps its stop from handing guests over, but the control plane may place work
+          on this host until its draining process refuses it, and again if that process restarts.

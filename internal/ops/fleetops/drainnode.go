@@ -191,8 +191,28 @@ func printNodeComputes(w io.Writer, node string, computes []alloc.NodeCompute) {
 	}
 }
 
-// resumeNode clears an operator's cordon of one host (#1673).
-func resumeNode(ctx context.Context, env cli.Env, cfgPath, node string) error {
+// CordonAnswer is `billet drain --node --json`'s answer: the cordon that stands on the host
+// once the drain was asked, and whether it stood already, so the host role lifts only the
+// cordon it took (#1673). Its members are pinned by name in the test that writes the role's
+// fixtures.
+type CordonAnswer struct {
+	Node       string `json:"node"`
+	CordonedAt string `json:"cordoned_at"`
+	Actor      string `json:"actor"`
+	Already    bool   `json:"already"`
+}
+
+// ResumeAnswer is `billet resume --node --json`'s answer: whether this cleared a cordon,
+// and the cordon that stands after it, empty when none does.
+type ResumeAnswer struct {
+	Node       string `json:"node"`
+	Resumed    bool   `json:"resumed"`
+	CordonedAt string `json:"cordoned_at"`
+	Actor      string `json:"actor"`
+}
+
+// cordonNodeJSON cordons one host and answers the cordon that stands as JSON (#1673).
+func cordonNodeJSON(ctx context.Context, env cli.Env, cfgPath, node string) error {
 	db, cfg, err := OpenLedgerForAdmission(ctx, cfgPath)
 	if err != nil {
 		return err
@@ -205,9 +225,52 @@ func resumeNode(ctx context.Context, env cli.Env, cfgPath, node string) error {
 		return fmt.Errorf("capacity allocator: %w", err)
 	}
 
-	cleared, err := a.UncordonNode(ctx, node)
+	cordon, err := a.Cordon(ctx, node, Actor(env))
 	if err != nil {
 		return err
+	}
+
+	return printJSON(env, "cordon", CordonAnswer{Node: cordon.Node, CordonedAt: cordon.CordonedAt, Actor: cordon.Actor,
+		Already: cordon.Already})
+}
+
+// resumeNode clears an operator's cordon of one host (#1673), only the one taken at
+// cordonedAt when it names one.
+func resumeNode(ctx context.Context, env cli.Env, cfgPath, node, cordonedAt string, asJSON bool) error {
+	db, cfg, err := OpenLedgerForAdmission(ctx, cfgPath)
+	if err != nil {
+		return err
+	}
+
+	defer db.Close()
+
+	a, err := app.NewAllocator(cfg, db)
+	if err != nil {
+		return fmt.Errorf("capacity allocator: %w", err)
+	}
+
+	cleared, err := a.UncordonNodeAt(ctx, node, cordonedAt)
+	if err != nil {
+		return err
+	}
+
+	if asJSON {
+		answer := ResumeAnswer{Node: node, Resumed: cleared}
+
+		after, err := a.NodeDrainState(ctx, node)
+		if err != nil {
+			return err
+		}
+
+		answer.CordonedAt, answer.Actor = after.CordonedAt, after.CordonActor
+
+		return printJSON(env, "resume", answer)
+	}
+
+	if !cleared && cordonedAt != "" {
+		fmt.Fprintf(env.Stdout, "%s is not cordoned by the cordon taken at %s; nothing changed.\n", node, cordonedAt)
+
+		return nil
 	}
 
 	if !cleared {

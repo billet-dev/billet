@@ -620,6 +620,55 @@
         loop_var: billet_gate_verdict_case
         label: "{{ billet_gate_verdict_case.name }}"
 
+# A CORDON'S ANSWER, READ BY THE PRODUCTION PARSER (node-cordon-answer.yml, #1673):
+# the four answers the Go test wrote are accepted with their flag, and every other
+# answer is refused, which the caller's rescue turns into a warning, never a stop.
+- name: Prove a cordon's answer is read only as billet writes it
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_gate_cordon_dir: "{{ playbook_dir ~ '/fixtures/node-cordon/' }}"
+    billet_gate_cordoned: "{{ lookup('ansible.builtin.file', billet_gate_cordon_dir ~ 'cordoned.json') }}"
+    billet_gate_cordon_cases:
+      - {name: cordoned, call: drain, raw: {rc: 0, stdout: "{{ billet_gate_cordoned }}"}, accepted: true, flag: already, flag_value: false}
+      - name: already
+        call: drain
+        raw: {rc: 0, stdout: "{{ lookup('ansible.builtin.file', billet_gate_cordon_dir ~ 'already.json') }}"}
+        accepted: true
+        flag: already
+        flag_value: true
+      - name: resumed
+        call: resume
+        raw: {rc: 0, stdout: "{{ lookup('ansible.builtin.file', billet_gate_cordon_dir ~ 'resumed.json') }}"}
+        accepted: true
+        flag: resumed
+        flag_value: true
+      - name: kept
+        call: resume
+        raw: {rc: 0, stdout: "{{ lookup('ansible.builtin.file', billet_gate_cordon_dir ~ 'kept.json') }}"}
+        accepted: true
+        flag: resumed
+        flag_value: false
+      - {name: a-drain-answer-to-a-resume, call: resume, raw: {rc: 0, stdout: "{{ billet_gate_cordoned }}"}, accepted: false}
+      - {name: another-node, call: drain, raw: {rc: 0, stdout: "{{ billet_gate_cordoned | replace('node-a', 'node-b') }}"}, accepted: false}
+      - {name: a-failed-call, call: drain, raw: {rc: 1, stdout: "{{ billet_gate_cordoned }}"}, accepted: false}
+      - {name: unreachable, call: drain, raw: {unreachable: true, msg: unreachable}, accepted: false}
+      - {name: a-flag-not-boolean, call: drain, raw: {rc: 0, stdout: "{{ billet_gate_cordoned | replace('false', '\"false\"') }}"}, accepted: false}
+      - {name: a-member-more, call: drain, raw: {rc: 0, stdout: '{"node":"node-a","cordoned_at":"t","actor":"a","already":false,"x":1}'}, accepted: false}
+      - {name: a-repeated-member, call: drain, raw: {rc: 0, stdout: '{"node":"node-a","cordoned_at":"t","actor":"a","already":true,"already":false}'}, accepted: false}
+      - {name: no-time, call: drain, raw: {rc: 0, stdout: '{"node":"node-a","cordoned_at":"","actor":"a","already":false}'}, accepted: false}
+      - {name: truncated, call: drain, raw: {rc: 0, stdout: "{{ billet_gate_cordoned[:-3] }}"}, accepted: false}
+      - {name: an-older-release, call: drain, raw: {rc: 2, stdout: "", stderr: 'flag provided but not defined: -json'}, accepted: false}
+      - {name: empty, call: resume, raw: {rc: 0, stdout: ""}, accepted: false}
+  tasks:
+    - name: Read each answer through the production parser
+      ansible.builtin.include_tasks: node-cordon-answer-case.yml
+      loop: "{{ billet_gate_cordon_cases }}"
+      loop_control:
+        loop_var: billet_gate_cordon_case
+        label: "{{ billet_gate_cordon_case.name }}"
+
 # THE VERDICT TASK ITSELF (node-config-verdict.yml), against a scripted answerer:
 # it asks only when the configuration changes, the node will run and an
 # answerer is there; asks about the installed file and a candidate beside it

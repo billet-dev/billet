@@ -30,3 +30,7 @@
   when:
     - not ansible_check_mode
     - billet_node_drain_request_write is changed
+
+- name: Cordon this node on its controller while the operation drains it
+  ansible.builtin.include_tasks: node-cordon.yml
+  when: not ansible_check_mode

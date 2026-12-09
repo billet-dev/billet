@@ -572,7 +572,7 @@ type WriteOps interface {
 	MarkLeaseFailure(ctx context.Context, arg ledgerdb.MarkLeaseFailureParams) error
 	MarkNodeDraining(ctx context.Context, arg ledgerdb.MarkNodeDrainingParams) (int64, error)
 	CordonNode(ctx context.Context, arg ledgerdb.CordonNodeParams) (int64, error)
-	UncordonNode(ctx context.Context, name string) (int64, error)
+	UncordonNode(ctx context.Context, arg ledgerdb.UncordonNodeParams) (int64, error)
 	RecordCordonClearanceRun(ctx context.Context, arg ledgerdb.RecordCordonClearanceRunParams) (int64, error)
 	EndCordonClearanceRun(ctx context.Context, name string) error
 	MarkNodeNotLive(ctx context.Context, arg ledgerdb.MarkNodeNotLiveParams) error

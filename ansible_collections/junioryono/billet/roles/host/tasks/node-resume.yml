@@ -1,0 +1,65 @@
+---
+# THE OPERATION THAT CORDONED THE HOST IS DONE (#1673), so the cordon this
+# converge took is lifted, `billet resume --node NAME --cordoned-at T`, and only
+# that one: a cordon taken before this converge's, or since a resume, is left.
+# The node is where this converge leaves it. A cordon that cannot be lifted is
+# said, with the command that lifts it, and the host stays out of placement,
+# which is the safe side of a failure. A converge that fails before this leaves
+# its cordon too, said by `billet status`.
+- name: Lift the cordon this converge took
+  when:
+    - not ansible_check_mode
+    - billet_node_cordoned_at_here | default('') | length > 0
+  vars:
+    billet_cordon_controller: "{{ billet_node_cordon_controller }}"
+    billet_cordon_node: "{{ billet_node_cordon_name }}"
+    billet_cordon_executable: >-
+      {{ hostvars[billet_cordon_controller].billet_managed_binary | default('', true)
+         if hostvars[billet_cordon_controller].billet_managed_binary | default('', true) | length > 0
+         else '/usr/bin/billet' }}
+    billet_cordon_user: "{{ hostvars[billet_cordon_controller].billet_service_user | default('billet', true) }}"
+  block:
+    - name: Resume the node on the controller
+      ansible.builtin.command:
+        argv: [timeout, '-k', '10', '120', runuser, -u, "{{ billet_cordon_user }}", --,
+               "{{ billet_cordon_executable }}", resume, --node, "{{ billet_cordon_node }}", --cordoned-at,
+               "{{ billet_node_cordoned_at_here }}", --json, --config, /etc/billet/billet.yaml]
+      delegate_to: "{{ billet_node_cordon_controller | default(inventory_hostname, true) }}"
+      environment: >-
+        {{ hostvars[billet_node_cordon_controller | default(inventory_hostname, true)].billet_server_environment
+           | default({}) }}
+      register: billet_resume_raw
+      changed_when: false
+      failed_when: false
+      ignore_unreachable: true
+      become: true
+      no_log: true
+
+    - name: Judge the controller's resume
+      ansible.builtin.import_tasks: node-cordon-answer.yml
+      vars:
+        billet_cordon_answer_raw: "{{ billet_resume_raw }}"
+        billet_cordon_answer_call: resume
+
+    - name: Report the resume
+      ansible.builtin.debug:
+        msg: >-
+          {{ ('Resumed ' ~ billet_cordon_node ~ ' on ' ~ billet_cordon_controller ~ ': it is placed on again')
+             if billet_cordon_answer.resumed else
+             (billet_cordon_node ~ " was no longer held by this converge's cordon of " ~ billet_node_cordoned_at_here
+              ~ (('; it stands cordoned by ' ~ billet_cordon_answer.actor ~ ' at ' ~ billet_cordon_answer.cordoned_at
+                  ~ ', which this converge leaves') if billet_cordon_answer.cordoned_at | length > 0
+                 else ', and nothing cordons it now')) }}
+
+    - name: Forget the cordon now that it is lifted
+      ansible.builtin.set_fact:
+        billet_node_cordoned_at_here: ''
+  rescue:
+    - name: Say the host stays cordoned
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: the cordon this converge took of {{ billet_cordon_node }} ({{ billet_node_cordoned_at_here }})
+          could not be lifted ({{ ansible_failed_task.name | default('?') }}:
+          {{ ansible_failed_result.msg | default('no answer') }}); nothing new is placed on it until
+          `billet resume --node {{ billet_cordon_node }} --cordoned-at {{ billet_node_cordoned_at_here }}`
+          on {{ billet_cordon_controller }}.

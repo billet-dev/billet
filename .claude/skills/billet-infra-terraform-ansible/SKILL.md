@@ -40,6 +40,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The ordinary node restart is requested, never awaited.**
 - **A node is drained for a configuration change only when billet says the node reads it (`billet node config-change`, #183).**
 - **Every node stop the role performs is proved by the node's ending, and every node start is admitted.**
+- **An operation that drains a node cordons it on its controller first, and lifts only the cordon it took (#1673).**
 - **The role's variables that must be supplied, never guessed.**
 - **The role gives a node's root pool only a drive billet calls blank, by its by-id path, and never takes a pool away under its volumes (#707).**
 - **The role runs the site's registry mirrors on every Firecracker host, and names them in the node's configuration (#543).**

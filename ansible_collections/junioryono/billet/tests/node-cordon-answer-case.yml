@@ -1,0 +1,37 @@
+---
+# One answer read by the host role's parser of a cordon (#1673): accepted, or refused by a
+# failure the caller's rescue turns into a warning.
+- name: Read the answer through the production task file
+  block:
+    - name: Parse the answer
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: node-cordon-answer
+      vars:
+        billet_cordon_answer_raw: "{{ billet_gate_cordon_case.raw }}"
+        billet_cordon_answer_call: "{{ billet_gate_cordon_case.call }}"
+        billet_cordon_node: node-a
+
+    - name: Note the answer was accepted
+      ansible.builtin.set_fact:
+        billet_gate_cordon_accepted: true
+  rescue:
+    - name: Note the answer was refused
+      ansible.builtin.set_fact:
+        billet_gate_cordon_accepted: false
+
+- name: Hold the parser to the case
+  ansible.builtin.assert:
+    that:
+      - billet_gate_cordon_accepted == billet_gate_cordon_case.accepted
+      - >-
+        not billet_gate_cordon_case.accepted
+        or billet_cordon_answer[billet_gate_cordon_case.flag] is sameas billet_gate_cordon_case.flag_value
+    fail_msg: >-
+      {{ billet_gate_cordon_case.name }}: accepted {{ billet_gate_cordon_accepted }},
+      want {{ billet_gate_cordon_case.accepted }}
+
+- name: Forget the case's answer
+  ansible.builtin.set_fact:
+    billet_cordon_answer: null
+    billet_gate_cordon_accepted: null

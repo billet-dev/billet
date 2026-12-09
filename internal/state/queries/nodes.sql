@@ -584,7 +584,8 @@ UPDATE nodes
 -- Clear an operator's cordon (#1673), and with it `drained`, as the host's next
 -- registration would: kept set only for a pool host whose release is asked for or sealed
 -- (ADR-030). A draining process's own mark (MarkNodeDraining) goes too, and its next
--- refused launch sets it again. Zero rows is a host not cordoned.
+-- refused launch sets it again. Zero rows is a host not cordoned, or, where @cordoned_at
+-- names a cordon, one not cordoned by that cordon: a converge lifts only its own.
 UPDATE nodes
    SET cordoned_at  = '',
        cordon_actor = '',
@@ -592,7 +593,8 @@ UPDATE nodes
            SELECT 1 FROM pool_orders p
             WHERE (p.node_name = nodes.name OR 'pool-' || p.order_id = nodes.name)
               AND (p.release_requested_at != '' OR p.state IN ('sealed', 'released', 'gone'))) THEN 1 ELSE 0 END
- WHERE name = @name AND cordoned_at != '';
+ WHERE name = @name AND cordoned_at != ''
+   AND (CAST(@cordoned_at AS TEXT) = '' OR cordoned_at = CAST(@cordoned_at AS TEXT));
 
 -- name: ReadNodeCordon :one
 -- One host's cordon and membership, for `billet drain --node` and `billet resume --node`,
