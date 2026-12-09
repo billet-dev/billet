@@ -106,3 +106,83 @@ func TestTheNodeSaysItsGuestDisksRulesAtItsStart(t *testing.T) {
 			run, call, next)
 	}
 }
+
+// DIRECT LOOPS ARE MADE ONLY ON PROOF OF THE RULES, ASKED AGAIN AT EACH LOOP (#1719): both
+// rules the shipped ones admit them; the 59 rule (whose loop line it is) or the 12 missing,
+// a line added to the 59, or a rule that could not be read refuses them; each change of the
+// answer is said once, at error level for a refusal.
+func TestDirectLoopsAreMadeOnlyOnProofOfTheRules(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(name string) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const r59, r12 = "59-billet-guest-disks.rules", "12-billet-guest-disks-dm.rules"
+	write(r59, deploy.GuestDisksRules)
+	write(r12, deploy.GuestDisksDMRules)
+
+	logs := &logLines{}
+	proved := newDirectLoopsGate(slog.New(logs), func() []deploy.GuestDisksRuleFile { return guestDisksFiles(dir) })
+
+	expect := func(step string, want bool, errors int, rule string) {
+		t.Helper()
+		if got := proved(); got != want {
+			t.Fatalf("%s: the gate answered %v, want %v", step, got, want)
+		}
+		said := 0
+		for _, line := range logs.lines {
+			if strings.HasPrefix(line, "ERROR node.firecracker.root_pool.direct_loops is set") {
+				said++
+			}
+		}
+		if said != errors {
+			t.Fatalf("%s: %d refusals said, want %d: %v", step, said, errors, logs.lines)
+		}
+		if rule != "" && !strings.Contains(logs.lines[len(logs.lines)-1], "rule="+rule) {
+			t.Fatalf("%s: the refusal does not name %s: %v", step, rule, logs.lines)
+		}
+	}
+
+	expect("both shipped", true, 0, "")
+	expect("asked again, still shipped", true, 0, "")
+
+	remove(r59)
+	expect("the 59 rule gone", false, 1, r59)
+	expect("asked again, still gone", false, 1, "")
+
+	write(r59, deploy.GuestDisksRules)
+	expect("the 59 rule back", true, 1, "")
+
+	write(r59, "KERNEL==\"loop*\", GOTO=\"billet_guest_disks_end\"\n"+deploy.GuestDisksRules)
+	expect("a line added before the 59's", false, 2, r59)
+
+	write(r59, deploy.GuestDisksRules)
+	remove(r12)
+	lines := len(logs.lines)
+	expect("the 12 rule gone, the answer unchanged", false, 2, "")
+	if len(logs.lines) != lines {
+		t.Fatalf("an unchanged refusal was said again: %v", logs.lines[lines:])
+	}
+
+	if os.Geteuid() != 0 {
+		unreadable := t.TempDir()
+		for name, body := range map[string]string{r59: deploy.GuestDisksRules, r12: deploy.GuestDisksDMRules} {
+			if err := os.WriteFile(filepath.Join(unreadable, name), []byte(body), 0o000); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if judgeDirectLoops(guestDisksFiles(unreadable)).ok {
+			t.Fatal("rules that could not be read admitted direct loops")
+		}
+	}
+}

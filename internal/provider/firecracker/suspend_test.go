@@ -559,6 +559,10 @@ func TestASuspensionTheGuestRefusesIsUndone(t *testing.T) {
 		t.Fatalf("a refused suspension = %v, %v; want ErrSuspendAborted", teardown, err)
 	}
 
+	if errors.Is(err, provider.ErrSuspendAgentBusy) {
+		t.Errorf("a suspension refused for its holders says its agent did not end: %v", err)
+	}
+
 	if !strings.Contains(err.Error(), "2 processes holding") || strings.Contains(err.Error(), "vim") ||
 		strings.Contains(err.Error(), "/home/runner") {
 		t.Errorf("a refused suspension says %q, want how many hold the home and nothing the guest named", err)
@@ -577,6 +581,24 @@ func TestASuspensionTheGuestRefusesIsUndone(t *testing.T) {
 
 	if states := vmm.since(); len(states) != 0 {
 		t.Errorf("a guest that refused had its running VMM moved: %q", states)
+	}
+
+	assertUndone(t, h)
+}
+
+// A SUSPENSION ITS GUEST REFUSED BECAUSE THE CODING AGENT DID NOT END IN TIME SAYS SO (#1682), from the
+// guest's closed set, and is undone as any other refusal.
+func TestASuspensionRefusedForItsAgentSaysSo(t *testing.T) {
+	t.Parallel()
+
+	h, guest, _, _, _ := suspendTestHarness(t)
+	guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyAgent}
+
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || !errors.Is(err, provider.ErrSuspendAgentBusy) {
+		t.Fatalf("a suspension refused for its agent = %v; want ErrSuspendAborted and ErrSuspendAgentBusy", err)
 	}
 
 	assertUndone(t, h)

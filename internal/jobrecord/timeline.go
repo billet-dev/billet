@@ -49,6 +49,120 @@ func timeline(ctx context.Context, a *alloc.Allocator, rec alloc.JobRecord, meas
 	return &tl, "", nil
 }
 
+// MaxSeriesPoints is the most points a Series holds: enough to draw a chart a
+// sample a pixel across a wide screen.
+const MaxSeriesPoints = 720
+
+// Series is a job's series as a reader who is not an operator is shown it: its
+// samples thinned to at most MaxSeriesPoints with every total kept, or why there
+// are none, and the groups its host did not measure, whose columns are zero for
+// that reason.
+type Series struct {
+	// Unavailable is why there are no points, empty when there are.
+	Unavailable string
+	// StartedAt is the first sample's time on the host's clock, the zero time
+	// without one.
+	StartedAt time.Time
+	// Samples is how many samples the series held before it was thinned.
+	Samples        int
+	IntervalMillis int64
+	Unmeasured     []string
+	Points         []SeriesPoint
+}
+
+// SeriesPoint is one kept sample: every column but memory cumulative from the
+// first, memory the level at that sample. Gap names why the sampler did not see
+// the interval ending at it, several merged where it was thinned, and is empty
+// when it saw it.
+type SeriesPoint struct {
+	OffsetMillis   int64
+	CPUMicros      int64
+	MemoryBytes    int64
+	DiskReadBytes  int64
+	DiskWriteBytes int64
+	NetRxBytes     int64
+	NetTxBytes     int64
+	Gap            string
+}
+
+// readerWhy is why there is no series as a reader who is not an operator is told
+// it: the record's own reasons as they are, and a series that could not be read
+// back, of whatever cause, in one closed sentence, never the decoder's words.
+func readerWhy(why string, rec alloc.JobRecord) string {
+	switch why {
+	case "", "no usage report was recorded", "the usage report came with no series", DetailRetired(rec):
+		return why
+	default:
+		return "the usage series could not be read back"
+	}
+}
+
+// SeriesOf is a series from a timeline, or from why there is none.
+func SeriesOf(tl *usage.Timeline, why string, measured *alloc.RecordedUsage) Series {
+	out := Series{Unavailable: why}
+	if measured != nil {
+		out.Unmeasured, out.IntervalMillis = measured.Unmeasured, measured.IntervalMillis
+	}
+	if tl == nil || len(tl.Points) == 0 {
+		if out.Unavailable == "" {
+			out.Unavailable = "the usage report came with no samples"
+		}
+
+		return out
+	}
+
+	out.StartedAt, out.Samples = tl.First, len(tl.Points)
+	for _, p := range usage.Thin(tl.Points, MaxSeriesPoints) {
+		gap := ""
+		if p.Gap != usage.GapNone {
+			gap = p.Gap.String()
+		}
+		out.Points = append(out.Points, SeriesPoint{OffsetMillis: p.OffsetMillis, CPUMicros: p.CPUUsage,
+			MemoryBytes: p.MemoryCurrent, DiskReadBytes: p.DiskRead, DiskWriteBytes: p.DiskWrite, NetRxBytes: p.NetRx,
+			NetTxBytes: p.NetTx, Gap: gap})
+	}
+
+	return out
+}
+
+// ReadSeries reads one job's series, admitted on its repository before the rest
+// is read, as Read admits a record: jobrecord.ErrNotAdmitted for one admit
+// refuses, alloc.ErrLeaseNotFound for a lease never assigned a job, and any
+// other error could-not-tell, never a series of what could be read.
+func ReadSeries(ctx context.Context, a *alloc.Allocator, leaseID string, admit func(repo string) bool,
+) (Series, error) {
+	var out Series
+
+	err := Consistently(ctx, a, leaseID, func() (string, error) {
+		rec, err := a.Job(ctx, leaseID)
+		if err != nil {
+			return "", err
+		}
+		if !admit(rec.Repo) {
+			return "", ErrNotAdmitted
+		}
+
+		measured, err := ReadUsage(ctx, a, leaseID)
+		if err != nil {
+			return "", err
+		}
+
+		tl, why, err := timeline(ctx, a, rec, measured)
+		if err != nil {
+			return "", err
+		}
+
+		out = SeriesOf(tl, readerWhy(why, rec), measured)
+
+		return rec.DetailRetiredAt, nil
+	}, nil)
+	if err != nil {
+		return Series{}, err
+	}
+
+	return out, nil
+}
+
 // DetailRetired says that a job's per-sample series, destinations and guest
 // report were deleted past the deployment's retention, and when.
 func DetailRetired(rec alloc.JobRecord) string {

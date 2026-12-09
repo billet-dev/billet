@@ -465,7 +465,10 @@ func TestASuspendCarriesItsHoldersBothWays(t *testing.T) {
 		wantHeld   int
 		wantEnded  int
 		aborted    bool
+		wantFor    string
 	}{
+		"refused for its agent": {suspendErr: fmt.Errorf("%w: a suspension: %w", provider.ErrSuspendAborted,
+			provider.ErrSuspendAgentBusy), aborted: true, wantFor: nodeapi.AbortedForAgent},
 		"refused for its holders": {suspendErr: fmt.Errorf("%w: a suspension: %w", provider.ErrSuspendAborted,
 			&provider.HoldersRefused{Holders: held}), wantHeld: 41, aborted: true},
 		"ended them and aborted": {end: true, suspendErr: errors.Join(fmt.Errorf("%w: a suspension",
@@ -492,6 +495,11 @@ func TestASuspendCarriesItsHoldersBothWays(t *testing.T) {
 			res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceSuspend, cmd, false)
 			if res.Workspace == nil || res.Workspace.Aborted != tc.aborted {
 				t.Fatalf("the suspend answered %+v (%s), want aborted %t", res.Workspace, res.Error, tc.aborted)
+			}
+
+			// WHY ITS GUEST REFUSED IT IS SAID ONLY FOR ITS AGENT (#1682).
+			if res.Workspace.AbortedFor != tc.wantFor {
+				t.Errorf("the suspend answered aborted for %q, want %q", res.Workspace.AbortedFor, tc.wantFor)
 			}
 
 			host.mu.Lock()

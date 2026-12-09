@@ -438,8 +438,6 @@ func TestARootPoolIsTwoDevicesAndALimitThatLeavesRoom(t *testing.T) {
 		"one device for both":    func(p *RootPoolConfig) { p.Data = p.Metadata },
 		"a zero limit":           func(p *RootPoolConfig) { p.FillLimitPercent = -1 },
 		"a full limit":           func(p *RootPoolConfig) { p.FillLimitPercent = 100 },
-		// REFUSED UNTIL THE HOST EXCLUDES ITS LOOPS FROM LVM AND MD (#1719).
-		"direct loops": func(p *RootPoolConfig) { p.DirectLoops = true },
 	} {
 		pool := good
 		pool.FillLimitPercent = DefaultRootPoolFillLimit
@@ -451,6 +449,20 @@ func TestARootPoolIsTwoDevicesAndALimitThatLeavesRoom(t *testing.T) {
 		if got := firecrackerErrors(f); !strings.Contains(got, "root_pool") {
 			t.Errorf("a root pool with %s was accepted (%q)", name, got)
 		}
+	}
+}
+
+// DIRECT LOOPS ARE A SETTING THE CONFIGURATION TAKES (#1498, #1719): the node makes them only
+// once the host's guest-disks rules are proved, which the configuration cannot see.
+func TestDirectLoopsAreAccepted(t *testing.T) {
+	t.Parallel()
+
+	f := validFirecracker()
+	f.RootPool = &RootPoolConfig{Metadata: "/dev/disk/by-partlabel/billet-thin-metadata",
+		Data: "/dev/disk/by-partlabel/billet-thin-data", FillLimitPercent: DefaultRootPoolFillLimit, DirectLoops: true}
+
+	if got := firecrackerErrors(f); got != "" {
+		t.Fatalf("a root pool with direct loops was refused: %s", got)
 	}
 }
 

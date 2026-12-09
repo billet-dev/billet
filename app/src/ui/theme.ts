@@ -44,18 +44,19 @@ export const space = { xs: 4, s: 8, m: 12, l: 16, xl: 24, xxl: 32 };
 
 export const radius = 6;
 
-// AN APPEARANCE is the person's choice: the system's, or light or dark whatever the system says.
-export type Appearance = "system" | "light" | "dark";
+// AN APPEARANCE is the person's choice: dark, billet's default, light, or the system's.
+export type Appearance = "dark" | "light" | "system";
 
-export const appearances: readonly Appearance[] = ["system", "light", "dark"];
+export const appearances: readonly Appearance[] = ["dark", "light", "system"];
 
 // appearanceKey is where the choice is kept, the key public/assets/billet/appearance.js reads
 // before the first paint.
 export const appearanceKey = "billet.appearance";
 
-// appearanceOf is a stored value as an appearance: anything but light or dark is the system's.
+// appearanceOf is a stored value as an appearance: light or the system's as kept, and dark, the
+// default, for anything else.
 export function appearanceOf(stored: string | null | undefined): Appearance {
-  return stored === "light" || stored === "dark" ? stored : "system";
+  return stored === "light" || stored === "system" ? stored : "dark";
 }
 
 interface Place {
@@ -67,20 +68,31 @@ function place(): Place {
   return globalThis as unknown as Place;
 }
 
-// readAppearance is the choice kept in this browser, the system's where none is or none can be read.
+// readAppearance is the choice kept in this browser, dark where none is or none can be read.
 export function readAppearance(where: Place = place()): Appearance {
   try {
     return appearanceOf(where.localStorage?.getItem(appearanceKey));
   } catch {
-    return "system";
+    return "dark";
   }
 }
 
-// chooseAppearance keeps a choice and applies it at once: the root's data-theme for light or
-// dark, none for the system's.
+// applyAppearance puts an appearance on the page's root without keeping it: the attribute for
+// light or the system's, none for dark.
+export function applyAppearance(a: Appearance, where: Place = place()) {
+  const root = where.document?.documentElement;
+  if (a === "dark") {
+    root?.removeAttribute("data-theme");
+  } else {
+    root?.setAttribute("data-theme", a);
+  }
+}
+
+// chooseAppearance keeps a choice and applies it at once: the root's data-theme for light or the
+// system's, none for dark, the default.
 export function chooseAppearance(a: Appearance, where: Place = place()) {
   try {
-    if (a === "system") {
+    if (a === "dark") {
       where.localStorage?.removeItem(appearanceKey);
     } else {
       where.localStorage?.setItem(appearanceKey, a);
@@ -88,10 +100,5 @@ export function chooseAppearance(a: Appearance, where: Place = place()) {
   } catch {
     // Not kept, but applied to this page all the same.
   }
-  const root = where.document?.documentElement;
-  if (a === "system") {
-    root?.removeAttribute("data-theme");
-  } else {
-    root?.setAttribute("data-theme", a);
-  }
+  applyAppearance(a, where);
 }

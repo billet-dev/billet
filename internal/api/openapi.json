@@ -1399,6 +1399,57 @@
         ],
         "type": "object"
       },
+      "api.JobUsageSeries": {
+        "additionalProperties": false,
+        "description": "JobUsageSeries is what one job's host measured it use over its run, sample by sample, as the job's usage report carried it. Every column but memory is cumulative from the first sample, so a rate is the difference of two points and a thinned series loses resolution but never a total.",
+        "properties": {
+          "interval_ms": {
+            "description": "IntervalMillis is how often the host sampled the job, and Samples how many samples the series holds before it was thinned to Points.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/api.UsagePoint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "samples": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "started_at": {
+            "description": "StartedAt is the first sample's time on the host's clock, RFC 3339 in UTC; empty without a series.",
+            "type": "string"
+          },
+          "unavailable": {
+            "description": "Unavailable is why there is no series (no usage report yet, a report that came without one, or one retired past the deployment's retention), and empty when there is one.",
+            "type": "string"
+          },
+          "unmeasured": {
+            "description": "Unmeasured names the groups the host could not read (cpu, memory, io, net, and others), whose columns are zero for that reason, never measured as zero.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "interval_ms",
+          "points",
+          "samples",
+          "started_at",
+          "unavailable",
+          "unmeasured"
+        ],
+        "type": "object"
+      },
       "api.KeepAliveProbeBody": {
         "additionalProperties": false,
         "description": "KeepAliveProbeBody is a signed-in probe: a page and two CSS selectors, each of which only one of the two states shows. An answer needs one of them present and the other absent; anything else is unknown, which is tried again and never told.",
@@ -2094,6 +2145,54 @@
           "vcpu_hours",
           "vcpu_jobs",
           "wait"
+        ],
+        "type": "object"
+      },
+      "api.UsagePoint": {
+        "additionalProperties": false,
+        "description": "UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone.",
+        "properties": {
+          "cpu_us": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "disk_read_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "disk_write_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gap": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "net_rx_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "net_tx_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "offset_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cpu_us",
+          "disk_read_bytes",
+          "disk_write_bytes",
+          "gap",
+          "memory_bytes",
+          "net_rx_bytes",
+          "net_tx_bytes",
+          "offset_ms"
         ],
         "type": "object"
       },
@@ -8639,6 +8738,94 @@
           }
         },
         "summary": "Whether you may open a terminal in a running job's VM now, as the person who triggered its run, and where"
+      }
+    },
+    "/api/v1/jobs/{lease}/usage": {
+      "get": {
+        "operationId": "getJobUsage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobUsageSeries"
+                }
+              }
+            },
+            "description": "What one job's host measured it use over its run, sample by sample, thinned to a bounded number of points with every total kept"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "What one job's host measured it use over its run, sample by sample, thinned to a bounded number of points with every total kept"
       }
     },
     "/api/v1/schedules": {
