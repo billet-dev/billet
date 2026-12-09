@@ -30,12 +30,20 @@ const (
 	narrowProbe = "BILLET_GUESTMICROVM_NARROW_PROBE"
 )
 
-// nobody is the account the child narrows to, with a supplementary group of its own.
-// switchTo is the account a child narrowed with a switch may become.
-const switchTo = 65532
+// engine and browser are the accounts a child narrowed with a switch runs as and may become,
+// as the browser engine and Chrome are, each with a group of its own.
+var (
+	engine  = Account{UID: 65530, GID: 65529}
+	browser = Account{UID: 65532, GID: 65531}
+)
 
-// The groups are given out of order, which the kernel sorts.
-var nobody = Credential{UID: 65534, GID: 65534, Groups: []uint32{65533, 65532}, ParentDeath: syscall.SIGKILL}
+// narrowAgent names the test's own pid to the engine's probe, which must not be able to signal
+// it, as the engine must not signal the root agent.
+const narrowAgent = "BILLET_GUESTMICROVM_NARROW_AGENT"
+
+// nobody is the account the child narrows to, with supplementary groups of its own, given out of
+// order, which the kernel sorts, and none of them the engine's or the browser's.
+var nobody = Credential{UID: 65534, GID: 65534, Groups: []uint32{65533, 65527}, ParentDeath: syscall.SIGKILL}
 
 // statusFields are the /proc status lines a child and its probe report.
 var statusFields = []string{"Uid:", "Gid:", "Groups:", "CapInh:", "CapPrm:", "CapEff:", "CapBnd:", "CapAmb:", "NoNewPrivs:", "Seccomp:"}
@@ -46,8 +54,10 @@ func TestMain(m *testing.M) {
 	switch {
 	// THE PROBE FIRST: it carries the child's variable too, and a narrowed process cannot
 	// narrow again.
-	case os.Getenv(narrowProbe) == "switch":
+	case os.Getenv(narrowProbe) == "ns-switch":
 		probeSwitch()
+		os.Exit(0)
+	case os.Getenv(narrowProbe) == "nested":
 		os.Exit(0)
 	case os.Getenv(narrowProbe) == "switched":
 		probeSwitched()
@@ -65,8 +75,12 @@ func TestMain(m *testing.M) {
 // narrowSelf narrows the child as asked. When the narrowing returns, it prints whether it was
 // refused and what the child still holds, which a refusal must have left as it was.
 func narrowSelf(ask string) {
-	// AN AMBIENT CAPABILITY HELD BEFORE, and not kept, which the narrowed process must not hold.
-	err := raiseAmbient(unix.CAP_NET_RAW)
+	// AN AMBIENT CAPABILITY HELD BEFORE, and not kept, which the narrowed process must not hold:
+	// outside a namespace, where the child holds every capability to raise it from.
+	var err error
+	if !strings.HasPrefix(ask, "ns-") {
+		err = raiseAmbient(unix.CAP_NET_RAW)
+	}
 
 	cred, keep, path := nobody, []uintptr{unix.CAP_NET_BIND_SERVICE}, os.Getenv(narrowExec)
 	cred.Groups = append([]uint32(nil), nobody.Groups...)
@@ -87,22 +101,24 @@ func narrowSelf(ask string) {
 		cred.Groups = append(cred.Groups, math.MaxUint32)
 	case "setuid":
 		keep = append(keep, unix.CAP_SETUID)
-	case "switch":
-		cred.Switch = &Account{UID: switchTo, GID: switchTo}
-		keep = append(keep, unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL)
+	case "ns-switch", "switch-initial-namespace":
+		// THE ENGINE, in a namespace of its two accounts or, refused, outside one.
+		cred = Credential{UID: engine.UID, GID: engine.GID, ParentDeath: syscall.SIGKILL, Parent: os.Getppid(),
+			Switch: &browser}
+		keep = []uintptr{unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL}
 	case "switch-root":
-		cred.Switch = &Account{UID: 0, GID: switchTo}
+		cred.Switch = &Account{UID: 0, GID: browser.GID}
 		keep = append(keep, unix.CAP_SETUID)
 	case "switch-root-group":
-		cred.Switch = &Account{UID: switchTo, GID: 0}
+		cred.Switch = &Account{UID: browser.UID, GID: 0}
 		keep = append(keep, unix.CAP_SETGID)
 	case "switch-unset":
-		cred.Switch = &Account{UID: math.MaxUint32, GID: switchTo}
+		cred.Switch = &Account{UID: math.MaxUint32, GID: browser.GID}
 	case "switch-chown":
-		cred.Switch = &Account{UID: switchTo, GID: switchTo}
+		cred.Switch = &browser
 		keep = append(keep, unix.CAP_CHOWN)
 	case "switch-fowner":
-		cred.Switch = &Account{UID: switchTo, GID: switchTo}
+		cred.Switch = &browser
 		keep = append(keep, unix.CAP_FOWNER)
 	case "no-parent":
 		cred.Parent = 0
@@ -293,7 +309,17 @@ func runNarrowed(t *testing.T, ask string) narrowed {
 	}
 
 	cmd := exec.CommandContext(t.Context(), self)
-	cmd.Env = append(os.Environ(), narrowChild+"="+ask, narrowExec+"="+copied)
+	cmd.Env = append(os.Environ(), narrowChild+"="+ask, narrowExec+"="+copied, narrowAgent+"="+strconv.Itoa(os.Getpid()))
+
+	// AS THE AGENT STARTS THE ENGINE: in a user namespace of its two accounts.
+	if strings.HasPrefix(ask, "ns-") {
+		attr, err := NamespacedAttr(engine, browser)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cmd.SysProcAttr = attr
+	}
 
 	var stderr strings.Builder
 
@@ -371,7 +397,7 @@ func TestANarrowedProcessHoldsOnlyWhatItKeeps(t *testing.T) {
 	kept := fmt.Sprintf("%016x", uint64(1)<<unix.CAP_NET_BIND_SERVICE)
 
 	for key, want := range map[string]string{
-		"Uid:": "65534 65534 65534 65534", "Gid:": "65534 65534 65534 65534", "Groups:": "65532 65533",
+		"Uid:": "65534 65534 65534 65534", "Gid:": "65534 65534 65534 65534", "Groups:": "65527 65533",
 		"CapBnd:": kept, "CapPrm:": kept, "CapEff:": kept, "CapInh:": kept, "CapAmb:": kept,
 		"securebits:": "3 ok", "pdeathsig:": strconv.Itoa(int(syscall.SIGKILL)) + " ok",
 		"NoNewPrivs:": "1", "Seccomp:": strconv.Itoa(unix.SECCOMP_MODE_FILTER),
@@ -413,7 +439,7 @@ func TestANarrowingThatWouldNotHoldIsRefusedBeforeAnythingChanges(t *testing.T) 
 	for _, ask := range []string{
 		"root", "root-group", "root-groups", "unset-account", "unset-group", "unset-groups", "setuid", "no-parent",
 		"bad-signal", "negative-signal", "no-report", "switch-root", "switch-root-group", "switch-unset",
-		"switch-chown", "switch-fowner",
+		"switch-chown", "switch-fowner", "switch-initial-namespace",
 	} {
 		child := runNarrowed(t, ask)
 		if child.status != 2 {
@@ -621,11 +647,13 @@ func TestTheFilterHoldsEveryAccountSetToOwnOrSwitch(t *testing.T) {
 	// EVERY ACCOUNT AND GROUP A NUMBER OF ITS OWN, so a rule holding one to the other is seen.
 	const (
 		self, selfGroup, other, otherGroup, stranger = 65534, 65530, 65532, 65531, 65533
+		supplementary                                = 65527
 		unset                                        = math.MaxUint32
 	)
 
 	eperm := unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
-	switching := Credential{UID: self, GID: selfGroup, Switch: &Account{UID: other, GID: otherGroup}}
+	switching := Credential{UID: self, GID: selfGroup, Groups: []uint32{supplementary},
+		Switch: &Account{UID: other, GID: otherGroup}}
 
 	for name, cred := range map[string]Credential{"with a switch": switching, "without": {UID: self, GID: selfGroup}} {
 		f := seccompFilter(cred)
@@ -647,7 +675,7 @@ func TestTheFilterHoldsEveryAccountSetToOwnOrSwitch(t *testing.T) {
 		} {
 			// EACH ARGUMENT ALONE CARRYING EACH ID, the others an id that passes.
 			for i := range args.args {
-				for _, id := range []uint32{0, self, selfGroup, other, otherGroup, stranger, unset} {
+				for _, id := range []uint32{0, self, selfGroup, other, otherGroup, stranger, supplementary, unset} {
 					given := []uint32{args.allowed[0], args.allowed[0], args.allowed[0]}[:args.args]
 					given[i] = id
 
@@ -683,16 +711,18 @@ func TestTheFilterHoldsEveryAccountSetToOwnOrSwitch(t *testing.T) {
 // setid makes one raw call that sets an account or a group on this thread, and answers its
 // errno's words.
 func setid(nr uintptr, args ...uintptr) string {
-	a := append(args, 0, 0, 0)
-	_, _, e := unix.RawSyscall(nr, a[0], a[1], a[2])
+	args = append(args, 0, 0, 0)
+	_, _, e := unix.RawSyscall(nr, args[0], args[1], args[2])
 
 	return errno(e)
 }
 
-// probeSwitch is a process narrowed with a switch, as the browser engine is: it prints what it
-// holds, which of the calls that set an account or a group the filter refused, then ends its
-// ambient set as the engine must before it starts anything, and starts the test binary again
-// as the switch account, printing what that process held, each line under "switched-".
+// probeSwitch is the engine narrowed in its namespace: it prints what it holds; which calls
+// that set an account or a group were refused; whether it could signal the agent; whether it
+// could start a process in a user namespace of its own mapping its own ids (it can), root's
+// group, or an account outside its two (it cannot); then it ends its inheritable and ambient
+// sets as the engine must before it starts anything, and starts the test binary again as the
+// browser account, printing what that process held, each line under "switched-".
 func probeSwitch() {
 	runtime.LockOSThread()
 	printStatus()
@@ -701,18 +731,32 @@ func probeSwitch() {
 	group := [1]uint32{0}
 
 	for name, got := range map[string]string{
-		"setuid_root:":       setid(unix.SYS_SETUID, 0),
-		"setresuid_root:":    setid(unix.SYS_SETRESUID, unset, 0, unset),
-		"setreuid_root:":     setid(unix.SYS_SETREUID, unset, 0),
-		"setresgid_root:":    setid(unix.SYS_SETRESGID, 0, unset, unset),
-		"setgid_root:":       setid(unix.SYS_SETGID, 0),
-		"setresuid_another:": setid(unix.SYS_SETRESUID, 65533, 65533, 65533),
-		"setgroups_root:":    setid(unix.SYS_SETGROUPS, 1, uintptr(unsafe.Pointer(&group[0]))),
+		"setuid_root:":        setid(unix.SYS_SETUID, 0),
+		"setresuid_root:":     setid(unix.SYS_SETRESUID, unset, 0, unset),
+		"setreuid_root:":      setid(unix.SYS_SETREUID, unset, 0),
+		"setresgid_root:":     setid(unix.SYS_SETRESGID, 0, unset, unset),
+		"setgid_root:":        setid(unix.SYS_SETGID, 0),
+		"setresuid_another:":  setid(unix.SYS_SETRESUID, 65533, 65533, 65533),
+		"setresgid_another:":  setid(unix.SYS_SETRESGID, 65533, 65533, 65533),
+		"setgroups_root:":     setid(unix.SYS_SETGROUPS, 1, uintptr(unsafe.Pointer(&group[0]))),
+		"nested_own:":         nested(engine.UID, engine.UID, engine.GID, engine.GID),
+		"nested_root_group:":  nested(engine.UID, engine.UID, engine.GID, 0),
+		"nested_foreign_uid:": nested(engine.UID, 65533, engine.GID, engine.GID),
+		"nested_root_uid:":    nested(engine.UID, 0, engine.GID, engine.GID),
 	} {
 		fmt.Println(name, got)
 	}
 
 	runtime.KeepAlive(&group)
+
+	agent, err := strconv.Atoi(os.Getenv(narrowAgent))
+	if err != nil {
+		fmt.Println("agent:", err)
+
+		return
+	}
+
+	fmt.Println("signal_agent:", errno(unix.Kill(agent, 0)))
 
 	if err := ShedForChildren(); err != nil {
 		fmt.Println("shed:", err)
@@ -731,7 +775,7 @@ func probeSwitch() {
 
 	cmd := exec.Command(self) //nolint:noctx // the probe's child ends on its own
 	cmd.Env = append(os.Environ(), narrowProbe+"=switched")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: switchTo, Gid: switchTo, Groups: []uint32{}}}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: browser.UID, Gid: browser.GID, Groups: []uint32{}}}
 
 	out, err := cmd.Output()
 	fmt.Println("started:", errno(err))
@@ -741,20 +785,43 @@ func probeSwitch() {
 	}
 }
 
+// nested starts the test binary in a new user namespace mapping inside to outside for an
+// account and a group, as the engine would to reach an id through a child namespace's maps,
+// and answers how it ended.
+func nested(uidInside, uidOutside, gidInside, gidOutside uint32) string {
+	self, err := os.Executable()
+	if err != nil {
+		return err.Error()
+	}
+
+	cmd := exec.Command(self) //nolint:noctx // the probe's child ends on its own
+	cmd.Env = append(os.Environ(), narrowProbe+"=nested")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  unix.CLONE_NEWUSER,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: int(uidInside), HostID: int(uidOutside), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: int(gidInside), HostID: int(gidOutside), Size: 1}},
+	}
+
+	return errno(cmd.Run())
+}
+
 // probeSwitched is what the switching process started as the switch account: it prints what it
 // holds, and whether it could become the account that started it.
 func probeSwitched() {
 	runtime.LockOSThread()
 	printStatus()
-	fmt.Println("to_engine:", setid(unix.SYS_SETRESUID, uintptr(nobody.UID), uintptr(nobody.UID), uintptr(nobody.UID)))
+	fmt.Println("to_engine:", setid(unix.SYS_SETRESUID, uintptr(engine.UID), uintptr(engine.UID), uintptr(engine.UID)))
 }
 
-// A PROCESS NARROWED WITH A SWITCH, as the browser engine is, holds the capabilities to become
-// that one account and end its processes and nothing else; the filter refuses every call that
-// would set root's account, group or groups, or any account but its own and its switch's;
-// and a process it starts as the switch account, once its ambient set is ended, holds nothing
-// and cannot become the account that started it, so Chrome never reaches the engine's.
-func TestANarrowedProcessSwitchesOnlyToItsSwitch(t *testing.T) {
+// THE ENGINE IN ITS NAMESPACE REACHES ONLY ITS TWO ACCOUNTS (ADR-057, #1031): started as the
+// agent starts it and narrowed with a switch, it holds the capabilities to become the browser
+// account and end its processes and nothing else; it cannot set root's account, group or groups
+// or an account outside its two; it cannot map root's group, root's account or a foreign one into
+// a child namespace, though it can its own (so the refusals are the maps', not the namespace's);
+// it cannot signal the agent; and the process it starts as the browser account, once it has shed
+// its inheritable and ambient sets, holds nothing and cannot become the engine's account, which
+// rests on that process holding no capability: the filter it inherits allows the engine's ids.
+func TestAnEngineInItsNamespaceReachesOnlyItsTwoAccounts(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("run as root, which holds every capability, to narrow from all of them")
 	}
@@ -763,20 +830,21 @@ func TestANarrowedProcessSwitchesOnlyToItsSwitch(t *testing.T) {
 		t.Skip("build with CGO_ENABLED=0, as billet is: under cgo ShedForChildren cannot reach every thread")
 	}
 
-	got := runNarrowed(t, "switch")
-	kept := fmt.Sprintf("%016x", uint64(1)<<unix.CAP_NET_BIND_SERVICE|1<<unix.CAP_SETUID|1<<unix.CAP_SETGID|1<<unix.CAP_KILL)
+	got := runNarrowed(t, "ns-switch")
+	kept := fmt.Sprintf("%016x", uint64(1)<<unix.CAP_SETUID|1<<unix.CAP_SETGID|1<<unix.CAP_KILL)
 	none := "0000000000000000"
 	eperm := unix.EPERM.Error()
+	as := func(id uint32) string { return fmt.Sprintf("%d %d %d %d", id, id, id, id) }
 
 	for key, want := range map[string]string{
-		"Uid:": "65534 65534 65534 65534", "CapPrm:": kept, "CapEff:": kept, "CapAmb:": kept, "CapBnd:": kept,
+		"refused:": "", "Uid:": as(engine.UID), "Gid:": as(engine.GID), "Groups:": "",
+		"CapPrm:": kept, "CapEff:": kept, "CapAmb:": kept, "CapBnd:": kept, "NoNewPrivs:": "1",
 		"Seccomp:":     strconv.Itoa(unix.SECCOMP_MODE_FILTER),
 		"setuid_root:": eperm, "setresuid_root:": eperm, "setreuid_root:": eperm, "setresgid_root:": eperm,
-		"setgid_root:": eperm, "setresuid_another:": eperm, "setgroups_root:": eperm,
+		"setgid_root:": eperm, "setresuid_another:": eperm, "setresgid_another:": eperm, "setgroups_root:": eperm,
+		"nested_own:": "ok", "signal_agent:": eperm,
 		"shed-CapPrm:": kept, "shed-CapEff:": kept, "shed-CapAmb:": none, "shed-CapInh:": none,
-		"started:":         "ok",
-		"switched-Uid:":    fmt.Sprintf("%d %d %d %d", switchTo, switchTo, switchTo, switchTo),
-		"switched-Gid:":    fmt.Sprintf("%d %d %d %d", switchTo, switchTo, switchTo, switchTo),
+		"started:": "ok", "switched-Uid:": as(browser.UID), "switched-Gid:": as(browser.GID),
 		"switched-CapPrm:": none, "switched-CapEff:": none, "switched-CapAmb:": none, "switched-CapInh:": none,
 		"switched-NoNewPrivs:": "1", "switched-Seccomp:": strconv.Itoa(unix.SECCOMP_MODE_FILTER),
 		"switched-to_engine:": eperm,
@@ -784,5 +852,62 @@ func TestANarrowedProcessSwitchesOnlyToItsSwitch(t *testing.T) {
 		if got.printed[key] != want {
 			t.Errorf("%s %q, want %q", key, got.printed[key], want)
 		}
+	}
+
+	// THE MAPS REFUSED, whatever the kernel says why: no process started.
+	for _, key := range []string{"nested_root_group:", "nested_foreign_uid:", "nested_root_uid:"} {
+		if v, ok := got.printed[key]; !ok || v == "ok" {
+			t.Errorf("%s %q, want refused", key, v)
+		}
+	}
+}
+
+// THE AGENT'S START OF A SWITCHING PROCESS maps its two accounts and groups to themselves and
+// nothing else, and refuses root's, the unset id, or a switch to its own account or group.
+func TestNamespacedAttrMapsTheTwoAccountsAlone(t *testing.T) {
+	t.Parallel()
+
+	attr, err := NamespacedAttr(engine, browser)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id := func(i uint32) syscall.SysProcIDMap {
+		return syscall.SysProcIDMap{ContainerID: int(i), HostID: int(i), Size: 1}
+	}
+
+	if attr.Cloneflags != unix.CLONE_NEWUSER ||
+		!slices.Equal(attr.UidMappings, []syscall.SysProcIDMap{id(engine.UID), id(browser.UID)}) ||
+		!slices.Equal(attr.GidMappings, []syscall.SysProcIDMap{id(engine.GID), id(browser.GID)}) ||
+		attr.Credential == nil || attr.Credential.Uid != engine.UID || attr.Credential.Gid != engine.GID ||
+		len(attr.Credential.Groups) != 0 || attr.Pdeathsig != syscall.SIGKILL ||
+		!slices.Equal(attr.AmbientCaps, []uintptr{unix.CAP_SETPCAP, unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL}) {
+		t.Errorf("%+v", attr)
+	}
+
+	for name, pair := range map[string][2]Account{
+		"root's account":  {{UID: 0, GID: 1}, browser},
+		"root's group":    {engine, {UID: 2, GID: 0}},
+		"the unset id":    {engine, {UID: math.MaxUint32, GID: 3}},
+		"its own account": {engine, {UID: engine.UID, GID: 4}},
+		"its own group":   {engine, {UID: 5, GID: engine.GID}},
+	} {
+		if _, err := NamespacedAttr(pair[0], pair[1]); !errors.Is(err, ErrNarrowRefused) {
+			t.Errorf("%s: %v, want refused", name, err)
+		}
+	}
+}
+
+// IN A BINARY BUILT WITH CGO, SHEDDING FAILS CLOSED: the error the caller refuses to start on,
+// before anything changed.
+func TestShedForChildrenFailsClosedUnderCgo(t *testing.T) {
+	t.Parallel()
+
+	if !builtWithCgo {
+		t.Skip("built without cgo, as billet is, where shedding reaches every thread")
+	}
+
+	if err := ShedForChildren(); !errors.Is(err, unix.ENOTSUP) {
+		t.Errorf("%v, want ENOTSUP", err)
 	}
 }
