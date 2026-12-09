@@ -175,6 +175,7 @@ func buildJobPage(ctx context.Context, a *alloc.Allocator, rec alloc.JobRecord, 
 	if steps.none != "" {
 		tl, unaligned = jobrecord.Timeline(ctx, a, rec, measured)
 	}
+	steps.names = network.Names()
 	page := jobPageOf(rec, measured, steps, tl, unaligned)
 	page.Guest = guestSection(guest, rec, measured, steps, page.Charts)
 	page.Destinations = destinationsSection(rec, measured, network.Names())
@@ -370,7 +371,7 @@ func stepsSection(s jobSteps, tl *usage.Timeline, unaligned string, measured *al
 		}
 	}
 	for i, step := range s.job.Steps {
-		row := stepRow(step, tl, measured)
+		row := stepRow(step, tl, measured, s.names)
 		row.Key = i
 		if !lo.IsZero() && step.CompletedAt.After(step.StartedAt) && !step.StartedAt.IsZero() {
 			whole := float64(hi.Sub(lo))
@@ -389,7 +390,8 @@ func stepsSection(s jobSteps, tl *usage.Timeline, unaligned string, measured *al
 
 // stepRow is one step: GitHub's account of it, then its window's usage, with
 // the same verdicts renderStep prints.
-func stepRow(step github.JobStep, tl *usage.Timeline, measured *alloc.RecordedUsage) pageStep {
+func stepRow(step github.JobStep, tl *usage.Timeline, measured *alloc.RecordedUsage, names map[string][]string,
+) pageStep {
 	row := pageStep{Number: step.Number, Name: step.Name, Outcome: step.Conclusion}
 	if row.Outcome == "" {
 		row.Outcome = step.Status
@@ -429,7 +431,7 @@ func stepRow(step github.JobStep, tl *usage.Timeline, measured *alloc.RecordedUs
 	}
 	row.Took = took.String()
 	if measured != nil {
-		row.Destinations = stepDestinations(measured.Destinations, step.StartedAt, step.CompletedAt)
+		row.Destinations = stepDestinationsNamed(measured.Destinations, names, step.StartedAt, step.CompletedAt)
 	}
 	if tl == nil || measured == nil {
 		row.Note = "could not tell"
@@ -493,7 +495,7 @@ func destinationsSection(rec alloc.JobRecord, m *alloc.RecordedUsage, names map[
 	case m.Destinations == nil && rec.DetailRetiredAt != "":
 		return pageDestinations{Why: "Destinations " + jobrecord.DetailRetired(rec) + "."}
 	case m.Destinations == nil:
-		return pageDestinations{Why: "Destinations not measured (node.monitoring.flows, on a firecracker node)."}
+		return pageDestinations{Why: sentence(destinationsUnmeasured(rec.ChosenProvider))}
 	}
 	d := m.Destinations
 	sorted := slices.Clone(d.Destinations)

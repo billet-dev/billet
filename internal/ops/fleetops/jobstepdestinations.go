@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -57,6 +58,13 @@ func sentence(s string) string {
 // what was counted in the step's buckets, never a bound on the step's own: the
 // clocks differ, and a bucket can straddle the step's end.
 func stepDestinations(d *alloc.JobDestinations, from, to time.Time) string {
+	return stepDestinationsNamed(d, nil, from, to)
+}
+
+// stepDestinationsNamed is stepDestinations with each address's names, as the node's resolver
+// saw them answered, beside it. A NAME IS SHOWN ONLY AS A DNS NAME: the job chose what it
+// looked up, so anything else is left out rather than quoted, and at most two are named.
+func stepDestinationsNamed(d *alloc.JobDestinations, names map[string][]string, from, to time.Time) string {
 	if d == nil || d.OpeningSeconds == 0 || !from.Before(to) {
 		return ""
 	}
@@ -135,6 +143,9 @@ func stepDestinations(d *alloc.JobDestinations, from, to time.Time) string {
 		addr := "an address the report does not name"
 		if t.ordinal < len(d.Destinations) {
 			addr = d.Destinations[t.ordinal].Addr
+			if named := dnsNames(names[addr]); named != "" {
+				addr += " [" + named + "]"
+			}
 		}
 		parts = append(parts, fmt.Sprintf("%s (%s)", addr, traffic(t.sent, t.received, t.connections)))
 	}
@@ -153,6 +164,25 @@ func stepDestinations(d *alloc.JobDestinations, from, to time.Time) string {
 
 	return prefix + strings.Join(parts, "; ")
 }
+
+// dnsNames is at most two of names that read as DNS names, joined; empty for none.
+func dnsNames(names []string) string {
+	var shown []string
+	for _, n := range names {
+		if len(shown) == 2 {
+			break
+		}
+		if len(n) <= 253 && dnsName.MatchString(n) {
+			shown = append(shown, n)
+		}
+	}
+
+	return strings.Join(shown, ", ")
+}
+
+// dnsName is a DNS name as a resolver answers one: labels of letters, digits, hyphens and
+// underscores, separated by dots, at most 253 characters.
+var dnsName = regexp.MustCompile(`^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62})(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62}))*\.?$`)
 
 // connectionsText is a count of connections in words.
 func connectionsText(n int64) string {

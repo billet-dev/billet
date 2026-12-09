@@ -103,6 +103,12 @@ func cmdJobsSite(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// THE CONFIGURATION'S TIERS, which the sizing page suggests among.
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+
 	a, closeDB, err := ControlPlaneAllocator(ctx, *cfgPath)
 	if err != nil {
 		return err
@@ -114,7 +120,7 @@ func cmdJobsSite(ctx context.Context, env cli.Env, args []string) error {
 		records = memoRecords(configJobRecords(*cfgPath))
 	}
 	summary, err := writeJobSite(ctx, a, siteQuery{Repo: *repo, Leases: leases, Window: since, Now: time.Now(),
-		Limit: siteJobsLimit}, records, dest)
+		Limit: siteJobsLimit, Tiers: cfg.Tiers}, records, dest)
 	if err != nil {
 		return err
 	}
@@ -126,8 +132,8 @@ func cmdJobsSite(ctx context.Context, env cli.Env, args []string) error {
 		fmt.Fprintf(env.Stderr, "billet jobs site: the %s budget for reading steps from GitHub was spent, and %d "+
 			"job pages were written without their steps\n", siteStepsBudget, summary.stepsSkipped)
 	}
-	fmt.Fprintf(env.Stdout, "billet jobs site: %d job pages, the index and %d views written to %s\n",
-		summary.pages, len(siteViews), *out)
+	fmt.Fprintf(env.Stdout, "billet jobs site: %d job pages, the index, %d views and the sizing page written "+
+		"to %s\n", summary.pages, len(siteViews), *out)
 
 	return nil
 }
@@ -210,6 +216,8 @@ type siteQuery struct {
 	Now    time.Time
 	// Limit is the most jobs listed when Leases names none.
 	Limit int
+	// Tiers are the configuration's, which the sizing page suggests among.
+	Tiers []config.Tier
 }
 
 // siteSelection is the jobs a site lists, and what it says about the rest.
@@ -408,6 +416,14 @@ func writeSitePages(ctx context.Context, a *alloc.Allocator, root *os.Root, q si
 		}
 	}
 
+	page.Reset()
+	if err := writeSiteSizing(ctx, a, q, &page); err != nil {
+		return siteSummary{}, err
+	}
+	if err := writeSiteFile(root, siteSizingFile, page.Bytes()); err != nil {
+		return siteSummary{}, err
+	}
+
 	return siteSummary{pages: len(sel.listed), notices: notices, stepsSkipped: skipped}, nil
 }
 
@@ -573,9 +589,7 @@ func siteIndexOf(q siteQuery, sel siteSelection) (siteIndexDocument, []string) {
 	if q.Repo != "" {
 		doc.Heading += " in " + strconv.Quote(q.Repo)
 	}
-	for _, view := range siteViews {
-		doc.Nav = append(doc.Nav, statsPageLink{Href: view.file, Label: view.label})
-	}
+	doc.Nav = siteNav("index.html")
 
 	// A PARTIAL READ IS NEVER WORDED AS THE WHOLE WINDOW: its oldest jobs were not
 	// read, so a count is a lower bound and an absence could-not-tell.
@@ -744,12 +758,7 @@ func renderSiteIndex(w io.Writer, doc siteIndexDocument) error {
 // each group's link to its jobs on the index, which the index's script selects
 // by the fragment.
 func siteViewOf(file, by string, sel siteSelection) *statsPageSite {
-	nav := []statsPageLink{{Href: "index.html", Label: "All jobs"}}
-	for _, view := range siteViews {
-		if view.file != file {
-			nav = append(nav, statsPageLink{Href: view.file, Label: view.label})
-		}
-	}
+	nav := siteNav(file)
 
 	listed := map[string]int{}
 	for i := range sel.listed {
