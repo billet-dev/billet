@@ -401,6 +401,12 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 			cause = fmt.Errorf("%w: %w", cause, &provider.HoldersRefused{Holders: held})
 		}
 
+		// AN AGENT THAT DID NOT END IN TIME IS SAID SO (#1682), from the guest's closed set: the
+		// plane asks such a suspension again, once, a little later.
+		if report.State == guestcheckout.Unsettled && report.Why == guestcheckout.WhyAgent {
+			cause = fmt.Errorf("%w: %w", cause, provider.ErrSuspendAgentBusy)
+		}
+
 		return abort(cause)
 	}
 
