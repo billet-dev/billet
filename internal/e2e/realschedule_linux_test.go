@@ -1055,16 +1055,16 @@ func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.Pr
 	}
 
 	defer func() {
-		for _, sc := range made {
-			runs, err := s.alloc.ScheduleRuns(context.WithoutCancel(ctx), sc.ID, 20)
+		for i := range made {
+			runs, err := s.alloc.ScheduleRuns(context.WithoutCancel(ctx), made[i].ID, 20)
 			if err != nil {
-				t.Errorf("cleanup: read schedule %s's runs: %v", sc.Name, err)
+				t.Errorf("cleanup: read schedule %s's runs: %v", made[i].Name, err)
 
 				continue
 			}
 
-			for _, r := range runs {
-				keep(r.WorkspaceID)
+			for j := range runs {
+				keep(runs[j].WorkspaceID)
 			}
 		}
 	}()
@@ -1147,11 +1147,11 @@ func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.Pr
 			t.Fatalf("read the overlapped schedule's runs: %v", err)
 		}
 
-		for _, r := range over {
-			keep(r.WorkspaceID)
+		for i := range over {
+			keep(over[i].WorkspaceID)
 
-			if !r.Manual {
-				skipped = r
+			if !over[i].Manual {
+				skipped = over[i]
 			}
 		}
 
@@ -1188,9 +1188,9 @@ func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.Pr
 		t.Fatal(err)
 	}
 
-	for _, r := range over {
-		if r.ID != held.ID && r.WorkspaceID != "" {
-			t.Errorf("the overlapped schedule has another run with a workspace: %+v", r)
+	for i := range over {
+		if over[i].ID != held.ID && over[i].WorkspaceID != "" {
+			t.Errorf("the overlapped schedule has another run with a workspace: %+v", over[i])
 		}
 	}
 
