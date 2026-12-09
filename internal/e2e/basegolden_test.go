@@ -45,7 +45,7 @@ func publishBase(t *testing.T, s *stack) workspace.Golden {
 	}
 
 	waitUntil(t, "the node's fingerprint for "+got.Image, func() bool {
-		known, err := s.alloc.NodeFingerprints(t.Context(), got.Image)
+		known, err := s.alloc.NodeFingerprints(t.Context(), got.FingerprintKey())
 		if err != nil {
 			t.Fatalf("read fingerprints: %v", err)
 		}

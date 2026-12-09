@@ -434,7 +434,7 @@ func TestRealFirecrackerWorkspaceLivesUntilItsOwnerDestroysIt(t *testing.T) {
 	t.Logf("golden %s built, captured and published in %s", golden.ID, time.Since(began).Round(time.Millisecond))
 
 	waitUntilWithin(t, time.Minute, "the node's fingerprint for "+golden.Image, func() bool {
-		known, err := s.alloc.NodeFingerprints(t.Context(), golden.Image)
+		known, err := s.alloc.NodeFingerprints(t.Context(), golden.FingerprintKey())
 		if err != nil {
 			t.Fatalf("read fingerprints: %v", err)
 		}

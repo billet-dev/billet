@@ -1,0 +1,183 @@
+package workspacectl
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/junioryono/billet/internal/workspace"
+)
+
+// fingerprintWire is the node wire as the fingerprint pass reaches it: each host at the wire it
+// registered with, answering a share and a fingerprint, and saying what it was asked.
+type fingerprintWire struct {
+	mu      sync.Mutex
+	targets map[string]nodeplane.WorkspaceTarget
+	asked   []fingerprintAsk
+}
+
+type fingerprintAsk struct {
+	node string
+	kind nodeapi.CommandKind
+	body nodeapi.WorkspaceCommand
+}
+
+func (w *fingerprintWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	t, ok := w.targets[name]
+
+	return t, ok
+}
+
+func (w *fingerprintWire) WorkspaceCommand(_ context.Context, node string, kind nodeapi.CommandKind,
+	body nodeapi.WorkspaceCommand, _ nodeplane.WorkspaceDispatch,
+) (nodeapi.CommandResult, string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.asked = append(w.asked, fingerprintAsk{node: node, kind: kind, body: body})
+
+	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Fingerprint: "sha256:of-" + node}},
+		w.targets[node].Incarnation, nil
+}
+
+// fingerprintsAsked is each host asked its fingerprint, by name.
+func (w *fingerprintWire) fingerprintsAsked() []fingerprintAsk {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	var out []fingerprintAsk
+
+	for _, a := range w.asked {
+		if a.kind == nodeapi.CommandNodeFingerprint {
+			out = append(out, a)
+		}
+	}
+
+	return out
+}
+
+// A GOLDEN OF AN ALIAS IMAGE IS FINGERPRINTED BY ITS OWN GENERATION (#1781): each host is asked
+// for the golden its snapshot and evidence name, never for the alias, which names no generation;
+// only a host at the wire that reads a golden's record is asked, and, until the golden is shared,
+// only the host that holds it; and what it says is recorded under the golden's own key, which
+// placement reads.
+func TestAnAliasGoldenIsFingerprintedByItsOwnGeneration(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newNetworkHarness(t, workspace.Network{})
+	h.image, h.unasked = netAlias, true
+
+	register := func(name string, wire int) int64 {
+		t.Helper()
+
+		epoch, err := h.a.RegisterNode(ctx, alloc.NodeRegistration{
+			Name: name, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
+			WireMax: wire, WireVersion: wire, RunsWorkspaces: true, GoldenStore: netStore,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return epoch
+	}
+
+	far, old := "fc-far", "fc-old"
+	farEpoch := register(far, nodeapi.Version)
+	oldEpoch := register(old, nodeapi.VersionGoldenFingerprint-1)
+
+	g := h.publish(t, nil)
+	if g.PinnedImage() || g.FingerprintKey() == g.Image || g.Shared {
+		t.Fatalf("the golden is %+v, keyed %q; want an unshared golden of an alias, keyed by its snapshot", g,
+			g.FingerprintKey())
+	}
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{
+		netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: h.epoch, Wire: nodeapi.Version},
+		far:     {Node: far, Incarnation: "far", LedgerEpoch: farEpoch, Wire: nodeapi.Version},
+		old:     {Node: old, Incarnation: "old", LedgerEpoch: oldEpoch, Wire: nodeapi.VersionGoldenFingerprint - 1},
+	}}
+
+	c, err := New(h.a, wire, h.cfg, netDeployment, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// UNSHARED, so only the host that holds it.
+	_ = c.fingerprints(ctx)
+
+	asked := wire.fingerprintsAsked()
+	if len(asked) != 1 || asked[0].node != netHost {
+		t.Fatalf("the first pass asked %+v; want the golden's own host alone", asked)
+	}
+
+	if b := asked[0].body; b.Image != netAlias || b.Snapshot != g.Snapshot || b.Golden == nil ||
+		*b.Golden != *goldenEvidence(g) {
+		t.Errorf("the host was asked %+v; want the golden's snapshot and evidence beside its image", b)
+	}
+
+	// SHARED SINCE, so every host at the wire, never the one below it.
+	_ = c.fingerprints(ctx)
+
+	var nodes []string
+	for _, a := range wire.fingerprintsAsked() {
+		nodes = append(nodes, a.node)
+	}
+
+	if slices.Contains(nodes, old) || !slices.Contains(nodes, far) {
+		t.Errorf("the hosts asked are %v; want %s once shared, and never %s, below the wire", nodes, far, old)
+	}
+
+	known, err := h.a.NodeFingerprints(ctx, g.FingerprintKey())
+	if err != nil || known[netHost] != "sha256:of-"+netHost || known[far] != "sha256:of-"+far {
+		t.Errorf("recorded under the golden's key: %v (%v)", known, err)
+	}
+
+	if byImage, err := h.a.NodeFingerprints(ctx, g.Image); err != nil || len(byImage) != 0 {
+		t.Errorf("recorded under the alias itself: %v (%v); want nothing, since it names no generation", byImage, err)
+	}
+}
+
+// A GOLDEN OF A PINNED IMAGE IS FINGERPRINTED AS BEFORE (#1781): by its image, of every host,
+// whatever its wire, recorded under its image.
+func TestAPinnedGoldenIsFingerprintedByItsImage(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newNetworkHarness(t, workspace.Network{})
+	h.unasked = true
+
+	g := h.publish(t, nil)
+	if !g.PinnedImage() || g.FingerprintKey() != netImage {
+		t.Fatalf("the golden of %s is keyed %q; want its image", g.Image, g.FingerprintKey())
+	}
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{
+		netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: h.epoch, Wire: nodeapi.Version},
+	}}
+
+	c, err := New(h.a, wire, h.cfg, netDeployment, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = c.fingerprints(ctx)
+
+	asked := wire.fingerprintsAsked()
+	if len(asked) != 1 || asked[0].body.Image != netImage || asked[0].body.Snapshot != "" || asked[0].body.Golden != nil {
+		t.Fatalf("the pass asked %+v; want the image alone", asked)
+	}
+
+	if known, err := h.a.NodeFingerprints(ctx, netImage); err != nil || known[netHost] != "sha256:of-"+netHost {
+		t.Errorf("recorded under the image: %v (%v)", known, err)
+	}
+}

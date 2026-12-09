@@ -653,6 +653,43 @@ func (a *Allocator) PublishedGoldens(ctx context.Context) ([]workspace.Golden, e
 	return out, err
 }
 
+// GoldenUnplaceable is a published golden no host's fingerprint, asked under its current
+// registration, matches (#1781), so no workspace of it can be placed: Other is how many hosts
+// said another, a golden built under a host build none of them has now; none at all is one no
+// host has said a fingerprint for yet, which the controller's next pass asks, unless no host can.
+type GoldenUnplaceable struct {
+	Golden workspace.Golden
+	Other  int
+}
+
+// UnplaceableGoldens is every published golden no host's fingerprint matches: what `billet status`
+// names, so a golden whose fingerprint no host can say is never hidden (#1781).
+func (a *Allocator) UnplaceableGoldens(ctx context.Context) ([]GoldenUnplaceable, error) {
+	goldens, err := a.PublishedGoldens(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []GoldenUnplaceable
+
+	err = a.db.View(ctx, func(tx querier) error {
+		for i := range goldens {
+			matching, other, err := goldenFingerprintHosts(ctx, state.ReadQueries(tx), goldens[i])
+			if err != nil {
+				return err
+			}
+
+			if len(matching) == 0 {
+				out = append(out, GoldenUnplaceable{Golden: goldens[i], Other: len(other)})
+			}
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
 // UnsettledGoldens is every golden the reconciler still has something to do for.
 func (a *Allocator) UnsettledGoldens(ctx context.Context) ([]workspace.Golden, error) {
 	var out []workspace.Golden

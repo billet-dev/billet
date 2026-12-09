@@ -22,7 +22,7 @@ import (
 const (
 	wsHost        = "ws-host"
 	wsStore       = "ceph:test-fsid/cache"
-	wsImage       = "golden-image"
+	wsImage       = "golden-image@g20261206"
 	wsDeployment  = "deployment-under-test"
 	wsHolder      = "incarnation-one"
 	wsFingerprint = "sha256:fingerprint"

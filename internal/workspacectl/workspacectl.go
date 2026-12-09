@@ -1694,7 +1694,12 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 			}
 		}
 
-		known, err := c.alloc.NodeFingerprints(ctx, g.Image)
+		// A GOLDEN OF AN ALIAS IMAGE (`<name>@verified`) BY ITS OWN GENERATION (#1781): the alias
+		// moves, so each host is asked for the generation the golden's record names, under a key
+		// of its own, and only a host that can say it.
+		pinned, key := g.PinnedImage(), g.FingerprintKey()
+
+		known, err := c.alloc.NodeFingerprints(ctx, key)
 		if err != nil {
 			errs = append(errs, err)
 
@@ -1717,12 +1722,24 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 				continue
 			}
 
+			// ONE THAT CAN READ THE GOLDEN'S RECORD: a node below the wire would fingerprint the
+			// alias, which names no generation, and one without the golden, where it is not shared,
+			// has no record to read.
+			if !pinned && (n.Wire < nodeapi.VersionGoldenFingerprint || !g.Shared && n.Name != g.Node) {
+				continue
+			}
+
 			target, ok := c.wire.WorkspaceTargetOf(n.Name)
 			if !ok {
 				continue
 			}
 
-			res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandNodeFingerprint, nodeapi.WorkspaceCommand{Image: g.Image},
+			ask := nodeapi.WorkspaceCommand{Image: g.Image}
+			if !pinned {
+				ask.Snapshot, ask.Golden = g.Snapshot, goldenEvidence(*g)
+			}
+
+			res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandNodeFingerprint, ask,
 				nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation})
 			if err != nil || !res.OK {
 				errs = append(errs, fmt.Errorf("fingerprint %s for %s: %w", n.Name, g.Image, resultErr(res, err)))
@@ -1730,7 +1747,7 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 				continue
 			}
 
-			if err := c.alloc.RecordNodeFingerprint(ctx, n.Name, target.LedgerEpoch, g.Image,
+			if err := c.alloc.RecordNodeFingerprint(ctx, n.Name, target.LedgerEpoch, key,
 				res.Workspace.Fingerprint); err != nil {
 				errs = append(errs, err)
 			}

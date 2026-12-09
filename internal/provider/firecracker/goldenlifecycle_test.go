@@ -1615,3 +1615,55 @@ func TestAPublicationAnsweredWithAnErrorIsWithdrawn(t *testing.T) {
 		t.Errorf("the disk published with an error was withdrawn %d times, want once", len(withdrawn))
 	}
 }
+
+// A GOLDEN OF AN ALIAS IS FINGERPRINTED FOR THE GENERATION ITS RECORD NAMES (#1781): a build of
+// `@verified` boots the generation the alias named then, which its record keeps, and a host's
+// fingerprint for the golden is for that generation's kernel, never the alias's, which names none;
+// a golden its evidence does not name, or one this host neither holds nor can read shared, is
+// refused.
+func TestAnAliasGoldenIsFingerprintedForItsRecordedGeneration(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	h.disk.mu.Lock()
+	h.disk.resolved = "ubuntu-2404-x64@g1"
+	h.disk.mu.Unlock()
+
+	spec := aGoldenBuild()
+	spec.Image = "ubuntu-2404-x64@verified"
+	h.launchSpec(t, spec)
+
+	evidence, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.kernelAsked = nil
+	h.disk.mu.Unlock()
+
+	got, err := h.p.GoldenFingerprint(t.Context(), "gold-1", evidence)
+	if err != nil || got != evidence.Fingerprint {
+		t.Fatalf("GoldenFingerprint = %q (%v); want the capture's %q", got, err, evidence.Fingerprint)
+	}
+
+	h.disk.mu.Lock()
+	asked := slices.Clone(h.disk.kernelAsked)
+	h.disk.mu.Unlock()
+
+	if !slices.Equal(asked, []string{"ubuntu-2404-x64@g1"}) {
+		t.Errorf("the kernel was asked of %v; want the generation the golden's record names", asked)
+	}
+
+	another := evidence
+	another.Fingerprint = "sha256:another"
+
+	if _, err := h.p.GoldenFingerprint(t.Context(), "gold-1", another); err == nil {
+		t.Error("a golden its evidence does not name was fingerprinted")
+	}
+
+	if _, err := h.p.GoldenFingerprint(t.Context(), "gold-9", evidence); err == nil {
+		t.Error("a golden this host neither holds nor reads shared was fingerprinted")
+	}
+}

@@ -523,13 +523,14 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 	return ws, compute, err
 }
 
-// goldenFingerprintHosts is the hosts whose fingerprint for the golden's image, asked
-// under their current registration, is the golden's, and those whose fingerprint, asked
-// the same way, is another: a host not asked yet is in neither.
+// goldenFingerprintHosts is the hosts whose fingerprint for the golden (under its
+// FingerprintKey: its pinned image, or an alias golden's own generation, #1781), asked under
+// their current registration, is the golden's, and those whose fingerprint, asked the same way,
+// is another: a host not asked yet is in neither.
 func goldenFingerprintHosts(ctx context.Context, q state.ReadOps, golden workspace.Golden) (
 	map[string]bool, map[string]bool, error,
 ) {
-	rows, err := q.ListNodeFingerprintsFor(ctx, golden.Image)
+	rows, err := q.ListNodeFingerprintsFor(ctx, golden.FingerprintKey())
 	if err != nil {
 		return nil, nil, fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.Image, err)
 	}
@@ -1677,7 +1678,7 @@ func (a *Allocator) BeginResume(ctx context.Context, id string, epoch int64) (wo
 		// asked under its current registration, the generation's exactly. Checked
 		// before the claim, so a host reconfigured under a suspension leaves the
 		// generation eligible rather than claimed and unloadable.
-		fingerprints, err := q.ListNodeFingerprintsFor(ctx, golden.Image)
+		fingerprints, err := q.ListNodeFingerprintsFor(ctx, golden.FingerprintKey())
 		if err != nil {
 			return fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.Image, err)
 		}

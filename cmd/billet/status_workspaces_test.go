@@ -175,3 +175,31 @@ tiers:
 		t.Fatalf("status does not name the host waiting for its image:\n%s", out)
 	}
 }
+
+// STATUS NAMES EVERY PUBLISHED GOLDEN NO HOST'S FINGERPRINT MATCHES (#1781): nothing while none
+// is, and otherwise a count, and each golden with why: no host has said one for it, or hosts said
+// another, which a rebuild answers.
+func TestStatusNamesTheGoldensNoHostsFingerprintMatches(t *testing.T) {
+	t.Parallel()
+
+	if got := unplaceableGoldenLines(nil); got != nil {
+		t.Fatalf("with every golden placeable status said %q", got)
+	}
+
+	got := unplaceableGoldenLines([]alloc.GoldenUnplaceable{
+		{Golden: workspace.Golden{ID: "aaaa", Image: "ubuntu-2404-x64@verified"}},
+		{Golden: workspace.Golden{ID: "bbbb", Image: "ubuntu-2404-x64@g1"}, Other: 2},
+	})
+	joined := strings.Join(got, "\n")
+
+	for _, want := range []string{
+		"goldens   2 published golden(s) no host's fingerprint matches, so none of their workspaces is placed",
+		"aaaa                     no host has said its fingerprint for it (its image ubuntu-2404-x64@verified)",
+		"bbbb                     2 host(s) said another fingerprint",
+		"rebuild it",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("status said\n%s\nwithout %q", joined, want)
+		}
+	}
+}

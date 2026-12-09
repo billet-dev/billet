@@ -22,7 +22,8 @@ import (
 const (
 	netHost        = "fc-1"
 	netStore       = "ceph:fsid/pool"
-	netImage       = "ubuntu-2404-x64@verified"
+	netImage       = "ubuntu-2404-x64@g20261206"
+	netAlias       = "ubuntu-2404-x64@verified"
 	netHolder      = "incarnation-one"
 	netDeployment  = "deployment-under-test"
 	netFingerprint = "sha256:fingerprint"
@@ -111,6 +112,10 @@ type networkHarness struct {
 	cfg    *config.WorkspacesConfig
 	access *countingAccess
 	req    *Requests
+	// image is what publish builds (netImage unless a test names netAlias), and unasked says
+	// publish leaves its host's fingerprint for the controller's pass to ask (#1781).
+	image   string
+	unasked bool
 }
 
 func newNetworkHarness(t *testing.T, ceiling workspace.Network) *networkHarness {
@@ -153,7 +158,7 @@ func newNetworkHarnessWith(t *testing.T, ceiling workspace.Network, wire int, op
 	}
 
 	cfg := &config.WorkspacesConfig{
-		GoldenImages: []string{netImage}, MaxVCPU: 4, MaxMemory: 8 * config.GiB,
+		GoldenImages: []string{netImage, netAlias}, MaxVCPU: 4, MaxMemory: 8 * config.GiB,
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: ceiling.Allow},
 			PreviewPorts: ceiling.PreviewPorts},
 	}
@@ -165,7 +170,7 @@ func newNetworkHarnessWith(t *testing.T, ceiling workspace.Network, wire int, op
 		t.Fatalf("NewRequests: %v", err)
 	}
 
-	return &networkHarness{db: db, a: a, epoch: epoch, cfg: cfg, access: access, req: req}
+	return &networkHarness{db: db, a: a, epoch: epoch, cfg: cfg, access: access, req: req, image: netImage}
 }
 
 // publish builds a golden of acme/test declaring network (nil for none) through the
@@ -177,7 +182,7 @@ func (h *networkHarness) publish(t *testing.T, network *workspace.Network) works
 	ctx := t.Context()
 
 	g, err := h.req.BuildGolden(ctx, alloc.GoldenBuildRequest{
-		Scope: netRepository, Image: netImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: netRepository, Image: h.image, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 		Network: network,
 	}, DeclarationRead{})
 	if err != nil {
@@ -209,10 +214,6 @@ func (h *networkHarness) publish(t *testing.T, network *workspace.Network) works
 		err = h.a.PublishGolden(ctx, g.ID)
 	}
 
-	if err == nil {
-		err = h.a.RecordNodeFingerprint(ctx, netHost, h.epoch, netImage, netFingerprint)
-	}
-
 	if err != nil {
 		t.Fatalf("publish the golden: %v", err)
 	}
@@ -220,6 +221,12 @@ func (h *networkHarness) publish(t *testing.T, network *workspace.Network) works
 	got, err := h.a.Golden(ctx, g.ID)
 	if err != nil {
 		t.Fatalf("Golden: %v", err)
+	}
+
+	if !h.unasked {
+		if err := h.a.RecordNodeFingerprint(ctx, netHost, h.epoch, got.FingerprintKey(), netFingerprint); err != nil {
+			t.Fatalf("record the host's fingerprint: %v", err)
+		}
 	}
 
 	return got

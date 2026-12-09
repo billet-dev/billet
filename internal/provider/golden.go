@@ -292,6 +292,15 @@ type HostFingerprinter interface {
 	Fingerprint(ctx context.Context, image string) (string, error)
 }
 
+// GoldenFingerprinter answers this node's fingerprint for the exact generation a golden's
+// compatibility record names (#1781): its published copy here, else the one its store shares,
+// held to want before it is read. What a golden of an alias image (`<name>@verified`) is
+// fingerprinted by, since the alias moves and only the golden's record says which generation
+// it was built from.
+type GoldenFingerprinter interface {
+	GoldenFingerprint(ctx context.Context, snapshot string, want SnapshotEvidence) (string, error)
+}
+
 // GoldenStore names the store a node keeps goldens' system disks in. A golden is
 // shared, fetched and reclaimed only between nodes whose stores are the same.
 type GoldenStore interface {
