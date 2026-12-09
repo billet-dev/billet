@@ -226,13 +226,26 @@ func TestAResumeReadUnderAnotherGenerationsDirectoryIsKept(t *testing.T) {
 		}
 	}
 
-	// AN EARLIER BILLET'S RECORD, NAMING NONE, IS THIS NODE'S.
+	// AN EARLIER BILLET'S RECORD, NAMING NONE, IS THIS NODE'S: its sealed files here are let go of.
 	earlier := suspendedHarness(t, func(res *resources) {
 		res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
 	})
 
+	dir, err := earlier.p.prepareGenerationDir(theWorkspaceID, theSuspension)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, generationStateFile), []byte("sealed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	if teardown, err := earlier.p.Destroy(t.Context(), theInstance); err != nil || teardown != provider.TeardownStopped {
 		t.Errorf("an earlier billet's woken resume = %v, %v; want let go of", teardown, err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, generationStateFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an earlier billet's woken resume kept its sealed files here: %v", err)
 	}
 }
 
@@ -284,5 +297,36 @@ func TestAResumeIsAdmittedAgainstTheRoomOthersHold(t *testing.T) {
 
 	if r.p.suspendRoom.scratch != 0 || r.p.suspendRoom.sealed != 0 {
 		t.Errorf("the resume left %d and %d bytes held", r.p.suspendRoom.scratch, r.p.suspendRoom.sealed)
+	}
+}
+
+// EVERY CALL THAT NAMES A VMM BY ITS PID IS HANDED THE JAIL'S OWN PROOF OF IT (#1687): the scratch's
+// mount, the VMM's view and the undo's unmount each refuse a process that is not the jail's VMM, as a
+// pidfd opened on a reused pid would name.
+func TestEveryCallNamingAVMMByPidIsHandedItsJailsProof(t *testing.T) {
+	t.Parallel()
+
+	h, _, vmm, _, mounts := suspendTestHarness(t)
+
+	// A CAPTURE THE VMM REFUSES, so the scratch is mounted, seen, and unmounted by the undo.
+	vmm.v.mu.Lock()
+	vmm.v.refuse = map[string]string{"/snapshot/create": "no room on the scratch"}
+	vmm.v.mu.Unlock()
+
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	}); !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose capture failed = %v, want undone", err)
+	}
+
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+
+	if len(mounts.calls) < 2 {
+		t.Fatalf("the VMM's namespace was asked %q, want its scratch mounted and unmounted", mounts.calls)
+	}
+
+	if len(mounts.unproved) != 0 {
+		t.Errorf("calls handed a proof that accepts a process no jail runs: %q", mounts.unproved)
 	}
 }
