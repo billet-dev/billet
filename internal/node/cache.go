@@ -52,8 +52,9 @@ const (
 	// six hours.
 	dockerStoreAttachLimit = 3 * time.Minute
 	// dockerStoreRequestLimit bounds the steps toward the answer that take a
-	// context, from the request's arrival: the session lock, the kill switch, the
-	// acquisition and the attach. The session's writes and the report to the
+	// context, from the request's arrival: the session lock, the kill switch (up to
+	// oneShotPolicyWait while the plane gives no answer, #1773), the acquisition
+	// and the attach. The session's writes and the report to the
 	// control plane are outside it. The guest starts its runner only after this answer and waits a
 	// little longer than this for it (docker-cache.sh), so a store that is slow
 	// costs a cold job rather than a runner GitHub lists offline (#320). The
@@ -165,6 +166,10 @@ type cacheSession struct {
 	leaseID  string
 	epoch    int64
 	observed cacheObserved
+	// oneShotUnanswered is when a one-shot decision's window last ended with the
+	// kill switch unanswered, in Unix nanoseconds, or 0 (oneShotSpentFor). Asked
+	// outside mu, as that decision is.
+	oneShotUnanswered atomic.Int64
 	// actionsAuthority is the proven authority of a default-branch session's
 	// job, kept once the control plane has proved it. Guarded by authorityMu,
 	// never by mu, because it is asked for inside handlers that take mu.
@@ -1546,6 +1551,29 @@ func (s *CacheService) attachDockerStore(
 
 		return
 	}
+	// THE CHEAP REFUSALS FIRST, so a request that would be refused anyway neither asks
+	// the kill switch nor waits for it; each is made again under the lock.
+	if err := lockCacheSession(requestCtx, session); err != nil {
+		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)
+
+		return
+	}
+	closed, taken := session.closed, session.slots[0] != nil
+	session.mu.Unlock()
+	switch {
+	case closed:
+		http.Error(w, "cache session has ended", http.StatusGone)
+
+		return
+	case taken:
+		http.Error(w, "Docker image-store slot is unavailable", http.StatusConflict)
+
+		return
+	}
+	// THE KILL SWITCH IS ASKED BEFORE THE SESSION'S LOCK, as a sticky disk's attach
+	// asks it, and only for a store the job may have.
+	setting := sessionSetting(session, config.CacheDocker)
+	servable := setting.Enabled && s.oneShotServingPolicy(requestCtx, session, config.CacheDocker) == policyAllowed
 	if err := lockCacheSession(requestCtx, session); err != nil {
 		s.log.Warn("Docker image store request could not take its cache session; the job can continue cold",
 			"instance", session.instance, "took", time.Since(started).Round(time.Millisecond), "error", err)
@@ -1564,8 +1592,7 @@ func (s *CacheService) attachDockerStore(
 
 		return
 	}
-	setting := sessionSetting(session, config.CacheDocker)
-	if !setting.Enabled || !s.sessionServingAllowed(requestCtx, session, config.CacheDocker) {
+	if !servable {
 		s.observe(ctx, session, alloc.CacheObservation{ImageCache: alloc.ImageCacheUnavailable})
 		http.Error(w, "the Docker image store is off for this job", http.StatusForbidden)
 
@@ -2052,6 +2079,11 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 
 	refReads, ref, refProven := s.stickyRefReads(ctx, session, request.Architecture, request.Key, requestRunHint(r))
 
+	// THE KILL SWITCH IS ASKED BEFORE THE SESSION'S LOCK, since a plane that does not
+	// answer is asked again for up to oneShotPolicyWait (#1773), which nothing else of
+	// the session should wait for.
+	policy := s.oneShotServingPolicy(ctx, session, config.CacheSticky)
+
 	if err := lockCacheSession(ctx, session); err != nil {
 		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)
 
@@ -2086,8 +2118,8 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 	}
 	// AN UNREADABLE SWITCH IS REFUSED AS AN OFF ONE IS; only what is recorded
 	// differs.
-	if answer := s.sessionServingPolicy(ctx, session, config.CacheSticky); answer != policyAllowed {
-		noteRefused(session, config.CacheSticky, answer)
+	if policy != policyAllowed {
+		noteRefused(session, config.CacheSticky, policy)
 		http.Error(w, "sticky disks are off for this job", http.StatusForbidden)
 
 		return
