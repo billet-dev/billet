@@ -289,3 +289,33 @@ func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
 		})
 	}
 }
+
+// A RUN THAT TAKES THE STORE'S LOCKS IS READ WHOLE (#1664): the store creates each lock
+// image on its first use and answers an error for one already there, so every run on a
+// cluster that holds them asks a create no other image is named like, and a plan that
+// could not read it refused every unmap. Read through the parser as the records are, the
+// run's own clone is unmapped and the lock images, which nothing maps, are not.
+func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
+	t.Parallel()
+
+	id := []string{"--id", "billet", "--conf", "/var/tmp/test/ceph.conf", "--keyring", "/var/tmp/test/k"}
+	call := func(name string, status int, args ...string) recordedCall {
+		return recordedCall{name: name, done: true, status: status, call: parseRBDCall(append(slices.Clone(id), args...))}
+	}
+
+	plan := planUnmaps([]recordedCall{
+		call("call.01", 1, "create", "testimages/.golden-generation-lock", "--size", "1", "--image-feature", "layering"),
+		call("call.02", 0, "lock", "add", "testimages/.golden-generation-lock", "cookie"),
+		call("call.03", 0, "create", "testcache/.publish-lock", "--size", "1", "--image-feature", "layering"),
+		call("call.04", 0, "clone", "testimages/g@1", "testcache/billet-l1"),
+		call("call.05", 0, "device", "map", "testcache/billet-l1"),
+	})
+
+	if plan.refused != "" {
+		t.Fatalf("a run taking the store's locks was refused: %s", plan.refused)
+	}
+
+	if len(plan.unmap) != 1 || plan.unmap["testcache/billet-l1"].maps != 1 {
+		t.Fatalf("the plan unmaps %v, want the run's clone once and nothing else", plan.unmap)
+	}
+}

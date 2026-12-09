@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/junioryono/billet/internal/store/ceph"
 )
 
 // BILLET'S OWN rbd CALLS ARE READ, AND NOTHING ELSE IS: each shape ceph.Client gives
@@ -27,6 +29,11 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 			rbdCall{understood: true, created: "cache/billet-l1", conf: conf, identity: id}},
 		{"create", with("create", "cache/cache-v-a", "--size", "64M", "--image-feature", "layering"),
 			rbdCall{understood: true, created: "cache/cache-v-a", conf: conf, identity: id}},
+		{"the store's generation lock", with("create", "images/.golden-generation-lock", "--size", "1",
+			"--image-feature", "layering"),
+			rbdCall{understood: true, created: "images/.golden-generation-lock", conf: conf, identity: id}},
+		{"the store's publish lock", with("create", "cache/.publish-lock", "--size", "1", "--image-feature", "layering"),
+			rbdCall{understood: true, created: "cache/.publish-lock", conf: conf, identity: id}},
 		{"create by -p", with("-p", "images", "create", "g2", "--size", "1", "--object-size", "4M"),
 			rbdCall{understood: true, created: "images/g2", conf: conf, identity: id}},
 		{"import", with("import", "--image-feature", "layering", "-", "cache/golden-x"),
@@ -85,6 +92,10 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 		{"a map of two", []string{"device", "map", "a/b", "a/c"}, rbdCall{}},
 		{"a value option at the end", []string{"create", "a/b", "--size"}, rbdCall{}},
 		{"a created snapshot", []string{"create", "a/b@s"}, rbdCall{}},
+		{"a dot name no lock has", []string{"create", "a/.lock", "--size", "1"}, rbdCall{}},
+		{"a lock's name as a pool", []string{"create", ".publish-lock/b", "--size", "1"}, rbdCall{}},
+		{"a lock's name with a snapshot", []string{"map", "a/.golden-generation-lock@s"}, rbdCall{}},
+		{"a lock's name with more after it", []string{"create", "a/.publish-lock.x", "--size", "1"}, rbdCall{}},
 	} {
 		got := parseRBDCall(tc.args)
 		if got.understood != tc.want.understood || got.created != tc.want.created || got.mapped != tc.want.mapped ||
@@ -114,6 +125,9 @@ func TestEveryShapeTheStoreGivesIsRead(t *testing.T) {
 		"image-meta remove cache/i key",
 		"create cache/i --size 64M --image-feature layering,exclusive-lock,object-map,fast-diff",
 		"create cache/lock --size 1",
+		"create cache/.publish-lock --size 1 --image-feature layering",
+		"create images/.golden-generation-lock --size 1 --image-feature layering",
+		"lock add images/.golden-generation-lock cookie",
 		"-p images create g --size 100M --object-size 4M",
 		"info cache/i",
 		"info cache/i@gen",
@@ -208,5 +222,15 @@ func TestARecordedIntentIsReadOnlyWhole(t *testing.T) {
 		if got, ok := splitIntent([]byte(raw)); ok {
 			t.Errorf("%q, cut short, was read as %q", raw, got)
 		}
+	}
+}
+
+// THE LOCK IMAGES READ ARE THE STORE'S, by its own names: a lock the store renamed would
+// be read as no image billet gives, and every run that takes it refused whole (#1664).
+func TestTheLockImagesReadAreTheStores(t *testing.T) {
+	t.Parallel()
+
+	if want := []string{ceph.LockImageName, ceph.GenerationLockName}; !slices.Equal(rbdLockImages, want) {
+		t.Fatalf("realsandbox reads the lock images %q, and the store names %q", rbdLockImages, want)
 	}
 }
