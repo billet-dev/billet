@@ -8,6 +8,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/jobrecord"
 )
 
 // THE SIZING PAGE GROUPS EACH JOB'S SUGGESTION BY ITS WORKFLOW, says a figure with nothing behind
@@ -160,5 +161,53 @@ func TestASizingReadThatFailsIsSaidOnItsPage(t *testing.T) {
 	}
 	if !strings.Contains(page.String(), `<meta http-equiv="Content-Security-Policy"`) {
 		t.Errorf("the page has no policy")
+	}
+}
+
+// A JOB'S PAGE IN A SITE LEADS TO EVERY PAGE OF IT, the sizing page among them, each relative to
+// the job's own directory; a page of its own leads nowhere.
+func TestAJobsPageLeadsToEveryPageOfItsSite(t *testing.T) {
+	t.Parallel()
+
+	var hrefs []string
+	for _, l := range (jobPageFrame{Back: "../index.html"}).Nav() {
+		hrefs = append(hrefs, l.Href)
+	}
+	want := []string{"../index.html", "../workflows.html", "../nodes.html", "../tiers.html", "../sizing.html"}
+	if strings.Join(hrefs, " ") != strings.Join(want, " ") {
+		t.Errorf("a job's page leads to %v; want %v", hrefs, want)
+	}
+	if nav := (jobPageFrame{}).Nav(); nav != nil {
+		t.Errorf("a page of its own leads to %v; want nowhere", nav)
+	}
+
+	// AS RENDERED: a site's job page carries the whole nav, and a page of its own none.
+	files, _ := siteOver(t, siteQuery{}, []fixedJob{siteJob("a1", time.Hour)})
+	if !strings.Contains(files["jobs/a1.html"], `<a href="../sizing.html">Sizing</a>`) {
+		t.Errorf("a site's job page does not lead to the sizing page:\n%s", files["jobs/a1.html"])
+	}
+	var own bytes.Buffer
+	if err := renderJobPage(&own, jobPageOf(alloc.JobRecord{LeaseID: "l1"}, nil, jobSteps{none: "x"}, nil,
+		"no series")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(own.String(), `<nav class="site">`) {
+		t.Errorf("a page of its own has a site's nav")
+	}
+}
+
+// A JOB WITH NO NETWORK REPORT SAYS WHY FOR WHERE IT RAN: a Firecracker job by the setting that
+// reports one, a macOS job by its host, which reports none.
+func TestNoNetworkReportSaysWhyForWhereTheJobRan(t *testing.T) {
+	t.Parallel()
+
+	mac := egressFields(jobrecord.Egress{}, alloc.JobRecord{ChosenProvider: "tart"})
+	if len(mac) != 1 || mac[0].Value != "no report: only a Firecracker host reports a job's network, and this job "+
+		"ran on a macOS (Tart) host" {
+		t.Errorf("a Mac job's network = %+v", mac)
+	}
+	fc := egressFields(jobrecord.Egress{}, alloc.JobRecord{ChosenProvider: "firecracker"})
+	if len(fc) != 1 || fc[0].Value != noEgressReport {
+		t.Errorf("a Firecracker job's network = %+v; want the setting named", fc)
 	}
 }

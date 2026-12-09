@@ -1,3 +1,4 @@
+import { grouped } from "../src/jobs/words";
 import { agentSummary, branchOf, moving, pullRequestsOf, startSettled, stateWord } from "../src/workspaces/words";
 import { aWorkspace } from "./fixtures";
 
@@ -46,5 +47,19 @@ describe("a workspace's words", () => {
     expect(startSettled({ read: "read", reported_by: "guest" }, "s-2")).toBe("");
     expect(startSettled({ ...agent, start_outcome: "starting" }, "s-1")).toBe("");
     expect(startSettled({ ...agent, read: "unknown" }, "s-1")).toBe("");
+  });
+});
+
+describe("a count's words", () => {
+  it("groups thousands with commas, whatever the browser's locale, and keeps a figure's decimals", () => {
+    expect(grouped(0)).toBe("0");
+    expect(grouped(999)).toBe("999");
+    expect(grouped(1290)).toBe("1,290");
+    expect(grouped(1_234_567)).toBe("1,234,567");
+    expect(grouped(-12_345)).toBe("-12,345");
+    expect(grouped(1234.56, 1)).toBe("1,234.6");
+    expect(grouped(102.6, 1)).toBe("102.6");
+    expect(grouped(-0.04, 1)).toBe("0.0");
+    expect(grouped(Number.NaN)).toBe("NaN");
   });
 });

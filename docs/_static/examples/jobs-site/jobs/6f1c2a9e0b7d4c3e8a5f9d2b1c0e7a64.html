@@ -116,7 +116,7 @@ footer { margin-top: 2.5rem; color: var(--muted); font-size: .85em; }
 </style>
 </head>
 <body>
-<nav class="site"><a href="../index.html">All jobs on this site</a></nav>
+<nav class="site"><a href="../index.html">All jobs on this site</a> | <a href="../workflows.html">Workflows</a> | <a href="../nodes.html">Nodes</a> | <a href="../tiers.html">Tiers</a> | <a href="../sizing.html">Sizing</a></nav>
 <header>
 <p class="kicker">billet job</p>
 <h1>build (ubuntu, go 1.26)</h1>
@@ -351,7 +351,7 @@ footer { margin-top: 2.5rem; color: var(--muted); font-size: .85em; }
 <section id="egress">
 <h2>Network</h2>
 <dl class="fields">
-<dt>egress</dt><dd>no report recorded (one arrives as the job&#39;s compute goes, from a firecracker node with node.monitoring.flows on or a tier with network.egress)</dd>
+<dt>egress</dt><dd>no report: only a Firecracker host reports a job&#39;s network, and this job ran on a Docker host</dd>
 </dl>
 </section>
 

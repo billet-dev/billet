@@ -10,7 +10,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
 import type { components } from "../api/schema";
-import { agoWords, plainText } from "../jobs/words";
+import { agoWords, grouped, plainText } from "../jobs/words";
 import { Chips, colors, Hint, Loading, Refused, Screen, Title, ToolbarField } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { radius, space, type } from "../ui/theme";
@@ -132,7 +132,7 @@ function Results({ asked, api, ask, now }: { asked: Search; api: Api; ask: Ask; 
 
 // matchWords is how many lines matched, as the API counted them.
 export function matchWords(s: Pick<LogSearch, "matches" | "at_least">): string {
-  const n = `${s.matches}${s.at_least ? "+" : ""}`;
+  const n = `${grouped(s.matches)}${s.at_least ? "+" : ""}`;
 
   return s.matches === 1 && !s.at_least ? "1 line" : `${n} lines`;
 }
