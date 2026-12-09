@@ -51,8 +51,12 @@ func runJSON(t *testing.T, cmd func(env cli.Env) error) (string, map[string]any)
 func pinned(t *testing.T, out string, parsed map[string]any) string {
 	t.Helper()
 
-	at, _ := parsed["cordoned_at"].(string)
-	actor, _ := parsed["actor"].(string)
+	at, okAt := parsed["cordoned_at"].(string)
+	actor, okActor := parsed["actor"].(string)
+
+	if !okAt || !okActor {
+		t.Fatalf("the answer's cordoned_at and actor are %T and %T, want strings", parsed["cordoned_at"], parsed["actor"])
+	}
 
 	if at != "" {
 		if !strings.HasPrefix(actor, "ops") {
@@ -113,7 +117,12 @@ func TestTheCordonAnswersAreTheRolesFixtures(t *testing.T) {
 	}
 	answers["kept"] = pinned(t, out, kept)
 
-	out, resumed := runJSON(t, resume(taken["cordoned_at"].(string)))
+	takenAt, ok := taken["cordoned_at"].(string)
+	if !ok {
+		t.Fatalf("the cordon's time is %T, want a string", taken["cordoned_at"])
+	}
+
+	out, resumed := runJSON(t, resume(takenAt))
 	if resumed["resumed"] != true || resumed["cordoned_at"] != "" || resumed["actor"] != "" {
 		t.Fatalf("a resume of the cordon taken answered %v, want it cleared", resumed)
 	}
