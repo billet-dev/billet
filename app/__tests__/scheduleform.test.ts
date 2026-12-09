@@ -26,6 +26,8 @@ function aSchedule(over: Partial<Schedule> = {}): Schedule {
     paused: false,
     created_at: "2026-12-06T10:00:00Z",
     updated_at: "2026-12-06T10:00:00Z",
+    made_by: { recorded: true, client: "billet-cli", own_hand: true, description: "through billet's command line, your own hand" },
+    changed_by: { recorded: true, client: "session", own_hand: true, description: "through a browser session, your own hand" },
     ...over,
   };
 }
