@@ -80,6 +80,7 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 		"rbd":            `KERNEL=="rbd*"`,
 		"device-mapper":  `KERNEL=="dm-*", ATTR{dm/name}=="billet-*"`,
 		"loop":           `KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*"`,
+		"ebs":            `KERNEL=="nvme*", ATTRS{serial}=="vol*", PROGRAM=="/bin/sh -c 'test -e /var/lib/billet/node/guest-volumes/$$1' billet-guest-disks $attr{serial}"`,
 		"data partition": `KERNEL!="rbd*|nbd*|dm-*", ENV{DEVTYPE}=="partition", ENV{PARTNAME}=="billet-thin-data"`,
 	}
 
@@ -135,14 +136,17 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 		}
 	}
 
-	if order["rbd"] >= order["data partition"] {
-		t.Error("the rbd line does not come before the data partition's")
+	for _, first := range []string{"rbd", "ebs"} {
+		if order[first] >= order["data partition"] {
+			t.Errorf("the %s line does not come before the data partition's", first)
+		}
 	}
 
 	for class, needs := range map[string][]string{
 		"rbd":            {`GOTO="billet_guest_disks_end"`, `OPTIONS:="nowatch"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
 		"device-mapper":  {`GOTO="billet_guest_disks_end"`, `ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}="1"`},
 		"loop":           {`GOTO="billet_guest_disks_end"`, `OPTIONS:="nowatch"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
+		"ebs":            {`GOTO="billet_guest_disks_end"`, `OPTIONS:="nowatch"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
 		"data partition": {`KERNEL!="rbd*|nbd*|dm-*"`, `SYMLINK+="disk/by-partlabel/billet-thin-data"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
 	} {
 		for _, need := range append(needs, `ENV{UDISKS_IGNORE}="1"`) {
@@ -152,14 +156,15 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 		}
 	}
 
-	// AND THE ROLE REPLAYS A CHANGE TO EVERY CLASS.
+	// AND THE ROLE REPLAYS A CHANGE TO EVERY CLASS; an EBS volume's replay, by its marked
+	// serial, is TestTheRoleReplaysOnlyTheEBSVolumesANodeMarked's.
 	tasks, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	for class, trigger := range map[string]string{
-		"rbd": "[--sysname-match=rbd*]", "device-mapper": "[--attr-match=dm/name=billet-*]",
+		"rbd": "[--sysname-match=rbd*]", "device-mapper": "[--sysname-match=dm-*, --property-match=DM_NAME=billet-*]",
 		"loop": "[--sysname-match=loop*]", "data partition": "[--property-match=PARTNAME=billet-thin-data]",
 	} {
 		if !strings.Contains(string(tasks), trigger) {
@@ -171,5 +176,56 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 	if !strings.Contains(deploy.GuestDisksDMRules, classes["device-mapper"]+`, ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}="1", `+
 		`ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1"`) {
 		t.Error("the early rule does not turn the probe and LVM's rules off for billet's device-mapper devices")
+	}
+}
+
+// THE ROLE'S TRIGGERS TAKE ONLY ARGUMENTS EVERY UDEVADM IT MEETS ACCEPTS (#1719): udevadm 259
+// refuses an --attr-match key holding a slash ("dm/name is not a valid key name", Ubuntu 26.04,
+// 2026-12-08), which 255 took, and v0.61.0's converge failed on it. Each argument a trigger
+// passes is one of the shapes measured to exit 0 under --dry-run on both 255 and 259.
+func TestTheRolesTriggersTakeOnlyArgumentsUdevadm259Accepts(t *testing.T) {
+	t.Parallel()
+
+	tasks, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	measured := []string{
+		"--action=change", "--subsystem-match=block", "--sysname-match=rbd*", "--sysname-match=loop*",
+		"--sysname-match=dm-*", "--property-match=DM_NAME=billet-*", "--property-match=PARTNAME=billet-thin-data",
+		"--parent-match=",
+	}
+	seen := 0
+	for line := range strings.Lines(string(tasks)) {
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "#") || trimmed == "---" {
+			continue
+		}
+		for _, field := range strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(" []',\"\n", r) }) {
+			if !strings.HasPrefix(field, "--") || strings.HasPrefix(field, "--timeout") ||
+				strings.HasPrefix(field, "--reload") || strings.HasPrefix(field, "--ping") {
+				continue
+			}
+			seen++
+			if strings.HasPrefix(field, "--attr-match=") {
+				if key, _, _ := strings.Cut(strings.TrimPrefix(field, "--attr-match="), "="); strings.Contains(key, "/") {
+					t.Errorf("the role passes %s, an attribute key udevadm 259 refuses", field)
+
+					continue
+				}
+			}
+			ok := false
+			for _, m := range measured {
+				if field == m || (strings.HasSuffix(m, "=") && strings.HasPrefix(field, m)) {
+					ok = true
+				}
+			}
+			if !ok {
+				t.Errorf("the role passes %s, which was not measured on udevadm 255 and 259", field)
+			}
+		}
+	}
+	if seen < 6 {
+		t.Fatalf("read %d udevadm arguments from the role, fewer than its triggers pass", seen)
 	}
 }

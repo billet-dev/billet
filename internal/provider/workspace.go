@@ -461,6 +461,10 @@ var (
 	// it touched the workspace, or undone, its VMM proved running again behind nothing. The
 	// generation is unusable. Any other suspend error is could-not-tell.
 	ErrSuspendAborted = errors.New("the suspend failed and the workspace runs on")
+	// ErrSuspendAgentBusy is a suspend its guest refused because the coding agent did not end
+	// within its bound (#1682), joined to ErrSuspendAborted: an agent whose start had just
+	// finished, measured slow to end, which a suspension asked again a little later finds ended.
+	ErrSuspendAgentBusy = errors.New("the guest's coding agent did not end within its bound")
 	// ErrResumeMayHaveRun is a resume ended after its guest was asked to wake: whatever its
 	// VMM's state now, the guest may have run its owner's work, so it is never answered as one
 	// that started nothing.

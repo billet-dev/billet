@@ -1,8 +1,9 @@
 # What a guest writes is never read by the host's udev (#1719).
 #
 # A job's root disk on the root pool (a dm-thin volume billet names billet-*), the pool's data
-# partition its blocks sit in, a loop with direct I/O over a root, and an RBD device (a cache
-# volume, a workspace's, an origin) hold bytes a guest chose. Probed by blkid, a guest would
+# partition its blocks sit in, a loop with direct I/O over a root, an RBD device (a cache volume,
+# a workspace's, an origin) and an EBS cache volume attached to the node's own instance hold bytes
+# a guest chose. Probed by blkid, a guest would
 # choose the host's /dev/disk/by-uuid and by-label links (measured on 2026-12-08: an ext4 a guest
 # wrote took its UUID's link), and md and LVM would assemble or activate metadata it wrote (an md
 # superblock written into a root's volume was assembled as an array on the host; a volume group
@@ -30,6 +31,16 @@ KERNEL=="dm-*", ATTR{dm/name}=="billet-*", ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}=
 # A loop over a device-mapper device billet named, and its partitions: the kernel's own record of
 # its backing (/dev/dm-<n>, read on the loop for a partition too) and that device's name.
 KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*", PROGRAM=="/bin/sh -c 'cat /sys/block/$${1##*/}/dm/name' billet-guest-disks $attr{loop/backing_file}", RESULT=="billet-*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", OPTIONS:="nowatch", GOTO="billet_guest_disks_end"
+
+# An EBS cache volume a Firecracker node on EC2 attached to itself, and its partitions: an NVMe
+# device whose serial is a volume's id the node marked in /var/lib/billet/node/guest-volumes before it
+# asked EC2 to attach it (the instance's own root is an EBS volume too, so the serial alone says
+# nothing). The serial is the controller's, never a guest's bytes; matched on a real EBS disk and
+# its partition, and not without a mark, on 2026-12-08. Before the data partition's line, so a
+# guest's partition named like the pool's is decided here. Unwatched, as an RBD device is. A
+# serial the shell could split or expand makes the test fail, which reads as unmarked: the
+# failure is the probe's, never a guest's device kept from it.
+KERNEL=="nvme*", ATTRS{serial}=="vol*", PROGRAM=="/bin/sh -c 'test -e /var/lib/billet/node/guest-volumes/$$1' billet-guest-disks $attr{serial}", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", OPTIONS:="nowatch", GOTO="billet_guest_disks_end"
 
 # The root pool's data partition, by the name the host drive's GPT gives it (the kernel's
 # PARTNAME, never a guest's bytes): a guest's blocks sit at any of its offsets. Its by-partlabel

@@ -702,9 +702,20 @@ func (j *edgeJobs) Counts(ctx context.Context, from, until time.Time) ([]alloc.J
 	return j.a.CountJobStates(ctx, from, until)
 }
 
+// Series is one job's series, admitted on its repository before the rest is read.
+func (j *edgeJobs) Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error) {
+	return jobrecord.ReadSeries(ctx, j.a, lease, admit)
+}
+
 // Facts is every job that started in a window, for the statistics.
 func (j *edgeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error) {
 	return j.a.JobFacts(ctx, from, until)
+}
+
+// EarliestStart is the earliest start the jobs' history records, for the statistics'
+// comparison with the window before.
+func (j *edgeJobs) EarliestStart(ctx context.Context) (time.Time, bool, error) {
+	return j.a.EarliestJobStart(ctx)
 }
 
 // Record is one job's record as a reader who is not an operator is shown it:

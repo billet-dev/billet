@@ -991,7 +991,13 @@ func (c *Client) cephCmd(ctx context.Context, asJSON bool, command ...string) ([
 // `pool/image` specs, which is also why the pool and image names either side of
 // this are checked for a leading dash rather than assumed to be quotable.
 func (c *Client) rbdCmd(ctx context.Context, asJSON bool, command ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.wait)
+	return c.rbdOutputWithin(ctx, c.wait, asJSON, command...)
+}
+
+// rbdOutputWithin is rbdCmd under a bound of its own, for a command whose work grows with
+// what the pool holds.
+func (c *Client) rbdOutputWithin(ctx context.Context, wait time.Duration, asJSON bool, command ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 
 	args := c.identity()

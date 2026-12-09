@@ -18,7 +18,7 @@ func TestALaunchsLoopIsLetGoBeforeAnythingOfItsVolume(t *testing.T) {
 
 	h := newHarness(t)
 	h.host.sys = t.TempDir()
-	h.disk = h.newDisk().WithDirectLoops()
+	h.disk = h.newDisk().WithDirectLoops(func() bool { return true })
 
 	device, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA))
 	if err != nil || device != "/dev/loop0" {
@@ -84,7 +84,7 @@ func TestALoopACrashLeftIsLetGoByItsVolumesTrim(t *testing.T) {
 
 	h := newHarness(t)
 	h.host.sys = t.TempDir()
-	h.disk = h.newDisk().WithDirectLoops()
+	h.disk = h.newDisk().WithDirectLoops(func() bool { return true })
 
 	if device, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil ||
 		device != "/dev/loop0" {
@@ -121,14 +121,14 @@ func TestALoopACrashLeftIsLetGoBeforeItsNameIsLaunchedAgain(t *testing.T) {
 
 	h := newHarness(t)
 	h.host.sys = t.TempDir()
-	h.disk = h.newDisk().WithDirectLoops()
+	h.disk = h.newDisk().WithDirectLoops(func() bool { return true })
 
 	if device, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil ||
 		device != "/dev/loop0" {
 		t.Fatalf("the first launch was handed %q, %v", device, err)
 	}
 
-	h.disk = h.newDisk().WithDirectLoops()
+	h.disk = h.newDisk().WithDirectLoops(func() bool { return true })
 
 	calls := len(h.host.calls)
 
@@ -159,7 +159,7 @@ func TestALaunchWhoseLoopCannotBeMadeIsHandedItsVolume(t *testing.T) {
 	h := newHarness(t)
 	h.host.sys = t.TempDir()
 	h.host.loopAttachErr = errors.New("losetup: cannot find an unused loop device")
-	h.disk = h.newDisk().WithDirectLoops()
+	h.disk = h.newDisk().WithDirectLoops(func() bool { return true })
 
 	device, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA))
 	if err != nil || device != "/dev/mapper/"+nameA {
@@ -185,5 +185,29 @@ func TestADiskThatMakesNoLoopsHandsALaunchItsVolume(t *testing.T) {
 
 	if slices.ContainsFunc(h.host.calls, func(c string) bool { return strings.HasPrefix(c, "losetup --find") }) {
 		t.Fatalf("a disk that makes no loops attached one: %v", h.host.calls)
+	}
+}
+
+// A LAUNCH THE PROOF ANSWERS FALSE FOR IS HANDED ITS VOLUME, and the proof is asked again at
+// the next launch (#1719): a host whose guest-disks rules went after the node started makes
+// no loop for its next guest, and makes them again once the rules are back.
+func TestALaunchTheProofRefusesIsHandedItsVolume(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.sys = t.TempDir()
+	proved := false
+	asked := 0
+	h.disk = h.newDisk().WithDirectLoops(func() bool { asked++; return proved })
+
+	device, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA))
+	if err != nil || device != "/dev/mapper/"+nameA || asked != 1 {
+		t.Fatalf("an unproved launch was handed %q, %v after %d asks; want its volume after one", device, err, asked)
+	}
+
+	proved = true
+	device, err = h.disk.CloneRootRecording(t.Context(), generation, nameB, 0, h.recorder(nameB))
+	if err != nil || !strings.HasPrefix(device, "/dev/loop") || asked != 2 {
+		t.Fatalf("a proved launch was handed %q, %v after %d asks; want a loop after two", device, err, asked)
 	}
 }

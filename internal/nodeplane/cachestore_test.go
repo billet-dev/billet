@@ -31,7 +31,7 @@ func planeAt(t *testing.T, store *fakeStore, version int) func(path string, body
 			t.Fatalf("build: %v", err)
 		}
 		req.Header.Set(nodeapi.HeaderIncarnation, incarnation)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := wireClient.Do(req)
 		if err != nil {
 			t.Fatalf("post: %v", err)
 		}

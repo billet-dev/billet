@@ -82,6 +82,9 @@ type NodeWireRequest struct {
 	Revocations nodeplane.Revocations
 	Enrollments nodeplane.Enrollments
 	CachePolicy nodeplane.CachePolicy
+	// Routes is told how long each request of the operational wire took, by route;
+	// nil tells nothing.
+	Routes nodeplane.RouteObserver
 	// Resizer answers the resize route in place of Leases' own Resize; nil
 	// leaves it to Leases (nodeplane.WithResizer).
 	Resizer nodeplane.Resizer
@@ -123,6 +126,10 @@ func BuildNodeWire(req NodeWireRequest) (NodeWire, error) {
 	// THE CACHE KILL SWITCH IS ON BOTH WIRES, authenticated or not: a loopback
 	// deployment can still be told to stop intercepting.
 	opts := []nodeplane.HandlerOption{nodeplane.WithCachePolicy(req.CachePolicy)}
+	if req.Routes != nil {
+		opts = append(opts, nodeplane.WithRouteObserver(req.Routes))
+	}
+
 	if req.Logs != nil {
 		opts = append(opts, nodeplane.WithLogIndex(req.Logs))
 	}

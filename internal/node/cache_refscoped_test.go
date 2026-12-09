@@ -27,6 +27,18 @@ type refStore struct {
 	read, clonedAs, publishedKeys, won []string
 	// devices are the devices successive Clones are mapped on, /dev/rbd8 once they run out.
 	devices []string
+	// quotas are the quotas recorded, by scope.
+	quotas map[string]int64
+}
+
+func (r *refStore) RecordRefQuota(_ context.Context, scope string, bytes int64) error {
+	if r.quotas == nil {
+		r.quotas = map[string]int64{}
+	}
+
+	r.quotas[scope] = bytes
+
+	return nil
 }
 
 func newRefStore(generations map[string]string) *refStore {

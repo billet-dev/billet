@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { View } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { countsByKind, JobsScreen, runsOf, runWords, shortSha, spanWords } from "../src/screens/jobs";
+import { countsByKind, JobsScreen, runsOf, runWords, shortSha, windowWords } from "../src/screens/jobs";
 import { figure, spanTop, WaitRunBar } from "../src/ui/charts";
 import { aJob } from "./fixtures";
 
@@ -151,12 +151,12 @@ describe("a job's wait and run, drawn", () => {
     await screen.findByText("e2e");
     await fireEvent.press(screen.getByText("By run"));
     await act(async () => {});
-    expect(screen.getByText(/· main · a71be03$/)).toBeTruthy();
+    expect(screen.getByText(/· a71be03 · main$/)).toBeTruthy();
     expect(screen.getByText("1 failed")).toBeTruthy();
     expect(screen.getByText("1 succeeded")).toBeTruthy();
     expect(screen.getByText("1 waiting")).toBeTruthy();
     expect(screen.getByText("No run recorded")).toBeTruthy();
-    expect(screen.getByText("bars to 5m 2s, the longest loaded")).toBeTruthy();
+    expect(screen.getByText("scale 5m02s")).toBeTruthy();
     // Each run's link, by its attempt or none.
     const links = screen.getAllByRole("link").map((l) => [String(l.props.children), String(l.props.href)]);
     expect(links).toContainEqual(["Run 9, attempt 2", "https://github.com/acme/web/actions/runs/9/attempts/2"]);
@@ -185,7 +185,8 @@ describe("a job's wait and run, drawn", () => {
     await screen.findByText("test");
     await fireEvent.press(screen.getByText("By run"));
     await act(async () => {});
-    await fireEvent.press(screen.getByText("Show"));
+    await fireEvent.changeText(screen.getByLabelText("Tier"), "small");
+    await fireEvent(screen.getByLabelText("Tier"), "submitEditing");
     await screen.findByText("test");
     await act(async () => {});
     expect(screen.getByText("Run 42, attempt 1")).toBeTruthy();
@@ -201,11 +202,14 @@ describe("a job's wait and run, drawn", () => {
     });
     await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
     await screen.findByText("test");
-    expect(screen.getAllByText("fix/cart · 9c01d7e")).toHaveLength(2);
+    expect(screen.getAllByText(/9c01d7e · fix\/cart/)).toHaveLength(2);
     expect(screen.queryByText("Run 42, attempt 1")).toBeNull();
     await fireEvent.press(screen.getByText("By run"));
     await act(async () => {});
     expect(screen.getByText("Run 42, attempt 1")).toBeTruthy();
+    // WHAT THE GROUPS ARE IS SAID BEHIND ITS HINT, shown only when asked for.
+    expect(screen.queryByText(/Grouped from the jobs loaded here/)).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "About the runs" }));
     expect(screen.getByText(/Grouped from the jobs loaded here/)).toBeTruthy();
   });
 });
@@ -236,7 +240,7 @@ describe("the jobs' counts", () => {
     ]);
     expect(countsByKind({ ...someCounts, states: null })).toEqual([]);
     // THE ANSWER'S WINDOW NAMES THE SPAN, never the request's.
-    expect(["24h", "7d", "30d", "90d"].map(spanWords)).toEqual(["the last day", "the last 7 days", "the last 30 days", "a window of 90d"]);
+    expect(["24h", "7d", "30d"].map(windowWords)).toEqual(["in 24h", "in 7d", "in 30d"]);
   });
 
   it("are asked for the list's repository, tier and window, and said in words beside the list", async () => {
@@ -252,7 +256,8 @@ describe("the jobs' counts", () => {
       counted,
     );
     await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
-    await screen.findByText("12 jobs assigned in the last 7 days");
+    await screen.findByText("12 jobs");
+    expect(screen.getByText("in 7d")).toBeTruthy();
     expect(screen.getByText("2 failed")).toBeTruthy();
     expect(screen.getByText("6 succeeded")).toBeTruthy();
     expect(screen.getByText("1 with a result not known")).toBeTruthy();
@@ -263,20 +268,24 @@ describe("the jobs' counts", () => {
     await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
     await fireEvent.changeText(screen.getByLabelText("Workflow"), "acme/web/.github/workflows/ci.yml");
     await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
-    await fireEvent.press(screen.getByRole("button", { name: "1" }));
-    await fireEvent.press(screen.getByRole("button", { name: "Show" }));
-    await screen.findByText("3 jobs assigned in the last 30 days");
+    // THE DAYS APPLY AT ONCE, with what was typed beside them.
+    await fireEvent.press(screen.getByRole("button", { name: "24h" }));
+    await screen.findByText("3 jobs");
+    expect(screen.getByText("in 30d")).toBeTruthy();
     expect(screen.getByText("3 failed")).toBeTruthy();
     expect(screen.queryByText("6 succeeded")).toBeNull();
-    expect(counted.map((u) => u.search)[1]).toBe("?window=24h&repository=acme%2Fweb&tier=large");
-    expect(screen.getByText(/Counts are of every workflow; the list below is narrowed to one\./)).toBeTruthy();
+    expect(counted.map((u) => u.search)).toEqual(["?window=7d", "?window=24h&repository=acme%2Fweb&tier=large"]);
+    expect(screen.getByText("all workflows")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "About the counts" }));
+    expect(screen.getByText(/The counts are of every workflow; the list below is narrowed to one\./)).toBeTruthy();
   });
 
   it("say a count over more than one read takes as at least what it says", async () => {
     const api = aControlPlane({ jobs: [], next_cursor: "" }, { status: 200, body: { ...someCounts, partial: true } });
     await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
-    await screen.findByText("At least 12 jobs assigned in the last 7 days");
-    expect(screen.getByText(/each is at least what it says/)).toBeTruthy();
+    await screen.findByText("At least 12 jobs");
+    await fireEvent.press(screen.getByRole("button", { name: "About the counts" }));
+    expect(screen.getByText(/each count is at least what it says/)).toBeTruthy();
   });
 
   it("that could not be read are said as could-not-tell, and the list is shown all the same", async () => {

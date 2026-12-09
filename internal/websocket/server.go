@@ -173,6 +173,14 @@ func (c *Conn) ReadMessage(ctx context.Context) ([]byte, error) {
 	return p, nil
 }
 
+// Stream is the connection as a byte stream from here on, as a client's Stream is: each
+// Write one binary message, and a Read reading messages as one stream with no bound on a
+// message, so whatever reads it bounds its own frames, as relay/mux does. ctx bounds the
+// stream; closing it closes the connection.
+func (c *Conn) Stream(ctx context.Context) io.ReadWriteCloser {
+	return ws.NetConn(ctx, c.conn, ws.MessageBinary)
+}
+
 // WriteMessage writes p as one binary message.
 func (c *Conn) WriteMessage(ctx context.Context, p []byte) error {
 	return c.conn.Write(ctx, ws.MessageBinary, p)
@@ -251,6 +259,13 @@ func (c *Conn) CloseBy(code int, reason string, deadline time.Time) {
 	}
 
 	<-done
+}
+
+// Drop closes the connection with no close of its own and no code, so what a peer reads is
+// that the connection ended, never why: at once when no close has begun, and otherwise once
+// that close has ended.
+func (c *Conn) Drop() {
+	_ = c.conn.CloseNow() //nolint:errcheck // a connection already closed answers so
 }
 
 // CloseWait is how long a close's handshake may take before the connection is closed

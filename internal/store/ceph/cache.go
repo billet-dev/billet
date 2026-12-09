@@ -71,6 +71,10 @@ type cachePointer struct {
 	// OwnBytes is the candidate's, recorded on its generation: what its writer holds in
 	// the trash, which nothing can count once it is there (#1720).
 	OwnBytes *int64 `json:"own_bytes,omitempty"`
+	// Expired says its key was taken past its repository's quota (#1720, SetQuotaMarks): the
+	// full pass removes it once unused for supersededGrace, as it would one past its
+	// retention, and a use of it clears the mark.
+	Expired bool `json:"expired,omitempty"`
 }
 
 // Match finds the exact key or the newest pointer under the first restore prefix.
@@ -212,6 +216,9 @@ func generationKey(key, generation string) string {
 }
 
 func (c *Client) cacheIndex() string { return c.cfg.CachePool + "/" + cacheIndexName }
+
+// THE STORE HOLDS A REPOSITORY'S REF KEYS TO ITS QUOTA (#1720), as the node asks of it.
+var _ storecontract.RefQuotaRecorder = (*Client)(nil)
 
 // Current reports the generation named by the cache pointer.
 func (c *Client) Current(ctx context.Context, key string) (string, error) {
@@ -790,7 +797,8 @@ func (c *Client) snapshotNamedAt(
 			// lock, so the expected pointer remains protected through the bounded
 			// Snapshot-to-PublishCAS handoff even after a long-running job.
 			if ok && pointer.Generation == volume.Generation {
-				pointer.UsedAt = lockedAt.UTC()
+				// A USE CLEARS A QUOTA'S MARK (#1720), a long job's whose publication may yet fail.
+				pointer.UsedAt, pointer.Expired = lockedAt.UTC(), false
 				if pointer.RetentionHours == 0 {
 					pointer.RetentionHours = retentionHours(volume.Key)
 				}
@@ -1231,6 +1239,23 @@ func (c *Client) publishCASAt(
 	})
 }
 
+// unmarkCurrent clears a quota's mark from key's pointer where it names generation, which a
+// clone of that generation by name has just used (#1720): a merge's clone of a key's newest
+// generation is a use of the key as much as a clone of its current one is. Under the cache
+// lock.
+func (c *Client) unmarkCurrent(ctx context.Context, key, generation string) error {
+	var current cachePointer
+
+	found, err := c.readJSON(ctx, pointerKey(key), &current)
+	if err != nil || !found || !current.Expired || current.Generation != generation {
+		return err
+	}
+
+	current.Expired = false
+
+	return c.writeJSON(ctx, pointerKey(key), current)
+}
+
 // Clone maps a writable clone of a current or explicitly named generation.
 func (c *Client) Clone(
 	ctx context.Context,
@@ -1302,7 +1327,9 @@ func (c *Client) Clone(
 			cloneDepth = parsed + 1
 		}
 
-		pointer.UsedAt = now.UTC()
+		// A USE CLEARS A QUOTA'S MARK (#1720): the key is no longer the one used least
+		// recently, and the next sweep judges it again.
+		pointer.UsedAt, pointer.Expired = now.UTC(), false
 		if pointer.RetentionHours == 0 {
 			pointer.RetentionHours = retentionHours(key)
 		}
@@ -1313,6 +1340,8 @@ func (c *Client) Clone(
 			if err := c.writeJSON(ctx, generationKey(key, pointer.Generation), pointer); err != nil {
 				return err
 			}
+		} else if err := c.unmarkCurrent(ctx, key, generation); err != nil {
+			return err
 		}
 
 		leaseID, err = cacheName("a", now)
@@ -2689,6 +2718,8 @@ func (c *Client) evictGenerations(
 	lastUsed := map[string]time.Time{}
 	pointerKeys := map[string][]string{}
 	pointers := map[string][]cachePointer{}
+	// expired are the generations a record of which a quota marked (SetQuotaMarks).
+	expired := map[string]bool{}
 
 	for key, value := range metadata {
 		switch {
@@ -2697,6 +2728,7 @@ func (c *Client) evictGenerations(
 			if json.Unmarshal([]byte(value), &pointer) == nil && pointer.Handle != "" {
 				age := retentionDuration(pointer, olderThan)
 				retention[pointer.Handle] = age
+				expired[pointer.Handle] = expired[pointer.Handle] || pointer.Expired
 				if pointer.UsedAt.After(lastUsed[pointer.Handle]) {
 					lastUsed[pointer.Handle] = pointer.UsedAt
 				}
@@ -2724,6 +2756,7 @@ func (c *Client) evictGenerations(
 			var generation cachePointer
 			if json.Unmarshal([]byte(value), &generation) == nil && generation.Handle != "" {
 				retention[generation.Handle] = retentionDuration(generation, olderThan)
+				expired[generation.Handle] = expired[generation.Handle] || generation.Expired
 				generationMetadata[generation.Handle] = append(generationMetadata[generation.Handle], key)
 				if generation.UsedAt.After(lastUsed[generation.Handle]) {
 					lastUsed[generation.Handle] = generation.UsedAt
@@ -2836,7 +2869,10 @@ func (c *Client) evictGenerations(
 			// AND AN ABANDONED CANDIDATE, which keeps every superseded generation of its
 			// lineage behind it, so the sweep that takes those takes it first.
 			// ITS AGE FIRST, which costs nothing, before the whole index is read.
-			if !superseded(handle) && (now.Sub(named) < abandonedCandidateAge || !unrecorded(handle)) {
+			// AND ONE A QUOTA TOOK (#1720), whose bytes would otherwise wait for the full
+			// pass's cursor to come round to it.
+			if !superseded(handle) && !expired[handle] &&
+				(now.Sub(named) < abandonedCandidateAge || !unrecorded(handle)) {
 				continue
 			}
 		case evictPressure:
@@ -2920,6 +2956,10 @@ func (c *Client) evictGenerations(
 		switch {
 		case mode == evictPressure:
 			age = olderThan
+		// TAKEN PAST ITS REPOSITORY'S QUOTA (#1720): gone once unused for the grace a job
+		// that read its pointer lock-free has to clone it, whatever its retention.
+		case expired[handle]:
+			age = supersededGrace
 		case superseded(handle):
 			age = supersededGrace
 		case unrecorded(handle):
@@ -3247,6 +3287,10 @@ func retentionHours(key string) int {
 }
 
 func retentionDuration(pointer cachePointer, fallback time.Duration) time.Duration {
+	if pointer.Expired {
+		return supersededGrace
+	}
+
 	if pointer.RetentionHours <= 0 {
 		return fallback
 	}

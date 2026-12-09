@@ -43,6 +43,55 @@ export function durationWords(ms: number | null | undefined): string {
   return `${sign}${s}s`;
 }
 
+// agoWords is how long before now a time of the ledger's was, tersely ("12s", "5m", "3h", "2d");
+// empty for none recorded or one that does not read, and "now" for one ahead of the clock.
+export function agoWords(rfc3339: string, now: Date): string {
+  if (rfc3339 === "") {
+    return "";
+  }
+  const t = new Date(rfc3339).getTime();
+  if (Number.isNaN(t)) {
+    return "";
+  }
+  const s = Math.floor((now.getTime() - t) / 1000);
+  if (s < 1) {
+    return "now";
+  }
+  if (s < 60) {
+    return `${s}s`;
+  }
+  if (s < 3600) {
+    return `${Math.floor(s / 60)}m`;
+  }
+  if (s < 86_400) {
+    return `${Math.floor(s / 3600)}h`;
+  }
+
+  return `${Math.floor(s / 86_400)}d`;
+}
+
+// shortDuration is a duration as a list's column says it, in its two largest units without
+// spaces ("4m14s", "1h05m", "38s"); a dash for none recorded.
+export function shortDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) {
+    return "–";
+  }
+  let s = Math.floor(Math.abs(ms) / 1000);
+  const sign = ms < 0 && s > 0 ? "-" : "";
+  const h = Math.floor(s / 3600);
+  s -= h * 3600;
+  const m = Math.floor(s / 60);
+  s -= m * 60;
+  if (h > 0) {
+    return `${sign}${h}h${String(m).padStart(2, "0")}m`;
+  }
+  if (m > 0) {
+    return `${sign}${m}m${String(s).padStart(2, "0")}s`;
+  }
+
+  return `${sign}${s}s`;
+}
+
 // workflowOf is a workflow ref, owner/name/path@ref, as its file and its ref; the ref empty where
 // the ref names none.
 export function workflowOf(ref: string): { file: string; ref: string } {
@@ -67,6 +116,19 @@ export function runUrl(repository: string, run: number, attempt: number): string
   const repo = repository.split("/").map(encodeURIComponent).join("/");
 
   return `https://github.com/${repo}/actions/runs/${run}${attempt > 0 ? `/attempts/${attempt}` : ""}`;
+}
+
+// bytesWords is a count of bytes as people read it, in powers of 1024.
+export function bytesWords(n: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+
+  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
 // when is one of the ledger's times in the browser's own words, empty for one not recorded, and

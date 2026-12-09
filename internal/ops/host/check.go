@@ -667,6 +667,14 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			}
 		}
 
+		// WHAT GUESTS WRITE TO BILLET'S DISKS STAYS OUT OF THE HOST'S STORAGE TOOLS (#1719),
+		// judged before the storage, which can return early, and deferred with the cache's
+		// verdict so nothing after it hides either; said rather than failed in the upgrade's
+		// probe, which a rollout cannot satisfy.
+		if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
+			cacheFailure = errors.Join(cacheFailure, checkGuestDisks(env, thisGuestDisksHost(), opts.maintenanceProbe))
+		}
+
 		if cfg.Node.Ceph != nil {
 			// BEFORE THE CLUSTER, which can return early: whether LVM scans the mapped
 			// images is this host's own configuration, and may be what explains a
@@ -682,9 +690,16 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 
 		// ON AWS METAL, THE SITE'S STORE IS EBS AND S3, and its volumes attach only to
 		// the instance this node runs on, in their own zone (ADR-030).
-		if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.EBSS3 != nil && !skipNetworkProbes {
-			if err := checkMetalCacheStore(ctx, env, cfg, bundle, app.ThisInstance); err != nil {
+		if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.EBSS3 != nil {
+			// WHAT THE HOST KEEPS OF ITS CACHE VOLUMES reads no network, so maintenance
+			// skips none of it.
+			if err := checkMetalLocal(cfg); err != nil {
 				return report, errors.Join(cacheFailure, err)
+			}
+			if !skipNetworkProbes {
+				if err := checkMetalCacheStore(ctx, env, cfg, bundle, app.ThisInstance, unmarkedFromEC2); err != nil {
+					return report, errors.Join(cacheFailure, err)
+				}
 			}
 		}
 
