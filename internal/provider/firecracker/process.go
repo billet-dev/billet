@@ -63,6 +63,26 @@ func pidIsVMM(pid int, jailID string) (bool, error) {
 	return false, nil
 }
 
+// vmmIdentity proves pid is still the VMM it is asked of, nil only on that proof (#1687): asked
+// once a pidfd names pid, so the pidfd then names that VMM and no process a reused pid could.
+type vmmIdentity func(pid int) error
+
+// vmmIdentityOf is j's VMM's proof: the pair `--id <its jail's id>` on pid's command line.
+func vmmIdentityOf(j jail) vmmIdentity {
+	return func(pid int) error {
+		is, err := pidIsVMM(pid, j.id)
+
+		switch {
+		case err != nil:
+			return err
+		case !is:
+			return fmt.Errorf("firecracker: pid %d is no longer the microVM %s", pid, j.id)
+		}
+
+		return nil
+	}
+}
+
 // procCmdline is where a process's argument vector is readable.
 //
 // Linux only, which is where this backend runs — every other platform reads it as a

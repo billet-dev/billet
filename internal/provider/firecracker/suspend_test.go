@@ -214,7 +214,7 @@ func (m *mountsInVMM) leave() {
 	m.mounted = false
 }
 
-func (m *mountsInVMM) mount(pid int, device, target string, uid, gid int) error {
+func (m *mountsInVMM) mount(pid int, _ vmmIdentity, device, target string, uid, gid int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -231,7 +231,7 @@ func (m *mountsInVMM) mount(pid int, device, target string, uid, gid int) error 
 	return nil
 }
 
-func (m *mountsInVMM) unmount(pid int, target string) error {
+func (m *mountsInVMM) unmount(pid int, _ vmmIdentity, target string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -368,12 +368,12 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 	root := h.p.jailFor(theInstance).root()
 	nowhere := filepath.Join(t.TempDir(), "not-the-vmm")
 	h.p.vmmProcess = func(jail) (int, error) { return theVMMPID, nil }
-	h.p.vmmRoot = func(pid int) string {
+	h.p.vmmRoot = func(pid int, _ vmmIdentity) (string, func(), error) {
 		if pid == theVMMPID && mounts.isMounted() {
-			return root
+			return root, func() {}, nil
 		}
 
-		return nowhere
+		return nowhere, func() {}, nil
 	}
 
 	// WHAT THE VMM WRITES WITH ITS SCRATCH UNMOUNTED IS NOT ON THE SCRATCH: it is taken away, as

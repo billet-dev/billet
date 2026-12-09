@@ -289,9 +289,9 @@ type Provider struct {
 	// mount namespace (#514), vmmRoot is the VMM's view of its chroot (/proc/<pid>/root), and
 	// freeBytes the room a filesystem has and its device: seams because each needs root and a
 	// running VMM.
-	mountInVMM   func(pid int, device, target string, uid, gid int) error
-	unmountInVMM func(pid int, target string) error
-	vmmRoot      func(pid int) string
+	mountInVMM   func(pid int, is vmmIdentity, device, target string, uid, gid int) error
+	unmountInVMM func(pid int, is vmmIdentity, target string) error
+	vmmRoot      func(pid int, is vmmIdentity) (string, func(), error)
 	freeBytes    func(path string) (uint64, uint64, error)
 	// scratchMounted proves a directory, as a VMM's view of its chroot shows it, is the root of
 	// a scratch's device (scratchMountedIn).
@@ -690,7 +690,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		jailWrote:      jailWritten,
 		mountInVMM:     mountInVMM,
 		unmountInVMM:   unmountInVMM,
-		vmmRoot:        func(pid int) string { return fmt.Sprintf("/proc/%d/root", pid) },
+		vmmRoot:        vmmRootOf,
 		freeBytes:      statfsFree,
 		scratchMounted: scratchMountedIn,
 		mountResume:    mountResumeScratch,

@@ -558,7 +558,7 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 	// resume's jail must hold again by the same paths.
 	host.DriveSlots = provider.MaxVolumes
 
-	if host.StateDigest, host.MemoryDigest, err = p.sealCapture(ctx, res, pid, workspace, req.Generation,
+	if host.StateDigest, host.MemoryDigest, err = p.sealCapture(ctx, res, pid, vmmIdentityOf(j), workspace, req.Generation,
 		shape.Memory, req.Sealer); err != nil {
 		return abort(err)
 	}
@@ -715,21 +715,29 @@ func (p *Provider) mountScratchForCapture(ctx context.Context, j jail, res *reso
 		return fmt.Errorf("make the scratch's mount point in the jail: %w", err)
 	}
 
-	if err := p.mountInVMM(pid, p.scratchDevice(s), "/"+scratchMount, res.UID, res.GID); err != nil {
+	is := vmmIdentityOf(j)
+
+	if err := p.mountInVMM(pid, is, p.scratchDevice(s), "/"+scratchMount, res.UID, res.GID); err != nil {
 		return fmt.Errorf("mount the scratch inside the VMM's namespace: %w", err)
 	}
 
+	root, done, err := p.vmmRoot(pid, is)
+	if err != nil {
+		return fmt.Errorf("open the VMM's view of its chroot: %w", err)
+	}
+	defer done()
+
 	// PROVED THE SCRATCH, as the VMM sees it, before it writes there: anything else under that name
 	// would take the guest's memory in the clear.
-	return p.scratchMounted(p.vmmRoot(pid), "/"+scratchMount, p.scratchDevice(s))
+	return p.scratchMounted(root, "/"+scratchMount, p.scratchDevice(s))
 }
 
 // sealCapture reads the VMM's capture through its own view of its chroot, each file proved
 // one its account wrote and no larger than the guest holds, and seals it through sealer into
 // the generation's directory, each sealed file written whole and durably. It answers the
 // digests of the sealed files as written.
-func (p *Provider) sealCapture(ctx context.Context, res resources, pid int, workspace, generation string,
-	memory int64, sealer provider.GenerationSealer,
+func (p *Provider) sealCapture(ctx context.Context, res resources, pid int, is vmmIdentity, workspace,
+	generation string, memory int64, sealer provider.GenerationSealer,
 ) (string, string, error) {
 	dir, err := p.generationDir(workspace, generation)
 	if err != nil {
@@ -741,11 +749,17 @@ func (p *Provider) sealCapture(ctx context.Context, res resources, pid int, work
 		return "", "", errors.New("the jail records no scratch to read the capture from")
 	}
 
-	if err := p.scratchMounted(p.vmmRoot(pid), "/"+scratchMount, p.scratchDevice(*res.Scratch)); err != nil {
+	view, done, err := p.vmmRoot(pid, is)
+	if err != nil {
+		return "", "", fmt.Errorf("open the VMM's view of its chroot: %w", err)
+	}
+	defer done()
+
+	if err := p.scratchMounted(view, "/"+scratchMount, p.scratchDevice(*res.Scratch)); err != nil {
 		return "", "", err
 	}
 
-	root, err := unix.Open(filepath.Join(p.vmmRoot(pid), scratchMount),
+	root, err := unix.Open(filepath.Join(view, scratchMount),
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return "", "", fmt.Errorf("open the scratch through the VMM's view: %w", err)
@@ -937,7 +951,7 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 			}
 
 			if !ended && pidErr == nil && pid > 0 {
-				if err := p.unmountInVMM(pid, "/"+scratchMount); err != nil {
+				if err := p.unmountInVMM(pid, vmmIdentityOf(j), "/"+scratchMount); err != nil {
 					undo = append(undo, fmt.Errorf("unmount the scratch inside the VMM: %w", err))
 				}
 			}
