@@ -133,7 +133,7 @@ func TestAScheduleSaysItsGoldenIsTooOldOnlyOnARecordedRevision(t *testing.T) {
 				}
 			}
 
-			req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+			req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 				Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 				workspacectl.WithWriteAccess(grantedAccess{}))
 			if err != nil {

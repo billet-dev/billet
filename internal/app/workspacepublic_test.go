@@ -20,7 +20,7 @@ func TestAFullWorkspaceIsPlacedAndStartedOnlyWhereItIsApplied(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}, Level: config.EgressFull}}
 
 	ctl, a, wire, _, _ := controllerOnLedger(t, cfg)
@@ -139,7 +139,7 @@ func TestADeniedNetworkIsPlacedAndStartedOnlyWhereItIsApplied(t *testing.T) {
 
 	ctx := t.Context()
 	deny := []string{"203.0.113.7/32"}
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"a.example.com"}},
 			Level: config.EgressLimited, Deny: deny}}
 

@@ -14,7 +14,7 @@ import (
 	"github.com/junioryono/billet/internal/workspace"
 )
 
-const browserImage = "browser-image"
+const browserImage = "browser-image@g20261206"
 
 // newBrowserAllocator is newWorkspaceAllocator's host registered at the browser
 // sessions' wire, saying it runs them, under the clock now.

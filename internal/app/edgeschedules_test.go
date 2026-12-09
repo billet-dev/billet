@@ -85,7 +85,7 @@ func TestAScheduleAskedPausedIsRecordedPaused(t *testing.T) {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
-	req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		workspacectl.WithWriteAccess(grantedAccess{}))
 	if err != nil {

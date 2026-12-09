@@ -167,7 +167,7 @@ func newRealWorkspaceStack(t *testing.T, env realWorkspaceHost, network *config.
 	})
 
 	waitUntilWithin(t, time.Minute, "the node's fingerprint for "+r.golden.Image, func() bool {
-		known, err := r.s.alloc.NodeFingerprints(t.Context(), r.golden.Image)
+		known, err := r.s.alloc.NodeFingerprints(t.Context(), r.golden.FingerprintKey())
 		if err != nil {
 			t.Fatalf("read fingerprints: %v", err)
 		}

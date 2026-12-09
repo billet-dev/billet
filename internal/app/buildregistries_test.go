@@ -55,7 +55,7 @@ func (h *appBuild) requestDeclaringDockerHub(t *testing.T) workspace.Golden {
 func dockerHubCeiling() *config.WorkspacesConfig {
 	hosts, _ := config.RegistryHosts(config.RegistryDockerHub)
 
-	return &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	return &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: hosts}}}
 }
 
@@ -122,7 +122,7 @@ func TestABuildNamingRegistriesIsLaunchedOnlyWhereTheyAreReached(t *testing.T) {
 func TestABuildsRegistriesAreHeldToTheCeilingAtItsLaunch(t *testing.T) {
 	t.Parallel()
 
-	narrowed := newAppBuildOver(t, nodeapi.Version, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	narrowed := newAppBuildOver(t, nodeapi.Version, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"registry-1.docker.io"}}}})
 	g := narrowed.requestDeclaringDockerHub(t)
 
@@ -136,7 +136,7 @@ func TestABuildsRegistriesAreHeldToTheCeilingAtItsLaunch(t *testing.T) {
 	}
 
 	on := true
-	packages := newAppBuildOver(t, nodeapi.Version, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	packages := newAppBuildOver(t, nodeapi.Version, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}, Level: config.EgressLimited,
 			PackageManagers: &on}})
 	g = packages.requestDeclaringDockerHub(t)
@@ -230,7 +230,7 @@ func TestABuildNamingRegistriesIsSentOnlyAtTheirWire(t *testing.T) {
 func TestADenyListGrownSinceAdmissionFailsTheBuildAtItsLaunch(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}, Level: config.EgressFull}}
 	h := newAppBuildOver(t, nodeapi.Version, cfg)
 
@@ -358,7 +358,7 @@ func TestADenyListTakesThePackageManagersCoverAwayAtLaunch(t *testing.T) {
 	t.Parallel()
 
 	on := true
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}, Level: config.EgressLimited,
 			PackageManagers: &on}}
 	h := newAppBuildOver(t, nodeapi.Version, cfg)
@@ -384,7 +384,7 @@ func TestADenyListTakesThePackageManagersCoverAwayAtLaunch(t *testing.T) {
 func TestARecordedBuildPastANodesBoundFailsAtItsLaunch(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}, Level: config.EgressFull}}
 	h := newAppBuildOver(t, nodeapi.Version, cfg)
 
@@ -428,7 +428,7 @@ func TestARecordedBuildPastANodesBoundFailsAtItsLaunch(t *testing.T) {
 func TestABuildWhoseListCoversItsRegistryCarriesItsList(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuildOver(t, nodeapi.Version, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	h := newAppBuildOver(t, nodeapi.Version, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"*.docker.io", "*.docker.com"}}}})
 
 	spec, err := goldenspec.Parse([]byte("version: 1\ncompose: {files: [compose.yaml], project: app}\n" +
@@ -469,7 +469,7 @@ func TestABuildWhoseListCoversItsRegistryCarriesItsList(t *testing.T) {
 func TestADenyListInsideALimitedCeilingsNetworkFailsTheBuildAtItsLaunch(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"203.0.113.0/24"}}}}
 	h := newAppBuildOver(t, nodeapi.Version, cfg)
 
