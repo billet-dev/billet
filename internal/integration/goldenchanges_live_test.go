@@ -184,7 +184,7 @@ func rawRead(t *testing.T, url, bearer, accept, etag string) (int, string, []byt
 		req.Header.Set("If-None-Match", etag)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ownClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET %s: %v", url, err)
 	}

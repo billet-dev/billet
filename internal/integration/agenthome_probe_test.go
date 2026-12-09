@@ -725,7 +725,7 @@ func runRefreshProbe(t *testing.T, dir, guest string, emit func(probeLine)) {
 	}
 
 	creds := filepath.Join(dir, ".credentials.json")
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Transport: ownTransport, Timeout: 30 * time.Second}
 	// THE BARRIER IS ASKED FOR, NEVER LEFT OUT BY OMISSION: 1 runs a guest alone, and more
 	// than 1 holds every trial until they all reach it.
 	guests, err := strconv.Atoi(probeEnv(t, "BILLET_AGENTHOME_GUESTS"))
@@ -789,7 +789,7 @@ func runRefreshProbe(t *testing.T, dir, guest string, emit func(probeLine)) {
 // ITS OWN CLIENT, longer than the endpoint's own wait: the other guest's trial before may run
 // for tens of seconds at a long round trip.
 func standInBarrier(ctx context.Context, endpoint, batch string, trial int, guest string, guests int) bool {
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := &http.Client{Transport: ownTransport, Timeout: 5 * time.Minute}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		fmt.Sprintf("%s/barrier?%s", endpoint, url.Values{"batch": {batch}, "trial": {strconv.Itoa(trial)}, "guest": {guest}, "guests": {strconv.Itoa(guests)}}.Encode()), http.NoBody)
