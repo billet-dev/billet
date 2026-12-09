@@ -392,8 +392,12 @@ func (s *Server) usesDropped(n int) {
 // RecordKeyUses writes the keys' uses counted every keyUsesFlushEvery, until ctx ends;
 // FinishKeyUses writes the last of them. Each write has its budget on a context of its
 // own, so ctx's end never cancels one already begun, whose uses were taken to be written.
+// An edge that counts no key's uses has nothing to write, and waits for ctx's end all
+// the same: it runs as a background task, whose early return is read as a failure.
 func (s *Server) RecordKeyUses(ctx context.Context) {
 	if !s.keyUsesOn() {
+		<-ctx.Done()
+
 		return
 	}
 
