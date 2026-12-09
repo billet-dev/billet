@@ -703,9 +703,42 @@
           drain: {rc: 0, stdout: "{{ billet_gate_cordoned.stdout | replace('\"already\": false', '\"already\": false, \"more\": 1') }}"}
           resume: "{{ billet_gate_resumed }}"
         recorded: "{{ billet_gate_t }}"
-        said: names the cordon this call took at
-      - name: refused-by-billet
+        said: names the cordon this converge holds
+      # ANOTHER'S CORDON, OR ANOTHER NODE'S, IN ANOTHER FORM IS NOT TAKEN FROM IT.
+      - name: already-in-another-form
+        answers:
+          inspect: "{{ billet_gate_inspect }}"
+          drain: {rc: 0, stdout: "{{ billet_gate_already.stdout | replace('\"already\": true', '\"already\": true, \"more\": 1') }}"}
+        recorded: ""
+        said: could not tell whether the controller
+      - name: another-node-in-another-form
+        answers:
+          inspect: "{{ billet_gate_inspect }}"
+          drain: {rc: 0, stdout: "{{ billet_gate_cordoned.stdout | replace('node-a', 'node-b') | replace('\"already\": false', '\"already\": false, \"more\": 1') }}"}
+        recorded: ""
+        said: could not tell whether the controller
+      - name: a-repeated-member-in-another-form
+        answers:
+          inspect: "{{ billet_gate_inspect }}"
+          drain: {rc: 0, stdout: "{{ billet_gate_cordoned.stdout | replace('\"already\": false', '\"already\": true, \"already\": false') }}"}
+        recorded: ""
+        said: could not tell whether the controller
+      # ONLY A CALL PROVED NOT TO HAVE WRITTEN SAYS NOT TAKEN; AN EXIT OF 1 ALONE IS
+      # SYSTEMD'S TIMEOUT TOO (measured, systemd 255).
+      - name: refused-by-billet-before-writing
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: {rc: 1, stderr: "billet: alloc: this host cannot be cordoned: node-a is decommissioned"}}
+        recorded: ""
+        said: was not cordoned on its controller
+      - name: an-older-release
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: {rc: 2, stderr: "flag provided but not defined: -json"}}
+        recorded: ""
+        said: was not cordoned on its controller
+      - name: systemd-ended-it
         answers: {inspect: "{{ billet_gate_inspect }}", drain: {rc: 1, stdout: ""}}
+        recorded: ""
+        said: could not tell whether the controller
+      - name: no-executable
+        answers: {inspect: "{{ billet_gate_inspect }}", drain: {rc: 1, stderr: "Failed to find executable /usr/bin/billet: No such file or directory"}}
         recorded: ""
         said: was not cordoned on its controller
       - name: an-answer-not-json
@@ -735,6 +768,37 @@
       - name: a-lift-of-a-cordon-since-replaced
         answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_cordoned }}", resume: "{{ billet_gate_kept }}"}
         recorded: "{{ billet_gate_t }}"
+      # TWO OPERATIONS IN ONE CONVERGE: the second asks again, holds the cordon it
+      # still finds at its time, and lifts it; a lift between that could not tell is
+      # caught by the next operation rather than skipped.
+      - name: a-second-operation-after-an-uncertain-lift
+        steps:
+          - {do: cordon, answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_cordoned }}"}}
+          - {do: resume, answers: {resume: {rc: 0, stdout: "resumed"}}}
+          - {do: cordon, answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_already | combine({'stdout': billet_gate_already.stdout | replace('ops@controller', 'billet@controller')}) }}"}}
+          - {do: resume, answers: {resume: "{{ billet_gate_resumed }}"}}
+        recorded: "{{ billet_gate_t }}"
+        drains: 2
+        resumes: 2
+      - name: a-second-operation-after-a-lift
+        steps:
+          - {do: cordon, answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_cordoned }}"}}
+          - {do: resume, answers: {resume: "{{ billet_gate_resumed }}"}}
+          - {do: cordon, answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_cordoned }}"}}
+          - {do: resume, answers: {resume: "{{ billet_gate_resumed }}"}}
+        recorded: "{{ billet_gate_t }}"
+        drains: 2
+        resumes: 2
+      # AN OPERATOR'S CORDON FOUND BY THE SECOND OPERATION AFTER A LIFT IS NOT TAKEN.
+      - name: an-operators-cordon-after-a-lift
+        steps:
+          - {do: cordon, answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_cordoned }}"}}
+          - {do: resume, answers: {resume: "{{ billet_gate_resumed }}"}}
+          - {do: cordon, answers: {inspect: "{{ billet_gate_inspect }}", drain: "{{ billet_gate_already | combine({'stdout': billet_gate_already.stdout | replace('08:00:00.123456789Z', '09:00:00Z')}) }}"}}
+          - {do: resume, answers: {}}
+        recorded: "{{ billet_gate_t }}"
+        drains: 2
+        resumes: 1
   tasks:
     - name: Create the case directory
       ansible.builtin.tempfile:

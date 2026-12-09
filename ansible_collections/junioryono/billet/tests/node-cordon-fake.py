@@ -8,7 +8,8 @@ Invoked as `node-cordon-fake.py ROLE CASE_DIR ARG...`, ROLE being `systemd-run` 
 Every call is appended to CASE_DIR/calls.jsonl as its role and argv. systemd-run takes its
 options (each `-p` with its value), records them, and runs the rest as a command, as systemd's
 does with --pipe --wait. billet answers from CASE_DIR/case.json: `inspect` for `release
-inspect`, `drain` for `drain`, `resume` for `resume`, each {"rc": N, "stdout": TEXT}; a
+inspect`, `drain` for `drain`, `resume` for `resume`, each {"rc": N, "stdout": TEXT,
+"stderr": TEXT}, the last two optional; a
 question the case does not answer is exit 97, which no case expects.
 """
 
@@ -40,6 +41,7 @@ def main():
         sys.exit(97)
 
     sys.stdout.write(answer.get("stdout", ""))
+    sys.stderr.write(answer.get("stderr", ""))
     sys.exit(answer.get("rc", 0))
 
 

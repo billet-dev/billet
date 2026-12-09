@@ -166,6 +166,12 @@ func TestACordonSaysWhoseItIsAndAResumeLiftsOnlyTheOneNamed(t *testing.T) {
 		t.Fatalf("a first cordon answered %+v, %v; want one this call took", first, err)
 	}
 
+	// THE SAME ACTOR WITHIN ONE CLOCK TICK finds its own cordon standing, never takes it again.
+	same, err := a.Cordon(ctx, "epyc-1", "role@controller")
+	if err != nil || !same.Already || same.CordonedAt != first.CordonedAt {
+		t.Fatalf("the same actor's cordon at the same time answered %+v, %v; want the first standing", same, err)
+	}
+
 	now = now.Add(time.Minute)
 	second, err := a.Cordon(ctx, "epyc-1", "ops@example")
 	if err != nil || !second.Already || second.CordonedAt != first.CordonedAt || second.Actor != "role@controller" {

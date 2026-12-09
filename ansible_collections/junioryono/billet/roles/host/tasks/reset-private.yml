@@ -51,6 +51,7 @@
     billet_node_cordon_name: ""
     billet_node_cordon_controller: ""
     billet_node_cordon_warning: ""
+    billet_cordon_salvaged: false
     billet_preparation_state_backend: ""
     billet_github_key_required: false
     billet_github_key_managed: false

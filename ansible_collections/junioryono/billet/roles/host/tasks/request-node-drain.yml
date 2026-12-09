@@ -31,8 +31,8 @@
     - not ansible_check_mode
     - billet_node_drain_request_write is changed
 
+# ASKED AT EVERY REQUEST (node-cordon.yml): a cordon this converge holds is kept
+# by its time, and one a lift between could not tell about is taken again.
 - name: Cordon this node on its controller while the operation drains it
   ansible.builtin.include_tasks: node-cordon.yml
-  when:
-    - not ansible_check_mode
-    - billet_node_cordoned_at_here | default('') | length == 0
+  when: not ansible_check_mode

@@ -37,23 +37,21 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 		return fmt.Errorf("capacity allocator: %w", err)
 	}
 
-	// A CORDON ASKED AGAIN KEEPS THE FIRST, and says whose it is: read before the cordon, so
-	// a drain asked again by the same operator says so too. A host this read cannot find is
-	// refused by the cordon itself.
-	before, beforeErr := a.NodeDrainState(ctx, node)
-
-	if err := a.CordonNode(ctx, node, Actor(env)); err != nil {
+	// A CORDON ASKED AGAIN KEEPS THE FIRST, and says whose it is, as the write answers it.
+	cordon, err := a.Cordon(ctx, node, Actor(env))
+	if err != nil {
 		return err
 	}
 
-	if beforeErr == nil && before.Cordoned {
+	if cordon.Already {
 		fmt.Fprintf(env.Stdout, "%s was already cordoned by %s at %s; that cordon stands, and whoever took it "+
 			"lifts it, which a host role's converge does when its operation is done: to keep the host out "+
-			"after that, cordon it again once it is resumed.\n", node, before.CordonActor, before.CordonedAt)
+			"after that, cordon it again once it is resumed. Nothing running on it was stopped.\n", node,
+			cordon.Actor, cordon.CordonedAt)
+	} else {
+		fmt.Fprintf(env.Stdout, "Cordoned %s: nothing new is placed on it until `billet resume --node %s`, "+
+			"whatever its process does. Nothing running on it was stopped.\n", node, node)
 	}
-
-	fmt.Fprintf(env.Stdout, "Cordoned %s: nothing new is placed on it until `billet resume --node %s`, "+
-		"whatever its process does. Nothing running on it was stopped.\n", node, node)
 
 	waitCtx := ctx
 	if timeout > 0 {

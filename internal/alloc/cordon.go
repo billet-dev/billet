@@ -75,8 +75,11 @@ func (a *Allocator) Cordon(ctx context.Context, name, actor string) (Cordon, err
 			return fmt.Errorf("alloc: cordon node %s: %w", name, err)
 		}
 
+		// ALREADY IF THE READ SAW ONE, OR THE WRITE KEPT ANOTHER: the read alone misses a cordon
+		// that committed under it, and the returned row alone misses one with this call's time
+		// and actor, which only the same actor within one clock tick could give.
 		out = Cordon{Node: name, CordonedAt: stands.CordonedAt, Actor: stands.CordonActor,
-			Already: stands.CordonedAt != at || stands.CordonActor != by}
+			Already: row.CordonedAt != "" || stands.CordonedAt != at || stands.CordonActor != by}
 
 		return nil
 	})

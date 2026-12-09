@@ -11,24 +11,32 @@
 # THE CORDON ONLY ADDS (billet-manager, 2026-12-09), so a cordon that cannot be
 # taken is said and the operation goes on as it did without one: the rescue
 # warns. A cordon the controller may have taken is never said not to have been:
-# once the command ran, an answer this parser refuses is read again for the
-# cordon it names (taken by this call, of this node, at a time), which is then
-# this converge's to lift, and anything less is could-not-tell, said with the
-# commands that answer it.
+# once the call may have reached billet, an answer the strict parser refuses is
+# read again, strictly but for its member set, for the cordon it names (of this
+# node, at a time, this call's or the one this converge holds), which is then
+# this converge's to lift; anything less is could-not-tell, said with the
+# commands that answer it. Only a call proved not to have written says no
+# cordon was taken: nothing ran (126, 127, systemd's 203 and 217, its "Failed to
+# find executable"), or billet refused before writing (a host it cannot cordon,
+# a flag an older release does not know). An exit of 1 alone proves nothing:
+# systemd answers a unit RuntimeMaxSec ended with 1, as billet answers a refusal
+# (measured on billet-testenv, systemd 255, 2026-12-09).
 #
-# ONLY A CORDON THIS CONVERGE TOOK IS LIFTED (node-resume.yml), by the time
-# billet answered for it: a host already cordoned answers `already`, and its
-# cordon is whoever's took it. Taken once a converge: request-node-drain.yml
-# includes this only while none is recorded, a condition kept off this block,
-# whose condition its tasks and its rescue each read again as they run.
+# ASKED AT EVERY REQUEST, and the cordon this converge holds is the answer's
+# `already` cordon at the time recorded (billet_node_cordoned_at_here): a later
+# operation re-takes the host when a lift between could not tell, and keeps
+# holding it when it stands. Any other `already` cordon is whoever took it, and
+# never this converge's to lift.
 #
 # ON THE CONTROLLER AS ITS SERVICE ACCOUNT, through systemd-run, so a SQLite
 # ledger is never left with a file root owns, and with the server's environment
 # file read by systemd itself, so a PostgreSQL ledger's connection string is in
 # no argument, environment prefix or log (measured on billet-testenv, systemd
-# 255, 2026-12-09: --pipe --wait passes the command's output and exit status
+# 255, 2026-12-09: --pipe --wait passes a normal exit's output and status
 # through, the command runs as the uid asked for, and EnvironmentFile is read by
-# PID 1 from a file only root reads).
+# PID 1 from a file only root reads). systemd-run expands `$NAME` in the command
+# from that environment, so no operand may carry a `$`: the node name and the
+# time cannot, and the executable is refused if it does.
 #
 # The node's name is billet's: `release inspect`'s host.node_effective_name on
 # this host, the name it registers under, from its configuration or certificate.
@@ -42,7 +50,7 @@
     - not billet_retirement_node_ordinary | default(false) | bool
   vars:
     billet_cordon_controller: >-
-      {{ billet_migration_controller | default('', true)
+      {{ billet_node_cordon_controller | default('', true) or billet_migration_controller | default('', true)
          or (groups['control_plane'] | default([]) | first | default('')) }}
     billet_cordon_host: "{{ hostvars[billet_cordon_controller | default(inventory_hostname, true)] | default({}) }}"
     billet_cordon_executable: >-
@@ -50,22 +58,26 @@
     billet_cordon_user: "{{ billet_cordon_host.billet_service_user | default('billet', true) }}"
     billet_cordon_env_file: >-
       {{ billet_cordon_host.billet_server_environment_path | default('/etc/billet/server.env', true) }}
+    billet_cordon_held: "{{ billet_node_cordoned_at_here | default('', true) }}"
   block:
     # AN EARLIER CALL'S ANSWER IS NOT THIS ONE'S: a registered result outlives its
     # task, and the rescue reads whether this call ran from it.
     - name: Forget an earlier cordon's call
       ansible.builtin.set_fact:
         billet_cordon_raw: {}
-        billet_cordon_node: ""
+        billet_cordon_inspected_node: ""
 
     - name: Refuse a cordon with no controller to take it on
       ansible.builtin.assert:
         that:
           - billet_cordon_controller | length > 0
           - billet_exclusion_answerer | default('') | length > 0
+          - "'$' not in billet_cordon_executable"
         fail_msg: >-
           {{ 'no controller is named (billet_migration_controller) or in the control_plane group'
-             if billet_cordon_controller | length == 0 else 'this host has no billet to name its node' }}
+             if billet_cordon_controller | length == 0 else
+             ('this host has no billet to name its node' if billet_exclusion_answerer | default('') | length == 0
+              else 'the controller executable ' ~ billet_cordon_executable ~ ' carries a $, which systemd-run would expand') }}
         quiet: true
 
     - name: Ask billet the name this node registers under
@@ -79,22 +91,27 @@
 
     - name: Read the node's name from billet's answer
       ansible.builtin.set_fact:
-        billet_cordon_node: >-
+        billet_cordon_inspected_node: >-
           {{ (billet_cordon_inspect_raw.stdout | junioryono.billet.from_json_strict).host.node_effective_name }}
 
     - name: Refuse a node with no name to cordon
       ansible.builtin.assert:
         that:
-          - billet_cordon_node is string
-          - billet_cordon_node | length > 0
-        fail_msg: billet could not say the name this node registers under ({{ billet_cordon_node }})
+          - billet_cordon_inspected_node is string
+          - billet_cordon_inspected_node | length > 0
+          - billet_node_cordon_name | default('', true) in ['', billet_cordon_inspected_node]
+        fail_msg: >-
+          {{ ('billet could not say the name this node registers under (' ~ billet_cordon_inspected_node ~ ')')
+             if billet_cordon_inspected_node is not string or billet_cordon_inspected_node | length == 0 else
+             ('this converge holds a cordon of ' ~ billet_node_cordon_name ~ ', and the node now registers as '
+              ~ billet_cordon_inspected_node) }}
         quiet: true
 
     - name: Cordon the node on the controller
       ansible.builtin.command:
         argv: [timeout, '-k', '10', '150', systemd-run, --quiet, --pipe, --wait, --collect,
                "--uid={{ billet_cordon_user }}", -p, RuntimeMaxSec=120, -p, "EnvironmentFile=-{{ billet_cordon_env_file }}",
-               "{{ billet_cordon_executable }}", drain, --node, "{{ billet_cordon_node }}", --json, --config,
+               "{{ billet_cordon_executable }}", drain, --node, "{{ billet_cordon_inspected_node }}", --json, --config,
                /etc/billet/billet.yaml]
         expand_argument_vars: false
       delegate_to: "{{ billet_cordon_controller | default(inventory_hostname, true) }}"
@@ -109,45 +126,76 @@
       vars:
         billet_cordon_answer_raw: "{{ billet_cordon_raw }}"
         billet_cordon_answer_call: drain
+        billet_cordon_node: "{{ billet_cordon_inspected_node }}"
 
-    # SAID BEFORE IT IS RECORDED, since recording it ends this block's condition.
     - name: Report the cordon
+      vars:
+        billet_cordon_ours: >-
+          {{ not billet_cordon_answer.already
+             or (billet_cordon_held | length > 0 and billet_cordon_answer.cordoned_at == billet_cordon_held) }}
       ansible.builtin.debug:
         msg: >-
-          {{ ('Cordoned ' ~ billet_cordon_node ~ ' on ' ~ billet_cordon_controller ~ ' at ' ~ billet_cordon_answer.cordoned_at
-              ~ ': nothing new is placed on it until this operation is done')
-             if not billet_cordon_answer.already else
-             (billet_cordon_node ~ ' was already cordoned by ' ~ billet_cordon_answer.actor ~ ' at '
+          {{ ('Cordoned ' ~ billet_cordon_inspected_node ~ ' on ' ~ billet_cordon_controller ~ ' at '
+              ~ billet_cordon_answer.cordoned_at ~ ': nothing new is placed on it until this operation is done')
+             if billet_cordon_ours | bool else
+             (billet_cordon_inspected_node ~ ' was already cordoned by ' ~ billet_cordon_answer.actor ~ ' at '
               ~ billet_cordon_answer.cordoned_at ~ '; that cordon stands, and this converge will not lift it') }}
 
     - name: Take the cordon as this converge's
       ansible.builtin.set_fact:
-        billet_node_cordoned_at_here: "{{ '' if billet_cordon_answer.already else billet_cordon_answer.cordoned_at }}"
-        billet_node_cordon_name: "{{ billet_cordon_node }}"
+        billet_node_cordoned_at_here: >-
+          {{ billet_cordon_answer.cordoned_at
+             if not billet_cordon_answer.already
+                or (billet_cordon_held | length > 0 and billet_cordon_answer.cordoned_at == billet_cordon_held)
+             else '' }}
+        billet_node_cordon_name: "{{ billet_cordon_inspected_node }}"
         billet_node_cordon_controller: "{{ billet_cordon_controller }}"
   rescue:
-    # THE COMMAND MAY HAVE RUN: exit 0, a bound that ended it (124, 137), or a
-    # connection lost after it ran. Then an answer the strict parser refused is
-    # read again for the cordon it names, which, taken by this call, of this node,
-    # at a time, is this converge's to lift.
+    # THE FAILURE WORDED IS THE ONE THAT BROUGHT THIS RESCUE, kept before a read
+    # below can replace it.
+    - name: Keep what failed
+      ansible.builtin.set_fact:
+        billet_cordon_failed: >-
+          {{ (ansible_failed_task.name | default('?')) ~ ': ' ~ (ansible_failed_result.msg | default('no answer')) }}
+        billet_cordon_salvaged: false
+
+    # THE CALL MAY HAVE WRITTEN unless nothing ran or billet refused before it did.
+    - name: Judge whether the call may have cordoned the host
+      vars:
+        billet_cordon_rc: "{{ billet_cordon_raw.rc | default(-1) }}"
+        billet_cordon_err: "{{ billet_cordon_raw.stderr | default('') }}"
+      ansible.builtin.set_fact:
+        billet_cordon_may_have: >-
+          {{ (billet_cordon_raw.unreachable | default(false))
+             or ((billet_cordon_raw.rc is defined) and (billet_cordon_rc | int) not in [126, 127, 203, 217]
+                 and not (billet_cordon_err is search('Failed to find executable|cannot be cordoned|flag provided but not defined'))) }}
+
+    # AN ANSWER THE STRICT PARSER REFUSED is read again, strictly but for its
+    # member set, for the cordon it names: of this node, at a time, and either
+    # this call's or the one this converge holds.
     - name: Read again what the controller answered
       when: billet_cordon_raw.rc | default(-1) == 0
       block:
         - name: Read the cordon a refused answer names
           ansible.builtin.set_fact:
-            billet_cordon_salvage: "{{ billet_cordon_raw.stdout | default('') | from_json }}"
+            billet_cordon_salvage: "{{ billet_cordon_raw.stdout | default('') | junioryono.billet.from_json_strict }}"
 
-        - name: Take a cordon this call took as this converge's
+        - name: Take a cordon this converge holds from it
           ansible.builtin.set_fact:
             billet_node_cordoned_at_here: "{{ billet_cordon_salvage.cordoned_at }}"
-            billet_node_cordon_name: "{{ billet_cordon_node }}"
+            billet_node_cordon_name: "{{ billet_cordon_inspected_node }}"
             billet_node_cordon_controller: "{{ billet_cordon_controller }}"
+            billet_cordon_salvaged: true
           when:
             - billet_cordon_salvage is mapping
-            - billet_cordon_salvage.node | default('') == billet_cordon_node | default('')
+            - billet_cordon_inspected_node | length > 0
+            - billet_cordon_salvage.node | default('') == billet_cordon_inspected_node
             - billet_cordon_salvage.cordoned_at | default('') is string
             - billet_cordon_salvage.cordoned_at | default('') | length > 0
-            - billet_cordon_salvage.already | default('x') is sameas false
+            - >-
+              billet_cordon_salvage.already | default('x') is sameas false
+              or (billet_cordon_salvage.already | default('x') is sameas true and billet_cordon_held | length > 0
+                  and billet_cordon_salvage.cordoned_at == billet_cordon_held)
       rescue:
         - name: Note the answer could not be read again
           ansible.builtin.set_fact:
@@ -155,26 +203,29 @@
 
     - name: Word what became of the cordon
       vars:
-        billet_cordon_ran: >-
-          {{ (billet_cordon_raw.unreachable | default(false)) or billet_cordon_raw.rc | default(-1) in [0, 124, 137] }}
+        billet_cordon_name_said: >-
+          {{ billet_cordon_inspected_node if billet_cordon_inspected_node is string
+             and billet_cordon_inspected_node | length > 0 else 'this node' }}
       ansible.builtin.set_fact:
         billet_node_cordon_warning: >-
-          {{ ('WARNING: the controller ' ~ billet_cordon_controller ~ ' answered for a cordon of ' ~ billet_cordon_node
-              ~ ' in a form this role does not read (' ~ (ansible_failed_result.msg | default('no answer')) ~ '), but its answer '
-              ~ 'names the cordon this call took at ' ~ billet_node_cordoned_at_here ~ ', which this converge lifts when the '
-              ~ 'operation is done.')
-             if billet_node_cordoned_at_here | default('') | length > 0 else
+          {{ ('WARNING: the controller ' ~ billet_cordon_controller ~ ' answered for a cordon of ' ~ billet_cordon_name_said
+              ~ ' in a form this role does not read (' ~ billet_cordon_failed ~ '), but its answer names the cordon this '
+              ~ 'converge holds, taken at ' ~ billet_node_cordoned_at_here ~ ', which it lifts when the operation is done.')
+             if billet_cordon_salvaged | bool else
              ('WARNING: could not tell whether the controller ' ~ billet_cordon_controller ~ ' cordoned '
-              ~ (billet_cordon_node or 'this node') ~ ' (' ~ (ansible_failed_result.msg | default('no answer'))
-              ~ '); `billet status` there says, and `billet resume --node ' ~ (billet_cordon_node or 'NAME')
+              ~ billet_cordon_name_said ~ ' (' ~ billet_cordon_failed ~ '); `billet status` there says, and `billet resume --node '
+              ~ (billet_cordon_inspected_node if billet_cordon_name_said != 'this node' else 'NAME')
               ~ '` lifts a cordon this converge may have left. The drain request still keeps the stop from handing '
-              ~ 'guests over.')
-             if billet_cordon_ran | bool else
-             ('WARNING: this node was not cordoned on its controller (' ~ (ansible_failed_task.name | default('?')) ~ ': '
-              ~ (ansible_failed_result.msg | default('no answer')) ~ '). The drain request still keeps its stop from '
-              ~ 'handing guests over, but the control plane may place work on this host until its draining process '
-              ~ 'refuses it, and again if that process restarts.') }}
+              ~ 'guests over.'
+              ~ ((' This converge still holds its cordon taken at ' ~ billet_node_cordoned_at_here ~ ', which it lifts '
+                  ~ 'when the operation is done.') if billet_node_cordoned_at_here | default('') | length > 0 else ''))
+             if billet_cordon_may_have | bool else
+             ('WARNING: this node was not cordoned on its controller (' ~ billet_cordon_failed ~ '). The drain request '
+              ~ 'still keeps its stop from handing guests over, but the control plane may place work on this host until '
+              ~ 'its draining process refuses it, and again if that process restarts.'
+              ~ ((' This converge still holds its cordon taken at ' ~ billet_node_cordoned_at_here ~ ', which it lifts '
+                  ~ 'when the operation is done.') if billet_node_cordoned_at_here | default('') | length > 0 else '')) }}
 
-    - name: Say the operation goes on without a cordon of this converge's
+    - name: Say the operation goes on without a new cordon of this converge's
       ansible.builtin.debug:
         msg: "{{ billet_node_cordon_warning }}"
