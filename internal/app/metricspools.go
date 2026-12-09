@@ -21,7 +21,7 @@ var ledgerPoolFamilies = []metrics.Family{
 	{Name: familyPoolWaits, Labels: []string{"pool"},
 		Help: "How many times something asking the ledger had to wait for a connection of the pool, since the " +
 			"process started: the reader pool every read goes through, or the writer's one connection. A count " +
-			"that climbs in a burst of jobs is reads queueing for the reader pool's four connections."},
+			"that climbs in a burst of jobs is reads queueing for the reader pool."},
 	{Name: familyPoolWaited, Labels: []string{"pool"},
 		Help: "How long those waits for a connection of the pool took in all, in seconds, since the process " +
 			"started."},
