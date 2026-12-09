@@ -455,7 +455,7 @@ function HeaderRow() {
       <Text style={[styles.head, styles.cellName]}>Job</Text>
       <Text style={[styles.head, styles.cellRepo]}>Repository</Text>
       <Text style={[styles.head, styles.cellCommit]}>Commit</Text>
-      <Text style={[styles.head, styles.cellBar]}> </Text>
+      <Text style={[styles.head, styles.cellBar]}>Wait · run</Text>
       <Text style={[styles.head, styles.cellNum]}>Wait</Text>
       <Text style={[styles.head, styles.cellNum]}>Run</Text>
       <Text style={[styles.head, styles.cellState]}>State</Text>
