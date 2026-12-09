@@ -151,10 +151,16 @@ func Vacate(mount, name string) error {
 		}
 
 		for _, field := range pids {
-			// A PID AND NOTHING ELSE is written: the kernel's list is held to its shape.
+			// A PID AND NOTHING ELSE is written: the kernel's list is held to its shape. A 0 is a
+			// process outside the reader's pid namespace, which the kernel would take as the
+			// writer itself: one the agent cannot move, so it refuses at once.
 			pid, err := strconv.Atoi(field)
 			if err != nil || pid < 0 {
 				return fmt.Errorf("%w: %s lists %q", ErrNotDelegable, mount, field)
+			}
+
+			if pid == 0 {
+				return fmt.Errorf("%w: %s holds a process outside this pid namespace", ErrNotDelegable, mount)
 			}
 
 			// A PROCESS THAT ENDED meanwhile is no longer there to move.
@@ -164,7 +170,12 @@ func Vacate(mount, name string) error {
 		}
 	}
 
-	return fmt.Errorf("%w: %s still holds %v after %d rounds", ErrNotDelegable, mount, pids, vacateRounds)
+	shown := pids
+	if len(shown) > 16 {
+		shown = shown[:16]
+	}
+
+	return fmt.Errorf("%w: %s still holds %d processes (%v) after %d rounds", ErrNotDelegable, mount, len(pids), shown, vacateRounds)
 }
 
 // limit writes a limit and reads it back as written: the kernel clamps a value past what it

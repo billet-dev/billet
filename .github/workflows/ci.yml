@@ -1592,9 +1592,9 @@ jobs:
         run: |
           go test -c -o "$RUNNER_TEMP/guestcgroup.test" ./internal/guestcgroup
           cd internal/guestcgroup
-          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing|TestARootHoldingProcessesIsVacatedBeforeItIsDelegated|TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates)$' > "$RUNNER_TEMP/guestcgroup.out" 2>&1 || { cat "$RUNNER_TEMP/guestcgroup.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing|TestARootHoldingProcessesIsVacatedBeforeItIsDelegated|TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates|TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate|TestTheHierarchysRootIsNotVacated)$' > "$RUNNER_TEMP/guestcgroup.out" 2>&1 || { cat "$RUNNER_TEMP/guestcgroup.out"; exit 1; }
           cat "$RUNNER_TEMP/guestcgroup.out"
-          for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing TestARootHoldingProcessesIsVacatedBeforeItIsDelegated TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates; do
+          for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing TestARootHoldingProcessesIsVacatedBeforeItIsDelegated TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate TestTheHierarchysRootIsNotVacated; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestcgroup.out" || { echo "$t did not pass"; exit 1; }
           done
 
