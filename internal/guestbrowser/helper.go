@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // The helper's operations: the file work a MicroVM's engine has done as the browser account,
@@ -44,10 +45,12 @@ var ErrHelperRefused = errors.New("guestbrowser: the helper refused its operatio
 //   - cookie: the launch's Xauthority from in, 0600, at most maxCookie bytes.
 //   - pack: the launch's profile, packed to out.
 //   - remove: the launch's directory and all it holds.
-//   - sweep: every launch directory in dir but the one named, which may be "" for none.
+//   - sweep: everything in dir but the launch named, which may be "" for none.
 //
-// Every path is resolved beneath dir, never through a link. It runs only when no other process
-// of the browser account does, which its engine proves before and after.
+// Every path is resolved beneath dir, never out of it, and the cookie is made only where nothing
+// was. A failure of the helper's own (dir or a profile it cannot open, a disk) is local, never
+// the pack's. It runs only when no other process of the browser account does, which its engine
+// proves before and after.
 func RunHelper(dir, op, name string, in io.Reader, out io.Writer) error {
 	if !helperName(name) && (op != HelperSweep || name != "") {
 		return fmt.Errorf("%w: %q is not a launch's name", ErrHelperRefused, name)
@@ -55,7 +58,7 @@ func RunHelper(dir, op, name string, in io.Reader, out io.Writer) error {
 
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return local(err)
 	}
 
 	defer func() { _ = root.Close() }()
@@ -72,7 +75,7 @@ func RunHelper(dir, op, name string, in io.Reader, out io.Writer) error {
 	case HelperRestore:
 		profile, err := root.OpenRoot(name + "/profile")
 		if err != nil {
-			return err
+			return local(err)
 		}
 
 		defer func() { _ = profile.Close() }()
@@ -88,7 +91,14 @@ func RunHelper(dir, op, name string, in io.Reader, out io.Writer) error {
 			return fmt.Errorf("%w: a cookie of %d bytes", ErrHelperRefused, len(data))
 		}
 
-		return root.WriteFile(name+"/Xauthority", data, xauthorityMode)
+		f, err := root.OpenFile(name+"/Xauthority", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, xauthorityMode)
+		if err != nil {
+			return err
+		}
+
+		_, werr := f.Write(data)
+
+		return errors.Join(werr, f.Close())
 	case HelperPack:
 		profile, err := root.OpenRoot(name + "/profile")
 		if err != nil {
@@ -120,8 +130,9 @@ func helperName(name string) bool {
 	return err == nil && strconv.FormatUint(v, 10) == n
 }
 
-// sweepLaunches removes every launch directory in root but keep, and answers the first that
-// could not be: a directory that cannot be read is no proof it holds none.
+// sweepLaunches removes everything in root but keep, the browser account's own directory, which
+// holds launches and nothing else, so nothing a launch left there outlives it; it answers the
+// first that could not be, and a directory that cannot be read is no proof it holds none.
 func sweepLaunches(root *os.Root, keep string) error {
 	f, err := root.Open(".")
 	if err != nil {
@@ -138,7 +149,7 @@ func sweepLaunches(root *os.Root, keep string) error {
 	var first error
 
 	for _, entry := range entries {
-		if !helperName(entry.Name()) || entry.Name() == keep {
+		if keep != "" && entry.Name() == keep {
 			continue
 		}
 

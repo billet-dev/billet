@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/junioryono/billet/internal/guestcgroup"
 )
@@ -250,9 +251,16 @@ func TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved(t *testing.T) {
 
 	e.accountEnded = endAccount
 
-	// VOID IF IT LEFT A PROCESS.
-	if err := e.runHelper(t.Context(), testAccount, testAccount, "leave", "launch-1", nil, io.Discard); !errors.Is(err, errHelperUnproved) {
+	// VOID IF IT LEFT A PROCESS, and never held by one that keeps its output's pipe open.
+	var out bytes.Buffer
+
+	start := time.Now()
+	if err := e.runHelper(t.Context(), testAccount, testAccount, "leave", "launch-1", nil, &out); !errors.Is(err, errHelperUnproved) {
 		t.Errorf("a helper that left a process: %v, want errHelperUnproved", err)
+	}
+
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("a helper that left a process holding its pipe kept the engine %s", took)
 	}
 
 	// AND NO HELPER'S LEAF IS LEFT.

@@ -41,18 +41,18 @@ var errNoPortFile = errors.New("guestbrowser: a MicroVM's engine reads no DevToo
 // pack refused as too large or invalid.
 func (e *Engine) runHelper(ctx context.Context, uid, gid uint32, op, name string, in io.Reader, out io.Writer) error {
 	if len(e.cfg.Helper) == 0 || e.cfg.BrowserDir == "" {
-		return errNoHelper
+		return fmt.Errorf("%w: %w", ErrInternal, errNoHelper)
 	}
 
 	if err := e.accountEnded(uid); err != nil {
-		return fmt.Errorf("%w: %w", errHelperUnproved, err)
+		return fmt.Errorf("%w: %w: %w", ErrInternal, errHelperUnproved, err)
 	}
 
 	e.helpers++
 
 	leaf, err := guestcgroup.NewLaunch(e.cfg.Launches, "helper-"+strconv.Itoa(e.helpers))
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInternal, err)
 	}
 
 	// ITS BOUND IS ITS OWN, not the request's: what it began is ended and proved either way.
@@ -69,6 +69,9 @@ func (e *Engine) runHelper(ctx context.Context, uid, gid uint32, op, name string
 	cmd.Stdout = out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{}},
 		Setsid: true, Pdeathsig: syscall.SIGKILL, UseCgroupFD: true, CgroupFD: leaf.FD()}
+	// A PROCESS IT LEFT HOLDING A PIPE never keeps the wait: past this the pipes are closed, and
+	// what it left is found in its leaf below.
+	cmd.WaitDelay = killBound
 
 	runErr := cmd.Run()
 
@@ -81,24 +84,24 @@ func (e *Engine) runHelper(ctx context.Context, uid, gid uint32, op, name string
 
 	if err := errors.Join(readErr, leaf.End(endCtx), leaf.Reap(endCtx, e.reapOrphans), leaf.Remove(),
 		e.accountEnded(uid)); err != nil {
-		return fmt.Errorf("%w: %w", errHelperUnproved, err)
+		return fmt.Errorf("%w: %w: %w", ErrInternal, errHelperUnproved, err)
 	}
 
 	if populated {
-		return fmt.Errorf("%w: it left a process behind", errHelperUnproved)
+		return fmt.Errorf("%w: %w: it left a process behind", ErrInternal, errHelperUnproved)
 	}
 
-	return helperErr(runErr)
+	return helperErr(op, runErr)
 }
 
-// helperErr is what a helper's run answered: nil, a restore's refusal of its pack, or
-// could-not-tell.
-func helperErr(err error) error {
+// helperErr is what a proved helper's run of op answered: nil, a restore's refusal of its pack,
+// or could-not-tell.
+func helperErr(op string, err error) error {
 	if err == nil {
 		return nil
 	}
 
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && op == HelperRestore {
 		switch exit.ExitCode() {
 		case helperExitTooLarge:
 			return ErrPackTooLarge
@@ -143,7 +146,7 @@ func (e *Engine) prepareMicroVM(ctx context.Context, b *browser, pack io.Reader)
 	b.dir = filepath.Join(e.cfg.BrowserDir, name)
 	b.profile, b.home = filepath.Join(b.dir, "profile"), filepath.Join(b.dir, "home")
 
-	if err := e.runHelper(ctx, b.uid, b.gid, HelperMake, name, nil, io.Discard); err != nil {
+	if err := e.runHelper(ctx, b.uid, b.gid, HelperMake, name, nil, nil); err != nil {
 		e.cfg.Log.Warn("could not make a launch directory", "error", ioClass(err))
 		e.removeDir(ctx, b)
 
@@ -154,7 +157,20 @@ func (e *Engine) prepareMicroVM(ctx context.Context, b *browser, pack io.Reader)
 		return nil
 	}
 
-	if err := e.runHelper(ctx, b.uid, b.gid, HelperRestore, name, pack, io.Discard); err != nil {
+	// THE PACK IS THE ENGINE'S FIRST, received whole into a file of its own, so the helper's
+	// bound is its own work's and never the transfer's, and handed to the helper read-only.
+	spooled, err := e.spool(b, pack)
+	if err != nil {
+		e.cfg.Log.Info("a profile pack was refused", "error", ioClass(err))
+		e.removeDir(ctx, b)
+
+		return packErr(err)
+	}
+
+	err = e.runHelper(ctx, b.uid, b.gid, HelperRestore, name, spooled, nil)
+	_ = spooled.Close()
+
+	if err != nil {
 		e.cfg.Log.Info("a profile pack was refused", "error", ioClass(err))
 		e.removeDir(ctx, b)
 
@@ -164,13 +180,64 @@ func (e *Engine) prepareMicroVM(ctx context.Context, b *browser, pack io.Reader)
 	return nil
 }
 
+// spool receives pack whole into a file of the engine's own, at most MaxPack bytes, and answers
+// it opened read-only and already unlinked, its name one the engine's sweep removes should it
+// outlive this. A read of the pack that failed is the pack's; a write that failed is local.
+func (e *Engine) spool(b *browser, pack io.Reader) (*os.File, error) {
+	path := filepath.Join(e.cfg.State, savedPrefix+b.launch+partialSuffix)
+
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, local(err)
+	}
+
+	w, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, savedPackMode)
+	if err != nil {
+		return nil, local(err)
+	}
+
+	defer func() { _ = os.Remove(path) }()
+
+	n, err := io.Copy(&localWriter{w}, io.LimitReader(pack, MaxPack+1))
+	if cerr := w.Close(); err == nil && cerr != nil {
+		err = local(cerr)
+	}
+
+	switch {
+	case err != nil:
+		return nil, err
+	case n > MaxPack:
+		return nil, ErrPackTooLarge
+	}
+
+	r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, local(err)
+	}
+
+	return r, nil
+}
+
+// localWriter marks its writer's failures local: the engine's disk, never the pack.
+type localWriter struct{ w io.Writer }
+
+func (l *localWriter) Write(p []byte) (int, error) {
+	n, err := l.w.Write(p)
+	if err != nil {
+		err = local(err)
+	}
+
+	return n, err
+}
+
 // packByHelper packs b's profile by the helper into f, at most MaxPack bytes, durably, and
 // closes f, answering the pack's size.
 func (e *Engine) packByHelper(ctx context.Context, b *browser, f *os.File) (int64, error) {
 	w := &packLimit{w: f, n: MaxPack}
 	err := e.runHelper(ctx, b.uid, b.gid, HelperPack, filepath.Base(b.dir), nil, w)
 
-	if w.over {
+	// TOO LARGE ONLY FROM A RUN THAT WAS PROVED: an unproved one is could-not-tell whatever it
+	// wrote.
+	if w.over && !errors.Is(err, errHelperUnproved) {
 		err = ErrPackTooLarge
 	}
 
@@ -212,7 +279,7 @@ func (l *packLimit) Write(p []byte) (int, error) {
 // launch's tree the engine cannot enter; elsewhere by the engine, given to the account.
 func (e *Engine) writeCookie(ctx context.Context, b *browser, xauth string, cookie []byte, cred *syscall.Credential) error {
 	if e.cfg.Launches != "" {
-		return e.runHelper(ctx, cred.Uid, cred.Gid, HelperCookie, filepath.Base(b.dir), bytes.NewReader(cookie), io.Discard)
+		return e.runHelper(ctx, cred.Uid, cred.Gid, HelperCookie, filepath.Base(b.dir), bytes.NewReader(cookie), nil)
 	}
 
 	if err := os.WriteFile(xauth, cookie, xauthorityMode); err != nil {

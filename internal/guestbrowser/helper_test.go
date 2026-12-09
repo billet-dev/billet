@@ -101,10 +101,21 @@ func TestTheHelpersOperationsStayInTheirDirectory(t *testing.T) {
 		t.Errorf("the cookie: %v, %v", info, err)
 	}
 
+	// NEVER OVER ONE ALREADY THERE.
+	if _, err := run(HelperCookie, "launch-1", strings.NewReader("again")); err == nil {
+		t.Error("a cookie was written over the one there")
+	}
+
 	for _, c := range []string{"", strings.Repeat("x", maxCookie+1)} {
 		if _, err := run(HelperCookie, "launch-1", strings.NewReader(c)); !errors.Is(err, ErrHelperRefused) {
 			t.Errorf("a cookie of %d bytes: %v, want ErrHelperRefused", len(c), err)
 		}
+	}
+
+	// A RESTORE THAT CANNOT OPEN ITS OWN PROFILE IS ITS OWN FAILURE, never the pack's.
+	_, err = run(HelperRestore, "launch-5", bytes.NewReader(pack.Bytes()))
+	if code := HelperExitCode(HelperRestore, err); err == nil || code != helperExitFailed {
+		t.Errorf("a restore with no profile: %v, exit %d, want %d", err, code, helperExitFailed)
 	}
 
 	// THE SWEEP KEEPS ONLY WHAT IT NAMES.
@@ -122,7 +133,7 @@ func TestTheHelpersOperationsStayInTheirDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for name, want := range map[string]bool{"launch-1": false, "launch-2": false, "launch-3": true, "notes": true} {
+	for name, want := range map[string]bool{"launch-1": false, "launch-2": false, "launch-3": true, "notes": false} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); (err == nil) != want {
 			t.Errorf("after the sweep, %s there: %v, want %v", name, err == nil, want)
 		}

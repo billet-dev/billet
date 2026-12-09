@@ -1254,8 +1254,11 @@ func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
 // reapExited reaps every child of the process that has exited, and returns once none that
 // has is left. It is asked only once a launch's own Chrome and display are reaped, so what it
 // reaps is only what those left behind, which came to the engine as their subreaper: in a
-// MicroVM the process the engine runs in starts nothing but a launch's processes, which is
-// what makes a wait for any child safe there.
+// MicroVM the process the engine runs in starts nothing but a launch's processes and its
+// helpers, which is what makes a wait for any child safe there. A helper is asked for the same
+// way, after its own run is reaped, and so runs only while no launch's process is unreaped
+// (prepare before Xvfb, save and removal after Chrome and its display are reaped): a helper
+// beside Chrome would let this reap what Chrome's watch waits on.
 func reapExited() {
 	for {
 		var ws unix.WaitStatus
@@ -2253,7 +2256,7 @@ func (e *Engine) removeDir(ctx context.Context, b *browser) {
 
 	// IN A MICROVM THE LAUNCH'S TREE IS THE BROWSER ACCOUNT'S, removed as it by the helper.
 	if e.cfg.Launches != "" {
-		if err := e.runHelper(ctx, b.uid, b.gid, HelperRemove, filepath.Base(b.dir), nil, io.Discard); err != nil {
+		if err := e.runHelper(ctx, b.uid, b.gid, HelperRemove, filepath.Base(b.dir), nil, nil); err != nil {
 			e.cfg.Log.Warn("a launch directory was not removed", "error", ioClass(err))
 		}
 
@@ -2435,7 +2438,7 @@ func (e *Engine) sweep(ctx context.Context) error {
 		keep = filepath.Base(e.pending.dir)
 	}
 
-	return e.runHelper(ctx, e.browser.uid, e.browser.gid, HelperSweep, keep, nil, io.Discard)
+	return e.runHelper(ctx, e.browser.uid, e.browser.gid, HelperSweep, keep, nil, nil)
 }
 
 // reclaim removes what an earlier engine left in the state directory, none of which

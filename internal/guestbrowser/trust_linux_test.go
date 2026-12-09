@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -388,7 +389,10 @@ func TestMain(m *testing.M) {
 	// starts a process of its own and exits, as a helper that left one would.
 	if len(os.Args) == 5 && os.Args[1] == asHelper {
 		if os.Args[3] == "leave" {
-			_ = exec.Command("/bin/sh", "-c", "setsid sleep 1000 </dev/null >/dev/null 2>&1 &").Run() //nolint:noctx,errcheck // the helper's own short life; what it left is the point
+			// WHAT IT LEAVES HOLDS ITS STANDARD OUTPUT, so a wait for that pipe's end never ends.
+			leave := exec.Command("/bin/sh", "-c", "setsid sleep 1000 </dev/null 2>/dev/null &") //nolint:noctx // the helper's own short life
+			leave.Stdout = os.Stdout
+			_ = leave.Run() //nolint:errcheck // what it left is the point
 
 			os.Exit(0)
 		}
@@ -520,5 +524,75 @@ func TestAMicroVMEngineReadsNoPortFile(t *testing.T) {
 
 	if b.port != 0 {
 		t.Errorf("its port is %d", b.port)
+	}
+}
+
+// A HELPER'S EXIT SAYS A PACK'S REFUSAL ONLY FOR A RESTORE: 3 and 4 from a restore are its pack
+// invalid and too large; from anything else, and a helper killed, are could-not-tell; and a
+// helper that cannot run at all is could-not-tell, never the pack's.
+func TestAHelpersExitSaysAPacksRefusalOnlyForARestore(t *testing.T) {
+	t.Parallel()
+
+	exit := func(script string) error {
+		return exec.CommandContext(t.Context(), "/bin/sh", "-c", script).Run()
+	}
+
+	for _, c := range []struct {
+		op, script string
+		want       error
+	}{
+		{HelperRestore, "exit 3", ErrPackInvalid},
+		{HelperRestore, "exit 4", ErrPackTooLarge},
+		{HelperRestore, "exit 1", ErrInternal},
+		{HelperRestore, "kill -9 $$", ErrInternal},
+		{HelperMake, "exit 3", ErrInternal},
+		{HelperPack, "exit 4", ErrInternal},
+	} {
+		if got := helperErr(c.op, exit(c.script)); !errors.Is(got, c.want) {
+			t.Errorf("%s, %q: %v, want %v", c.op, c.script, got, c.want)
+		}
+	}
+
+	for op, want := range map[string]int{HelperRestore: helperExitTooLarge, HelperMake: helperExitFailed} {
+		if got := HelperExitCode(op, ErrPackTooLarge); got != want {
+			t.Errorf("%s's exit for a pack too large: %d, want %d", op, got, want)
+		}
+	}
+
+	e := NewEngine(Config{Launches: t.TempDir()})
+	if err := e.runHelper(t.Context(), testAccount, testAccount, HelperRestore, "launch-1", nil, nil); !errors.Is(packErr(err), ErrInternal) {
+		t.Errorf("a helper that cannot run: %v, want could-not-tell", err)
+	}
+}
+
+// A SPOOLED PACK IS THE ENGINE'S, HANDED READ-ONLY AND NAMED NOWHERE: received whole, opened
+// read-only, its name gone.
+func TestASpooledPackIsHandedReadOnlyAndNamedNowhere(t *testing.T) {
+	t.Parallel()
+
+	launch, err := newLaunch()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := NewEngine(Config{State: t.TempDir(), Launches: t.TempDir()})
+
+	f, err := e.spool(&browser{launch: launch}, strings.NewReader("a pack"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	if _, err := f.WriteString("x"); err == nil {
+		t.Error("the spooled pack was writable")
+	}
+
+	if got, err := io.ReadAll(f); err != nil || string(got) != "a pack" {
+		t.Errorf("the spooled pack: %q, %v", got, err)
+	}
+
+	if entries, err := os.ReadDir(e.cfg.State); err != nil || len(entries) != 0 {
+		t.Errorf("the spooled pack is named: %v, %v", entries, err)
 	}
 }
