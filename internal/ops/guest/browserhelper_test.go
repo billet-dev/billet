@@ -37,6 +37,18 @@ func TestTheBrowserHelperCommandDoesItsOperationAndSaysARefusalByItsStatus(t *te
 		t.Errorf("a restore of what is no pack: %v, exit %d, want 3", err, got)
 	}
 
+	// A PROFILE THE PACK REFUSES, a file linked twice, exits 3 too.
+	preferences := filepath.Join(dir, "launch-1", "profile", "Default", "Preferences")
+	if err := os.MkdirAll(filepath.Dir(preferences), 0o700); err != nil || os.WriteFile(preferences, []byte("x"), 0o600) != nil ||
+		os.Link(preferences, filepath.Join(filepath.Dir(preferences), "Cookies")) != nil {
+		t.Fatal(err)
+	}
+
+	err = browser(t.Context(), env, []string{"helper", dir, "pack", "launch-1"})
+	if got := cli.ExitStatus(err); got != 3 {
+		t.Errorf("a pack of a profile with a file linked twice: %v, exit %d, want 3", err, got)
+	}
+
 	if err := browser(t.Context(), env, []string{"helper", dir, "make"}); err == nil {
 		t.Error("a helper call missing its name was run")
 	}

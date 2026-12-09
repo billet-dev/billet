@@ -94,14 +94,14 @@ func (e *Engine) runHelper(ctx context.Context, uid, gid uint32, op, name string
 	return helperErr(op, runErr)
 }
 
-// helperErr is what a proved helper's run of op answered: nil, a restore's refusal of its pack,
-// or could-not-tell.
+// helperErr is what a proved helper's run of op answered: nil, a restore's refusal of its pack or
+// a pack's refusal of its profile, or could-not-tell.
 func helperErr(op string, err error) error {
 	if err == nil {
 		return nil
 	}
 
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok && op == HelperRestore {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && (op == HelperRestore || op == HelperPack) {
 		switch exit.ExitCode() {
 		case helperExitTooLarge:
 			return ErrPackTooLarge

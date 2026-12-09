@@ -31,7 +31,9 @@ type Config struct {
 	Launches string
 	// BrowserDir is the browser account's own directory in a MicroVM, which its agent made the
 	// account's alone (0700): every launch's profile, home and display cookie are made there, by
-	// the helper, since the engine can neither enter it nor give a file away to the account.
+	// the helper, since the engine can neither enter it nor give a file away to the account. It
+	// holds launches and nothing else, and is emptied at every start but of a launch kept: never
+	// the account's home, nor a directory the agent or the image fills.
 	BrowserDir string
 	// Helper is the command the engine runs, as the browser account, for that file work, its
 	// operation and the launch's name appended: the engine's own binary's helper command

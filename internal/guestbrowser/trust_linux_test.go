@@ -546,14 +546,17 @@ func TestAHelpersExitSaysAPacksRefusalOnlyForARestore(t *testing.T) {
 		{HelperRestore, "exit 1", ErrInternal},
 		{HelperRestore, "kill -9 $$", ErrInternal},
 		{HelperMake, "exit 3", ErrInternal},
-		{HelperPack, "exit 4", ErrInternal},
+		{HelperPack, "exit 4", ErrPackTooLarge},
+		{HelperPack, "exit 3", ErrPackInvalid},
+		{HelperPack, "exit 1", ErrInternal},
+		{HelperRemove, "exit 4", ErrInternal},
 	} {
 		if got := helperErr(c.op, exit(c.script)); !errors.Is(got, c.want) {
 			t.Errorf("%s, %q: %v, want %v", c.op, c.script, got, c.want)
 		}
 	}
 
-	for op, want := range map[string]int{HelperRestore: helperExitTooLarge, HelperMake: helperExitFailed} {
+	for op, want := range map[string]int{HelperRestore: helperExitTooLarge, HelperPack: helperExitTooLarge, HelperMake: helperExitFailed} {
 		if got := HelperExitCode(op, ErrPackTooLarge); got != want {
 			t.Errorf("%s's exit for a pack too large: %d, want %d", op, got, want)
 		}

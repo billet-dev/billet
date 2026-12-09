@@ -167,6 +167,21 @@ func TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved(t *testing.T) {
 		t.Errorf("the saved profile: %q, %v", got, err)
 	}
 
+	// A PROFILE THE PACK REFUSES (a file linked twice) IS REFUSED AS INVALID, not could-not-tell,
+	// so its node keeps nothing and its stop ends.
+	linked := filepath.Join(b.profile, "Default", "Cookies")
+	if err := os.Link(restored, linked); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.save(t.Context(), b); !errors.Is(err, ErrPackInvalid) {
+		t.Errorf("a profile with a file linked twice: %v, want ErrPackInvalid", err)
+	}
+
+	if err := os.Remove(linked); err != nil {
+		t.Fatal(err)
+	}
+
 	// THE DISPLAY'S COOKIE, written as the browser account in the launch's tree.
 	xauth := filepath.Join(b.dir, "Xauthority")
 	if err := e.writeCookie(t.Context(), b, xauth, []byte("cookie"),
@@ -238,8 +253,9 @@ func TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved(t *testing.T) {
 		return nil
 	}
 
-	if err := e.runHelper(t.Context(), testAccount, testAccount, HelperMake, "launch-9", nil, io.Discard); !errors.Is(err, errHelperUnproved) {
-		t.Errorf("beside another process of the account: %v, want errHelperUnproved", err)
+	if err := e.runHelper(t.Context(), testAccount, testAccount, HelperMake, "launch-9", nil, io.Discard); !errors.Is(err, errHelperUnproved) ||
+		!errors.Is(packErr(err), ErrInternal) {
+		t.Errorf("beside another process of the account: %v, want errHelperUnproved, could-not-tell", err)
 	}
 
 	_ = other.Process.Kill() //nolint:errcheck // one already gone has nothing to kill
@@ -255,8 +271,9 @@ func TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved(t *testing.T) {
 	var out bytes.Buffer
 
 	start := time.Now()
-	if err := e.runHelper(t.Context(), testAccount, testAccount, "leave", "launch-1", nil, &out); !errors.Is(err, errHelperUnproved) {
-		t.Errorf("a helper that left a process: %v, want errHelperUnproved", err)
+	if err := e.runHelper(t.Context(), testAccount, testAccount, "leave", "launch-1", nil, &out); !errors.Is(err, errHelperUnproved) ||
+		!errors.Is(packErr(err), ErrInternal) {
+		t.Errorf("a helper that left a process: %v, want errHelperUnproved, could-not-tell", err)
 	}
 
 	if took := time.Since(start); took > 30*time.Second {

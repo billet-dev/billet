@@ -161,8 +161,8 @@ func sweepLaunches(root *os.Root, keep string) error {
 	return first
 }
 
-// The helper's exit statuses: what a restore's pack was refused as, so its engine answers its
-// node as the Firecracker engine does; any other failure is 1.
+// The helper's exit statuses: what a restore's pack, or a profile it packs, was refused as, so its
+// engine answers its node as the Firecracker engine does; any other failure is 1.
 const (
 	helperExitFailed   = 1
 	helperExitInvalid  = 3
@@ -174,6 +174,17 @@ func HelperExitCode(op string, err error) int {
 	switch {
 	case err == nil:
 		return 0
+	case op == HelperPack:
+		// A PROFILE PACK REFUSES, by its own bounds or a file it may not carry, says so;
+		// anything else (a profile it could not open, a pipe its engine closed) is its own.
+		switch {
+		case errors.Is(err, ErrPackTooLarge):
+			return helperExitTooLarge
+		case errors.Is(err, ErrPackInvalid):
+			return helperExitInvalid
+		default:
+			return helperExitFailed
+		}
 	case op != HelperRestore:
 		return helperExitFailed
 	}
