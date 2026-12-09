@@ -35,34 +35,40 @@ const h = 120;
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// bucketWords is a moment of a window, in the browser's time, as its window's length says it: a
-// time of a day, a day and time of a week, a date and time of a month. ALWAYS WITH ITS TIME: a
-// window's stretches run from when the control plane read it, never from a clock's boundary, so
-// a month's stretch is a day from that time, and a date alone would name a day it is mostly not.
-export function bucketWords(start: string, window: string): string {
+// bucketWords is a moment of a window, in the browser's time, with its day and date whatever the
+// window's length, so a reader never has to work out which Thursday a stretch was on. ALWAYS
+// WITH ITS TIME: a window's stretches run from when the control plane read it, never from a
+// clock's boundary, so a date alone would name a day a stretch is mostly not.
+export function bucketWords(start: string, _window?: string): string {
   const t = new Date(start);
   if (Number.isNaN(t.getTime())) {
     return start;
   }
-  const hh = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
-  switch (window) {
-    case "24h":
-      return hh;
-    case "7d":
-      return `${weekdays[t.getDay()]} ${hh}`;
-    default:
-      return `${months[t.getMonth()]} ${t.getDate()} ${hh}`;
-  }
+
+  return `${dayWords(t)} ${timeWords(t)}`;
 }
 
-// stretchWords is a stretch from its start to its end, as bucketWords says each.
-export function stretchWords(start: string, millis: number, window: string): string {
+function dayWords(t: Date): string {
+  return `${weekdays[t.getDay()]} ${months[t.getMonth()]} ${t.getDate()}`;
+}
+
+function timeWords(t: Date): string {
+  return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+}
+
+// stretchWords is a stretch from its start to its end, its date said once where both are on one
+// day.
+export function stretchWords(start: string, millis: number, window?: string): string {
   const t = new Date(start);
   if (Number.isNaN(t.getTime())) {
     return start;
   }
+  const end = new Date(t.getTime() + millis);
+  if (dayWords(end) === dayWords(t)) {
+    return `${bucketWords(start, window)} – ${timeWords(end)}`;
+  }
 
-  return `${bucketWords(start, window)} – ${bucketWords(new Date(t.getTime() + millis).toISOString(), window)}`;
+  return `${bucketWords(start, window)} – ${bucketWords(end.toISOString(), window)}`;
 }
 
 // failedShare is the failed jobs' share of those GitHub gave a result of succeeded, failed or
