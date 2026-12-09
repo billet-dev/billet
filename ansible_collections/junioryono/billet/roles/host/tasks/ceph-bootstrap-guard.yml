@@ -21,9 +21,13 @@
 #
 # LVM'S DEVICES FILE IS SET ASIDE for this one reading: on a reinstalled host a devices
 # file made since lists none of the surviving drives, and lvs would then answer that there
-# are no volumes at all. The role's own global_filter still keeps the scan off mapped RBD
-# and NBD devices (lvm-rbd-filter.yml), --readonly takes no lock, and --foreign lists a
-# volume group an earlier install stamped with a system id this one does not have.
+# are no volumes at all. It is set aside by --devicesfile "", which reads every device and
+# leaves the file in place, never by turning use_devicesfile off, which retires the file
+# LVM's configuration names to <name>-unused.<date> (lvm2 2.03.31, 2026-12-09; an LV on a
+# PV the file did not list was listed by it on 2.03.16 and 2.03.31). The role's own
+# global_filter still keeps the scan off mapped RBD and NBD devices (lvm-rbd-filter.yml),
+# --readonly takes no lock, and --foreign lists a volume group an earlier install stamped
+# with a system id this one does not have.
 - name: Read every block device's filesystem label before bootstrapping Ceph
   ansible.builtin.command:
     argv: ["{{ billet_ceph_guard_lsblk }}", --noheadings, --raw, --output, "NAME,FSTYPE"]
@@ -42,8 +46,8 @@
       - --noheadings
       - --separator
       - "|"
-      - --config
-      - "devices { use_devicesfile = 0 }"
+      - --devicesfile
+      - ""
       - --options
       - vg_name,lv_name,lv_tags
   register: billet_ceph_guard_volumes
