@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0   # the history a host's recorded inventory is judged against
-      - uses: billet-dev/billet/actions/converge-fleet@main
+      - uses: billet-dev/billet/actions/converge-fleet@v0.66.0
         with:
           mode: check
           inventory: fleet/inventory.yml
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0   # the history a host's recorded inventory is judged against
-      - uses: billet-dev/billet/actions/converge-fleet@main
+      - uses: billet-dev/billet/actions/converge-fleet@v0.66.0
         with:
           mode: converge
           inventory: fleet/inventory.yml
