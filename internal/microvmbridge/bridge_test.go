@@ -818,7 +818,7 @@ func TestAHelloNotReadGetsNoCode(t *testing.T) {
 		ended, cancel := context.WithCancel(r.Context())
 		cancel()
 
-		_, code := b.hello(ended, conn)
+		_, code := b.hello(ended, conn, func() {})
 		codes <- code
 	}))
 	t.Cleanup(srv.Close)

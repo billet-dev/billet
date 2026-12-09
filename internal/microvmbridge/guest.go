@@ -94,7 +94,7 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// net/http never closes a connection it handed over.
 	var conn *websocket.Conn
 
-	admitted := false
+	admitted, released := false, false
 
 	defer func() {
 		if !admitted {
@@ -102,7 +102,9 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				conn.Drop()
 			}
 
-			b.unpend()
+			if !released {
+				b.unpend()
+			}
 		}
 
 		b.done(key)
@@ -113,7 +115,14 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	class, code := b.hello(ctx, conn)
+	// ITS PLACE IS GIVEN BACK BEFORE ITS WELCOME IS WRITTEN, so a node that read its welcome
+	// finds the place free for its next connection (a dial right after one was refused 503,
+	// 84 runs in 6000 on one CPU, 2026-12-09).
+	class, code := b.hello(ctx, conn, func() {
+		b.unpend()
+
+		released = true
+	})
 	if code != 0 {
 		conn.CloseBy(code, "", time.Now().Add(refuseClose))
 
@@ -168,11 +177,10 @@ func (b *Bridge) done(key *int) {
 	b.wg.Done()
 }
 
-// admit gives a session's place back and makes it its class's live one, closing the one it
-// replaces once the lock is let go.
+// admit makes a session, whose place was given back before its welcome, its class's live one,
+// closing the one it replaces once the lock is let go.
 func (b *Bridge) admit(session *mux.Session, class Class) {
 	b.mu.Lock()
-	b.pending--
 	old := b.live[class]
 	b.live[class] = session
 	b.mu.Unlock()
@@ -193,11 +201,11 @@ func (b *Bridge) forget(class Class, session *mux.Session) {
 }
 
 // hello reads and judges a connection's hello and answers its welcome, within the hello's
-// wait: the class it was admitted as, the code to close it with for a hello read whole and
+// wait, calling release just before it writes the welcome: the class it was admitted as, the code to close it with for a hello read whole and
 // judged, or neither, for a hello not read (a text message among them, which no node
 // sends) or a welcome not written, which closes with no code: the node takes that as
 // could-not-tell, never as a refusal.
-func (b *Bridge) hello(ctx context.Context, conn *websocket.Conn) (Class, int) {
+func (b *Bridge) hello(ctx context.Context, conn *websocket.Conn, release func()) (Class, int) {
 	ctx, cancel := context.WithTimeout(ctx, b.opts.helloWait())
 	defer cancel()
 
@@ -219,6 +227,8 @@ func (b *Bridge) hello(ctx context.Context, conn *websocket.Conn) (Class, int) {
 	if subtle.ConstantTimeCompare(sum[:], b.digest[:]) != 1 {
 		return 0, CloseRefused
 	}
+
+	release()
 
 	if err := conn.WriteMessage(ctx, []byte{welcome}); err != nil {
 		return 0, 0
