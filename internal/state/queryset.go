@@ -572,8 +572,8 @@ type WriteOps interface {
 	MarkLeaseDeregistered(ctx context.Context, id string) error
 	MarkLeaseFailure(ctx context.Context, arg ledgerdb.MarkLeaseFailureParams) error
 	MarkNodeDraining(ctx context.Context, arg ledgerdb.MarkNodeDrainingParams) (int64, error)
-	CordonNode(ctx context.Context, arg ledgerdb.CordonNodeParams) (int64, error)
-	UncordonNode(ctx context.Context, name string) (int64, error)
+	CordonNode(ctx context.Context, arg ledgerdb.CordonNodeParams) (ledgerdb.CordonNodeRow, error)
+	UncordonNode(ctx context.Context, arg ledgerdb.UncordonNodeParams) (int64, error)
 	RecordCordonClearanceRun(ctx context.Context, arg ledgerdb.RecordCordonClearanceRunParams) (int64, error)
 	EndCordonClearanceRun(ctx context.Context, name string) error
 	MarkNodeNotLive(ctx context.Context, arg ledgerdb.MarkNodeNotLiveParams) error
@@ -759,6 +759,8 @@ type WriteOps interface {
 	SetWorkspaceSecretsRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceSecretsRefusalParams) (int64, error)
 	SetWorkspaceHomePersistRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceHomePersistRefusalParams) (int64, error)
 	SetWorkspaceRemovalRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceRemovalRefusalParams) (int64, error)
+	SetWorkspaceStartWaiting(ctx context.Context, arg ledgerdb.SetWorkspaceStartWaitingParams) (int64, error)
+	ClearWorkspaceStartWaiting(ctx context.Context, id string) (int64, error)
 	SetWorkspaceSuspendHolders(ctx context.Context, arg ledgerdb.SetWorkspaceSuspendHoldersParams) (int64, error)
 	RecoverWorkspace(ctx context.Context, arg ledgerdb.RecoverWorkspaceParams) (int64, error)
 	SetWorkspaceGenerationEndedHolders(ctx context.Context, arg ledgerdb.SetWorkspaceGenerationEndedHoldersParams) (int64, error)

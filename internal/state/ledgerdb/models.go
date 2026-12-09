@@ -590,6 +590,8 @@ type Workspace struct {
 	SuspendHolders      string
 	SuspendEndedHolders string
 	RecoveredAt         string
+	StartWaiting        string
+	StartWaitingSince   string
 }
 
 type WorkspaceCompute struct {

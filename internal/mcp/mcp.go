@@ -1,5 +1,5 @@
 // Package mcp is the control plane's MCP endpoint (ADR-017, #517): the tools an
-// agent uses to list, create, fork, inspect, suspend, resume and remove its
+// agent uses to list, create, fork, inspect, suspend, resume, recover and remove its
 // person's own workspaces, served at /mcp behind the edge.
 //
 // THE ONLY IMPORTER OF THE MCP SDK (github.com/modelcontextprotocol/go-sdk),
@@ -30,9 +30,9 @@ const maxBody = 64 << 10
 // instructions is what a client is told the server is for.
 const instructions = "These tools act on your own billet workspaces: long-lived VMs, each holding a checkout of " +
 	"one repository with its application running. A workspace is created from a golden snapshot of its " +
-	"repository, and only you may see or change yours. Creating, forking and resuming a workspace each " +
-	"check with GitHub that you may write to its repository. Suspending and removing happen only when you " +
-	"ask; the control plane carries a request out and get_workspace says where it got."
+	"repository, and only you may see or change yours. Creating, forking, resuming and recovering a workspace " +
+	"each check with GitHub that you may write to its repository. Suspending, recovering and removing happen " +
+	"only when you ask; the control plane carries a request out and get_workspace says where it got."
 
 // Handler is the MCP endpoint over ops, for the edge to serve behind its
 // authentication. version names this billet to a client.
@@ -240,6 +240,26 @@ func tools(ops *api.WorkspaceOps) []tool {
 				IdempotentHint: true, OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in idArgs) (api.WorkspaceResponse, *api.Refusal) {
 				return ops.Resume(ctx, g, in.ID)
+			}),
+		add(sdk.Tool{Name: "recover_workspace", Description: "Start again one of your workspaces that needs " +
+			"recovery (get_workspace's recovery says why: a suspension that can never resume or was not proved " +
+			"undone, or a VM that ended), from a current golden on its old checkout, checked with GitHub as a " +
+			"resume is. Its memory, its system disk (a database's changes among them) and its suspensions are " +
+			"given up for good; its checkout and your home are kept. Its agent starts again on its conversation " +
+			"where your home kept it settled, otherwise on a new one, which get_workspace names, and never with a " +
+			"scheduled run's prompt; from the deployment's base golden its repository's setup is not run again. It " +
+			"needs acknowledge_loss, which only the person whose workspace it is should give, and is refused for a " +
+			"workspace that does not need recovery.",
+			Annotations: &sdk.ToolAnnotations{Title: "Recover a workspace", DestructiveHint: boolPtr(true),
+				IdempotentHint: true, OpenWorldHint: boolPtr(false)}},
+			func(ctx context.Context, g *webauth.Grant, in recoverArgs) (api.WorkspaceResponse, *api.Refusal) {
+				// ALWAYS ACKNOWLEDGED THROUGH MCP, whatever client the token was minted to: billet's command
+				// line can mint one for /mcp, which the API would take as its owner's own hand.
+				if !in.Ack {
+					return api.WorkspaceResponse{}, refuseRecoverUnacknowledged
+				}
+
+				return ops.Recover(ctx, g, in.ID, api.RecoverWorkspaceRequest{AcknowledgeLoss: true})
 			}),
 		add(sdk.Tool{Name: "remove_workspace", Description: "Ask to remove one of your workspaces for good: its VM is " +
 			"stopped and its checkout discarded, and the workspace's state and storage say how its removal ended. " +

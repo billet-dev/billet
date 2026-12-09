@@ -707,7 +707,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up */
+        /** Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up; acknowledge_loss is required of every client but billet's own */
         post: operations["recoverWorkspace"];
         delete?: never;
         options?: never;
@@ -1762,6 +1762,11 @@ export interface components {
             port: number;
             url: string;
         };
+        /** @description RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770). */
+        "apiwire.RecoverWorkspaceRequest": {
+            /** @description AcknowledgeLoss is the owner's acknowledgement that a recovery gives up the workspace's memory, its system disk and its suspensions for good, required of every client but the owner's own hand (billet's command line and a session): a connector's call may be an agent's, reading what someone else wrote. */
+            acknowledge_loss?: boolean;
+        };
         /** @description RepositoryGoldenRequest is what a workspace restored from the deployment's base golden says of its repository's request for a first golden: the open one, else the newest, by its id, state and when it was asked; or, with none, that one may be asked. Never who asked. */
         "apiwire.RepositoryGoldenRequest": {
             id?: string;
@@ -2022,7 +2027,7 @@ export interface components {
             previews: components["schemas"]["apiwire.PreviewURL"][];
             /** @description RecoveredAt is when its last recovery was begun (#1688), empty for one never recovered: one started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up, and, restored from the base golden, its repository's setup not run over the checkout it kept. */
             recovered_at?: string;
-            /** @description Recovery says why a workspace needs recovery, which only an operator gives it. */
+            /** @description Recovery says why a workspace needs recovery, which its owner's or an operator's recovery, or a removal, ends. */
             recovery: string;
             /** @description Ref is the ref its checkout was asked to be cloned at, empty for the repository's default branch; Clone is what became of that clone (pending, cloned or refused, empty when none was asked, as for a fork), and CloneRefusal why a refused one was, labelled where it is the guest's word (#1150). */
             ref: string;
@@ -2044,6 +2049,10 @@ export interface components {
             setup?: components["schemas"]["apiwire.SetupState"] | null;
             /** @description Shares is who its owner shares it with, shown to its owner alone; a person it is shared with sees only their own Role. */
             shares?: components["schemas"]["apiwire.WorkspaceShare"][] | null;
+            /** @description StartWaiting is what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is resuming now. */
+            start_waiting?: string;
+            /** @description StartWaitingSince is when its host began not attempting the resume StartWaiting names. */
+            start_waiting_since?: string;
             /** @description State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed. */
             state: string;
             /** @description Storage says what a destroyed workspace's checkout was settled on: discarded, none ever made, or the discard not performed because its store was acknowledged lost; empty for one not destroyed, or destroyed before it was recorded. */
@@ -7157,9 +7166,13 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["apiwire.RecoverWorkspaceRequest"];
+            };
+        };
         responses: {
-            /** @description Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up */
+            /** @description Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up; acknowledge_loss is required of every client but billet's own */
             202: {
                 headers: {
                     [name: string]: unknown;
