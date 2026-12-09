@@ -87,6 +87,11 @@ type startRun struct {
 // has lasted startWaitSaid, it is said once, as a warning and on its workspace, which its show reads
 // (#1687's follow-up). Only a resume: a create, a fork, a build and a browser session are asked
 // again every pass as before, since each has a window of its own to start in or none at all.
+// startWaitingWords is what a waiting resume's workspace is told: billet's words, never its host's,
+// which can name the host.
+const startWaitingWords = "its host has not taken it, which happens while the host has no room for its " +
+	"scratch or takes no work; it is asked again, less often, and never given up"
+
 const (
 	startRetryFirst = 5 * time.Second
 	startRetryMax   = 5 * time.Minute
@@ -157,7 +162,8 @@ func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute,
 	c.log.Warn("a resume its host keeps not attempting has waited past its threshold; it is asked again, less "+
 		"often", "compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next, "reason", why)
 
-	if err := c.ledger.NoteStartWaiting(ctx, cmp.WorkspaceID, cmp.ID, why, since); err != nil {
+	// THE OWNER IS TOLD WHY, NEVER WHICH HOST: the host's words are the log's, above.
+	if err := c.ledger.NoteStartWaiting(ctx, cmp.WorkspaceID, cmp.ID, startWaitingWords, since); err != nil {
 		c.log.Warn("could not record a waiting start on its workspace; it is said again at the next answer",
 			"workspace", cmp.WorkspaceID, "compute", cmp.ID, "error", err)
 

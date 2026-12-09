@@ -2080,9 +2080,11 @@ func (q *Queries) SetWorkspaceSecretsRefusal(ctx context.Context, arg SetWorkspa
 }
 
 const setWorkspaceStartWaiting = `-- name: SetWorkspaceStartWaiting :execrows
-UPDATE workspaces SET start_waiting = $1, start_waiting_since = $2
+UPDATE workspaces SET start_waiting = $1,
+       start_waiting_since = CASE WHEN start_waiting_since = '' THEN $2
+                                  ELSE start_waiting_since END
  WHERE id = $3 AND current_compute = $4 AND state = 'resuming'
-   AND (start_waiting <> $1 OR start_waiting_since <> $2)
+   AND (start_waiting <> $1 OR start_waiting_since = '')
 `
 
 type SetWorkspaceStartWaitingParams struct {
@@ -2095,6 +2097,8 @@ type SetWorkspaceStartWaitingParams struct {
 // Why a resume its host keeps not attempting waits, and since when, for the workspace's current
 // compute while it resumes (#1687's follow-up). An observation, which decides no transition, so it
 // does not move the epoch.
+// A note already there keeps its time: a restarted controller or node begins its run again, and the
+// resume has waited since the first.
 func (q *Queries) SetWorkspaceStartWaiting(ctx context.Context, arg SetWorkspaceStartWaitingParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setWorkspaceStartWaiting,
 		arg.StartWaiting,

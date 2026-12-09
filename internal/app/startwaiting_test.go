@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,17 +55,27 @@ func TestAResumeNotAttemptedIsAskedAgainLessOften(t *testing.T) {
 	t.Parallel()
 
 	clock := newTestClock()
-	ctl, a, wire := controllerOver(t, workspacectl.WithClock(clock.now))
+	keys := &countingGenerationKeys{}
+	ctl, a, wire := controllerOver(t, workspacectl.WithClock(clock.now), workspacectl.WithGenerationKeys(keys))
 	resumeRefused(t, ctl, a, wire)
 
+	// A HELD PASS PREPARES NOTHING FOR THE RESUME IT HOLDS: its generation key is asked once an ask,
+	// never on a pass that sends none.
 	pass := func() int {
 		t.Helper()
+
+		before, keysBefore := wire.count(nodeapi.CommandWorkspaceResume), keys.resumes()
 
 		if err := ctl.Pass(context.WithoutCancel(t.Context())); err != nil {
 			t.Logf("the pass reported: %v", err)
 		}
 
-		return wire.count(nodeapi.CommandWorkspaceResume)
+		after := wire.count(nodeapi.CommandWorkspaceResume)
+		if asked := keys.resumes() - keysBefore; asked != after-before {
+			t.Errorf("a pass that sent %d resumes asked %d generation keys, want one for each", after-before, asked)
+		}
+
+		return after
 	}
 
 	if n := pass(); n != 1 {
@@ -175,8 +186,8 @@ func TestAResumeWaitingPastItsThresholdIsSaidOnItsWorkspace(t *testing.T) {
 	}
 
 	got, err = a.Workspace(ctx, ws.ID)
-	if err != nil || got.State != workspace.StateResuming || !strings.Contains(got.StartWaiting, "no node process") ||
-		got.StartWaitingSince == "" {
+	if err != nil || got.State != workspace.StateResuming || !strings.Contains(got.StartWaiting, "has not taken it") ||
+		strings.Contains(got.StartWaiting, "no node process") || got.StartWaitingSince == "" {
 		t.Fatalf("a resume waiting past its threshold is %s, waiting %q since %q (%v); want said on its workspace",
 			got.State, got.StartWaiting, got.StartWaitingSince, err)
 	}
@@ -204,9 +215,10 @@ func TestAResumeWaitingPastItsThresholdIsSaidOnItsWorkspace(t *testing.T) {
 	}
 }
 
-// A WAITING RESUME'S NOTE IS NOT A LATER START'S (#1687's follow-up): a recovery begun after it waits
-// on nothing, and a workspace no longer resuming shows nothing whatever was recorded.
-func TestAWaitingResumesNoteIsNotALaterStarts(t *testing.T) {
+// A WAITING RESUME'S NOTE IS ITS OWN COMPUTE'S AND SHOWN ONLY WHILE IT RESUMES (#1687's follow-up):
+// a note for another compute records nothing, a workspace no longer resuming shows nothing whatever
+// was recorded, the first time is kept, and its words are billet's, never its host's.
+func TestAWaitingResumesNoteIsItsOwnComputesAlone(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -220,13 +232,30 @@ func TestAWaitingResumesNoteIsNotALaterStarts(t *testing.T) {
 		t.Fatalf("the workspace is %s (%v), want resuming", got.State, err)
 	}
 
-	if err := a.NoteStartWaiting(ctx, ws.ID, got.CurrentCompute, "", time.Now()); err != nil {
+	first := time.Now().Add(-time.Hour)
+
+	if err := a.NoteStartWaiting(ctx, ws.ID, got.CurrentCompute, "", first); err != nil {
 		t.Fatalf("NoteStartWaiting: %v", err)
 	}
 
 	noted, err := a.Workspace(ctx, ws.ID)
 	if err != nil || noted.StartWaiting != "its host gave no reason" {
 		t.Fatalf("a note with no reason recorded %q (%v), want said so", noted.StartWaiting, err)
+	}
+
+	// A LATER NOTE FOR THE SAME RESUME KEEPS THE FIRST TIME.
+	if err := a.NoteStartWaiting(ctx, ws.ID, got.CurrentCompute, "later", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if later, _ := a.Workspace(ctx, ws.ID); later.StartWaiting != "later" || later.StartWaitingSince != noted.StartWaitingSince {
+		t.Errorf("a later note recorded %q since %q, want its words since the first %q", later.StartWaiting,
+			later.StartWaitingSince, noted.StartWaitingSince)
+	}
+
+	noted, err = a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	// SHOWN ONLY WHILE RESUMING.
@@ -245,4 +274,30 @@ func TestAWaitingResumesNoteIsNotALaterStarts(t *testing.T) {
 	if again, _ := a.Workspace(ctx, ws.ID); again.StartWaiting != noted.StartWaiting {
 		t.Errorf("a note for another compute replaced it with %q", again.StartWaiting)
 	}
+}
+
+// countingGenerationKeys is fixedGenerationKeys, counting the keys asked for a resume.
+type countingGenerationKeys struct {
+	fixedGenerationKeys
+
+	mu     sync.Mutex
+	resume int
+}
+
+func (k *countingGenerationKeys) GenerationKey(ctx context.Context, workspaceID string, create bool,
+) (string, *nodeapi.Credential, error) {
+	if !create {
+		k.mu.Lock()
+		k.resume++
+		k.mu.Unlock()
+	}
+
+	return k.fixedGenerationKeys.GenerationKey(ctx, workspaceID, create)
+}
+
+func (k *countingGenerationKeys) resumes() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	return k.resume
 }
