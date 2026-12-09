@@ -37,9 +37,166 @@ var deniedSyscalls = []uintptr{
 }
 
 // keepable are the capabilities a narrowed process may keep: none that undoes the narrowing
-// (CAP_SETUID back to root's account, CAP_SETGID to its group, CAP_SETPCAP, CAP_SYS_ADMIN,
-// CAP_SYS_MODULE, CAP_SYS_RAWIO and the rest).
+// (CAP_SETPCAP, CAP_SYS_ADMIN, CAP_SYS_MODULE, CAP_SYS_RAWIO, CAP_CHOWN, CAP_FOWNER and the
+// rest).
 var keepable = []uintptr{unix.CAP_NET_BIND_SERVICE}
+
+// keepableToSwitch are what a process narrowed with a Switch may keep, and all it may: to
+// become the one account it switches to (the browser engine starting Chrome as billet-browser,
+// ADR-057), and to end that account's processes. Only in a user namespace of its own that maps
+// those two accounts and nothing else (NamespacedAttr), which NarrowAndExec checks: held over
+// the initial namespace, CAP_SETUID and CAP_SETGID also write a child namespace's maps to any id,
+// root's group among them, which no filter of a call's arguments can see, and CAP_KILL reaches
+// root's processes. In the namespace the kernel bounds all three to the two accounts, and the
+// filter's rule on every call that sets an id stays as a second wall.
+var keepableToSwitch = []uintptr{unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL}
+
+// namespacedAmbient are the capabilities NamespacedAttr carries across the exec into the
+// namespace, for NarrowAndExec to narrow from: CAP_SETPCAP for the bounding set and the
+// securebits, and keepableToSwitch.
+var namespacedAmbient = []uintptr{unix.CAP_SETPCAP, unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL}
+
+// NamespacedAttr is how the root agent starts a process that NarrowAndExec narrows with a
+// Switch (the browser engine): in a new user namespace mapping self's and to's accounts and
+// groups to themselves and nothing else, setgroups allowed within them, as self's account with
+// no groups, in a session of its own (so it cannot even continue the agent's processes, which a
+// process of the agent's session may whatever its account), holding namespacedAmbient over
+// that namespace alone, and killed when the thread
+// that started it ends.
+func NamespacedAttr(self, to Account) (*syscall.SysProcAttr, error) {
+	unset := uint32(math.MaxUint32)
+
+	for _, id := range []uint32{self.UID, self.GID, to.UID, to.GID} {
+		if id == 0 || id == unset {
+			return nil, fmt.Errorf("%w: account or group %d", ErrNarrowRefused, id)
+		}
+	}
+
+	if self.UID == to.UID || self.GID == to.GID {
+		return nil, fmt.Errorf("%w: the switch is the process's own account or group", ErrNarrowRefused)
+	}
+
+	if err := refuseOverflow(self, to); err != nil {
+		return nil, err
+	}
+
+	return &syscall.SysProcAttr{
+		Cloneflags: unix.CLONE_NEWUSER,
+		UidMappings: []syscall.SysProcIDMap{
+			{ContainerID: int(self.UID), HostID: int(self.UID), Size: 1},
+			{ContainerID: int(to.UID), HostID: int(to.UID), Size: 1},
+		},
+		GidMappings: []syscall.SysProcIDMap{
+			{ContainerID: int(self.GID), HostID: int(self.GID), Size: 1},
+			{ContainerID: int(to.GID), HostID: int(to.GID), Size: 1},
+		},
+		GidMappingsEnableSetgroups: true,
+		Credential:                 &syscall.Credential{Uid: self.UID, Gid: self.GID, Groups: []uint32{}},
+		AmbientCaps:                slices.Clone(namespacedAmbient),
+		Pdeathsig:                  syscall.SIGKILL,
+		Setsid:                     true,
+	}, nil
+}
+
+// refuseOverflow refuses an account or a group that is the kernel's overflow id, which every
+// id a namespace does not map reads as inside it: one of the two accounts with it could not be
+// told, by its owner, from root's files or another account's, nor read back as itself.
+func refuseOverflow(accounts ...Account) error {
+	for _, f := range []struct {
+		path string
+		id   func(Account) uint32
+	}{
+		{"/proc/sys/kernel/overflowuid", func(a Account) uint32 { return a.UID }},
+		{"/proc/sys/kernel/overflowgid", func(a Account) uint32 { return a.GID }},
+	} {
+		raw, err := os.ReadFile(f.path)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrNarrowRefused, err)
+		}
+
+		overflow, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 32)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrNarrowRefused, f.path, err)
+		}
+
+		for _, a := range accounts {
+			if uint64(f.id(a)) == overflow {
+				return fmt.Errorf("%w: account or group %d is the overflow id", ErrNarrowRefused, f.id(a))
+			}
+		}
+	}
+
+	return nil
+}
+
+// parseIDMap reads a user namespace's uid_map or gid_map: each line exactly three numbers of
+// 32 bits, inside, outside and how many.
+func parseIDMap(raw string) ([][3]uint64, error) {
+	var got [][3]uint64
+
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			return nil, fmt.Errorf("a line %q", line)
+		}
+
+		var m [3]uint64
+
+		for i := range f {
+			n, err := strconv.ParseUint(f[i], 10, 32)
+			if err != nil {
+				return nil, fmt.Errorf("a line %q", line)
+			}
+
+			m[i] = n
+		}
+
+		got = append(got, m)
+	}
+
+	return got, nil
+}
+
+// inNamespaceOf answers whether this process's user namespace maps exactly cred's and its
+// Switch's accounts and groups, each to itself, and nothing else, relative to the namespace that
+// made it, which is the initial one while the agent runs there; and allows setgroups, without
+// which the narrowing's own would fail after it had begun, and the process would keep the
+// groups it was started with.
+func inNamespaceOf(cred Credential) error {
+	raw, err := os.ReadFile("/proc/self/setgroups")
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNarrowRefused, err)
+	}
+
+	if strings.TrimSpace(string(raw)) != "allow" {
+		return fmt.Errorf("%w: a namespace that denies setgroups", ErrNarrowRefused)
+	}
+
+	for file, ids := range map[string][2]uint32{
+		"/proc/self/uid_map": {cred.UID, cred.Switch.UID},
+		"/proc/self/gid_map": {cred.GID, cred.Switch.GID},
+	} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrNarrowRefused, file, err)
+		}
+
+		got, err := parseIDMap(string(raw))
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrNarrowRefused, file, err)
+		}
+
+		want := [][3]uint64{{uint64(ids[0]), uint64(ids[0]), 1}, {uint64(ids[1]), uint64(ids[1]), 1}}
+		slices.SortFunc(got, func(a, b [3]uint64) int { return int(a[0]) - int(b[0]) })
+		slices.SortFunc(want, func(a, b [3]uint64) int { return int(a[0]) - int(b[0]) })
+
+		if !slices.Equal(got, want) {
+			return fmt.Errorf("%w: a switch outside a namespace of its two accounts alone: %s holds %v", ErrNarrowRefused, file, got)
+		}
+	}
+
+	return nil
+}
 
 // The securebits set before the account changes (linux/securebits.h, which x/sys does not
 // spell): the permitted set kept across the change, and root's account never again granting a
@@ -62,11 +219,21 @@ const (
 // them /proc/sys/kernel/core_pattern, whose pipe the kernel runs as root with every capability
 // (measured 2026-12-08: a narrowed uid 0 opened it and /proc/sysrq-trigger for writing). Groups
 // such as disk or kmem are the caller's to leave out.
+//
+// Switch, when set, is the one other account the process may become, and its children: every
+// call that sets an account, a group or the groups is held by the filter to the process's own
+// ids, Switch's, or unchanged, and the groups to none.
 type Credential struct {
 	UID, GID    uint32
 	Groups      []uint32
 	ParentDeath syscall.Signal
 	Parent      int
+	Switch      *Account
+}
+
+// Account is an account and its group.
+type Account struct {
+	UID, GID uint32
 }
 
 // ErrNarrowRefused is a narrowing refused before anything was changed.
@@ -75,7 +242,8 @@ var ErrNarrowRefused = errors.New("narrowing refused")
 // NarrowAndExec execs path as cred, holding only the capabilities in keep: every other one gone
 // from its bounding, permitted, effective, inheritable and ambient sets, root's account granting
 // nothing at an exec, no new privileges, and a seccomp filter (seccompFilter). It returns only
-// ErrNarrowRefused (refuseNarrowing's refusals, a nil report, an unreadable last capability),
+// ErrNarrowRefused (refuseNarrowing's refusals, a nil report, a Switch outside a namespace of
+// its two accounts alone (inNamespaceOf), an unreadable overflow id or last capability),
 // before anything is changed; a failure after that, the exec's included, is
 // written to report and ends the process with status 127, since its other threads are still what
 // it was. Report must not block (a file, or a pipe its reader drains), since a process blocked
@@ -91,6 +259,12 @@ func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []str
 
 	if err := refuseNarrowing(cred, keep); err != nil {
 		return err
+	}
+
+	if cred.Switch != nil {
+		if err := inNamespaceOf(cred); err != nil {
+			return err
+		}
 	}
 
 	last, err := lastCap()
@@ -114,11 +288,17 @@ func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []str
 
 // refuseNarrowing refuses root's account or group, the id that means none (which setresuid and
 // setresgid read as "leave unchanged"), a parent's death signal the kernel would refuse or with
-// no parent named, and a capability outside keepable.
+// no parent named, and a capability outside keepable; and with a Switch, any groups, either
+// account the overflow id, and a capability outside keepableToSwitch.
 func refuseNarrowing(cred Credential, keep []uintptr) error {
 	unset := uint32(math.MaxUint32)
 
-	for _, id := range append([]uint32{cred.UID, cred.GID}, cred.Groups...) {
+	ids := append([]uint32{cred.UID, cred.GID}, cred.Groups...)
+	if cred.Switch != nil {
+		ids = append(ids, cred.Switch.UID, cred.Switch.GID)
+	}
+
+	for _, id := range ids {
 		if id == 0 || id == unset {
 			return fmt.Errorf("%w: account or group %d", ErrNarrowRefused, id)
 		}
@@ -132,8 +312,24 @@ func refuseNarrowing(cred Credential, keep []uintptr) error {
 		return fmt.Errorf("%w: a parent's death signal with no parent named", ErrNarrowRefused)
 	}
 
+	// A SWITCHING PROCESS STARTS IN ITS NAMESPACE WITH namespacedAmbient ALONE: no group of
+	// its own the namespace maps, and nothing to keep but keepableToSwitch, which anything else
+	// would fail for only once the narrowing had begun.
+	if cred.Switch != nil {
+		if len(cred.Groups) != 0 {
+			return fmt.Errorf("%w: groups beside a switch", ErrNarrowRefused)
+		}
+
+		if err := refuseOverflow(Account{UID: cred.UID, GID: cred.GID}, *cred.Switch); err != nil {
+			return err
+		}
+	}
+
 	for _, c := range keep {
-		if !slices.Contains(keepable, c) {
+		switch {
+		case cred.Switch != nil && slices.Contains(keepableToSwitch, c):
+		case cred.Switch == nil && slices.Contains(keepable, c):
+		default:
 			return fmt.Errorf("%w: capability %d is not one a narrowed process may keep", ErrNarrowRefused, c)
 		}
 	}
@@ -200,7 +396,36 @@ func narrowThread(cred Credential, keep []uintptr, last uintptr) error {
 		return fmt.Errorf("set no new privileges: %w", err)
 	}
 
-	return installFilter(seccompFilter())
+	return installFilter(seccompFilter(cred))
+}
+
+// ShedForChildren ends every thread's ambient and inheritable sets, keeping its permitted and
+// effective ones: what a process narrowed with a Switch does before it starts anything, since a
+// change from one account that is not root's to another clears no capability, and a child
+// would carry the ambient set across its exec. Without it the switch account's processes (the
+// engine's Chrome) would hold CAP_SETUID, and could become the process's own account. Every
+// thread, since capabilities are a thread's: through syscall.AllThreadsSyscall, which answers
+// ENOTSUP in a binary built with cgo, as billet never is, so it fails closed there.
+func ShedForChildren() error {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+
+	var sets [2]unix.CapUserData
+
+	if err := unix.Capget(&hdr, &sets[0]); err != nil {
+		return fmt.Errorf("read the capabilities: %w", err)
+	}
+
+	// THE AMBIENT SET WITH IT, which the kernel keeps within the inheritable one.
+	sets[0].Inheritable, sets[1].Inheritable = 0, 0
+
+	if _, _, e := syscall.AllThreadsSyscall(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&sets[0])), 0); e != 0 {
+		return fmt.Errorf("end the inheritable set: %w", e)
+	}
+
+	runtime.KeepAlive(&hdr)
+	runtime.KeepAlive(&sets)
+
+	return nil
 }
 
 // switchAccount sets this thread's groups, group and account, the account last, since a thread
@@ -301,8 +526,10 @@ func lastCap() (uintptr, error) {
 // (which a user namespace would otherwise give an account with no capability) and a denied call
 // answer EPERM; anything else is allowed. In a user namespace, traffic control over NETLINK_ROUTE (which Chrome
 // needs, as its sandbox needs the namespace), x_tables through an ordinary socket's options, and
-// SOCK_PACKET's old packet socket with no ring or fanout stay reachable.
-func seccompFilter() []unix.SockFilter {
+// SOCK_PACKET's old packet socket with no ring or fanout stay reachable. A call that sets an
+// account or a group answers EPERM for any id but the process's own, its Switch's and the one
+// that leaves an id unchanged, and setgroups for any list but an empty one (setids).
+func seccompFilter(cred Credential) []unix.SockFilter {
 	const (
 		ldW   = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
 		jeq   = unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K
@@ -342,10 +569,72 @@ func seccompFilter() []unix.SockFilter {
 		unix.SockFilter{Code: ldW, K: nr},
 	)
 
+	f = append(f, setids(cred)...)
+
 	for _, call := range deniedSyscalls {
 		f = append(f, unix.SockFilter{Code: jeq, Jt: 0, Jf: 1, K: uint32(call)},
 			unix.SockFilter{Code: ret, K: eperm})
 	}
 
 	return append(f, unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_ALLOW})
+}
+
+// setids is the filter's rule for the calls that set an account or a group, run with the call's
+// number loaded and leaving it loaded for a call it does not name: each id argument the
+// process's own, its Switch's, or unchanged (-1), else EPERM; setgroups an empty list alone,
+// since the filter cannot read a list. A call that passes is allowed.
+func setids(cred Credential) []unix.SockFilter {
+	const (
+		ldW   = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
+		jeq   = unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K
+		ret   = unix.BPF_RET | unix.BPF_K
+		eperm = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+		allow = unix.SECCOMP_RET_ALLOW
+		// unset is the id a call leaves unchanged.
+		unset = math.MaxUint32
+	)
+
+	to := Account{UID: cred.UID, GID: cred.GID}
+	if cred.Switch != nil {
+		to = *cred.Switch
+	}
+
+	uids := [3]uint32{cred.UID, to.UID, unset}
+	gids := [3]uint32{cred.GID, to.GID, unset}
+
+	var f []unix.SockFilter
+
+	for _, c := range []struct {
+		nr   uintptr
+		args int
+		ids  [3]uint32
+	}{
+		{unix.SYS_SETUID, 1, uids}, {unix.SYS_SETREUID, 2, uids}, {unix.SYS_SETRESUID, 3, uids},
+		{unix.SYS_SETFSUID, 1, uids}, {unix.SYS_SETGID, 1, gids}, {unix.SYS_SETREGID, 2, gids},
+		{unix.SYS_SETRESGID, 3, gids}, {unix.SYS_SETFSGID, 1, gids},
+	} {
+		// A CALL'S BLOCK: its number, each argument's check (load, three ids that pass on to
+		// the next argument, else EPERM), and the allow its arguments reach.
+		f = append(f, unix.SockFilter{Code: jeq, Jt: 0, Jf: uint8(5*c.args + 1), K: uint32(c.nr)})
+
+		for arg := range c.args {
+			f = append(f,
+				unix.SockFilter{Code: ldW, K: uint32(16 + 8*arg)},
+				unix.SockFilter{Code: jeq, Jt: 3, Jf: 0, K: c.ids[0]},
+				unix.SockFilter{Code: jeq, Jt: 2, Jf: 0, K: c.ids[1]},
+				unix.SockFilter{Code: jeq, Jt: 1, Jf: 0, K: c.ids[2]},
+				unix.SockFilter{Code: ret, K: eperm},
+			)
+		}
+
+		f = append(f, unix.SockFilter{Code: ret, K: allow})
+	}
+
+	return append(f,
+		unix.SockFilter{Code: jeq, Jt: 0, Jf: 4, K: unix.SYS_SETGROUPS},
+		unix.SockFilter{Code: ldW, K: 16},
+		unix.SockFilter{Code: jeq, Jt: 1, Jf: 0, K: 0},
+		unix.SockFilter{Code: ret, K: eperm},
+		unix.SockFilter{Code: ret, K: allow},
+	)
 }
