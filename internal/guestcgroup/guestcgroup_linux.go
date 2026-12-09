@@ -20,8 +20,8 @@ const controllers = "+pids +memory"
 
 // Delegate is the agent's, as root: it makes the subtree name under the cgroup v2 mount, with
 // pids and memory enabled down to every launch, the subtree's limits (the launches' and the
-// engine's headroom together) and the launches' own set and root's, swap off for the launches,
-// and gives the engine (uid, gid) the subtree's cgroup.procs and the launches directory, nothing
+// engine's headroom together) and the launches' own set and root's, each read back as written,
+// no swap for the subtree, and gives the engine (uid, gid) the subtree's cgroup.procs and the launches directory, nothing
 // more. It answers the subtree's directory. Anything it cannot do is ErrNotDelegable, an
 // existing subtree among them, so a session never starts without its limits; the controllers it
 // enabled at the mount stay enabled after a refusal, which limits nothing.
@@ -35,6 +35,12 @@ func Delegate(mount, name string, uid, gid int, lim Limits) (string, error) {
 
 	if lim.Pids <= 0 || lim.MemoryBytes <= 0 || lim.EnginePids <= 0 || lim.EngineMemoryBytes <= 0 {
 		return "", fmt.Errorf("%w: limits %+v", ErrNotDelegable, lim)
+	}
+
+	// THE KERNEL KEEPS MEMORY IN PAGES and reads a limit back rounded down to one, so a limit
+	// that is not a page multiple would be refused at its read-back; say why here instead.
+	if page := int64(os.Getpagesize()); lim.MemoryBytes%page != 0 || lim.EngineMemoryBytes%page != 0 {
+		return "", fmt.Errorf("%w: memory limits %+v are not multiples of the page size, %d", ErrNotDelegable, lim, page)
 	}
 
 	var fs unix.Statfs_t
@@ -67,7 +73,7 @@ func Delegate(mount, name string, uid, gid int, lim Limits) (string, error) {
 		},
 		func() error { return limit(launches, "pids.max", strconv.Itoa(lim.Pids)) },
 		func() error { return limit(launches, "memory.max", strconv.FormatInt(lim.MemoryBytes, 10)) },
-		func() error { return swapOff(dir) },
+		func() error { return swapOff(dir, "/proc/swaps") },
 		// THE ENGINE'S, AND NOTHING MORE: the subtree's cgroup.procs, which cloning a child
 		// from its leaf into a launch's needs (the common ancestor's), and the launches
 		// directory it makes leaves in. Never a limit, a subtree_control, the subtree's
@@ -113,16 +119,17 @@ func limit(dir, file, value string) error {
 
 // swapOff gives the subtree no swap, so its memory.max, and the launches', is the whole of what
 // they hold. A kernel that accounts no swap has no memory.swap.max, and is admitted only on a
-// host with no swap at all, as /proc/swaps says: swap it cannot charge is swap it cannot bound.
-func swapOff(dir string) error {
+// host with no swap at all, as procSwaps says: swap it cannot charge is swap it cannot bound. A
+// procSwaps it cannot read refuses too, as could-not-tell.
+func swapOff(dir, procSwaps string) error {
 	err := limit(dir, "memory.swap.max", "0")
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
-	raw, rerr := os.ReadFile("/proc/swaps")
+	raw, rerr := os.ReadFile(procSwaps)
 	if rerr != nil {
-		return fmt.Errorf("no swap accounting, and /proc/swaps: %w", rerr)
+		return fmt.Errorf("no swap accounting, and %s: %w", procSwaps, rerr)
 	}
 
 	return noSwap(string(raw))

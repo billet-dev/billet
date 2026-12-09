@@ -2,8 +2,6 @@ package guestcgroup
 
 import "testing"
 
-// CGROUP.EVENTS IS READ STRICTLY: one populated, 0 or 1, among lines of a key and a value; a
-// missing, repeated or other value is an error, never empty.
 // A KERNEL THAT ACCOUNTS NO SWAP IS ADMITTED ONLY ON A HOST WITH NONE: /proc/swaps' header
 // alone, never an area, an empty file or anything else.
 func TestSwapItCannotChargeIsRefused(t *testing.T) {
@@ -23,6 +21,8 @@ func TestSwapItCannotChargeIsRefused(t *testing.T) {
 	}
 }
 
+// CGROUP.EVENTS IS READ STRICTLY: one populated, 0 or 1, among lines of a key and a value; a
+// missing, repeated or other value is an error, never empty.
 func TestCgroupEventsIsReadStrictly(t *testing.T) {
 	t.Parallel()
 

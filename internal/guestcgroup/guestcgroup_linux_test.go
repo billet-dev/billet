@@ -116,6 +116,7 @@ func engine(subtree string) {
 
 	// A POPULATED LAUNCH IS NOT REMOVED, and its handle still ends it.
 	fmt.Println("remove while running:", errText(l.Remove()))
+	fmt.Println("descriptor after remove:", l.FD())
 	fmt.Println("end:", errText(l.End(ctx)))
 	_ = loop.Wait() //nolint:errcheck // the loop was killed; its status is the kill's
 
@@ -231,6 +232,7 @@ func TestTheAgentDelegatesAndTheEngineEndsALaunchWhole(t *testing.T) {
 		"mkdir under the subtree": "permission denied", "mkdir under the engine leaf": "permission denied",
 		"make the launch threaded": "not supported",
 		"remove while running":     "busy",
+		"descriptor after remove":  "-1",
 		"end":                      "ok", "populated after end": "false ok", "remove": "ok",
 	} {
 		if got[key] != want {
@@ -305,7 +307,7 @@ func TestADelegationThatFailsPartWayLeavesNothing(t *testing.T) {
 	// REFUSED AT THE LIMIT, after the leaves and the controllers were made.
 	_, err := Delegate(mount, name, engineUID, engineGID, past)
 	if !errors.Is(err, ErrNotDelegable) || !errors.Is(err, syscall.EINVAL) || !strings.Contains(err.Error(), "pids.max") {
-		t.Fatalf("%v, want ErrNotDelegable refusing the launches' pids.max", err)
+		t.Fatalf("%v, want ErrNotDelegable refusing the subtree's pids.max", err)
 	}
 
 	if _, err := os.Stat(filepath.Join(mount, name)); !errors.Is(err, os.ErrNotExist) {
@@ -315,7 +317,8 @@ func TestADelegationThatFailsPartWayLeavesNothing(t *testing.T) {
 	// A LIMIT THE KERNEL CLAMPS IS NONE: memory past its counter's range reads back max, and
 	// the delegation refuses rather than leave the subtree unbounded.
 	past = limits
-	past.MemoryBytes = math.MaxInt64 - past.EngineMemoryBytes
+	page := int64(os.Getpagesize())
+	past.MemoryBytes = math.MaxInt64/page*page - past.EngineMemoryBytes
 
 	_, err = Delegate(mount, name, engineUID, engineGID, past)
 	if !errors.Is(err, ErrNotDelegable) || !strings.Contains(fmt.Sprint(err), `reads back "max"`) {
@@ -347,12 +350,14 @@ func TestASubtreeIsNotDelegatedWithoutItsLimits(t *testing.T) {
 		lim         Limits
 		says        string
 	}{
-		"no pids limit":           {mount, name, without(func(l *Limits) { l.Pids = 0 }), "limits"},
-		"no memory limit":         {mount, name, without(func(l *Limits) { l.MemoryBytes = 0 }), "limits"},
-		"no engine pids headroom": {mount, name, without(func(l *Limits) { l.EnginePids = 0 }), "limits"},
-		"no engine memory":        {mount, name, without(func(l *Limits) { l.EngineMemoryBytes = 0 }), "limits"},
-		"a path for a name":       {mount, "../x", limits, "not a cgroup name"},
-		"not cgroup v2":           {t.TempDir(), name, limits, "not a cgroup v2 mount"},
+		"no pids limit":              {mount, name, without(func(l *Limits) { l.Pids = 0 }), "limits"},
+		"no memory limit":            {mount, name, without(func(l *Limits) { l.MemoryBytes = 0 }), "limits"},
+		"no engine pids headroom":    {mount, name, without(func(l *Limits) { l.EnginePids = 0 }), "limits"},
+		"no engine memory":           {mount, name, without(func(l *Limits) { l.EngineMemoryBytes = 0 }), "limits"},
+		"a path for a name":          {mount, "../x", limits, "not a cgroup name"},
+		"memory not in pages":        {mount, name, without(func(l *Limits) { l.MemoryBytes++ }), "page size"},
+		"engine memory not in pages": {mount, name, without(func(l *Limits) { l.EngineMemoryBytes++ }), "page size"},
+		"not cgroup v2":              {t.TempDir(), name, limits, "not a cgroup v2 mount"},
 	} {
 		_, err := Delegate(c.mount, c.name, 1, 1, c.lim)
 		if !errors.Is(err, ErrNotDelegable) || !strings.Contains(fmt.Sprint(err), c.says) {
@@ -362,5 +367,36 @@ func TestASubtreeIsNotDelegatedWithoutItsLimits(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(mount, name)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a refused delegation left %s: %v", name, err)
+	}
+}
+
+// SWAP A CGROUP CANNOT CHARGE IS REFUSED: where the kernel has no memory.swap.max, the subtree is
+// admitted only when /proc/swaps is its header alone, and refused for an area or a /proc/swaps
+// it cannot read.
+func TestASubtreeWithoutSwapAccountingIsAdmittedOnlyWithoutSwap(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	header := "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+
+	for why, c := range map[string]struct {
+		swaps string
+		write bool
+		want  bool
+	}{
+		"no swap":        {header, true, true},
+		"a swap area":    {header + "/swap.img file 4194300 0 -2\n", true, false},
+		"no /proc/swaps": {"", false, false},
+	} {
+		path := filepath.Join(t.TempDir(), "swaps")
+		if c.write {
+			if err := os.WriteFile(path, []byte(c.swaps), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := swapOff(dir, path); (err == nil) != c.want {
+			t.Errorf("%s: %v, want admitted %v", why, err, c.want)
+		}
 	}
 }

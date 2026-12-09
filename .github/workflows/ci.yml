@@ -1583,8 +1583,6 @@ jobs:
         if: matrix.group == 'policy'
         run: scripts/gates/scenario.sh hybrid-emission-check
 
-      # Measure unit effects and command readers against disposable systemd 255.
-      # Compile as the runner; run as root from each package's directory.
       # A MicroVM browser's cgroup subtree (#1031): the agent's delegation and an
       # unprivileged engine's launch, as root on the runner's cgroup v2. Both tests
       # must say they passed, so a renamed one cannot pass by running nothing.
@@ -1599,6 +1597,8 @@ jobs:
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestcgroup.out" || { echo "$t did not pass"; exit 1; }
           done
 
+      # Measure unit effects and command readers against disposable systemd 255.
+      # Compile as the runner; run as root from each package's directory.
       # The command handoff uses a temporary PostgreSQL ledger.
       - name: Measure retirement operation effects on real systemd
         if: matrix.group == 'policy'

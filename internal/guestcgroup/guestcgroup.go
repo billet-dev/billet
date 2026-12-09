@@ -28,7 +28,9 @@ const (
 // Limits bound every launch together: the processes and threads (pids.max; Chrome treats a
 // thread it could not create as fatal, so this is set from a measured peak), and the memory;
 // and the engine's headroom beside them, which the subtree's own limits add, so nothing the
-// engine starts outside a launch, nor the engine, runs unlimited.
+// engine starts outside a launch, nor the engine, runs unlimited. Memory is in bytes, a multiple
+// of the page size; the caller bounds it by what the guest holds, since a limit past its memory
+// is no limit.
 type Limits struct {
 	Pids              int
 	MemoryBytes       int64
