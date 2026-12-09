@@ -665,8 +665,7 @@ func TestAnUnattemptedRetryKeepsAPossiblyStartedCompute(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	clock := newTestClock()
-	ctl, a, wire := controllerOver(t, workspacectl.WithClock(clock.now))
+	ctl, a, wire := controllerOver(t)
 	wire.unattempted = true
 
 	_, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
@@ -699,9 +698,6 @@ func TestAnUnattemptedRetryKeepsAPossiblyStartedCompute(t *testing.T) {
 	if _, err := a.MarkComputeLaunching(ctx, b.ID, placed.Epoch, "inc-1"); err != nil {
 		t.Fatalf("MarkComputeLaunching: %v", err)
 	}
-
-	// ITS TURN COME (#1687's follow-up): a start not attempted waits before it is asked again.
-	clock.advance(time.Minute)
 
 	if err := ctl.Pass(ctx); err != nil {
 		t.Logf("the pass reported: %v", err)

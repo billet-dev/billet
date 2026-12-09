@@ -198,12 +198,18 @@ UPDATE workspaces SET golden_id = @golden_id, recovered_at = @recovered_at, conv
 UPDATE workspaces SET suspend_holders = @suspend_holders, suspend_ended_holders = @suspend_ended_holders
  WHERE id = @id AND (suspend_holders <> @suspend_holders OR suspend_ended_holders <> @suspend_ended_holders);
 
+-- name: ClearWorkspaceStartWaiting :execrows
+-- A workspace's start waits on nothing: written in the transaction that begins a resume or a
+-- recovery, or that records its start running (#1687's follow-up).
+UPDATE workspaces SET start_waiting = '', start_waiting_since = ''
+ WHERE id = @id AND (start_waiting <> '' OR start_waiting_since <> '');
+
 -- name: SetWorkspaceStartWaiting :execrows
--- Why a start its host keeps not attempting waits, and since when, for the workspace's current
--- compute while it starts (#1687's follow-up); both empty clear it. An observation, which decides
--- no transition, so it does not move the epoch.
+-- Why a resume its host keeps not attempting waits, and since when, for the workspace's current
+-- compute while it resumes (#1687's follow-up). An observation, which decides no transition, so it
+-- does not move the epoch.
 UPDATE workspaces SET start_waiting = @start_waiting, start_waiting_since = @start_waiting_since
- WHERE id = @id AND current_compute = @current_compute AND state IN ('creating', 'resuming')
+ WHERE id = @id AND current_compute = @current_compute AND state = 'resuming'
    AND (start_waiting <> @start_waiting OR start_waiting_since <> @start_waiting_since);
 
 -- name: SetWorkspaceRemovalRefusal :execrows

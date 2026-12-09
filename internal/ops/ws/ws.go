@@ -579,7 +579,7 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 		fmt.Fprintf(out, "  recovery:    %s\n", ws.Recovery)
 	}
 	if ws.StartWaiting != "" {
-		fmt.Fprintf(out, "  waiting:     its host has not taken its start since %s, and is asked again: %s\n",
+		fmt.Fprintf(out, "  waiting:     its host has not taken its resume since %s, and is asked again: %s\n",
 			ws.StartWaitingSince, ws.StartWaiting)
 	}
 	if ws.TokenRefusal != "" {

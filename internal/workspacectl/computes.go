@@ -71,33 +71,49 @@ func NewComputes(a *alloc.Allocator, wire Wire, log *slog.Logger, now func() tim
 		notAttempted: map[string]*startRun{}}, nil
 }
 
-// startRun is a run of a compute's starts its host answered not attempted: when the first was
-// seen, how many, when the start may be asked again, and whether it was said past its threshold.
+// startRun is a run of a compute's resumes its host answered not attempted: the node process that
+// answered, when the first was seen, how many, when the resume may be asked again, and whether it
+// was said past its threshold.
 type startRun struct {
+	incarnation string
 	since, next time.Time
 	asks        int
 	said        bool
 }
 
-// A start its host answered not attempted is asked again after startRetryFirst, the interval
-// doubling with each answer to startRetryMax, so a host that cannot take it (a resume whose
-// generation only it holds, without room for its scratch) is not asked every pass for ever; once
-// the run has lasted startWaitSaid, it is said once, as a warning and on its workspace, which its
-// show reads (#1687's follow-up).
+// A resume its host answered not attempted is asked again after startRetryFirst, the interval
+// doubling with each answer to startRetryMax, so a host that cannot take it (its generation is that
+// host's alone, and it has no room for its scratch) is not asked every pass for ever; once the run
+// has lasted startWaitSaid, it is said once, as a warning and on its workspace, which its show reads
+// (#1687's follow-up). Only a resume: a create, a fork, a build and a browser session are asked
+// again every pass as before, since each has a window of its own to start in or none at all.
 const (
 	startRetryFirst = 5 * time.Second
 	startRetryMax   = 5 * time.Minute
 	startWaitSaid   = 10 * time.Minute
 )
 
-// startHeld says whether cmp's start, answered not attempted, waits before it is asked again.
-func (c *Computes) startHeld(id string) bool {
+// StartHeld says whether cmp's resume, answered not attempted, waits before it is asked again
+// (#1687's follow-up); a node process other than the one that answered starts the run again.
+// Asked before anything is prepared for the resume, and again where it is sent.
+func (c *Computes) StartHeld(cmp workspace.Compute) bool {
+	target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	r := c.notAttempted[id]
+	r := c.notAttempted[cmp.ID]
 
-	return r != nil && c.now().Before(r.next)
+	switch {
+	case r == nil:
+		return false
+	case ok && target.Incarnation != r.incarnation:
+		delete(c.notAttempted, cmp.ID)
+
+		return false
+	}
+
+	return c.now().Before(r.next)
 }
 
 // startAnswered ends cmp's run of starts not attempted: its host answered something else.
@@ -111,14 +127,14 @@ func (c *Computes) startAnswered(id string) {
 // startNotAttempted counts one more start of cmp its host answered not attempted for why, holds
 // the next ask back, and once the run has lasted startWaitSaid says so, once: as a warning, and
 // on cmp's workspace while it starts on it.
-func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute, why string) {
+func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute, incarnation, why string) {
 	now := c.now()
 
 	c.mu.Lock()
 
 	r := c.notAttempted[cmp.ID]
-	if r == nil {
-		r = &startRun{since: now}
+	if r == nil || r.incarnation != incarnation {
+		r = &startRun{incarnation: incarnation, since: now}
 		c.notAttempted[cmp.ID] = r
 	}
 
@@ -138,12 +154,8 @@ func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute,
 		return
 	}
 
-	c.log.Warn("a start its host keeps not attempting has waited past its threshold; it is asked again, less "+
+	c.log.Warn("a resume its host keeps not attempting has waited past its threshold; it is asked again, less "+
 		"often", "compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next, "reason", why)
-
-	if cmp.WorkspaceID == "" {
-		return
-	}
 
 	if err := c.ledger.NoteStartWaiting(ctx, cmp.WorkspaceID, cmp.ID, why, since); err != nil {
 		c.log.Warn("could not record a waiting start on its workspace; it is said again at the next answer",
@@ -213,9 +225,9 @@ func (c *Computes) Start(ctx context.Context, cmp workspace.Compute, kind nodeap
 func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind nodeapi.CommandKind,
 	body nodeapi.WorkspaceCommand, minWire int,
 ) (*nodeapi.WorkspaceResult, bool, error) {
-	// A START ITS HOST ANSWERED NOT ATTEMPTED WAITS ITS TURN (#1687's follow-up), before anything is
+	// A RESUME ITS HOST ANSWERED NOT ATTEMPTED WAITS ITS TURN (#1687's follow-up), before anything is
 	// recorded of this attempt.
-	if c.startHeld(cmp.ID) {
+	if kind == nodeapi.CommandWorkspaceResume && c.StartHeld(cmp) {
 		return nil, false, nil
 	}
 
@@ -242,10 +254,12 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 	// start carried in it.
 	res.Error = scrubbedCommand(res.Error, body)
 
-	// A RUN OF STARTS NOT ATTEMPTED ENDS WITH ANY OTHER ANSWER.
-	if !res.OK && res.Workspace.NotAttempted {
-		c.startNotAttempted(ctx, cmp, res.Error)
-	} else {
+	// A RUN OF RESUMES NOT ATTEMPTED ENDS WITH ANY OTHER ANSWER.
+	switch {
+	case kind != nodeapi.CommandWorkspaceResume:
+	case !res.OK && res.Workspace.NotAttempted:
+		c.startNotAttempted(ctx, cmp, target.Incarnation, res.Error)
+	default:
 		c.startAnswered(cmp.ID)
 	}
 
@@ -276,8 +290,8 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		// first attempt: a compute already launching may have been started by an
 		// earlier attempt whose answer was lost, and placed would let a destroy release
 		// it unasked and a golden build lose the process its evidence must come from.
-		c.log.Info("a start was not attempted; it is asked again, after a growing wait", "compute", cmp.ID,
-			"node", cmp.Node, "reason", res.Error)
+		c.log.Info("a start was not attempted; it is asked again", "compute", cmp.ID, "node", cmp.Node,
+			"reason", res.Error)
 
 		if cmp.Phase != workspace.PhasePlaced {
 			return nil, false, nil

@@ -42,6 +42,21 @@ func (q *Queries) ClearWorkspaceIdleWarning(ctx context.Context, id string) erro
 	return err
 }
 
+const clearWorkspaceStartWaiting = `-- name: ClearWorkspaceStartWaiting :execrows
+UPDATE workspaces SET start_waiting = '', start_waiting_since = ''
+ WHERE id = $1 AND (start_waiting <> '' OR start_waiting_since <> '')
+`
+
+// A workspace's start waits on nothing: written in the transaction that begins a resume or a
+// recovery, or that records its start running (#1687's follow-up).
+func (q *Queries) ClearWorkspaceStartWaiting(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearWorkspaceStartWaiting, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const completeWorkspaceGeneration = `-- name: CompleteWorkspaceGeneration :execrows
 UPDATE workspace_generations
    SET fingerprint = $1, record_digest = $2, state_digest = $3,
@@ -2066,7 +2081,7 @@ func (q *Queries) SetWorkspaceSecretsRefusal(ctx context.Context, arg SetWorkspa
 
 const setWorkspaceStartWaiting = `-- name: SetWorkspaceStartWaiting :execrows
 UPDATE workspaces SET start_waiting = $1, start_waiting_since = $2
- WHERE id = $3 AND current_compute = $4 AND state IN ('creating', 'resuming')
+ WHERE id = $3 AND current_compute = $4 AND state = 'resuming'
    AND (start_waiting <> $1 OR start_waiting_since <> $2)
 `
 
@@ -2077,9 +2092,9 @@ type SetWorkspaceStartWaitingParams struct {
 	CurrentCompute    string
 }
 
-// Why a start its host keeps not attempting waits, and since when, for the workspace's current
-// compute while it starts (#1687's follow-up); both empty clear it. An observation, which decides
-// no transition, so it does not move the epoch.
+// Why a resume its host keeps not attempting waits, and since when, for the workspace's current
+// compute while it resumes (#1687's follow-up). An observation, which decides no transition, so it
+// does not move the epoch.
 func (q *Queries) SetWorkspaceStartWaiting(ctx context.Context, arg SetWorkspaceStartWaitingParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setWorkspaceStartWaiting,
 		arg.StartWaiting,
