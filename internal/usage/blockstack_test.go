@@ -225,6 +225,7 @@ func TestAStackThatCannotBeReadMeasuresNoIO(t *testing.T) {
 			spoil:  func(tree) {},
 			status: func(string) (string, bool, error) { return "", false, errors.New("fixture: ioctl failed") },
 		},
+		// A LOOP TORN DOWN WITH BYTES ON IT, by a reader that remembers nothing.
 		{
 			name:  "a loop being torn down",
 			spoil: func(tree) {},
@@ -559,9 +560,9 @@ func TestALoopIsCountedByItsBackingDeviceWhateverItsPathReads(t *testing.T) {
 }
 
 // A LOOP'S STATUS SAYS WHETHER IT IS DETACHED, AND AN UNREAD ONE IS NEVER THAT
-// (#1837): a loop with nothing on it that the kernel says is bound to nothing is
-// detached, its lower device left a top, while one whose status cannot be read is
-// could-not-tell, never a detached loop.
+// (#1837): a loop with nothing on it that the kernel says is bound to nothing, or
+// is tearing down, is detached, its lower device left a top, while one whose status
+// cannot be read is could-not-tell, never a detached loop.
 func TestALoopsStatusSaysWhetherItIsDetached(t *testing.T) {
 	t.Parallel()
 
@@ -574,7 +575,7 @@ func TestALoopsStatusSaysWhetherItIsDetached(t *testing.T) {
 		{"unread", func(string) (string, bool, error) { return "", false, errors.New("fixture: ioctl failed") }, false},
 		{"being torn down", func(string) (string, bool, error) {
 			return "", false, fmt.Errorf("%w: open loop3", loopdev.ErrSettling)
-		}, false},
+		}, true},
 	} {
 		tr, target, backing := ubuntu01Stack(t, true)
 		raw, err := os.ReadFile(filepath.Join(tr.root, refCgroup, "io.stat"))

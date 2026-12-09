@@ -238,7 +238,11 @@ func (r Reader) below(dev string) ([]string, error) {
 // (LOOP_GET_STATUS64's lo_rdevice), never its path: backing_file is printed relative
 // to whoever reads it, so a loop a node process attached reads `/dm-<n>` once that
 // process's mount namespace ended, which names nothing here (#1719, #1837). Only a
-// loop over a regular file is followed by its path.
+// loop over a regular file is followed by its path. The status is read on the loop
+// opened read-only, which raises no change event; a loop the kernel is tearing down
+// refuses the open and is read as detached, as one whose backing_file has gone is,
+// and should the sampler's close be the last of a loop asked to let go, the teardown
+// runs at it rather than at the other opener's.
 //
 // ONLY A DIRECT-IO LOOP: a buffered one's writes sit dirty in its backing file's
 // page cache, charged to the job's memory too, so file_dirty would count them a
@@ -259,6 +263,8 @@ func (r Reader) loop(dev, entry, path string) (string, error) {
 	}
 	rdev, bound, err := status(filepath.Base(entry))
 	switch {
+	case errors.Is(err, loopdev.ErrSettling):
+		return "", fmt.Errorf("%w: %s, being torn down", errLoopDetached, dev)
 	case err != nil:
 		return "", fmt.Errorf("usage: loop %s's status: %w", dev, err)
 	case !bound:

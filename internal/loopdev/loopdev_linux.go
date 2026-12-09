@@ -26,10 +26,12 @@ func Backing(path string) (string, bool, error) {
 
 // DetachIfOver lets go of the loop at path only if it is backed by the device dev
 // (`MAJOR:MINOR`), on the descriptor its status was read from (LOOP_CLR_FD): while that
-// descriptor is held the loop's binding cannot change, so a number freed and taken by another
-// attach between the read and the detach is never let go. It answers whether it was asked to
-// let go: false for a loop over another device or over nothing. A loop still held open by
-// another (a VMM) is let go at its last close, as `losetup -d`'s is.
+// descriptor is held the loop is not torn down, its teardown waiting for its last opener, so a
+// number freed and taken by another attach between the read and the detach is never let go.
+// (LOOP_CHANGE_FD alone changes a held loop's backing, and only a read-only loop's, which billet
+// never makes over a device.) It answers whether it was asked to let go: false for a loop over
+// another device or over nothing. A loop still held open by another (a VMM) is let go at its
+// last close, and one held only by this descriptor at its close, as `losetup -d`'s is.
 func DetachIfOver(path, dev string) (bool, error) {
 	f, err := open(path)
 	if err != nil {
@@ -38,21 +40,13 @@ func DetachIfOver(path, dev string) (bool, error) {
 
 	defer func() { _ = f.Close() }()
 
-	backing, bound, err := status(f, path)
-	if err != nil || !bound || backing != dev {
-		return false, err
-	}
-
-	if err := unix.IoctlSetInt(int(f.Fd()), unix.LOOP_CLR_FD, 0); err != nil {
-		if errors.Is(err, unix.ENXIO) {
-			// LET GO BETWEEN THE READ AND THE DETACH, by an autoclear's last close.
-			return false, nil
+	return detachOn(func() (string, bool, error) { return status(f, path) }, func() error {
+		if err := unix.IoctlSetInt(int(f.Fd()), unix.LOOP_CLR_FD, 0); err != nil {
+			return fmt.Errorf("loopdev: detach %s: %w", path, err)
 		}
 
-		return false, fmt.Errorf("loopdev: detach %s: %w", path, err)
-	}
-
-	return true, nil
+		return nil
+	}, dev)
 }
 
 // open opens the loop at path for its status, ErrSettling for one the kernel is tearing down.

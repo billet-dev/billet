@@ -22,6 +22,22 @@ var ErrSettling = errors.New("loopdev: a loop device is being torn down")
 // of its own, and is named by the filesystem it is on.
 const NoBacking = "0:0"
 
+// detachOn lets go of a loop through clear only once read, its status on the descriptor clear
+// is issued on, names it over dev, and answers whether it asked: a loop over another device, over
+// nothing, or whose status could not be read is never let go.
+func detachOn(read func() (string, bool, error), clear func() error, dev string) (bool, error) {
+	backing, bound, err := read()
+	if err != nil || !bound || backing != dev {
+		return false, err
+	}
+
+	if err := clear(); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
 // decodeDev is the kernel's new_encode_dev, read back: the major in bits 8 to 19, the minor in
 // bits 0 to 7 and 20 up.
 func decodeDev(dev uint64) string {

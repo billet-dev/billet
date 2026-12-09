@@ -345,11 +345,11 @@ func TestALoopIsFoundByItsBackingDeviceWhateverItsPathReads(t *testing.T) {
 		t.Fatalf("the loops left are %v, want %s detached and %s, another volume's, kept", got, orphan, other)
 	}
 
-	if err := h.pool(t).provedLoop("/dev/"+other, "252:8"); err != nil {
+	if _, err := h.pool(t).provedLoop("/dev/"+other, "252:8"); err != nil {
 		t.Errorf("a loop whose backing reads /dm-8 is not proved over device 252:8: %v", err)
 	}
 
-	if err := h.pool(t).provedLoop("/dev/"+other, "252:7"); err == nil {
+	if _, err := h.pool(t).provedLoop("/dev/"+other, "252:7"); err == nil {
 		t.Error("a loop over 252:8 was proved over 252:7")
 	}
 }
@@ -446,8 +446,19 @@ func TestALoopReadThatHangsIsCouldNotTell(t *testing.T) {
 
 	pool := h.pool(t).WithLoopReadBound(50 * time.Millisecond)
 
-	if err := pool.DetachLoops(t.Context(), "billet-a"); !errors.Is(err, errLoopUnread) {
-		t.Fatalf("a listing whose loop's read hangs answered %v, want errLoopUnread", err)
+	// WITHIN A DEADLINE OF ITS OWN, so a listing that waits out the read fails here, not at the
+	// suite's timeout.
+	answered := make(chan error, 1)
+	go func() { answered <- pool.DetachLoops(t.Context(), "billet-a") }()
+
+	select {
+	case err := <-answered:
+		if !errors.Is(err, errLoopUnread) {
+			t.Fatalf("a listing whose loop's read hangs answered %v, want errLoopUnread", err)
+		}
+	case <-time.After(5 * time.Second):
+		close(h.hang)
+		t.Fatal("a listing whose loop's read hangs waited for it past its bound")
 	}
 
 	if err := pool.DetachLoops(t.Context(), "billet-a"); !errors.Is(err, errLoopUnread) {
@@ -473,5 +484,42 @@ func TestALoopReadThatHangsIsCouldNotTell(t *testing.T) {
 		}
 
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A LOOP AN ATTACH ANSWERED AND COULD NOT PROVE IS LET GO OF ONLY ON ITS OWN DESCRIPTOR, AND ONLY
+// WHILE IT IS OVER THE DEVICE ITS READ NAMED (#1837): its number taken by another attach since
+// the read leaves that loop attached, and a read that could not tell lets go of nothing by its
+// name.
+func TestAnUnprovedLoopIsLetGoOfOnlyAsItWasRead(t *testing.T) {
+	t.Parallel()
+
+	h := newLoopHost(t)
+	h.backing = "/dev/dm-9"
+	h.swap = map[string]string{"loop0": "/dev/dm-5"}
+
+	if loop, err := h.pool(t).AttachDirectLoop(t.Context(), "billet-a"); err == nil || loop != "" {
+		t.Fatalf("AttachDirectLoop = %q, %v; want no loop and an error", loop, err)
+	}
+
+	if got := h.loops(); !slices.Contains(got, "loop0") {
+		t.Errorf("the loops left are %v, want loop0, another's since the read, kept", got)
+	}
+
+	if !slices.Contains(h.calls, "detach loop0") {
+		t.Errorf("the unproved loop was not asked through its own descriptor: %v", h.calls)
+	}
+
+	h = newLoopHost(t)
+	h.settling = map[string]int{"loop0": 1 << 20}
+
+	if loop, err := h.pool(t).AttachDirectLoop(t.Context(), "billet-a"); err == nil || loop != "" {
+		t.Fatalf("AttachDirectLoop over a loop that could not be read = %q, %v; want an error", loop, err)
+	}
+
+	for _, c := range h.calls {
+		if strings.HasPrefix(c, "losetup -d") || c == "detach loop0" {
+			t.Errorf("a loop whose read could not tell was let go of: %v", h.calls)
+		}
 	}
 }

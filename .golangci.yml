@@ -1209,6 +1209,8 @@ linters:
             - github.com/elastic/go-perf$
             - golang.org/x/net/route$
             - golang.org/x/sys/unix$
+            - github.com/ti-mo/conntrack$
+            - github.com/ti-mo/netfilter$
             - github.com/junioryono/billet/internal/loopdev$
 
         # THE GUEST'S NUMBERS ARE SHOWN, NEVER DECIDED ON. internal/guestreport is
