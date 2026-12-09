@@ -65,6 +65,9 @@ func TestMain(m *testing.M) {
 	case os.Getenv(narrowProbe) != "":
 		probe()
 		os.Exit(0)
+	case os.Getenv(sweepChild) != "":
+		sweepSelf()
+		os.Exit(0)
 	case os.Getenv(narrowChild) != "":
 		narrowSelf(os.Getenv(narrowChild))
 	}
@@ -1145,5 +1148,87 @@ func TestTheSocketRuleRefusesOtherPairsAndHandsOnTheCall(t *testing.T) {
 
 	if got := walkFilter(t, f, auditArch, unix.SYS_SOCKETPAIR, unix.AF_UNIX, unix.SOCK_STREAM, 0); got != pairTail {
 		t.Errorf("socketpair(AF_UNIX) handed on %#x, want the socketpair call's number", got)
+	}
+}
+
+// AN INHERITED DESCRIPTOR IS CLOSED AT THE NEXT EXEC once the sweep has run: one made without
+// close-on-exec, as the agent's hand-off makes them, carries the flag after it, and standard
+// error does not.
+func TestCloseInheritedOnExecMarksEveryDescriptorAboveStandardError(t *testing.T) {
+	var fds [2]int
+	if err := unix.Pipe2(fds[:], 0); err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = unix.Close(fds[0]); _ = unix.Close(fds[1]) }()
+
+	for _, fd := range fds {
+		if flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC != 0 {
+			t.Fatalf("descriptor %d starts with flags %#x, %v", fd, flags, err)
+		}
+	}
+
+	stderr, err := unix.FcntlInt(2, unix.F_GETFD, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CloseInheritedOnExec(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, fd := range fds {
+		if flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
+			t.Errorf("descriptor %d after the sweep has flags %#x, %v", fd, flags, err)
+		}
+	}
+
+	if after, err := unix.FcntlInt(2, unix.F_GETFD, 0); err != nil || after != stderr {
+		t.Errorf("standard error's flags changed from %#x to %#x, %v", stderr, after, err)
+	}
+}
+
+// sweepChild makes the test binary a process handed a descriptor at 3, as the agent hands the
+// engine its listeners, which sweeps and reports fd 3's flags before and after.
+const sweepChild = "BILLET_GUESTMICROVM_SWEEP_CHILD"
+
+func sweepSelf() {
+	before, err := unix.FcntlInt(3, unix.F_GETFD, 0)
+	fmt.Println("before:", before&unix.FD_CLOEXEC, errno(err))
+	fmt.Println("sweep:", errno(CloseInheritedOnExec()))
+
+	after, err := unix.FcntlInt(3, unix.F_GETFD, 0)
+	fmt.Println("after:", after&unix.FD_CLOEXEC, errno(err))
+}
+
+// THE FIRST DESCRIPTOR HANDED OVER IS SWEPT: a child given one at 3, as ExtraFiles places the
+// agent's first listener, finds it inheritable before the sweep and close-on-exec after.
+func TestTheFirstDescriptorHandedOverIsSwept(t *testing.T) {
+	t.Parallel()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = r.Close(); _ = w.Close() }()
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), self)
+	cmd.Env = append(os.Environ(), sweepChild+"=1")
+	cmd.ExtraFiles = []*os.File{w}
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("the child: %v\n%s", err, out)
+	}
+
+	want := fmt.Sprintf("before: 0 ok\nsweep: ok\nafter: %d ok", unix.FD_CLOEXEC)
+	if got := strings.TrimSpace(string(out)); got != want {
+		t.Errorf("%q, want %q", got, want)
 	}
 }
