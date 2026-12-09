@@ -84,8 +84,8 @@ const (
 const (
 	// HelloWait bounds the hello, and a dial's wait for its welcome.
 	HelloWait = 5 * time.Second
-	// MaxPending bounds the connections upgraded and not yet admitted: Lambda's quota
-	// counts a MicroVM's connections (8 to one vCPU, measured), and a session holds two.
+	// MaxPending bounds the connections upgraded and not yet proved by their hello: Lambda's
+	// quota counts a MicroVM's connections (8 to one vCPU, measured), and a session holds two.
 	MaxPending = 2
 )
 

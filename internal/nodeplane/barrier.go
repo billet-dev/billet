@@ -245,6 +245,21 @@ func (p *Plane) askFleet(ctx context.Context, barrierID string) {
 	}
 
 	wg.Wait()
+
+	// A MARK OUTLIVES NOTHING IT GUARDS: a host this round did not target is out of the fleet, and
+	// returns only by a registration, which ends its run.
+	asked := make(map[string]bool, len(targets))
+	for _, n := range targets {
+		asked[n.name] = true
+	}
+
+	p.barrierMu.Lock()
+	for name := range p.barrierEndFirst {
+		if !asked[name] {
+			delete(p.barrierEndFirst, name)
+		}
+	}
+	p.barrierMu.Unlock()
 }
 
 // barrierTargets lists the live hosts whose wire can answer an inventory.
@@ -296,11 +311,37 @@ func (p *Plane) askNode(ctx context.Context, n *node, barrierID string) {
 		return
 	}
 
+	// AN ANSWER THAT WAS NOT EMPTY WHOSE RECORD FAILED ENDS ITS RUN FIRST (#1830): the next answer,
+	// whatever it says, is recorded as not empty, so no later empty one extends the host's run past
+	// compute it listed. Kept until such an answer's record commits.
+	p.barrierMu.Lock()
+	endFirst := p.barrierEndFirst[n.name]
+	p.barrierMu.Unlock()
+
 	obs := alloc.BarrierObservation{
 		Node: n.name, BarrierID: barrierID, Fence: fence,
-		Empty: listed == listedNothing, Running: listed == listedCompute,
+		Empty: listed == listedNothing && !endFirst, Running: listed == listedCompute,
 	}
-	if err := p.barriers.RecordBarrierObservation(ctx, obs); err != nil && ctx.Err() == nil {
+
+	err := p.barriers.RecordBarrierObservation(ctx, obs)
+
+	if !obs.Empty {
+		p.barrierMu.Lock()
+
+		if p.barrierEndFirst == nil {
+			p.barrierEndFirst = map[string]bool{}
+		}
+
+		if err != nil {
+			p.barrierEndFirst[n.name] = true
+		} else {
+			delete(p.barrierEndFirst, n.name)
+		}
+
+		p.barrierMu.Unlock()
+	}
+
+	if err != nil && ctx.Err() == nil {
 		p.log.Warn("could not record what a host said it is running",
 			"node", n.name, "error", err)
 	}
