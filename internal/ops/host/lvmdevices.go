@@ -97,6 +97,7 @@ type lvmTools func(ctx context.Context, args ...string) (string, string, int, er
 // others.
 type lvmHost struct {
 	systemDir string
+	devDir    string
 	sysBlock  string
 	marks     string
 	config    lvmTools
@@ -104,8 +105,20 @@ type lvmHost struct {
 }
 
 func thisLVMHost(env cli.Env) lvmHost {
-	return lvmHost{systemDir: lvmSystemDir(env), sysBlock: "/sys/class/block", marks: ebss3.GuestVolumesDir,
-		config: lvmConfig, lvm: lvmCommand}
+	return lvmHost{systemDir: lvmSystemDir(env), devDir: "/dev", sysBlock: "/sys/class/block",
+		marks: ebss3.GuestVolumesDir, config: lvmConfig, lvm: lvmCommand}
+}
+
+// exitLVMDevicesUnsafe is the status `billet node lvm-devices reconcile` exits with when the
+// file LVM reads would leave a host PV unactivated at the next boot (the file gone, or a host
+// PV it does not list and could not be made to): the one answer on which the host role takes
+// the setting back out. Any other refusal, a guest's PV listed or a reading it could not make,
+// exits 1 and leaves the setting as it was, since taking it out hands LVM every guest's disk.
+const exitLVMDevicesUnsafe = 3
+
+// unsafeForBoot is err answered with exitLVMDevicesUnsafe.
+func unsafeForBoot(err error) error {
+	return &cli.ExitError{Code: exitLVMDevicesUnsafe, Msg: err.Error(), Err: err}
 }
 
 func (h lvmHost) devicesDir() string { return filepath.Join(h.systemDir, "devices") }
@@ -201,22 +214,28 @@ type lvmPV struct {
 	uuid string
 }
 
-// lvmPVs is the host's physical volumes, read with no devices file, and the ones LVM uses.
+// lvmPVs is the host's physical volumes, read with no devices file from the host's own devices
+// alone, and the ones LVM uses.
 type lvmPVs struct {
-	// host are the PVs on the host's own devices; billet those on a device a guest writes.
-	host, billet []lvmPV
-	// listed are the PVs LVM uses as it is configured: with a devices file, the ones it lists.
-	listed []lvmPV
+	// host are the PVs on the host's own devices.
+	host []lvmPV
+	// listed are the PVs LVM uses as it is configured: with a devices file, the ones it lists;
+	// billet are those of them on a device a guest writes.
+	listed, billet []lvmPV
 }
 
-// readPVs lists physical volumes, every one LVM sees with devicesFile "" (no devices file, as
-// `--devicesfile ""` asks, which leaves an existing file in place where use_devicesfile=0 in
-// a --config retires it), or those a named file lists.
-func (h lvmHost) readPVs(ctx context.Context, devicesFile *string) ([]lvmPV, error) {
+// readPVs lists physical volumes: those a named devices file lists, those on devices alone
+// with devicesFile "" (no devices file, as `--devicesfile ""` asks, which leaves an existing
+// file in place where use_devicesfile=0 in a --config retires it), or, with neither, as LVM is
+// configured.
+func (h lvmHost) readPVs(ctx context.Context, devicesFile *string, devices []string) ([]lvmPV, error) {
 	args := []string{"pvs", "--readonly", "--foreign", "--noheadings", "--separator", "|",
 		"--options", "pv_name,pv_uuid"}
 	if devicesFile != nil {
 		args = append(args, "--devicesfile", *devicesFile)
+	}
+	if len(devices) > 0 {
+		args = append(args, "--devices", strings.Join(devices, ","))
 	}
 
 	out, err := h.run(ctx, args...)
@@ -247,32 +266,30 @@ func (h lvmHost) readPVs(ctx context.Context, devicesFile *string) ([]lvmPV, err
 	return pvs, nil
 }
 
-// readHostPVs reads every PV LVM sees and judges each by the device it is on, by the rule the
-// guest-disks check judges a /dev/disk link by (guestDisk): a PV's label is bytes a guest could
-// have written, as a filesystem's UUID is. With listed, also the ones LVM uses as configured,
-// which is asked only where LVM uses a devices file: a plain pvs under use_devicesfile=0
-// retires the file the configuration names. A device that cannot be judged is an error, never
-// the host's.
+// readHostPVs reads the PVs on the host's own devices, and, with listed, the ones LVM uses as
+// configured, each of those judged by the device it is on.
+//
+// THE HOST'S DEVICES ALONE ARE SCANNED, named to pvs by --devices from the kernel's list, each
+// judged first by the rule the guest-disks check judges a /dev/disk link by (guestDisk), a PV's
+// label being bytes a guest could have written, as a filesystem's UUID is: a scan of a guest's
+// disk would hand LVM's parser what a guest wrote, would read through a job's thin volume into
+// its RBD origin, which waits for as long as the OSD holding it is down (#922), and would let a
+// PV a guest labelled with a host PV's UUID stand in for it. The listed PVs are read only where
+// LVM uses a devices file, since a plain pvs under use_devicesfile=0 retires the file the
+// configuration names; a devices file's entries bypass the global filter, so an RBD device it
+// lists is seen there. A device that cannot be judged is an error, never the host's.
 func (h lvmHost) readHostPVs(ctx context.Context, listed bool) (lvmPVs, error) {
-	none := ""
-
-	all, err := h.readPVs(ctx, &none)
+	devices, err := h.hostDevices()
 	if err != nil {
 		return lvmPVs{}, err
 	}
 
 	var out lvmPVs
 
-	for _, pv := range all {
-		guest, err := h.onGuestDisk(pv)
-		if err != nil {
+	if len(devices) > 0 {
+		none := ""
+		if out.host, err = h.readPVs(ctx, &none, devices); err != nil {
 			return lvmPVs{}, err
-		}
-
-		if guest {
-			out.billet = append(out.billet, pv)
-		} else {
-			out.host = append(out.host, pv)
 		}
 	}
 
@@ -280,13 +297,11 @@ func (h lvmHost) readHostPVs(ctx context.Context, listed bool) (lvmPVs, error) {
 		return out, nil
 	}
 
-	if out.listed, err = h.readPVs(ctx, nil); err != nil {
+	if out.listed, err = h.readPVs(ctx, nil, nil); err != nil {
 		return lvmPVs{}, err
 	}
 
-	// A LISTED PV IS JUDGED TOO: a devices file's entries bypass the global filter, which
-	// keeps an RBD device out of the reading above, so one the file lists is seen only here.
-	for _, pv := range pvsNotIn(out.listed, all) {
+	for _, pv := range out.listed {
 		guest, err := h.onGuestDisk(pv)
 		if err != nil {
 			return lvmPVs{}, err
@@ -294,6 +309,45 @@ func (h lvmHost) readHostPVs(ctx context.Context, listed bool) (lvmPVs, error) {
 
 		if guest {
 			out.billet = append(out.billet, pv)
+		}
+	}
+
+	return out, nil
+}
+
+// hostDevices is every block device the kernel lists that is not a guest's, by its /dev path:
+// a device of no size (a loop with nothing behind it, an empty drive) is passed over, and RBD
+// and NBD devices, which the global filter rejects in any case, are never named.
+func (h lvmHost) hostDevices() ([]string, error) {
+	entries, err := os.ReadDir(h.sysBlock)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []string
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "rbd") || strings.HasPrefix(name, "nbd") {
+			continue
+		}
+
+		size, err := os.ReadFile(filepath.Join(h.sysBlock, name, "size"))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("%s: %w", name, err)
+		case strings.TrimSpace(string(size)) == "0":
+			continue
+		}
+
+		guest, err := guestDisk(h.sysBlock, h.marks, name, true)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if !guest {
+			out = append(out, filepath.Join(h.devDir, name))
 		}
 	}
 
@@ -424,7 +478,7 @@ func nodeLVMDevicesBuild(ctx context.Context, env cli.Env, args []string, h lvmH
 
 	name := billetDevicesFile
 
-	listed, err := h.readPVs(ctx, &name)
+	listed, err := h.readPVs(ctx, &name, nil)
 	if err != nil {
 		return fmt.Errorf("billet node lvm-devices build: could not read back %s: %w", billetDevicesFile, err)
 	}
@@ -435,8 +489,8 @@ func nodeLVMDevicesBuild(ctx context.Context, env cli.Env, args []string, h lvmH
 			pvNames(extra))
 	}
 
-	fmt.Fprintf(env.Stdout, "lvm      %s lists this host's %d PVs (%s), and none of the %d on guests' disks\n",
-		filepath.Join(dir, billetDevicesFile), len(pvs.host), pvNames(pvs.host), len(pvs.billet))
+	fmt.Fprintf(env.Stdout, "lvm      %s lists this host's %d PVs (%s), and none on guests' disks\n",
+		filepath.Join(dir, billetDevicesFile), len(pvs.host), pvNames(pvs.host))
 
 	return nil
 }
@@ -445,7 +499,8 @@ func nodeLVMDevicesBuild(ctx context.Context, env cli.Env, args []string, h lvmH
 // each PV on the host's own devices the file does not list (one made between the build and
 // the switch, or one an operator made under another setting), and refuses, changing nothing,
 // when the file is gone or lists a PV on a guest's disk. A PV cephadm makes while LVM reads
-// the file is added by its own pvcreate (2.03.31, 2026-12-09).
+// the file is added by its own pvcreate (2.03.31, 2026-12-09). It exits exitLVMDevicesUnsafe
+// only where the next boot would leave a host PV unactivated.
 func nodeLVMDevicesReconcile(ctx context.Context, env cli.Env, args []string, h lvmHost) error {
 	flags := cli.NewFlagSet("billet node lvm-devices reconcile", env.Stdout)
 	if err := cli.Parse(flags, args); err != nil {
@@ -463,7 +518,7 @@ func nodeLVMDevicesReconcile(ctx context.Context, env cli.Env, args []string, h 
 
 	path := filepath.Join(h.devicesDir(), billetDevicesFile)
 	if err := requireDevicesFile(path); err != nil {
-		return fmt.Errorf("billet node lvm-devices reconcile: %w", err)
+		return unsafeForBoot(fmt.Errorf("billet node lvm-devices reconcile: %w", err))
 	}
 
 	pvs, err := h.readHostPVs(ctx, true)
@@ -473,27 +528,30 @@ func nodeLVMDevicesReconcile(ctx context.Context, env cli.Env, args []string, h 
 
 	if guests := pvsIn(pvs.listed, pvs.billet); len(guests) > 0 {
 		return fmt.Errorf("billet node lvm-devices reconcile: %s lists %s, on guests' disks, so LVM reads what "+
-			"a guest wrote there; remove each with `lvm lvmdevices --deldev`", path, pvNames(guests))
+			"a guest wrote there; remove each with `lvm lvmdevices --devicesfile %s --deldev`", path, pvNames(guests),
+			billetDevicesFile)
 	}
 
 	missing := pvsNotIn(pvs.host, pvs.listed)
 	for _, pv := range missing {
-		if _, err := h.run(ctx, "lvmdevices", "--adddev", pv.name); err != nil {
-			return fmt.Errorf("billet node lvm-devices reconcile: %w", err)
+		if _, err := h.run(ctx, "lvmdevices", "--devicesfile", billetDevicesFile, "--adddev", pv.name); err != nil {
+			return unsafeForBoot(fmt.Errorf("billet node lvm-devices reconcile: %s does not list %s, and adding "+
+				"it failed: %w", path, pvNames([]lvmPV{pv}), err))
 		}
 	}
 
-	listed, err := h.readPVs(ctx, nil)
+	listed, err := h.readPVs(ctx, nil, nil)
 	if err != nil {
 		return fmt.Errorf("billet node lvm-devices reconcile: could not read back %s: %w", path, err)
 	}
 
 	if still := pvsNotIn(pvs.host, listed); len(still) > 0 {
-		return fmt.Errorf("billet node lvm-devices reconcile: %s still does not list %s", path, pvNames(still))
+		return unsafeForBoot(fmt.Errorf("billet node lvm-devices reconcile: %s still does not list %s", path,
+			pvNames(still)))
 	}
 
-	fmt.Fprintf(env.Stdout, "lvm      %s lists this host's %d PVs (%s; %d added), and none of the %d on "+
-		"guests' disks\n", path, len(pvs.host), pvNames(pvs.host), len(missing), len(pvs.billet))
+	fmt.Fprintf(env.Stdout, "lvm      %s lists this host's %d PVs (%s; %d added), and none on guests' disks\n",
+		path, len(pvs.host), pvNames(pvs.host), len(missing))
 
 	return nil
 }
@@ -559,7 +617,8 @@ func checkLVMDevices(ctx context.Context, env cli.Env, h lvmHost) error {
 
 	if guests := pvsIn(pvs.listed, pvs.billet); len(guests) > 0 {
 		errs = append(errs, fmt.Errorf("guest disks: LVM's devices file %s lists %s, on guests' disks, so LVM "+
-			"reads what a guest wrote there; remove each with `lvm lvmdevices --deldev`", path, pvNames(guests)))
+			"reads what a guest wrote there; remove each with `lvm lvmdevices --devicesfile %s --deldev`", path,
+			pvNames(guests), setting.file()))
 	}
 
 	if missing := pvsNotIn(pvs.host, pvs.listed); len(missing) > 0 {
@@ -572,8 +631,8 @@ func checkLVMDevices(ctx context.Context, env cli.Env, h lvmHost) error {
 		return failure
 	}
 
-	fmt.Fprintf(env.Stdout, "disks    LVM's devices file %s lists this host's %d PVs and none of the %d on "+
-		"guests' disks\n", path, len(pvs.host), len(pvs.billet))
+	fmt.Fprintf(env.Stdout, "disks    LVM's devices file %s lists this host's %d PVs and none on guests' disks\n",
+		path, len(pvs.host))
 
 	return nil
 }

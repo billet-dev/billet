@@ -2,7 +2,12 @@ package host
 
 import (
 	"context"
+	"regexp"
+
+	"github.com/junioryono/billet/internal/store/ebss3"
+
 	"fmt"
+	"github.com/junioryono/billet/internal/cli"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,10 +17,13 @@ import (
 )
 
 // fakeLVM answers lvmconfig and lvm as lvm2 2.03.31 did on 2026-12-09 for the questions billet
-// asks: pvs with --devicesfile "" sees every PV the global filter lets through, pvs naming a
-// file or under use_devicesfile = 1 sees what that file lists (a listed device bypassing the
-// filter), and lvmdevices --adddev adds a PV's UUID to the named or configured file, creating
-// it. A file's listing is held here; its presence is the file on disk, as LVM's is.
+// asks: pvs with --devicesfile "" sees every PV the global filter lets through, or with
+// --devices only those on the devices named; pvs naming a file or under use_devicesfile = 1
+// sees what that file lists (a listed device bypassing the filter); lvmdevices --adddev adds a
+// PV's UUID to the named or configured file, creating it; and any lvm command naming no devices
+// file while use_devicesfile is 0 renames the file the configuration names to
+// <name>-unused.<date>, as 2.03.31 does. A file's listing is held here; its presence is the
+// file on disk, as LVM's is.
 type fakeLVM struct {
 	t   *testing.T
 	dir string // the LVM system directory
@@ -25,23 +33,37 @@ type fakeLVM struct {
 	name     string              // devicesfile
 	pvs      []lvmPV             // every PV the global filter lets pvs see
 	filtered []lvmPV             // PVs the global filter hides (an RBD device's)
-	files    map[string][]string // each devices file's listed UUIDs
+	files    map[string][]string // each devices file's entries: a device's path, or a PV's UUID
 	calls    []string
+	// retired are the lvm commands that renamed a devices file; scannedGuests those that read
+	// a guest's device, or every device.
+	retired, scannedGuests []string
 	// failPVs answers every pvs with this exit and stderr.
 	failPVs int
 	// dropAdds answers lvmdevices --adddev with success and lists nothing.
 	dropAdds bool
+	// configAnswer, when set, is lvmconfig's whole answer: its output, its stderr, its exit.
+	configAnswer *[3]string
 }
 
 func newFakeLVM(t *testing.T) *fakeLVM {
 	t.Helper()
 
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "devices"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	// NO devices DIRECTORY: the build makes it, as a host with lvm2 installed and no devices
+	// file ever written may lack it.
+	return &fakeLVM{t: t, dir: t.TempDir(), files: map[string][]string{}}
+}
 
-	return &fakeLVM{t: t, dir: dir, files: map[string][]string{}}
+// plantFile writes a devices file as a test finds it, root's and 0600 as LVM leaves one.
+func (f *fakeLVM) plantFile(name, body string) {
+	f.t.Helper()
+
+	if err := os.MkdirAll(filepath.Join(f.dir, "devices"), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, "devices", name), []byte(body), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *fakeLVM) config(_ context.Context, args ...string) (string, string, int, error) {
@@ -54,6 +76,15 @@ func (f *fakeLVM) config(_ context.Context, args ...string) (string, string, int
 		f.t.Errorf("lvmconfig asked %v", args)
 
 		return "", "", 1, nil
+	}
+
+	if a := f.configAnswer; a != nil {
+		exit := 0
+		if a[2] != "" {
+			exit = 4
+		}
+
+		return a[0], a[1], exit, nil
 	}
 
 	use := "0"
@@ -78,9 +109,11 @@ func (f *fakeLVM) listing(name string) ([]lvmPV, bool) {
 		return nil, false
 	}
 
+	// AN ENTRY NAMES A DEVICE, as LVM's does (its IDTYPE and IDNAME): one --adddev wrote is the
+	// PV's device; a test planting a file names a PV by its UUID.
 	var out []lvmPV
 	for _, pv := range append(slices.Clone(f.pvs), f.filtered...) {
-		if slices.Contains(f.files[name], pv.uuid) {
+		if slices.Contains(f.files[name], pv.name) || slices.Contains(f.files[name], pv.uuid) {
 			out = append(out, pv)
 		}
 	}
@@ -95,8 +128,21 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 	call := strings.Join(args, " ")
 	f.calls = append(f.calls, "lvm "+call)
 
+	if !f.use && !slices.Contains(args, "--devicesfile") {
+		path := filepath.Join(f.dir, "devices", f.configured())
+		if _, err := os.Lstat(path); err == nil {
+			if err := os.Rename(path, path+"-unused.20261209.063728"); err != nil {
+				f.t.Fatal(err)
+			}
+			f.retired = append(f.retired, call)
+		}
+	}
+
 	switch args[0] {
 	case "pvs":
+		if want := "pvs --readonly --foreign --noheadings --separator | --options pv_name,pv_uuid"; !strings.HasPrefix(call, want) {
+			f.t.Errorf("pvs asked %q, want it to begin %q", call, want)
+		}
 		if f.failPVs != 0 {
 			return "", "  Device scan failed.\n", f.failPVs, nil
 		}
@@ -106,6 +152,11 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 		switch i := slices.Index(args, "--devicesfile"); {
 		case i >= 0 && args[i+1] == "":
 			seen = f.pvs
+			if d := slices.Index(args, "--devices"); d >= 0 {
+				seen = f.onDevices(strings.Split(args[d+1], ","), call)
+			} else {
+				f.scannedGuests = append(f.scannedGuests, call)
+			}
 		case i >= 0:
 			seen, _ = f.listing(args[i+1])
 		case f.use:
@@ -119,8 +170,22 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 			seen = f.pvs
 		}
 
-		var out strings.Builder
+		// ONE DEVICE A UUID, as pvs shows it, the dm device preferred (2.03.31: "prefers device
+		// /dev/mapper/... because device is in dm subsystem"), which the later planted is here.
+		byUUID := map[string]int{}
+		var shown []lvmPV
 		for _, pv := range seen {
+			if i, ok := byUUID[pv.uuid]; ok {
+				shown[i] = pv
+
+				continue
+			}
+			byUUID[pv.uuid] = len(shown)
+			shown = append(shown, pv)
+		}
+
+		var out strings.Builder
+		for _, pv := range shown {
 			fmt.Fprintf(&out, "  %s|%s\n", pv.name, pv.uuid)
 		}
 
@@ -154,7 +219,7 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 		}
 
 		if !f.dropAdds {
-			f.files[name] = append(f.files[name], append(slices.Clone(f.pvs), f.filtered...)[pv].uuid)
+			f.files[name] = append(f.files[name], append(slices.Clone(f.pvs), f.filtered...)[pv].name)
 		}
 
 		return "", "", 0, nil
@@ -165,20 +230,39 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 	return "", "", 1, nil
 }
 
-// callsWhileOff is every lvm command that named no devices file: run while use_devicesfile is 0,
-// such a command retires the file the configuration names.
-func (f *fakeLVM) callsWhileOff() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// onDevices is each PV on one of devices, as --devices names them; a guest's PV on one is a
+// guest's device scanned, recorded against call.
+func (f *fakeLVM) onDevices(devices []string, call string) []lvmPV {
+	var out []lvmPV
 
-	var out []string
-	for _, call := range f.calls {
-		if strings.HasPrefix(call, "lvm ") && !strings.Contains(call, "--devicesfile") {
-			out = append(out, call)
+	for _, pv := range f.pvs {
+		resolved, err := filepath.EvalSymlinks(pv.name)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+
+		if slices.ContainsFunc(devices, func(device string) bool {
+			named, err := filepath.EvalSymlinks(device)
+
+			return err == nil && named == resolved
+		}) {
+			out = append(out, pv)
+			if strings.HasPrefix(pv.uuid, "guest-") {
+				f.scannedGuests = append(f.scannedGuests, call)
+			}
 		}
 	}
 
 	return out
+}
+
+// misread is what the fake saw billet do that LVM would make it pay for: a command that retired
+// a devices file, or a scan that read a guest's device.
+func (f *fakeLVM) misread() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append(slices.Clone(f.retired), f.scannedGuests...)
 }
 
 // lvmDisks plants block devices under a temporary /dev and sysfs, each named as the kernel
@@ -222,6 +306,7 @@ func (d lvmDisks) disk(kname string) string {
 
 // billetDM is a device-mapper device billet named, reached as pvs names it, /dev/mapper/<name>.
 func (d lvmDisks) billetDM(n, name string) string {
+	d.write(filepath.Join(d.sys, "dm-"+n, "size"), "1\n")
 	d.write(filepath.Join(d.sys, "dm-"+n, "dm", "name"), name+"\n")
 	d.write(filepath.Join(d.dev, "dm-"+n), "")
 	link := filepath.Join(d.dev, "mapper", name)
@@ -235,6 +320,7 @@ func (d lvmDisks) billetDM(n, name string) string {
 // partition is a partition of disk whose kernel PARTNAME is partname.
 func (d lvmDisks) partition(disk, part, partname string) string {
 	d.write(filepath.Join(d.sys, disk, part, "partition"), "1\n")
+	d.write(filepath.Join(d.sys, disk, part, "size"), "1\n")
 	d.write(filepath.Join(d.sys, disk, part, "uevent"), "DEVTYPE=partition\nPARTNAME="+partname+"\n")
 	if err := os.Symlink(disk+"/"+part, filepath.Join(d.sys, part)); err != nil {
 		d.t.Fatal(err)
@@ -252,7 +338,7 @@ func (d lvmDisks) rbd(n string) string {
 }
 
 func (f *fakeLVM) host(d lvmDisks) lvmHost {
-	return lvmHost{systemDir: f.dir, sysBlock: d.sys, config: f.config, lvm: f.lvm}
+	return lvmHost{systemDir: f.dir, devDir: d.dev, sysBlock: d.sys, config: f.config, lvm: f.lvm}
 }
 
 // A Ceph host: two OSD drives, the pool's data partition, a job's root disk and an RBD device,
@@ -299,10 +385,10 @@ func TestTheDevicesFileIsBuiltFromTheHostsOwnPVs(t *testing.T) {
 	if got := pvNames(listed); got != pvNames([]lvmPV{pvs.osd0, pvs.osd1}) {
 		t.Fatalf("%s lists %s, want the two OSDs alone", billetDevicesFile, got)
 	}
-	if off := f.callsWhileOff(); len(off) > 0 {
-		t.Fatalf("ran LVM without naming a devices file while use_devicesfile was 0: %v", off)
+	if misread := f.misread(); len(misread) > 0 {
+		t.Fatalf("retired a devices file or scanned a guest's disk: %v", misread)
 	}
-	if !strings.Contains(out.String(), "lists this host's 2 PVs") || !strings.Contains(out.String(), "none of the 2 on guests' disks") {
+	if !strings.Contains(out.String(), "lists this host's 2 PVs") || !strings.Contains(out.String(), "none on guests' disks") {
 		t.Fatalf("the build said %q", out.String())
 	}
 }
@@ -315,9 +401,7 @@ func TestABuildReplacesAStaleDevicesFile(t *testing.T) {
 	f, d := newFakeLVM(t), newLVMDisks(t)
 	pvs := plantCephHost(f, d)
 
-	if err := os.WriteFile(filepath.Join(f.dir, "devices", billetDevicesFile), []byte("stale\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.plantFile(billetDevicesFile, "stale\n")
 	f.files[billetDevicesFile] = []string{pvs.root.uuid}
 
 	env, _ := guestDisksEnv()
@@ -376,16 +460,27 @@ func TestABuildRefusesWhereLVMReadsADevicesFileOrCannotBeRead(t *testing.T) {
 			t.Parallel()
 
 			f, d := newFakeLVM(t), newLVMDisks(t)
-			plantCephHost(f, d)
+			pvs := plantCephHost(f, d)
 			f.use, f.name, f.failPVs, f.dropAdds = tc.use, tc.file, tc.failPVs, tc.dropAdds
+
+			// THE FILE LVM READS, where it reads one, is left exactly as it was.
+			if tc.use {
+				f.plantFile(f.configured(), "")
+				f.files[f.configured()] = []string{pvs.osd0.uuid}
+			}
 
 			env, _ := guestDisksEnv()
 			err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want an error saying %q", err, tc.want)
 			}
-			if listed, _ := f.listing(billetDevicesFile); len(listed) > 0 {
-				t.Fatalf("a refused build left %s listing %s", billetDevicesFile, pvNames(listed))
+
+			switch listed, there := f.listing(f.configured()); {
+			case tc.use && (!there || pvNames(listed) != pvNames([]lvmPV{pvs.osd0})):
+				t.Fatalf("a refused build changed %s, which LVM reads: %s (there: %t)", f.configured(),
+					pvNames(listed), there)
+			case !tc.use && tc.file == "" && !tc.dropAdds && there:
+				t.Fatalf("a refused build wrote %s", f.configured())
 			}
 		})
 	}
@@ -400,9 +495,7 @@ func TestAReconcileAddsAHostPVTheFileLacks(t *testing.T) {
 	f, d := newFakeLVM(t), newLVMDisks(t)
 	pvs := plantCephHost(f, d)
 	f.use, f.name = true, billetDevicesFile
-	if err := os.WriteFile(filepath.Join(f.dir, "devices", billetDevicesFile), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.plantFile(billetDevicesFile, "")
 	f.files[billetDevicesFile] = []string{pvs.osd0.uuid}
 
 	env, out := guestDisksEnv()
@@ -437,18 +530,22 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 	for name, tc := range map[string]struct {
 		plant func(f *fakeLVM, pvs cephHostPVs)
 		want  string
+		// status is what billet exits with: exitLVMDevicesUnsafe alone takes the setting out.
+		status int
 	}{
 		"a guest's root listed": {
 			plant: func(f *fakeLVM, pvs cephHostPVs) {
-				f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.osd1.uuid, pvs.root.uuid}
+				f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.root.uuid}
 			},
-			want: "/dev/mapper/billet-job-1 (guest-root-uuid), on guests' disks",
+			want:   "/dev/mapper/billet-job-1 (guest-root-uuid), on guests' disks",
+			status: 1,
 		},
 		"an RBD device listed": {
 			plant: func(f *fakeLVM, pvs cephHostPVs) {
-				f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.osd1.uuid, pvs.rbd.uuid}
+				f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.rbd.uuid}
 			},
-			want: "rbd0 (guest-rbd-uuid), on guests' disks",
+			want:   "rbd0 (guest-rbd-uuid), on guests' disks",
+			status: 1,
 		},
 		"the file retired": {
 			plant: func(f *fakeLVM, _ cephHostPVs) {
@@ -457,11 +554,51 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 					f.t.Fatal(err)
 				}
 			},
-			want: "billet.devices is gone, so LVM reads every device; it was retired as",
+			want:   "billet.devices is gone, so LVM reads every device; it was retired as",
+			status: exitLVMDevicesUnsafe,
 		},
 		"LVM reading another file": {
-			plant: func(f *fakeLVM, _ cephHostPVs) { f.name = "" },
-			want:  `LVM does not read billet.devices (use_devicesfile=true, devicesfile "")`,
+			plant:  func(f *fakeLVM, _ cephHostPVs) { f.name = "" },
+			want:   `LVM does not read billet.devices (use_devicesfile=true, devicesfile "")`,
+			status: 1,
+		},
+		"pvs failing": {
+			plant: func(f *fakeLVM, pvs cephHostPVs) {
+				f.files[billetDevicesFile] = []string{pvs.osd0.uuid}
+				f.failPVs = 5
+			},
+			want:   "could not read this host's PVs",
+			status: 1,
+		},
+		"a listed PV whose device cannot be judged": {
+			plant: func(f *fakeLVM, pvs cephHostPVs) {
+				gone := lvmPV{name: filepath.Join(f.dir, "no-such-device"), uuid: "gone-uuid"}
+				f.filtered = append(f.filtered, gone)
+				f.files[billetDevicesFile] = []string{pvs.osd0.uuid, gone.uuid}
+			},
+			want:   "no-such-device (gone-uuid)",
+			status: 1,
+		},
+		"a directory where the file belongs": {
+			plant: func(f *fakeLVM, _ cephHostPVs) {
+				path := filepath.Join(f.dir, "devices", billetDevicesFile)
+				if err := os.Remove(path); err != nil {
+					f.t.Fatal(err)
+				}
+				if err := os.Mkdir(path, 0o755); err != nil {
+					f.t.Fatal(err)
+				}
+			},
+			want:   "billet.devices is not a regular file",
+			status: exitLVMDevicesUnsafe,
+		},
+		"a host PV that cannot be added": {
+			plant: func(f *fakeLVM, pvs cephHostPVs) {
+				f.files[billetDevicesFile] = []string{pvs.osd0.uuid}
+				f.dropAdds = true
+			},
+			want:   "still does not list /",
+			status: exitLVMDevicesUnsafe,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -470,9 +607,7 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 			f, d := newFakeLVM(t), newLVMDisks(t)
 			pvs := plantCephHost(f, d)
 			f.use, f.name = true, billetDevicesFile
-			if err := os.WriteFile(filepath.Join(f.dir, "devices", billetDevicesFile), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			f.plantFile(billetDevicesFile, "")
 			f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.osd1.uuid}
 			tc.plant(f, pvs)
 			before := slices.Clone(f.files[billetDevicesFile])
@@ -482,10 +617,38 @@ func TestAReconcileRefusesWhatItCannotHold(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want an error saying %q", err, tc.want)
 			}
+			if got := cli.ExitStatus(err); got != tc.status {
+				t.Fatalf("exits %d, want %d: %v", got, tc.status, err)
+			}
 			if !slices.Equal(before, f.files[billetDevicesFile]) {
 				t.Fatalf("a refused reconcile changed the file: %v, then %v", before, f.files[billetDevicesFile])
 			}
 		})
+	}
+}
+
+// A GUEST CANNOT STAND IN FOR A HOST PV (#1760 review): a guest that labels its root with an
+// OSD's PV UUID is never scanned, so LVM cannot prefer its device, and the OSD is listed by its
+// own drive; nor is a guest's disk read at all, whose thin volume would read through to an RBD
+// origin whose OSD may be down (#922).
+func TestAGuestsDuplicateOfAHostPVIsNeverScanned(t *testing.T) {
+	t.Parallel()
+
+	f, d := newFakeLVM(t), newLVMDisks(t)
+	pvs := plantCephHost(f, d)
+	f.pvs = append(f.pvs, lvmPV{name: d.billetDM("7", "billet-job-dup"), uuid: pvs.osd1.uuid})
+
+	env, _ := guestDisksEnv()
+	if err := nodeLVMDevicesBuild(context.Background(), env, nil, f.host(d)); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, _ := f.listing(billetDevicesFile)
+	if len(listed) != 2 || !slices.ContainsFunc(listed, func(pv lvmPV) bool { return pv.name == pvs.osd1.name }) {
+		t.Fatalf("%s lists %s, want both OSDs by their own drives", billetDevicesFile, pvNames(listed))
+	}
+	if misread := f.misread(); len(misread) > 0 {
+		t.Fatalf("scanned a guest's disk: %v", misread)
 	}
 }
 
@@ -496,16 +659,18 @@ func TestBilletCheckJudgesLVMsDevicesFile(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		use     bool
-		listed  func(pvs cephHostPVs) []string
-		remove  bool
-		failPVs int
-		say     string
-		fail    string
+		use       bool
+		listed    func(pvs cephHostPVs) []string
+		remove    bool
+		failPVs   int
+		config    *[3]string
+		operators bool
+		say       string
+		fail      string
 	}{
 		"no devices file": {say: "note: LVM uses no devices file, so this host's LVM, asked directly, still reads"},
 		"the host's PVs alone": {use: true, listed: func(p cephHostPVs) []string { return []string{p.osd0.uuid, p.osd1.uuid} },
-			say: "lists this host's 2 PVs and none of the 2 on guests' disks"},
+			say: "lists this host's 2 PVs and none on guests' disks"},
 		"an OSD missing": {use: true, listed: func(p cephHostPVs) []string { return []string{p.osd0.uuid} },
 			fail: "/dev/nvme3n1 (osd1-uuid), on this host's own devices, so LVM will not activate it"},
 		"a guest's PV listed": {use: true,
@@ -514,19 +679,33 @@ func TestBilletCheckJudgesLVMsDevicesFile(t *testing.T) {
 		"the file gone": {use: true, remove: true, fail: "billet.devices is gone, so LVM reads every device"},
 		"pvs failing": {use: true, listed: func(p cephHostPVs) []string { return []string{p.osd0.uuid, p.osd1.uuid} },
 			failPVs: 5, say: "could not tell which PVs LVM's devices file"},
+		// COULD-NOT-TELL IS NEVER "NO DEVICES FILE": an lvmconfig that could not read the
+		// configuration, or answered one setting alone, says so and fails nothing.
+		"lvmconfig failing": {config: &[3]string{"", "  Failed to load config file /etc/lvm/lvmlocal.conf\n", "x"},
+			say: "could not tell whether LVM uses a devices file: lvmconfig exited 4"},
+		"lvmconfig answering one setting": {config: &[3]string{"use_devicesfile=0\n", "", ""},
+			say: "could not tell whether LVM uses a devices file: lvmconfig did not answer both settings"},
+		"lvmconfig answering neither 0 nor 1": {config: &[3]string{"use_devicesfile=2\ndevicesfile=\"\"\n", "", ""},
+			say: "lvmconfig answered use_devicesfile=2"},
+		"a devicesfile naming a path": {config: &[3]string{"use_devicesfile=1\ndevicesfile=\"../x\"\n", "", ""},
+			say: "a path rather than a name in its devices directory"},
+		// THE OPERATOR'S FILE BY ITS OWN NAME: LVM's default, gone.
+		"system.devices gone": {use: true, operators: true, remove: true,
+			fail: "/devices/system.devices is gone, so LVM reads every device"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f, d := newFakeLVM(t), newLVMDisks(t)
 			pvs := plantCephHost(f, d)
-			f.use, f.failPVs = tc.use, tc.failPVs
+			f.use, f.failPVs, f.configAnswer = tc.use, tc.failPVs, tc.config
 			if tc.use {
 				f.name = billetDevicesFile
+				if tc.operators {
+					f.name = ""
+				}
 				if !tc.remove {
-					if err := os.WriteFile(filepath.Join(f.dir, "devices", billetDevicesFile), nil, 0o600); err != nil {
-						t.Fatal(err)
-					}
+					f.plantFile(billetDevicesFile, "")
 				}
 				if tc.listed != nil {
 					f.files[billetDevicesFile] = tc.listed(pvs)
@@ -543,11 +722,11 @@ func TestBilletCheckJudgesLVMsDevicesFile(t *testing.T) {
 				t.Fatalf("failed: %v", err)
 			case tc.say != "" && !strings.Contains(out.String(), tc.say):
 				t.Fatalf("said %q, want %q", out.String(), tc.say)
+			case tc.config != nil && strings.Contains(out.String(), "LVM uses no devices file"):
+				t.Fatalf("read an answer it could not read as no devices file: %q", out.String())
 			}
-			if !tc.use {
-				if off := f.callsWhileOff(); len(off) > 0 {
-					t.Fatalf("the check ran LVM under use_devicesfile=0: %v", off)
-				}
+			if misread := f.misread(); len(misread) > 0 {
+				t.Fatalf("retired a devices file or scanned a guest's disk: %v", misread)
 			}
 		})
 	}
@@ -565,9 +744,7 @@ func TestTheGuestDisksCheckCarriesTheDevicesFilesVerdict(t *testing.T) {
 		f, d := newFakeLVM(t), newLVMDisks(t)
 		pvs := plantCephHost(f, d)
 		f.use, f.name = true, billetDevicesFile
-		if err := os.WriteFile(filepath.Join(f.dir, "devices", billetDevicesFile), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		f.plantFile(billetDevicesFile, "")
 		f.files[billetDevicesFile] = []string{pvs.osd0.uuid}
 
 		lvm := f.host(d)
@@ -580,7 +757,7 @@ func TestTheGuestDisksCheckCarriesTheDevicesFilesVerdict(t *testing.T) {
 			t.Fatalf("got %v, want the check to fail on the OSD the file does not list", err)
 		case maintenance && err != nil:
 			t.Fatalf("the upgrade's probe failed: %v", err)
-		case maintenance && !strings.Contains(out, "NOT KEPT") && !strings.Contains(out, "does not list"):
+		case maintenance && (!strings.Contains(out, "NOT KEPT") || !strings.Contains(out, "does not list")):
 			t.Fatalf("the upgrade's probe said %q, want the missing OSD said", out)
 		}
 	}
@@ -602,6 +779,80 @@ func TestThePoolsDataPartitionIsAGuestsDiskOnlyForWhatItsBlocksSay(t *testing.T)
 		}
 		if got != want {
 			t.Fatalf("guestDisk(fromContent %t) = %t, want %t", fromContent, got, want)
+		}
+	}
+}
+
+// BILLET CHECK ASKS THIS HOST'S LVM (#1760): the guest-disks check is handed the real LVM, its
+// configuration where LVM_SYSTEM_DIR puts it, the kernel's block devices and the EBS marks, so
+// a check, a build and a reconcile read what LVM itself reads.
+func TestTheChecksLVMIsThisHosts(t *testing.T) {
+	t.Parallel()
+
+	env, _ := guestDisksEnv()
+	env.Getenv = func(key string) string {
+		if key == "LVM_SYSTEM_DIR" {
+			return "/srv/lvm-elsewhere"
+		}
+
+		return ""
+	}
+
+	h := thisGuestDisksHost(env)
+	if h.lvm == nil {
+		t.Fatal("billet check's guest-disks host judges no devices file")
+	}
+
+	lvm := *h.lvm
+	if lvm.systemDir != "/srv/lvm-elsewhere" || lvm.devDir != "/dev" || lvm.sysBlock != "/sys/class/block" ||
+		lvm.marks != ebss3.GuestVolumesDir || lvm.config == nil || lvm.lvm == nil {
+		t.Fatalf("the check's LVM is %+v", lvm)
+	}
+
+	env.Getenv = func(string) string { return "" }
+	if dir := thisLVMHost(env).systemDir; dir != "/etc/lvm" {
+		t.Fatalf("with no LVM_SYSTEM_DIR the system directory is %q", dir)
+	}
+}
+
+// THE ROLE READS WHETHER A RECONCILE CHANGED ANYTHING FROM ITS WORDS: the pattern its
+// changed_when matches, read from the role, must match the reconcile's answer when it added
+// nothing and only then, or every converge would report a change, which fails a fleet's second
+// pass, or none, hiding one.
+func TestTheRoleReadsAReconcilesChangeFromItsWords(t *testing.T) {
+	t.Parallel()
+
+	role, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "roles",
+		"host", "tasks", "lvm-rbd-filter.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found := regexp.MustCompile(`changed_when: billet_lvm_devices_reconcile\.stdout is not search\('([^']*)'\)`).
+		FindSubmatch(role)
+	if found == nil {
+		t.Fatal("lvm-rbd-filter.yml reads no reconcile's change from its words")
+	}
+
+	unchanged := regexp.MustCompile(string(found[1]))
+
+	for added, wantUnchanged := range map[int]bool{0: true, 1: false} {
+		f, d := newFakeLVM(t), newLVMDisks(t)
+		pvs := plantCephHost(f, d)
+		f.use, f.name = true, billetDevicesFile
+		f.plantFile(billetDevicesFile, "")
+		f.files[billetDevicesFile] = []string{pvs.osd0.uuid, pvs.osd1.uuid}
+		if added == 1 {
+			f.files[billetDevicesFile] = []string{pvs.osd0.uuid}
+		}
+
+		env, out := guestDisksEnv()
+		if err := nodeLVMDevicesReconcile(context.Background(), env, nil, f.host(d)); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := unchanged.MatchString(out.String()); got != wantUnchanged {
+			t.Fatalf("with %d added the role's pattern %q matched %t on %q", added, unchanged, got, out.String())
 		}
 	}
 }

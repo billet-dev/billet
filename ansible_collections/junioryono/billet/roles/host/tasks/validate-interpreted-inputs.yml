@@ -58,13 +58,15 @@
       - billet_lvm_rbd_filter is boolean
       - billet_lvm_devices_file is boolean
       - not billet_lvm_devices_file or billet_lvm_rbd_filter
+      - not billet_lvm_devices_file or billet_ceph_enabled
       - billet_lvm_devices_billet is string
       - billet_lvm_devices_billet is match('^/[^\n]*\Z')
       - billet_lvm_system_dir is string
       - billet_lvm_system_dir is match('^/[^\n]*\Z')
     fail_msg: >-
       billet_lvm_rbd_filter and billet_lvm_devices_file are true or false, the devices
-      file only beside the filter, whose block in lvmlocal.conf names it, and
+      file only beside the filter, whose block in lvmlocal.conf names it, on a Ceph host,
+      whose tasks keep both, and
       billet_lvm_system_dir and billet_lvm_devices_billet are absolute paths such as
       /etc/lvm and /usr/bin/billet.
 

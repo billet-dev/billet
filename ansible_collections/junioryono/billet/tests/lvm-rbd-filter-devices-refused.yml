@@ -1,8 +1,9 @@
 ---
 # One host whose devices file billet cannot keep (#1760): the converge stops for the reason the
-# case names, billet was asked exactly what the case lists, and LVM is left reading no devices
-# file: billet's block holds the filter alone where the case says it was written, and is absent
-# where the refusal came before it.
+# case names, billet was asked exactly what the case lists, and billet's block is left as the
+# case says: the filter alone where the next boot was unsafe (exit 3), absent where the refusal
+# came before it was written, and still naming billet.devices where it is kept (any other
+# refusal).
 - name: Converge a host whose devices file billet must not keep
   block:
     - name: Include the role's LVM filter tasks with billet's devices file
@@ -28,13 +29,13 @@
       ansible.builtin.slurp:
         src: "{{ billet_gate_tree.path }}/{{ billet_gate_devrefused.dir }}/lvmlocal.conf"
       register: billet_gate_devrefused_local
-      when: billet_gate_devrefused.filter
+      when: billet_gate_devrefused.filter or billet_gate_devrefused.kept | default(false)
 
     - name: Refused for the case's reason, with billet asked what it lists and no devices file named
       ansible.builtin.assert:
         that:
           - billet_gate_devrefused.says in (ansible_failed_result.msg ~ (ansible_failed_result.stderr | default('')))
-          - billet_gate_devrefused.stderr in ansible_failed_result.msg
+          - billet_gate_devrefused.stderr == '' or billet_gate_devrefused.stderr in ansible_failed_result.msg
           - >-
             (billet_gate_devrefused.calls | length == 0
              and not (billet_gate_tree.path ~ '/' ~ billet_gate_devrefused.dir ~ '/billet.calls') is exists)
@@ -43,7 +44,9 @@
             (billet_gate_devrefused.filter
              and (billet_gate_devrefused_local.content | b64decode) is search('global_filter')
              and 'devicesfile' not in (billet_gate_devrefused_local.content | b64decode))
-            or (not billet_gate_devrefused.filter
+            or (billet_gate_devrefused.kept | default(false)
+                and (billet_gate_devrefused_local.content | b64decode) is search('devicesfile = "billet.devices"'))
+            or (not billet_gate_devrefused.filter and not billet_gate_devrefused.kept | default(false)
                 and not (billet_gate_tree.path ~ '/' ~ billet_gate_devrefused.dir ~ '/lvmlocal.conf') is exists)
         fail_msg: >-
           {{ billet_gate_devrefused.dir }}: {{ ansible_failed_result.msg }}

@@ -410,8 +410,8 @@ billet_lvm_system_dir: /etc/lvm
 # the host's own devices, then names it in lvmlocal.conf beside the filter, with
 # use_devicesfile = 1, in one write, and adds a PV the file lacks on every converge.
 # cephadm's pvcreate, run on the host, adds a new OSD's PV itself. Off until a reboot of
-# a Ceph host has proved its OSDs activate under it; needs billet_lvm_rbd_filter, and a
-# billet that has `node lvm-devices`. Turning it off takes the setting out and leaves the
+# a Ceph host has proved its OSDs activate under it; a Ceph host's (billet_ceph_enabled),
+# beside billet_lvm_rbd_filter, with a billet that has `node lvm-devices`. Turning it off takes the setting out and leaves the
 # file, which LVM then reads no more.
 billet_lvm_devices_file: false
 # The billet the devices file's tasks ask; a scenario test points it at a fake.

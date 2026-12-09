@@ -269,8 +269,13 @@
 
 # EVERY CONVERGE: a PV made under the old setting before the write above, or on the
 # host's own devices since, is added; a PV on a guest's disk in the file, or the file
-# gone, refuses. Anything but billet's proof takes the setting back out, so LVM reads
-# every device again rather than miss an OSD at the next boot, and stops the converge.
+# gone, refuses. Only billet's answer that the next boot would leave a host PV
+# unactivated (exit 3: the file gone, or a host PV it lists not) takes the setting back
+# out, so LVM reads every device again rather than miss an OSD; any other refusal (a
+# guest's PV listed, a reading billet could not make) stops the converge and leaves it,
+# since taking it out would hand LVM every guest's disk. An interrupted converge, between
+# the write and the reconcile, leaves a PV made in between unlisted until the next one,
+# and billet check fails on it.
 - name: Hold billet's LVM devices file to this host's PVs
   when:
     - billet_lvm_conf.stat.exists
@@ -293,13 +298,17 @@
         mode: "0644"
         marker: "# {mark} billet: keep LVM off RBD and NBD devices (junioryono/billet#922)"
         block: "{{ billet_lvm_block_filter }}"
+      when: billet_lvm_devices_reconcile.rc | default(1) == 3
       become: true
 
     - name: Refuse a devices file billet could not hold to this host's PVs
       ansible.builtin.fail:
         msg: >-
-          billet could not hold billet.devices to this host's PVs, so LVM's devices file is
-          taken back out of lvmlocal.conf and LVM reads every device again
+          billet could not hold billet.devices to this host's PVs
+          {{ 'and the next boot would leave a host PV unactivated, so LVM\'s devices file is taken
+          back out of lvmlocal.conf and LVM reads every device again'
+          if billet_lvm_devices_reconcile.rc | default(1) == 3 else
+          'and LVM\'s devices file stays in use' }}
           (junioryono/billet#1760): {{ billet_lvm_devices_reconcile.stderr | default('') }}
 
 # NOT IN CHECK MODE: the block was predicted rather than written, so what LVM

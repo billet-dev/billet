@@ -93,6 +93,9 @@ func TestBilletCheckSaysWhetherLVMScansTheMappedImages(t *testing.T) {
 			if !strings.HasPrefix(tc.want, vouched) && strings.Contains(out.String(), vouched) {
 				t.Errorf("vouched for the filter on this answer: %q", out.String())
 			}
+			if tc.files == noDevicesFile && strings.Contains(out.String(), "devices file lists") {
+				t.Errorf("spoke of a devices file where LVM uses none: %q", out.String())
+			}
 			if tc.name != "no filter" && strings.Contains(out.String(), "WARNING") {
 				t.Errorf("warned on an answer that is not the missing filter: %q", out.String())
 			}
