@@ -3,6 +3,9 @@
 package retirement
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -56,6 +59,18 @@ func TestALockerIsNamedWithoutItsArguments(t *testing.T) {
 		t.Errorf("a billet locker is %q", got)
 	}
 
+	// A FAMILY AND A VERB AT MOST: a third bare word is an operand.
+	operand := proc{exe: "/usr/bin/billet", cmdline: []byte("billet\x00sealing\x00key\x00retire\x00k1\x00"), uid: 0}
+	if got := nameProc(6, operand); got != "pid 6 (billet sealing key)" {
+		t.Errorf("a billet locker with operands is %q", got)
+	}
+
+	// A FLAG ENDS THE WORDS QUOTED, wherever it comes.
+	flagged := proc{exe: "/usr/bin/billet", cmdline: []byte("billet\x00--token\x00abc\x00"), uid: 0}
+	if got := nameProc(5, flagged); got != "pid 5 (billet)" {
+		t.Errorf("a billet locker whose first word is a flag is %q", got)
+	}
+
 	other := proc{exe: "/usr/bin/some-tool", cmdline: []byte("some-tool\x00--token=s3cret\x00"), comm: "some-tool\x1b[2J\n", uid: 1000}
 	got := nameProc(8, other)
 	if got != "pid 8 (some-tool2J, uid 1000)" || strings.Contains(got, "s3cret") {
@@ -97,5 +112,31 @@ func TestLockersAreNamedOrSaidAsCouldNotTell(t *testing.T) {
 
 	if got := describeLockers("", true, key, read); !strings.Contains(got, "was read only that far") {
 		t.Errorf("a cut table reads %q", got)
+	}
+
+	if got := describeLockers(lines[0], true, key, read); !strings.HasPrefix(got, "pid 11") ||
+		!strings.Contains(got, "was read only that far") {
+		t.Errorf("lockers found in a cut table read %q, want them and the cut", got)
+	}
+}
+
+// A PROCFS READ SAYS WHETHER IT WAS CUT, AT EXACTLY ITS LIMIT: a file of the limit is whole,
+// one byte more is cut to the limit.
+func TestAProcReadSaysWhetherItWasCut(t *testing.T) {
+	dir := t.TempDir()
+
+	for _, c := range []struct {
+		size int
+		cut  bool
+	}{{8, false}, {9, true}} {
+		path := filepath.Join(dir, strconv.Itoa(c.size))
+		if err := os.WriteFile(path, []byte(strings.Repeat("x", c.size)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		body, cut, err := readProc(path, 8)
+		if err != nil || cut != c.cut || len(body) != 8 {
+			t.Errorf("a %d-byte file read under 8 is %d bytes, cut %t (%v); want 8, cut %t", c.size, len(body), cut, err, c.cut)
+		}
 	}
 }

@@ -51,6 +51,12 @@ func TestLockerHelper(t *testing.T) {
 // the lock, and a wait on the same file ends naming that process's pid, never the waiter's,
 // still a deadline exceeded underneath.
 func TestAWaitThatEndsNamesTheLocker(t *testing.T) {
+	// ON TMPFS WHERE THERE IS ONE, whose st_dev is the device /proc/locks prints, as an
+	// overlay's or a btrfs subvolume's is not.
+	if info, err := os.Stat("/dev/shm"); err == nil && info.IsDir() {
+		t.Setenv("TMPDIR", "/dev/shm")
+	}
+
 	path := filepath.Join(t.TempDir(), "authority.lock")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -83,8 +89,26 @@ func TestAWaitThatEndsNamesTheLocker(t *testing.T) {
 		}
 	})
 
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "locked" {
-		t.Fatalf("the helper said %q, %v; want it to have locked the file", line, err)
+	// BOUNDED: a helper that never says it locked is killed, rather than holding the package.
+	said := make(chan string, 1)
+	go func() {
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		if err != nil {
+			line += " (" + err.Error() + ")"
+		}
+		said <- line
+	}()
+
+	select {
+	case line := <-said:
+		if strings.TrimSpace(line) != "locked" {
+			t.Fatalf("the helper said %q; want it to have locked the file", line)
+		}
+	case <-time.After(30 * time.Second):
+		if err := child.Process.Kill(); err != nil {
+			t.Errorf("kill the helper: %v", err)
+		}
+		t.Fatal("the helper never said it locked the file")
 	}
 
 	waiter, err := os.Open(path)
@@ -101,7 +125,14 @@ func TestAWaitThatEndsNamesTheLocker(t *testing.T) {
 		t.Fatalf("a wait on a held lock answered %v, want its deadline exceeded", err)
 	}
 
-	locker := "pid " + strconv.Itoa(child.Process.Pid) + " ("
+	// THE WHOLE NAME, read of the helper itself: its task name, at most fifteen bytes of the
+	// test binary's, and the uid it runs as.
+	comm := filepath.Base(os.Args[0])
+	if len(comm) > 15 {
+		comm = comm[:15]
+	}
+
+	locker := "pid " + strconv.Itoa(child.Process.Pid) + " (" + comm + ", uid " + strconv.Itoa(os.Getuid()) + ")"
 	if !strings.Contains(err.Error(), locker) || strings.Contains(err.Error(), "pid "+strconv.Itoa(os.Getpid())+" ") {
 		t.Fatalf("the wait ended with %q, want it to name the helper (%s), not the waiter", err, locker)
 	}

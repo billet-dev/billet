@@ -69,7 +69,9 @@ func nameProc(pid int, p proc) string {
 				continue
 			}
 
-			if len(words) > 4 || !billetWord.MatchString(w) {
+			// A FAMILY AND A VERB AT MOST: `local backup`, `ca rotate`. A third word is
+			// already an operand, which a later command might make a secret.
+			if len(words) > 2 || !billetWord.MatchString(w) {
 				break
 			}
 
@@ -123,6 +125,10 @@ func describeLockers(locks string, cut bool, key string, read func(pid int) proc
 	out := strings.Join(named, ", ")
 	if len(pids) > maxNamedHolders {
 		out += fmt.Sprintf(" and %d more", len(pids)-maxNamedHolders)
+	}
+
+	if cut {
+		out += " (/proc/locks was longer than " + strconv.Itoa(maxLocksBytes) + " bytes and was read only that far)"
 	}
 
 	return out

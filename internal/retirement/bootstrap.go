@@ -102,7 +102,7 @@ func Bootstrap(ctx context.Context, req BootstrapRequest) (BootstrapResult, erro
 	err = bootstrapUnderInit(ctx, req, &res)
 
 	// The releases are joined rather than deferred and discarded: a lock that
-	// failed to release is the next installer's "held by another billet".
+	// failed to release is the next installer's wait that ends "locked by" this one.
 	return res, errors.Join(err, init.Release())
 }
 

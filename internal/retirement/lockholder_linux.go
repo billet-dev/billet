@@ -71,8 +71,12 @@ func readLocker(pid int) proc {
 	if exe, err := os.Readlink(base + "/exe"); err == nil {
 		p.exe = exe
 
+		// THE SAME PROCESS'S, OR NONE: a pid reused between the two reads would lend
+		// another program's arguments a billet's naming, so the executable is read again.
 		if cmdline, _, err := readProc(base+"/cmdline", 4096); err == nil {
-			p.cmdline = cmdline
+			if again, err := os.Readlink(base + "/exe"); err == nil && again == exe {
+				p.cmdline = cmdline
+			}
 		}
 	}
 
