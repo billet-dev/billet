@@ -8,10 +8,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/junioryono/billet/internal/guestmicrovm"
 )
 
 // A MICROVM'S ENGINE'S NAMESPACE IS JUDGED EXACTLY: each map is two lines, the engine's own id
@@ -54,6 +57,8 @@ func TestAMicroVMEnginesMapsAreJudgedExactly(t *testing.T) {
 		"the engine as the overflow":   {"     65534      65534          1\n     65532      65532          1\n", gids, ids{65534, 65529}, browser, overflow},
 		"an id not as written":         {"     65530      65530          1\n     065532     065532          1\n", gids, self, browser, overflow},
 		"a map that is not one":        {"x\ny\n", gids, self, browser, overflow},
+		"its group the browser's":      {uids, "     65531      65531          1\n     65529      65529          1\n", ids{65530, 65531}, browser, overflow},
+		"the overflow group mapped":    {uids, "     65529      65529          1\n     65533      65533          1\n", self, ids{65532, 65533}, ids{65534, 65533}},
 		"the group's map wrong":        {uids, "     65529      65529          1\n", self, browser, overflow},
 	} {
 		if err := engineMaps(c.uids, c.gids, c.self, c.browser, c.overflow); !errors.Is(err, errNotEngineNamespace) {
@@ -68,13 +73,14 @@ func TestAnEnginesOwnDirectoryIsItsAlone(t *testing.T) {
 	t.Parallel()
 
 	self := uint32(os.Geteuid())
+	browser := ids{4242, 4242}
 	dir := t.TempDir()
 
-	if err := ownDir(dir, self); err != nil {
+	if err := ownDir(dir, self, browser); err != nil {
 		t.Errorf("the engine's own directory: %v", err)
 	}
 
-	if err := ownDir(dir, self+1); !errors.Is(err, errUntrustedDir) {
+	if err := ownDir(dir, self+1, browser); !errors.Is(err, errUntrustedDir) {
 		t.Errorf("another account's: %v, want errUntrustedDir", err)
 	}
 
@@ -83,7 +89,7 @@ func TestAnEnginesOwnDirectoryIsItsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ownDir(link, self); !errors.Is(err, errUntrustedDir) {
+	if err := ownDir(link, self, browser); !errors.Is(err, errUntrustedDir) {
 		t.Errorf("a link to it: %v, want errUntrustedDir", err)
 	}
 
@@ -92,7 +98,7 @@ func TestAnEnginesOwnDirectoryIsItsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ownDir(filepath.Join(link, "inner"), self); !errors.Is(err, errUntrustedDir) {
+	if err := ownDir(filepath.Join(link, "inner"), self, browser); !errors.Is(err, errUntrustedDir) {
 		t.Errorf("one through a link above it: %v, want errUntrustedDir", err)
 	}
 
@@ -102,7 +108,7 @@ func TestAnEnginesOwnDirectoryIsItsAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := ownDir(writable, self); !errors.Is(err, errUntrustedDir) {
+		if err := ownDir(writable, self, browser); !errors.Is(err, errUntrustedDir) {
 			t.Errorf("one with mode %o: %v, want errUntrustedDir", mode, err)
 		}
 	}
@@ -112,12 +118,12 @@ func TestAnEnginesOwnDirectoryIsItsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ownDir(file, self); !errors.Is(err, errUntrustedDir) {
+	if err := ownDir(file, self, browser); !errors.Is(err, errUntrustedDir) {
 		t.Errorf("a file: %v, want errUntrustedDir", err)
 	}
 
 	missing := filepath.Join(t.TempDir(), "missing")
-	if err := ownDir(missing, self); !errors.Is(err, os.ErrNotExist) {
+	if err := ownDir(missing, self, browser); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("one absent: %v, want it absent", err)
 	}
 
@@ -125,8 +131,32 @@ func TestAnEnginesOwnDirectoryIsItsAlone(t *testing.T) {
 		t.Errorf("ownDir made %s: %v", missing, err)
 	}
 
-	if err := ownDir("relative", self); err == nil {
+	if err := ownDir("relative", self, browser); err == nil {
 		t.Error("a relative path was taken as the engine's own")
+	}
+
+	if err := ownDir(dir+"/inner/..", self, browser); err == nil {
+		t.Error("an unclean path was taken as the engine's own")
+	}
+
+	// AN ANCESTOR THE BROWSER ACCOUNT COULD CHANGE: one it owns (the test's account here), and
+	// one any account may write without its sticky bit.
+	if err := ownDir(inner, self, ids{self, 4242}); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("under a directory the browser account owns: %v, want errUntrustedDir", err)
+	}
+
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	under := filepath.Join(open, "under")
+	if err := os.Mkdir(under, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ownDir(under, self, browser); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("under a directory any account may write: %v, want errUntrustedDir", err)
 	}
 }
 
@@ -185,7 +215,23 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 		t.Errorf("an unproved engine wrote its policy: %v, %v", entries, err)
 	}
 
-	e.namespaced = true
+	nobody, ngroup, err := e.account()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PROVED FOR ANOTHER BROWSER ACCOUNT than the one it now finds, it starts nothing either.
+	e.namespaced, e.browser = true, ids{nobody + 1, ngroup}
+
+	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+		t.Errorf("proved for another account, Start = %v, want ErrInternal", err)
+	}
+
+	if entries, err := os.ReadDir(e.cfg.PolicyDir); err != nil || len(entries) != 0 {
+		t.Errorf("an engine proved for another account wrote its policy: %v, %v", entries, err)
+	}
+
+	e.browser = ids{nobody, ngroup}
 
 	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
 		t.Errorf("proved, with a policy its account cannot read, Start = %v, want ErrInternal", err)
@@ -213,11 +259,34 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 		t.Errorf("the engine made the policy directory: %v", err)
 	}
 
-	// A CHROME ABSENT IS STILL ABSENT.
-	e.cfg.Chrome = filepath.Join(open, "missing")
+	// A HEADFUL LAUNCH WITH NO DISPLAY TO RUN fails to start.
+	xvfb := e.cfg.Xvfb
+	e.cfg.Xvfb = filepath.Join(open, "no-xvfb")
 
-	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
-		t.Errorf("with no Chrome, Start = %v, want ErrChromeAbsent", err)
+	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrStartFailed) {
+		t.Errorf("with no Xvfb, Start = %v, want ErrStartFailed", err)
+	}
+
+	e.cfg.Xvfb = xvfb
+
+	// A CHROME ABSENT, OR NO PROGRAM, IS STILL ABSENT; ONE NAMED BY A RELATIVE PATH IS NONE TOLD.
+	plain := filepath.Join(open, "plain")
+	if err := os.WriteFile(plain, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []string{filepath.Join(open, "missing"), plain} {
+		e.cfg.Chrome = c
+
+		if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
+			t.Errorf("with %s, Start = %v, want ErrChromeAbsent", filepath.Base(c), err)
+		}
+	}
+
+	e.cfg.Chrome = "chrome"
+
+	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+		t.Errorf("with a relative Chrome, Start = %v, want ErrInternal", err)
 	}
 
 	notRun(t, ran, "in a MicroVM's engine")
@@ -317,16 +386,29 @@ func TestAnEngineInItsAgentsNamespaceIsProved(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 
-	cred := &syscall.Credential{Uid: 65530, Gid: 65529, Groups: []uint32{}}
+	daemon, err := user.Lookup("daemon")
+	if err != nil {
+		t.Skipf("no daemon account to stand for the browser's: %v", err)
+	}
 
-	namespaced := run(&syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER, Credential: cred,
-		UidMappings: []syscall.SysProcIDMap{{ContainerID: 65530, HostID: 65530, Size: 1}, {ContainerID: 1, HostID: 1, Size: 1}},
-		GidMappings: []syscall.SysProcIDMap{{ContainerID: 65529, HostID: 65529, Size: 1}, {ContainerID: 1, HostID: 1, Size: 1}}})
+	duid, dgid, err := parseIDs(daemon.Uid, daemon.Gid)
+	if err != nil {
+		t.Skipf("daemon's ids: %v", err)
+	}
+
+	// THE AGENT'S OWN NAMESPACE, as it makes it for the engine.
+	attr, err := guestmicrovm.NamespacedAttr(guestmicrovm.Account{UID: 65530, GID: 65529},
+		guestmicrovm.Account{UID: duid, GID: dgid})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	namespaced := run(attr)
 	if namespaced != "true 65530 false true" {
 		t.Errorf("in its agent's namespace: %q, want it proved, its state its own", namespaced)
 	}
 
-	initial := run(&syscall.SysProcAttr{Credential: cred})
+	initial := run(&syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65530, Gid: 65529, Groups: []uint32{}}})
 	if initial != "false 0 true false" {
 		t.Errorf("in the initial namespace: %q, want it refused", initial)
 	}

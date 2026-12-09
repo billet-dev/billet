@@ -90,9 +90,11 @@ type Engine struct {
 	hardened   string
 	stateOwner uint32
 	// namespaced is ServeOn's proof that a MicroVM's engine runs in the namespace its agent
-	// makes it (inEngineNamespace), without which it starts nothing: what it leaves to the
-	// agent is left only there.
+	// makes it (proveNamespace), without which it starts nothing: what it leaves to the agent
+	// is left only there. browser is the account the proof found mapped beside the engine's,
+	// which every launch is held to.
 	namespaced bool
+	browser    ids
 	// observedBy and exitedBy are the real tests' views: what a verification read, with
 	// the Accept-Language header Chrome sent for it, and
 	// a profile after its browser exited cleanly and before it is packed.
@@ -535,12 +537,19 @@ func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addit
 	// What it may still read is whether they are there: a Chrome absent is said as absent, so its
 	// node ends the fork rather than asking again.
 	if e.cfg.Launches != "" {
-		if !present(e.cfg.Chrome) {
+		switch ok, err := present(e.cfg.Chrome); {
+		case err != nil:
+			e.cfg.Log.Warn("could not tell whether Chrome is installed", "error", ioClass(err))
+
+			return nil, Addition{}, ErrInternal
+		case !ok:
 			return nil, Addition{}, ErrChromeAbsent
 		}
 
-		if id.Mode == ModeHeadful && !present(e.cfg.Xvfb) {
-			return nil, Addition{}, ErrStartFailed
+		if id.Mode == ModeHeadful {
+			if ok, err := present(e.cfg.Xvfb); err != nil || !ok {
+				return nil, Addition{}, ErrStartFailed
+			}
 		}
 
 		return e.admitAccount(id, learn, hosts)
@@ -585,12 +594,24 @@ func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addit
 	return e.admitAccount(id, learn, hosts)
 }
 
-// present says whether path names a regular file some account may run, its link followed as
-// exec follows it: whether a program is there, never whose it is.
-func present(path string) bool {
-	info, err := os.Stat(path)
+// present says whether path, absolute and clean, names a regular file some account may run, its
+// link followed as exec follows it: whether a program is there, never whose it is. A name absent
+// is no; one that could not be read is an error, never no.
+func present(path string) (bool, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false, errors.New("guestbrowser: " + path + " is not an absolute, clean path")
+	}
 
-	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return info.Mode().IsRegular() && info.Mode()&0o111 != 0, nil
 }
 
 // admitAccount is admit's part past the programs' paths: the account, the fonts, the hook, the
@@ -601,6 +622,13 @@ func (e *Engine) admitAccount(id Identity, learn bool, hosts []string) (*browser
 		e.cfg.Log.Warn("could not find the browser account", "error", err)
 
 		return nil, Addition{}, ErrStartFailed
+	}
+
+	// IN A MICROVM, THE ACCOUNT ITS NAMESPACE WAS PROVED FOR, and no other.
+	if e.cfg.Launches != "" && (ids{uid, gid}) != e.browser {
+		e.cfg.Log.Warn("the browser account is not the one the engine's namespace maps")
+
+		return nil, Addition{}, ErrInternal
 	}
 
 	fonts, err := FontDigest(e.cfg.FontDirs)
@@ -978,9 +1006,10 @@ var errNotSubreaper = errors.New("guestbrowser: the engine is not its launches' 
 
 // ownDir proves dir, a clean absolute path, a directory owner owns that no other account may
 // write, not reached through a link: the engine's own, in a MicroVM, which the agent made and
-// whose ancestors it proved. Nothing is made: a directory absent is the agent's failure, and
-// refuses.
-func ownDir(dir string, owner uint32) error {
+// whose ancestors it proved. Nor may the browser account change any directory above it, which
+// would let it put another in its place. Nothing is made: a directory absent is the agent's
+// failure, and refuses.
+func ownDir(dir string, owner uint32, browser ids) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return errors.New("guestbrowser: " + dir + " is not a clean absolute path")
 	}
@@ -995,6 +1024,16 @@ func ownDir(dir string, owner uint32) error {
 
 		if !info.IsDir() {
 			return fmt.Errorf("guestbrowser: %s passes through what is not a directory: %w", dir, errUntrustedDir)
+		}
+
+		// ONLY THE BROWSER ACCOUNT'S OWN IDS ARE READ HERE, which its namespace maps: one it
+		// owns, one its group may write, or one any account may write without its sticky bit.
+		st, ok := info.Sys().(*syscall.Stat_t)
+		perm := info.Mode().Perm()
+
+		if !ok || st.Uid == browser.uid || (st.Gid == browser.gid && perm&0o020 != 0) ||
+			(perm&0o002 != 0 && info.Mode()&fs.ModeSticky == 0) {
+			return fmt.Errorf("guestbrowser: the browser account could change %s, above %s: %w", p, dir, errUntrustedDir)
 		}
 	}
 
@@ -1016,7 +1055,8 @@ func ownDir(dir string, owner uint32) error {
 }
 
 // errNotEngineNamespace is a MicroVM's engine not in the namespace its agent makes it: root, or
-// a user namespace mapping anything but its own account and one other, each to itself.
+// a user namespace mapping anything but its own account and the browser account's, each to
+// itself.
 var errNotEngineNamespace = errors.New("guestbrowser: the engine is not in the namespace a MicroVM's agent makes it")
 
 // proveNamespace proves a MicroVM's engine runs in the namespace its agent makes it, and records
@@ -1046,17 +1086,25 @@ func (e *Engine) proveNamespace() error {
 		return err
 	}
 
+	// THE MAPS' SHAPE FIRST, so an engine outside its agent's namespace is refused as such
+	// whatever its accounts are.
+	self, overflow := ids{uint32(os.Geteuid()), uint32(os.Getegid())}, ids{overflowUID, overflowGID}
+	if !identityPair(string(uidMap), self.uid, self.uid, overflow.uid) ||
+		!identityPair(string(gidMap), self.gid, self.gid, overflow.gid) {
+		return errNotEngineNamespace
+	}
+
 	buid, bgid, err := e.account()
 	if err != nil {
+		return fmt.Errorf("guestbrowser: the browser account: %w", err)
+	}
+
+	browser := ids{buid, bgid}
+	if err := engineMaps(string(uidMap), string(gidMap), self, browser, overflow); err != nil {
 		return err
 	}
 
-	self := ids{uint32(os.Geteuid()), uint32(os.Getegid())}
-	if err := engineMaps(string(uidMap), string(gidMap), self, ids{buid, bgid}, ids{overflowUID, overflowGID}); err != nil {
-		return err
-	}
-
-	e.stateOwner, e.namespaced = self.uid, true
+	e.stateOwner, e.browser, e.namespaced = self.uid, browser, true
 
 	return nil
 }
@@ -2307,7 +2355,7 @@ func (e *Engine) stateDir() error { return e.proveDir(e.cfg.State, stateDirMode)
 // as real root, before it started the engine.
 func (e *Engine) proveDir(dir string, mode os.FileMode) error {
 	if e.cfg.Launches != "" {
-		return ownDir(dir, e.stateOwner)
+		return ownDir(dir, e.stateOwner, e.browser)
 	}
 
 	return provedDir(dir, e.stateOwner, mode)
