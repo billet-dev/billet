@@ -1011,3 +1011,62 @@ func appendChange(t *testing.T, root, path string) {
 		t.Fatal(err)
 	}
 }
+
+// A HEAVY LOCK ANOTHER RUN HOLDS IS SAID, AND WAITED FOR ONCE: with the host role
+// changed and the lock held past PREMERGE_HEAVY_WAIT, the first shard says the lock did
+// not come, the other three are not run and say why, every one of the four fails the
+// run, and the scenario stand-in is never asked for a shard.
+func TestThePreMergeGateSaysAHeavyLockItCouldNotTake(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	if !lookPath("flock") {
+		t.Skip("the heavy lock needs flock")
+	}
+
+	root, remote, base := premergeFixture(t)
+	appendChange(t, root, "ansible_collections/junioryono/billet/roles/host/tasks/main.yml")
+
+	lock := filepath.Join(t.TempDir(), "heavy.lock")
+	ready := filepath.Join(t.TempDir(), "held")
+	holder := exec.CommandContext(t.Context(), "flock", lock, "sh", "-c", "touch "+ready+"; sleep 60")
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = holder.Process.Kill()
+		_ = holder.Wait()
+	})
+
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the lock's holder never took it")
+		}
+	}
+
+	code, out, steps := runPremerge(t, root, remote, []string{base}, "PREMERGE_HEAVY_LOCK="+lock, "PREMERGE_HEAVY_WAIT=1")
+	if code != 1 || !strings.Contains(out, "was held by another run for all of PREMERGE_HEAVY_WAIT (1 s)") {
+		t.Errorf("exit %d, want 1 saying the lock was held\n%s", code, out)
+	}
+
+	for _, shard := range []string{"parity-basic", "parity-negative", "parity-network", "resume"} {
+		if !strings.Contains(out, "premerge:   the collection's retirement "+shard) {
+			t.Errorf("the run's failures do not name the %s shard:\n%s", shard, out)
+		}
+	}
+
+	if got := strings.Count(out, "is not run: the heavy lock did not come for an earlier shard"); got != 3 {
+		t.Errorf("%d shards said they were not run for the lock, want the three after the first:\n%s", got, out)
+	}
+
+	for _, step := range steps {
+		if strings.HasPrefix(step, "scenario shard=") {
+			t.Errorf("the scenario was asked for a shard while the lock was held: %s", step)
+		}
+	}
+}

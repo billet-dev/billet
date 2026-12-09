@@ -614,16 +614,28 @@ host_role_shards() {
 	# for a hung gate.
 	say "the host role or the collection's tests changed: running CI's host-lifecycle retirement shards (parity-basic, parity-negative, parity-network, resume) one after another, which took about 74 minutes on billet-testenv"
 
-	local shard report
+	# A LOCK THAT DID NOT COME FOR ONE SHARD is not waited for again by the next: the run
+	# fails each shard left, naming why, rather than spending the bound on each.
+	local shard report rc locked_out=0
 	for shard in parity-basic parity-negative parity-network resume; do
+		if [ "$locked_out" = 1 ]; then
+			say "the collection's retirement $shard is not run: the heavy lock did not come for an earlier shard"
+			failed+=("the collection's retirement $shard")
+			continue
+		fi
+
 		if ! report=$(mktemp "${TMPDIR:-/tmp}/premerge-retirement-$shard.XXXXXX"); then
 			failed+=("the collection's retirement $shard")
 			continue
 		fi
 
-		step "the collection's retirement $shard" heavy env -u RUNNER_NAME BILLET_GATE_REQUIRE_ROOT=1 \
-			BILLET_GATE_ONLY=retirement BILLET_GATE_SKIP=retirement-request BILLET_RETIREMENT_SHARD="$shard" \
-			BILLET_RETIREMENT_REPORT="$report" "$here/scenario.sh" converge-guard-check
+		printf '\npremerge: == %s\n' "the collection's retirement $shard"
+		heavy env -u RUNNER_NAME BILLET_GATE_REQUIRE_ROOT=1 BILLET_GATE_ONLY=retirement \
+			BILLET_GATE_SKIP=retirement-request BILLET_RETIREMENT_SHARD="$shard" BILLET_RETIREMENT_REPORT="$report" \
+			"$here/scenario.sh" converge-guard-check
+		rc=$?
+		[ "$rc" -eq 0 ] || failed+=("the collection's retirement $shard")
+		[ "$rc" -ne 75 ] || locked_out=1
 		rm -f "$report"
 	done
 
@@ -632,9 +644,15 @@ host_role_shards() {
 
 # heavy runs a command under PREMERGE_HEAVY_LOCK, waited for at most PREMERGE_HEAVY_WAIT
 # seconds; without the lock or flock, as it is.
+# A WAIT THAT RAN OUT SAYS SO and answers 75, never the command's own failure: four
+# shards each waiting out the bound in silence read as four shards that failed, over two
+# hours of a run that printed nothing (2026-12-08).
 heavy() {
 	if [ -n "${PREMERGE_HEAVY_LOCK-}" ] && command -v flock >/dev/null 2>&1; then
-		flock -w "$heavy_wait" -o "$PREMERGE_HEAVY_LOCK" "$@"
+		flock -w "$heavy_wait" -E 75 -o "$PREMERGE_HEAVY_LOCK" "$@"
+		local rc=$?
+		[ "$rc" -ne 75 ] || say "the heavy lock $PREMERGE_HEAVY_LOCK was held by another run for all of PREMERGE_HEAVY_WAIT ($heavy_wait s); not run"
+		return "$rc"
 	else
 		"$@"
 	fi
