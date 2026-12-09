@@ -69,6 +69,19 @@ export function runUrl(repository: string, run: number, attempt: number): string
   return `https://github.com/${repo}/actions/runs/${run}${attempt > 0 ? `/attempts/${attempt}` : ""}`;
 }
 
+// bytesWords is a count of bytes as people read it, in powers of 1024.
+export function bytesWords(n: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+
+  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
+}
+
 // when is one of the ledger's times in the browser's own words, empty for one not recorded, and
 // as written for one it cannot read.
 export function when(rfc3339: string): string {

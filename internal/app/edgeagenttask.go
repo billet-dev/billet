@@ -31,6 +31,10 @@ func (e *edgeWorkspaces) GiveTask(ctx context.Context, ws workspace.Workspace, t
 		return "", err
 	}
 
+	if err := e.recordUse(ctx, ws); err != nil {
+		return "", err
+	}
+
 	return e.agentTask(ctx, ws, task)
 }
 

@@ -55,6 +55,31 @@ type fakeJobs struct {
 	countsErr     error
 	countsPanics  bool
 	countWindows  [][2]time.Time
+	// series are the series Series answers by lease, each of the repository
+	// seriesRepo names, seriesErr its failure, and seriesRead how many were read past
+	// their admission.
+	series     map[string]jobrecord.Series
+	seriesRepo map[string]string
+	seriesErr  error
+	seriesRead int
+}
+
+func (f *fakeJobs) Series(_ context.Context, lease string, admit func(string) bool) (jobrecord.Series, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	repo, ok := f.seriesRepo[lease]
+	switch {
+	case f.seriesErr != nil:
+		return jobrecord.Series{}, f.seriesErr
+	case !ok:
+		return jobrecord.Series{}, alloc.ErrLeaseNotFound
+	case !admit(repo):
+		return jobrecord.Series{}, jobrecord.ErrNotAdmitted
+	}
+	f.seriesRead++
+
+	return f.series[lease], nil
 }
 
 func (f *fakeJobs) Counts(_ context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error) {
