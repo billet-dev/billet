@@ -263,7 +263,7 @@ func runAsEngine(t *testing.T, dir string, leaf *os.File) string {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(copied, data, 0o755); err != nil {
+	if err := forkSafeWriteFile(copied, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
