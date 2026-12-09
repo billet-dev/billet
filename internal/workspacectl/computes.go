@@ -38,6 +38,10 @@ type Computes struct {
 	mu          sync.Mutex
 	absentSince map[string]time.Time
 	lastFind    map[string]time.Time
+	// notAttempted is this process's run of starts a host answered not attempted, by compute
+	// (#1687's follow-up), kept only in memory: a restarted controller asks at once and starts
+	// the run again.
+	notAttempted map[string]*startRun
 
 	// homes names the home a workspace's destroy lets go of, nil for a deployment that
 	// gives none (homes.go).
@@ -63,7 +67,92 @@ func NewComputes(a *alloc.Allocator, wire Wire, log *slog.Logger, now func() tim
 	}
 
 	return &Computes{ledger: a, wire: wire, log: log, now: now, findEvery: findEvery, absenceGrace: grace,
-		absentSince: map[string]time.Time{}, lastFind: map[string]time.Time{}}, nil
+		absentSince: map[string]time.Time{}, lastFind: map[string]time.Time{},
+		notAttempted: map[string]*startRun{}}, nil
+}
+
+// startRun is a run of a compute's starts its host answered not attempted: when the first was
+// seen, how many, when the start may be asked again, and whether it was said past its threshold.
+type startRun struct {
+	since, next time.Time
+	asks        int
+	said        bool
+}
+
+// A start its host answered not attempted is asked again after startRetryFirst, the interval
+// doubling with each answer to startRetryMax, so a host that cannot take it (a resume whose
+// generation only it holds, without room for its scratch) is not asked every pass for ever; once
+// the run has lasted startWaitSaid, it is said once, as a warning and on its workspace, which its
+// show reads (#1687's follow-up).
+const (
+	startRetryFirst = 5 * time.Second
+	startRetryMax   = 5 * time.Minute
+	startWaitSaid   = 10 * time.Minute
+)
+
+// startHeld says whether cmp's start, answered not attempted, waits before it is asked again.
+func (c *Computes) startHeld(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	r := c.notAttempted[id]
+
+	return r != nil && c.now().Before(r.next)
+}
+
+// startAnswered ends cmp's run of starts not attempted: its host answered something else.
+func (c *Computes) startAnswered(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.notAttempted, id)
+}
+
+// startNotAttempted counts one more start of cmp its host answered not attempted for why, holds
+// the next ask back, and once the run has lasted startWaitSaid says so, once: as a warning, and
+// on cmp's workspace while it starts on it.
+func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute, why string) {
+	now := c.now()
+
+	c.mu.Lock()
+
+	r := c.notAttempted[cmp.ID]
+	if r == nil {
+		r = &startRun{since: now}
+		c.notAttempted[cmp.ID] = r
+	}
+
+	r.asks++
+	r.next = now.Add(min(startRetryFirst<<min(r.asks-1, 10), startRetryMax))
+
+	say := !r.said && now.Sub(r.since) >= startWaitSaid
+	if say {
+		r.said = true
+	}
+
+	since, asks, next := r.since, r.asks, r.next
+
+	c.mu.Unlock()
+
+	if !say {
+		return
+	}
+
+	c.log.Warn("a start its host keeps not attempting has waited past its threshold; it is asked again, less "+
+		"often", "compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next, "reason", why)
+
+	if cmp.WorkspaceID == "" {
+		return
+	}
+
+	if err := c.ledger.NoteStartWaiting(ctx, cmp.WorkspaceID, cmp.ID, why, since); err != nil {
+		c.log.Warn("could not record a waiting start on its workspace; it is said again at the next answer",
+			"workspace", cmp.WorkspaceID, "compute", cmp.ID, "error", err)
+
+		c.mu.Lock()
+		r.said = false
+		c.mu.Unlock()
+	}
 }
 
 // GoldenEvidence is a golden's ledger record as a restore carries it back to its node.
@@ -124,6 +213,12 @@ func (c *Computes) Start(ctx context.Context, cmp workspace.Compute, kind nodeap
 func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind nodeapi.CommandKind,
 	body nodeapi.WorkspaceCommand, minWire int,
 ) (*nodeapi.WorkspaceResult, bool, error) {
+	// A START ITS HOST ANSWERED NOT ATTEMPTED WAITS ITS TURN (#1687's follow-up), before anything is
+	// recorded of this attempt.
+	if c.startHeld(cmp.ID) {
+		return nil, false, nil
+	}
+
 	target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
 	if !ok {
 		return nil, false, nil
@@ -146,6 +241,13 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 	// WHAT THE NODE SAID IS LOGGED AND RECORDED BELOW, and never with a token or a key the
 	// start carried in it.
 	res.Error = scrubbedCommand(res.Error, body)
+
+	// A RUN OF STARTS NOT ATTEMPTED ENDS WITH ANY OTHER ANSWER.
+	if !res.OK && res.Workspace.NotAttempted {
+		c.startNotAttempted(ctx, cmp, res.Error)
+	} else {
+		c.startAnswered(cmp.ID)
+	}
 
 	// THE REVISION ITS GOLDEN'S FORKS PROVE, as this fork proved it (#1321), from a process at
 	// the wire that says it, and only beside its own word that the golden is too old for the start,
@@ -174,8 +276,8 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		// first attempt: a compute already launching may have been started by an
 		// earlier attempt whose answer was lost, and placed would let a destroy release
 		// it unasked and a golden build lose the process its evidence must come from.
-		c.log.Info("a start was not attempted; it is asked again", "compute", cmp.ID, "node", cmp.Node,
-			"reason", res.Error)
+		c.log.Info("a start was not attempted; it is asked again, after a growing wait", "compute", cmp.ID,
+			"node", cmp.Node, "reason", res.Error)
 
 		if cmp.Phase != workspace.PhasePlaced {
 			return nil, false, nil
@@ -452,6 +554,12 @@ func (c *Computes) Forget(open map[string]bool) {
 			if !open[id] {
 				delete(m, id)
 			}
+		}
+	}
+
+	for id := range c.notAttempted {
+		if !open[id] {
+			delete(c.notAttempted, id)
 		}
 	}
 }

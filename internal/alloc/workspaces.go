@@ -2054,6 +2054,13 @@ func (a *Allocator) FinishStart(ctx context.Context, id string, epoch int64, com
 			}
 		}
 
+		// A START THAT RUNS WAITS NO MORE (#1687's follow-up), cleared while it is still starting.
+		if _, err := q.SetWorkspaceStartWaiting(ctx, ledgerdb.SetWorkspaceStartWaitingParams{
+			ID: ws.ID, CurrentCompute: computeID,
+		}); err != nil {
+			return fmt.Errorf("alloc: clear workspace %s's waiting start: %w", ws.ID, err)
+		}
+
 		// A START ANSWERS THE RESUME OR THE RECOVERY IT CARRIED OUT, whichever it was.
 		answers := workspace.RequestResume
 		if ws.Request == workspace.RequestRecover {
@@ -3096,6 +3103,8 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		HomeUnsettled:      r.HomeUnsettled,
 		HomePersistRefusal: workspace.HomePersistRefusal(r.HomePersistRefusal),
 		RecoveredAt:        r.RecoveredAt,
+		StartWaiting:       r.StartWaiting,
+		StartWaitingSince:  r.StartWaitingSince,
 	}
 }
 
@@ -3258,6 +3267,27 @@ func boolInt(b bool) int64 {
 
 // boundDetail keeps a detail written to the ledger short, cut on a character's boundary so
 // PostgreSQL takes it as text. Never a guest's words: callers pass billet's own.
+// NoteStartWaiting records why workspace id's start on its current compute, computeID, keeps
+// being answered not attempted by its host, and since when (#1687's follow-up), bounded: an
+// observation of a workspace still creating or resuming on that compute, which moves no epoch
+// and decides nothing. A workspace that has moved on records nothing.
+func (a *Allocator) NoteStartWaiting(ctx context.Context, id, computeID, why string, since time.Time) error {
+	if why == "" {
+		return errors.New("alloc: a waiting start says why")
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := state.WriteQueries(tx).SetWorkspaceStartWaiting(ctx, ledgerdb.SetWorkspaceStartWaitingParams{
+			ID: id, CurrentCompute: computeID, StartWaiting: boundDetail(why), StartWaitingSince: ts(since),
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: record workspace %s's waiting start: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
 func boundDetail(s string) string {
 	const limit = 512
 	if len(s) <= limit {

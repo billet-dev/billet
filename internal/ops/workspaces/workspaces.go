@@ -176,6 +176,11 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 		fmt.Fprintf(out, "  recovery:    %s\n", ws.Recovery)
 	}
 
+	if waiting, since := ws.WaitingStart(); waiting != "" {
+		fmt.Fprintf(out, "  waiting:     its host has not taken its start since %s, and is asked again: %s\n", since,
+			waiting)
+	}
+
 	if ws.RecoveredAt != "" {
 		fmt.Fprintf(out, "  recovered:   at %s, onto its old checkout; its memory, its system disk and its "+
 			"suspensions were given up; a base golden's setup is not run over a checkout it kept\n",
