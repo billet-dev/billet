@@ -456,9 +456,11 @@ func TestOnlyAReleasedForkWithAServiceReachesItsForwarder(t *testing.T) {
 		}
 	}
 
-	b.Service = HomePort
-	if _, err := NamespaceScript(b); err == nil {
-		t.Error("a service on a home's port was rendered")
+	for _, port := range []uint16{53, 67, HomePort} {
+		b.Service = port
+		if _, err := NamespaceScript(b); err == nil || !strings.Contains(err.Error(), "the namespace's own") {
+			t.Errorf("a service on port %d was rendered: %v", port, err)
+		}
 	}
 
 	// THE PROOF COUNTS IT: a listing without the rule does not hold a fork's script.

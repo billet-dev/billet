@@ -78,10 +78,19 @@ type workspaceRecord struct {
 	// there (#1178). Recorded by the launch that carries one, since a recovery reads the
 	// record alone.
 	Home bool `json:"home,omitempty"`
-	// Service is the port of the node's guest-facing service a runner's fork reaches on its
-	// gateway, through the node's forwarder in its namespace (#939); zero on a workspace's
-	// record, and on a fork whose tier has no cache.
+	// Runner says the record is a tier's runner's fork's (#939), never a workspace's, so no
+	// path a workspace's VMM alone may take (a checkout, a home, a suspension) takes it,
+	// whatever else the record leaves empty. Service is the port of the node's guest-facing
+	// service it reaches on its gateway, through the node's forwarder in its namespace; zero
+	// for a fork whose tier has no cache, and on every workspace's record.
+	Runner  bool   `json:"runner,omitempty"`
 	Service uint16 `json:"service,omitempty"`
+}
+
+// workspacesOwn reports whether a jail's record is a workspace's own VMM: one with a
+// network record that is neither a browser session's nor a runner's fork's.
+func (r resources) workspacesOwn() bool {
+	return r.Workspace != nil && r.Browser == "" && !r.Workspace.Runner
 }
 
 // workspaceNetwork is a workspace record parsed: what is rendered into commands and
@@ -151,11 +160,19 @@ func (r workspaceRecord) parse() (workspaceNetwork, error) {
 		}
 	}
 
-	// A RUNNER'S FORK IS NO WORKSPACE'S: it has no preview, no home and no workspace's identity.
-	if r.Service != 0 && (r.Service == workspacenet.HomePort || r.Home || len(r.PreviewPorts) > 0 ||
-		r.WorkspaceID != "" || r.Repository != "" || r.OwnerID != 0) {
-		return workspaceNetwork{}, fmt.Errorf("firecracker: a network record names a runner's service on %d beside "+
-			"a workspace's", r.Service)
+	// A RUNNER'S FORK IS NO WORKSPACE'S: it has no preview, no home and no workspace's identity,
+	// and only it has a service port.
+	switch {
+	case r.Runner && (r.Home || len(r.PreviewPorts) > 0 || r.WorkspaceID != "" || r.Repository != "" ||
+		r.OwnerID != 0):
+		return workspaceNetwork{}, errors.New("firecracker: a network record names a runner's service beside a " +
+			"workspace's")
+	case r.Service != 0 && !r.Runner:
+		return workspaceNetwork{}, fmt.Errorf("firecracker: a workspace's network record names a runner's service "+
+			"on %d", r.Service)
+	case r.Service != 0 && workspacenet.ReservedService(r.Service):
+		return workspaceNetwork{}, fmt.Errorf("firecracker: a runner's service on %d is a port its namespace "+
+			"serves itself", r.Service)
 	}
 
 	return n, nil

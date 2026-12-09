@@ -85,6 +85,12 @@ type Binding struct {
 // HomePort is where a workspace's guest mounts its EFS home, on its gateway.
 const HomePort = 2049
 
+// ReservedService reports whether port cannot be a guest's service port: no port, or one
+// the namespace answers on its gateway itself (DNS, DHCP) or a home's.
+func ReservedService(port uint16) bool {
+	return port == 0 || port == 53 || port == 67 || port == HomePort
+}
+
 // Check refuses a binding that would not render into the rules it names.
 func (b Binding) Check() error {
 	switch {
@@ -96,8 +102,8 @@ func (b Binding) Check() error {
 		return fmt.Errorf("workspacenet: %s is not an IPv4 resolver", b.Resolver)
 	case slices.Contains(b.PreviewPorts, 0):
 		return errors.New("workspacenet: preview port 0")
-	case b.Service == HomePort:
-		return fmt.Errorf("workspacenet: the guest's service port %d is a home's", b.Service)
+	case b.Service != 0 && ReservedService(b.Service):
+		return fmt.Errorf("workspacenet: the guest's service port %d is a home's or the namespace's own", b.Service)
 	}
 
 	return nil

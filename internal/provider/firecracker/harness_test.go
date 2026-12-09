@@ -1098,6 +1098,13 @@ type recordedRun struct {
 	args []string
 }
 
+// recordedNode is one device node billet asked for: where, of which device, and how many
+// commands had run by then.
+type recordedNode struct {
+	path, device string
+	after        int
+}
+
 // harness is a provider wired to fakes, plus what they recorded.
 type harness struct {
 	p    *Provider
@@ -1126,6 +1133,9 @@ type harness struct {
 	jailerErr error
 	// chowned is every path billet asked to chown, in order.
 	chowned []string
+	// nodes is every device node billet asked to make, in order, each with how many
+	// commands had run by then, so a test can place it against the jailer's.
+	nodes []recordedNode
 	// devices is the host's network devices by name, and the uid the kernel reports
 	// as each one's owner (-1 for a device that is not a tap). `ip tuntap add` and
 	// `ip link del` change it as they would change the kernel's, and a test puts a
@@ -1163,6 +1173,8 @@ type fakeHold struct {
 	// up without acting on it and listen no more, so nothing ever says it was released.
 	loseReleased    bool
 	vanishOnRelease bool
+	// releasedAtLoad makes a fork answer "released" from its load on, before it proves itself.
+	releasedAtLoad bool
 	// released and vanished are each fork's, by instance, since its last restore, and
 	// slowReleased delays a guest's first "released".
 	released     map[string]bool
@@ -1217,6 +1229,16 @@ func (f *fakeHold) restored(instance string) {
 	delete(f.released, instance)
 	delete(f.vanished, instance)
 	delete(f.proved, instance)
+
+	// A GUEST THAT SAYS IT WAS RELEASED BEFORE IT WAS ASKED ANYTHING, as one whose golden
+	// was captured past its hold would.
+	if f.releasedAtLoad {
+		if f.released == nil {
+			f.released = map[string]bool{}
+		}
+
+		f.released[instance] = true
+	}
 }
 
 // provedIdentity is the identity a fake guest proves: its own, from its name.
@@ -1765,7 +1787,11 @@ func tryHarness(t *testing.T, opts ...Option) (*harness, error) {
 		// is that they were CALLED with the right arguments, which the jail
 		// assertions check by the file the fake creates.
 		withPrivileged(
-			func(path, _ string, _, _ int) error {
+			func(path, device string, _, _ int) error {
+				h.mu.Lock()
+				h.nodes = append(h.nodes, recordedNode{path: path, device: device, after: len(h.runs)})
+				h.mu.Unlock()
+
 				return os.WriteFile(path, []byte("device node"), 0o600)
 			},
 			// EVERY PATH IN THE TREE, as chownTree changes them, so a chown that

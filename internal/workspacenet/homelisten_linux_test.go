@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -153,27 +154,32 @@ func TestAHomeListenerOnAnUnnamedDeviceIsRefused(t *testing.T) {
 
 	ns := &Namespace{}
 
+	// EACH BY ITS OWN REFUSAL: a handle with no namespace refuses anything that gets past them.
 	for name, tc := range map[string]struct {
 		device  string
 		gateway netip.Addr
+		says    string
 	}{
-		"a device with a space": {"tap 0", netip.MustParseAddr("169.254.0.1")},
-		"an IPv6 gateway":       {"tap0", netip.MustParseAddr("fe80::1")},
-		"no gateway":            {"tap0", netip.Addr{}},
+		"a device with a space": {"tap 0", netip.MustParseAddr("169.254.0.1"), "cannot name a guest's device"},
+		"an IPv6 gateway":       {"tap0", netip.MustParseAddr("fe80::1"), "is not an IPv4 gateway"},
+		"no gateway":            {"tap0", netip.Addr{}, "is not an IPv4 gateway"},
 	} {
-		if _, err := ns.ListenHome(t.Context(), tc.device, tc.gateway); err == nil {
-			t.Errorf("%s: a listener was made", name)
+		if _, err := ns.ListenHome(t.Context(), tc.device, tc.gateway); err == nil ||
+			!strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: ListenHome = %v, want a refusal saying %q", name, err, tc.says)
 		}
 
-		if _, err := ns.ListenService(t.Context(), tc.device, tc.gateway, 7718); err == nil {
-			t.Errorf("%s: a service listener was made", name)
+		if _, err := ns.ListenService(t.Context(), tc.device, tc.gateway, 7718); err == nil ||
+			!strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: ListenService = %v, want a refusal saying %q", name, err, tc.says)
 		}
 	}
 
 	// NOR ON NO PORT, OR A HOME'S.
 	for _, port := range []uint16{0, HomePort} {
-		if _, err := ns.ListenService(t.Context(), "tap0", netip.MustParseAddr("169.254.0.1"), port); err == nil {
-			t.Errorf("a service listener was made on port %d", port)
+		if _, err := ns.ListenService(t.Context(), "tap0", netip.MustParseAddr("169.254.0.1"), port); err == nil ||
+			!strings.Contains(err.Error(), "cannot be the guest's service port") {
+			t.Errorf("ListenService on port %d = %v, want it refused for its port", port, err)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -183,6 +184,47 @@ func TestARunnersForkRunsInANamespaceWithItsForwarder(t *testing.T) {
 			len(scripts), len(scripts) > 0 && strings.Contains(scripts[0], admit),
 			len(scripts) > 0 && strings.Contains(scripts[len(scripts)-1], admit))
 	}
+
+	// THE CACHE'S DEVICE IS IN SLOT 0 ONLY ONCE THE GOLDEN WAS LOADED: no node of it before
+	// the jailer, which the restore's placeholder stood in for, and one of it after.
+	h.mu.Lock()
+	jailed := slices.IndexFunc(h.runs, func(r recordedRun) bool { return r.bin == h.p.cfg.JailerPath })
+	nodes := slices.Clone(h.nodes)
+	h.mu.Unlock()
+
+	if jailed < 0 {
+		t.Fatal("no jailer ran")
+	}
+
+	var before, after []string
+
+	for _, n := range nodes {
+		if n.device != "/dev/rbd9" {
+			continue
+		}
+
+		if n.after <= jailed {
+			before = append(before, n.path)
+		} else if strings.HasPrefix(filepath.Base(n.path), ".cache0-") {
+			after = append(after, n.path)
+		}
+	}
+
+	if len(before) != 0 || len(after) != 1 {
+		t.Errorf("the cache's device was placed at %q before the load and %q after it, want slot 0 once, after",
+			before, after)
+	}
+
+	// LETTING THE NAMESPACE GO CLOSES ITS FORWARDER, and the connections it carries.
+	h.p.workspaces.drop(theInstance)
+
+	if _, err := io.ReadFull(c, got); err == nil {
+		t.Error("a connection the forwarder carried outlived its namespace's hold")
+	}
+
+	if _, err := services[0].ln.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the forwarder's listener outlived its namespace's hold: %v", err)
+	}
 }
 
 // A RUNNER'S FORK THIS NODE CANNOT RUN IS REFUSED BEFORE ANYTHING IS CLAIMED, as one never
@@ -198,7 +240,7 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 			"only trusted work"},
 		"no list": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Egress = nil }, "no network allowlist"},
 		"no range": {func(_ *testing.T, h *harness, _ *provider.Spec) { h.p.pool = netip.Prefix{} },
-			"workspace_network"},
+			"has no node.firecracker.workspace_network to give its veth an address in"},
 		"no guest service": {func(_ *testing.T, h *harness, _ *provider.Spec) { h.p.guestService = netip.AddrPort{} },
 			"where the node's guest service listens"},
 		"a cache on another address": {func(_ *testing.T, h *harness, s *provider.Spec) {
@@ -242,45 +284,120 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 	}
 }
 
-// A FORK NEVER RELEASED AND PROVED GONE IS SAID SO, and one whose release was written is
-// not, whatever became of it: the release may have reached its guest.
+// A FORK NEVER RELEASED AND PROVED GONE IS SAID SO, and one whose release was written, or
+// that was released, or that was not proved gone, is not: it may have run its job.
 func TestOnlyAForkNeverReleasedMayStartCold(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		hold func(*fakeHold)
-		want bool
+		arrange func(*testing.T, *harness, *workspaceHost)
+		vmm     func(*fakeVMM)
+		says    string
+		event   string
+		begun   bool
+		want    bool
 	}{
-		"never unique":                         {func(f *fakeHold) { f.notUnique = guesthold.RefusedReseed }, true},
-		"a release written and never answered": {func(f *fakeHold) { f.vanishOnRelease = true }, false},
+		"never unique": {
+			arrange: func(_ *testing.T, h *harness, _ *workspaceHost) {
+				h.hold.notUnique = guesthold.RefusedReseed
+			},
+			says: "unique", want: true,
+		},
+		"never unique, its unwind unproved": {
+			arrange: func(_ *testing.T, h *harness, _ *workspaceHost) {
+				h.hold.notUnique = guesthold.RefusedReseed
+				h.disk.discardErr = errors.New("rbd: cluster unavailable")
+			},
+			says: "cluster unavailable", want: false,
+		},
+		"a release written and never answered": {
+			arrange: func(_ *testing.T, h *harness, _ *workspaceHost) { h.hold.vanishOnRelease = true },
+			says:    "not released", event: "release unanswered " + theInstance, begun: true, want: false,
+		},
+		"a guest that says it was released before its proof": {
+			arrange: func(_ *testing.T, h *harness, _ *workspaceHost) { h.hold.releasedAtLoad = true },
+			says:    "released before it proved itself", begun: true, want: false,
+		},
+		"its cache refused before its release": {
+			arrange: func(*testing.T, *harness, *workspaceHost) {},
+			vmm:     func(v *fakeVMM) { v.failDrivePatches = 1 },
+			says:    "cache slot 0 before its release", want: true,
+		},
+		"released, and its namespace not opened": {
+			arrange: func(_ *testing.T, _ *harness, w *workspaceHost) {
+				// THE FIRST APPLICATION, HELD, IS IN FORCE; the second, which opens it, is not.
+				w.onInside = func(string) { w.shortInside = "inet billet_ws input" }
+			},
+			says: "open", event: "released " + theInstance, begun: true, want: false,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			h, _, _ := workspaceHarness(t)
+			h, w, _ := workspaceHarness(t)
 			want := publishWorkspaceGolden(t, h)
 			h.p.guestService = echoService(t)
-			h.p.releaseBound = 300 * time.Millisecond
+			// LONG ENOUGH FOR THE WRITE, which must land before it, and short enough to end an
+			// answer that never comes.
+			h.p.releaseBound = 2 * time.Second
 			h.p.proveBound = time.Minute
 
 			h.hold.mu.Lock()
-			tc.hold(h.hold)
+			w.mu.Lock()
+			tc.arrange(t, h, w)
+			w.mu.Unlock()
 			h.hold.mu.Unlock()
 
-			_, err := restoreWorkspace(t, h, aRunnerForkSpec(t, h.p.guestService), want)
-			if err == nil {
-				t.Fatal("Restore succeeded")
+			h.mu.Lock()
+			h.onJailer = func(id string) {
+				v := h.serveVMM(t, id)
+
+				if tc.vmm != nil {
+					v.mu.Lock()
+					tc.vmm(v)
+					v.mu.Unlock()
+				}
+			}
+			h.mu.Unlock()
+
+			_, err := h.p.Restore(t.Context(), aRunnerForkSpec(t, h.p.guestService), "gold-1", want)
+			if err == nil || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("Restore = %v, want a failure saying %q", err, tc.says)
 			}
 
 			if got := errors.Is(err, provider.ErrNeverReleased); got != tc.want {
 				t.Fatalf("Restore = %v: never released %v, want %v", err, got, tc.want)
 			}
+
+			if got := errors.Is(err, errReleaseBegun); got != tc.begun {
+				t.Errorf("Restore = %v: release begun %v, want %v", err, got, tc.begun)
+			}
+
+			events := h.hold.events()
+
+			if tc.event != "" && !slices.Contains(events, tc.event) {
+				t.Errorf("the guest was asked %v, want %q among it", events, tc.event)
+			}
+
+			// NEVER RELEASED MEANS NEVER ASKED TO, AND GONE.
+			if tc.want {
+				for _, e := range events {
+					if strings.HasPrefix(e, "release") {
+						t.Errorf("a fork said never released was asked %q", e)
+					}
+				}
+
+				if _, err := os.Lstat(h.p.jailFor(theInstance).dir()); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("a fork said never released left its jail: %v", err)
+				}
+			}
 		})
 	}
 }
 
-// A RECOVERY MOVES A RUNNING FORK'S FORWARDER TO THE NAMESPACE IT HOLDS ANEW, so a
-// connection the job has open lives on; a recovery that holds none serves a new one.
+// A RECOVERY KEEPS A RUNNING FORK'S FORWARDER: one whose DHCP stopped in this process has
+// its forwarder moved to the namespace it holds anew, so a connection the job has open lives
+// on; a node that restarted holds none, and serves a new one.
 func TestARecoveryKeepsARunnersForwarder(t *testing.T) {
 	t.Parallel()
 
@@ -291,11 +408,6 @@ func TestARecoveryKeepsARunnersForwarder(t *testing.T) {
 
 	if _, err := restoreWorkspace(t, h, aRunnerForkSpec(t, service), want); err != nil {
 		t.Fatalf("Restore: %v", err)
-	}
-
-	_, res, n, err := h.p.workspaceJail(theInstance)
-	if err != nil {
-		t.Fatal(err)
 	}
 
 	old := h.p.workspaces.get(theInstance)
@@ -314,21 +426,39 @@ func TestARecoveryKeepsARunnersForwarder(t *testing.T) {
 	}
 	defer c.Close()
 
-	// THE SAME NAMESPACE, HELD ANEW: the forwarder is moved, not made again.
-	again := &workspaceNet{ns: ns}
+	// ITS DHCP STOPS, AS ONE DOES WHEN SOMETHING TAKES ITS DEVICE.
+	_, _, _, conns := ns.state()
+	_ = conns[0].Close()
 
-	if err := h.p.keepGuestService(t.Context(), theInstance, again, res.Tap, n); err != nil {
-		t.Fatalf("keepGuestService: %v", err)
+	select {
+	case <-old.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("serving did not stop within 10s of its socket failing")
 	}
 
-	h.p.workspaces.put(theInstance, again)
+	inode, err := ns.Inode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// THE VMM'S NAMESPACE, OPENED AGAIN: another handle on the same one.
+	same := &fakeNS{path: "/proc/77/ns/net", id: inode}
+	h.p.openNS = func(int) (netNamespace, error) { return same, nil }
+	h.p.pidOwner = func(int, string) (bool, error) { return true, nil }
+
+	h.p.KeepWorkspaces(t.Context(), []*provider.Instance{{Name: theInstance, Running: true}})
+
+	again := h.p.workspaces.get(theInstance)
+	if again == nil || again == old {
+		t.Fatal("the recovery holds no new namespace")
+	}
 
 	again.serviceMu.Lock()
 	moved := again.service
 	again.serviceMu.Unlock()
 
 	if moved != f {
-		t.Fatal("the recovery made a new forwarder in place of the one it holds")
+		t.Fatal("the recovery made a new forwarder in place of the one it held")
 	}
 
 	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -344,20 +474,190 @@ func TestARecoveryKeepsARunnersForwarder(t *testing.T) {
 		t.Fatalf("a connection opened before the recovery answered %q, %v, want it carried on", got, err)
 	}
 
-	// A NAMESPACE THIS PROCESS NEVER HELD gets a forwarder of its own.
-	other := &fakeNS{path: "/proc/4242/fd/11", id: 99}
-	fresh := &workspaceNet{ns: other}
+	// A NODE THAT RESTARTED: nothing of the namespace is held, so a forwarder is served anew.
+	h.p.workspaces.drop(theInstance)
 
-	if err := h.p.keepGuestService(t.Context(), theInstance, fresh, res.Tap, n); err != nil {
-		t.Fatalf("keepGuestService in another namespace: %v", err)
+	fresh := &fakeNS{path: "/proc/78/ns/net", id: inode}
+	h.p.openNS = func(int) (netNamespace, error) { return fresh, nil }
+
+	h.p.KeepWorkspaces(t.Context(), []*provider.Instance{{Name: theInstance, Running: true}})
+
+	fresh.mu.Lock()
+	defer fresh.mu.Unlock()
+
+	if len(fresh.services) != 1 || fresh.services[0].port != service.Port() {
+		t.Errorf("a restarted node's recovery listened %+v, want one forwarder on %d", fresh.services, service.Port())
+	}
+}
+
+// WHAT A RUNNER'S FORK IS REFUSED, each before anything is claimed: one asked of another
+// workload, a golden that recorded no network, and a cache endpoint that is not the
+// gateway's http origin on the service's port; and a fork with no cache gets no forwarder.
+func TestARunnersForkIsRefusedWhatItCannotUse(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		change func(*testing.T, *harness, *provider.Spec)
+		golden func(*compatibility)
+		says   string
+	}{
+		"a workspace's workload": {change: func(_ *testing.T, _ *harness, s *provider.Spec) {
+			s.Workload, s.JITConfig, s.Volumes = provider.WorkloadWorkspace, "", nil
+		}, says: "asks for a runner's fork but runs"},
+		"a golden with no network": {golden: func(c *compatibility) { c.Network = nil },
+			says: "records no network"},
+		"an https endpoint": {change: func(_ *testing.T, h *harness, s *provider.Spec) {
+			s.CacheEndpoint = fmt.Sprintf("https://172.31.0.1:%d", h.p.guestService.Port())
+		}, says: "not an http origin with a port"},
+		"an endpoint with no port": {change: func(_ *testing.T, _ *harness, s *provider.Spec) {
+			s.CacheEndpoint = "http://172.31.0.1"
+		}, says: "not an http origin with a port"},
+		"an endpoint on a name": {change: func(_ *testing.T, h *harness, s *provider.Spec) {
+			s.CacheEndpoint = fmt.Sprintf("http://gateway:%d", h.p.guestService.Port())
+		}, says: "names no address"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _, _ := workspaceHarness(t)
+			h.p.guestService = echoService(t)
+
+			dir := publish(t, h, "gold-1", 0o444)
+			want := writeCompatibility(t, h, dir, func(c *compatibility) {
+				c.Network = theGoldenNetwork()
+				if tc.golden != nil {
+					tc.golden(c)
+				}
+			})
+
+			spec := aRunnerForkSpec(t, h.p.guestService)
+			if tc.change != nil {
+				tc.change(t, h, &spec)
+			}
+
+			_, err := restoreWorkspace(t, h, spec, want)
+			if err == nil || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("Restore = %v, want a refusal saying %q", err, tc.says)
+			}
+
+			if _, _, cloned := h.disk.goldenCalls(); len(cloned) != 0 {
+				t.Errorf("a refused fork cloned %v", cloned)
+			}
+		})
+	}
+}
+
+// A RUNNER'S FORK WITH NO CACHE has no service port recorded, no forwarder and no rule for one.
+func TestARunnersForkWithNoCacheHasNoForwarder(t *testing.T) {
+	t.Parallel()
+
+	h, w, ns := workspaceHarness(t)
+	want := publishWorkspaceGolden(t, h)
+	h.p.guestService = echoService(t)
+
+	spec := aRunnerForkSpec(t, h.p.guestService)
+	spec.CacheEndpoint, spec.CacheToken, spec.BuildKitCacheMountLimit = "", "", 0
+
+	if _, err := restoreWorkspace(t, h, spec, want); err != nil {
+		t.Fatalf("Restore of a fork with no cache: %v", err)
 	}
 
-	t.Cleanup(fresh.close)
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	other.mu.Lock()
-	defer other.mu.Unlock()
+	if res.Workspace == nil || res.Workspace.Service != 0 {
+		t.Errorf("a fork with no cache was recorded %+v, want no service port", res.Workspace)
+	}
 
-	if len(other.services) != 1 || other.services[0].port != service.Port() {
-		t.Errorf("a recovery in another namespace listened %+v, want one forwarder", other.services)
+	ns.mu.Lock()
+	listened := len(ns.services)
+	ns.mu.Unlock()
+
+	if listened != 0 {
+		t.Errorf("a fork with no cache had %d forwarders", listened)
+	}
+
+	w.mu.Lock()
+	scripts := slices.Clone(w.insideScripts)
+	w.mu.Unlock()
+
+	for _, script := range scripts {
+		if strings.Contains(script, fmt.Sprintf("tcp dport %d", h.p.guestService.Port())) {
+			t.Error("a fork with no cache had its namespace admit a service port")
+		}
+	}
+}
+
+// A NETWORK RECORD NAMING A RUNNER'S SERVICE BESIDE A WORKSPACE'S FIELDS DOES NOT READ: a
+// runner's fork has no workspace's identity, preview or home, and no service on a home's port.
+func TestARunnersRecordBesideAWorkspacesDoesNotRead(t *testing.T) {
+	t.Parallel()
+
+	base := workspaceRecord{
+		Link: "bw-0", HostAddr: "127.0.0.1/30", NamespaceAddr: "127.0.0.2/30", Address: "172.31.0.57",
+		MAC: "02:00:00:00:00:07", Gateway: "172.31.0.1/24", GatewayMAC: "5a:91:3c:00:00:01", Runner: true,
+		Service: 7718,
+	}
+
+	if _, err := base.parse(); err != nil {
+		t.Fatalf("a runner's record does not read: %v", err)
+	}
+
+	for name, change := range map[string]func(*workspaceRecord){
+		"a workspace's id":         func(r *workspaceRecord) { r.WorkspaceID = theWorkspaceID },
+		"a repository":             func(r *workspaceRecord) { r.Repository = "acme/widgets" },
+		"an owner":                 func(r *workspaceRecord) { r.OwnerID = 7 },
+		"a preview port":           func(r *workspaceRecord) { r.PreviewPorts = []uint16{8080} },
+		"a home":                   func(r *workspaceRecord) { r.Home = true },
+		"a home's port":            func(r *workspaceRecord) { r.Service = 2049 },
+		"the namespace's DNS port": func(r *workspaceRecord) { r.Service = 53 },
+		"its DHCP port":            func(r *workspaceRecord) { r.Service = 67 },
+		"a service on a workspace": func(r *workspaceRecord) { r.Runner = false },
+	} {
+		r := base
+		change(&r)
+
+		if _, err := r.parse(); err == nil || !strings.Contains(err.Error(), "runner's service") {
+			t.Errorf("%s: the record read: %v", name, err)
+		}
+	}
+}
+
+// A RUNNER'S FORK IS NO WORKSPACE'S OWN, even with no cache and so nothing in its record
+// but its kind: a workspace's paths refuse it, as they do a browser session's.
+func TestARunnersForkIsNoWorkspacesOwn(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		res  resources
+		want bool
+	}{
+		"a workspace's":         {resources{Workspace: &workspaceRecord{WorkspaceID: theWorkspaceID}}, true},
+		"a legacy workspace's":  {resources{Workspace: &workspaceRecord{}}, true},
+		"a runner's fork's":     {resources{Workspace: &workspaceRecord{Runner: true}}, false},
+		"a browser session's":   {resources{Workspace: &workspaceRecord{}, Browser: "s-1"}, false},
+		"a job's on the bridge": {resources{}, false},
+	} {
+		if got := tc.res.workspacesOwn(); got != tc.want {
+			t.Errorf("%s: workspacesOwn = %v, want %v", name, got, tc.want)
+		}
+	}
+
+	// AND A WORKSPACE'S LAUNCH NAMING A RUNNER'S FORK'S JAIL IS REFUSED, its record the host's.
+	h, _, _ := workspaceHarness(t)
+	want := publishWorkspaceGolden(t, h)
+	h.p.guestService = echoService(t)
+
+	spec := aRunnerForkSpec(t, h.p.guestService)
+	spec.CacheEndpoint, spec.CacheToken, spec.BuildKitCacheMountLimit = "", "", 0
+
+	if _, err := restoreWorkspace(t, h, spec, want); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	if err := h.p.ownedByWorkspace(theInstance, theWorkspaceID); !errors.Is(err, errNotThisWorkspace) {
+		t.Errorf("a workspace's launch over a runner's fork = %v, want it refused", err)
 	}
 }

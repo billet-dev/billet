@@ -26,7 +26,7 @@ func (n *Namespace) ListenHome(ctx context.Context, device string, gateway netip
 // (Binding.Service).
 func (n *Namespace) ListenService(ctx context.Context, device string, gateway netip.Addr, port uint16,
 ) (net.Listener, error) {
-	if port == 0 || port == HomePort {
+	if ReservedService(port) {
 		return nil, fmt.Errorf("workspacenet: %d cannot be the guest's service port", port)
 	}
 

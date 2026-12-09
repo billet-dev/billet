@@ -987,14 +987,29 @@ func (p *Provider) start(
 	// A RESTORE LOADS A GUEST, a golden's or a suspension's, rather than boot one.
 	restored := snapshot != "" || resume != nil
 
-	// A RUNNER'S FORK REFUSED BEFORE ITS FIRST CLAIM WAS NEVER RELEASED (#939): nothing of it
-	// was made, so its job may start cold.
+	// A RUNNER'S FORK THAT FAILED IS NEVER RELEASED (#939), so its job may start cold, only
+	// on two proofs: its release never began (nor did the guest say it was released), and no
+	// jail of its name is on this host, so nothing of it runs. A jail that cannot be told
+	// absent, or a lock this call could not take, is someone's, and says nothing.
 	forked := runnerFork(spec, snapshot)
-	claiming := false
+	locked, lockRefused := false, false
 
+	neverReleased := func(e error) error {
+		if e == nil || !forked || errors.Is(e, errReleaseBegun) || errors.Is(e, provider.ErrNeverReleased) {
+			return e
+		}
+
+		if _, statErr := os.Lstat(p.jailFor(spec.Name).dir()); !errors.Is(statErr, os.ErrNotExist) {
+			return e
+		}
+
+		return fmt.Errorf("%w: %w", provider.ErrNeverReleased, e)
+	}
+
+	// A REFUSAL BEFORE THE LEASE'S LOCK; one after is judged under it, below.
 	defer func() {
-		if err != nil && forked && !claiming && !errors.Is(err, provider.ErrNeverReleased) {
-			err = fmt.Errorf("%w: %w", provider.ErrNeverReleased, err)
+		if !locked && !lockRefused {
+			err = neverReleased(err)
 		}
 	}()
 
@@ -1083,14 +1098,19 @@ func (p *Provider) start(
 
 	unlockLease, err := p.lockLease(ctx, spec.Name)
 	if err != nil {
+		lockRefused = true
+
 		return nil, err
 	}
 	defer unlockLease()
 
-	lockWait := time.Since(started)
+	// JUDGED BEFORE THE LOCK IS LET GO (deferred after it, so run first): nothing of this
+	// lease's can be made between the look and the answer.
+	locked = true
 
-	// FROM HERE SOMETHING MAY BE CLAIMED, and only the launch's own unwind proves it gone.
-	claiming = true
+	defer func() { err = neverReleased(err) }()
+
+	lockWait := time.Since(started)
 
 	if err := p.reserveLifecycle(ctx, spec.Name); err != nil {
 		return nil, err
@@ -1399,12 +1419,6 @@ func (p *Provider) start(
 		if unwound == nil {
 			p.detachEgress(ctx, spec.Name)
 			p.forgetEgress(spec.Name)
-		}
-
-		// A RUNNER'S FORK NEVER RELEASED AND PROVED GONE (#939): its job's registration never
-		// reached a guest, so the job may start cold. Released, or not proved gone, it may not.
-		if forked && unwound == nil && !errors.Is(err, errReleaseBegun) {
-			return nil, fmt.Errorf("%w: %w", provider.ErrNeverReleased, err)
 		}
 
 		return nil, errors.Join(err, unwound)

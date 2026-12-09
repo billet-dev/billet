@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"net/url"
@@ -34,18 +35,16 @@ func runnerFork(spec provider.Spec, snapshot string) bool {
 const forwardDialTimeout = 5 * time.Second
 
 // checkRunnerFork refuses a runner's fork this node cannot run, before anything is claimed,
-// so its caller boots the job cold instead: only on a trusted tier whose egress is a list
-// (#1751), on a node given a range for its veths and told where its guest service listens,
-// of a golden whose network was recorded, whose gateway is where the guest's metadata sends
-// it, and with the host's rules around every namespace proved in force. It answers the
-// golden's network and the service port the namespace admits, zero for a tier with no cache.
+// so its caller boots the job cold instead: only where its egress is a list (#1751), on a
+// node given a range for its veths and told where its guest service listens, of a golden
+// whose network was recorded, whose gateway is where the guest's metadata sends it, and
+// with the host's rules around every namespace proved in force. Its trust was Restore's to
+// refuse. It answers the golden's network and the service port the namespace admits, zero
+// for a tier with no cache.
 func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snapshot string,
 	golden compatibility,
 ) (goldenNetwork, uint16, error) {
 	switch {
-	case spec.Trust != provider.TrustTrusted:
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a %s runner, and only a trusted tier's runner is "+
-			"restored from a golden", spec.Name, spec.Trust)
 	case !spec.Egress.Listed():
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier has no network allowlist, and a runner's fork "+
 			"runs only where its egress is a list", spec.Name)
@@ -123,8 +122,8 @@ func (p *Provider) forkService(spec provider.Spec, network goldenNetwork) (uint1
 			"listens on %d", spec.Name, port, p.guestService.Port())
 	}
 
-	if port == uint64(workspacenet.HomePort) {
-		return 0, fmt.Errorf("firecracker: %s's cache endpoint is on a home's port", spec.Name)
+	if workspacenet.ReservedService(uint16(port)) {
+		return 0, fmt.Errorf("firecracker: %s's cache endpoint is on a port its namespace serves itself", spec.Name)
 	}
 
 	return uint16(port), nil
@@ -148,7 +147,7 @@ func (p *Provider) runnerRecordFor(res resources, network goldenNetwork, service
 	rec := workspaceRecord{
 		Link: link.Host, HostAddr: link.HostAddr.String(), NamespaceAddr: link.NamespaceAddr.String(),
 		Address: network.Address, MAC: network.MAC, Gateway: network.Gateway, GatewayMAC: network.GatewayMAC,
-		Service: service,
+		Runner: true, Service: service,
 	}
 
 	if _, err := rec.parse(); err != nil {
@@ -163,6 +162,7 @@ func (p *Provider) runnerRecordFor(res resources, network goldenNetwork, service
 type forwarder struct {
 	ln     net.Listener
 	to     netip.AddrPort
+	log    *slog.Logger
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -185,7 +185,7 @@ func (p *Provider) serveGuestService(ctx context.Context, w *workspaceNet, tap s
 
 	// IT OUTLIVES THE LAUNCH THAT MADE IT, as the guest does: ended only by its close.
 	serving, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	f := &forwarder{ln: ln, to: p.guestService, cancel: cancel}
+	f := &forwarder{ln: ln, to: p.guestService, log: p.log, cancel: cancel}
 
 	w.serviceMu.Lock()
 	w.service = f
@@ -229,14 +229,41 @@ func (p *Provider) keepGuestService(ctx context.Context, name string, w *workspa
 	return p.serveGuestService(ctx, w, tap, n)
 }
 
+// forwardBackoff bounds how long serve waits after a refused Accept before asking again.
+const forwardBackoff = time.Second
+
+// serve takes the guest's connections until the forwarder is closed. ONLY A CLOSE ENDS IT:
+// a refused Accept (a descriptor limit reached) is waited out and asked again, as
+// net/http's server does, since a forwarder that ended otherwise would leave the job
+// without its caches for the rest of its run, its namespace still held.
 func (f *forwarder) serve(ctx context.Context) {
 	defer f.wg.Done()
+
+	wait := 5 * time.Millisecond
 
 	for {
 		c, err := f.ln.Accept()
 		if err != nil {
-			return
+			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
+				return
+			}
+
+			timer := time.NewTimer(wait)
+
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+
+				return
+			case <-timer.C:
+			}
+
+			wait = min(2*wait, forwardBackoff)
+
+			continue
 		}
+
+		wait = 5 * time.Millisecond
 
 		f.wg.Add(1)
 
@@ -254,6 +281,13 @@ func (f *forwarder) carry(ctx context.Context, c net.Conn) {
 
 	up, err := d.DialContext(ctx, "tcp", f.to.String())
 	if err != nil {
+		// THE GUEST'S CONNECTION ENDS, as one to a service that is down would; said, so a
+		// cache service that is down or moved is visible.
+		if ctx.Err() == nil {
+			f.log.Warn("a runner's fork could not be carried to the node's guest service", "service", f.to,
+				"error", err)
+		}
+
 		return
 	}
 	defer up.Close()

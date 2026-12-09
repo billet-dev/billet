@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/regularfile"
 )
@@ -338,6 +339,12 @@ func (p *Provider) restoreInto(
 	// released and running is one this node proved.
 	id, revision, err := p.proveUnique(ctx, spec.Name)
 	if err != nil {
+		// A GUEST THAT SAYS IT WAS RELEASED may be running its job on this lease's metadata,
+		// which it was given before it was asked, so its job never starts cold (#939).
+		if errors.Is(err, guesthold.ErrReleasedUnproved) {
+			return nil, errors.Join(errReleaseBegun, err)
+		}
+
 		return nil, err
 	}
 

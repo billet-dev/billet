@@ -60,7 +60,7 @@ func (p *Provider) pushHomeLocked(ctx context.Context, j jail, res resources, wo
 	defer clear(document)
 
 	switch {
-	case res.Workspace == nil || res.Browser != "":
+	case !res.workspacesOwn():
 		return fmt.Errorf("firecracker: %s is not a workspace's microVM, and only a workspace is given a home", j.id)
 	case workspace == "" || res.Workspace.WorkspaceID != workspace:
 		return fmt.Errorf("firecracker: %s is not recorded as workspace %s's microVM, so it is given no home", j.id,
@@ -206,7 +206,7 @@ func (p *Provider) serveHomeLocked(ctx context.Context, j jail, res resources, w
 	switch {
 	case t == nil:
 		return agentauth.GuestHome{}, fmt.Errorf("firecracker: %s's nfs home is carried by no tunnel", j.id)
-	case res.Workspace == nil || res.Browser != "":
+	case !res.workspacesOwn():
 		return agentauth.GuestHome{}, fmt.Errorf("firecracker: %s is not a workspace's microVM, and only a workspace "+
 			"is served a home", j.id)
 	case workspace == "" || res.Workspace.WorkspaceID != workspace:
