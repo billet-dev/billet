@@ -11,9 +11,6 @@ import (
 	"github.com/junioryono/billet/internal/jobrecord"
 )
 
-// jobrecordEgressNone is a job's network with no report.
-func jobrecordEgressNone() jobrecord.Egress { return jobrecord.Egress{} }
-
 // THE SIZING PAGE GROUPS EACH JOB'S SUGGESTION BY ITS WORKFLOW, says a figure with nothing behind
 // it as such, words a suggestion with its tier, reason and confidence, keeps to --repo, and is
 // in every page's navigation.
@@ -183,6 +180,20 @@ func TestAJobsPageLeadsToEveryPageOfItsSite(t *testing.T) {
 	if nav := (jobPageFrame{}).Nav(); nav != nil {
 		t.Errorf("a page of its own leads to %v; want nowhere", nav)
 	}
+
+	// AS RENDERED: a site's job page carries the whole nav, and a page of its own none.
+	files, _ := siteOver(t, siteQuery{}, []fixedJob{siteJob("a1", time.Hour)})
+	if !strings.Contains(files["jobs/a1.html"], `<a href="../sizing.html">Sizing</a>`) {
+		t.Errorf("a site's job page does not lead to the sizing page:\n%s", files["jobs/a1.html"])
+	}
+	var own bytes.Buffer
+	if err := renderJobPage(&own, jobPageOf(alloc.JobRecord{LeaseID: "l1"}, nil, jobSteps{none: "x"}, nil,
+		"no series")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(own.String(), `<nav class="site">`) {
+		t.Errorf("a page of its own has a site's nav")
+	}
 }
 
 // A JOB WITH NO NETWORK REPORT SAYS WHY FOR WHERE IT RAN: a Firecracker job by the setting that
@@ -190,12 +201,12 @@ func TestAJobsPageLeadsToEveryPageOfItsSite(t *testing.T) {
 func TestNoNetworkReportSaysWhyForWhereTheJobRan(t *testing.T) {
 	t.Parallel()
 
-	mac := egressFields(jobrecordEgressNone(), alloc.JobRecord{ChosenProvider: "tart"})
+	mac := egressFields(jobrecord.Egress{}, alloc.JobRecord{ChosenProvider: "tart"})
 	if len(mac) != 1 || mac[0].Value != "no report: only a Firecracker host reports a job's network, and this job "+
 		"ran on a macOS (Tart) host" {
 		t.Errorf("a Mac job's network = %+v", mac)
 	}
-	fc := egressFields(jobrecordEgressNone(), alloc.JobRecord{ChosenProvider: "firecracker"})
+	fc := egressFields(jobrecord.Egress{}, alloc.JobRecord{ChosenProvider: "firecracker"})
 	if len(fc) != 1 || fc[0].Value != noEgressReport {
 		t.Errorf("a Firecracker job's network = %+v; want the setting named", fc)
 	}
