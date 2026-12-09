@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
@@ -310,7 +311,8 @@ func pendingPublication(attachment *cacheAttachment) bool {
 
 // sessionKindAllowed asks the kill switch about a cache for the session's
 // static scope, as the plane answers now: what a publication is decided by.
-// Serving a job asks sessionServingAllowed.
+// Serving a job asks sessionServingPolicy, or oneShotServingPolicy for a decision
+// made once for it.
 func (s *CacheService) sessionKindAllowed(ctx context.Context, session *cacheSession,
 	kind config.CacheKind,
 ) bool {
@@ -350,18 +352,45 @@ func (s *CacheService) sessionServingPolicy(ctx context.Context, session *cacheS
 // that timed out decided a job's sticky disk unavailable while the same node
 // waited up to 30 s for that job's binding; the node logged 147 timed-out asks
 // that evening, 30 of them with nothing remembered.
+//
+// oneShotSpentFor is how long after a session's window ended unanswered its next
+// one-shot decision asks once: a job's Docker store and its sticky disks are
+// decided one after another, and a plane that did not answer the first window
+// would otherwise cost the job one for each.
 const (
 	oneShotPolicyWait  = 15 * time.Second
 	oneShotPolicyPause = 2 * time.Second
+	oneShotSpentFor    = 30 * time.Second
 )
 
+// planeUnanswered is an error that says whether the control plane was reached at
+// all, as nodeclient's says without this package importing it.
+type planeUnanswered interface{ NoAnswer() bool }
+
+// planeDidNotAnswer is whether an ask failed because the plane gave no answer: a
+// refusal of this node, a superseded process or an answer that could not be read
+// is the plane's word, and asking it again says nothing new.
+func planeDidNotAnswer(err error) bool {
+	var unanswered planeUnanswered
+
+	return errors.As(err, &unanswered) && unanswered.NoAnswer()
+}
+
+// oneShotPause is oneShotPolicyPause give or take a quarter, so the jobs that met
+// a silent plane together do not ask it again in step.
+func oneShotPause() time.Duration {
+	return oneShotPolicyPause*3/4 + rand.N(oneShotPolicyPause/2+1)
+}
+
 // oneShotServingPolicy is sessionServingPolicy for a decision made once for a
-// job, a sticky disk's attach or the Docker image store's: an ask the plane
-// could not answer, with nothing it allowed remembered, is asked again while
-// the next ask would end within oneShotPolicyWait, until ctx ends. A definite answer ends it at once,
-// a remembered "allowed" serves as it does for any other serving ask, and what
-// is still could-not-tell at the end is could-not-tell. It holds no lock of the
-// session's, so it is asked before the session's lock is taken.
+// job, a sticky disk's attach or the Docker image store's: an ask the plane gave
+// no answer to, with nothing it allowed remembered, is asked again after a pause
+// while that ask, its own bound included, would end within oneShotPolicyWait,
+// until ctx ends. A definite answer ends it at once, a remembered "allowed"
+// serves as it does for any other serving ask, and what is still could-not-tell
+// at the end is could-not-tell. A session whose last window ended unanswered
+// within oneShotSpentFor asks once. It holds no lock of the session's, so it is
+// asked before the session's lock is taken.
 func (s *CacheService) oneShotServingPolicy(ctx context.Context, session *cacheSession,
 	kind config.CacheKind,
 ) policyAnswer {
@@ -371,6 +400,8 @@ func (s *CacheService) oneShotServingPolicy(ctx context.Context, session *cacheS
 	}
 	started := s.now()
 	deadline := started.Add(oneShotPolicyWait)
+	spent := session.oneShotUnanswered.Load()
+	retry := spent == 0 || started.Sub(time.Unix(0, spent)) >= oneShotSpentFor
 	for asks := 1; ; asks++ {
 		answer, err := s.askKindPolicy(ctx, kind, owner, repository)
 		if answer != policyUnknown {
@@ -383,10 +414,18 @@ func (s *CacheService) oneShotServingPolicy(ctx context.Context, session *cacheS
 			return answer
 		}
 		_, remembered := s.policyMemo.standing(kind, owner, repository, s.now())
-		// ANOTHER ASK ONLY IF IT ENDS BY THE DEADLINE, its own bound included.
-		if remembered || s.now().Add(oneShotPolicyPause+actionsPolicyLimit).After(deadline) || ctx.Err() != nil ||
-			s.wait(ctx, oneShotPolicyPause) != nil {
+		pause := oneShotPause()
+		// ANOTHER ASK ONLY OF A PLANE THAT GAVE NO ANSWER, and only if it ends by the
+		// deadline, its own bound included.
+		if remembered || !retry || !planeDidNotAnswer(err) ||
+			s.now().Add(pause+actionsPolicyLimit).After(deadline) || ctx.Err() != nil || s.wait(ctx, pause) != nil {
 			answer, _ = s.rememberedPolicy(kind, owner, repository, err)
+			if answer == policyUnknown && asks > 1 {
+				session.oneShotUnanswered.Store(s.now().UnixNano())
+				s.log.Info("the cache kill switch was asked again and gave no answer", "kind", kind,
+					"owner", owner, "repository", repository, "asks", asks,
+					"waited", s.now().Sub(started).Round(time.Millisecond))
+			}
 
 			return answer
 		}

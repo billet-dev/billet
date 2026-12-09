@@ -1128,6 +1128,11 @@ func (e noAnswer) Error() string        { return e.err.Error() }
 func (e noAnswer) Unwrap() error        { return e.err }
 func (e noAnswer) Is(target error) bool { return target == errNoAnswer }
 
+// NoAnswer says the controller was not reached or stopped answering, to a package
+// that cannot import this one: the node's caches ask again only a kill switch that
+// gave no answer (#1773).
+func (noAnswer) NoAnswer() bool { return true }
+
 // Incarnation identifies this node process.
 func (c *Client) Incarnation() string { return c.incarnation }
 
