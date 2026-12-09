@@ -20,8 +20,8 @@ var errSilentPlane = silentPlane{}
 
 type silentPlane struct{}
 
-func (silentPlane) Error() string  { return "dial tcp 10.3.1.117:7717: i/o timeout" }
-func (silentPlane) NoAnswer() bool { return true }
+func (silentPlane) Error() string { return "dial tcp 10.3.1.117:7717: i/o timeout" }
+func (silentPlane) NoAnswer()     {}
 
 // errPlaneAnswered is an error the plane answered with: it refused this node.
 var errPlaneAnswered = errors.New("nodeclient: the control plane refused this node")
@@ -401,5 +401,19 @@ func TestADockerStoreRequestRefusedAnywayAsksNothing(t *testing.T) {
 	}
 	if plane.asked.Load() != asked {
 		t.Errorf("a second request for the store asked the plane %d time(s)", plane.asked.Load()-asked)
+	}
+
+	// A SESSION THAT HAS ENDED is refused at once too.
+	ended, clock, endedToken := oneShotService(t, plane)
+	clock.session.mu.Lock()
+	clock.session.closed = true
+	clock.session.mu.Unlock()
+	asked = plane.asked.Load()
+	if code := askDockerStore(t, t.Context(), ended, endedToken); code != http.StatusGone {
+		t.Fatalf("a request for the store of a session that has ended = %d, want gone", code)
+	}
+	if plane.asked.Load() != asked {
+		t.Errorf("a request for the store of a session that has ended asked the plane %d time(s)",
+			plane.asked.Load()-asked)
 	}
 }

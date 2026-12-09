@@ -363,23 +363,26 @@ const (
 	oneShotSpentFor    = 30 * time.Second
 )
 
-// planeUnanswered is an error that says whether the control plane was reached at
-// all, as nodeclient's says without this package importing it.
-type planeUnanswered interface{ NoAnswer() bool }
+// planeUnanswered is an error the control plane gave no answer to, as nodeclient
+// marks it without this package importing it.
+type planeUnanswered interface {
+	error
+	NoAnswer()
+}
 
 // planeDidNotAnswer is whether an ask failed because the plane gave no answer: a
 // refusal of this node, a superseded process or an answer that could not be read
 // is the plane's word, and asking it again says nothing new.
 func planeDidNotAnswer(err error) bool {
-	var unanswered planeUnanswered
+	unanswered, _ := errors.AsType[planeUnanswered](err)
 
-	return errors.As(err, &unanswered) && unanswered.NoAnswer()
+	return unanswered != nil
 }
 
 // oneShotPause is oneShotPolicyPause give or take a quarter, so the jobs that met
 // a silent plane together do not ask it again in step.
 func oneShotPause() time.Duration {
-	return oneShotPolicyPause*3/4 + rand.N(oneShotPolicyPause/2+1)
+	return oneShotPolicyPause*3/4 + rand.N(oneShotPolicyPause/2+1) //nolint:gosec // a pause's spread decides nothing; no secret rests on it
 }
 
 // oneShotServingPolicy is sessionServingPolicy for a decision made once for a

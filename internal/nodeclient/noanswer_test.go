@@ -9,6 +9,12 @@ import (
 	"github.com/junioryono/billet/internal/nodeclient"
 )
 
+// noAnswerMarked is the node's view of nodeclient's mark on a silent ask.
+type noAnswerMarked interface {
+	error
+	NoAnswer()
+}
+
 // A KILL-SWITCH ASK NO CONTROLLER ANSWERED SAYS SO TO A PACKAGE THAT CANNOT IMPORT THIS ONE
 // (#1773): the node's one-shot cache decisions ask again only such an ask, so an error a
 // controller answered with must never say it, and silence must.
@@ -38,8 +44,8 @@ func TestOnlyAnAskNoControllerAnsweredSaysNoAnswer(t *testing.T) {
 			if err == nil {
 				t.Fatal("the ask succeeded; each case here is a failure")
 			}
-			var marked interface{ NoAnswer() bool }
-			if got := errors.As(err, &marked) && marked.NoAnswer(); got != tc.want {
+			if marked, _ := errors.AsType[noAnswerMarked](err); (marked != nil) != tc.want {
+				got := marked != nil
 				t.Errorf("the ask's error %v says no answer = %v, want %v", err, got, tc.want)
 			}
 		})
