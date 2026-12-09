@@ -202,6 +202,12 @@ type GoldenCapturer interface {
 	Capture(ctx context.Context, instance, snapshot, scope string) (SnapshotEvidence, error)
 }
 
+// ErrNeverReleased is a runner's restore (#939) that failed with its fork proved never
+// released and gone, or nothing made: its job's registration never reached a guest, so the
+// job may be started cold with it. Any other failed restore may have released a fork that
+// registered, and is never followed by a cold boot of the same job.
+var ErrNeverReleased = errors.New("provider: the fork was never released and nothing of it runs")
+
 // GoldenRestorer starts a microVM from the golden published as snapshot, which must
 // be the one want names. The spec is a launch's, its shape the golden's.
 type GoldenRestorer interface {

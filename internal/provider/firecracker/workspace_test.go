@@ -365,8 +365,40 @@ type fakeNS struct {
 	idErr     error
 	listenErr error
 	// homes are the listeners ListenHome made, each on loopback, by the device and gateway
-	// it was asked for.
-	homes []fakeHomeListen
+	// it was asked for, and services those ListenService made, with the port asked for.
+	homes    []fakeHomeListen
+	services []fakeServiceListen
+}
+
+// fakeServiceListen is one listener a fake namespace made for a runner's fork's forwarder.
+type fakeServiceListen struct {
+	device  string
+	gateway netip.Addr
+	port    uint16
+	ln      net.Listener
+}
+
+// ListenService listens on loopback for the forwarder, recording the device, gateway and
+// port it was asked for: the namespace it would be made in is the fake's.
+func (n *fakeNS) ListenService(ctx context.Context, device string, gateway netip.Addr, port uint16,
+) (net.Listener, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.listenErr != nil {
+		return nil, n.listenErr
+	}
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+
+	n.services = append(n.services, fakeServiceListen{device: device, gateway: gateway, port: port, ln: ln})
+
+	return ln, nil
 }
 
 // fakeHomeListen is one listener a fake namespace made for an nfs home.

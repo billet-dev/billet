@@ -367,6 +367,15 @@ func (p *Provider) restoreInto(
 		return nil, fmt.Errorf("firecracker: %s: %w", spec.Name, err)
 	}
 
+	// A RUNNER'S FORK'S CACHES, IN THE GOLDEN'S EMPTY SLOTS, before it is released (#939): its
+	// agent reads its metadata, which names where each mounts, only once released, so it
+	// never finds a slot still the placeholder.
+	for slot, v := range spec.Volumes {
+		if err := p.AttachVolume(ctx, spec.Name, slot, v.Device); err != nil {
+			return nil, fmt.Errorf("firecracker: %s's cache slot %d before its release: %w", spec.Name, slot, err)
+		}
+	}
+
 	// NOT RELEASED FOR A CALLER THAT GAVE UP while it was proved: once a release begins
 	// it is carried through on a context of its own (releaseHold), so this is the last
 	// point at which the restore's own ending decides.

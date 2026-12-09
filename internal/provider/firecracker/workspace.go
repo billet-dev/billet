@@ -78,6 +78,10 @@ type workspaceRecord struct {
 	// there (#1178). Recorded by the launch that carries one, since a recovery reads the
 	// record alone.
 	Home bool `json:"home,omitempty"`
+	// Service is the port of the node's guest-facing service a runner's fork reaches on its
+	// gateway, through the node's forwarder in its namespace (#939); zero on a workspace's
+	// record, and on a fork whose tier has no cache.
+	Service uint16 `json:"service,omitempty"`
 }
 
 // workspaceNetwork is a workspace record parsed: what is rendered into commands and
@@ -91,6 +95,8 @@ type workspaceNetwork struct {
 	description string
 	// home is the record's Home.
 	home bool
+	// service is the record's Service.
+	service uint16
 }
 
 // parse proves a workspace record names a network billet can make, refusing a field it
@@ -136,12 +142,20 @@ func (r workspaceRecord) parse() (workspaceNetwork, error) {
 		previews:    previews,
 		description: fmt.Sprintf("%s (%s) behind %s", address, mac, r.Link),
 		home:        r.Home,
+		service:     r.Service,
 	}
 	n.bindingFor = func(tap string) workspacenet.Binding {
 		return workspacenet.Binding{
 			Guest: tap, Gateway: gateway, Resolver: hostAddr.Addr(), PreviewPorts: previews.PreviewPorts,
-			Home: r.Home,
+			Home: r.Home, Service: r.Service,
 		}
+	}
+
+	// A RUNNER'S FORK IS NO WORKSPACE'S: it has no preview, no home and no workspace's identity.
+	if r.Service != 0 && (r.Service == workspacenet.HomePort || r.Home || len(r.PreviewPorts) > 0 ||
+		r.WorkspaceID != "" || r.Repository != "" || r.OwnerID != 0) {
+		return workspaceNetwork{}, fmt.Errorf("firecracker: a network record names a runner's service on %d beside "+
+			"a workspace's", r.Service)
 	}
 
 	return n, nil
@@ -496,6 +510,9 @@ type netNamespace interface {
 	ListenDHCP(ctx context.Context, device string) (net.PacketConn, error)
 	// ListenHome is the listener an nfs home's tunnel serves, on gateway, bound to device.
 	ListenHome(ctx context.Context, device string, gateway netip.Addr) (net.Listener, error)
+	// ListenService is the listener a runner's fork's forwarder serves, on gateway's port,
+	// bound to device.
+	ListenService(ctx context.Context, device string, gateway netip.Addr, port uint16) (net.Listener, error)
 	Close() error
 }
 
@@ -512,6 +529,10 @@ type workspaceNet struct {
 	homeMu       sync.Mutex
 	homeTunnel   provider.HomeTunnel
 	homeListener net.Listener
+	// serviceMu guards service, a runner's fork's forwarder to the node's guest service
+	// (#939), which closing the namespace's hold closes.
+	serviceMu sync.Mutex
+	service   *forwarder
 	// ready says the workspace's guest runs in the namespace, every rule in force: only
 	// then may a dial go through it. A namespace is held from the moment it exists, so a
 	// failed launch's unwind can let it go in order, and holding it is no permission to
@@ -542,6 +563,13 @@ func (w *workspaceNet) close() {
 	if w.stop != nil {
 		w.stop()
 	}
+
+	w.serviceMu.Lock()
+	service := w.service
+	w.service = nil
+	w.serviceMu.Unlock()
+
+	service.close()
 
 	// A HANDLE THAT WOULD NOT CLOSE lets nothing more go, and nothing here does better.
 	_ = w.ns.Close()
@@ -712,6 +740,9 @@ func (p *Provider) buildWorkspaceNetwork(ctx context.Context, j jail, spec provi
 		// was claimed, and a flush since then would start the guest without them.
 		{"put the host's rules in force", func() error { return p.ensureHostRules(ctx) }},
 		{"serve the guest's DHCP", func() error { return p.serveWorkspace(ctx, w, res.Tap, n.lease) }},
+		// A RUNNER'S FORK'S WAY TO THE NODE'S GUEST SERVICE, listening before the guest runs;
+		// the namespace's rules admit it only once the fork is released.
+		{"forward the guest's service", func() error { return p.serveGuestService(ctx, w, res.Tap, n) }},
 	}
 
 	for _, step := range steps {
@@ -1437,6 +1468,16 @@ func (p *Provider) keepWorkspace(ctx context.Context, name string) bool {
 		w.close()
 		p.log.Warn("could not serve a running workspace guest's DHCP; this is tried again at the next "+
 			"recovery", "runner", name, "error", err)
+
+		return true
+	}
+
+	// A RUNNER'S FORK'S FORWARDER, before the hold is replaced: the old hold's is moved over
+	// so the job's connections live on, and one this process never held is served anew.
+	if err := p.keepGuestService(ctx, name, w, res.Tap, n); err != nil {
+		w.close()
+		p.log.Warn("could not forward a running runner's fork to the node's guest service; this is tried again at "+
+			"the next recovery", "runner", name, "error", err)
 
 		return true
 	}

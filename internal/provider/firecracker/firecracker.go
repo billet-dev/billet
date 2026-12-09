@@ -184,6 +184,10 @@ type Provider struct {
 	cfg   config.FirecrackerConfig
 	disk  RootDisk
 
+	// guestService is node.cache.listen, which a runner's fork reaches through its
+	// namespace's forwarder (WithGuestService); invalid restores no runner in a namespace.
+	guestService netip.AddrPort
+
 	// poolStops is when each guest was last named for a stop of this host's (a full root
 	// pool, rules that could not be put back), listForStops lists the guests for it, nil
 	// meaning List, and endingForStops names those egress owes an end, nil meaning the
@@ -496,6 +500,13 @@ func WithLogger(log *slog.Logger) Option {
 // which of them captured it.
 func WithNodeName(name string) Option {
 	return func(p *Provider) { p.nodeName = strings.TrimSpace(name) }
+}
+
+// WithGuestService names where the node's guest-facing service listens in the host's
+// namespace (node.cache.listen), which a runner's fork reaches through a forwarder in its
+// own namespace (#939). Without it a runner is never restored in a namespace.
+func WithGuestService(listen netip.AddrPort) Option {
+	return func(p *Provider) { p.guestService = listen }
 }
 
 // withRunner replaces process execution. Unexported because its parameter is.
@@ -914,8 +925,22 @@ func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*Instance, e
 func (p *Provider) Restore(
 	ctx context.Context, spec provider.Spec, snapshot string, want provider.SnapshotEvidence,
 ) (*Instance, error) {
+	if err := refuseRestore(spec, snapshot); err != nil {
+		// NOTHING IS CLAIMED YET: a runner's fork refused here was never released (#939).
+		if spec.Forked && spec.Workload == provider.WorkloadJob {
+			return nil, fmt.Errorf("%w: %w", provider.ErrNeverReleased, err)
+		}
+
+		return nil, err
+	}
+
+	return p.start(ctx, spec, snapshot, want, nil)
+}
+
+// refuseRestore is what Restore refuses before anything is claimed.
+func refuseRestore(spec provider.Spec, snapshot string) error {
 	if snapshot == "" {
-		return nil, fmt.Errorf("firecracker: %w: a restore of %s names no snapshot",
+		return fmt.Errorf("firecracker: %w: a restore of %s names no snapshot",
 			errSnapshotNotPublished, spec.Name)
 	}
 
@@ -923,20 +948,22 @@ func (p *Provider) Restore(
 	// of a golden shares its machine id, its Docker identity and anything else its
 	// userspace held, and carries the vsock device its hold was asked over.
 	if spec.Trust != provider.TrustTrusted {
-		return nil, fmt.Errorf("firecracker: %s is %s work, and only trusted work is restored from a golden "+
+		return fmt.Errorf("firecracker: %s is %s work, and only trusted work is restored from a golden "+
 			"until a fork is made unique before it runs", spec.Name, spec.Trust)
 	}
 
 	if spec.Workload == provider.WorkloadGoldenBuild {
-		return nil, fmt.Errorf("firecracker: %s is a golden build, which boots its image, never a golden",
+		return fmt.Errorf("firecracker: %s is a golden build, which boots its image, never a golden",
 			spec.Name)
 	}
 
 	// A FORK'S CACHES ATTACH AFTER IT RUNS (VolumeAttacher), into the empty slots its
 	// golden declared: a volume named before boot would be opened by the VMM under a
-	// guest kernel that believes the slot empty.
-	if len(spec.Volumes) != 0 {
-		return nil, fmt.Errorf("firecracker: %s names %d cache volumes before boot, and a fork attaches its "+
+	// guest kernel that believes the slot empty. A RUNNER'S FORK'S ARE ATTACHED BY ITS
+	// RESTORE (#939), once it is proved unique and before it is released, so its agent finds
+	// them when it first reads its own metadata; nothing else of a restore names any.
+	if len(spec.Volumes) != 0 && !runnerFork(spec, snapshot) {
+		return fmt.Errorf("firecracker: %s names %d cache volumes before boot, and a fork attaches its "+
 			"caches once it runs", spec.Name, len(spec.Volumes))
 	}
 
@@ -944,11 +971,11 @@ func (p *Provider) Restore(
 	// at the size it had when the snapshot was taken; resizing it underneath would
 	// change a filesystem the guest believes it knows.
 	if spec.Disk > 0 {
-		return nil, fmt.Errorf("firecracker: %s asks for a %s root disk, and a restore keeps the "+
+		return fmt.Errorf("firecracker: %s asks for a %s root disk, and a restore keeps the "+
 			"size the snapshot was taken at", spec.Name, spec.Disk)
 	}
 
-	return p.start(ctx, spec, snapshot, want, nil)
+	return nil
 }
 
 // start is Launch, Restore and a resume: a cold boot when snapshot is empty and resume nil, a
@@ -956,9 +983,20 @@ func (p *Provider) Restore(
 // resume the suspended generation it names (#514), proved before its generation was claimed.
 func (p *Provider) start(
 	ctx context.Context, spec provider.Spec, snapshot string, want provider.SnapshotEvidence, resume *resumeSource,
-) (*Instance, error) {
+) (_ *Instance, err error) {
 	// A RESTORE LOADS A GUEST, a golden's or a suspension's, rather than boot one.
 	restored := snapshot != "" || resume != nil
+
+	// A RUNNER'S FORK REFUSED BEFORE ITS FIRST CLAIM WAS NEVER RELEASED (#939): nothing of it
+	// was made, so its job may start cold.
+	forked := runnerFork(spec, snapshot)
+	claiming := false
+
+	defer func() {
+		if err != nil && forked && !claiming && !errors.Is(err, provider.ErrNeverReleased) {
+			err = fmt.Errorf("%w: %w", provider.ErrNeverReleased, err)
+		}
+	}()
 
 	if err := checkSpec(spec); err != nil {
 		return nil, err
@@ -1017,7 +1055,12 @@ func (p *Provider) start(
 	// every workspace in force.
 	var network goldenNetwork
 
-	if spec.Workspace != nil {
+	// A RUNNER'S FORK'S NETWORK TOO (#939), a workspace's namespace without a workspace, and
+	// the port of the node's guest service its forwarder carries.
+	var service uint16
+
+	switch {
+	case spec.Workspace != nil:
 		var err error
 		label := snapshot
 		if resume != nil {
@@ -1025,6 +1068,11 @@ func (p *Provider) start(
 		}
 
 		if network, err = p.checkWorkspace(ctx, spec, label, golden); err != nil {
+			return nil, err
+		}
+	case forked:
+		var err error
+		if network, service, err = p.checkRunnerFork(ctx, spec, snapshot, golden); err != nil {
 			return nil, err
 		}
 	}
@@ -1040,6 +1088,9 @@ func (p *Provider) start(
 	defer unlockLease()
 
 	lockWait := time.Since(started)
+
+	// FROM HERE SOMETHING MAY BE CLAIMED, and only the launch's own unwind proves it gone.
+	claiming = true
 
 	if err := p.reserveLifecycle(ctx, spec.Name); err != nil {
 		return nil, err
@@ -1130,6 +1181,20 @@ func (p *Provider) start(
 		if resume != nil {
 			res.Unique = resume.rec.Unique
 		}
+
+		if err := p.writeResources(j, res); err != nil {
+			return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
+		}
+	}
+
+	// AND A RUNNER'S FORK'S, the same way, for the same reason.
+	if forked {
+		rec, err := p.runnerRecordFor(res, network, service, spec)
+		if err != nil {
+			return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
+		}
+
+		res.Workspace = &rec
 
 		if err := p.writeResources(j, res); err != nil {
 			return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
@@ -1336,6 +1401,12 @@ func (p *Provider) start(
 			p.forgetEgress(spec.Name)
 		}
 
+		// A RUNNER'S FORK NEVER RELEASED AND PROVED GONE (#939): its job's registration never
+		// reached a guest, so the job may start cold. Released, or not proved gone, it may not.
+		if forked && unwound == nil && !errors.Is(err, errReleaseBegun) {
+			return nil, fmt.Errorf("%w: %w", provider.ErrNeverReleased, err)
+		}
+
 		return nil, errors.Join(err, unwound)
 	}
 
@@ -1359,8 +1430,13 @@ func (p *Provider) launch(
 	// state file names (ADR-017's unused drive slot).
 	slotted := everySlot(spec) || snapshot != "" || resume != nil
 
-	// A RESUME'S CHECKOUT IS IN SLOT 0 BEFORE ITS VMM STARTS, where its state names it.
+	// A RESUME'S CHECKOUT IS IN SLOT 0 BEFORE ITS VMM STARTS, where its state names it. A
+	// RESTORE'S SLOTS ARE THE GOLDEN'S EMPTY PLACEHOLDERS, whatever volumes a runner's fork is
+	// given: its restore attaches them once the guest runs.
 	volumes := spec.Volumes
+	if snapshot != "" {
+		volumes = nil
+	}
 
 	var checkout string
 
@@ -1408,10 +1484,11 @@ func (p *Provider) launch(
 	}
 
 	// A WORKSPACE IS ON NO BRIDGE: its tap is in a namespace of its own, which is made,
-	// with its list and its rules, before its VMM starts in it (makeWorkspaceNetwork).
+	// with its list and its rules, before its VMM starts in it (makeWorkspaceNetwork). NOR
+	// IS A RUNNER'S FORK (#939), which its record says the same way.
 	netns := ""
 
-	if spec.Workspace != nil {
+	if res.Workspace != nil {
 		// HELD FROM THE MOMENT IT EXISTS, then kept for the guest's DHCP and its dials. A
 		// launch that fails, at any step after the namespace was made, leaves it held for
 		// its unwind, which deletes the veth while the namespace is still this process's
@@ -1560,6 +1637,10 @@ func checkSpec(spec provider.Spec) error {
 	if spec.Workload != provider.WorkloadWorkspace && spec.Workload != provider.WorkloadBrowser &&
 		spec.Workspace != nil {
 		return fmt.Errorf("firecracker: %s carries a workspace but asks to run a %s", spec.Name, spec.Workload)
+	}
+
+	if spec.Forked && spec.Workload != provider.WorkloadJob {
+		return fmt.Errorf("firecracker: %s asks for a runner's fork but runs a %s", spec.Name, spec.Workload)
 	}
 
 	if spec.Workload != provider.WorkloadBrowser && spec.Browser != nil {
@@ -2385,29 +2466,32 @@ func (p *Provider) startAndRestore(ctx context.Context, j jail, spec provider.Sp
 		return nil, err
 	}
 
+	// RELEASED FROM HERE ON: whatever fails now failed a fork that may run its job.
+	released := func(err error) error { return errors.Join(errReleaseBegun, err) }
+
 	// UNDER THE LEASE'S LOCK THE START HOLDS, read again rather than taken from res, and
 	// only the claim's record with this restore's proof in it: a fork is recorded released
 	// only as one proved unique (#938).
 	recorded, err := claimedResources(j, res)
 	if err != nil {
-		return nil, err
+		return nil, released(err)
 	}
 
 	if !recorded.Unique.proved() {
-		return nil, fmt.Errorf("firecracker: %s's record holds no whole proof that it is unique", j.id)
+		return nil, released(fmt.Errorf("firecracker: %s's record holds no whole proof that it is unique", j.id))
 	}
 
 	recorded.Released = true
 
 	if err := p.writeResources(j, recorded); err != nil {
-		return nil, err
+		return nil, released(err)
 	}
 
 	// A WORKSPACE'S FORK REACHES BEYOND ITS NAMESPACE ONLY NOW, proved and released
-	// (#1070): its rules were put in force held, before the VMM.
+	// (#1070): its rules were put in force held, before the VMM. SO DOES A RUNNER'S (#939).
 	if recorded.Workspace != nil {
 		if err := p.openWorkspaceNetwork(ctx, j.id); err != nil {
-			return nil, err
+			return nil, released(err)
 		}
 	}
 

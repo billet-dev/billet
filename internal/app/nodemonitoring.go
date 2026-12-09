@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"path/filepath"
 	"time"
 
@@ -33,6 +34,15 @@ func FirecrackerOptions(cfg *config.Config) []firecracker.Option {
 	}
 	if cfg.Node.Monitoring != nil {
 		opts = append(opts, firecracker.WithJobAccounting())
+	}
+
+	// WHERE A RUNNER'S FORK REACHES THE NODE'S GUEST SERVICE, through its namespace's forwarder
+	// (#939): the literal address config already required of node.cache.listen. One that
+	// does not read as one leaves the provider without it, which restores no runner.
+	if cfg.Node.Cache != nil {
+		if listen, err := netip.ParseAddrPort(cfg.Node.Cache.Listen); err == nil {
+			opts = append(opts, firecracker.WithGuestService(listen))
+		}
 	}
 
 	// A SUSPENDED WORKSPACE'S GENERATIONS AND THE SCRATCH THEIR FILES PASS THROUGH (#514), under
