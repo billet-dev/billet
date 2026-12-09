@@ -100,8 +100,10 @@ type AlertNotice struct {
 	At        string `json:"at"`
 	SettledAt string `json:"settled_at"`
 	// HeldUntil is when the hold of the job's failed VM ends (its tier's debug.hold_on_failure),
-	// RFC 3339 in UTC, so the person who triggered its run can open a terminal in it meanwhile;
-	// empty for a VM not held. Whether this person may open one is the terminal's own to say.
+	// RFC 3339 in UTC, on a tier that opens a terminal in a browser (debug.ssh), so the person
+	// who triggered its run can open one in it meanwhile; empty for a VM not held, or held on a
+	// tier that offers its operator alone a terminal. Whether this person may open one is the
+	// terminal's own to say.
 	HeldUntil string `json:"held_until"`
 }
 
@@ -215,6 +217,10 @@ func noticesFor(rows []AlertNoticeSource, scope webauth.Scope) []AlertNotice {
 		}
 
 		n.State = worseNotice(n.State, r.State)
+		// A HOLD ANY OF A NOTICE'S ROWS CARRIES IS ITS JOB'S: every row is the one lease's.
+		if held := stampOf(r.HeldUntil); held > n.HeldUntil {
+			n.HeldUntil = held
+		}
 		if at := stampOf(r.CreatedAt); at != "" && (n.At == "" || at < n.At) {
 			n.At = at
 		}

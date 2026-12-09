@@ -101,6 +101,8 @@ func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
 	cfg.Server.Edge = &config.EdgeConfig{Listen: "127.0.0.1:0", PublicURL: "http://127.0.0.1:7718"}
 	cfg.Server.Alerts = &config.AlertsConfig{Rules: []config.AlertRule{{Name: "deploys",
 		On: config.AlertConditions{Failed: true}}}}
+	// TIER T OPENS A TERMINAL IN A BROWSER, so its holds are said.
+	cfg.Tiers = append(cfg.Tiers, config.Tier{Label: "t", Debug: &config.TierDebug{Attach: true, SSH: true}})
 
 	_, served, _, err := edgeOptions(cfg, a, nil, Steering{}, func(string) string { return "" },
 		slog.New(slog.DiscardHandler), nil)
@@ -142,8 +144,9 @@ func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
 		served.ServeHTTP(rec, httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), g), http.MethodGet,
 			"/api/v1/alerts", http.NoBody))
 		var got api.AlertsResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Notices) != 1 {
-			t.Fatalf("%d %v %s", rec.Code, err, rec.Body)
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Notices) != 1 ||
+			strings.Contains(rec.Body.String(), other.ID) {
+			t.Fatalf("%d %v %s; want acme/api's notice alone", rec.Code, err, rec.Body)
 		}
 
 		return got.Notices[0]
@@ -156,5 +159,44 @@ func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
 	}
 	if n := read(); n.HeldUntil != "" {
 		t.Errorf("a notice after its hold ended = %+v; want no hold", n)
+	}
+}
+
+// A HOLD ON A TIER THAT OFFERS ITS OPERATOR ALONE A TERMINAL IS SAID BY NO NOTICE, nor one of a
+// lease no notice names: only a held VM a person may open from a browser is.
+func TestOnlyAHoldATerminalOpensInABrowserIsSaid(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	a, browser := jobOn(t)
+	leases := map[string]string{browser: "ssh"}
+	for _, tier := range []string{"attach", "ssh"} {
+		l, err := a.Reserve(t.Context(), "t")
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases[l.ID] = tier
+	}
+	var operator, unnamed string
+	for lease, tier := range leases {
+		if _, err := a.OpenLeaseHold(t.Context(), lease, tier, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case tier == "attach":
+			operator = lease
+		case lease != browser:
+			unnamed = lease
+		}
+	}
+	e := &edgeAlerts{a: a, terminals: map[string]bool{"ssh": true}}
+
+	held, err := e.heldUntil(t.Context(), map[string]bool{browser: true, operator: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := held[browser]; !ok || len(held) != 1 || unnamed == "" {
+		t.Errorf("held = %v; want %s's alone, not the operator tier's %s nor %s no notice names", held, browser,
+			operator, unnamed)
 	}
 }

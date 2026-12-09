@@ -11,6 +11,7 @@ import type { components } from "../api/schema";
 import { agoWords } from "../jobs/words";
 import { colors, Hint, Loading, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
+import { usePoll } from "../ui/poll";
 import { StatusMark, type StatusKind } from "../ui/status";
 import { radius, space, type } from "../ui/theme";
 
@@ -78,8 +79,13 @@ export function heldWords(until: string, now: Date): string {
 
 const systemNow = () => new Date();
 
+// alertsPeriod is how often the alerts are read again while shown, so a hold's time left and its
+// end are never older than a minute.
+export const alertsPeriod = 60_000;
+
 export function AlertsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; now?: () => Date }) {
-  const [alerts, reload] = useLoad(() => ask(api.GET("/api/v1/alerts")), []);
+  const [alerts, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/alerts")), []);
+  usePoll(alerts.state === "ok", refresh, alertsPeriod);
 
   switch (alerts.state) {
     case "loading":
@@ -106,7 +112,7 @@ export function AlertsView({ alerts, now = new Date() }: { alerts: Alerts; now?:
         <Title>Alerts</Title>
         <Hint about="these alerts">
           The deployment's rules, which its operators set and mute on the control plane's host, and the newest notices they sent about jobs you may see. A
-          failed job's VM a tier holds can be opened from its notice by the person who triggered its run.
+          failed job's VM a tier holds can be opened from its notice by the person who triggered its run, on a tier that offers a terminal in a browser.
         </Hint>
       </View>
 
@@ -144,6 +150,17 @@ export function AlertsView({ alerts, now = new Date() }: { alerts: Alerts; now?:
   );
 }
 
+// sinceWords is how long ago a notice was first owed, tersely; "just now" for one under a second
+// old or stamped ahead of this clock, and nothing for a stamp that does not read.
+export function sinceWords(at: string, now: Date): string {
+  const ago = agoWords(at, now);
+  if (ago === "") {
+    return "";
+  }
+
+  return ago === "now" ? "just now" : `${ago} ago`;
+}
+
 // agoUntil is how long until a time, tersely, for a mute.
 function agoUntil(until: string, now: Date): string {
   const t = new Date(until).getTime();
@@ -162,16 +179,21 @@ function NoticeRow({ notice: n, now }: { notice: Notice; now: Date }) {
     <View style={styles.row}>
       <View style={styles.rowHead}>
         <StatusMark kind={noticeKinds[n.state] ?? "unknown"} label={noticeWords[n.state] ?? n.state} />
+        <Text style={styles.detail}>{noticeWords[n.state] ?? n.state}</Text>
         <Text style={styles.name}>{n.rule}</Text>
-        <Text style={styles.detail}>{`${n.condition} · ${agoWords(n.at, now)} ago · ${noticeWords[n.state] ?? n.state}`}</Text>
-        <Link href={{ pathname: "/jobs/[lease]", params: { lease: n.lease } }} style={styles.link}>
+        <Text style={styles.detail}>{`${n.condition} · ${sinceWords(n.at, now)}`}</Text>
+        <Link href={{ pathname: "/jobs/[lease]", params: { lease: n.lease } }} aria-label={`The job of ${n.rule}'s ${n.condition} notice`} style={styles.link}>
           Job
         </Link>
       </View>
       {held !== "" ? (
         <View style={styles.held}>
           <Text style={styles.heldText}>{held}</Text>
-          <Link href={{ pathname: "/jobs/[lease]", params: { lease: n.lease, tab: "terminal" } }} style={styles.link}>
+          <Link
+            href={{ pathname: "/jobs/[lease]", params: { lease: n.lease, tab: "terminal" } }}
+            aria-label={`Open a terminal in the held VM of ${n.rule}'s ${n.condition} notice`}
+            style={styles.link}
+          >
             Open terminal
           </Link>
         </View>

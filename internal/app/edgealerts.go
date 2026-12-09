@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -16,6 +15,9 @@ import (
 type edgeAlerts struct {
 	rules []config.AlertRule
 	a     *alloc.Allocator
+	// terminals are the tiers whose VMs open a terminal in a browser (debug.ssh): a hold on
+	// another is the operator's `billet jobs attach`'s, and no notice says it.
+	terminals map[string]bool
 }
 
 func (e *edgeAlerts) Read(ctx context.Context, admit func(string) bool, notices int,
@@ -62,31 +64,20 @@ func (e *edgeAlerts) Read(ctx context.Context, admit func(string) bool, notices 
 	return rules, out, nil
 }
 
-// heldUntil is when the hold of each of leases' failed VMs ends, for those held now: a hold
-// still holding, of a lease the ledger still holds, as `billet status` lists them, since a force
-// operation or a teardown can take a held VM before its row says so. A READ THAT FAILED FAILS
-// THE ALERTS, since a hold left out would read as none.
+// heldUntil is when the hold of each of leases' failed VMs ends, for those held now, as `billet
+// status` lists them (alloc.LiveLeaseHolds). A READ THAT FAILED FAILS THE ALERTS, since a hold
+// left out would read as none.
 func (e *edgeAlerts) heldUntil(ctx context.Context, leases map[string]bool) (map[string]time.Time, error) {
-	holds, err := e.a.HoldingLeaseHolds(ctx)
+	holds, err := e.a.LiveLeaseHolds(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	out := map[string]time.Time{}
 	for _, h := range holds {
-		if !leases[h.LeaseID] {
-			continue
+		if leases[h.LeaseID] && e.terminals[h.Tier] {
+			out[h.LeaseID] = h.Until
 		}
-
-		_, err := e.a.Lease(ctx, h.LeaseID)
-		switch {
-		case errors.Is(err, alloc.ErrLeaseNotFound):
-			continue
-		case err != nil:
-			return nil, err
-		}
-
-		out[h.LeaseID] = h.Until
 	}
 
 	return out, nil
@@ -98,5 +89,12 @@ func alertsOption(cfg *config.Config, a *alloc.Allocator) (api.Option, bool) {
 		return nil, false
 	}
 
-	return api.WithAlerts(&edgeAlerts{rules: cfg.Server.Alerts.Rules, a: a}), true
+	terminals := map[string]bool{}
+	for i := range cfg.Tiers {
+		if cfg.Tiers[i].SSHAttachable() {
+			terminals[cfg.Tiers[i].Label] = true
+		}
+	}
+
+	return api.WithAlerts(&edgeAlerts{rules: cfg.Server.Alerts.Rules, a: a, terminals: terminals}), true
 }

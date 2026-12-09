@@ -1,8 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { partOf } from "../src/screens/jobscreen";
-import { AlertsScreen, conditionWords, heldWords, matchWords, type Alerts } from "../src/screens/alerts";
+import { alertsPeriod, AlertsScreen, conditionWords, heldWords, matchWords, sinceWords, type Alerts } from "../src/screens/alerts";
 
 const lease = "0123456789abcdef0123456789abcdef";
 const other = "fedcba9876543210fedcba9876543210";
@@ -25,6 +25,7 @@ function someAlerts(over: Partial<Alerts> = {}): Alerts {
     notices: [
       { rule: "deploys", lease, condition: "failed", state: "failed", at: "2026-12-07T11:00:00Z", settled_at: "2026-12-07T11:01:00Z", held_until: "2026-12-07T12:23:30Z" },
       { rule: "deploys", lease: other, condition: "failed", state: "delivered", at: "2026-12-07T10:00:00Z", settled_at: "2026-12-07T10:00:05Z", held_until: "" },
+      { rule: "slow", lease: other, condition: "waited", state: "pending", at: "2026-12-07T12:00:00Z", settled_at: "", held_until: "" },
     ],
     ...over,
   };
@@ -55,19 +56,47 @@ describe("the alerts", () => {
     await screen.findByText("everything slow");
 
     expect(cp.asked.map((u) => u.pathname + u.search)).toEqual(["/api/v1/alerts"]);
-    expect(screen.getByText("failed · 1h ago · not sent")).toBeTruthy();
-    expect(screen.getByText("failed · 2h ago · sent")).toBeTruthy();
+    expect(screen.getByText("failed · 1h ago")).toBeTruthy();
+    expect(screen.getByText("failed · 2h ago")).toBeTruthy();
+    expect(screen.getByText("waited · just now")).toBeTruthy();
+    expect(screen.getAllByText("not sent")).toHaveLength(1);
+    expect(screen.getAllByText("sent")).toHaveLength(1);
+    expect(screen.getAllByText("sending")).toHaveLength(1);
     // ONE VM HELD, ITS TERMINAL ONE PRESS AWAY; the other's notice offers none.
     expect(screen.getByText("VM held · 23m left")).toBeTruthy();
     const open = screen.getAllByText("Open terminal");
     expect(open).toHaveLength(1);
     expect(open[0]!.props.href).toBe(`/jobs/${lease}?tab=terminal`);
-    expect(screen.getAllByText("Job").map((l) => l.props.href)).toEqual([`/jobs/${lease}`, `/jobs/${other}`]);
+    expect(screen.getByRole("link", { name: "Open a terminal in the held VM of deploys's failed notice" })).toBeTruthy();
+    expect(screen.getAllByText("Job").map((l) => l.props.href)).toEqual([`/jobs/${lease}`, `/jobs/${other}`, `/jobs/${other}`]);
+    expect(screen.getByRole("link", { name: "The job of slow's waited notice" })).toBeTruthy();
 
     expect(screen.getByText("When a job fails, or a job waits longer than 10m.")).toBeTruthy();
     expect(screen.getByText("Jobs of repository acme/api, workflow deploy.yml. Only after 2 in a row. Then quiet about that job for 1h.")).toBeTruthy();
     expect(screen.getByText("muted · 60m left")).toBeTruthy();
     expect(screen.getByText("Its match is not shown: it can name repositories you may not see.")).toBeTruthy();
+  });
+
+  it("reads the alerts again once a minute while shown, so a hold's time left is never older", async () => {
+    jest.useFakeTimers();
+    try {
+      const cp = aControlPlane(200, someAlerts());
+      await render(<AlertsScreen api={cp.api} ask={(c) => answer(c)} now={() => at} />);
+      await screen.findByText("everything slow");
+      expect(alertsPeriod).toBe(60_000);
+      await act(async () => {
+        jest.advanceTimersByTime(59_000);
+      });
+      expect(cp.asked).toHaveLength(1);
+      cp.answer(200, someAlerts({ notices: [] }));
+      await act(async () => {
+        jest.advanceTimersByTime(1_000);
+      });
+      await screen.findByText("No notice about a job you may see is kept.");
+      expect(cp.asked).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("says none of the newest notices is about a job you may see, never that there were none", async () => {
@@ -108,6 +137,10 @@ describe("the alerts", () => {
     expect(heldWords("2026-12-07T11:00:00Z", at)).toBe("");
     expect(heldWords("", at)).toBe("");
     expect(heldWords("not a time", at)).toBe("");
+
+    expect(sinceWords("2026-12-07T11:59:00Z", at)).toBe("1m ago");
+    expect(sinceWords("2026-12-07T12:05:00Z", at)).toBe("just now");
+    expect(sinceWords("not a time", at)).toBe("");
 
     expect(partOf("terminal")).toBe("terminal");
     expect(partOf("log")).toBe("log");

@@ -123,8 +123,9 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 		{Rule: "r", Lease: lease(3), Condition: "failed", State: "delivered", Repository: "", CreatedAt: at(3)},
 		{Rule: "r", Lease: lease(4), Condition: "waited", State: "delivered", Repository: "acme/api", CreatedAt: at(4),
 			SettledAt: at(4)},
+		// THE HOLD ON A LATER ROW of a notice is its job's all the same.
 		{Rule: "r", Lease: lease(4), Condition: "waited", State: "failed", Repository: "acme/api", CreatedAt: at(5),
-			SettledAt: at(3)},
+			SettledAt: at(3), HeldUntil: at(-25)},
 		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", Repository: "ACME/api", CreatedAt: at(6),
 			SettledAt: at(5)},
 		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", Repository: "ACME/api", CreatedAt: at(6),
@@ -138,7 +139,7 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 		{Rule: "r", Lease: lease(1), Condition: "failed", State: "pending", At: at(1).Format(time.RFC3339),
 			HeldUntil: at(-20).Format(time.RFC3339)},
 		{Rule: "r", Lease: lease(4), Condition: "waited", State: "failed", At: at(5).Format(time.RFC3339),
-			SettledAt: at(3).Format(time.RFC3339)},
+			SettledAt: at(3).Format(time.RFC3339), HeldUntil: at(-25).Format(time.RFC3339)},
 		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", At: at(6).Format(time.RFC3339),
 			SettledAt: at(2).Format(time.RFC3339)},
 	}
