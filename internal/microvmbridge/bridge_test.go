@@ -401,6 +401,51 @@ func TestOnlyMaxPendingConnectionsWaitToBeAdmitted(t *testing.T) {
 	}
 }
 
+// A CONNECTION WITHOUT THE SECRET HOLDS ITS PLACE until it is closed: MaxPending of them, each
+// refused and not yet answering its refusal's close, leave no place for another, which is
+// refused before it is upgraded.
+func TestAConnectionWithoutTheSecretHoldsItsPlaceUntilItIsClosed(t *testing.T) {
+	t.Parallel()
+
+	g := serve(t, &engine{}, Options{})
+	wrong := secret
+	wrong[0] ^= 1
+
+	var held []*websocket.Stream
+
+	for range MaxPending {
+		stream, _, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client) //nolint:bodyclose // the stream's Close ends it
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		held = append(held, stream)
+
+		if _, err := stream.Write(helloWith(helloVersion, Interactive, wrong[:])); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	defer func() {
+		for _, s := range held {
+			_ = s.Close()
+		}
+	}()
+
+	// THE HELLOS JUDGED: well inside the refusal's close bound (refuseClose), which neither
+	// connection answers, so both are refused and still closing.
+	time.Sleep(refuseClose / 5)
+
+	_, resp, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+
+	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("another beside two refused and closing: %v, %v; want 503", resp, err)
+	}
+}
+
 func ended(t *testing.T, s *mux.Session, name string) {
 	t.Helper()
 
@@ -818,7 +863,7 @@ func TestAHelloNotReadGetsNoCode(t *testing.T) {
 		ended, cancel := context.WithCancel(r.Context())
 		cancel()
 
-		_, code := b.hello(ended, conn)
+		_, code := b.hello(ended, conn, func() { t.Error("a hello not read gave its place back") })
 		codes <- code
 	}))
 	t.Cleanup(srv.Close)
