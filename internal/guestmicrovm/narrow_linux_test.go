@@ -748,6 +748,8 @@ func probeSwitch() {
 		"setgroups_root:":    setid(unix.SYS_SETGROUPS, 1, uintptr(unsafe.Pointer(&group[0]))),
 		"socket_vsock:":      socketOf(unix.AF_VSOCK, unix.SOCK_STREAM, 0),
 		"socket_inet:":       socketOf(unix.AF_INET, unix.SOCK_STREAM, 0),
+		"socketpair_vsock:":  socketPairOf(unix.AF_VSOCK),
+		"socketpair_unix:":   socketPairOf(unix.AF_UNIX),
 		"nested_own:":        nested1(engine.UID, engine.UID, engine.GID, engine.GID),
 		"nested_both:": nested(
 			[]syscall.SysProcIDMap{idMap(engine.UID, engine.UID), idMap(browser.UID, browser.UID)},
@@ -875,6 +877,7 @@ func TestAnEngineInItsNamespaceReachesOnlyItsTwoAccounts(t *testing.T) {
 		"setuid_root:": eperm, "setresuid_root:": eperm, "setreuid_root:": eperm, "setresgid_root:": eperm,
 		"setgid_root:": eperm, "setresuid_another:": eperm, "setresgid_another:": eperm, "setgroups_root:": eperm,
 		"socket_vsock:": eperm, "socket_inet:": "ok",
+		"socketpair_vsock:": eperm, "socketpair_unix:": "ok",
 		"nested_own:": "ok", "nested_both:": "ok", "signal_agent:": eperm, "sigcont_agent:": eperm,
 		"signal_browser:": "ok",
 		"shed-CapPrm:":    kept, "shed-CapEff:": kept, "shed-CapAmb:": none, "shed-CapInh:": none,
@@ -1075,5 +1078,72 @@ func TestASwitchingProcessOpensOnlyTheSocketsItNeeds(t *testing.T) {
 
 	if got := walkFilter(t, switching, auditArch, unix.SYS_KEYCTL, unix.AF_UNIX, 0, 0); got != eperm {
 		t.Errorf("a denied call after the socket rule: %#x", got)
+	}
+}
+
+// socketPairOf makes a socket pair of family and closes it, and answers what the kernel said.
+func socketPairOf(family int) string {
+	fds, err := unix.Socketpair(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err == nil {
+		_ = unix.Close(fds[0])
+		_ = unix.Close(fds[1])
+	}
+
+	return errno(err)
+}
+
+// A SWITCHING PROCESS'S SOCKET PAIRS ARE AF_UNIX ALONE, since socketpair runs any family's setup;
+// and THE SOCKET RULE HANDS ON THE CALL'S NUMBER, not an argument it loaded, to whatever rule
+// follows: walked alone before a tail that answers which call it was handed.
+func TestTheSocketRuleRefusesOtherPairsAndHandsOnTheCall(t *testing.T) {
+	t.Parallel()
+
+	eperm := unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+	allow := uint32(unix.SECCOMP_RET_ALLOW)
+	switching := seccompFilter(Credential{UID: engine.UID, GID: engine.GID, Switch: &browser})
+	plain := seccompFilter(Credential{UID: engine.UID, GID: engine.GID})
+
+	for name, c := range map[string]struct{ family, switching, plain uint32 }{
+		"unix":  {unix.AF_UNIX, allow, allow},
+		"vsock": {unix.AF_VSOCK, eperm, allow},
+		"tipc":  {unix.AF_TIPC, eperm, allow},
+		"inet":  {unix.AF_INET, eperm, allow},
+	} {
+		if got := walkFilter(t, switching, auditArch, unix.SYS_SOCKETPAIR, c.family, unix.SOCK_STREAM, 0); got != c.switching {
+			t.Errorf("socketpair %s, switching: %#x, want %#x", name, got, c.switching)
+		}
+
+		if got := walkFilter(t, plain, auditArch, unix.SYS_SOCKETPAIR, c.family, unix.SOCK_STREAM, 0); got != c.plain {
+			t.Errorf("socketpair %s, without a switch: %#x, want %#x", name, got, c.plain)
+		}
+	}
+
+	const (
+		socketTail = 0x50c
+		pairTail   = 0x9a1
+	)
+
+	jeq := uint16(unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K)
+	ret := uint16(unix.BPF_RET | unix.BPF_K)
+	// THE CALL'S NUMBER LOADED FIRST, as the filter's own head leaves it.
+	head := []unix.SockFilter{{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 0}}
+	f := append(append(head, socketsAllowed()...),
+		unix.SockFilter{Code: jeq, Jt: 0, Jf: 1, K: unix.SYS_SOCKET},
+		unix.SockFilter{Code: ret, K: socketTail},
+		unix.SockFilter{Code: jeq, Jt: 0, Jf: 1, K: unix.SYS_SOCKETPAIR},
+		unix.SockFilter{Code: ret, K: pairTail},
+		unix.SockFilter{Code: ret, K: allow})
+
+	for _, c := range []struct{ family, typ, protocol uint32 }{
+		{unix.AF_UNIX, unix.SOCK_STREAM, 0}, {unix.AF_INET, unix.SOCK_STREAM, 0}, {unix.AF_INET6, unix.SOCK_DGRAM, 0},
+		{unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_ROUTE},
+	} {
+		if got := walkFilter(t, f, auditArch, unix.SYS_SOCKET, c.family, c.typ, c.protocol); got != socketTail {
+			t.Errorf("socket(%d, %d, %d) handed on %#x, want the socket call's number", c.family, c.typ, c.protocol, got)
+		}
+	}
+
+	if got := walkFilter(t, f, auditArch, unix.SYS_SOCKETPAIR, unix.AF_UNIX, unix.SOCK_STREAM, 0); got != pairTail {
+		t.Errorf("socketpair(AF_UNIX) handed on %#x, want the socketpair call's number", got)
 	}
 }

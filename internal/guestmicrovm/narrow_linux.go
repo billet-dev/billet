@@ -522,13 +522,11 @@ func lastCap() (uintptr, error) {
 }
 
 // seccompFilter is the filter: a call of another architecture (and, on x86_64, of x32) kills
-// the process; an AF_PACKET or AF_KEY socket, netfilter's (nfnetlink) or xfrm's netlink socket
-// (which a user namespace would otherwise give an account with no capability) and a denied call
-// answer EPERM; anything else is allowed. In a user namespace, traffic control over NETLINK_ROUTE (which Chrome
-// needs, as its sandbox needs the namespace), x_tables through an ordinary socket's options, and
-// SOCK_PACKET's old packet socket with no ring or fanout stay reachable. A call that sets an
-// account or a group answers EPERM for any id but the process's own, its Switch's and the one
-// that leaves an id unchanged, and setgroups for any list but an empty one (setids).
+// the process; a denied call answers EPERM, and so does a call that sets an id the process may
+// not (setids). Sockets: without a Switch, an AF_PACKET or AF_KEY socket and netfilter's
+// (nfnetlink) or xfrm's netlink socket answer EPERM (which a user namespace would otherwise give
+// an account with no capability), and every other family is allowed; with a Switch (the browser
+// engine and, after it, Chrome), only socketsAllowed's families. Anything else is allowed.
 func seccompFilter(cred Credential) []unix.SockFilter {
 	const (
 		ldW   = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
@@ -583,8 +581,8 @@ func seccompFilter(cred Credential) []unix.SockFilter {
 	return append(f, unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_ALLOW})
 }
 
-// socketsAllowed is a switching process's rule for socket, run with the call's number loaded
-// and leaving it loaded for any other call: only AF_UNIX, AF_INET (but SOCK_PACKET, the old
+// socketsAllowed is a switching process's rule for socket and socketpair, run with the call's
+// number loaded and leaving it loaded for any other call: socketpair AF_UNIX alone, and socket only AF_UNIX, AF_INET (but SOCK_PACKET, the old
 // packet socket's type), AF_INET6, and AF_NETLINK's NETLINK_ROUTE; anything else EPERM. A
 // switching process is the browser engine and, after it, Chrome, which need no other family,
 // and a network namespace confines none of AF_VSOCK, which reaches the host over the MicroVM's
@@ -625,6 +623,12 @@ func socketsAllowed() []unix.SockFilter {
 		{Code: jeq, Jt: 1, Jf: 0, K: unix.NETLINK_ROUTE}, // 10 -> 12 or 11
 		{Code: ret, K: eperm},                            // 11
 		{Code: ldW, K: nr},                               // 12
+		// SOCKETPAIR runs any family's setup: AF_UNIX alone.
+		{Code: jeq, Jt: 0, Jf: 4, K: unix.SYS_SOCKETPAIR}, // 13 -> 14 or past
+		{Code: ldW, K: arg0},                              // 14
+		{Code: jeq, Jt: 1, Jf: 0, K: unix.AF_UNIX},        // 15 -> 17 or 16
+		{Code: ret, K: eperm},                             // 16
+		{Code: ldW, K: nr},                                // 17
 	}
 }
 
