@@ -80,14 +80,21 @@ func TestANodeSaysWhatItFoundOfItsGuestDisksRules(t *testing.T) {
 		differsFirst, unreadFirst := t.TempDir(), t.TempDir()
 		for _, w := range []struct {
 			dir, name, body string
-			mode            os.FileMode
+			unreadable      bool
 		}{
-			{differsFirst, "59-billet-guest-disks.rules", edited, 0o644},
-			{differsFirst, "12-billet-guest-disks-dm.rules", deploy.GuestDisksDMRules, 0o000},
-			{unreadFirst, "59-billet-guest-disks.rules", deploy.GuestDisksRules, 0o000},
+			{differsFirst, "59-billet-guest-disks.rules", edited, false},
+			{differsFirst, "12-billet-guest-disks-dm.rules", deploy.GuestDisksDMRules, true},
+			{unreadFirst, "59-billet-guest-disks.rules", deploy.GuestDisksRules, true},
 		} {
-			if err := os.WriteFile(filepath.Join(w.dir, w.name), []byte(w.body), w.mode); err != nil {
+			path := filepath.Join(w.dir, w.name)
+			if err := os.WriteFile(path, []byte(w.body), 0o644); err != nil {
 				t.Fatal(err)
+			}
+			// UNREADABLE BY ITS MODE, set after the write so no write chooses a mode at run time.
+			if w.unreadable {
+				if err := os.Chmod(path, 0o000); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		if got := NodeGuestDisks(firecracker, guestDisksFiles(differsFirst)); got != config.GuestDisksDiffers {
