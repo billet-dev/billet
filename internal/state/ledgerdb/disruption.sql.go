@@ -15,6 +15,7 @@ SELECT id FROM leases
  WHERE id = $1
    AND disruption = ''
    AND phase IN ('launching','online','busy','custody','teardown','quarantine')
+   AND phase NOT IN ('done','failed')
    AND NOT EXISTS (SELECT 1 FROM job_history h
                     WHERE h.lease_id = leases.id AND h.result != '')
    AND NOT EXISTS (SELECT 1 FROM pending_completions p
@@ -93,6 +94,7 @@ SELECT id FROM leases
  WHERE COALESCE(node, target_node) = CAST($1 AS TEXT)
    AND disruption = ''
    AND phase IN ('launching','online','busy','custody','teardown','quarantine')
+   AND phase NOT IN ('done','failed')
    AND NOT EXISTS (SELECT 1 FROM job_history h
                     WHERE h.lease_id = leases.id AND h.result != '')
    AND NOT EXISTS (SELECT 1 FROM pending_completions p

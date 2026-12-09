@@ -1,0 +1,6 @@
+{
+  "node": "node-a",
+  "cordoned_at": "2026-12-09T08:00:00.123456789Z",
+  "actor": "ops@controller",
+  "already": true
+}

@@ -31,6 +31,10 @@ import (
 // for layout only, against one written out below -- which is also why a changed
 // PROJECTION fails here, and should: these two rows are what an operator is shown
 // before authorising a force and what a drain reports as still outstanding.
+//
+// Each statement also says phase NOT IN ('done','failed'), which removes nothing its
+// phase list allows and is what lets SQLite read the open leases' partial index
+// rather than every lease ever written (#1772, internal/state/queries/README.md).
 
 // BOTH DIRECTIONS OF THE LIST MATTER, and the whole-statement comparison keeps
 // them: a phase in the Go slice and not in the SQL is, for force-destroy, a lease
@@ -53,6 +57,7 @@ func TestTheForceDestroyStatementIsWhatTheGoSliceSays(t *testing.T) {
 		       CAST(CASE WHEN held_at = '' THEN created_at ELSE held_at END AS TEXT) AS since
 		  FROM leases
 		 WHERE ` + phaseIn(forceDestroyPhases) + `
+		   AND phase NOT IN ('done','failed')
 		   AND (CAST(@tier AS TEXT) = '' OR tier = CAST(@tier AS TEXT))
 		   AND (CAST(@node AS TEXT) = '' OR COALESCE(node, target_node, '') = CAST(@node AS TEXT))
 		 ORDER BY CASE WHEN held_at = '' THEN created_at ELSE held_at END, id`)
@@ -79,6 +84,7 @@ func TestTheDrainStatementIsWhatTheGoSliceSays(t *testing.T) {
 		  FROM leases l
 		  LEFT JOIN job_history h ON h.lease_id = l.id
 		 WHERE l.` + phaseIn(quiescencePhases) + `
+		   AND l.phase NOT IN ('done','failed')
 		 ORDER BY CASE WHEN l.held_at = '' THEN l.created_at ELSE l.held_at END, l.id`)
 
 	if got := statementOf(t, "ListOutstandingLeases"); got != want {

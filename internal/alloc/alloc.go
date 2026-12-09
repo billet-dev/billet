@@ -3980,7 +3980,7 @@ func (a *Allocator) LaunchedLeaseIDs(ctx context.Context, node string) (map[stri
 	err := a.db.View(ctx, func(tx querier) error {
 		rows, err := state.ReadQueries(tx).ListLeaseIDsOnNode(ctx,
 			ledgerdb.ListLeaseIDsOnNodeParams{
-				Node:      sql.NullString{String: node, Valid: true},
+				Node:      node,
 				Launching: string(PhaseLaunching),
 				Online:    string(PhaseOnline),
 				Busy:      string(PhaseBusy),
