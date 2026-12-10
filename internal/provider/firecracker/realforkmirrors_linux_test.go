@@ -1,0 +1,320 @@
+//go:build linux
+
+package firecracker
+
+import (
+	"encoding/base64"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/realsandbox"
+)
+
+// A RUNNER'S FORK REACHES ITS NODE'S REGISTRY MIRRORS, AND NO MORE OF THE HOST (#939, ADR-060's
+// amendment), through the real jailer and the namespace's real rules.
+//
+// The host's mirrors are stand-ins that count what reaches them: two on the bridge's address, the
+// golden's gateway, which inside the fork's namespace is the namespace's own address; and one on a
+// second address of the host, a dummy device the provider is told is its other bridge, which the
+// namespace redirects to its forwarder (the reference fleet's case: an untrusted tier's golden is
+// built behind the untrusted bridge, and the role's mirrors listen on the first one). Beside each
+// address a decoy listens on a port no mirror is on. The fork's command connects to each, as root,
+// and reports what each connection did; THE VERDICT IS THE HOST'S, by what each stand-in counted,
+// never a pull, since Docker and BuildKit go on to the registry when a mirror fails. Each mirror is
+// reached, and no decoy is.
+//
+// It skips wherever realRunnerGolden does.
+func TestRealFirecrackerARunnersForkReachesItsMirrorsAndNoMoreOfTheHost(t *testing.T) {
+	g, ok := realRunnerGolden(t)
+	if !ok {
+		return
+	}
+
+	name := provider.InstanceName(freshLease(t))
+
+	bridge, err := g.p.bridgeAddress(g.p.cfg.Bridge)
+	if err != nil {
+		t.Fatalf("the bridge's address: %v", err)
+	}
+
+	other := dummyBridge(t, name)
+	g.p.cfg.UntrustedBridge = other.device
+
+	mirrors := []*countingListener{
+		listenCounting(t, bridge.Addr()), listenCounting(t, other.addr), listenCounting(t, bridge.Addr()),
+	}
+	decoys := []*countingListener{listenCounting(t, bridge.Addr()), listenCounting(t, other.addr)}
+
+	t.Cleanup(func() { destroyWithin(t, g.p, name, "cleanup the fork") })
+
+	var targets []string
+	for _, l := range slices.Concat(mirrors, decoys) {
+		targets = append(targets, l.at.String())
+	}
+
+	spec := runnerForkSpec(g.env, name, selftestTCPProber(name, targets), fmt.Sprintf("http://%s", g.service.addr),
+		selftestToken(t), g.policy)
+	spec.RegistryMirrors = config.RegistryMirrors{
+		DockerIO: "https://" + mirrors[0].at.String(), GHCRIO: "https://" + mirrors[1].at.String(),
+		QuayIO: "https://" + mirrors[2].at.String(),
+	}
+
+	if _, err := g.p.Restore(t.Context(), spec, g.snapshot, g.evidence); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	res, err := resourcesOf(g.p.jailFor(name))
+	if err != nil || res.Workspace == nil {
+		t.Fatalf("the fork's record: %+v, %v", res.Workspace, err)
+	}
+
+	want := make([]workspaceMirror, 0, len(mirrors))
+	for _, m := range mirrors {
+		want = append(want, workspaceMirror{Address: m.at.Addr().String(), Port: m.at.Port()})
+	}
+
+	if !slices.Equal(res.Workspace.Mirrors, want) {
+		t.Errorf("the fork's mirrors were recorded %+v, want %+v", res.Workspace.Mirrors, want)
+	}
+
+	report := waitForReport(t, g, name)
+
+	t.Logf("MEASURED: the fork's connections, as root in its guest:\n%s", report)
+
+	lines := strings.Split(strings.TrimSpace(report), "\n")
+
+	if !slices.Contains(lines, "done") {
+		t.Fatalf("the probe did not finish:\n%s", report)
+	}
+
+	for _, m := range mirrors {
+		if !slices.Contains(lines, m.at.String()+" connected") {
+			t.Errorf("the fork says its connection to the mirror %s did not connect:\n%s", m.at, report)
+		}
+
+		if n := m.count(); n < 1 {
+			t.Errorf("the mirror %s was reached %d times, want the fork's connection", m.at, n)
+		}
+	}
+
+	for _, d := range decoys {
+		if n := d.count(); n != 0 {
+			t.Errorf("the host's %s, which no mirror is on, was reached %d times by the fork", d.at, n)
+		}
+
+		if slices.Contains(lines, d.at.String()+" connected") {
+			t.Errorf("the fork says it connected to the host's %s, which no mirror is on", d.at)
+		}
+
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, d.at.String()+" ") }) {
+			t.Errorf("the probe's report lacks its attempt at %s:\n%s", d.at, report)
+		}
+	}
+}
+
+// AN OPEN TIER'S RUNNER IS FORKED WHERE THE HOST ROLE'S OWN GUARD KEEPS ITS COLD RUNNER OFF WHAT A
+// FORK IS REFUSED (#1751, ADR-060's amendment), and reaches what that cold runner does: the
+// internet, which no list names, and its node's mirror, and no more of the host. The sandbox
+// carries the role's guard rendered from network.nft.j2 for its bridge (realsandbox.EnvGuard), so
+// what proves the fork admitted is the role's template, never a copy of its shape.
+//
+// It skips wherever realRunnerGolden does, and without the role's rendered guard.
+func TestRealFirecrackerAnOpenTiersForkReachesWhatItsColdRunnerDoes(t *testing.T) {
+	if os.Getenv(realsandbox.EnvGuard) == "" {
+		t.Skipf("set %s to the host role's guard rendered for the sandbox's bridge to run this", realsandbox.EnvGuard)
+	}
+
+	g, ok := realRunnerGolden(t)
+	if !ok {
+		return
+	}
+
+	name := provider.InstanceName(freshLease(t))
+
+	bridge, err := g.p.bridgeAddress(g.p.cfg.Bridge)
+	if err != nil {
+		t.Fatalf("the bridge's address: %v", err)
+	}
+
+	mirrors := []*countingListener{
+		listenCounting(t, bridge.Addr()), listenCounting(t, bridge.Addr()), listenCounting(t, bridge.Addr()),
+	}
+	decoy := listenCounting(t, bridge.Addr())
+
+	t.Cleanup(func() { destroyWithin(t, g.p, name, "cleanup the fork") })
+
+	const internet = "1.1.1.1:443"
+
+	spec := runnerForkSpec(g.env, name, selftestTCPProber(name, []string{mirrors[0].at.String(),
+		decoy.at.String(), internet}), fmt.Sprintf("http://%s", g.service.addr), selftestToken(t), nil)
+	spec.RegistryMirrors = config.RegistryMirrors{
+		DockerIO: "https://" + mirrors[0].at.String(), GHCRIO: "https://" + mirrors[1].at.String(),
+		QuayIO: "https://" + mirrors[2].at.String(),
+	}
+
+	if _, err := g.p.Restore(t.Context(), spec, g.snapshot, g.evidence); err != nil {
+		t.Fatalf("Restore of an open tier's fork on the role's guard: %v", err)
+	}
+
+	report := waitForReport(t, g, name)
+
+	t.Logf("MEASURED: the open tier's fork's connections, as root in its guest:\n%s", report)
+
+	lines := strings.Split(strings.TrimSpace(report), "\n")
+
+	for _, want := range []string{mirrors[0].at.String() + " connected", internet + " connected", "done"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("the probe's report lacks %q:\n%s", want, report)
+		}
+	}
+
+	if n := mirrors[0].count(); n < 1 {
+		t.Errorf("the mirror %s was reached %d times, want the fork's connection", mirrors[0].at, n)
+	}
+
+	if n := decoy.count(); n != 0 || slices.Contains(lines, decoy.at.String()+" connected") {
+		t.Errorf("the host's %s, which no mirror is on, was reached %d times by the open fork", decoy.at, n)
+	}
+}
+
+// dummy is a second address of the host, on a device of its own the test made.
+type dummy struct {
+	device string
+	addr   netip.Addr
+}
+
+// dummyBridge makes a dummy device holding an address of its own in the test's namespace, which
+// the provider may be told is a bridge, and removes it at the test's end.
+func dummyBridge(t *testing.T, name string) dummy {
+	t.Helper()
+
+	lease, _ := provider.LeaseOf(name)
+	d := dummy{device: "bmd" + lease[:8], addr: netip.MustParseAddr("198.18.77.1")}
+
+	run := func(args ...string) {
+		t.Helper()
+
+		if out, err := exec.CommandContext(t.Context(), "ip", args...).CombinedOutput(); err != nil {
+			t.Fatalf("ip %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+	}
+
+	run("link", "add", d.device, "type", "dummy")
+	t.Cleanup(func() { cleanupRun(t, "ip", "link", "del", d.device) })
+	run("addr", "add", d.addr.String()+"/32", "dev", d.device)
+	run("link", "set", d.device, "up")
+
+	return d
+}
+
+// countingListener counts the connections that reach it, closing each.
+type countingListener struct {
+	at netip.AddrPort
+
+	mu sync.Mutex
+	n  int
+}
+
+func (c *countingListener) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.n
+}
+
+// listenCounting listens on addr at a free port, in this test's namespace.
+func listenCounting(t *testing.T, addr netip.Addr) *countingListener {
+	t.Helper()
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "tcp4", net.JoinHostPort(addr.String(), "0"))
+	if err != nil {
+		t.Fatalf("listen on %s: %v", addr, err)
+	}
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	c := &countingListener{at: netip.MustParseAddrPort(ln.Addr().String())}
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			c.mu.Lock()
+			c.n++
+			c.mu.Unlock()
+
+			_ = conn.Close()
+		}
+	}()
+
+	return c
+}
+
+// waitForReport is the fork's report to the guest service, within three minutes.
+func waitForReport(t *testing.T, g realRunnerGoldenEnv, name string) string {
+	t.Helper()
+
+	deadline := time.Now().Add(3 * time.Minute)
+
+	for time.Now().Before(deadline) {
+		g.service.mu.Lock()
+		report, reported := g.service.reports[name]
+		g.service.mu.Unlock()
+
+		if reported {
+			return report
+		}
+
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	t.Fatalf("the fork %s never reported", name)
+
+	return ""
+}
+
+// selftestTCPProber is a fork's command: as root, it opens a TCP connection to each target, a
+// line per attempt ("<target> connected" or the error's name and number), ends with "done", and
+// posts them to the guest service as the runner, with the bearer its environment holds.
+func selftestTCPProber(name string, targets []string) string {
+	const probe = `import os, socket, sys
+for target in sys.argv[1:]:
+    host, port = target.rsplit(":", 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(5)
+    try:
+        s.connect((host, int(port)))
+        print("%s connected" % target)
+    except OSError as e:
+        print("%s %s errno=%s" % (target, e.__class__.__name__, e.errno))
+    finally:
+        s.close()
+print("done")`
+
+	// AS BASE64, so no quoting of the shell's or Go's changes a byte of the script; the targets are
+	// addresses and ports billet chose.
+	return fmt.Sprintf(`out=$(printf '%%s' %s | base64 -d | sudo -n python3 - %s 2>&1)
+for _ in $(seq 1 60); do
+	if printf '%%s\n' "$out" | curl -fsS --max-time 5 -X POST --data-binary @- \
+		-H "Authorization: Bearer $BILLET_CACHE_TOKEN" "$BILLET_CACHE_ENDPOINT/selftest/report/%s" >/dev/null; then
+		exec sleep 3600
+	fi
+	sleep 1
+done
+exit 1`, base64.StdEncoding.EncodeToString([]byte(probe)), strings.Join(targets, " "), name)
+}
