@@ -149,7 +149,7 @@ func planObjectRefQuotas(ctx context.Context, holder objectRefQuotaHolder, names
 
 		// AN "AT LEAST" WITHIN THE QUOTA COULD NOT TELL; one past it is past it.
 		if t.bytes <= t.quota {
-			if unnamed > 0 && len(byScope[scope]) > 0 {
+			if unnamed > 0 {
 				t.couldNotTell = true
 				takings = append(takings, t)
 			}

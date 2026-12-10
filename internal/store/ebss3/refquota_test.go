@@ -33,10 +33,21 @@ func TestARefQuotaIsRecordedOnceAndReadBackByItsOwnName(t *testing.T) {
 		t.Fatalf("an unchanged quota was written again, at %s", got)
 	}
 
-	// ANOTHER SCOPE'S RECORD UNDER THIS ONE'S NAME is no record of either.
+	// A LOWERED QUOTA IS WRITTEN, binding from its next pass.
+	if err := store.RecordRefQuota(t.Context(), "ns/scoped/trusted/o/r/", 20<<30); err != nil {
+		t.Fatal(err)
+	}
+
+	// ANOTHER SCOPE'S RECORD UNDER THIS ONE'S NAME is no record of either, nor is one of no bytes.
 	body := `{"scope":"ns/scoped/trusted/o/other/","bytes":1}`
 	if err := bulk.PutStream(t.Context(), store.refQuotaObject("ns/scoped/trusted/o/moved/"),
 		strings.NewReader(body), int64(len(body)), false); err != nil {
+		t.Fatal(err)
+	}
+
+	zero := `{"scope":"ns/scoped/trusted/o/zero/","bytes":0}`
+	if err := bulk.PutStream(t.Context(), store.refQuotaObject("ns/scoped/trusted/o/zero/"),
+		strings.NewReader(zero), int64(len(zero)), false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -45,7 +56,7 @@ func TestARefQuotaIsRecordedOnceAndReadBackByItsOwnName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if unreadable != 1 || len(quotas) != 1 || quotas["ns/scoped/trusted/o/r/"] != 50<<30 {
+	if unreadable != 2 || len(quotas) != 1 || quotas["ns/scoped/trusted/o/r/"] != 20<<30 {
 		t.Fatalf("RefQuotas = %v, %d unreadable", quotas, unreadable)
 	}
 }
@@ -73,6 +84,13 @@ func TestAKeysGoObjectsAreCountedExactlyOnceItsNameIsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A JOB'S WRITE LANDS BEFORE ITS USE RECORD, at its release: the newer of the two is its use.
+	now = now.Add(time.Hour)
+	if err := store.PutBlob(t.Context(), "named", blobRef(storecontract.BlobTableCAS, 'c'),
+		strings.NewReader("12"), 2); err != nil {
+		t.Fatal(err)
+	}
+
 	used := now
 
 	// A NAME WHOSE DIGEST IS NOT ITS DIRECTORY'S names nothing of what is in it.
@@ -94,8 +112,8 @@ func TestAKeysGoObjectsAreCountedExactlyOnceItsNameIsRecorded(t *testing.T) {
 		t.Fatalf("BlobKeys = %+v, %d unnamed; want the one named key, and two unnamed", keys, unnamed)
 	}
 
-	if k := keys[0]; k.Key != "named" || k.Bytes != 8 || !k.LastUsed.Equal(used) {
-		t.Fatalf("the named key = %+v, want 8 bytes last used at %s, its use record's time", k, used)
+	if k := keys[0]; k.Key != "named" || k.Bytes != 10 || !k.LastUsed.Equal(used) {
+		t.Fatalf("the named key = %+v, want 10 bytes last used at %s, its newest write's time", k, used)
 	}
 }
 
@@ -164,6 +182,155 @@ func TestADropRefusesAKeyAJobUsedSinceItWasChosen(t *testing.T) {
 	}
 }
 
+// A JOB'S WRITE ALONE REFUSES THE DROP, since it lands before its use record.
+func TestADropRefusesAKeyAJobWroteToSinceItWasChosen(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	store, bulk := archiveStore(&now)
+
+	ref := blobRef(storecontract.BlobTableCAS, 'a')
+	if err := store.PutBlob(t.Context(), "key", ref, strings.NewReader("x"), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.RecordBlobUse(t.Context(), "key", "job", []storecontract.BlobRef{ref}); err != nil {
+		t.Fatal(err)
+	}
+
+	chosen := now
+	now = now.Add(time.Minute)
+
+	if err := store.PutBlob(t.Context(), "key", blobRef(storecontract.BlobTableCAS, 'b'), strings.NewReader("y"),
+		1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.DropBlobKey(t.Context(), "key", chosen); !errors.Is(err, ErrBlobKeyInUse) {
+		t.Fatalf("DropBlobKey = %v, want ErrBlobKeyInUse", err)
+	}
+
+	if left := len(listed(t, bulk, store.blobPrefix("key"))); left != 3 {
+		t.Fatalf("a refused drop left %d objects of the key, want its two entries and its name", left)
+	}
+}
+
+// A DROP THAT STOPS PARTWAY KEEPS THE KEY'S NAME, so the next pass counts and drops it again.
+func TestADropStoppedPartwayKeepsItsName(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	store, bulk := archiveStore(&now)
+
+	first, second := blobRef(storecontract.BlobTableCAS, 'a'), blobRef(storecontract.BlobTableCAS, 'b')
+	for _, ref := range []storecontract.BlobRef{first, second} {
+		if err := store.PutBlob(t.Context(), "key", ref, strings.NewReader("x"), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := store.RecordBlobUse(t.Context(), "key", "job", []storecontract.BlobRef{first}); err != nil {
+		t.Fatal(err)
+	}
+
+	chosen := now
+	now = now.Add(2 * time.Hour)
+
+	refused := errors.New("S3 refused the delete")
+	bulk.failDelete = map[string]error{store.blobObject("key", second): refused}
+
+	if err := store.DropBlobKey(t.Context(), "key", chosen); !errors.Is(err, refused) {
+		t.Fatalf("DropBlobKey = %v, want the refused delete", err)
+	}
+
+	keys, _, err := store.BlobKeys(t.Context())
+	if err != nil || len(keys) != 1 || keys[0].Key != "key" || keys[0].Bytes != 1 {
+		t.Fatalf("BlobKeys after a drop stopped partway = %+v, %v; want the key named with what is left", keys, err)
+	}
+}
+
+// A JOB THAT ENDED WHILE THE DELETES RAN KEEPS ITS KEY NAMED, so it is counted and its next drop
+// proves it idle again.
+func TestADropKeepsTheNameOfAKeyAJobUsedWhileItRan(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	store, bulk := archiveStore(&now)
+
+	ref := blobRef(storecontract.BlobTableCAS, 'a')
+	if err := store.PutBlob(t.Context(), "key", ref, strings.NewReader("x"), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.RecordBlobUse(t.Context(), "key", "job", []storecontract.BlobRef{ref}); err != nil {
+		t.Fatal(err)
+	}
+
+	chosen := now
+	now = now.Add(2 * time.Hour)
+
+	fresh := blobRef(storecontract.BlobTableCAS, 'b')
+	ended := false
+	bulk.onDelete = func(string) {
+		if ended {
+			return
+		}
+
+		ended = true
+		if err := store.PutBlob(t.Context(), "key", fresh, strings.NewReader("y"), 1); err != nil {
+			t.Error(err)
+		}
+
+		if err := store.RecordBlobUse(t.Context(), "key", "job-2", []storecontract.BlobRef{fresh}); err != nil {
+			t.Error(err)
+		}
+	}
+
+	if err := store.DropBlobKey(t.Context(), "key", chosen); !errors.Is(err, ErrBlobKeyInUse) {
+		t.Fatalf("DropBlobKey = %v, want ErrBlobKeyInUse once a job used the key meanwhile", err)
+	}
+
+	keys, unnamed, err := store.BlobKeys(t.Context())
+	if err != nil || unnamed != 0 || len(keys) != 1 || keys[0].Key != "key" || !keys[0].LastUsed.Equal(now) {
+		t.Fatalf("BlobKeys = %+v, %d unnamed, %v; want the key named, used now", keys, unnamed, err)
+	}
+}
+
+// A NAME THAT COULD NOT BE READ COULD NOT TELL: the listing fails rather than counting the key as
+// unnamed, which would take another in its place.
+func TestANameThatCouldNotBeReadFailsTheListing(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	store, bulk := archiveStore(&now)
+
+	ref := blobRef(storecontract.BlobTableCAS, 'a')
+	if err := store.PutBlob(t.Context(), "key", ref, strings.NewReader("x"), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.RecordBlobUse(t.Context(), "key", "job", []storecontract.BlobRef{ref}); err != nil {
+		t.Fatal(err)
+	}
+
+	bulk.truncateGets = true
+
+	if keys, unnamed, err := store.BlobKeys(t.Context()); err == nil {
+		t.Fatalf("BlobKeys over an unreadable name = %+v, %d unnamed; want an error", keys, unnamed)
+	}
+}
+
+// NO QUOTA IS RECORDED THAT NO READER WOULD ACCEPT.
+func TestANoQuotaIsRefused(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	store, bulk := archiveStore(&now)
+
+	for _, tc := range []struct {
+		scope string
+		bytes int64
+	}{{"ns/scoped/trusted/o/r/", 0}, {"", 1 << 30}} {
+		if err := store.RecordRefQuota(t.Context(), tc.scope, tc.bytes); err == nil {
+			t.Fatalf("RecordRefQuota(%q, %d) = nil; want a refusal", tc.scope, tc.bytes)
+		}
+	}
+
+	if written := listed(t, bulk, store.ownerPrefix()+refQuotaDir); len(written) != 0 {
+		t.Fatalf("refused quotas wrote %v", written)
+	}
+}
+
 // THE NAME LIVES IN THE BLOBS SUBTREE, so age takes a dead key's with it and a live key's stays.
 func TestEvictionKeepsALiveKeysNameAndTakesADeadOnes(t *testing.T) {
 	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
@@ -229,6 +396,14 @@ func TestAStickyDiskIsCountedAtMostItsSnapshotsVolumes(t *testing.T) {
 	}
 
 	if err := store.RecordBlobUse(t.Context(), "ref-go", "job", []storecontract.BlobRef{ref}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.PutBlob(t.Context(), "not-a-ref-go", ref, strings.NewReader("1"), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.RecordBlobUse(t.Context(), "not-a-ref-go", "job", []storecontract.BlobRef{ref}); err != nil {
 		t.Fatal(err)
 	}
 

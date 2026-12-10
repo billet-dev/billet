@@ -67,6 +67,11 @@ func printObjectRefBytes(ctx context.Context, w io.Writer, cfg *config.Config) {
 	}
 
 	if len(keys) == 0 {
+		if unnamed > 0 {
+			fmt.Fprintf(w, "\npull requests' ref-scoped caches on ebs-s3: none named; %d Go cache key(s) have no "+
+				"name recorded, kept before names were, so could not tell whose they are\n", unnamed)
+		}
+
 		return
 	}
 
@@ -98,7 +103,7 @@ func printObjectRefBytes(ctx context.Context, w io.Writer, cfg *config.Config) {
 		"snapshots hold, the sizes of the volumes they were taken of, which go by age alone:")
 
 	if unnamed > 0 {
-		fmt.Fprintf(w, "  %d Go cache key(s) have no name recorded, kept before names were or unreadable, so "+
+		fmt.Fprintf(w, "  %d Go cache key(s) have no name recorded, kept before names were, so "+
 			"every GO is at least\n", unnamed)
 	}
 
@@ -122,7 +127,7 @@ func printObjectRefBytes(ctx context.Context, w io.Writer, cfg *config.Config) {
 		if sum.stickyKeys > 0 {
 			sticky = "at most " + humanize.Bytes(sum.sticky)
 			if sum.unsized > 0 {
-				sticky += fmt.Sprintf(" (%d snapshot(s) unsized)", sum.unsized)
+				sticky += fmt.Sprintf(" plus %d snapshot(s) EC2 has not sized", sum.unsized)
 			}
 		}
 

@@ -46,7 +46,8 @@ var openKeyGenerations = func(cfg *config.CephConfig) (keyGenerationReader, erro
 // why names a key whose superseded generations are each explained (#1523), from rbd as
 // well as the index; empty explains none, since that costs a few commands a generation.
 func reportKeyGenerations(ctx context.Context, w io.Writer, cfg *config.Config, now time.Time, why string) {
-	if cfg.Node != nil && cfg.Node.Ceph == nil && cfg.Node.EBSS3 != nil {
+	// WHEREVER THE NODE CACHES IN EBS-S3, which it does beside a Ceph block too (nodeCacheStore).
+	if cfg.Node != nil && cfg.Node.EBSS3 != nil {
 		printObjectRefBytes(ctx, w, cfg)
 	}
 

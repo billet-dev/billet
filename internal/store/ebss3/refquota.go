@@ -51,6 +51,10 @@ func (s Store) RecordRefQuota(ctx context.Context, scope string, bytes int64) er
 		return errNoBulk
 	}
 
+	if scope == "" || bytes <= 0 {
+		return fmt.Errorf("ebs-s3: a quota of %d bytes for scope %q is no quota", bytes, scope)
+	}
+
 	want := refQuotaRecord{Scope: scope, Bytes: bytes}
 
 	if got, err := s.readRefQuota(ctx, s.refQuotaObject(scope)); err == nil && got == want {
@@ -199,11 +203,17 @@ func (s Store) BlobKeys(ctx context.Context) ([]BlobKeyUse, int, error) {
 
 		body, err := s.readSmall(ctx, prefix+digest+"/"+blobNameFile, maxBlobName)
 
-		// ITS OWN NAME: one whose digest is not its directory's names nothing of it.
-		if err != nil || keyDigest(string(body)) != digest {
+		// GONE SINCE THE LISTING, OR NOT ITS OWN: a name whose digest is not its directory's names
+		// nothing of it. ANY OTHER FAILURE COULD NOT TELL, and the pass that asked is retried rather
+		// than told the key has no name, which would take another key in its place.
+		if errors.Is(err, errObjectAbsent) || err == nil && keyDigest(string(body)) != digest {
 			unnamed++
 
 			continue
+		}
+
+		if err != nil {
+			return nil, 0, fmt.Errorf("ebs-s3: read a cache key's name: %w", err)
 		}
 
 		used := h.modified
@@ -261,6 +271,21 @@ func (s Store) DropBlobKey(ctx context.Context, key string, idleSince time.Time)
 
 	if err := errors.Join(failures...); err != nil {
 		return err
+	}
+
+	// LISTED AGAIN BEFORE THE NAME GOES: a job that ended while the deletes ran wrote its objects
+	// and its use record after them, and its key stays named and counted.
+	for _, prefix := range []string{s.blobPrefix(key), s.ownerPrefix() + "blob-uses/" + keyDigest(key) + "/"} {
+		objects, err := s.bulk.ListObjects(ctx, prefix)
+		if err != nil {
+			return err
+		}
+
+		for _, o := range objects {
+			if o.Key != s.blobNameObject(key) && o.Modified.After(idleSince) {
+				return ErrBlobKeyInUse
+			}
+		}
 	}
 
 	return s.objects.Delete(ctx, s.blobNameObject(key))

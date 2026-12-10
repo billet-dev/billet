@@ -58,26 +58,40 @@ func TestAnEBSS3StatusCountsGoExactlyAndStickyDisksAtMost(t *testing.T) {
 		quotas: map[string]int64{scope: 50 << 30},
 	}
 
-	cfg := &config.Config{Node: &config.NodeConfig{EBSS3: &config.EBSS3Config{Bucket: "b"}}}
+	// A NODE ON AWS METAL CACHES IN EBS-S3 BESIDE ITS CEPH, and its status says so.
+	cfg := &config.Config{Node: &config.NodeConfig{EBSS3: &config.EBSS3Config{Bucket: "b"},
+		Ceph: &config.CephConfig{CachePool: "billet-cache"}}}
 
 	for name, tc := range map[string]struct {
 		unnamed int
+		none    bool
 		err     error
 		want    []string
 		never   []string
 	}{
 		"counted": {
-			want:  []string{"3.0 GiB", "at most 100.0 GiB (1 snapshot(s) unsized)", "50.0 GiB", "acme/api"},
+			want:  []string{"\n  2     3.0 GiB  at most 100.0 GiB plus 1 snapshot(s) EC2 has not sized  50.0 GiB  acme/api\n"},
 			never: []string{"at least", "500"},
 		},
 		"unnamed": {unnamed: 2, want: []string{"at least 3.0 GiB", "2 Go cache key(s) have no name recorded"}},
+		"only unnamed": {unnamed: 2, none: true, want: []string{"none named; 2 Go cache key(s) have no name recorded"},
+			never: []string{"GiB"}},
 		"unread": {err: errors.New("S3 refused the listing"), want: []string{"UNCHECKED: S3 refused the listing"},
 			never: []string{"GiB"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := fake
 			f.unnamed, f.err = tc.unnamed, tc.err
-			openObjectRefs = func(*config.Config, string) (objectRefReader, error) { return f, nil }
+			if tc.none {
+				f.keys = nil
+			}
+			openObjectRefs = func(_ *config.Config, owner string) (objectRefReader, error) {
+				if owner != namespace {
+					t.Errorf("the store was opened under %q; want the node's namespace %q", owner, namespace)
+				}
+
+				return f, nil
+			}
 
 			var out bytes.Buffer
 

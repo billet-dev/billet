@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ type objectQuotaHolder struct {
 	keys    []ebss3.BlobKeyUse
 	unnamed int
 	inUse   map[string]bool
+	failing map[string]error
 	dropped []string
 	cutoffs []time.Time
 }
@@ -37,6 +39,10 @@ func (q *objectQuotaHolder) DropBlobKey(_ context.Context, key string, idleSince
 	q.cutoffs = append(q.cutoffs, idleSince)
 	if q.inUse[key] {
 		return ebss3.ErrBlobKeyInUse
+	}
+
+	if err := q.failing[key]; err != nil {
+		return err
 	}
 
 	q.dropped = append(q.dropped, key)
@@ -108,12 +114,22 @@ func TestAGoCacheUsedWithinTheHourOrSinceItWasChosenIsKept(t *testing.T) {
 		inUse: map[string]bool{raced: true},
 	}
 
+	// A DROP THAT FAILED STOPS NO OTHER: the raced key is asked after it.
+	failed := goRefKeyOf("acme/api", "f")
+	holder.keys = append(holder.keys, ebss3.BlobKeyUse{Key: failed, Bytes: 4 << 30, LastUsed: now.Add(-4 * time.Hour)})
+	holder.failing = map[string]error{failed: errors.New("S3 refused the delete")}
+
 	var logs bytes.Buffer
 
 	holdObjectRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.NewTextHandler(&logs, nil)))
 
 	if want := []string{idle}; !slices.Equal(holder.dropped, want) {
 		t.Fatalf("dropped %v; want only %v", holder.dropped, want)
+	}
+
+	if !slices.Equal(holder.cutoffs[len(holder.cutoffs)-1:], []time.Time{now.Add(-refQuotaIdle)}) ||
+		len(holder.cutoffs) != 3 {
+		t.Fatalf("asked %d drops; want the failed one, the raced one and the idle one", len(holder.cutoffs))
 	}
 
 	if !strings.Contains(logs.String(), "kept a pull request's Go cache a job used since this pass chose it") {
@@ -163,7 +179,8 @@ func TestUnnamedKeysMakeACountWithinItsQuotaCouldNotTell(t *testing.T) {
 	}
 }
 
-// ANOTHER DEPLOYMENT'S QUOTA IN A SHARED BUCKET HOLDS NOTHING OF IT HERE, and a store that is not
+// A QUOTA THAT IS NO REPOSITORY'S OF THIS DEPLOYMENT HOLDS NOTHING (#1748): another deployment's in
+// a shared bucket, or one in this namespace whose scope names no repository; and a store that is not
 // one of objects is not asked.
 func TestAnotherDeploymentsQuotaDropsNothing(t *testing.T) {
 	t.Parallel()
@@ -172,8 +189,14 @@ func TestAnotherDeploymentsQuotaDropsNothing(t *testing.T) {
 	theirs := "other/site.scoped/untrusted/acme/api/any/go-ref/" + strings.Repeat("a", 64)
 
 	holder := &objectQuotaHolder{
-		quotas: map[string]int64{"other/site.scoped/untrusted/acme/api/": 1},
-		keys:   []ebss3.BlobKeyUse{{Key: theirs, Bytes: 100 << 30, LastUsed: now.Add(-48 * time.Hour)}},
+		quotas: map[string]int64{
+			"other/site.scoped/untrusted/acme/api/":    1,
+			quotaNamespace + ".scoped/untrusted/acme/": 1,
+		},
+		keys: []ebss3.BlobKeyUse{
+			{Key: theirs, Bytes: 100 << 30, LastUsed: now.Add(-48 * time.Hour)},
+			{Key: goRefKeyOf("acme/api", "a"), Bytes: 100 << 30, LastUsed: now.Add(-48 * time.Hour)},
+		},
 	}
 
 	holdObjectRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.DiscardHandler))

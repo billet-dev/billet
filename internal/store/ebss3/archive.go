@@ -738,7 +738,11 @@ func (s Store) RecordBlobUse(
 	}
 
 	// ITS NAME BESIDE ITS OBJECTS (#1748), once a job, so a repository's quota can count it.
-	return s.recordBlobName(ctx, key)
+	if err := s.recordBlobName(ctx, key); err != nil {
+		return fmt.Errorf("ebs-s3: record the key's name, which counts it against its repository's quota: %w", err)
+	}
+
+	return nil
 }
 
 func (s Store) recordBlobUses(
