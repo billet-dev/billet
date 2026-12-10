@@ -178,6 +178,10 @@ type Tier struct {
 	// would tell an operator cold-start capacity exists when it does not.
 	WarmPool int `yaml:"warm_pool,omitempty"`
 
+	// Start is how the tier's runners start (#939): cold (the default) or snapshot, restored from
+	// the tier's golden where a node holds one (TierStart).
+	Start TierStart `yaml:"start,omitempty"`
+
 	// Intercept routes the Actions results origin through the node-local cache proxy.
 	// False is the safe default because the same origin carries artifact metadata.
 	Intercept bool `yaml:"intercept,omitempty"`
@@ -940,6 +944,7 @@ func (c *Config) validateTiers() []error {
 		errs = append(errs, t.EgressErrors(where)...)
 		errs = append(errs, t.ReservationErrors(where)...)
 		errs = append(errs, t.RetryErrors(where)...)
+		errs = append(errs, t.StartErrors(where)...)
 		if !t.GuestOS.Valid() {
 			errs = append(errs, fmt.Errorf("%s: guest_os %q is not one of %v", where, t.GuestOS, allGuestOS))
 		}
@@ -992,6 +997,8 @@ func (c *Config) validateTiers() []error {
 
 		errs = append(errs, c.validateGuestOSRules(where, t)...)
 	}
+	errs = append(errs, c.startServerErrors()...)
+
 	// THE FLOORS MUST FIT TOGETHER, and this must live here as well as in the
 	// allocator: `billet check` only runs config validation, so with the check in
 	// alloc.New alone it would report a broken configuration as valid.

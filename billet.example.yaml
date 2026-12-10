@@ -1738,6 +1738,11 @@ tiers:
     # Pre-booted idle VMs are likewise refused until a provider owns and accounts
     # for them. No accepted key is allowed to be an inert cost setting.
     # warm_pool: 2
+    # Restore each runner from the tier's golden rather than booting it (#939):
+    # cold (the default) or snapshot, which needs server.workspaces, no
+    # debug.attach and no disk, and starts a runner cold wherever its node holds
+    # no copy of the golden.
+    # start: snapshot
 
   # A tier that produces release artifacts reads no cache, because a release
   # should be built from nothing a cache could have carried in.
