@@ -54,39 +54,9 @@ func TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved(t *testing.T) {
 
 	asSubreaper(t)
 
-	// THE HELPER: this test binary, copied where the browser account can run it.
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	browserDir, helper := helperAndBrowserDir(t)
 
-	bin := filepath.Join(t.TempDir(), "helper")
-	for _, d := range []string{filepath.Dir(bin), filepath.Dir(filepath.Dir(bin))} {
-		if err := os.Chmod(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	data, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := forkSafeWriteFile(bin, data, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// THE BROWSER ACCOUNT'S OWN DIRECTORY, its alone.
-	browserDir := filepath.Join(t.TempDir(), "browser")
-	if err := os.Chmod(filepath.Dir(browserDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.Mkdir(browserDir, 0o700); err != nil || os.Chown(browserDir, testAccount, testAccount) != nil {
-		t.Fatal(err)
-	}
-
-	e := NewEngine(Config{State: t.TempDir(), Launches: subtree, BrowserDir: browserDir, Helper: []string{bin, asHelper}})
+	e := NewEngine(Config{State: t.TempDir(), Launches: subtree, BrowserDir: browserDir, Helper: helper})
 	e.browser = ids{testAccount, testAccount}
 
 	// A PROFILE'S PACK.
@@ -302,4 +272,43 @@ func TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved(t *testing.T) {
 			t.Errorf("a leaf is left: %s", l.Name())
 		}
 	}
+}
+
+// helperAndBrowserDir is a MicroVM's engine's helper, this test binary copied where the browser
+// account (testAccount) can run it, and that account's own directory, its alone, as the agent
+// makes it.
+func helperAndBrowserDir(t *testing.T) (string, []string) {
+	t.Helper()
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Join(t.TempDir(), "helper")
+	for _, d := range []string{filepath.Dir(bin), filepath.Dir(filepath.Dir(bin))} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := forkSafeWriteFile(bin, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	browserDir := filepath.Join(t.TempDir(), "browser")
+	if err := os.Chmod(filepath.Dir(browserDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(browserDir, 0o700); err != nil || os.Chown(browserDir, testAccount, testAccount) != nil {
+		t.Fatal(err)
+	}
+
+	return browserDir, []string{bin, asHelper}
 }

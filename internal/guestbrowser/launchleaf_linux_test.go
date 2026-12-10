@@ -87,10 +87,8 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	// leaves one too, and exits.
 	bin := filepath.Join(t.TempDir(), "xvfb")
 	chrome := filepath.Join(filepath.Dir(bin), "chrome")
-	work := filepath.Join(t.TempDir(), "launch")
 
-	for _, d := range []string{filepath.Dir(bin), filepath.Dir(filepath.Dir(bin)), filepath.Dir(work),
-		filepath.Dir(filepath.Dir(work))} {
+	for _, d := range []string{filepath.Dir(bin), filepath.Dir(filepath.Dir(bin))} {
 		if err := os.Chmod(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -105,20 +103,25 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	home, profile := filepath.Join(work, "home"), filepath.Join(work, "profile")
-	for _, d := range []string{home, profile} {
-		if err := os.MkdirAll(d, 0o777); err != nil || os.Chmod(d, 0o777) != nil {
-			t.Fatal(err)
-		}
-	}
-
 	launch, err := newLaunch()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir})
+	// THE LAUNCH'S TREE, the browser account's, made by the helper as a MicroVM's engine makes it.
+	browserDir, helper := helperAndBrowserDir(t)
+
+	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir, BrowserDir: browserDir,
+		Helper: helper})
+	e.browser = ids{testAccount, testAccount}
 	e.accountEnded = func(uint32) error { return nil }
+
+	if err := e.runHelper(t.Context(), testAccount, testAccount, HelperMake, "launch-1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	work := filepath.Join(browserDir, "launch-1")
+	home, profile := filepath.Join(work, "home"), filepath.Join(work, "profile")
 
 	// THE REAP GOES ON UNTIL THE LEAF IS CHARGED FOR NOTHING: its first pass reaps nothing, so
 	// only a reap asked again can leave the engine no child.
