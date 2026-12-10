@@ -80,13 +80,14 @@ func aptWrapperRun(t *testing.T, script, body string) (int, string) {
 	}
 }
 
-// THE BUILD'S APT WRAPPERS EXIT WITH APT'S OWN STATUS IN BILLET'S COPY, as the template's do
-// not: on 2026-12-07 (run 47749223283) apt-get could not download powershell, the
-// template's wrapper exited 0, install-powershell.sh passed, and the next step failed on a
-// pwsh never installed. An apt-get that fails as that one did fails its own step with its
-// own status through billet's wrapper, and one that succeeds still does; the template's
-// own wrapper is run against the same failure, so this holds the difference to exactly
-// what it was made for.
+// THE BUILD'S APT WRAPPERS EXIT WITH APT'S OWN STATUS IN BILLET'S COPY WHEN APT COULD NOT
+// DOWNLOAD, as the template's do not: on 2026-12-07 (run 47749223283) apt-get could not
+// download powershell, the template's wrapper exited 0, install-powershell.sh passed, and
+// the next step failed on a pwsh never installed. An apt-get that fails as that one did
+// fails its own step with its own status through billet's wrapper; one that succeeds, or
+// fails otherwise, answers 0 as the template's does; and the template's own wrapper is
+// run against the same download failure, so this holds the difference to exactly what it
+// was made for.
 func TestTheBuildsAptWrappersKeepAptsStatus(t *testing.T) {
 	t.Parallel()
 
@@ -106,6 +107,17 @@ exit 100
 
 	if status, _ := aptWrapperRun(t, billet, "exit 0\n"); status != 0 {
 		t.Errorf("billet's wrapper answered an apt-get that succeeded with status %d, want 0", status)
+	}
+
+	// ANYTHING BUT A DOWNLOAD IS UPSTREAM'S, a 0: the template's install-ms-repos.sh runs a
+	// dist-upgrade before configure-apt.sh sets Assume-Yes, which aborts at its prompt, and
+	// a wrapper that kept that status failed every build at step 4 (v0.67.0, 2026-12-10).
+	const aborted = `echo "Do you want to continue? [Y/n] Abort."
+exit 1
+`
+	if status, _ := aptWrapperRun(t, billet, aborted); status != 0 {
+		t.Errorf("billet's wrapper answered an apt-get that aborted at its prompt with status %d; want 0, as "+
+			"the template's own wrapper answers it", status)
 	}
 
 	if status, _ := aptWrapperRun(t, upstream, timedOut); status != 0 {
