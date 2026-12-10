@@ -1,6 +1,7 @@
 package guestgolden
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,17 @@ const TranscriptPath = "/var/lib/billet/golden-build.log"
 // step it failed at and what that step said.
 const MaxTranscript = 64 << 10
 
+// FailedStepLinesMax is how much of the failed step's own words a transcript keeps beside
+// its final line (#1875): at most this many of the step's last lines, and at most
+// FailedStepLinesBytes of them. The diagnosis that follows a failure (compose logs, ps)
+// can push the failed step's own error lines above the hold's answered tail; these lines
+// are re-written after the final line so the step's own words survive whatever the
+// diagnosis adds.
+const (
+	FailedStepLinesMax   = 10
+	FailedStepLinesBytes = 2 << 10
+)
+
 // Transcript is what a build said as it ran, its own steps and what the programs it ran wrote
 // to their error streams, the warm-up's output among them, keeping its last MaxTranscript
 // bytes. It is the guest's word, shown to whoever reads the golden's failure, and decides
@@ -32,6 +44,13 @@ type Transcript struct {
 	// step is the step begun last, and failedAt the one a failure was marked at (MarkFailed): what
 	// the build's last line names, since a failure's diagnosis begins steps of its own after it.
 	step, failedAt string
+	// stepStart is where the step begun last began in buf (its "== step" header), and
+	// failedStart where the step a failure was marked at began: the failed step's own
+	// lines are the ones written between its header and the mark.
+	stepStart, failedStart int
+	// failedLines is the failed step's own last lines, taken when the failure was marked
+	// (MarkFailed), before any diagnosis begins writing.
+	failedLines []byte
 }
 
 // Write appends p, keeping the transcript's last MaxTranscript bytes.
@@ -48,6 +67,10 @@ func (t *Transcript) Write(p []byte) (int, error) {
 	if extra := len(t.buf) - MaxTranscript; extra > 0 {
 		t.buf = append(t.buf[:0], t.buf[extra:]...)
 		t.over = true
+		// The step boundaries move with the bytes let go; one already let go
+		// restarts at the buffer's start, so a mark still takes what remains.
+		t.stepStart = max(0, t.stepStart-extra)
+		t.failedStart = max(0, t.failedStart-extra)
 	}
 
 	return len(p), nil
@@ -62,6 +85,10 @@ func (t *Transcript) Step(format string, args ...any) {
 	step := fmt.Sprintf(format, args...)
 
 	t.mu.Lock()
+	// Where this step begins in the buffer, before its header is written: what the
+	// failed step wrote is measured from here. A buffer already let go (over) makes
+	// the offset meaningless, so it is kept in range by the trim in Write.
+	t.stepStart = len(t.buf)
 	t.step = step
 	t.mu.Unlock()
 
@@ -69,7 +96,9 @@ func (t *Transcript) Step(format string, args ...any) {
 }
 
 // MarkFailed marks the step begun last as the one the build failed at, before anything is begun
-// to diagnose it; the first mark stands.
+// to diagnose it; the first mark stands. It also takes the failed step's own last lines —
+// at most FailedStepLinesMax lines and FailedStepLinesBytes, from what the step itself
+// wrote after its header — before the diagnosis adds lines of its own (#1875).
 func (t *Transcript) MarkFailed() {
 	if t == nil {
 		return
@@ -80,7 +109,57 @@ func (t *Transcript) MarkFailed() {
 
 	if t.failedAt == "" {
 		t.failedAt = t.step
+		t.failedStart = t.stepStart
+		t.failedLines = lastLines(t.buf[t.failedStart:], FailedStepLinesMax, FailedStepLinesBytes)
 	}
+}
+
+// FailedStepLines is the failed step's own last lines, taken at MarkFailed, or nil where
+// no failure was marked: what the transcripts' final line is followed by, so the step's
+// own words survive the diagnosis whatever it adds.
+func (t *Transcript) FailedStepLines() []byte {
+	if t == nil {
+		return nil
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return append([]byte(nil), t.failedLines...)
+}
+
+// lastLines is the last maxLines complete lines of b, at most maxBytes of them: a partial
+// first line left by the byte bound is let go, and the step's own "== step" header line
+// is not the step's words, so it never counts among them.
+func lastLines(b []byte, maxLines, maxBytes int) []byte {
+	lines := bytes.SplitAfter(b, []byte("\n"))
+	// bytes.SplitAfter leaves a trailing empty chunk for a final newline; drop it.
+	if n := len(lines); n > 0 && len(lines[n-1]) == 0 {
+		lines = lines[:n-1]
+	}
+
+	if len(lines) > 0 && bytes.HasPrefix(lines[0], []byte("== ")) {
+		lines = lines[1:]
+	}
+
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+
+	out := bytes.Join(lines, nil)
+
+	for len(out) > maxBytes && len(lines) > 1 {
+		lines = lines[1:]
+		out = bytes.Join(lines, nil)
+	}
+
+	if len(out) > maxBytes {
+		// One line longer than the bound alone: keep its last maxBytes. The line
+		// may end mid-rune; it is a transcript, not a formatted answer.
+		out = out[len(out)-maxBytes:]
+	}
+
+	return out
 }
 
 // FailedAt is the step the build failed at: the one marked, or else the step begun last.

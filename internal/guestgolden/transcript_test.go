@@ -122,6 +122,61 @@ func TestATranscriptIsKeptAndItsTailRead(t *testing.T) {
 	}
 }
 
+// THE FAILED STEP'S OWN LAST LINES ARE TAKEN AT THE MARK (#1875): at most
+// FailedStepLinesMax lines and FailedStepLinesBytes, from what the step itself wrote
+// after its header — later steps' lines and the diagnosis's are not the step's words.
+func TestTheFailedStepsOwnLastLinesAreTakenAtTheMark(t *testing.T) {
+	t.Parallel()
+
+	var tr Transcript
+
+	tr.Step("bringing the compose project up")
+	_, _ = tr.Write([]byte("error mounting /root/.aws/config to rootfs\n")) //nolint:errcheck // a transcript never refuses
+	_, _ = tr.Write(bytes.Repeat([]byte("filler line\n"), 20))              //nolint:errcheck // a transcript never refuses
+	tr.MarkFailed()
+
+	// A LATER STEP AND ITS LINES ARE NOT THE FAILED STEP'S.
+	tr.Step("diagnosing")
+	_, _ = tr.Write([]byte("db-1 | a line\n")) //nolint:errcheck // a transcript never refuses
+
+	got := tr.FailedStepLines()
+
+	if bytes.Contains(got, []byte("db-1")) || bytes.Contains(got, []byte("== ")) {
+		t.Fatalf("the failed step's lines are %q, want neither the diagnosis's lines nor a step header", got)
+	}
+
+	if !bytes.HasSuffix(got, []byte("filler line\n")) {
+		t.Fatalf("the failed step's lines end %q, want its own last line last", got[max(0, len(got)-40):])
+	}
+
+	lines := bytes.Split(bytes.TrimSuffix(got, []byte("\n")), []byte("\n"))
+
+	if len(lines) != FailedStepLinesMax {
+		t.Fatalf("the failed step's lines are %d lines, want at most %d", len(lines), FailedStepLinesMax)
+	}
+
+	if len(got) > FailedStepLinesBytes {
+		t.Fatalf("the failed step's lines are %d bytes, want at most %d", len(got), FailedStepLinesBytes)
+	}
+
+	// THE FIRST MARK STANDS: a second failure mark does not retake the lines.
+	tr.MarkFailed()
+
+	if again := tr.FailedStepLines(); !bytes.Equal(again, got) {
+		t.Fatalf("a second mark retook the lines as %q, want %q", again, got)
+	}
+
+	// NONE MARKED, NONE TAKEN.
+	var unmarked Transcript
+
+	unmarked.Step("bringing the compose project up")
+	_, _ = unmarked.Write([]byte("error mounting x\n")) //nolint:errcheck // a transcript never refuses
+
+	if lines := unmarked.FailedStepLines(); lines != nil {
+		t.Fatalf("an unmarked transcript's failed lines are %q, want none", lines)
+	}
+}
+
 // WHAT A BUILD DID IS IN ITS TRANSCRIPT, STEP BY STEP, and where its stack failed after it came
 // up, what the stack held then: the warm-up's failure, and the services as docker last said they
 // were for a wait that gave up.

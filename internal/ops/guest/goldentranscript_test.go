@@ -134,6 +134,38 @@ func TestOnlyAFailedBuildKeepsItsTranscript(t *testing.T) {
 	}
 }
 
+// THE FAILED STEP'S OWN WORDS SURVIVE THE FINAL LINE (#1875): kept after "the build
+// failed" line, so what the hold answers (the transcript's last bytes) still names the
+// cause even where the diagnosis filled the transcript after the step wrote it.
+func TestTheFailedStepsOwnWordsFollowTheFinalLine(t *testing.T) {
+	t.Parallel()
+
+	log := slog.New(slog.DiscardHandler)
+	path := filepath.Join(t.TempDir(), "golden-build.log")
+
+	var transcript guestgolden.Transcript
+
+	transcript.Step("bringing the compose project up")
+	_, _ = transcript.Write([]byte("error mounting /root/.aws/config to rootfs\n"))            //nolint:errcheck // a transcript never refuses
+	transcript.MarkFailed()
+	_, _ = transcript.Write(bytes.Repeat([]byte("db-1 | a line\n"), 1024))                      //nolint:errcheck // a transcript never refuses
+	keepTranscript(path, &transcript, guestgolden.Outcome{State: guestgolden.Failed,
+		Reason: guesthold.RefusedUnhealthy}, log)
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "== the build failed: unhealthy, at the step \"bringing the compose project up\"\n" +
+		"error mounting /root/.aws/config to rootfs\n"
+
+	if !bytes.HasSuffix(raw, []byte(want)) {
+		t.Fatalf("the transcript kept ends %q, want the final line followed by the failed step's own words %q",
+			raw[max(0, len(raw)-200):], want)
+	}
+}
+
 // THE HOLD ANSWERS A FAILED BUILD'S TRANSCRIPT'S LAST guesthold.MaxOutput BYTES, and none where
 // there is none or it cannot be read.
 func TestTheHoldAnswersTheTranscriptsTail(t *testing.T) {

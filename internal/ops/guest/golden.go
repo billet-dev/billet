@@ -155,6 +155,17 @@ func keepTranscript(path string, t *guestgolden.Transcript, o guestgolden.Outcom
 		t.Step("the build failed: %s", o.Reason)
 	}
 
+	// THE FAILED STEP'S OWN WORDS, AFTER THE FINAL LINE (#1875): the lines it wrote
+	// itself, taken when the failure was marked, so the diagnosis that fills the
+	// transcript after them cannot push the line that named the cause out of what
+	// the hold answers.
+	if lines := t.FailedStepLines(); len(lines) > 0 {
+		_, _ = t.Write(lines)
+		if lines[len(lines)-1] != '\n' {
+			_, _ = t.Write([]byte("\n"))
+		}
+	}
+
 	if err := guestgolden.WriteTranscript(path, t); err != nil {
 		log.Warn("the failed build's transcript could not be kept", "error", err)
 	}
