@@ -62,7 +62,7 @@ func TestARealScratchIsMadeAndRemovedAsTheFakesSay(t *testing.T) {
 
 	const size = 64 << 20
 
-	if err := p.makeScratch(t.Context(), s, size); err != nil {
+	if err := p.makeScratch(t.Context(), s, size, keepScratch(&s)); err != nil {
 		t.Fatalf("makeScratch: %v", err)
 	}
 
@@ -171,7 +171,7 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 		}
 	})
 
-	if err := p.makeScratch(t.Context(), s, 64<<20); err != nil {
+	if err := p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 		t.Fatalf("makeScratch: %v", err)
 	}
 
@@ -356,7 +356,7 @@ func TestARealScratchHoldsItsGuestsCapture(t *testing.T) {
 				}
 			}()
 
-			if err := p.makeScratch(t.Context(), s, scratchSize(memory)); err != nil {
+			if err := p.makeScratch(t.Context(), s, scratchSize(memory), keepScratch(&s)); err != nil {
 				t.Fatalf("makeScratch for %d GiB: %v", memory>>30, err)
 			}
 
@@ -429,7 +429,7 @@ func TestARealScratchIsMountedInsideAPivotRootedNamespace(t *testing.T) {
 		}
 	})
 
-	if err := p.makeScratch(t.Context(), s, 64<<20); err != nil {
+	if err := p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 		t.Fatalf("makeScratch: %v", err)
 	}
 
@@ -575,7 +575,7 @@ func TestARealScratchOfAResumeIsMountedBeforeTheJailer(t *testing.T) {
 		}
 	})
 
-	if err := p.makeScratch(t.Context(), s, 64<<20); err != nil {
+	if err := p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 		t.Fatalf("makeScratch: %v", err)
 	}
 

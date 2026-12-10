@@ -54,6 +54,8 @@ func cmdLocalPrepare(ctx context.Context, env cli.Env, args []string) error {
 	group := flags.String("group", "", "the service group (defaults to the account's name)")
 	asJSON := flags.Bool("json", false, "print the answer as JSON")
 	wait := flags.Duration("wait", time.Minute, "how long to wait for a lock another billet holds")
+	backupWait := flags.Duration("backup-wait", retirement.BackupWait,
+		"how long to wait in all while `billet local backup` holds the authority lock")
 
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -84,6 +86,8 @@ func cmdLocalPrepare(ctx context.Context, env cli.Env, args []string) error {
 		IdentityDir: identityDir,
 		InnerLock:   wirecert.AuthorityLockPath(identityDir),
 		Wait:        *wait,
+		BackupWait:  *backupWait,
+		Waiting:     waitingOnBackup(env, "billet local prepare", *backupWait),
 	})
 	if err != nil {
 		return fmt.Errorf("billet local prepare: %w", err)
@@ -156,4 +160,13 @@ func lookupServiceAccount(user, group string) (retirement.ServiceAccount, error)
 	}
 
 	return retirement.ServiceAccount{User: user, UID: uid, Group: group, GID: gid}, nil
+}
+
+// waitingOnBackup says on standard error, never on standard output, which --json
+// answers, that cmd goes on waiting for a backup holding the authority lock.
+func waitingOnBackup(env cli.Env, cmd string, bound time.Duration) func(string) {
+	return func(holder string) {
+		fmt.Fprintf(env.Stderr, "%s: the authority lock is held by %s, a backup; waiting for it to finish, "+
+			"up to %s in all\n", cmd, holder, bound)
+	}
 }

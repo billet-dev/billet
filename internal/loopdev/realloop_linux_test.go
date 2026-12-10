@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -36,7 +37,7 @@ func TestARealLoopIsLetGoOnlyWhileOverTheDeviceItsStatusNamed(t *testing.T) {
 	t.Cleanup(func() { cleanup(t, "dmsetup", "remove", "--retry", name) })
 
 	dev := strings.TrimSpace(run(t, "dmsetup", "info", "-c", "--noheadings", "-o", "major,minor", name))
-	loop := attach(t, "/dev/mapper/"+name, dev)
+	loop := attach(t, "/dev/mapper/"+name)
 
 	got, bound, err := Backing(loop)
 	if err != nil || !bound || got != dev {
@@ -79,12 +80,31 @@ func TestARealLoopIsLetGoOnlyWhileOverTheDeviceItsStatusNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fileLoop := attach(t, file, NoBacking)
+	fileLoop := attach(t, file)
 	if got, bound, err := Backing(fileLoop); err != nil || !bound || got != NoBacking {
 		t.Fatalf("Backing(%s) over a file = %q, %t, %v; want %s", fileLoop, got, bound, err, NoBacking)
 	}
 
-	if detached, err := DetachIfOver(fileLoop, NoBacking); err != nil || !detached {
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
+		t.Fatalf("%s's stat has no device and inode", file)
+	}
+
+	if got, bound, err := Read(fileLoop); err != nil || !bound || !got.IsFile(st.Dev, st.Ino) {
+		t.Fatalf("Read(%s) = %+v, %t, %v; want the file's device %d and inode %d", fileLoop, got, bound, err,
+			st.Dev, st.Ino)
+	}
+
+	if detached, err := DetachIfOver(fileLoop, NoBacking); err != nil || detached {
+		t.Fatalf("asked to let go of %s over a file as over 0:0: %t, %v; want it left", fileLoop, detached, err)
+	}
+
+	if detached, err := DetachIf(fileLoop, func(s Status) bool { return s.IsFile(st.Dev, st.Ino) }); err != nil || !detached {
 		t.Fatalf("asked to let go of %s over a file: %t, %v", fileLoop, detached, err)
 	}
 
@@ -92,13 +112,29 @@ func TestARealLoopIsLetGoOnlyWhileOverTheDeviceItsStatusNamed(t *testing.T) {
 }
 
 // attach attaches a loop over backing and answers its path, detached in the cleanup only while
-// it is still over want: a number freed by the test may be another session's loop by then.
-func attach(t *testing.T, backing, want string) string {
+// it is still over backing, by the device number of a block device or the device and inode of a
+// file: a number freed by the test may be another session's loop by then.
+func attach(t *testing.T, backing string) string {
 	t.Helper()
+
+	info, err := os.Stat(backing)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
+		t.Fatalf("%s's stat has no device and inode", backing)
+	}
+
+	match := func(s Status) bool { return s.IsFile(st.Dev, st.Ino) }
+	if info.Mode()&os.ModeDevice != 0 {
+		match = func(s Status) bool { return s.RDevice != 0 && s.RDevice == st.Rdev }
+	}
 
 	loop := strings.TrimSpace(run(t, "losetup", "--find", "--show", backing))
 	t.Cleanup(func() {
-		if _, err := DetachIfOver(loop, want); err != nil && !errors.Is(err, os.ErrNotExist) &&
+		if _, err := DetachIf(loop, match); err != nil && !errors.Is(err, os.ErrNotExist) &&
 			!errors.Is(err, ErrSettling) {
 			t.Errorf("cleanup: %v", err)
 		}
