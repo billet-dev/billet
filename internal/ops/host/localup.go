@@ -1061,6 +1061,8 @@ func prepareHostForUp(ctx context.Context, env cli.Env, req lifeops.UpRequest, c
 		IdentityDir: cfg.Server.IdentityDir,
 		InnerLock:   wirecert.AuthorityLockPath(cfg.Server.IdentityDir),
 		Wait:        hostauthority.Wait,
+		BackupWait:  retirement.BackupWait,
+		Waiting:     waitingOnBackup(env, "billet local up", retirement.BackupWait),
 	})
 	if err != nil {
 		return fmt.Errorf("prepare this host's authority exclusion: %w", err)

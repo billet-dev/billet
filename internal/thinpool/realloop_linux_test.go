@@ -3,11 +3,14 @@
 package thinpool
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/junioryono/billet/internal/loopdev"
 )
 
 // A REAL LOOP ATTACHED IN A MOUNT NAMESPACE THAT HAS ENDED IS FOUND BY ITS BACKING DEVICE
@@ -55,8 +58,8 @@ func TestARealLoopFromAnEndedNamespaceIsFoundByItsBackingDevice(t *testing.T) {
 	// ONLY WHILE IT IS STILL THIS TEST'S: a number freed by the detach below may be another
 	// session's loop by the time the cleanup runs, on a shared host.
 	t.Cleanup(func() {
-		if backing, bound, err := kernelLoopBacking(loop); err == nil && bound && backing == dev {
-			cleanup(t, "losetup", "-d", "/dev/"+loop)
+		if _, err := loopdev.DetachIfOver("/dev/"+loop, dev); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Logf("cleanup: %v", err)
 		}
 	})
 
@@ -80,22 +83,5 @@ func TestARealLoopFromAnEndedNamespaceIsFoundByItsBackingDevice(t *testing.T) {
 
 	if _, err := os.Stat("/sys/block/" + loop + "/loop/backing_file"); !os.IsNotExist(err) {
 		t.Fatalf("%s is still attached after DetachLoops (%v)", loop, err)
-	}
-}
-
-// THE KERNEL'S DEVICE NUMBER, READ BACK: new_encode_dev's major in bits 8 to 19 and minor in
-// bits 0 to 7 and 20 up.
-func TestADeviceNumberIsReadBackAsTheKernelEncodesIt(t *testing.T) {
-	for _, c := range []struct {
-		dev  uint64
-		want string
-	}{
-		{0xFC01, "252:1"},
-		{(300 & 0xff) | (252 << 8) | ((300 &^ 0xff) << 12), "252:300"},
-		{(7 << 8) | 6, "7:6"},
-	} {
-		if got := decodeDev(c.dev); got != c.want {
-			t.Errorf("decodeDev(%#x) = %q, want %q", c.dev, got, c.want)
-		}
 	}
 }

@@ -3,8 +3,10 @@
 package guestbrowser
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -379,7 +381,25 @@ func TestAMicroVMEngineOutsideItsNamespaceServesNothing(t *testing.T) {
 // what it found.
 const asNamespacedEngine = "BILLET_GUESTBROWSER_NS_ENGINE"
 
+// asHelper is the first argument that makes the test binary the engine's helper.
+const asHelper = "billet-guestbrowser-helper"
+
 func TestMain(m *testing.M) {
+	// THE ENGINE'S HELPER, started with an empty environment, so known by its argv: "leave"
+	// starts a process of its own and exits, as a helper that left one would.
+	if len(os.Args) == 5 && os.Args[1] == asHelper {
+		if os.Args[3] == "leave" {
+			// WHAT IT LEAVES HOLDS ITS STANDARD OUTPUT, so a wait for that pipe's end never ends.
+			leave := exec.Command("/bin/sh", "-c", "setsid sleep 1000 </dev/null 2>/dev/null &") //nolint:noctx // the helper's own short life
+			leave.Stdout = os.Stdout
+			_ = leave.Run() //nolint:errcheck // what it left is the point
+
+			os.Exit(0)
+		}
+
+		os.Exit(HelperExitCode(os.Args[3], RunHelper(os.Args[2], os.Args[3], os.Args[4], os.Stdin, os.Stdout)))
+	}
+
 	if os.Getenv(asNamespacedEngine) != "" {
 		e := NewEngine(Config{User: "daemon", State: os.TempDir(), Launches: os.TempDir()})
 		err := e.proveNamespace()
@@ -461,5 +481,136 @@ func TestAnEngineInItsAgentsNamespaceIsProved(t *testing.T) {
 	initial := run(&syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65530, Gid: 65529, Groups: []uint32{}}})
 	if initial != "false 0 true false 0 0" {
 		t.Errorf("in the initial namespace: %q, want it refused", initial)
+	}
+}
+
+// A PACK'S WRITER REFUSES PAST ITS BOUND, and says so, whatever it was given before.
+func TestAPacksWriterRefusesPastItsBound(t *testing.T) {
+	t.Parallel()
+
+	var got bytes.Buffer
+
+	w := &packLimit{w: &got, n: 4}
+
+	if n, err := w.Write([]byte("abc")); n != 3 || err != nil || w.over {
+		t.Errorf("within the bound: %d, %v, over %v", n, err, w.over)
+	}
+
+	if _, err := w.Write([]byte("de")); !errors.Is(err, ErrPackTooLarge) || !w.over {
+		t.Errorf("past the bound: %v, over %v", err, w.over)
+	}
+
+	if got.String() != "abc" {
+		t.Errorf("written: %q", got.String())
+	}
+}
+
+// A MICROVM'S ENGINE NEVER READS CHROME'S DEVTOOLSACTIVEPORT, which is in the browser account's
+// profile, even where one is there to read.
+func TestAMicroVMEngineReadsNoPortFile(t *testing.T) {
+	t.Parallel()
+
+	profile := t.TempDir()
+	if err := os.WriteFile(filepath.Join(profile, portFileName), []byte("9222\n/devtools/browser/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	e := NewEngine(Config{Launches: t.TempDir()})
+	b := &browser{profile: profile}
+
+	if err := e.readPortFile(t.Context(), b); !errors.Is(err, errNoPortFile) {
+		t.Errorf("a MicroVM's engine read the port file: %v", err)
+	}
+
+	if b.port != 0 {
+		t.Errorf("its port is %d", b.port)
+	}
+}
+
+// A HELPER'S EXIT SAYS A PACK'S REFUSAL ONLY FOR A RESTORE OR A PACK: 3 and 4 from either are a
+// pack invalid and too large; from anything else, and a helper killed, are could-not-tell; a
+// helper's own failure exits 1 whatever its operation; and a helper that cannot run at all is
+// could-not-tell, never the pack's.
+func TestAHelpersExitSaysAPacksRefusalOnlyForARestoreOrAPack(t *testing.T) {
+	t.Parallel()
+
+	exit := func(script string) error {
+		return exec.CommandContext(t.Context(), "/bin/sh", "-c", script).Run()
+	}
+
+	for _, c := range []struct {
+		op, script string
+		want       error
+	}{
+		{HelperRestore, "exit 3", ErrPackInvalid},
+		{HelperRestore, "exit 4", ErrPackTooLarge},
+		{HelperRestore, "exit 1", ErrInternal},
+		{HelperRestore, "kill -9 $$", ErrInternal},
+		{HelperMake, "exit 3", ErrInternal},
+		{HelperPack, "exit 4", ErrPackTooLarge},
+		{HelperPack, "exit 3", ErrPackInvalid},
+		{HelperPack, "exit 1", ErrInternal},
+		{HelperRemove, "exit 4", ErrInternal},
+	} {
+		if got := helperErr(c.op, exit(c.script)); !errors.Is(got, c.want) {
+			t.Errorf("%s, %q: %v, want %v", c.op, c.script, got, c.want)
+		}
+	}
+
+	for op, want := range map[string]int{HelperRestore: helperExitTooLarge, HelperPack: helperExitTooLarge, HelperMake: helperExitFailed} {
+		if got := HelperExitCode(op, ErrPackTooLarge); got != want {
+			t.Errorf("%s's exit for a pack too large: %d, want %d", op, got, want)
+		}
+	}
+
+	for _, c := range []struct {
+		err  error
+		want int
+	}{
+		{ErrPackInvalid, helperExitInvalid},
+		{errors.New("its own"), helperExitFailed},
+		{local(syscall.EIO), helperExitFailed},
+		{&os.PathError{Op: "open", Path: "profile", Err: os.ErrPermission}, helperExitFailed},
+	} {
+		if got := HelperExitCode(HelperPack, c.err); got != c.want {
+			t.Errorf("a pack's exit for %v: %d, want %d", c.err, got, c.want)
+		}
+	}
+
+	e := NewEngine(Config{Launches: t.TempDir()})
+	if err := e.runHelper(t.Context(), testAccount, testAccount, HelperRestore, "launch-1", nil, nil); !errors.Is(packErr(err), ErrInternal) {
+		t.Errorf("a helper that cannot run: %v, want could-not-tell", err)
+	}
+}
+
+// A SPOOLED PACK IS THE ENGINE'S, HANDED READ-ONLY AND NAMED NOWHERE: received whole, opened
+// read-only, its name gone.
+func TestASpooledPackIsHandedReadOnlyAndNamedNowhere(t *testing.T) {
+	t.Parallel()
+
+	launch, err := newLaunch()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := NewEngine(Config{State: t.TempDir(), Launches: t.TempDir()})
+
+	f, err := e.spool(&browser{launch: launch}, strings.NewReader("a pack"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	if _, err := f.WriteString("x"); err == nil {
+		t.Error("the spooled pack was writable")
+	}
+
+	if got, err := io.ReadAll(f); err != nil || string(got) != "a pack" {
+		t.Errorf("the spooled pack: %q, %v", got, err)
+	}
+
+	if entries, err := os.ReadDir(e.cfg.State); err != nil || len(entries) != 0 {
+		t.Errorf("the spooled pack is named: %v, %v", entries, err)
 	}
 }

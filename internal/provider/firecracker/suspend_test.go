@@ -368,7 +368,7 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 
 		return ran(ctx, bin, args)
 	}
-	h.p.runInput = host.runInput
+	h.p.runInput, h.p.detachLoop = host.runInput, host.detach
 
 	looked := h.p.lookPath
 	h.p.lookPath = func(bin string) (string, error) {
@@ -1505,6 +1505,9 @@ func TestAnUndoThatCannotFindItsVMMIsCouldNotTell(t *testing.T) {
 
 	if res, err := resourcesOf(h.p.jailFor(theInstance)); err != nil || res.Scratch == nil || res.Suspend == nil {
 		t.Errorf("the jail no longer records the scratch and the suspension: %+v, %v", res, err)
+	} else if res.Scratch.FileIno == 0 {
+		// THE FILE'S IDENTITY IS IN THE JAIL (#1845), which a loop over it is let go by.
+		t.Errorf("the jail records the scratch without its file's identity: %+v", *res.Scratch)
 	}
 }
 

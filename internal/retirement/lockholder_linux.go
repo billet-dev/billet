@@ -104,3 +104,31 @@ func readProc(path string, limit int64) ([]byte, bool, error) {
 
 	return body, false, nil
 }
+
+// lockedByBackup says whether f's lock is held by `billet local backup` alone, as
+// /proc/locks and each locker's own /proc say within lockerWait; anything that could not
+// be told is not a backup.
+func lockedByBackup(f *os.File) bool {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return false
+	}
+
+	key := locksKey(unix.Major(st.Dev), unix.Minor(st.Dev), st.Ino)
+	said := make(chan bool, 1)
+
+	go func() {
+		locks, cut, err := readProc("/proc/locks", maxLocksBytes)
+		said <- err == nil && lockedByBackups(string(locks), cut, key, readLocker)
+	}()
+
+	timer := time.NewTimer(lockerWait)
+	defer timer.Stop()
+
+	select {
+	case backup := <-said:
+		return backup
+	case <-timer.C:
+		return false
+	}
+}

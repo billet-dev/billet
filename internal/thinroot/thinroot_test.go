@@ -624,7 +624,7 @@ func (h *harness) newDisk() *Disk {
 	}
 
 	if h.host.sys != "" {
-		pool = pool.WithSysBlock(h.host.sys).WithLoopBacking(h.host.loopBacking)
+		pool = pool.WithSysBlock(h.host.sys).WithLoopBacking(h.host.loopBacking).WithLoopDetach(h.host.loopDetach)
 	}
 
 	disk, err := New(slog.New(slog.DiscardHandler), h.store, pool.WithDiscardOpener(h.host.openDiscard), h.dir, testPrefix, 85)
@@ -3627,6 +3627,30 @@ func (h *fakeHost) loopBacking(loop string) (string, bool, error) {
 	}
 
 	return "252:" + strings.TrimPrefix(base, "dm-"), true, nil
+}
+
+// loopDetach is the kernel's LOOP_CLR_FD on the descriptor a status was read from (#1837): it lets
+// go of loop only while it is backed by dev, deferred to its last close while something holds it,
+// as `losetup -d` is; recorded as `detach <loop>`.
+func (h *fakeHost) loopDetach(loop, dev string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.calls = append(h.calls, "detach "+loop)
+	h.loopMaps()
+
+	backing, bound, err := h.loopBacking(loop)
+	if err != nil || !bound || backing != dev {
+		return false, err
+	}
+
+	if h.loopHeld[loop] {
+		h.loopAutoclear[loop] = true
+
+		return true, nil
+	}
+
+	return true, h.tearDownLoop(loop)
 }
 
 // tearDownLoop takes loop and its hold on its volume. Called under h.mu.

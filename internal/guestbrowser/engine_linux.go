@@ -53,14 +53,11 @@ const (
 	reclaimTries    = 5
 	reclaimPause    = time.Second
 	portFileName    = "DevToolsActivePort"
-	launchPrefix    = "launch-"
 	savedPrefix     = "saved-"
 	partialSuffix   = ".partial"
 	maxPortFile     = 512
 	maxDisplayLine  = 16
 	stateDirMode    = 0o711
-	profileDirMode  = 0o700
-	xauthorityMode  = 0o600
 	savedPackMode   = 0o600
 	verifyPageTitle = "billet"
 )
@@ -112,6 +109,8 @@ type Engine struct {
 	kept     *kept
 	pending  *browser
 	launches int
+	// helpers counts the helpers run, each in a leaf named for its number.
+	helpers int
 
 	mu       sync.Mutex
 	cur      *browser
@@ -498,7 +497,7 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 			return Started{}, ErrInternal
 		}
 
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 
 		return Started{}, err
 	}
@@ -694,6 +693,10 @@ func (e *Engine) admitAccount(id Identity, learn bool, hosts []string) (*browser
 // prepare makes the launch's directory, its profile and a home of its own, and restores
 // pack into the profile.
 func (e *Engine) prepare(ctx context.Context, b *browser, pack io.Reader) error {
+	if e.cfg.Launches != "" {
+		return e.prepareMicroVM(ctx, b, pack)
+	}
+
 	uid, gid := b.uid, b.gid
 
 	if err := e.stateDir(); err != nil {
@@ -723,11 +726,11 @@ func (e *Engine) prepare(ctx context.Context, b *browser, pack io.Reader) error 
 		return ErrInternal
 	}
 
-	e.dropPending()
+	e.dropPending(ctx)
 
 	// NOTHING OF AN EARLIER LAUNCH IS LEFT FOR THIS ONE TO FIND: its Chrome runs as the
 	// same account, and a profile that outlived its launch would be in reach.
-	if err := e.sweep(); err != nil {
+	if err := e.sweep(ctx); err != nil {
 		e.cfg.Log.Warn("an earlier launch could not be removed, so none starts", "error", ioClass(err))
 
 		return ErrInternal
@@ -749,7 +752,7 @@ func (e *Engine) prepare(ctx context.Context, b *browser, pack io.Reader) error 
 	// configuration, a cache) reaches the next.
 	for _, d := range []string{b.profile, b.home} {
 		if err := os.Mkdir(d, profileDirMode); err != nil || os.Chown(d, int(uid), int(gid)) != nil {
-			e.removeDir(b)
+			e.removeDir(ctx, b)
 
 			return ErrInternal
 		}
@@ -761,7 +764,7 @@ func (e *Engine) prepare(ctx context.Context, b *browser, pack io.Reader) error 
 
 	root, err := os.OpenRoot(b.profile)
 	if err != nil {
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 
 		return ErrInternal
 	}
@@ -771,7 +774,7 @@ func (e *Engine) prepare(ctx context.Context, b *browser, pack io.Reader) error 
 
 	if err != nil {
 		e.cfg.Log.Info("a profile pack was refused", "error", ioClass(err))
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 
 		return packErr(err)
 	}
@@ -887,11 +890,7 @@ func (e *Engine) startDisplay(ctx context.Context, b *browser, cred *syscall.Cre
 
 	xauth := filepath.Join(b.dir, "Xauthority")
 
-	if err := os.WriteFile(xauth, cookie, xauthorityMode); err != nil {
-		return "", "", err
-	}
-
-	if err := os.Chown(xauth, int(cred.Uid), int(cred.Gid)); err != nil {
+	if err := e.writeCookie(ctx, b, xauth, cookie, cred); err != nil {
 		return "", "", err
 	}
 
@@ -1255,8 +1254,11 @@ func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
 // reapExited reaps every child of the process that has exited, and returns once none that
 // has is left. It is asked only once a launch's own Chrome and display are reaped, so what it
 // reaps is only what those left behind, which came to the engine as their subreaper: in a
-// MicroVM the process the engine runs in starts nothing but a launch's processes, which is
-// what makes a wait for any child safe there.
+// MicroVM the process the engine runs in starts nothing but a launch's processes and its
+// helpers, which is what makes a wait for any child safe there. A helper is asked for the same
+// way, after its own run is reaped, and so runs only while no launch's process is unreaped
+// (prepare before Xvfb, save and removal after Chrome and its display are reaped): a helper
+// beside Chrome would let this reap what Chrome's watch waits on.
 func reapExited() {
 	for {
 		var ws unix.WaitStatus
@@ -1275,6 +1277,12 @@ func reapExited() {
 // readPortFile reads Chrome's DevToolsActivePort, which names its loopback port and the
 // browser target's path, once Chrome has written it.
 func (e *Engine) readPortFile(ctx context.Context, b *browser) error {
+	// IN A MICROVM THE PROFILE IS THE BROWSER ACCOUNT'S, which the engine cannot read, and no
+	// helper runs beside Chrome: Chrome's DevTools endpoint is found another way there.
+	if e.cfg.Launches != "" {
+		return errNoPortFile
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, portFileBound)
 	defer cancel()
 
@@ -1847,14 +1855,14 @@ func (e *Engine) stopRunning(ctx context.Context, b *browser, save bool) (*Saved
 	}
 
 	if !save {
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 		e.cfg.Log.Info("a browser stopped")
 
 		return nil, nil //nolint:nilnil // a stop without a save answers no pack and no refusal
 	}
 
 	if !clean {
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 		e.cfg.Log.Info("a browser stopped uncleanly, so its profile is not saved")
 
 		return nil, ErrUncleanExit
@@ -1864,13 +1872,13 @@ func (e *Engine) stopRunning(ctx context.Context, b *browser, save bool) (*Saved
 		e.exitedBy(b.profile)
 	}
 
-	if err := e.save(b); err != nil {
+	if err := e.save(ctx, b); err != nil {
 		e.keepPending(b)
 
 		return nil, err
 	}
 
-	e.removeDir(b)
+	e.removeDir(ctx, b)
 	e.cfg.Log.Info("a browser stopped and its profile was packed")
 
 	return e.openKept()
@@ -1895,22 +1903,22 @@ func (e *Engine) retryPending(ctx context.Context, save bool) (*Saved, error) {
 	}
 
 	if !save {
-		e.dropPending()
+		e.dropPending(ctx)
 
 		return nil, nil //nolint:nilnil // a stop without a save answers no pack and no refusal
 	}
 
 	if !b.closedClean {
-		e.dropPending()
+		e.dropPending(ctx)
 
 		return nil, ErrUncleanExit
 	}
 
-	if err := e.save(b); err != nil {
+	if err := e.save(ctx, b); err != nil {
 		return nil, err
 	}
 
-	e.dropPending()
+	e.dropPending(ctx)
 	e.cfg.Log.Info("a kept profile was packed")
 
 	return e.openKept()
@@ -1926,9 +1934,9 @@ func (e *Engine) keepPending(b *browser) {
 }
 
 // dropPending discards a profile kept for a save asked again.
-func (e *Engine) dropPending() {
+func (e *Engine) dropPending(ctx context.Context) {
 	if e.pending != nil {
-		e.removeDir(e.pending)
+		e.removeDir(ctx, e.pending)
 	}
 
 	e.pending = nil
@@ -2241,8 +2249,17 @@ func (e *Engine) processesEnded(ctx context.Context, b *browser) bool {
 }
 
 // removeDir removes a launch's directory, its profile and home with it.
-func (e *Engine) removeDir(b *browser) {
+func (e *Engine) removeDir(ctx context.Context, b *browser) {
 	if b.dir == "" {
+		return
+	}
+
+	// IN A MICROVM THE LAUNCH'S TREE IS THE BROWSER ACCOUNT'S, removed as it by the helper.
+	if e.cfg.Launches != "" {
+		if err := e.runHelper(ctx, b.uid, b.gid, HelperRemove, filepath.Base(b.dir), nil, nil); err != nil {
+			e.cfg.Log.Warn("a launch directory was not removed", "error", ioClass(err))
+		}
+
 		return
 	}
 
@@ -2252,7 +2269,7 @@ func (e *Engine) removeDir(b *browser) {
 }
 
 // save packs b's profile into a kept pack of b's launch.
-func (e *Engine) save(b *browser) error {
+func (e *Engine) save(ctx context.Context, b *browser) error {
 	e.dropKept()
 
 	// WRITTEN APART AND PUBLISHED WHOLE: an attempt that fails leaves nothing under the
@@ -2273,7 +2290,14 @@ func (e *Engine) save(b *browser) error {
 		return ErrInternal
 	}
 
-	size, err := packInto(b.profile, f)
+	var size int64
+
+	if e.cfg.Launches != "" {
+		size, err = e.packByHelper(ctx, b, f)
+	} else {
+		size, err = packInto(b.profile, f)
+	}
+
 	if err == nil {
 		err = os.Rename(partial, path)
 	}
@@ -2380,7 +2404,7 @@ func engineName(name string) bool {
 // sweep removes every launch directory and saved pack in the state directory that the
 // engine is not keeping, and answers the first that could not be: a directory that
 // cannot be read is no proof it holds none.
-func (e *Engine) sweep() error {
+func (e *Engine) sweep(ctx context.Context) error {
 	entries, err := os.ReadDir(e.cfg.State)
 	if err != nil {
 		return err
@@ -2402,12 +2426,24 @@ func (e *Engine) sweep() error {
 		}
 	}
 
-	return first
+	if e.cfg.Launches == "" || first != nil {
+		return first
+	}
+
+	// IN A MICROVM THE LAUNCH TREES ARE THE BROWSER ACCOUNT'S, swept as it, the account the
+	// engine's namespace was proved for, by the helper, all but the one kept for a stop asked
+	// again.
+	keep := ""
+	if e.pending != nil && e.pending.dir != "" {
+		keep = filepath.Base(e.pending.dir)
+	}
+
+	return e.runHelper(ctx, e.browser.uid, e.browser.gid, HelperSweep, keep, nil, nil)
 }
 
 // reclaim removes what an earlier engine left in the state directory, none of which
 // this engine's stops can name, once the directory is proved one the engine trusts.
-func (e *Engine) reclaim() error {
+func (e *Engine) reclaim(ctx context.Context) error {
 	if err := e.stateDir(); err != nil {
 		return fmt.Errorf("guestbrowser: the browser state directory: %w", err)
 	}
@@ -2432,7 +2468,7 @@ func (e *Engine) reclaim() error {
 	var err error
 
 	for range reclaimTries {
-		if err = e.sweep(); err == nil {
+		if err = e.sweep(ctx); err == nil {
 			return nil
 		}
 
@@ -2459,7 +2495,7 @@ func (e *Engine) Shutdown(ctx context.Context) {
 	// A KEPT PROFILE GOES ONLY ONCE NOTHING OF THE ACCOUNT RUNS; otherwise the next
 	// engine's reclaim, which asks the same, removes it.
 	if e.pending != nil && e.processesEnded(ctx, e.pending) {
-		e.dropPending()
+		e.dropPending(ctx)
 	}
 
 	e.dropKept()
@@ -2525,7 +2561,7 @@ func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
 		}
 	}
 
-	if err := e.reclaim(); err != nil {
+	if err := e.reclaim(ctx); err != nil {
 		for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
 			_ = l.Close()
 		}

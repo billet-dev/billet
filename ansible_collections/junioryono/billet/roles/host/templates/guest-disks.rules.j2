@@ -30,7 +30,10 @@ KERNEL=="dm-*", ATTR{dm/name}=="billet-*", ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}=
 
 # A loop over a device-mapper device billet named, and its partitions: the kernel's own record of
 # its backing (/dev/dm-<n>, or /dm-<n> once the mount namespace that attached it ended, read on
-# the loop for a partition too) and that device's name.
+# the loop for a partition too) and that device's name. The path, since no sysfs attribute gives
+# the backing's device number: a loop over a regular file named dm-<n> at a mount's root matches
+# it too, and is kept from the probe only when the real dm-<n>, whose name the PROGRAM reads, is
+# billet's (#1837).
 KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*|/dm-*", PROGRAM=="/bin/sh -c 'cat /sys/block/$${1##*/}/dm/name' billet-guest-disks $attr{loop/backing_file}", RESULT=="billet-*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", OPTIONS:="nowatch", GOTO="billet_guest_disks_end"
 
 # An EBS cache volume a Firecracker node on EC2 attached to itself, and its partitions: an NVMe
