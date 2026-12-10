@@ -316,7 +316,7 @@ func TestASideloadsSignatureIsTheOneBesideTheManifestRead(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, _, _, err = stageImage(t.Context(), processEnv(), cfg, stageOptions{
+		_, _, _, _, err = stageImage(t.Context(), processEnv(), cfg, stageOptions{
 			from: fixture.from, staging: fixture.staging,
 		})
 

@@ -299,7 +299,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			"install the kernel it needs to start, and any import judges again\n", err)
 	}
 
-	manifest, dir, cleanup, err := stageImage(ctx, env, cfg, stageOptions{
+	manifest, dir, cleanup, forget, err := stageImage(ctx, env, cfg, stageOptions{
 		from:     *from,
 		source:   *source,
 		staging:  *staging,
@@ -368,7 +368,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			"published\n\n", int(manifest.Age(time.Now()).Hours()/24))
 	}
 
-	raw, err := unpackRootfs(ctx, env, manifest, dir)
+	raw, err := unpackRootfs(ctx, env, manifest, dir, forget)
 	if err != nil {
 		return err
 	}
@@ -818,11 +818,11 @@ func stageImage(
 	ctx context.Context, env cli.Env,
 	cfg *config.Config,
 	opts stageOptions,
-) (*imagesource.Manifest, string, func(), error) {
+) (*imagesource.Manifest, string, func(), func(), error) {
 	from, staging := opts.from, opts.staging
 
 	if err := os.MkdirAll(staging, 0o700); err != nil {
-		return nil, "", nil, fmt.Errorf("billet images pull: cannot use %s: %w", staging, err)
+		return nil, "", nil, nil, fmt.Errorf("billet images pull: cannot use %s: %w", staging, err)
 	}
 
 	// FROM A DIRECTORY, FOR A DEPLOYMENT WITH NO ROUTE TO THE INTERNET. The same
@@ -842,7 +842,7 @@ func stageImage(
 		}
 
 		if err != nil {
-			return nil, "", nil, fmt.Errorf("billet images pull: cannot read a manifest in %s: %w",
+			return nil, "", nil, nil, fmt.Errorf("billet images pull: cannot read a manifest in %s: %w",
 				from, err)
 		}
 
@@ -856,7 +856,7 @@ func stageImage(
 		// files in a folder.
 		policy, err := sideloadPolicy(cfg, opts)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, nil, err
 		}
 
 		var signature []byte
@@ -864,7 +864,7 @@ func stageImage(
 		if policy.Required {
 			signature, err = os.ReadFile(filepath.Join(from, bundleName))
 			if err != nil {
-				return nil, "", nil, fmt.Errorf("billet images pull: %s holds no %s, and this "+
+				return nil, "", nil, nil, fmt.Errorf("billet images pull: %s holds no %s, and this "+
 					"source requires a signature. Copy it from the release alongside the "+
 					"manifest, or pass --skip-signature-verification if this directory is "+
 					"trusted by other means: %w", from, bundleName, err)
@@ -872,16 +872,16 @@ func stageImage(
 		}
 
 		if err := imagesource.VerifySignature(data, signature, policy); err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, nil, err
 		}
 
 		manifest, err := imagesource.ParseManifest(data)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, nil, err
 		}
 
 		if err := manifest.Usable(firecracker.GuestContract, hostArch()); err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, nil, err
 		}
 
 		if opts.onManifest != nil {
@@ -902,22 +902,22 @@ func stageImage(
 		// remove later.
 		staged, cleanup, err := copyStagedAssets(from, staging, manifest)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, nil, err
 		}
 
-		return manifest, staged, cleanup, nil
+		return manifest, staged, cleanup, func() {}, nil
 	}
 
 	manifest, client, err := resolveImageManifest(ctx, env, cfg, opts)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
 	}
 
 	// REFUSED BEFORE A BYTE IS DOWNLOADED. An image this build cannot import --
 	// another guest contract, another architecture, components it cannot install
 	// -- is otherwise found out only after gigabytes, every day the timer runs.
 	if err := manifest.Usable(firecracker.GuestContract, hostArch()); err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
 	}
 
 	if opts.onManifest != nil {
@@ -930,33 +930,91 @@ func stageImage(
 
 	dir, release, err := holdPullDir(staging)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
+	}
+
+	// THE PARTS AN EARLIER PULL VERIFIED (#1866), so a pull that gave up resumes at the first it had
+	// not; one that cannot be held is only no resume.
+	parts, err := openPartStore(staging)
+	if err != nil && !errors.Is(err, errPartsHeld) {
+		fmt.Fprintf(env.Stderr, "warning: %v; every part is downloaded\n", err)
 	}
 
 	cleanup := func() {
 		_ = os.RemoveAll(dir)
 		release()
+
+		if parts != nil {
+			parts.release()
+		}
+	}
+
+	forget := func() {
+		if parts != nil {
+			parts.forget()
+		}
 	}
 
 	// EVERY ASSET THE MANIFEST NAMES, whichever schema published it. A schema 2
 	// image arrives as several parts and is joined by unpackRootfs, which is the
 	// only thing that produces a usable root filesystem path -- and which checks
 	// the digest of the assembled file, not merely of the pieces.
-	for _, asset := range manifest.Downloads() {
+	if err := downloadInto(ctx, env, parts, manifest.Downloads(), dir, func(ctx context.Context,
+		asset imagesource.Asset,
+	) error {
+		_, err := client.Download(ctx, asset, dir)
+
+		return err
+	}); err != nil {
+		cleanup()
+
+		return nil, "", nil, nil, err
+	}
+
+	return manifest, dir, cleanup, forget, nil
+}
+
+// downloadInto places every one of downloads in dir: from parts, where an earlier pull verified
+// it and its bytes still hash to its digest, or else by download, each kept in parts once it is
+// verified (#1866). parts nil downloads each.
+func downloadInto(ctx context.Context, env cli.Env, parts *partStore, downloads []imagesource.Asset, dir string,
+	download func(context.Context, imagesource.Asset) error,
+) error {
+	if parts != nil {
+		parts.prune(downloads)
+	}
+
+	kept := 0
+
+	for _, asset := range downloads {
+		if parts != nil && parts.take(asset, dir) {
+			fmt.Fprintf(env.Stdout, "taking %s (%s), verified by an earlier pull\n", asset.Name,
+				cli.HumanBytes(asset.Size))
+
+			kept++
+
+			continue
+		}
+
 		fmt.Fprintf(env.Stdout, "downloading %s (%s)\n", asset.Name, cli.HumanBytes(asset.Size))
 
 		if err := downloadAsset(ctx, env, func(ctx context.Context) error {
-			_, err := client.Download(ctx, asset, dir)
-
-			return err
+			return download(ctx, asset)
 		}, asset.Name, downloadBackoff); err != nil {
-			cleanup()
+			return err
+		}
 
-			return nil, "", nil, err
+		if parts != nil {
+			parts.keep(asset, filepath.Join(dir, asset.Name))
 		}
 	}
 
-	return manifest, dir, cleanup, nil
+	if kept > 0 {
+		fmt.Fprintf(env.Stdout, "%d of %d assets were taken from an earlier pull's download\n", kept,
+			len(downloads))
+	}
+
+	return nil
 }
 
 // resolveImageManifest fetches and verifies the manifest the configured source
@@ -1073,7 +1131,9 @@ func resolveSource(cfg *config.Config, flagValue string) (imagesource.Source, er
 // goes through the same call, which verifies it in place -- so the whole-file
 // check runs for both layouts and there is no path here that decompresses bytes
 // nothing has vouched for as a complete image.
-func unpackRootfs(ctx context.Context, env cli.Env, manifest *imagesource.Manifest, dir string) (string, error) {
+func unpackRootfs(ctx context.Context, env cli.Env, manifest *imagesource.Manifest, dir string,
+	assembled func(),
+) (string, error) {
 	img := manifest.RootfsImage()
 
 	if img.Assembled() {
@@ -1084,6 +1144,11 @@ func unpackRootfs(ctx context.Context, env cli.Env, manifest *imagesource.Manife
 	if err != nil {
 		return "", fmt.Errorf("billet images pull: %w", err)
 	}
+
+	// THE PARTS KEPT FOR A RESUME GO ONCE THE WHOLE THEY MAKE IS VERIFIED (#1866): they resume a
+	// download, and kept past it they hold their gigabytes beside the image's decompression, which
+	// a staging disk sized for it has no room for (#1536).
+	assembled()
 
 	if img.Compression == "" {
 		return packed, nil

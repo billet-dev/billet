@@ -591,7 +591,7 @@ func pullDockerImage(ctx context.Context, env cli.Env, cfg *config.Config, tools
 			"newest recorded; nothing was made", generation, name, newest)
 	}
 
-	manifest, dir, cleanup, err := stageImage(ctx, env, cfg, opts.stage)
+	manifest, dir, cleanup, forget, err := stageImage(ctx, env, cfg, opts.stage)
 	if err != nil {
 		return err
 	}
@@ -623,7 +623,7 @@ func pullDockerImage(ctx context.Context, env cli.Env, cfg *config.Config, tools
 			"published\n\n", int(manifest.Age(pullNow()).Hours()/24))
 	}
 
-	raw, err := unpackRootfs(ctx, env, manifest, dir)
+	raw, err := unpackRootfs(ctx, env, manifest, dir, forget)
 	if err != nil {
 		return err
 	}

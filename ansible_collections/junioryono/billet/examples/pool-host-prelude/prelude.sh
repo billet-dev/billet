@@ -540,10 +540,15 @@ find "$stage_dir" -mindepth 1 -maxdepth 1 -type d -name 'pull-*' ! -newermt "@$b
 # PRELUDE_STAGING_GB is the room required, in 10^9 bytes.
 need=${PRELUDE_STAGING_GB:-100}
 room() {
-	local avail
+	local avail kept=0
 	avail=$(df --output=avail -B1000000000 "$stage_dir")
 	avail=${avail##*[!0-9 ]}
 	avail=${avail//[[:space:]]/}
+	# THE PARTS AN EARLIER PULL KEPT ARE ROOM (#1866): the pull takes them, or removes them.
+	if [ -d "$stage_dir/parts" ]; then
+		kept=$(du -s -B1000000000 "$stage_dir/parts" | cut -f1)
+	fi
+	avail=$((avail + kept))
 	[ "$avail" -ge "$need" ] || {
 		echo "prelude: the image's staging has ${avail} GB free and needs ${need}; see PRELUDE_STAGING_GB" >&2
 		return 1
