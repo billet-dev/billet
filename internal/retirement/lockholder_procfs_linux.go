@@ -133,3 +133,33 @@ func describeLockers(locks string, cut bool, key string, read func(pid int) proc
 
 	return out
 }
+
+// isBackup says whether p is a billet running `local backup`, from its executable and
+// its own command line; anything unread is not one.
+func isBackup(p proc) bool {
+	if !strings.HasPrefix(filepath.Base(p.exe), "billet") || p.cmdline == nil {
+		return false
+	}
+
+	words := strings.Split(strings.TrimRight(string(p.cmdline), "\x00"), "\x00")
+
+	return len(words) >= 3 && words[1] == "local" && words[2] == "backup"
+}
+
+// lockedByBackups says whether /proc/locks lists the file key names as locked, and
+// every locker it lists as a billet running `local backup`. A table read cut short,
+// or no locker listed, is could-not-tell, and that is not a backup.
+func lockedByBackups(locks string, cut bool, key string, read func(pid int) proc) bool {
+	pids := holderPids(locks, key)
+	if cut || len(pids) == 0 {
+		return false
+	}
+
+	for _, pid := range pids {
+		if !isBackup(read(pid)) {
+			return false
+		}
+	}
+
+	return true
+}

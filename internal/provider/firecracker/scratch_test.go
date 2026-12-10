@@ -2,6 +2,7 @@ package firecracker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/junioryono/billet/internal/loopdev"
 )
 
 // scratchHost is the commands a scratch is made with, answered and recorded: what each was
@@ -43,6 +46,21 @@ type scratchHost struct {
 	deleted     bool
 	detachErr   error
 	detachKeeps bool
+	// swapped makes the scratch's loop device another file's by the time its detach reads it:
+	// its number freed and taken by another attach since the listing (#1845).
+	swapped bool
+	// backingDev and backingIno are the attached file's identity, as the kernel holds it.
+	backingDev, backingIno uint64
+}
+
+// keepScratch is a test's record of a scratch: it keeps what makeScratch hands it once the file
+// is made, as a caller's jail does.
+func keepScratch(s *scratchRecord) func(scratchRecord) error {
+	return func(made scratchRecord) error {
+		*s = made
+
+		return nil
+	}
 }
 
 func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte, error) {
@@ -54,6 +72,11 @@ func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte,
 	switch {
 	case bin == losetupBinary && slices.Equal(args[:2], []string{"--find", "--show"}):
 		s.backing = args[len(args)-1]
+
+		// THE KERNEL HOLDS THE FILE'S IDENTITY FROM THE ATTACH ON, whatever becomes of its name.
+		if info, err := os.Stat(s.backing); err == nil {
+			s.backingDev, s.backingIno, _ = loopdev.FileOf(info)
+		}
 
 		return []byte(s.loop + "\n"), nil
 	case bin == losetupBinary && slices.Contains(args, "--list"):
@@ -76,12 +99,10 @@ func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte,
 		}
 
 		return []byte(`{"loopdevices":[` + strings.Join(devices, ",") + `]}`), nil
+	// A DETACH BY NAME LETS GO OF WHATEVER HOLDS THE NUMBER NOW, as the kernel's does: nothing of
+	// billet's asks one (#1845), so a test reading it would see the wrong loop let go.
 	case bin == losetupBinary && slices.Contains(args, "--detach"):
-		if s.detachErr != nil {
-			return nil, s.detachErr
-		}
-
-		if args[len(args)-1] == s.loop && !s.detachKeeps {
+		if args[len(args)-1] == s.loop {
 			s.backing = ""
 		}
 	case bin == dmsetupBinary && args[0] == "remove":
@@ -103,6 +124,45 @@ func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte,
 	}
 
 	return nil, nil
+}
+
+// detach is the kernel's LOOP_CLR_FD on the descriptor a status was read from: it lets go of loop
+// only while match accepts its status, the scratch's loop over the file it was attached to (by
+// that file's device and inode) and the other loop over a file of its own; recorded as
+// `losetup --detach <loop>`, which the tests read it as.
+func (s *scratchHost) detach(loop string, match func(loopdev.Status) bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.runs = append(s.runs, []string{losetupBinary, "--detach", loop})
+
+	if s.detachErr != nil {
+		return false, s.detachErr
+	}
+
+	var status loopdev.Status
+
+	switch {
+	case loop == s.loop && s.backing != "":
+		status = loopdev.Status{Device: s.backingDev, Inode: s.backingIno}
+		if s.swapped {
+			status.Inode++
+		}
+	case loop == "/dev/loop3":
+		status = loopdev.Status{Device: 1, Inode: 1}
+	default:
+		return false, nil
+	}
+
+	if !match(status) {
+		return false, nil
+	}
+
+	if loop == s.loop && !s.detachKeeps {
+		s.backing = ""
+	}
+
+	return true, nil
 }
 
 func (s *scratchHost) runInput(_ context.Context, bin string, args []string, input []byte) ([]byte, error) {
@@ -169,7 +229,7 @@ func scratchHarness(t *testing.T) (*harness, *scratchHost, scratchRecord) {
 	}
 
 	host := &scratchHost{loop: "/dev/loop7", sysBlock: h.p.sysBlock, other: "/var/lib/other/disk.img"}
-	h.p.run, h.p.runInput = host.run, host.runInput
+	h.p.run, h.p.runInput, h.p.detachLoop = host.run, host.runInput, host.detach
 
 	s, err := h.p.scratchFor(theInstance)
 	if err != nil {
@@ -205,7 +265,7 @@ func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
 	const size = 64 << 20
 
 	// A SIZE OF NO WHOLE SECTORS MAKES NOTHING, its table never asked for.
-	if err := h.p.makeScratch(t.Context(), s, size+100); err == nil {
+	if err := h.p.makeScratch(t.Context(), s, size+100, keepScratch(&s)); err == nil {
 		t.Fatal("a scratch of a size in no whole sectors was made")
 	}
 
@@ -219,7 +279,7 @@ func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
 	var keys []string
 
 	for range 2 {
-		if err := h.p.makeScratch(t.Context(), s, size); err != nil {
+		if err := h.p.makeScratch(t.Context(), s, size, keepScratch(&s)); err != nil {
 			t.Fatalf("makeScratch: %v", err)
 		}
 
@@ -269,7 +329,7 @@ func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
 	host.mkfsErr = errors.New("mkfs.ext4: no space")
 	host.mu.Unlock()
 
-	if err := h.p.makeScratch(t.Context(), s, size); err == nil {
+	if err := h.p.makeScratch(t.Context(), s, size, keepScratch(&s)); err == nil {
 		t.Fatal("a scratch whose filesystem failed was made")
 	}
 
@@ -299,7 +359,7 @@ func TestAScratchIsRemovedByItsNamesAlone(t *testing.T) {
 
 	h, host, s := scratchHarness(t)
 
-	if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+	if err := h.p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -324,7 +384,7 @@ func TestAScratchIsRemovedByItsNamesAlone(t *testing.T) {
 	}
 
 	// A MAPPING THAT WOULD NOT GO KEEPS THE REST; ONE GONE WHILE ITS REMOVAL FAILED IS GONE.
-	if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+	if err := h.p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -534,7 +594,7 @@ func TestAScratchsLoopDeviceIsFoundAndProvedDetached(t *testing.T) {
 		h, host, s := scratchHarness(t)
 		host.deleted = deleted
 
-		if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		if err := h.p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 			t.Fatal(err)
 		}
 
@@ -553,7 +613,7 @@ func TestAScratchsLoopDeviceIsFoundAndProvedDetached(t *testing.T) {
 	} {
 		h, host, s := scratchHarness(t)
 
-		if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		if err := h.p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 			t.Fatal(err)
 		}
 
@@ -579,7 +639,7 @@ func TestAScratchIsMappedOnlyOnALoopDevice(t *testing.T) {
 	h, host, s := scratchHarness(t)
 	host.loop = "/dev/sda"
 
-	if err := h.p.makeScratch(t.Context(), s, 64<<20); err == nil {
+	if err := h.p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err == nil {
 		t.Fatal("a scratch was made on a device that is not a loop device")
 	}
 
@@ -604,7 +664,7 @@ func TestAnUnreadableKernelTableIsCouldNotTell(t *testing.T) {
 
 	h, _, s := scratchHarness(t)
 
-	if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+	if err := h.p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -636,5 +696,148 @@ func TestAnUnreadableKernelTableIsCouldNotTell(t *testing.T) {
 
 	if err := ready.p.ScratchReady(); !errors.Is(err, errNoScratch) {
 		t.Errorf("a node with no scratch directory = %v, want errNoScratch", err)
+	}
+}
+
+// A SCRATCH'S LOOP DEVICE IS LET GO ONLY WHILE THE KERNEL SAYS IT IS OVER THE SCRATCH'S FILE, ON
+// ITS OWN DESCRIPTOR (#1845): one whose number was taken by another attach since the listing is
+// left as it is, never `losetup --detach` by its name; and a file that cannot be read while a loop
+// device is listed over it is could-not-tell, nothing let go.
+func TestAScratchsLoopIsLetGoOnlyWhileOverItsFile(t *testing.T) {
+	t.Parallel()
+
+	h, host, s := scratchHarness(t)
+
+	if err := h.p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
+		t.Fatal(err)
+	}
+
+	host.mu.Lock()
+	host.swapped = true
+	host.mu.Unlock()
+
+	// WHETHER IT ANSWERS IS THE FAKE'S LISTING'S, which still names the file by its path; what it
+	// let go of is the test.
+	if err := h.p.removeScratch(t.Context(), s); err != nil {
+		t.Logf("removeScratch: %v", err)
+	}
+
+	host.mu.Lock()
+	backing := host.backing
+	host.mu.Unlock()
+
+	if backing == "" {
+		t.Error("a loop device another file's since the listing was let go of")
+	}
+
+	if host.index(losetupBinary, "--detach", "/dev/loop7") < 0 {
+		t.Error("the listed loop device was not asked through its own descriptor")
+	}
+
+	// A FILE REMOVED UNDER ITS LOOP IS STILL TOLD BY THE IDENTITY ITS RECORD KEPT, and its loop let
+	// go; a record without one, an earlier billet's, has nothing to tell it by, and is could-not-tell.
+	for _, recorded := range []bool{true, false} {
+		h, host, s := scratchHarness(t)
+
+		if err := h.p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
+			t.Fatal(err)
+		}
+
+		if s.FileIno == 0 {
+			t.Fatal("the scratch's record kept no identity of its file")
+		}
+
+		if !recorded {
+			s.FileDev, s.FileIno = 0, 0
+		}
+
+		host.mu.Lock()
+		host.deleted = true
+		host.mu.Unlock()
+
+		if err := os.Remove(s.File); err != nil {
+			t.Fatal(err)
+		}
+
+		err := h.p.removeScratch(t.Context(), s)
+		detached := host.index(losetupBinary, "--detach", "/dev/loop7") >= 0
+
+		switch {
+		case recorded && (err != nil || !detached):
+			t.Errorf("a loop over a removed file its record names: %v, detached %t; want it let go", err, detached)
+		case !recorded && (err == nil || detached):
+			t.Errorf("a loop over a removed file no record names: %v, detached %t; want could-not-tell", err, detached)
+		}
+	}
+}
+
+// A SCRATCH'S RECORD IS READ WITH ITS FILE'S IDENTITY AND WITHOUT IT (#1845): an earlier billet's
+// record names none, and its file is then read for it; the identity is written into the jail
+// before any loop device is attached to the file.
+func TestAScratchsRecordIsReadWithItsIdentityOrWithout(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{
+		`{"file":"/var/lib/billet/node/scratch/a.img","mapper":"billet-scratch-a"}`,
+		`{"file":"/var/lib/billet/node/scratch/a.img","mapper":"billet-scratch-a","file_dev":66305,"file_ino":15508419}`,
+	} {
+		var s scratchRecord
+		if err := json.Unmarshal([]byte(raw), &s); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+
+		back, err := json.Marshal(s)
+		if err != nil || string(back) != raw {
+			t.Errorf("%s read back as %s, %v", raw, back, err)
+		}
+	}
+
+	h, host, s := scratchHarness(t)
+
+	var attachedAt int
+	if err := h.p.makeScratch(t.Context(), s, 64<<20, func(made scratchRecord) error {
+		attachedAt = host.index(losetupBinary, "--find", "--show", made.File)
+		s = made
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if attachedAt >= 0 {
+		t.Error("a loop device was attached to the scratch's file before its identity was recorded")
+	}
+
+	info, err := os.Stat(s.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if dev, ino, _ := loopdev.FileOf(info); s.FileDev != dev || s.FileIno != ino {
+		t.Errorf("the record names %d:%d, the file is %d:%d", s.FileDev, s.FileIno, dev, ino)
+	}
+}
+
+// AN EARLIER ATTEMPT'S RECORD LENDS ITS FILE'S IDENTITY TO THE NEXT (#1845): a retry's record of
+// the same file keeps what the earlier one recorded, so a loop over a file removed under it is
+// still told by it; a record of another file, or one without, lends nothing.
+func TestAScratchsRecordKeepsAnEarlierAttemptsIdentity(t *testing.T) {
+	t.Parallel()
+
+	fresh := scratchRecord{File: "/var/lib/billet/node/scratch/a.img", Mapper: "billet-scratch-a"}
+	prior := fresh
+	prior.FileDev, prior.FileIno = 66305, 15508419
+
+	if got := fresh.withIdentityOf(&prior); got.FileDev != 66305 || got.FileIno != 15508419 {
+		t.Errorf("a retry of the same file kept %d:%d, want the earlier record's", got.FileDev, got.FileIno)
+	}
+
+	other := prior
+	other.File = "/var/lib/billet/node/scratch/b.img"
+
+	for name, p := range map[string]*scratchRecord{"none": nil, "another file's": &other, "one without": &fresh} {
+		if got := fresh.withIdentityOf(p); got.FileIno != 0 {
+			t.Errorf("a record lent by %s gave %d:%d", name, got.FileDev, got.FileIno)
+		}
 	}
 }

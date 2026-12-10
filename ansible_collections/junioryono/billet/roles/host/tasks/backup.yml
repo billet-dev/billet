@@ -29,6 +29,82 @@
   notify: Reload systemd
   when: billet_server_should_run
 
+# THE SCHEDULE AS ITS OWN DROP-IN, so the unit stays the package's (unit-parity holds the
+# two equal). Each value is asked of systemd-analyze on the host first, so a schedule
+# systemd would read as no schedule, or refuse at its reload, is refused here instead.
+- name: Refuse a deployment backup schedule that is not one line
+  ansible.builtin.assert:
+    that:
+      - billet_backup_on_calendar is string
+      - billet_backup_on_calendar | trim | length > 0
+      - billet_backup_on_calendar.splitlines() | length == 1
+      - billet_backup_randomized_delay is string
+      - billet_backup_randomized_delay | trim | length > 0
+      - billet_backup_randomized_delay.splitlines() | length == 1
+    fail_msg: >-
+      billet_backup_on_calendar and billet_backup_randomized_delay are each one line,
+      a systemd calendar expression and a time span (for example
+      "*-*-* 02:00:00 UTC" and "2h").
+  when: billet_server_should_run
+
+- name: Ask systemd whether the deployment backup's schedule is a calendar expression
+  ansible.builtin.command:
+    argv:
+      - systemd-analyze
+      - calendar
+      - "{{ billet_backup_on_calendar }}"
+  register: billet_backup_calendar_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: billet_server_should_run
+
+- name: Ask systemd whether the deployment backup's delay is a time span
+  ansible.builtin.command:
+    argv:
+      - systemd-analyze
+      - timespan
+      - "{{ billet_backup_randomized_delay }}"
+  register: billet_backup_delay_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: billet_server_should_run
+
+- name: Refuse a deployment backup schedule systemd does not read
+  ansible.builtin.assert:
+    that:
+      - billet_backup_calendar_check.rc == 0
+      - billet_backup_delay_check.rc == 0
+    fail_msg: >-
+      systemd-analyze does not read billet_backup_on_calendar
+      ({{ billet_backup_on_calendar }}: {{ billet_backup_calendar_check.stderr | default('') | trim }})
+      or billet_backup_randomized_delay
+      ({{ billet_backup_randomized_delay }}: {{ billet_backup_delay_check.stderr | default('') | trim }}).
+  when: billet_server_should_run
+
+- name: Make the deployment backup timer's drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/billet-backup.timer.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when: billet_server_should_run
+
+- name: Install the deployment backup timer's schedule
+  ansible.builtin.template:
+    src: billet-backup.timer.schedule.conf.j2
+    dest: /etc/systemd/system/billet-backup.timer.d/schedule.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: billet_backup_schedule
+  become: true
+  notify: Reload systemd
+  when: billet_server_should_run
+
 - name: Apply deployment backup unit changes
   ansible.builtin.meta: flush_handlers
 
@@ -105,6 +181,19 @@
     - not ansible_check_mode
   notify: billet unit files changed
 
+# A CHANGED SCHEDULE TAKES EFFECT NOW: the timer is started again on it, as the node
+# backup's is (#1696), never left to what a reload does to a timer already armed.
+- name: Start the deployment backup timer again on its changed schedule
+  ansible.builtin.systemd_service:
+    name: billet-backup.timer
+    state: restarted
+  become: true
+  when:
+    - billet_server_should_run
+    - billet_backup_timer | bool
+    - not ansible_check_mode
+    - billet_backup_schedule.changed | default(false)
+
 - name: Inspect the deployment backup timer on a host whose server may not run
   ansible.builtin.stat:
     path: /etc/systemd/system/billet-backup.timer
@@ -131,6 +220,7 @@
   loop:
     - billet-backup.timer
     - billet-backup.service
+    - billet-backup.timer.d/schedule.conf
   become: true
   notify: Reload systemd
   when: not billet_server_should_run

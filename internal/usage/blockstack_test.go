@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/junioryono/billet/internal/loopdev"
 )
 
 // blockDevice lays a whole block device out as sysfs does: its directory with its
@@ -44,6 +47,27 @@ func (tr tree) deviceAt(dev, name, dir string) {
 			tr.t.Fatal(err)
 		}
 	}
+}
+
+// loopStatus is a loop's backing device as the kernel's status answers it: the
+// device-mapper device its backing_file names, in either form the kernel prints
+// (`/dev/dm-<n>`, or `/dm-<n>` once the namespace that attached it ended), any other
+// backing a regular file (no device of its own), and no backing_file a loop bound to
+// nothing.
+func (tr tree) loopStatus(loop string) (string, bool, error) {
+	raw, err := os.ReadFile(filepath.Join(tr.root, "sys", "devices", "virtual", "block", loop, "loop", "backing_file"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	n, ok := strings.CutPrefix(filepath.Base(strings.TrimSuffix(string(raw), "\n")), "dm-")
+	if !ok || n == "" || strings.Trim(n, "0123456789") != "" {
+		return loopdev.NoBacking, true, nil
+	}
+
+	return "252:" + n, true, nil
 }
 
 // slave records that upper is made of lower, as a dm or md device's slaves/ does.
@@ -124,7 +148,7 @@ func TestAWriteIsCountedOnceAtTheTopOfItsStack(t *testing.T) {
 
 	for _, loop := range []bool{false, true} {
 		tr, target, backing := ubuntu01Stack(t, loop)
-		s := Reader{Root: tr.root, LoopBacking: backing}.Read(target)
+		s := Reader{Root: tr.root, LoopBacking: backing, LoopStatus: tr.loopStatus}.Read(target)
 		wantWritten := int64(thinVolumeWritten + hostRootWritten + cephWritten)
 		wantRead := int64(4194304 + 1048576)
 		if !s.IOOK || s.DiskWrite != wantWritten || s.DiskRead != wantRead {
@@ -152,7 +176,7 @@ func TestAStackWhoseTopLeftCountsTheLayerBelowOnce(t *testing.T) {
 	}
 	tr.write(refCgroup+"/io.stat", strings.Join(kept, ""))
 
-	s := Reader{Root: tr.root, LoopBacking: backing}.Read(target)
+	s := Reader{Root: tr.root, LoopBacking: backing, LoopStatus: tr.loopStatus}.Read(target)
 	if want := int64(thinVolumeWritten + hostRootWritten + cephWritten); !s.IOOK || s.DiskWrite != want {
 		t.Errorf("written %d (ok %v) with the volume gone from io.stat; want %d", s.DiskWrite, s.IOOK, want)
 	}
@@ -166,8 +190,10 @@ func TestAStackThatCannotBeReadMeasuresNoIO(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		spoil func(tr tree)
-		// backing, where set, answers a loop's backing in the fixture's place.
+		// backing, where set, answers a loop's backing file in the fixture's place,
+		// and status its status.
 		backing func(string) (string, error)
+		status  func(string) (string, bool, error)
 	}{
 		{name: "a listed device gone from sysfs", spoil: func(tr tree) { tr.remove("/sys/dev/block/252:9") }},
 		{name: "a slave gone from sysfs", spoil: func(tr tree) { tr.remove("/sys/class/block/dm-2") }},
@@ -180,15 +206,38 @@ func TestAStackThatCannotBeReadMeasuresNoIO(t *testing.T) {
 		{
 			name: "a loop whose backing file was deleted",
 			spoil: func(tr tree) {
-				tr.write("/sys/devices/virtual/block/loop3/loop/backing_file", "/dev/dm-9 (deleted)\n")
+				tr.write("/sys/devices/virtual/block/loop3/loop/backing_file", "/var/lib/billet/root.img (deleted)\n")
 			},
 			// ANY PATH ANSWERED, so only the refusal of a deleted file can refuse it.
 			backing: func(string) (string, error) { return "252:9", nil },
 		},
 		{
-			name:    "a loop whose backing file cannot be read",
-			spoil:   func(tree) {},
+			name: "a loop whose backing file cannot be read",
+			spoil: func(tr tree) {
+				tr.write("/sys/devices/virtual/block/loop3/loop/backing_file", "/var/lib/billet/root.img\n")
+			},
 			backing: func(string) (string, error) { return "", errors.New("fixture: stat failed") },
+		},
+		// THE KERNEL'S STATUS IS WHAT NAMES A LOOP'S BACKING (#1837): one it cannot
+		// answer, or answers for a loop being torn down, is could-not-tell.
+		{
+			name:   "a loop whose status cannot be read",
+			spoil:  func(tree) {},
+			status: func(string) (string, bool, error) { return "", false, errors.New("fixture: ioctl failed") },
+		},
+		// A LOOP TORN DOWN WITH BYTES ON IT, by a reader that remembers nothing.
+		{
+			name:  "a loop being torn down",
+			spoil: func(tree) {},
+			status: func(string) (string, bool, error) {
+				return "", false, fmt.Errorf("%w: open loop3: no such device or address", loopdev.ErrSettling)
+			},
+		},
+		// NOT A DEVICE NUMBER, though sysfs would resolve it to the thin volume's.
+		{
+			name:   "a loop whose backing device is not MAJ:MIN",
+			spoil:  func(tree) {},
+			status: func(string) (string, bool, error) { return "../block/252:9", true, nil },
 		},
 		// A BUFFERED LOOP'S WRITES ARE DIRTY in its backing's cache too, which
 		// file_dirty would count beside the loop's own line.
@@ -215,7 +264,11 @@ func TestAStackThatCannotBeReadMeasuresNoIO(t *testing.T) {
 		if c.backing != nil {
 			backing = c.backing
 		}
-		if s := (Reader{Root: tr.root, LoopBacking: backing}).Read(target); s.IOOK || s.DiskWrite != 0 {
+		status := tr.loopStatus
+		if c.status != nil {
+			status = c.status
+		}
+		if s := (Reader{Root: tr.root, LoopBacking: backing, LoopStatus: status}).Read(target); s.IOOK || s.DiskWrite != 0 {
 			t.Errorf("%s: written %d (ok %v); want io unmeasured", c.name, s.DiskWrite, s.IOOK)
 		}
 	}
@@ -244,7 +297,7 @@ func TestALoopsBackingIsBeneathIt(t *testing.T) {
 
 		var asked string
 		backing := func(path string) (string, error) { asked = path; return c.backing, nil }
-		s := Reader{Root: tr.root, LoopBacking: backing}.Read(Target{CgroupDir: refCgroup})
+		s := Reader{Root: tr.root, LoopBacking: backing, LoopStatus: tr.loopStatus}.Read(Target{CgroupDir: refCgroup})
 		if !s.IOOK || s.DiskWrite != c.want || asked != "/var/lib/billet/a file" {
 			t.Errorf("%s: written %d (ok %v), backing asked of %q; want %d, asked of the backing file", c.name,
 				s.DiskWrite, s.IOOK, asked, c.want)
@@ -289,7 +342,7 @@ func TestAnEdgeThatGoesLeavesItsLowerDeviceBelow(t *testing.T) {
 	} {
 		tr, target, backing := ubuntu01Stack(t, true)
 		target.stack = &stackMemory{}
-		r := Reader{Root: tr.root, LoopBacking: backing}
+		r := Reader{Root: tr.root, LoopBacking: backing, LoopStatus: tr.loopStatus}
 		want := int64(thinVolumeWritten + hostRootWritten + cephWritten)
 		if s := r.Read(target); !s.IOOK || s.DiskWrite != want {
 			t.Fatalf("%s: before, written %d (ok %v); want %d", name, s.DiskWrite, s.IOOK, want)
@@ -464,7 +517,7 @@ func TestADeviceThatAppearsMidSampleIsWalked(t *testing.T) {
 		// A DEVICE SYSFS DOES NOT KNOW, from the second read on.
 		return append(append([]byte{}, base...), "252:77 rbytes=0 wbytes=4096 rios=0 wios=1 dbytes=0 dios=0\n"...), nil
 	}
-	s := Reader{Root: tr.root, LoopBacking: backing, ReadFile: readFile}.Read(target)
+	s := Reader{Root: tr.root, LoopBacking: backing, LoopStatus: tr.loopStatus, ReadFile: readFile}.Read(target)
 	if s.IOOK || reads < 2 {
 		t.Errorf("written %d (ok %v) over %d reads of io.stat; want io unmeasured", s.DiskWrite, s.IOOK, reads)
 	}
@@ -480,5 +533,66 @@ func TestAStackIsNoPartOfTheCompute(t *testing.T) {
 	remembering.stack = &stackMemory{below: map[string]bool{"252:2": true}}
 	if !(Checkpoint{Target: target}).sameCompute(remembering) {
 		t.Error("a target carrying its job's stack memory was taken for another compute")
+	}
+}
+
+// A LOOP OVER A BLOCK DEVICE IS COUNTED BY ITS BACKING DEVICE, WHATEVER PATH THE
+// KERNEL PRINTS FOR IT (#1719, #1837): one a node process attached reads `/dm-<n>`
+// once that process's mount namespace ended, which names no file here, and is still
+// the thin volume's loop, counted once at its top; its path is never followed.
+func TestALoopIsCountedByItsBackingDeviceWhateverItsPathReads(t *testing.T) {
+	t.Parallel()
+
+	tr, target, _ := ubuntu01Stack(t, true)
+	tr.write("/sys/devices/virtual/block/loop3/loop/backing_file", "/dm-9\n")
+
+	var asked []string
+	backing := func(path string) (string, error) {
+		asked = append(asked, path)
+
+		return "", errors.New("fixture: no such file")
+	}
+	s := Reader{Root: tr.root, LoopBacking: backing, LoopStatus: tr.loopStatus}.Read(target)
+	if want := int64(thinVolumeWritten + hostRootWritten + cephWritten); !s.IOOK || s.DiskWrite != want || len(asked) != 0 {
+		t.Errorf("written %d (ok %v), its path followed %q; want %d, by its device alone", s.DiskWrite, s.IOOK,
+			asked, want)
+	}
+}
+
+// A LOOP'S STATUS SAYS WHETHER IT IS DETACHED, AND AN UNREAD ONE IS NEVER THAT
+// (#1837): a loop with nothing on it that the kernel says is bound to nothing, or
+// is tearing down, is detached, its lower device left a top, while one whose status
+// cannot be read is could-not-tell, never a detached loop.
+func TestALoopsStatusSaysWhetherItIsDetached(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name   string
+		status func(string) (string, bool, error)
+		ok     bool
+	}{
+		{"bound to nothing", func(string) (string, bool, error) { return "", false, nil }, true},
+		{"unread", func(string) (string, bool, error) { return "", false, errors.New("fixture: ioctl failed") }, false},
+		{"being torn down", func(string) (string, bool, error) {
+			return "", false, fmt.Errorf("%w: open loop3", loopdev.ErrSettling)
+		}, true},
+	} {
+		tr, target, backing := ubuntu01Stack(t, true)
+		raw, err := os.ReadFile(filepath.Join(tr.root, refCgroup, "io.stat"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.write(refCgroup+"/io.stat", strings.Replace(string(raw),
+			"7:3 rbytes=4194304 wbytes=9145487360 rios=16 wios=8000 dbytes=0 dios=0",
+			"7:3 rbytes=0 wbytes=0 rios=0 wios=0 dbytes=0 dios=0", 1))
+
+		s := Reader{Root: tr.root, LoopBacking: backing, LoopStatus: c.status}.Read(target)
+		want := int64(thinVolumeWritten + hostRootWritten + cephWritten)
+		switch {
+		case c.ok && (!s.IOOK || s.DiskWrite != want):
+			t.Errorf("a loop %s: written %d (ok %v); want %d, the loop detached", c.name, s.DiskWrite, s.IOOK, want)
+		case !c.ok && s.IOOK:
+			t.Errorf("a loop %s: written %d (ok %v); want io unmeasured", c.name, s.DiskWrite, s.IOOK)
+		}
 	}
 }

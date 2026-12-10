@@ -598,6 +598,33 @@
           is intended and this list needs updating with it, or one of the two provisioning paths
           has drifted from the other.
 
+    # THE DEPLOYMENT BACKUP'S SCHEDULE IS A DROP-IN BESIDE THE PACKAGE'S TIMER: rendered
+    # from the role's own defaults it says the packaged unit's OnCalendar= and
+    # RandomizedDelaySec=, after an empty OnCalendar= that clears the unit's, so a host left
+    # at the defaults runs when a packaged host does; rendered from other values it says
+    # those instead, once each (#1776).
+    - name: The deployment backup's schedule drop-in is the package's schedule by default
+      vars:
+        billet_gate_backup_defaults: "{{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/defaults/main.yml') | from_yaml }}"
+        billet_gate_backup_default_schedule: "{{ lookup('ansible.builtin.template', billet_role_templates + '/billet-backup.timer.schedule.conf.j2',
+          template_vars={'billet_backup_on_calendar': billet_gate_backup_defaults.billet_backup_on_calendar,
+                         'billet_backup_randomized_delay': billet_gate_backup_defaults.billet_backup_randomized_delay}) }}"
+        billet_gate_backup_moved_schedule: "{{ lookup('ansible.builtin.template', billet_role_templates + '/billet-backup.timer.schedule.conf.j2',
+          template_vars={'billet_backup_on_calendar': '*-*-* 02:00:00 UTC', 'billet_backup_randomized_delay': '2h'}) }}"
+      ansible.builtin.assert:
+        that:
+          - billet_gate_backup_default_schedule | regex_findall('(?m)^OnCalendar=(.*)$') ==
+            [''] + (packaged_scheduled['billet-backup.timer'] | regex_findall('(?m)^OnCalendar=(.*)$'))
+          - billet_gate_backup_default_schedule | regex_findall('(?m)^RandomizedDelaySec=(.*)$') ==
+            packaged_scheduled['billet-backup.timer'] | regex_findall('(?m)^RandomizedDelaySec=(.*)$')
+          - billet_gate_backup_moved_schedule | regex_findall('(?m)^OnCalendar=(.*)$') == ['', '*-*-* 02:00:00 UTC']
+          - billet_gate_backup_moved_schedule | regex_findall('(?m)^RandomizedDelaySec=(.*)$') == ['2h']
+          - billet_gate_backup_default_schedule | regex_findall('(?m)^\[(.*)\]$') == ['Timer']
+        fail_msg: >-
+          The deployment backup's schedule drop-in must say the packaged billet-backup.timer's
+          OnCalendar= and RandomizedDelaySec= from the role's defaults, clearing the unit's own
+          OnCalendar= first, and the values it is given otherwise.
+
     # THE NODE BACKUP'S SLOTS ONLY ON A BILLET THAT TAKES --unless-newer-than (#1696): the
     # role renders them as the package ships them when the installed billet answers for the
     # flag (the default above), and otherwise the one-slot units an older billet ran on,

@@ -842,13 +842,18 @@ func (p *Provider) placeResume(ctx context.Context, j jail, res *resources, src 
 		return err
 	}
 
+	s = s.withIdentityOf(res.ResumeScratch)
 	res.ResumeScratch = &s
 
 	if err := p.writeResources(j, *res); err != nil {
 		return err
 	}
 
-	if err := p.makeScratch(ctx, s, scratchSize(src.rec.Host.Memory)); err != nil {
+	if err := p.makeScratch(ctx, s, scratchSize(src.rec.Host.Memory), func(made scratchRecord) error {
+		s, res.ResumeScratch = made, &made
+
+		return p.writeResources(j, *res)
+	}); err != nil {
 		return err
 	}
 

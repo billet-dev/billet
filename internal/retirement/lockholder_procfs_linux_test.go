@@ -140,3 +140,46 @@ func TestAProcReadSaysWhetherItWasCut(t *testing.T) {
 		}
 	}
 }
+
+// A BACKUP IS TOLD BY ITS OWN COMMAND LINE, AND ANY DOUBT IS NO BACKUP (#1776): only a lock
+// every listed locker of is a billet running `local backup` is one a converge waits out
+// longer. Another billet, another program, an unread command line, a table read cut
+// short and a lock nobody is listed as holding are all the ordinary wait's.
+func TestOnlyALockHeldByABackupIsABackups(t *testing.T) {
+	const key = "103:01:101574"
+
+	backup := proc{exe: "/usr/bin/billet", cmdline: []byte("/usr/bin/billet\x00local\x00backup\x00--config\x00/etc/billet/billet.yaml\x00")}
+	procs := map[int]proc{
+		10: backup,
+		11: {exe: "/usr/bin/billet", cmdline: []byte("/usr/bin/billet\x00local\x00restore\x00")},
+		12: {exe: "/usr/bin/flock", cmdline: []byte("flock\x00local\x00backup\x00")},
+		13: {exe: "/usr/bin/billet"},
+		14: {exe: "/usr/bin/billet", cmdline: []byte("/usr/bin/billet\x00local\x00")},
+		15: backup,
+	}
+	read := func(pid int) proc { return procs[pid] }
+	line := func(n, pid int) string {
+		return strconv.Itoa(n) + ": FLOCK  ADVISORY  WRITE " + strconv.Itoa(pid) + " " + key + " 0 EOF"
+	}
+
+	for _, c := range []struct {
+		name  string
+		locks string
+		cut   bool
+		want  bool
+	}{
+		{"a backup alone", line(1, 10), false, true},
+		{"two backups", line(1, 10) + "\n" + line(2, 15), false, true},
+		{"a backup and a restore", line(1, 10) + "\n" + line(2, 11), false, false},
+		{"another billet", line(1, 11), false, false},
+		{"another program with a backup's words", line(1, 12), false, false},
+		{"a billet whose command line was not read", line(1, 13), false, false},
+		{"a billet with no verb", line(1, 14), false, false},
+		{"a table read cut short", line(1, 10), true, false},
+		{"nobody listed", "", false, false},
+	} {
+		if got := lockedByBackups(c.locks, c.cut, key, read); got != c.want {
+			t.Errorf("%s: a backup's is %v, want %v", c.name, got, c.want)
+		}
+	}
+}

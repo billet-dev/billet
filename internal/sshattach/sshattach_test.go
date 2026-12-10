@@ -1385,7 +1385,9 @@ func TestTheBoundsHold(t *testing.T) {
 		t.Errorf("a second terminal in a VM bound to one: %v", err)
 	}
 
-	whole := startGateway(t, []string{line}, func(c *Config) { c.MaxSessions = 1 })
+	// A REFUSAL HELD A MINUTE, so a run stalled between the dial and the session's open on a loaded
+	// machine still hears it, rather than racing the close.
+	whole := startGateway(t, []string{line}, func(c *Config) { c.MaxSessions, c.refusal = 1, time.Minute })
 
 	held, err := dial(t, whole.addr, testLease, signer)
 	if err != nil {
@@ -1395,14 +1397,114 @@ func TestTheBoundsHold(t *testing.T) {
 
 	terminal(t, held, 24, 80)
 
-	if more, err := dial(t, whole.addr, testLease, signer); err == nil {
-		_, serr := more.NewSession()
-		more.Close()
-
-		if serr == nil {
-			t.Error("a gateway bound to one connection opened a second terminal")
-		}
+	// HELD OPEN FOR ITS REFUSAL, which its client hears: a connection closed at once told it
+	// nothing, and its session's open could wait for good on the library (run 48435699864).
+	more, err := dial(t, whole.addr, testLease, signer)
+	if err != nil {
+		t.Fatalf("a connection past the gateway's bound was not let finish its handshake: %v", err)
 	}
+	defer more.Close()
+
+	// BOUNDED, so a session's open that never returns fails here in seconds rather than the job.
+	opened := make(chan error, 1)
+
+	go func() {
+		_, err := more.NewSession()
+		opened <- err
+	}()
+
+	select {
+	case err := <-opened:
+		if err == nil || !strings.Contains(err.Error(), "as many terminals as it may") {
+			t.Errorf("a second connection to a gateway bound to one opened a terminal, or was not told why: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("a session's open on a connection past the gateway's bound never returned")
+	}
+}
+
+// A CONNECTION THAT IS NEVER SERVED IS CLOSED AT ITS BOUND: held open to hear its refusal, never
+// longer, so a client that opens nothing holds nothing of the gateway's past it.
+func TestARefusedConnectionIsClosedAtItsBound(t *testing.T) {
+	t.Parallel()
+
+	signer, line := newKey(t)
+
+	// A HANDSHAKE BOUNDED AT A MINUTE, so the only deadline that can close the refused connection
+	// within the wait below is its refusal's.
+	g := startGateway(t, []string{line}, func(c *Config) {
+		c.MaxSessions, c.refusal, c.HandshakeTimeout = 1, 300*time.Millisecond, time.Minute
+	})
+
+	held, err := dial(t, g.addr, testLease, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	terminal(t, held, 24, 80)
+
+	refused, err := dial(t, g.addr, testLease, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer refused.Close()
+
+	ended := make(chan error, 1)
+
+	go func() { ended <- refused.Wait() }()
+
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a refused connection that opened nothing was still open five seconds on, past its bound")
+	}
+}
+
+// A CONNECTION HELD FOR ITS REFUSAL KEEPS ITS HANDSHAKE'S SLOT: one source bound to one handshake
+// cannot finish a second while the first is held for its refusal, and can once it has closed, so
+// no client holds more refused connections than it could hold handshakes.
+func TestARefusedConnectionKeepsItsHandshakesSlot(t *testing.T) {
+	t.Parallel()
+
+	signer, line := newKey(t)
+
+	g := startGateway(t, []string{line}, func(c *Config) {
+		c.MaxSessions, c.MaxPerSource, c.refusal, c.HandshakeTimeout = 1, 1, time.Minute, time.Minute
+	})
+
+	held, err := dial(t, g.addr, testLease, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	terminal(t, held, 24, 80)
+
+	refused, err := dial(t, g.addr, testLease, signer)
+	if err != nil {
+		t.Fatalf("a connection past the gateway's bound was not let finish its handshake: %v", err)
+	}
+
+	if g.server.inHandshake() != 1 {
+		t.Errorf("a connection held for its refusal holds %d handshake slots, want its own", g.server.inHandshake())
+	}
+
+	if second, err := dial(t, g.addr, testLease, signer); err == nil {
+		second.Close()
+		t.Error("a source bound to one handshake finished another while its refused connection was held")
+	}
+
+	refused.Close()
+
+	waitFor(t, "the refused connection's slot to come back", func() bool { return g.server.inHandshake() == 0 })
+
+	again, err := dial(t, g.addr, testLease, signer)
+	if err != nil {
+		t.Fatalf("the slot came back and the next connection was still refused: %v", err)
+	}
+
+	again.Close()
 }
 
 // ONE ADDRESS HOLDS NO MORE HANDSHAKES THAN ITS BOUND: a connection past it is closed at

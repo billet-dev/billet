@@ -210,7 +210,7 @@ func TestAnEarlierEnginesLeftoversAreReclaimed(t *testing.T) {
 	e := NewEngine(Config{State: state})
 	e.stateOwner = uint32(os.Getuid())
 
-	if err := e.reclaim(); err != nil {
+	if err := e.reclaim(t.Context()); err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
 
@@ -513,7 +513,7 @@ func TestAProfileKeptAfterAFailedSaveIsPackedWhenAskedAgain(t *testing.T) {
 		t.Errorf("a stop of another launch: %v, want ErrNotRunning", err)
 	}
 
-	if err := e.sweep(); err != nil {
+	if err := e.sweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
