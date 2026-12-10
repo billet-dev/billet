@@ -121,6 +121,8 @@ type Config struct {
 	// notice is noticeWait but in a test, whose client may answer slower on a loaded
 	// machine than a second allows.
 	notice time.Duration
+	// refusal is refusalWait but in a test.
+	refusal time.Duration
 }
 
 // Defaults for a Config field left zero.
@@ -136,6 +138,10 @@ const (
 	// noticeWait bounds telling a terminal it is no longer admitted: a client that has
 	// stopped reading must not keep the terminal open by never taking the line.
 	noticeWait = time.Second
+	// refusalWait bounds how long a connection that is never served is held open, refusing what
+	// its client opens, before it is closed: long enough for a client that opens its session at
+	// once to hear why, and no longer, since it holds an authenticated client's connection.
+	refusalWait = 5 * time.Second
 	// acceptBackoffMax bounds the pause after a failed accept, as net/http's.
 	acceptBackoffMax = time.Second
 	// maxAuthTries bounds the keys one connection may offer.
@@ -210,6 +216,7 @@ func New(cfg Config) (*Server, error) {
 	cfg.keyExchange = positiveOr(cfg.keyExchange, keyExchangeTimeout)
 	cfg.joinWait = positiveOr(cfg.joinWait, joinTimeout)
 	cfg.notice = positiveOr(cfg.notice, noticeWait)
+	cfg.refusal = positiveOr(cfg.refusal, refusalWait)
 
 	if cfg.read == nil {
 		cfg.read = func(string) {}
@@ -660,7 +667,7 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn, source string) {
 	if !IsLease(id.lease) || id.login == "" || id.key == "" || id.lease != sconn.User() {
 		s.cfg.Log.Error("an SSH connection authenticated without the identity its key was admitted with; closed",
 			"remote", remote)
-		s.refuseChannels(channels, &wg, rejections, ssh.Prohibited, "this connection is closing")
+		s.refuseConnection(conn, sconn, channels, &wg, rejections, ssh.Prohibited, "this connection is closing")
 
 		return
 	}
@@ -668,7 +675,7 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn, source string) {
 	if !s.reserve() {
 		s.cfg.Log.Info("an SSH connection to the gateway was turned away: the gateway holds as many as it may",
 			"lease", id.lease, "login", id.login, "remote", remote)
-		s.refuseChannels(channels, &wg, rejections, ssh.ResourceShortage,
+		s.refuseConnection(conn, sconn, channels, &wg, rejections, ssh.ResourceShortage,
 			"this gateway holds as many terminals as it may")
 
 		return
@@ -720,6 +727,29 @@ func (w *owedWriter[T]) owe(v T) {
 
 // close says nothing more is owed.
 func (w *owedWriter[T]) close() { close(w.owed) }
+
+// refuseConnection refuses every channel a connection that is never served opens, saying why,
+// and returns once its client has gone or refusalWait has passed, whichever is first; the
+// caller then closes it.
+//
+// HELD OPEN FOR THE REFUSAL, NOT CLOSED AT ONCE: a connection closed straight after its
+// handshake told its client nothing, and an x/crypto/ssh client opening a session while the
+// close arrived could wait for good, its channel registered after the library had dropped every
+// channel the connection held (v0.57.0's mux.openChannel; a gateway test hung CI's job on it,
+// run 48435699864, 2026-12-10). A client that opens its session at once hears the refusal; one
+// that never does is closed at the bound, as a connection that is only ever refused.
+func (s *Server) refuseConnection(conn net.Conn, sconn *ssh.ServerConn, channels <-chan ssh.NewChannel,
+	wg *sync.WaitGroup, rejections *owedWriter[rejection], reason ssh.RejectionReason, message string,
+) {
+	s.refuseChannels(channels, wg, rejections, reason, message)
+
+	if err := conn.SetDeadline(time.Now().Add(s.cfg.refusal)); err != nil {
+		return
+	}
+
+	//nolint:errcheck // how the connection ended says nothing here: the caller closes it whatever it says
+	sconn.Wait()
+}
 
 // refuseChannels takes over the connection's channels, refusing each until they end.
 func (s *Server) refuseChannels(channels <-chan ssh.NewChannel, wg *sync.WaitGroup,
