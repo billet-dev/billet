@@ -86,8 +86,11 @@ func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
 
 	transcript.MarkFailed()
 	transcript.Step("docker compose logs")
-	// MORE THAN THE STEP SAID, so words the mark shared with what follows it would be written over.
-	_, _ = fmt.Fprint(&transcript, strings.Repeat("a diagnosis line\n", 3*MaxStepSaidLines))
+	// MORE THAN THE STEP SAID, A LINE A WRITE, so words the mark shared with what follows it would be
+	// written over in place.
+	for range 3 * MaxStepSaidLines {
+		_, _ = fmt.Fprint(&transcript, "a diagnosis line\n")
+	}
 
 	said := transcript.FailedSaid()
 	lines := strings.Split(strings.TrimSuffix(said, "\n"), "\n")
