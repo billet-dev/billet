@@ -68,6 +68,7 @@ func TestAnEBSS3StatusCountsGoExactlyAndStickyDisksAtMost(t *testing.T) {
 	for name, tc := range map[string]struct {
 		unnamed int
 		none    bool
+		noQuota bool
 		err     error
 		want    []string
 		never   []string
@@ -79,6 +80,8 @@ func TestAnEBSS3StatusCountsGoExactlyAndStickyDisksAtMost(t *testing.T) {
 		"unnamed": {unnamed: 2, want: []string{"at least 3.0 GiB", "2 Go cache key(s) of any kind have no readable name"}},
 		"only unnamed": {unnamed: 2, none: true, want: []string{"none named; 2 Go cache key(s) of any kind"},
 			never: []string{"GiB"}},
+		// A SITE WITH NO REPOSITORY'S QUOTA has no pull requests' caches to tell of.
+		"only unnamed, no quota": {unnamed: 2, none: true, noQuota: true, never: []string{"none named"}},
 		"unread": {err: errors.New("S3 refused the listing"), want: []string{"UNCHECKED: S3 refused the listing"},
 			never: []string{"GiB"}},
 	} {
@@ -87,6 +90,9 @@ func TestAnEBSS3StatusCountsGoExactlyAndStickyDisksAtMost(t *testing.T) {
 			f.unnamed, f.err = tc.unnamed, tc.err
 			if tc.none {
 				f.keys = nil
+			}
+			if tc.noQuota {
+				f.quotas = nil
 			}
 			openObjectRefs = func(_ *config.Config, owner string) (objectRefReader, error) {
 				if owner != namespace {
