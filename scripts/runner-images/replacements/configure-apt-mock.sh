@@ -6,9 +6,14 @@
 ##
 ##  BILLET'S COPY, derived from actions/runner-images' at e75633902841 (unchanged in
 ##  behaviour at 925185f01e3b, 2026-01-28). The one change: the wrapper it writes exits
-##  with the real tool's status. Upstream's always exits 0, so an apt-get that could not
-##  download a package (packages.microsoft.com timing out on 2026-12-07, run 47749223283)
-##  passed its step, and the next step failed on a command never installed (pwsh, 127).
+##  with the real tool's status when the tool could not download (Failed to fetch,
+##  Unable to fetch), and 0 otherwise, as upstream's does for everything. Upstream's
+##  passed an apt-get whose download of powershell from packages.microsoft.com timed out
+##  (2026-12-07, run 47749223283), and the next step failed on a pwsh never installed
+##  (127). Only that: a wrapper that kept every status failed the template's own
+##  install-ms-repos.sh, whose dist-upgrade runs before configure-apt.sh sets
+##  Assume-Yes and aborts at its prompt, which upstream's has always passed (v0.67.0,
+##  run 48489880978, 2026-12-10).
 ################################################################################
 
 prefix=/usr/local/bin
@@ -23,6 +28,10 @@ while [ \$i -le 30 ];do
   err=\$(mktemp)
   $real_tool "\$@" 2>\$err
   status=\$?
+  fetch_failed=false
+  if grep -q -e 'Failed to fetch' -e 'Unable to fetch' \$err;then
+    fetch_failed=true
+  fi
 
   # no errors, break the loop and continue normal flow
   test -f \$err || break
@@ -65,7 +74,9 @@ while [ \$i -le 30 ];do
   echo "...retry \$i"
   i=\$((i + 1))
 done
-exit \$status
+if [ \$fetch_failed = true ];then
+  exit \$status
+fi
 EOT
     chmod +x $prefix/$tool
 done
