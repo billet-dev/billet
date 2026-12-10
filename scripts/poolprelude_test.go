@@ -103,7 +103,7 @@ func preludeUpToItsBinary(t *testing.T) string {
 	if err != nil {
 		t.Skip("this test runs the prelude, which needs bash on PATH")
 	}
-	major, err := exec.Command(bash, "-c", "echo ${BASH_VERSINFO[0]}").Output()
+	major, err := exec.CommandContext(t.Context(), bash, "-c", "echo ${BASH_VERSINFO[0]}").Output()
 	if err != nil {
 		t.Fatalf("ask %s its version: %v", bash, err)
 	}
