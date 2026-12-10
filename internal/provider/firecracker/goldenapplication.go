@@ -139,9 +139,9 @@ func (p *Provider) dialBuildReceiver(ctx context.Context, j jail, res resources)
 // GoldenHold asks a golden build's guest where it is (#518): at its hold and claiming what
 // it built, not yet listening there, or unfit for a reason of the hold's closed set; with
 // every token its jail recorded. Anything else is an error, which the caller reads as
-// could-not-tell: a guest a failed capture left paused answers nothing, and so is never
-// captured again here. A guest a capture paused after it published is answered held, as
-// its jail records it claiming (#1434), so its capture asked again answers what it published.
+// could-not-tell. A guest its capture paused answers no hold, and is answered held, as its jail
+// records it claiming (#1434), so its capture asked again answers what it published or that it
+// can never be made.
 func (p *Provider) GoldenHold(ctx context.Context, id string) (provider.GoldenHold, error) {
 	// ONE BUDGET FOR THE LEASE'S LOCK AND BOTH ASKS, so the poll's bound is never outrun.
 	ctx, cancel := context.WithTimeout(ctx, 2*claimAttempt)
@@ -158,7 +158,7 @@ func (p *Provider) GoldenHold(ctx context.Context, id string) (provider.GoldenHo
 			return err
 		}
 
-		captured, err = p.pausedPublished(ctx, j, res)
+		captured, err = p.pausedCaptured(ctx, j, res)
 
 		return err
 	}); err != nil {
@@ -170,9 +170,10 @@ func (p *Provider) GoldenHold(ctx context.Context, id string) (provider.GoldenHo
 		tokens = append(tokens, provider.PushedToken{Fingerprint: t.Fingerprint, ExpiresAt: t.ExpiresAt})
 	}
 
-	// A GUEST ITS CAPTURE PAUSED AFTER IT PUBLISHED (#1434) answers no hold, and was held claiming
-	// what its jail records when it was captured: answered so, so the capture asked again is the
-	// one that answers what it published (replayCapture), rather than a poll that never reaches it.
+	// A GUEST ITS CAPTURE PAUSED (#1434) answers no hold, and was held claiming what its jail
+	// records when it was captured: answered so, so the capture asked again is reached, which
+	// answers what it published (replayCapture) or that it can never be made, rather than a poll
+	// that never reaches it.
 	if captured {
 		hold := provider.GoldenHold{State: provider.HoldHeld, TokenHeld: res.BuildTokenHeld, Tokens: tokens}
 		if res.Application != nil {

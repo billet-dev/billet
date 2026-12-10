@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 109
+	Version = 110
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1435,6 +1435,16 @@ const (
 	// a build that said none, and a node strips it for a plane below it, whose strict decoder
 	// would refuse the answer and so the golden's end. MinVersion does not move.
 	VersionBuildOutput = 109
+
+	// VersionCaptureUnwound is the version from which golden_capture's answer says a capture
+	// cannot be made of its build again (WorkspaceResult.CaptureUnwound, #1434): an earlier
+	// capture paused its guest and published nothing, so the guest answers no hold and holds what
+	// the pause froze. The plane fails the golden, and its builder is stopped on proof.
+	//
+	// REPORTED, NEVER REFUSED: a node below it says only an error, which a plane asks again as
+	// before, and a node strips it for a plane below it, whose strict decoder would refuse the
+	// answer. MinVersion does not move.
+	VersionCaptureUnwound = 110
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end

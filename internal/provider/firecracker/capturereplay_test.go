@@ -188,63 +188,90 @@ func TestACaptureOfANameAnotherPublishedPausesNothing(t *testing.T) {
 	}
 }
 
-// A GUEST ITS CAPTURE PAUSED AFTER IT PUBLISHED IS HELD, AND ONE WITH NOTHING PUBLISHED IS NOT
-// (#1434): the hold an application's build is polled through answers it held, so the capture
-// asked again is reached, without asking the guest; a guest whose capture failed after its
-// pause is never answered held, since nothing of it is published to answer.
-func TestAPausedBuildIsHeldOnlyOnceItsCapturePublished(t *testing.T) {
+// A GUEST ITS CAPTURE PAUSED IS HELD, WHAT THE CAPTURE PUBLISHED OR NOT (#1434): the hold an
+// application's build is polled through answers it held without asking the guest, so the capture
+// asked again is reached, which answers what it published or that it can never be made.
+func TestAPausedBuildIsHeldSoItsCaptureIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	for name, lost := range map[string]bool{"published": false, "nothing published": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			_, vmm := h.launchGolden(t)
+
+			h.disk.mu.Lock()
+			h.disk.snapshotLost = lost
+			h.disk.mu.Unlock()
+
+			if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); (err == nil) == lost {
+				t.Fatalf("Capture = %v with the snapshot's answer lost %v", err, lost)
+			}
+
+			if vmm.currentState() != statePaused {
+				t.Fatalf("the capture left its guest %s, want it paused", vmm.currentState())
+			}
+
+			quietOnceCaptured(h, vmm)
+
+			asked := asksSoFar(h)
+
+			if got, err := h.p.GoldenHold(t.Context(), theInstance); err != nil || got.State != provider.HoldHeld {
+				t.Fatalf("GoldenHold over a paused build = %+v, %v, want held", got, err)
+			}
+
+			if got := heldAsks(h, asked); len(got) != 0 {
+				t.Errorf("the hold of a paused build asked its guest %v", got)
+			}
+		})
+	}
+}
+
+// A CAPTURE ASKED AGAIN OF A GUEST ITS CAPTURE PAUSED, WITH NOTHING PUBLISHED, SAYS IT CAN NEVER BE
+// MADE, AT ONCE (#1434): the capture failed after its pause, so the guest answers no hold and holds
+// what the pause froze; asked again, it answers provider.ErrCaptureUnwound without asking the guest
+// or snapshotting it, rather than wait out the hold's bound on every pass. A guest no capture
+// paused is asked at its hold as before, and is never said unwound.
+func TestACaptureOfAGuestItsCapturePausedUnpublishedIsUnwound(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
 	_, vmm := h.launchGolden(t)
 
-	if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); err != nil {
-		t.Fatalf("Capture: %v", err)
+	h.disk.mu.Lock()
+	h.disk.snapshotLost = true
+	h.disk.mu.Unlock()
+
+	if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); err == nil {
+		t.Fatal("Capture succeeded though its snapshot's answer was lost")
 	}
 
 	quietOnceCaptured(h, vmm)
 
-	asked := asksSoFar(h)
+	asked, snapshots := asksSoFar(h), snapshotsAsked(vmm)
 
-	if got, err := h.p.GoldenHold(t.Context(), theInstance); err != nil || got.State != provider.HoldHeld {
-		t.Fatalf("GoldenHold over a published, paused build = %+v, %v, want held", got, err)
+	ctx, cancel := context.WithTimeout(t.Context(), replayWait)
+	defer cancel()
+
+	if _, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); !errors.Is(err, provider.ErrCaptureUnwound) {
+		t.Fatalf("a capture of a guest its capture paused with nothing published answered %v, want it unwound", err)
 	}
 
 	if got := heldAsks(h, asked); len(got) != 0 {
-		t.Errorf("the hold of a published, paused build asked its guest %v", got)
+		t.Errorf("the unwound capture asked its paused guest %v", got)
 	}
 
-	// NOTHING PUBLISHED: the snapshot's answer lost, so the capture failed after its pause.
-	lost := newHarness(t)
-	_, lostVMM := lost.launchGolden(t)
-
-	lost.disk.mu.Lock()
-	lost.disk.snapshotLost = true
-	lost.disk.mu.Unlock()
-
-	if _, err := lost.p.Capture(t.Context(), theInstance, "gold-1", theScope); err == nil {
-		t.Fatal("Capture succeeded though its snapshot's answer was lost")
+	if n := snapshotsAsked(vmm); n != snapshots {
+		t.Errorf("the unwound capture snapshotted its guest again (%d, from %d)", n, snapshots)
 	}
 
-	if lostVMM.currentState() != statePaused {
-		t.Fatalf("the failed capture left its guest %s, want it paused", lostVMM.currentState())
-	}
+	// NO CAPTURE PAUSED IT: a running guest is captured as ever, and never said unwound.
+	fresh := newHarness(t)
+	fresh.launchGolden(t)
 
-	quietOnceCaptured(lost, lostVMM)
-
-	lostAsked := asksSoFar(lost)
-
-	short, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-
-	if got, err := lost.p.GoldenHold(short, theInstance); err == nil {
-		t.Fatalf("a paused build with nothing published was answered %+v, want could-not-tell", got)
-	}
-
-	// IT FELL THROUGH TO ASKING ITS GUEST, which a paused one answers nothing, rather than
-	// failing earlier for another reason.
-	if got := heldAsks(lost, lostAsked); !slices.Contains(got, "unanswered while paused "+theInstance) {
-		t.Errorf("the hold of a paused build with nothing published asked %v, want its guest asked", got)
+	if _, err := fresh.p.Capture(t.Context(), theInstance, "gold-1", theScope); err != nil {
+		t.Errorf("a first capture of a running guest answered %v", err)
 	}
 }
 

@@ -126,6 +126,19 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		return err
 	}
 
+	// A CAPTURE THAT CAN NEVER BE MADE (#1434), only from a process whose pairing carries the word:
+	// an earlier capture paused the build's guest and published nothing, so no hold is ever
+	// answered and asking again changes nothing. The golden fails, and its builder is stopped on
+	// proof as any failed golden's is.
+	if res.Workspace != nil && res.Workspace.CaptureUnwound && target.Wire >= nodeapi.VersionCaptureUnwound {
+		c.log.Warn("a golden's capture paused its builder's guest and published nothing; the build fails",
+			"golden", g.ID, "builder", b.ID, "node", b.Node)
+
+		return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
+			"an earlier capture paused its builder's guest and published nothing, so it cannot be captured; "+
+				"build it again")
+	}
+
 	// EVIDENCE TRAVELS WITH A CAPTURE THAT PUBLISHED, durable or not yet: a restore
 	// can already find it, so the record is written either way.
 	if res.Workspace.Evidence == nil {

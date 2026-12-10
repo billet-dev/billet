@@ -1284,6 +1284,10 @@ type WorkspaceResult struct {
 	// refused or undone because its VMM was proved ended (provider.ErrSuspendVMMEnded, #1800);
 	// false is not proof of anything.
 	Ended bool `json:"ended,omitempty"`
+	// CaptureUnwound, from VersionCaptureUnwound, says a capture was refused because an earlier
+	// capture of the build paused its guest and published nothing (provider.ErrCaptureUnwound,
+	// #1434): its guest answers no hold, so no capture of it is ever made, and the golden fails.
+	CaptureUnwound bool `json:"capture_unwound,omitempty"`
 	// Evidence is a capture's, and Generation a suspend's.
 	Evidence *SnapshotEvidence `json:"evidence,omitempty"`
 	// GoldenComponents, from VersionGoldenComponents, is a capture's: the image components

@@ -31,7 +31,9 @@ const (
 // the way a node that runs workspaces would and recording what it was asked.
 type scriptedWire struct {
 	epoch int64
-	disks []nodeapi.GoldenDisk
+	// unwound answers every capture as one an earlier capture made impossible (#1434).
+	unwound bool
+	disks   []nodeapi.GoldenDisk
 	// unattempted answers every start as one nothing acted on.
 	unattempted bool
 	// loseResume loses every resume's answer after the node took it, and loseLaunch
@@ -340,6 +342,11 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			res.Workspace.Generation.Record = "sha256:" + body.GenerationKey.Reveal()
 		}
 	case nodeapi.CommandGoldenCapture:
+		if w.unwound {
+			return nodeapi.CommandResult{Error: "an earlier capture paused the build's guest and published nothing",
+				Workspace: &nodeapi.WorkspaceResult{CaptureUnwound: true}}, incarnation, nil
+		}
+
 		if w.captures {
 			res.Workspace.Evidence = &nodeapi.SnapshotEvidence{
 				Deployment: ctlDeployment, Builder: body.Compute, Scope: body.Scope, Disk: "golden-" + body.Compute + "@g1",

@@ -189,6 +189,11 @@ var (
 	// builder's golden: it is never captured again, and the build is captured under a
 	// new lease. Asking again changes nothing.
 	ErrGoldenRetired = errors.New("the golden's name was retired by a reclaim")
+
+	// ErrCaptureUnwound is a golden build an earlier capture paused and published nothing of
+	// (#1434): its guest answers no hold and holds what the pause froze, so no capture of it is
+	// ever made. Asking again changes nothing; the build is launched again.
+	ErrCaptureUnwound = errors.New("an earlier capture paused the build's guest and published nothing")
 )
 
 // GoldenCapturer captures a running golden build (WorkloadGoldenBuild) and
