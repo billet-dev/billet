@@ -303,11 +303,15 @@ func listenCounting(t *testing.T, addr netip.Addr) *countingListener {
 				return
 			}
 
-			from, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
+			// AN ADDRESS THAT DOES NOT READ IS RECORDED AS NONE, which no check of where it came from passes.
+			var addr netip.Addr
+			if from, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil {
+				addr = from.Addr()
+			}
 
 			c.mu.Lock()
 			c.n++
-			c.froms = append(c.froms, from.Addr())
+			c.froms = append(c.froms, addr)
 			c.mu.Unlock()
 
 			_ = conn.Close()

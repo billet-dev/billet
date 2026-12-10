@@ -510,7 +510,13 @@ func namedService(t *testing.T, name string) netip.AddrPort {
 				return
 			}
 
-			_, _ = io.WriteString(c, name)
+			// A WRITE THAT FAILED ANSWERS NOTHING, which the reader takes for no name.
+			if _, err := io.WriteString(c, name); err != nil {
+				_ = c.Close()
+
+				continue
+			}
+
 			_ = c.Close()
 		}
 	}()
