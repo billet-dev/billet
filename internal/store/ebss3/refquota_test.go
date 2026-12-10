@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/awss3"
 	"github.com/junioryono/billet/internal/config"
 	storecontract "github.com/junioryono/billet/internal/store"
 )
@@ -280,8 +281,8 @@ func TestADropKeepsTheNameOfAKeyAJobUsedWhileItRan(t *testing.T) {
 		}
 	}
 
-	if err := store.DropBlobKey(t.Context(), "key", chosen); !errors.Is(err, ErrBlobKeyInUse) {
-		t.Fatalf("DropBlobKey = %v, want ErrBlobKeyInUse once a job used the key meanwhile", err)
+	if err := store.DropBlobKey(t.Context(), "key", chosen); !errors.Is(err, ErrBlobKeyUsedDuringDrop) {
+		t.Fatalf("DropBlobKey = %v, want ErrBlobKeyUsedDuringDrop once a job used the key meanwhile", err)
 	}
 
 	keys, unnamed, err := store.BlobKeys(t.Context())
@@ -340,6 +341,51 @@ func TestANamePastItsBoundIsNoName(t *testing.T) {
 	}
 }
 
+// A NAME S3 REFUSES FOR GOOD IS NO NAME, and stops no pass; a failure a second attempt could change
+// fails the listing, retried by the next.
+func TestANameS3RefusesForGoodIsNoName(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		fails  bool
+	}{
+		"denied":    {status: http.StatusForbidden},
+		"archived":  {status: http.StatusConflict},
+		"throttled": {status: http.StatusTooManyRequests, fails: true},
+		"unwell":    {status: http.StatusServiceUnavailable, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+			store, bulk := archiveStore(&now)
+
+			ref := blobRef(storecontract.BlobTableCAS, 'a')
+			for _, key := range []string{"named", "refused"} {
+				if err := store.PutBlob(t.Context(), key, ref, strings.NewReader("x"), 1); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := store.RecordBlobUse(t.Context(), key, "job", []storecontract.BlobRef{ref}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			bulk.failGet = map[string]error{store.blobNameObject("refused"): &awss3.Refusal{Status: tc.status}}
+
+			keys, unnamed, err := store.BlobKeys(t.Context())
+			if tc.fails {
+				if err == nil {
+					t.Fatalf("BlobKeys = %+v, %d unnamed; want a failure a later pass retries", keys, unnamed)
+				}
+
+				return
+			}
+
+			if err != nil || unnamed != 1 || len(keys) != 1 || keys[0].Key != "named" {
+				t.Fatalf("BlobKeys = %+v, %d unnamed, %v; want the named key and one unnamed", keys, unnamed, err)
+			}
+		})
+	}
+}
+
 // NO QUOTA IS RECORDED THAT NO READER WOULD ACCEPT.
 func TestANoQuotaIsRefused(t *testing.T) {
 	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
@@ -348,7 +394,7 @@ func TestANoQuotaIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		scope string
 		bytes int64
-	}{{"ns/scoped/trusted/o/r/", 0}, {"", 1 << 30}} {
+	}{{"ns/scoped/trusted/o/r/", 0}, {"ns/scoped/trusted/o/r/", -1}, {"", 1 << 30}} {
 		if err := store.RecordRefQuota(t.Context(), tc.scope, tc.bytes); err == nil {
 			t.Fatalf("RecordRefQuota(%q, %d) = nil; want a refusal", tc.scope, tc.bytes)
 		}

@@ -42,8 +42,11 @@ func (f objectRefsFake) RefQuotas(context.Context) (map[string]int64, int, error
 //
 // Not parallel: it replaces the package's nodeCacheNamespace and openObjectRefs.
 func TestAnEBSS3StatusCountsGoExactlyAndStickyDisksAtMost(t *testing.T) {
-	savedNamespace, savedOpen := nodeCacheNamespace, openObjectRefs
-	t.Cleanup(func() { nodeCacheNamespace, openObjectRefs = savedNamespace, savedOpen })
+	savedNamespace, savedOpen, savedKeys := nodeCacheNamespace, openObjectRefs, openKeyGenerations
+	t.Cleanup(func() { nodeCacheNamespace, openObjectRefs, openKeyGenerations = savedNamespace, savedOpen, savedKeys })
+
+	// THE CEPH HALF ANSWERS NOTHING, never a cluster on the host the test runs on.
+	openKeyGenerations = func(*config.CephConfig) (keyGenerationReader, error) { return keyReader{}, nil }
 
 	const namespace = "dep/site"
 	nodeCacheNamespace = func(*config.Config) (string, error) { return namespace, nil }
@@ -73,8 +76,8 @@ func TestAnEBSS3StatusCountsGoExactlyAndStickyDisksAtMost(t *testing.T) {
 			want:  []string{"\n  2     3.0 GiB  at most 100.0 GiB plus 1 snapshot(s) EC2 has not sized  50.0 GiB  acme/api\n"},
 			never: []string{"at least", "500"},
 		},
-		"unnamed": {unnamed: 2, want: []string{"at least 3.0 GiB", "2 Go cache key(s) have no name recorded"}},
-		"only unnamed": {unnamed: 2, none: true, want: []string{"none named; 2 Go cache key(s) have no name recorded"},
+		"unnamed": {unnamed: 2, want: []string{"at least 3.0 GiB", "2 Go cache key(s) of any kind have no readable name"}},
+		"only unnamed": {unnamed: 2, none: true, want: []string{"none named; 2 Go cache key(s) of any kind"},
 			never: []string{"GiB"}},
 		"unread": {err: errors.New("S3 refused the listing"), want: []string{"UNCHECKED: S3 refused the listing"},
 			never: []string{"GiB"}},

@@ -67,9 +67,11 @@ func printObjectRefBytes(ctx context.Context, w io.Writer, cfg *config.Config) {
 	}
 
 	if len(keys) == 0 {
-		if unnamed > 0 {
-			fmt.Fprintf(w, "\npull requests' ref-scoped caches on ebs-s3: none named; %d Go cache key(s) have no "+
-				"name recorded, kept before names were, so could not tell whose they are\n", unnamed)
+		// SAID ONLY WHERE A REPOSITORY'S QUOTA IS RECORDED: a site with none has no pull requests' caches
+		// to tell.
+		if quotas, err := refQuotasByRepository(ctx, store, namespace); unnamed > 0 && (err != nil || len(quotas) > 0) {
+			fmt.Fprintf(w, "\npull requests' ref-scoped caches on ebs-s3: none named; %d Go cache key(s) of any "+
+				"kind have no readable name recorded, so could not tell whose they are\n", unnamed)
 		}
 
 		return
@@ -103,7 +105,7 @@ func printObjectRefBytes(ctx context.Context, w io.Writer, cfg *config.Config) {
 		"snapshots hold, the sizes of the volumes they were taken of, which go by age alone:")
 
 	if unnamed > 0 {
-		fmt.Fprintf(w, "  %d Go cache key(s) have no name recorded, kept before names were, so "+
+		fmt.Fprintf(w, "  %d Go cache key(s) of any kind have no readable name recorded, so "+
 			"every GO is at least\n", unnamed)
 	}
 

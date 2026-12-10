@@ -78,6 +78,13 @@ func holdObjectRefQuotas(ctx context.Context, storage any, namespace string, now
 				continue
 			}
 
+			if errors.Is(err, ebss3.ErrBlobKeyUsedDuringDrop) {
+				log.Info("dropped what a pull request's Go cache held when this pass chose it; a job used it "+
+					"meanwhile, so it keeps its name and what the job wrote", "key", key)
+
+				continue
+			}
+
 			if err != nil {
 				if ctx.Err() == nil {
 					log.Warn("could not drop a pull request's Go cache past its repository's quota; will retry",

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/junioryono/billet/internal/awss3"
 	storecontract "github.com/junioryono/billet/internal/store"
 )
 
@@ -208,9 +210,10 @@ func (s Store) BlobKeys(ctx context.Context) ([]BlobKeyUse, int, error) {
 		body, err := s.readSmall(ctx, prefix+digest+"/"+blobNameFile, maxBlobName)
 
 		// GONE SINCE THE LISTING, OR NOT ITS OWN: a name past its bound, or whose digest is not its
-		// directory's, names nothing of it. ANY OTHER FAILURE COULD NOT TELL, and the pass that asked is retried rather
+		// directory's, names nothing of it; one S3 refuses for good (a denial, an archived object)
+		// is counted as one with no name rather than stopping every pass. ANY OTHER FAILURE COULD NOT TELL, and the pass that asked is retried rather
 		// than told the key has no name, which would take another key in its place.
-		if errors.Is(err, errObjectAbsent) || errors.Is(err, errTooLarge) ||
+		if errors.Is(err, errObjectAbsent) || errors.Is(err, errTooLarge) || refusedForGood(err) ||
 			err == nil && keyDigest(string(body)) != digest {
 			unnamed++
 
@@ -236,9 +239,16 @@ func (s Store) BlobKeys(ctx context.Context) ([]BlobKeyUse, int, error) {
 // the cut-off it was given: the pass that chose it read an older listing.
 var ErrBlobKeyInUse = errors.New("ebs-s3: the key was used since it was chosen")
 
+// ErrBlobKeyUsedDuringDrop is DropBlobKey's answer for a key a job used while its deletes ran:
+// what it listed is gone, and the key keeps its name and what the job wrote.
+var ErrBlobKeyUsedDuringDrop = errors.New("ebs-s3: the key was used while it was dropped")
+
 // DropBlobKey removes every object key holds, its use records, and last its name, so one that
 // stops partway is named, counted and dropped again by the next pass. It lists them again first and
-// refuses with ErrBlobKeyInUse, removing nothing, if any was written after idleSince.
+// refuses with ErrBlobKeyInUse, removing nothing, if any was written after idleSince; and lists them
+// once more before the name goes, answering ErrBlobKeyUsedDuringDrop, the name kept, if a job used
+// the key meanwhile. A job that ends between that listing and the name's delete loses only the name,
+// which its key's next use writes again.
 func (s Store) DropBlobKey(ctx context.Context, key string, idleSince time.Time) error {
 	if s.bulk == nil {
 		return errNoBulk
@@ -288,12 +298,20 @@ func (s Store) DropBlobKey(ctx context.Context, key string, idleSince time.Time)
 
 		for _, o := range objects {
 			if o.Key != s.blobNameObject(key) && o.Modified.After(idleSince) {
-				return ErrBlobKeyInUse
+				return ErrBlobKeyUsedDuringDrop
 			}
 		}
 	}
 
 	return s.objects.Delete(ctx, s.blobNameObject(key))
+}
+
+// refusedForGood is a refusal S3 will repeat: a 4xx other than throttling.
+func refusedForGood(err error) bool {
+	status := awss3.StatusOf(err)
+
+	return status >= http.StatusBadRequest && status < http.StatusInternalServerError &&
+		status != http.StatusTooManyRequests
 }
 
 // readSmall reads object whole, refusing one past limit.

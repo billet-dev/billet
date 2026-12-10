@@ -127,9 +127,18 @@ func TestAGoCacheUsedWithinTheHourOrSinceItWasChosenIsKept(t *testing.T) {
 		t.Fatalf("dropped %v; want only %v", holder.dropped, want)
 	}
 
-	if !slices.Equal(holder.cutoffs[len(holder.cutoffs)-1:], []time.Time{now.Add(-refQuotaIdle)}) ||
-		len(holder.cutoffs) != 3 {
+	if len(holder.cutoffs) != 3 {
 		t.Fatalf("asked %d drops; want the failed one, the raced one and the idle one", len(holder.cutoffs))
+	}
+
+	for _, cutoff := range holder.cutoffs {
+		if !cutoff.Equal(now.Add(-refQuotaIdle)) {
+			t.Fatalf("a drop was asked to prove its key idle since %s; want %s", cutoff, now.Add(-refQuotaIdle))
+		}
+	}
+
+	if !strings.Contains(logs.String(), "could not drop a pull request's Go cache past its repository's quota") {
+		t.Fatalf("a failed drop said:\n%s", logs.String())
 	}
 
 	if !strings.Contains(logs.String(), "kept a pull request's Go cache a job used since this pass chose it") {
@@ -150,7 +159,9 @@ func TestUnnamedKeysMakeACountWithinItsQuotaCouldNotTell(t *testing.T) {
 		drop  bool
 	}{
 		"within": {bytes: 4 << 30},
-		"past":   {bytes: 8 << 30, drop: true},
+		// EVERY KEY OF ITS SCOPE UNNAMED: nothing counted, and still could not tell.
+		"none named": {bytes: -1},
+		"past":       {bytes: 8 << 30, drop: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -162,6 +173,9 @@ func TestUnnamedKeysMakeACountWithinItsQuotaCouldNotTell(t *testing.T) {
 					{Key: b, Bytes: tc.bytes, LastUsed: now.Add(-4 * time.Hour)},
 				},
 				unnamed: 3,
+			}
+			if tc.bytes < 0 {
+				holder.keys = nil
 			}
 
 			var logs bytes.Buffer
