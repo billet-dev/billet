@@ -97,6 +97,8 @@ func TestRealFirecrackerARunnersForkReachesItsMirrorsAndNoMoreOfTheHost(t *testi
 		t.Fatalf("the probe did not finish:\n%s", report)
 	}
 
+	local := localAddresses(t)
+
 	for _, m := range mirrors {
 		if !slices.Contains(lines, m.at.String()+" connected") {
 			t.Errorf("the fork says its connection to the mirror %s did not connect:\n%s", m.at, report)
@@ -106,11 +108,13 @@ func TestRealFirecrackerARunnersForkReachesItsMirrorsAndNoMoreOfTheHost(t *testi
 			t.Errorf("the mirror %s was reached %d times, want the fork's connection", m.at, n)
 		}
 
-		// BY ITS FORWARDER, in the host's namespace, whose connection to an address of its own comes from
-		// that address: never from the fork's veth, which a path through the host's rules would be.
+		// BY ITS FORWARDER, in the host's namespace, whose connection comes from an address of the host's
+		// own (which one is the kernel's choice: the sandbox's uplink's, measured 2026-12-10): never from
+		// the workspace range a fork's veth is in, which a path through the host's rules would be.
 		for _, from := range m.from() {
-			if from != m.at.Addr() {
-				t.Errorf("the mirror %s was reached from %s, want its forwarder on the host", m.at, from)
+			if g.p.pool.Contains(from) || !slices.Contains(local, from) {
+				t.Errorf("the mirror %s was reached from %s, want its forwarder on the host (%v), outside %s", m.at,
+					from, local, g.p.pool)
 			}
 		}
 	}
@@ -200,6 +204,26 @@ func TestRealFirecrackerAnOpenTiersForkReachesWhatItsColdRunnerDoes(t *testing.T
 	if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, internal.at.String()+" ") }) {
 		t.Errorf("the probe's report lacks its attempt at %s:\n%s", internal.at, report)
 	}
+}
+
+// localAddresses is every address of the test's namespace, the host's as a node's process sees it.
+func localAddresses(t *testing.T) []netip.Addr {
+	t.Helper()
+
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatalf("the namespace's addresses: %v", err)
+	}
+
+	out := make([]netip.Addr, 0, len(addrs))
+
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			out = append(out, p.Addr())
+		}
+	}
+
+	return out
 }
 
 // dummy is a second address of the host, on a device of its own the test made.
