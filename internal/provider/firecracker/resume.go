@@ -842,6 +842,7 @@ func (p *Provider) placeResume(ctx context.Context, j jail, res *resources, src 
 		return err
 	}
 
+	s = s.withIdentityOf(res.ResumeScratch)
 	res.ResumeScratch = &s
 
 	if err := p.writeResources(j, *res); err != nil {

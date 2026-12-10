@@ -773,8 +773,10 @@ func attachLoopDevice(ctx context.Context, path string) (string, func(context.Co
 			"loop device", path, device)
 	}
 
-	return device, func(context.Context) error {
-		if _, err := loopdev.DetachIf(device, func(s loopdev.Status) bool { return s.IsFile(id.dev, id.ino) }); err != nil {
+	return device, func(ctx context.Context) error {
+		if _, err := loopdev.DetachIfWithin(ctx, device, func(s loopdev.Status) bool {
+			return s.IsFile(id.dev, id.ino)
+		}); err != nil {
 			return fmt.Errorf("billet images pull: cannot detach %s from %s: %w", device, path, err)
 		}
 

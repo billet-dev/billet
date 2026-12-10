@@ -15,6 +15,7 @@
 package loopdev
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -69,6 +70,31 @@ func detachOn(read func() (Status, bool, error), clearFD func() error, match fun
 	}
 
 	return true, nil
+}
+
+// DetachIfWithin is DetachIf waited for at most until ctx ends: the ioctl stats the backing and
+// honours no context. Past it the answer is ctx's error, never a loop let go or left; the detach
+// goes on alone, and is safe whenever it lands, since it holds the descriptor it read throughout
+// and lets go of nothing but the loop match accepted.
+func DetachIfWithin(ctx context.Context, path string, match func(Status) bool) (bool, error) {
+	type answer struct {
+		detached bool
+		err      error
+	}
+
+	done := make(chan answer, 1)
+
+	go func() {
+		detached, err := DetachIf(path, match)
+		done <- answer{detached, err}
+	}()
+
+	select {
+	case a := <-done:
+		return a.detached, a.err
+	case <-ctx.Done():
+		return false, fmt.Errorf("loopdev: detach %s: %w", path, ctx.Err())
+	}
 }
 
 // decodeDev is the kernel's new_encode_dev, read back: the major in bits 8 to 19, the minor in

@@ -1,10 +1,18 @@
 package images
 
 import (
+	"os"
 	"path/filepath"
 
 	"github.com/junioryono/billet/internal/loopdev"
 )
+
+// fileIdentity is the device and inode of the file info describes, as a loop over it holds them.
+func fileIdentity(info os.FileInfo) (loopFile, bool) {
+	dev, ino, ok := loopdev.FileOf(info)
+
+	return loopFile{dev: dev, ino: ino}, ok
+}
 
 // devDir is where the kernel's device nodes are.
 const devDir = "/dev"

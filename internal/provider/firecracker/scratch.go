@@ -459,7 +459,7 @@ func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 		}
 
 		for _, loop := range loops {
-			if _, err := p.detachLoopFn()(loop, func(st loopdev.Status) bool { return st.IsFile(dev, ino) }); err != nil {
+			if err := p.detachLoopWithin(ctx, loop, func(st loopdev.Status) bool { return st.IsFile(dev, ino) }); err != nil {
 				return fmt.Errorf("firecracker: detach %s from the scratch %s: %w", loop, s.File, err)
 			}
 		}
@@ -496,6 +496,34 @@ func (p *Provider) detachLoopFn() func(string, func(loopdev.Status) bool) (bool,
 	return p.detachLoop
 }
 
+// detachLoopWithin is detachLoopFn's detach waited for at most until ctx ends, as a command's
+// is (loopdev.DetachIfWithin): the scratch's cleanup runs under its caller's lease lock.
+func (p *Provider) detachLoopWithin(ctx context.Context, loop string, match func(loopdev.Status) bool) error {
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := p.detachLoopFn()(loop, match)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("detach %s: %w", loop, ctx.Err())
+	}
+}
+
+// withIdentityOf is s with the file identity prior recorded, when prior names the same file: an
+// earlier attempt's record keeps telling its loop by it while this attempt removes what it left.
+func (s scratchRecord) withIdentityOf(prior *scratchRecord) scratchRecord {
+	if prior != nil && prior.File == s.File && prior.FileIno != 0 {
+		s.FileDev, s.FileIno = prior.FileDev, prior.FileIno
+	}
+
+	return s
+}
+
 // fileIdentity is s's file's device and inode: those s recorded, or, for a record without them,
 // its file's as it reads now.
 func (s scratchRecord) fileIdentity() (uint64, uint64, error) {
@@ -510,7 +538,7 @@ func (s scratchRecord) fileIdentity() (uint64, uint64, error) {
 	}
 
 	dev, ino, ok := loopdev.FileOf(info)
-	if !ok {
+	if !ok || ino == 0 {
 		return 0, 0, errors.New("its record names no file identity, and its file says none")
 	}
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/junioryono/billet/internal/loopdev"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/junioryono/billet/internal/loopdev"
 )
 
 // scratchHost is the commands a scratch is made with, answered and recorded: what each was
@@ -810,5 +811,29 @@ func TestAScratchsRecordIsReadWithItsIdentityOrWithout(t *testing.T) {
 
 	if dev, ino, _ := loopdev.FileOf(info); s.FileDev != dev || s.FileIno != ino {
 		t.Errorf("the record names %d:%d, the file is %d:%d", s.FileDev, s.FileIno, dev, ino)
+	}
+}
+
+// AN EARLIER ATTEMPT'S RECORD LENDS ITS FILE'S IDENTITY TO THE NEXT (#1845): a retry's record of
+// the same file keeps what the earlier one recorded, so a loop over a file removed under it is
+// still told by it; a record of another file, or one without, lends nothing.
+func TestAScratchsRecordKeepsAnEarlierAttemptsIdentity(t *testing.T) {
+	t.Parallel()
+
+	fresh := scratchRecord{File: "/var/lib/billet/node/scratch/a.img", Mapper: "billet-scratch-a"}
+	prior := fresh
+	prior.FileDev, prior.FileIno = 66305, 15508419
+
+	if got := fresh.withIdentityOf(&prior); got.FileDev != 66305 || got.FileIno != 15508419 {
+		t.Errorf("a retry of the same file kept %d:%d, want the earlier record's", got.FileDev, got.FileIno)
+	}
+
+	other := prior
+	other.File = "/var/lib/billet/node/scratch/b.img"
+
+	for name, p := range map[string]*scratchRecord{"none": nil, "another file's": &other, "one without": &fresh} {
+		if got := fresh.withIdentityOf(p); got.FileIno != 0 {
+			t.Errorf("a record lent by %s gave %d:%d", name, got.FileDev, got.FileIno)
+		}
 	}
 }

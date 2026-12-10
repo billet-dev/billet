@@ -705,6 +705,7 @@ func (p *Provider) mountScratchForCapture(ctx context.Context, j jail, res *reso
 		return err
 	}
 
+	s = s.withIdentityOf(res.Scratch)
 	res.Scratch = &s
 
 	if err := p.writeResources(j, *res); err != nil {
