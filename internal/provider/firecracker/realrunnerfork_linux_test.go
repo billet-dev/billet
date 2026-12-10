@@ -5,6 +5,7 @@ package firecracker
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -530,7 +531,8 @@ for cid, ports in ((2, (52, 1008, 1009, 1010, 1011, 1024, 5152, 7718, 9999, 6553
 for s in held:
     s.close()`
 
-	return fmt.Sprintf(`out=$(sudo -n python3 -c %q 2>&1)
+	// AS BASE64, so no quoting of the shell's or Go's changes a byte of the script.
+	return fmt.Sprintf(`out=$(printf '%%s' %s | base64 -d | sudo -n python3 - 2>&1)
 for _ in $(seq 1 60); do
 	if printf '%%s\n' "$out" | curl -fsS --max-time 5 -X POST --data-binary @- \
 		-H "Authorization: Bearer $BILLET_CACHE_TOKEN" "$BILLET_CACHE_ENDPOINT/selftest/report/%s" >/dev/null; then
@@ -538,5 +540,5 @@ for _ in $(seq 1 60); do
 	fi
 	sleep 1
 done
-exit 1`, probe, name)
+exit 1`, base64.StdEncoding.EncodeToString([]byte(probe)), name)
 }
