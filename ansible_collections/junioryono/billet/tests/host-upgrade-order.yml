@@ -738,6 +738,9 @@
         billet_backup_dropin_guard: "{{ billet_host_backup_tasks | selectattr('name', 'equalto', 'Refuse a drop-in on the deployment backup unit') | first }}"
         billet_backup_install: "{{ billet_host_backup_tasks | selectattr('name', 'equalto', 'Install the deployment backup units') | first }}"
         billet_backup_enable: "{{ billet_host_backup_tasks | selectattr('name', 'equalto', 'Enable the deployment backup timer') | first }}"
+        billet_backup_stop: "{{ billet_host_backup_tasks | selectattr('name', 'equalto', 'Stop the deployment backup timer before its changed schedule is read') | first }}"
+        billet_backup_forget: "{{ billet_host_backup_tasks | selectattr('name', 'match', 'Date the deployment backup timer') | first }}"
+        billet_backup_owed: "{{ billet_host_backup_tasks | selectattr('name', 'equalto', 'Note whether the deployment backup timer is owed its stamp for a newer schedule') | first }}"
 
     - name: The backup units are installed, fenced and refused on the right terms
       vars:
@@ -764,11 +767,35 @@
           - "'not billet_server_should_run' not in (billet_backup_enable.when | string)"
           - "'billet_backup_timer' in (billet_backup_enable['ansible.builtin.systemd_service'].enabled | string)"
           - billet_backup_enable['ansible.builtin.systemd_service'].name == 'billet-backup.timer'
+          # A CHANGED SCHEDULE FIRES NO BACKUP IN ITS OWN CONVERGE (2026-12-10): the timer is
+          # stopped before the reload reads it, its stamp dated now after, and started by
+          # the enable alone; no task restarts it, since a start that reads an older stamp
+          # catches up at once.
+          - billet_backup_names.index("Install the deployment backup timer's schedule") < billet_backup_names.index('Stop the deployment backup timer before its changed schedule is read')
+          - billet_backup_names.index('Stop the deployment backup timer before its changed schedule is read') < billet_backup_names.index('Apply deployment backup unit changes')
+          - billet_backup_names.index('Apply deployment backup unit changes') < billet_backup_names.index(billet_backup_forget.name)
+          - billet_backup_names.index(billet_backup_forget.name) < billet_backup_names.index('Enable the deployment backup timer')
+          - billet_backup_stop['ansible.builtin.command'].argv == ['systemctl', 'stop', 'billet-backup.timer']
+          - billet_backup_forget['ansible.builtin.file'].path == '/var/lib/systemd/timers/stamp-billet-backup.timer'
+          - billet_backup_forget['ansible.builtin.file'].state == 'touch'
+          - "'billet_backup_reschedule' in (billet_backup_stop.when | string)"
+          - "'billet_backup_reschedule' in (billet_backup_forget.when | string)"
+          # OWED UNTIL DONE: a schedule newer than the last trigger, not only this run's change.
+          - "'billet_backup_schedule.changed' in billet_backup_owed['ansible.builtin.set_fact'].billet_backup_reschedule"
+          - "'.stat.mtime >' in billet_backup_owed['ansible.builtin.set_fact'].billet_backup_reschedule"
+          - billet_backup_names.index("Install the deployment backup timer's schedule") < billet_backup_names.index(billet_backup_owed.name)
+          - billet_backup_names.index(billet_backup_owed.name) < billet_backup_names.index('Stop the deployment backup timer before its changed schedule is read')
+          # STARTED ON ITS STAMP before anything below can refuse and leave it stopped.
+          - billet_backup_names.index(billet_backup_forget.name) < billet_backup_names.index('Start the deployment backup timer on its dated stamp')
+          - billet_backup_names.index('Start the deployment backup timer on its dated stamp') < billet_backup_names.index('Refuse a drop-in on the deployment backup unit')
+          - billet_host_backup_text | regex_findall('state:\\s*restarted') | length == 0
         fail_msg: >-
           backup.yml must install the backup units and enable the timer only where
           billet_server_should_run, never on the bare flag, between the refresh
           timer and the services, and refuse an effective drop-in by asking systemd
-          after a reload and judging the command's status.
+          after a reload and judging the command's status; a changed schedule stops
+          the timer before the reload, dates its last trigger now after it, and never
+          restarts it.
 
     # THE DOWNGRADE IS THE COMMAND'S TO JUDGE (`billet converge-guard prepare
     # --candidate`, through version.Compare, both spellings), so no task of the

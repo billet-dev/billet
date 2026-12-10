@@ -262,7 +262,9 @@ func runLocalUp(ctx context.Context, env cli.Env, o upOptions) error {
 	// as advisory and exits 0, which is right for a diagnostic and wrong as a
 	// precondition for starting a control plane on somebody's organization.
 	fmt.Fprintln(env.Stdout)
-	report, err := check(ctx, env, checkOptions{configPath: o.configPath})
+	// THE BACKUP WAITED OUT, as the bootstrap above waits it: the timer can fire between
+	// the two, and `billet local backup` takes no lifecycle lock (#1776).
+	report, err := check(ctx, env, checkOptions{configPath: o.configPath, backupWait: retirement.BackupWait})
 	if err != nil {
 		return err
 	}
