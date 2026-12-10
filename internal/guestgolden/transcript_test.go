@@ -149,21 +149,26 @@ func TestABuildsTranscriptSaysWhereItFailed(t *testing.T) {
 				return context.WithTimeout(ctx, 50*time.Millisecond)
 			},
 			why: guesthold.RefusedTimedOut,
-			says: []string{"== waiting for every service to be healthy\n", "== the services as docker last said they were\n",
+			says: []string{"== waiting for the warm services to be healthy\n", "== the services as docker last said they were\n",
 				"   db (health check: compose): running (exit 0), starting\n"},
 			diagnosed: true,
 		},
-		"a one-shot that failed": {
-			mutate: func(g *stackGuest) { g.docker.made[2].ExitCode = 1 },
+		"a warm service that died": {
+			mutate: func(g *stackGuest) { g.docker.made[0].State, g.docker.made[0].ExitCode = "exited", 1 },
 			why:    guesthold.RefusedUnhealthy,
 			says: []string{"== the services as docker last said they were\n",
-				"   migrate (health check: exited): exited (exit 1), no healthcheck of its own\n"},
+				"   db (health check: compose): exited (exit 1)"},
 			diagnosed: true,
+		},
+		"the checkout services' images not made": {
+			mutate: func(g *stackGuest) { g.docker.prepareErr = errors.New("pull access denied") },
+			why:    guesthold.RefusedBuild,
+			says:   []string{"== building and pulling the checkout services' images\n"},
 		},
 		"compose up that failed": {
 			mutate:    func(g *stackGuest) { g.docker.upErr = errors.New("pull access denied") },
 			why:       guesthold.RefusedBuild,
-			says:      []string{"== bringing the compose project up\n"},
+			says:      []string{"== bringing the warm services up\n"},
 			diagnosed: true,
 		},
 		"a stack that came up": {

@@ -1836,7 +1836,7 @@ linters:
           msg: "Build the node client and its loop through internal/app (ADR-015)."
         - pattern: '^rollout\.NewCoordinator$'
           msg: "Build the rollout coordinator through internal/app (ADR-015)."
-        - pattern: '^workspacectl\.(New|NewRequests|NewRebuilds)$'
+        - pattern: '^workspacectl\.(New|NewRequests|NewRebuilds|NewRunnerGoldens)$'
           msg: "Build the workspace controller through internal/app (ADR-015)."
         - pattern: '^browserctl\.(New|NewRequests)$'
           msg: "Build the browser session controller through internal/app (ADR-015)."

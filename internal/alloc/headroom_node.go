@@ -165,6 +165,23 @@ func (a *Allocator) eligibleNodes(ctx context.Context, tx querier, t config.Tier
 	return a.eligibleNodesFor(ctx, tx, t, wireFloor(t))
 }
 
+// TierNodes names the live hosts tier could be placed on now, by the rule its leases are placed by
+// (eligibleNodes), in name order: where a runner golden's copies are fetched ahead of need (#939).
+func (a *Allocator) TierNodes(ctx context.Context, t config.Tier) ([]string, error) {
+	var names []string
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := a.eligibleNodes(ctx, tx, t)
+		for _, n := range rows {
+			names = append(names, n.name)
+		}
+
+		return err
+	})
+
+	return names, err
+}
+
 // wireFloor is the oldest wire a host may be on to be placed the tier: the one that boots
 // its guest, and the one that honours its cache block. Every placement path asks it, so a
 // Windows tier is never charged to a host the plane will refuse to send it to.

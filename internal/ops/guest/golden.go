@@ -147,8 +147,13 @@ func keepTranscript(path string, t *guestgolden.Transcript, o guestgolden.Outcom
 		return
 	}
 
-	// THE STEP IT FAILED AT, LAST: what the hold answers is the transcript's last bytes, which a
-	// failed stack's diagnosis fills with its containers' lines.
+	// THE STEP IT FAILED AT, LAST, AND WHAT THAT STEP SAID JUST BEFORE IT (#1875): what the hold
+	// answers is the transcript's last bytes, which a failed stack's diagnosis fills with its
+	// containers' lines, pushing out the step's own.
+	if said := t.FailedSaid(); said != "" {
+		_, _ = fmt.Fprint(t, "== what the step it failed at said last:\n"+said)
+	}
+
 	if at := t.FailedAt(); at != "" {
 		t.Step("the build failed: %s, at the step %q", o.Reason, at)
 	} else {

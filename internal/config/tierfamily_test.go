@@ -31,6 +31,8 @@ func TestATiersFamilyIsEverySettingButItsSize(t *testing.T) {
 		"another command":                 {func(t *Tier) { t.Label, t.Command = "big", []string{"./x"} }, differs},
 		"another target":                  {func(t *Tier) { t.Label, t.Target = "big", "other" }, differs},
 		"another runner group":            {func(t *Tier) { t.Label, t.RunnerGroup = "big", "ci" }, differs},
+		"a cold start written":            {func(t *Tier) { t.Label, t.Start = "big", StartCold }, ""},
+		"a snapshot start":                {func(t *Tier) { t.Label, t.Start = "big", StartSnapshot }, differs},
 		"itself":                          {func(t *Tier) {}, itself},
 	} {
 		other := base

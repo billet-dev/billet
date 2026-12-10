@@ -1,0 +1,350 @@
+package workspacectl
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/workspace"
+)
+
+// GoldenCopier is how a golden is put on a host ahead of need (Computes.EnsureGolden): published
+// where it was captured, fetched elsewhere in the same store.
+type GoldenCopier interface {
+	EnsureGolden(ctx context.Context, node string, g workspace.Golden) (bool, error)
+}
+
+// RunnerGoldens keeps each tier that starts from a snapshot (#939) a published golden of the
+// tier's image and shape: built where none is, its build never asked again while one is building,
+// and after one failed or was refused only once a wait has passed, doubling with each failure in a
+// row; the goldens it replaced retired once a newer one of the tier is published, and every runner
+// golden no tier that starts from a snapshot owns retired too; and a copy of the newest on every
+// host the tier could be placed on that can fetch it, ahead of any launch that would restore it. A
+// loop of its own on the controller alone, built only by internal/app.
+//
+// IT READS WHAT IS PUBLISHED OR UNSETTLED, never a bounded history of every golden, so a tier's
+// golden is never lost behind newer ones of other kinds; a build it asked is followed by its id.
+//
+// NOTHING HERE STARTS A RUNNER: a launch names a golden only where its host holds a copy (#939's
+// step 2b), and a tier whose golden is not yet built starts its runners cold.
+type RunnerGoldens struct {
+	alloc  *alloc.Allocator
+	tiers  []config.Tier
+	copier GoldenCopier
+	log    *slog.Logger
+	now    func() time.Time
+	every  time.Duration
+
+	// asked is the golden this process last asked built for each tier, followed until it is
+	// published or failed; failures is how many in a row failed or were refused, and waitUntil when
+	// the tier's golden is asked again. A restart forgets them, which asks again at most once.
+	asked     map[string]string
+	failures  map[string]int
+	waitUntil map[string]time.Time
+}
+
+// RunnerGoldenOption configures RunnerGoldens.
+type RunnerGoldenOption func(*RunnerGoldens)
+
+// WithRunnerGoldenClock sets the clock a wait is read on.
+func WithRunnerGoldenClock(now func() time.Time) RunnerGoldenOption {
+	return func(r *RunnerGoldens) { r.now = now }
+}
+
+// WithRunnerGoldenInterval sets how often the loop passes.
+func WithRunnerGoldenInterval(d time.Duration) RunnerGoldenOption {
+	return func(r *RunnerGoldens) { r.every = d }
+}
+
+// runnerGoldenTick is how often the loop passes; runnerRetryAfter how long a tier waits after its
+// golden's first failure, refusal or a build no host had room for, doubled with each failure in a
+// row up to runnerRetryMost.
+const (
+	runnerGoldenTick = time.Minute
+	runnerRetryAfter = 30 * time.Minute
+	runnerRetryMost  = 8 * time.Hour
+)
+
+// NewRunnerGoldens is the loop over the ledger a for tiers, keeping a golden for each that starts
+// from a snapshot and retiring every runner golden none of them owns, putting copies on hosts through
+// copier.
+func NewRunnerGoldens(a *alloc.Allocator, tiers []config.Tier, copier GoldenCopier, log *slog.Logger,
+	opts ...RunnerGoldenOption,
+) (*RunnerGoldens, error) {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+
+	var forking []config.Tier
+
+	for i := range tiers {
+		if tiers[i].Forks() {
+			forking = append(forking, tiers[i])
+		}
+	}
+
+	r := &RunnerGoldens{alloc: a, tiers: forking, copier: copier, log: log, now: time.Now, every: runnerGoldenTick,
+		asked: map[string]string{}, failures: map[string]int{}, waitUntil: map[string]time.Time{}}
+	for _, opt := range opts {
+		opt(r)
+	}
+
+	if r.alloc == nil || r.copier == nil || r.every <= 0 {
+		return nil, errors.New("workspacectl: runner goldens need the ledger and a way to copy a golden")
+	}
+
+	return r, nil
+}
+
+// Run passes until ctx ends; a pass that fails is logged and the next one carries on.
+func (r *RunnerGoldens) Run(ctx context.Context) {
+	ticker := time.NewTicker(r.every)
+	defer ticker.Stop()
+
+	for {
+		if err := r.Pass(ctx); err != nil && ctx.Err() == nil {
+			r.log.Warn("a runner golden pass did not finish; the next one carries on", "error", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// goldensView is what one pass reads: every published and every unsettled golden, and each
+// placeable host's store, read once.
+type goldensView struct {
+	published []workspace.Golden
+	unsettled []workspace.Golden
+	stores    map[string]string
+}
+
+// Pass retires every runner golden no forking tier owns, then keeps each forking tier's, a tier's
+// failure said and the next tier kept regardless.
+func (r *RunnerGoldens) Pass(ctx context.Context) error {
+	var (
+		view goldensView
+		err  error
+	)
+
+	if view.published, err = r.alloc.PublishedGoldens(ctx); err != nil {
+		return fmt.Errorf("read the published goldens: %w", err)
+	}
+
+	if view.unsettled, err = r.alloc.UnsettledGoldens(ctx); err != nil {
+		return fmt.Errorf("read the goldens still settling: %w", err)
+	}
+
+	nodes, err := r.alloc.WorkspaceNodes(ctx)
+	if err != nil {
+		return fmt.Errorf("read the hosts: %w", err)
+	}
+
+	view.stores = make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		view.stores[n.Name] = n.Store
+	}
+
+	errs := r.retireOrphans(ctx, view.published)
+
+	for i := range r.tiers {
+		if err := r.keep(ctx, &r.tiers[i], view); err != nil {
+			errs = append(errs, fmt.Errorf("tier %s: %w", r.tiers[i].Label, err))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// retireOrphans retires every published runner golden whose tier no longer starts from a snapshot,
+// was renamed or is gone: nothing would ever restore it, and its copies hold every host it is on.
+func (r *RunnerGoldens) retireOrphans(ctx context.Context, published []workspace.Golden) []error {
+	owned := make(map[string]bool, len(r.tiers))
+	for i := range r.tiers {
+		owned[workspace.RunnerScope(r.tiers[i].Label)] = true
+	}
+
+	var errs []error
+
+	for i := range published {
+		g := &published[i]
+		if g.Kind != workspace.GoldenRunner || owned[g.Scope] {
+			continue
+		}
+
+		if err := r.alloc.RetireGolden(ctx, g.ID); err != nil {
+			errs = append(errs, fmt.Errorf("retire golden %s, which no tier starts from: %w", g.ID, err))
+
+			continue
+		}
+
+		r.log.Info("retired a runner golden no tier that starts from a snapshot owns", "golden", g.ID,
+			"scope", g.Scope)
+	}
+
+	return errs
+}
+
+// keep is one tier's pass.
+func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensView) error {
+	scope := workspace.RunnerScope(t.Label)
+	image := t.ImageFor(config.ProviderFirecracker)
+
+	// THE TIER'S OWN: its image and its shape as the configuration says now. A golden of another is
+	// never restored for it, and is retired once one of the tier's is published.
+	own := func(g *workspace.Golden) bool {
+		return g.Kind == workspace.GoldenRunner && g.Scope == scope && g.Image == image && g.VCPU == t.VCPU &&
+			g.Memory == t.Memory
+	}
+
+	// THE NEWEST PUBLISHED OF ITS OWN, published goldens read oldest first.
+	var current *workspace.Golden
+
+	for i := range view.published {
+		if own(&view.published[i]) {
+			current = &view.published[i]
+		}
+	}
+
+	var pending bool
+
+	for i := range view.unsettled {
+		if g := &view.unsettled[i]; own(g) && (g.State == workspace.GoldenBuilding ||
+			g.State == workspace.GoldenPublishing) {
+			pending = true
+		}
+	}
+
+	if err := r.follow(ctx, t); err != nil {
+		return err
+	}
+
+	var errs []error
+
+	if current != nil {
+		// THE ONES IT REPLACED: a launch names only the newest. One that cannot be retired now is said,
+		// and the tier's copies are kept regardless.
+		for i := range view.published {
+			g := &view.published[i]
+			if g.Kind != workspace.GoldenRunner || g.Scope != scope || g.ID == current.ID {
+				continue
+			}
+
+			if err := r.alloc.RetireGolden(ctx, g.ID); err != nil {
+				errs = append(errs, fmt.Errorf("retire golden %s: %w", g.ID, err))
+
+				continue
+			}
+
+			r.log.Info("retired a tier's runner golden a newer one replaced", "tier", t.Label, "golden", g.ID)
+		}
+
+		r.copy(ctx, t, current, view.stores)
+	}
+
+	if current != nil || pending || r.now().Before(r.waitUntil[t.Label]) {
+		return errors.Join(errs...)
+	}
+
+	g, _, err := r.alloc.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
+		Kind: workspace.GoldenRunner, Tier: t.Label, Image: image, VCPU: t.VCPU, Memory: t.Memory,
+		RequestedBy: "billet: tier " + t.Label + " starts from a snapshot",
+	})
+
+	switch {
+	case err == nil:
+		r.asked[t.Label] = g.ID
+
+		r.log.Info("asked a tier's runner golden's build", "tier", t.Label, "golden", g.ID, "node", g.Node)
+	case errors.Is(err, alloc.ErrNoCapacity), errors.Is(err, alloc.ErrAdmissionSealed):
+		// NO ROOM, OR A DEPLOYMENT SEALED FOR A DRAIN: asked again after the wait, which no failure grows.
+		r.waitUntil[t.Label] = r.now().Add(runnerRetryAfter)
+
+		r.log.Info("a tier's runner golden's build waits; its runners start cold meanwhile", "tier", t.Label,
+			"error", err, "retry_at", r.waitUntil[t.Label])
+	case errors.Is(err, alloc.ErrWorkspaceRefused):
+		r.failed(t, "its build was refused", err.Error())
+	default:
+		errs = append(errs, fmt.Errorf("ask its golden's build: %w", err))
+	}
+
+	return errors.Join(errs...)
+}
+
+// follow reads the build this process last asked for t: published, the tier's failures are over;
+// failed, it waits; still building, nothing.
+func (r *RunnerGoldens) follow(ctx context.Context, t *config.Tier) error {
+	id := r.asked[t.Label]
+	if id == "" {
+		return nil
+	}
+
+	g, err := r.alloc.Golden(ctx, id)
+	if err != nil {
+		return fmt.Errorf("read the golden asked, %s: %w", id, err)
+	}
+
+	switch g.State {
+	case workspace.GoldenBuilding, workspace.GoldenPublishing:
+		return nil
+	case workspace.GoldenFailed:
+		delete(r.asked, t.Label)
+		r.failed(t, "its golden failed to build", g.Detail)
+	default:
+		delete(r.asked, t.Label)
+		r.failures[t.Label] = 0
+	}
+
+	return nil
+}
+
+// failed counts one more failure of t's golden in a row, and waits runnerRetryAfter doubled with each
+// one before it, at most runnerRetryMost, saying so.
+func (r *RunnerGoldens) failed(t *config.Tier, what, detail string) {
+	r.failures[t.Label]++
+
+	wait := runnerRetryAfter
+	for range r.failures[t.Label] - 1 {
+		if wait *= 2; wait >= runnerRetryMost {
+			wait = runnerRetryMost
+
+			break
+		}
+	}
+
+	r.waitUntil[t.Label] = r.now().Add(wait)
+
+	r.log.Warn("a tier's runner golden is asked again later, since "+what+"; its runners start cold meanwhile",
+		"tier", t.Label, "detail", detail, "failures", r.failures[t.Label], "retry_at", r.waitUntil[t.Label])
+}
+
+// copy puts the tier's golden on every host the tier could be placed on now that can hold it: its
+// builder's, or one in its store once it is shared there. A host it cannot be put on is said and asked
+// again next pass; its runners start cold there meanwhile.
+func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.Golden, stores map[string]string) {
+	nodes, err := r.alloc.TierNodes(ctx, *t)
+	if err != nil {
+		r.log.Warn("could not read which hosts a tier runs on, so its golden is copied to none this pass",
+			"tier", t.Label, "error", err)
+
+		return
+	}
+
+	for _, node := range nodes {
+		if node != g.Node && (!g.Shared || stores[node] != g.StoreID) {
+			continue
+		}
+
+		if _, err := r.copier.EnsureGolden(ctx, node, *g); err != nil {
+			r.log.Warn("a tier's runner golden could not be put on a host it runs on, whose runners start cold "+
+				"there meanwhile", "tier", t.Label, "golden", g.ID, "node", node, "error", err)
+		}
+	}
+}

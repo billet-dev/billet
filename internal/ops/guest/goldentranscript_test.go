@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -158,5 +159,88 @@ func TestTheHoldAnswersTheTranscriptsTail(t *testing.T) {
 
 	if got := transcriptOutput(dir, log)(); got != nil {
 		t.Fatalf("a directory where the transcript belongs answered %q, want none", got)
+	}
+}
+
+// WHAT THE FAILED STEP SAID SURVIVES ITS DIAGNOSIS (#1875): a diagnosis longer than the output the
+// hold answers pushes the step's own error out of it, yet the step's last words follow the build's
+// last line, inside the hold's answer.
+func TestTheFailedStepsWordsSurviveItsDiagnosis(t *testing.T) {
+	t.Parallel()
+
+	log := slog.New(slog.DiscardHandler)
+	path := filepath.Join(t.TempDir(), "golden-build.log")
+
+	var transcript guestgolden.Transcript
+
+	transcript.Step("bringing the compose project up")
+	_, _ = fmt.Fprint(&transcript, "Error response from daemon: error mounting to rootfs at /root/.aws/config\n")
+	transcript.MarkFailed()
+	transcript.Step("docker compose logs")
+	_, _ = fmt.Fprint(&transcript, strings.Repeat("a container's line\n", 2*guesthold.MaxOutput/19))
+
+	keepTranscript(path, &transcript, guestgolden.Outcome{State: guestgolden.Failed, Reason: guesthold.RefusedUnhealthy}, log)
+
+	got := transcriptOutput(path, log)()
+	want := "== what the step it failed at said last:\n" +
+		"Error response from daemon: error mounting to rootfs at /root/.aws/config\n" +
+		"== the build failed: unhealthy, at the step \"bringing the compose project up\"\n"
+
+	if !bytes.HasSuffix(got, []byte(want)) {
+		t.Fatalf("the hold answered %d bytes ending %q; want them ending with the step's words and the "+
+			"build's last line", len(got), got[max(0, len(got)-300):])
+	}
+
+	// A FAILURE NOT DIAGNOSED, its step never marked, repeats nothing: its step's words are already
+	// what comes before its last line.
+	unmarked := filepath.Join(t.TempDir(), "golden-build.log")
+
+	var warmUp guestgolden.Transcript
+
+	warmUp.Step("running the warm-up")
+	_, _ = fmt.Fprint(&warmUp, "npm ERR! code E403\n")
+
+	keepTranscript(unmarked, &warmUp, guestgolden.Outcome{State: guestgolden.Failed, Reason: guesthold.RefusedUnhealthy}, log)
+
+	if got := transcriptOutput(unmarked, log)(); !bytes.HasSuffix(got,
+		[]byte("npm ERR! code E403\n== the build failed: unhealthy, at the step \"running the warm-up\"\n")) {
+		t.Fatalf("an undiagnosed failure's output is %q; want its step's words and then its last line alone", got)
+	}
+}
+
+// A PROGRAM THAT FAILED ENDS NO STEP (#1875): compose's own error, written to the transcript by the
+// one runner of the build's programs, is still its step's when the failure is marked, and the step
+// the build failed at is the compose up, not the program's ending.
+func TestAFailedProgramsErrorIsItsStepsWhenMarked(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	docker := filepath.Join(dir, "docker")
+
+	if err := forkSafeWriteFile(docker, []byte("#!/bin/sh\n"+
+		"echo 'Error response from daemon: error mounting to rootfs at /root/.aws/config' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var transcript guestgolden.Transcript
+
+	ctx := guestgolden.WithTranscript(t.Context(), &transcript)
+
+	transcript.Step("bringing the compose project up")
+
+	if err := (&dockerCLI{bin: docker, checkout: dir}).Up(ctx); err == nil {
+		t.Fatal("a compose up that exited 1 came up")
+	}
+
+	transcript.MarkFailed()
+	transcript.Step("docker compose logs")
+
+	if got := transcript.FailedAt(); got != "bringing the compose project up" {
+		t.Errorf("the build failed at %q; want the compose up", got)
+	}
+
+	if got := transcript.FailedSaid(); !strings.Contains(got, "error mounting to rootfs at /root/.aws/config\n") ||
+		!strings.Contains(got, "== docker ended: exit status 1\n") {
+		t.Errorf("the failed step said %q; want compose's error and its ending", got)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -68,8 +69,8 @@ func stackSteps(repository, commit string) guestgolden.StackSteps {
 const diagnoseTimeout = 30 * time.Second
 
 // diagnoseLogLines is how many of each container's last lines a failed build keeps: few, since
-// what its hold answers is the transcript's last 8 KiB, which the step it failed at and each
-// container's state must fit in beside them.
+// what its hold answers is the transcript's last 8 KiB, which the step it failed at, what that
+// step said (at most guestgolden.MaxStepSaid) and each container's state must fit in beside them.
 const diagnoseLogLines = "15"
 
 // diagnoseStack writes to the build's transcript what the compose project holds once a step
@@ -140,7 +141,7 @@ func runBounded(ctx context.Context, dir string, env []string, name string, args
 	// THE PROGRAM BY NAME ALONE: its arguments may be the repository's words (a warm-up's
 	// command, a compose project), and nothing of them is quoted.
 	if err := cmd.Run(); err != nil {
-		transcript.Step("%s ended: %v", filepath.Base(name), err)
+		transcript.Ended("%s ended: %v", filepath.Base(name), err)
 
 		return nil, fmt.Errorf("%s: %w", filepath.Base(name), err)
 	}
@@ -363,6 +364,160 @@ func (d *dockerCLI) Services(ctx context.Context) ([]string, error) {
 // Up builds, pulls and starts every service.
 func (d *dockerCLI) Up(ctx context.Context) error {
 	_, err := d.run(ctx, d.composeArgs("up", "--detach", "--build", "--quiet-pull")...)
+
+	return err
+}
+
+// errNoServices refuses a compose command naming no service, which compose reads as every one.
+var errNoServices = errors.New("no service named, which compose would read as every one")
+
+// Prepare makes the named services' images, and those of what they depend on, and no container
+// and no volume: the images a workspace's start runs them from, with no build and no pull
+// (UpServices in goldenstart.go). It builds every image the project builds, then pulls each image
+// of theirs that dockerd does not hold and the project neither builds nor forbids pulling, and
+// answers an error unless every one is there.
+//
+// ITS OWN PULL, NEVER COMPOSE'S: compose's pull of an image another service builds, which no
+// registry holds, was refused whatever its --policy, and the refusal stopped its other pulls; and
+// compose's config reads a service's env file, which a build does not have, unless asked not to
+// (compose 5.6.0, measured on the shared host on 2026-12-10).
+//
+// NEVER A PULL OF WHAT THE PROJECT MAKES OR FORBIDS PULLING: a registry's image of that name would
+// stand in for the commit's in every workspace, so one not held refuses the build, and a look at
+// dockerd that failed for another reason can only ever pull what the declaration names a registry
+// for.
+func (d *dockerCLI) Prepare(ctx context.Context, services []string) error {
+	if len(services) == 0 {
+		return errNoServices
+	}
+
+	if _, err := d.run(ctx, d.composeArgs("build")...); err != nil {
+		return err
+	}
+
+	images, err := d.checkoutImages(ctx, services)
+	if err != nil {
+		return err
+	}
+
+	for _, img := range images {
+		if d.holds(ctx, img.name) {
+			continue
+		}
+
+		if !img.pull {
+			return errors.New("an image of the checkout services that the project makes, or forbids pulling, " +
+				"was not made")
+		}
+
+		_, _ = fmt.Fprintf(guestgolden.TranscriptOf(ctx), "== pulling %s, which dockerd does not hold\n", img.name)
+
+		args := []string{"pull", "--quiet"}
+		if img.platform != "" {
+			args = append(args, "--platform", img.platform)
+		}
+
+		if _, err := d.run(ctx, append(args, "--", img.name)...); err != nil {
+			return errors.New("an image of the checkout services could not be pulled")
+		}
+
+		// EACH ONE THERE, as a workspace's start will need it.
+		if !d.holds(ctx, img.name) {
+			return errors.New("an image of the checkout services was not made")
+		}
+	}
+
+	return nil
+}
+
+// checkoutImage is one image a build's checkout services, or what they depend on, run: whether
+// the build may pull it, and the platform a service names for it.
+type checkoutImage struct {
+	name, platform string
+	pull           bool
+}
+
+// composeService is what compose's configuration says of a service that Prepare reads.
+type composeService struct {
+	Image      string          `json:"image"`
+	Build      json.RawMessage `json:"build"`
+	PullPolicy string          `json:"pull_policy"`
+	Platform   string          `json:"platform"`
+}
+
+// checkoutImages is every image the named services and what they depend on run, in order, as
+// compose's configuration names them, its env files unread: a service the project builds runs
+// the image it names or, naming none, <project>-<service>.
+func (d *dockerCLI) checkoutImages(ctx context.Context, services []string) ([]checkoutImage, error) {
+	raw, err := d.run(ctx, d.composeArgs(append([]string{"config", "--format", "json", "--no-env-resolution"},
+		services...)...)...)
+	if err != nil {
+		return nil, err
+	}
+
+	var project struct {
+		Services map[string]composeService `json:"services"`
+	}
+	if err := json.Unmarshal(raw, &project); err != nil {
+		return nil, errors.New("compose's configuration of the checkout services did not read")
+	}
+
+	byName := map[string]*checkoutImage{}
+
+	for service, s := range project.Services {
+		built := len(s.Build) > 0 && string(s.Build) != "null"
+
+		name := s.Image
+		if name == "" {
+			if !built {
+				return nil, errors.New("a checkout service names no image and builds none")
+			}
+
+			name = d.compose.Project + "-" + service
+		}
+
+		img := byName[name]
+		if img == nil {
+			img = &checkoutImage{name: name, pull: true}
+			byName[name] = img
+		}
+
+		if built || s.PullPolicy == "never" || s.PullPolicy == "build" {
+			img.pull = false
+		}
+
+		if s.Platform != "" {
+			img.platform = s.Platform
+		}
+	}
+
+	if len(byName) == 0 {
+		return nil, errors.New("compose named no image of the checkout services")
+	}
+
+	out := make([]checkoutImage, 0, len(byName))
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		out = append(out, *byName[name])
+	}
+
+	return out, nil
+}
+
+// holds says dockerd holds image.
+func (d *dockerCLI) holds(ctx context.Context, image string) bool {
+	_, err := d.run(ctx, "image", "inspect", "--format", "{{.Id}}", "--", image)
+
+	return err == nil
+}
+
+// UpServicesBuilt builds, pulls and starts the named services, none they depend on.
+func (d *dockerCLI) UpServicesBuilt(ctx context.Context, services []string) error {
+	if len(services) == 0 {
+		return errNoServices
+	}
+
+	_, err := d.run(ctx, d.composeArgs(append([]string{"up", "--detach", "--no-deps", "--build", "--quiet-pull"},
+		services...)...)...)
 
 	return err
 }

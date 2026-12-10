@@ -6,10 +6,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,5 +203,119 @@ func TestTheDockerAdapterReadsARealDockerd(t *testing.T) {
 
 	if after := own(); len(after) != 3 || after["db"].ID != db.ID || after["once"].ID != "" {
 		t.Errorf("after the one-shot's removal the project holds %+v, want db, given and unmasked", after)
+	}
+}
+
+// realPrepareCompose is a project whose checkout services the build makes images of and never
+// starts: one built from an image the shared host holds, one naming the image its sibling builds,
+// which no registry holds, both depending on a warm service and one reading an env file a build
+// does not have.
+const realPrepareCompose = `services:
+  db:
+    image: nginx:alpine
+    pull_policy: never
+  api:
+    build: ./api
+    depends_on: [db]
+    env_file: ./api/.env
+  migrate:
+    image: %s-api
+    depends_on: [db]
+`
+
+// A REAL BUILD'S CHECKOUT SERVICES' IMAGES ARE MADE AND NOTHING ELSE OF THEIRS (2026-12-10): every
+// image there, a sibling's built image never pulled (a pull of it is refused, failing Prepare), the
+// env file a build does not have never read, no container and no volume of the project's, and the
+// warm up starting its warm service alone. It pulls nothing, needing no egress: the pull of an image
+// dockerd does not hold is held by the stub test and was measured on the shared host the same day.
+func TestARealPrepareMakesCheckoutImagesAndNothingElse(t *testing.T) {
+	bin, err := exec.LookPath("docker")
+	if err != nil {
+		t.Skip("no docker here")
+	}
+
+	dir := t.TempDir()
+
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+
+	project := "n8b2p" + hex.EncodeToString(suffix)
+
+	if err := os.MkdirAll(filepath.Join(dir, "api"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, body := range map[string]string{
+		"compose.yaml":                     fmt.Sprintf(realPrepareCompose, project),
+		filepath.Join("api", "Dockerfile"): "FROM nginx:alpine\nRUN echo built > /marker\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	d := &dockerCLI{bin: bin, compose: goldenspec.Compose{Files: []string{"compose.yaml"}, Project: project},
+		checkout: dir}
+
+	if _, err := d.run(t.Context(), "image", "inspect", "nginx:alpine"); err != nil {
+		t.Skip("no dockerd here answering with nginx:alpine")
+	}
+
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Minute)
+		defer cancel()
+
+		if _, err := d.run(ctx, d.composeArgs("down", "--volumes", "--remove-orphans")...); err != nil {
+			t.Errorf("the test's own project was not torn down: %v", err)
+		}
+
+		// ONLY WHERE IT WAS MADE: a Prepare that failed early made none.
+		if d.holds(ctx, project+"-api") {
+			if _, err := d.run(ctx, "image", "rm", project+"-api"); err != nil {
+				t.Errorf("the test's own image was not removed: %v", err)
+			}
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+
+	if err := d.Prepare(ctx, []string{"api", "migrate"}); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+
+	label := "label=com.docker.compose.project=" + project
+
+	containers, err := d.run(ctx, "container", "ls", "--all", "--quiet", "--filter", label)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	volumes, err := d.run(ctx, "volume", "ls", "--quiet", "--filter", label)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if made := strings.Fields(string(containers) + string(volumes)); len(made) != 0 {
+		t.Fatalf("Prepare made containers or volumes %q; want images alone", made)
+	}
+
+	if !d.holds(ctx, project+"-api") {
+		t.Fatal("the image the checkout services run is not there")
+	}
+
+	if err := d.UpServicesBuilt(ctx, []string{"db"}); err != nil {
+		t.Fatalf("UpServicesBuilt: %v", err)
+	}
+
+	names, err := d.run(ctx, d.composeArgs("ps", "--all", "--format", "{{.Service}}")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.Fields(string(names)); !slices.Equal(got, []string{"db"}) {
+		t.Fatalf("the warm up made %q; want db alone", got)
 	}
 }
