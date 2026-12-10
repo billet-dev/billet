@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 110
+	Version = 111
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1445,6 +1445,17 @@ const (
 	// before, and a node strips it for a plane below it, whose strict decoder would refuse the
 	// answer. MinVersion does not move.
 	VersionCaptureUnwound = 110
+
+	// VersionBuildRefusal is the version from which a node refuses an application's golden build
+	// what it refuses a workspace, whatever its build.egress lists (#1454): the internal ranges,
+	// the networks its host is on, its own public addresses, and the operator's deny list, which
+	// golden_build carries (GoldenApplication.Deny).
+	//
+	// REFUSED, NEVER REPORTED: a node below it reads the build's list alone, its deny list a field
+	// it does not know, so the plane launches no application's build on one and fails the golden
+	// saying so. Only the launch is held to it; a build launched before goes on as it began.
+	// MinVersion does not move.
+	VersionBuildRefusal = 111
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end

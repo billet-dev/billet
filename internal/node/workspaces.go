@@ -441,7 +441,7 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		// ITS BUILD'S NETWORK, AS ITS DECLARATION LISTS IT (#518): an application's build runs
 		// only listed, on GitHub's runner endpoints and its build.egress, which the control
 		// plane held to its ceiling, never open; an empty list is GitHub's endpoints alone.
-		policy, timeout, err := buildOf(app, cmd.Application.BuildHosts)
+		policy, timeout, err := buildOf(app, cmd.Application.BuildHosts, cmd.Application.Deny)
 		if err != nil {
 			out.NothingStarted = r.nothingStarted(ctx, name)
 
@@ -490,7 +490,12 @@ func applicationOf(a nodeapi.GoldenApplication) (provider.GoldenApplication, err
 // it names to the operator's ceiling, and a node whose billet names others would reach what
 // nobody checked. A declaration naming registries without them is refused, never built on its
 // list alone.
-func buildOf(app provider.GoldenApplication, buildHosts []string) (*egress.Policy, time.Duration, error) {
+//
+// REFUSED WHAT A WORKSPACE IS, whatever its list (#1454): the internal ranges, the networks its
+// host is on, its node's own public addresses and deny, the operator's deny list as its plane
+// sent it, since its guest is on the node's bridge and not in a namespace of its own. A name it
+// lists that resolves into one of them is refused at the connect.
+func buildOf(app provider.GoldenApplication, buildHosts, deny []string) (*egress.Policy, time.Duration, error) {
 	spec, err := goldenspec.Decode([]byte(app.Declaration))
 	if err != nil {
 		return nil, 0, fmt.Errorf("the application's declaration: %w", err)
@@ -510,6 +515,21 @@ func buildOf(app provider.GoldenApplication, buildHosts []string) (*egress.Polic
 	policy, err := egress.Compile(hosts)
 	if err != nil {
 		return nil, 0, fmt.Errorf("the application's build.egress: %w", err)
+	}
+
+	denied := make([]netip.Prefix, 0, len(deny))
+
+	for _, raw := range deny {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return nil, 0, errors.New("the deny list its control plane sent names a network that is not one")
+		}
+
+		denied = append(denied, p)
+	}
+
+	if policy, err = policy.Refusing(denied); err != nil {
+		return nil, 0, fmt.Errorf("the application's build's refusal: %w", err)
 	}
 
 	return policy, spec.Build.Timeout, nil

@@ -362,6 +362,13 @@ func (p *Plane) WorkspaceCommand(
 		pend.minWire = max(pend.minWire, body.Application.Wire())
 	}
 
+	// AND AN APPLICATION'S BUILD ONLY TO A PROCESS THAT REFUSES IT WHAT A WORKSPACE IS
+	// (VersionBuildRefusal, #1454): an older one would build it on its list alone. Its launch
+	// alone: a build launched before goes on as it began.
+	if kind == nodeapi.CommandGoldenBuild && body.Application != nil {
+		pend.minWire = max(pend.minWire, nodeapi.VersionBuildRefusal)
+	}
+
 	// A FULL EGRESS OR A DENY LIST ONLY TO A PROCESS THAT APPLIES THEM (VersionWorkspacePublic,
 	// #1320): an older one would start a full workspace as a list of nothing, and drop a deny
 	// list leniently.

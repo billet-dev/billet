@@ -1451,6 +1451,11 @@ type GoldenApplication struct {
 	// reaches nothing the plane did not check. Never empty where it is carried: a registry's
 	// hosts are listed or covered by an entry of build.egress.
 	BuildHosts []string `json:"build_hosts,omitempty"`
+	// Deny, from VersionBuildRefusal, is the operator's deny list
+	// (server.workspaces.network.egress.deny), IPv4 networks its node refuses the build whatever
+	// its list, beside the internal ranges, its host's networks and its own public addresses,
+	// which it refuses whatever this holds (#1454). Empty for none.
+	Deny []string `json:"deny,omitempty"`
 }
 
 // Wire is the oldest wire a command carrying a is sent at: an application's build's, and for a
@@ -1499,6 +1504,10 @@ func (a GoldenApplication) Check() error {
 		return fmt.Errorf("a golden's application: %w", err)
 	}
 
+	if err := checkBuildDeny(a.Deny); err != nil {
+		return err
+	}
+
 	if len(a.BuildHosts) == 0 {
 		return nil
 	}
@@ -1524,6 +1533,25 @@ func (a GoldenApplication) Check() error {
 		e, err := config.ParseEgressEntry(h)
 		if err != nil || e.Wildcard || e.Prefix.IsValid() || e.Name != h || slices.Contains(a.BuildHosts[:n+i], h) {
 			return errors.New("a golden's application reaches a registry's host that is no one exact name, or one twice")
+		}
+	}
+
+	return nil
+}
+
+// checkBuildDeny holds a build's deny list to what its node can refuse: masked IPv4 networks, none
+// twice, at most config.MaxEgressDeny. Nothing of an entry is quoted.
+func checkBuildDeny(deny []string) error {
+	if len(deny) > config.MaxEgressDeny {
+		return fmt.Errorf("a golden's application carries %d denied networks, past the %d a deny list may",
+			len(deny), config.MaxEgressDeny)
+	}
+
+	for i, raw := range deny {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil || !p.Addr().Is4() || p != p.Masked() || p.String() != raw || slices.Contains(deny[:i], raw) {
+			return errors.New("a golden's application carries a denied network that is no masked IPv4 network, " +
+				"or one twice")
 		}
 	}
 

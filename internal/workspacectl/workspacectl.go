@@ -1568,8 +1568,7 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 			goldenspec.Path, err)
 	}
 
-	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, configured,
-		len(deniedOf(cfg)) > 0); err != nil {
+	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, configured); err != nil {
 		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's build.egress: %w", alloc.ErrWorkspaceRefused,
 			req.Scope, err)
 	}

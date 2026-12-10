@@ -60,10 +60,10 @@ func dockerHubCeiling() *config.WorkspacesConfig {
 }
 
 // A BUILD NAMING REGISTRIES IS LAUNCHED ONLY ON A NODE THAT REACHES THEM (#1513): it is never
-// placed on a host below VersionBuildRegistries, which would refuse its declaration unread; one
-// whose host's process is found below it at its launch fails saying why and nothing is
-// launched; a build naming none is launched there as before; and one at it is launched, its
-// registries within the ceiling.
+// placed on a host below them, which would refuse its declaration unread, nor below the wire that
+// refuses every application's build what a workspace is (#1454), which is newer; one whose host's
+// process is found below the registries' at its launch fails saying why and nothing is launched;
+// and one at the newest is launched, its registries within the ceiling.
 func TestABuildNamingRegistriesIsLaunchedOnlyWhereTheyAreReached(t *testing.T) {
 	t.Parallel()
 
@@ -71,13 +71,13 @@ func TestABuildNamingRegistriesIsLaunchedOnlyWhereTheyAreReached(t *testing.T) {
 
 	if _, _, err := unplaced.a.RequestGoldenBuild(t.Context(), declaringDockerHub(t)); !errors.Is(err, alloc.ErrNoCapacity) ||
 		!strings.Contains(err.Error(), fmt.Sprintf("no host that builds goldens at wire %d or newer has",
-			nodeapi.VersionBuildRegistries)) {
+			nodeapi.VersionBuildRefusal)) {
 		t.Errorf("a build naming registries with only a host below their wire: RequestGoldenBuild = %v, want "+
 			"no capacity", err)
 	}
 
 	// PLACED AT THE WIRE, ITS PROCESS FOUND BELOW IT AT ITS LAUNCH: a rollback since.
-	below := newAppBuildOver(t, nodeapi.VersionBuildRegistries, dockerHubCeiling())
+	below := newAppBuildOver(t, nodeapi.VersionBuildRefusal, dockerHubCeiling())
 	g := below.requestDeclaringDockerHub(t)
 
 	below.wire.mu.Lock()
@@ -94,18 +94,7 @@ func TestABuildNamingRegistriesIsLaunchedOnlyWhereTheyAreReached(t *testing.T) {
 			below.wire.count(nodeapi.CommandGoldenBuild))
 	}
 
-	plain := newAppBuildOver(t, nodeapi.VersionBuildRegistries-1, dockerHubCeiling())
-	g, _ = plain.request(t)
-
-	plain.pass(t)
-
-	if got := plain.golden(t, g.ID); got.State == workspace.GoldenFailed ||
-		plain.wire.count(nodeapi.CommandGoldenBuild) != 1 {
-		t.Errorf("no registries below the wire: the golden is %s (%q), %d launches", got.State, got.Detail,
-			plain.wire.count(nodeapi.CommandGoldenBuild))
-	}
-
-	at := newAppBuildOver(t, nodeapi.VersionBuildRegistries, dockerHubCeiling())
+	at := newAppBuildOver(t, nodeapi.VersionBuildRefusal, dockerHubCeiling())
 	g = at.requestDeclaringDockerHub(t)
 
 	at.pass(t)

@@ -40,7 +40,7 @@ func registerApplicationBuilder(t *testing.T, a *Allocator) {
 
 	reg := testRegistration(wsHost, config.ProviderFirecracker)
 	reg.VCPU, reg.Memory = 8, 16*config.GiB
-	reg.WireMax, reg.WireVersion = ApplicationGoldenWireVersion, ApplicationGoldenWireVersion
+	reg.WireMax, reg.WireVersion = RefusedGoldenWireVersion, RefusedGoldenWireVersion
 	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
 	reg.SuspendsWorkspaces = true
 
@@ -65,12 +65,13 @@ func TestAGoldenRecordsTheApplicationItIsBuiltFrom(t *testing.T) {
 		}
 	}
 
-	// ONLY ON A HOST THAT BUILDS AN APPLICATION: one below its wire would build the image
-	// alone, so the build waits for a host rather than being placed there. The workspace
+	// ONLY ON A HOST THAT BUILDS AN APPLICATION REFUSED WHAT A WORKSPACE IS (#1454): one below its
+	// wire would build it on its list alone, so the build waits for a host rather than being
+	// placed there. The workspace
 	// host registers again just below it, since it registers at the sealed suspends' wire.
 	below := testRegistration(wsHost, config.ProviderFirecracker)
 	below.VCPU, below.Memory = 8, 16*config.GiB
-	below.WireMax, below.WireVersion = ApplicationGoldenWireVersion-1, ApplicationGoldenWireVersion-1
+	below.WireMax, below.WireVersion = RefusedGoldenWireVersion-1, RefusedGoldenWireVersion-1
 	below.RunsWorkspaces, below.BuildsGoldens, below.GoldenStore = true, true, wsStore
 
 	if _, err := a.RegisterNode(ctx, below); err != nil {
