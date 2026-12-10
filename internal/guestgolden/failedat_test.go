@@ -109,6 +109,9 @@ func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
 
 	var quiet Transcript
 
+	// NOTHING OF THE STEP BEFORE IT: a step's words begin at its mark.
+	quiet.Step("an earlier step")
+	_, _ = fmt.Fprint(&quiet, "the earlier step's words\n")
 	quiet.Step("a step that said nothing")
 
 	if got := quiet.FailedSaid(); got != "" {
