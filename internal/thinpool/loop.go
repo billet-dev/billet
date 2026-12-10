@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/junioryono/billet/internal/loopdev"
 )
 
 // A DIRECT-I/O LOOP OVER A VOLUME (#1498). Firecracker opens a job's root without O_DIRECT,
@@ -35,7 +38,114 @@ var ErrLoopHeld = errors.New("thinpool: a loop device over the volume is still h
 // errLoopSettling is a loop the kernel is tearing down (its last close, or its deletion),
 // which an open refuses with ENXIO: what it was over cannot be read until it is gone, so it is
 // waited out, and past the wait it is could-not-tell, never none.
-var errLoopSettling = errors.New("thinpool: a loop device is being torn down")
+var errLoopSettling = loopdev.ErrSettling
+
+// errLoopUnread is a loop whose status was not read within its bound (#1837): reading it stats
+// its backing, which over a hung network file never answers, and the ioctl does not honour a
+// context. Could-not-tell, never none; while that read still waits, the loop is not read again.
+var errLoopUnread = errors.New("thinpool: a loop device's status was not read within its bound")
+
+// loopReadBound bounds one read of a loop's status, or its detach.
+const loopReadBound = 10 * time.Second
+
+// loopReads are the loops a read still waits on, past its bound, by their sysfs path: the
+// host's, whichever Pool reads them, since every Pool on a host reads the same kernel's loops.
+type loopReads struct {
+	mu      sync.Mutex
+	reading map[string]bool
+}
+
+var hostLoopReads = &loopReads{reading: map[string]bool{}}
+
+// within runs read, the one read of loop's status or detach, waiting for it at most bound:
+// past it, the read goes on alone and loop is errLoopUnread; and loop asked while any read of
+// it still goes on, past its bound or not, is errLoopUnread at once, never a second read
+// beside it. Every caller holds the disk's lock, so two reads of one loop meet only past a
+// bound.
+func (r *loopReads) within(loop string, bound time.Duration, read func()) error {
+	r.mu.Lock()
+
+	if r.reading[loop] {
+		r.mu.Unlock()
+
+		return fmt.Errorf("%w: %s's last read still waits", errLoopUnread, loop)
+	}
+
+	r.reading[loop] = true
+	r.mu.Unlock()
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		read()
+
+		r.mu.Lock()
+		delete(r.reading, loop)
+		r.mu.Unlock()
+	}()
+
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("%w: %s, within %s", errLoopUnread, loop, bound)
+	}
+}
+
+// WithLoopDetach answers the pool letting go of a loop over a device through detach rather
+// than the kernel's LOOP_CLR_FD, as a test's host stands in for the kernel's.
+func (p *Pool) WithLoopDetach(detach func(loop, dev string) (bool, error)) *Pool {
+	p.loopDetach = detach
+
+	return p
+}
+
+// WithLoopReadBound answers the pool waiting bound for a loop's read rather than loopReadBound.
+func (p *Pool) WithLoopReadBound(bound time.Duration) *Pool {
+	p.readBound = bound
+
+	return p
+}
+
+// loopKey names loop among the reads that still wait: its sysfs path.
+func (p *Pool) loopKey(loop string) string { return filepath.Join(p.sysBlockDir(), loop) }
+
+func (p *Pool) readWithin() time.Duration {
+	if p.readBound > 0 {
+		return p.readBound
+	}
+
+	return loopReadBound
+}
+
+// kernelLoopBacking is loop's backing device number, as the kernel's status answers it.
+func kernelLoopBacking(loop string) (string, bool, error) {
+	return loopdev.Backing("/dev/" + loop)
+}
+
+// detachOver lets go of loop only if it is still backed by dev, on the descriptor that read it
+// (#1837), within its bound. A detach past its bound may still
+// let go of the loop later, which is safe: it holds the descriptor it read throughout, so it
+// lets go of nothing but the loop it proved over dev.
+func (p *Pool) detachOver(loop, dev string) error {
+	detach := p.loopDetach
+	if detach == nil {
+		detach = func(loop, dev string) (bool, error) { return loopdev.DetachIfOver("/dev/"+loop, dev) }
+	}
+
+	var err error
+
+	if unread := hostLoopReads.within(p.loopKey(loop), p.readWithin(), func() { _, err = detach(loop, dev) }); unread != nil {
+		return unread
+	}
+
+	return err
+}
 
 // WithSysBlock answers the pool reading the kernel's block devices under dir rather than
 // /sys/block, as a test's host stands in for the kernel's.
@@ -53,13 +163,25 @@ func (p *Pool) WithLoopBacking(backing func(loop string) (string, bool, error)) 
 	return p
 }
 
-// backingOf is the device number of loop's backing, and false for a loop backed by nothing.
+// backingOf is the device number of loop's backing, and false for a loop backed by nothing,
+// read within its bound (#1837).
 func (p *Pool) backingOf(loop string) (string, bool, error) {
-	if p.loopBacking != nil {
-		return p.loopBacking(loop)
+	read := p.loopBacking
+	if read == nil {
+		read = kernelLoopBacking
 	}
 
-	return kernelLoopBacking(loop)
+	var (
+		backing string
+		bound   bool
+		err     error
+	)
+
+	if unread := hostLoopReads.within(p.loopKey(loop), p.readWithin(), func() { backing, bound, err = read(loop) }); unread != nil {
+		return "", false, unread
+	}
+
+	return backing, bound, err
 }
 
 // AttachDirectLoop attaches a loop device with direct I/O over the volume name and answers
@@ -90,11 +212,15 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 	}
 
 	loop := strings.TrimSpace(string(out))
-	if err := p.provedLoop(loop, dev); err != nil {
-		// THE LOOP ANSWERED IS DETACHED BY ITS NAME TOO: one whose backing does not read as
-		// this volume is not among the volume's loops, and would be left attached.
-		if base := strings.TrimPrefix(loop, "/dev/"); base != loop && loopName(base) {
-			if _, detachErr := p.run(cleanup, "losetup", "-d", loop); detachErr != nil {
+	if observed, err := p.provedLoop(loop, dev); err != nil {
+		// THE LOOP ANSWERED IS LET GO OF TOO, ONLY WHILE IT IS OVER THE DEVICE ITS READ NAMED,
+		// on the descriptor that reads it (#1837): one whose backing reads as another device (a
+		// /dev/mapper link that named another) is not among the volume's loops and would be
+		// left attached, while one whose read could not tell is let go of by nothing here,
+		// since its number may already be another launch's; the volume's listing finds it if
+		// it is the volume's.
+		if observed != "" && observed != loopdev.NoBacking {
+			if detachErr := p.detachOver(strings.TrimPrefix(loop, "/dev/"), observed); detachErr != nil {
 				err = errors.Join(err, fmt.Errorf("thinpool: detach %s: %w", loop, detachErr))
 			}
 		}
@@ -106,33 +232,35 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 }
 
 // provedLoop answers nil when loop is a loop device whose backing is the device dev
-// (`MAJOR:MINOR`) and whose I/O is direct.
-func (p *Pool) provedLoop(loop, dev string) error {
+// (`MAJOR:MINOR`) and whose I/O is direct. A loop not proved is answered with the device its
+// read named it over, "" when the read named none or could not tell, and loopdev.NoBacking for
+// a loop over a regular file, which is not let go of on that word alone.
+func (p *Pool) provedLoop(loop, dev string) (string, error) {
 	base := strings.TrimPrefix(loop, "/dev/")
 	if base == loop || !loopName(base) {
-		return fmt.Errorf("thinpool: losetup answered %q, which is not a loop device", loop)
+		return "", fmt.Errorf("thinpool: losetup answered %q, which is not a loop device", loop)
 	}
 
 	backing, bound, err := p.backingOf(base)
 	switch {
 	case err != nil:
-		return err
+		return "", err
 	case !bound:
-		return fmt.Errorf("thinpool: %s is backed by nothing, not the volume's device %s", loop, dev)
+		return "", fmt.Errorf("thinpool: %s is backed by nothing, not the volume's device %s", loop, dev)
 	case backing != dev:
-		return fmt.Errorf("thinpool: %s is over device %s, not the volume's %s", loop, backing, dev)
+		return backing, fmt.Errorf("thinpool: %s is over device %s, not the volume's %s", loop, backing, dev)
 	}
 
 	dio, err := p.readSys(base, "dio")
 	if err != nil {
-		return err
+		return dev, err
 	}
 
 	if dio != "1" {
-		return fmt.Errorf("thinpool: %s does not do direct I/O (dio %q), so it would merge nothing", loop, dio)
+		return dev, fmt.Errorf("thinpool: %s does not do direct I/O (dio %q), so it would merge nothing", loop, dio)
 	}
 
-	return nil
+	return "", nil
 }
 
 // DetachLoops detaches every loop device over the volume name and answers nil only once the
@@ -156,8 +284,11 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 
 	var errs []error
 
+	// ON THE DESCRIPTOR THAT READ IT (#1837): a loop torn down after the listing, by an
+	// autoclear at its last close, may have its number taken by another launch's attach, which
+	// a detach by name would let go of; one no longer over the volume is not detached.
 	for _, loop := range loops {
-		if _, err := p.run(ctx, "losetup", "-d", "/dev/"+loop); err != nil {
+		if err := p.detachOver(loop, dev); err != nil && !errors.Is(err, errLoopSettling) {
 			errs = append(errs, fmt.Errorf("thinpool: detach %s from %s: %w", loop, name, err))
 		}
 	}

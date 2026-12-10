@@ -777,6 +777,17 @@ linters:
           allow:
             - $gostd
 
+        # A loop device's backing read from the kernel, and a loop let go on the
+        # descriptor that read it (#1837), for the thin pool's direct loops and
+        # usage's block stack; a leaf, the standard library and x/sys only.
+        loopdev:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/loopdev/**"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+
         # What this host says it is (#1030): its EC2 type from its own DMI, read by the
         # node's contribution, `billet init` and `billet check`; a leaf, the standard
         # library only, and no network and no program, as its doc promises.
@@ -799,6 +810,7 @@ linters:
           allow:
             - $gostd
             - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/loopdev$
             - github.com/junioryono/billet/internal/regularfile$
 
         # A Firecracker node's root disks as thin volumes over Ceph origins (ADR-033):
@@ -1182,15 +1194,22 @@ linters:
               desc: "config is a leaf package — it must not import other billet packages."
 
         # usage reads counters under a root it is given and imports nothing of
-        # ours, so every parser runs against captured bytes and the node, not
-        # the sampler, decides what a measurement becomes on the wire.
+        # ours but loopdev, so every parser runs against captured bytes and the
+        # node, not the sampler, decides what a measurement becomes on the wire.
+        # loopdev reads a loop's backing by its device number rather than a path
+        # printed relative to whoever reads it (#1837), and is itself a leaf.
         usage:
-          list-mode: lax
+          list-mode: strict
           files:
             - "${config-path}/internal/usage/**"
-          deny:
-            - pkg: "github.com/junioryono/billet/internal"
-              desc: "usage is a leaf package — it must not import other billet packages."
+          allow:
+            - $gostd
+            - github.com/elastic/go-perf$
+            - golang.org/x/net/route$
+            - golang.org/x/sys/unix$
+            - github.com/ti-mo/conntrack$
+            - github.com/ti-mo/netfilter$
+            - github.com/junioryono/billet/internal/loopdev$
 
         # THE GUEST'S NUMBERS ARE SHOWN, NEVER DECIDED ON. internal/guestreport is
         # what the in-VM agent reports, and the job is root in its VM, so every

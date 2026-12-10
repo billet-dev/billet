@@ -103,6 +103,12 @@ type Reader struct {
 	// nil means stat(2) under Root. A test sets it, since a fake tree holds no
 	// device node.
 	LoopBacking func(path string) (string, error)
+	// LoopStatus answers the MAJ:MIN of the block device the loop loop (its kernel
+	// name, loop<n>) is backed by, loopdev.NoBacking for a loop over a regular file,
+	// and false for a loop bound to nothing; nil means the kernel's
+	// LOOP_GET_STATUS64 on /dev/<loop> under Root, opened read-only. A test sets it,
+	// since a fake tree holds no device node.
+	LoopStatus func(loop string) (string, bool, error)
 }
 
 func (r Reader) path(p string) string { return filepath.Join(r.Root, p) }
