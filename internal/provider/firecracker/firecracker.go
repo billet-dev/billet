@@ -1066,8 +1066,8 @@ func (p *Provider) start(
 	var network goldenNetwork
 
 	// A RUNNER'S FORK'S NETWORK TOO (#939), a workspace's namespace without a workspace, and
-	// the port of the node's guest service its forwarder carries.
-	var service uint16
+	// what its forwarders carry it to through its gateway.
+	var ways forkWays
 
 	switch {
 	case spec.Workspace != nil:
@@ -1082,7 +1082,7 @@ func (p *Provider) start(
 		}
 	case forked:
 		var err error
-		if network, service, err = p.checkRunnerFork(ctx, spec, snapshot, golden); err != nil {
+		if network, ways, err = p.checkRunnerFork(ctx, spec, snapshot, golden); err != nil {
 			return nil, err
 		}
 	}
@@ -1208,7 +1208,7 @@ func (p *Provider) start(
 
 	// AND A RUNNER'S FORK'S, the same way, for the same reason.
 	if forked {
-		rec, err := p.runnerRecordFor(res, network, service, spec)
+		rec, err := p.runnerRecordFor(res, network, ways, spec)
 		if err != nil {
 			return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
 		}

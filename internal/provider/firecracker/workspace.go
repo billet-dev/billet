@@ -85,6 +85,17 @@ type workspaceRecord struct {
 	// for a fork whose tier has no cache, and on every workspace's record.
 	Runner  bool   `json:"runner,omitempty"`
 	Service uint16 `json:"service,omitempty"`
+	// Mirrors are the registry mirrors a runner's fork reaches through its gateway (#939), each
+	// on its own port, where the node's forwarder to it listens; none on every workspace's
+	// record.
+	Mirrors []workspaceMirror `json:"mirrors,omitempty"`
+}
+
+// workspaceMirror is one registry mirror a runner's fork reaches: the address its metadata
+// names it by, one of the host's bridges', and its port.
+type workspaceMirror struct {
+	Address string `json:"address"`
+	Port    uint16 `json:"port"`
 }
 
 // workspacesOwn reports whether a jail's record is a workspace's own VMM: one with a
@@ -104,8 +115,9 @@ type workspaceNetwork struct {
 	description string
 	// home is the record's Home.
 	home bool
-	// service is the record's Service.
+	// service is the record's Service, and mirrors its Mirrors.
 	service uint16
+	mirrors []workspacenet.Mirror
 }
 
 // parse proves a workspace record names a network billet can make, refusing a field it
@@ -141,6 +153,17 @@ func (r workspaceRecord) parse() (workspaceNetwork, error) {
 		return workspaceNetwork{}, err
 	}
 
+	mirrors := make([]workspacenet.Mirror, 0, len(r.Mirrors))
+
+	for _, m := range r.Mirrors {
+		addr, err := netip.ParseAddr(m.Address)
+		if err != nil {
+			return workspaceNetwork{}, fmt.Errorf("firecracker: a runner's mirror %q does not read: %w", m.Address, err)
+		}
+
+		mirrors = append(mirrors, workspacenet.Mirror{Addr: addr, Port: m.Port})
+	}
+
 	n := workspaceNetwork{
 		link: workspacenet.Link{
 			Host: r.Link, Pending: workspacenet.PendingPrefix + strconv.Itoa(index), HostAddr: hostAddr,
@@ -152,11 +175,12 @@ func (r workspaceRecord) parse() (workspaceNetwork, error) {
 		description: fmt.Sprintf("%s (%s) behind %s", address, mac, r.Link),
 		home:        r.Home,
 		service:     r.Service,
+		mirrors:     mirrors,
 	}
 	n.bindingFor = func(tap string) workspacenet.Binding {
 		return workspacenet.Binding{
 			Guest: tap, Gateway: gateway, Resolver: hostAddr.Addr(), PreviewPorts: previews.PreviewPorts,
-			Home: r.Home, Service: r.Service,
+			Home: r.Home, Service: r.Service, Mirrors: slices.Clone(mirrors),
 		}
 	}
 
@@ -170,9 +194,19 @@ func (r workspaceRecord) parse() (workspaceNetwork, error) {
 	case r.Service != 0 && !r.Runner:
 		return workspaceNetwork{}, fmt.Errorf("firecracker: a workspace's network record names a runner's service "+
 			"on %d", r.Service)
+	case len(r.Mirrors) > 0 && !r.Runner:
+		return workspaceNetwork{}, errors.New("firecracker: a workspace's network record names a runner's mirrors")
 	case r.Service != 0 && workspacenet.ReservedService(r.Service):
 		return workspaceNetwork{}, fmt.Errorf("firecracker: a runner's service on %d is a port its namespace "+
 			"serves itself", r.Service)
+	}
+
+	// A MIRROR THE NAMESPACE COULD NOT CARRY is refused before anything is made of the record:
+	// one on the guest's link, on a port the namespace serves or another's.
+	if len(mirrors) > 0 {
+		if err := n.bindingFor(tapPrefix + "0").Check(); err != nil {
+			return workspaceNetwork{}, fmt.Errorf("firecracker: a runner's mirrors: %w", err)
+		}
 	}
 
 	return n, nil
@@ -546,10 +580,10 @@ type workspaceNet struct {
 	homeMu       sync.Mutex
 	homeTunnel   provider.HomeTunnel
 	homeListener net.Listener
-	// serviceMu guards service, a runner's fork's forwarder to the node's guest service
-	// (#939), which closing the namespace's hold closes.
-	serviceMu sync.Mutex
-	service   *forwarder
+	// forwardMu guards forwarders, a runner's fork's forwarders to the node's guest service and
+	// its registry mirrors (#939), which closing the namespace's hold closes.
+	forwardMu  sync.Mutex
+	forwarders []*forwarder
 	// ready says the workspace's guest runs in the namespace, every rule in force: only
 	// then may a dial go through it. A namespace is held from the moment it exists, so a
 	// failed launch's unwind can let it go in order, and holding it is no permission to
@@ -581,12 +615,14 @@ func (w *workspaceNet) close() {
 		w.stop()
 	}
 
-	w.serviceMu.Lock()
-	service := w.service
-	w.service = nil
-	w.serviceMu.Unlock()
+	w.forwardMu.Lock()
+	forwarders := w.forwarders
+	w.forwarders = nil
+	w.forwardMu.Unlock()
 
-	service.close()
+	for _, f := range forwarders {
+		f.close()
+	}
 
 	// A HANDLE THAT WOULD NOT CLOSE lets nothing more go, and nothing here does better.
 	_ = w.ns.Close()
@@ -808,11 +844,18 @@ const unmakeTimeout = 10 * time.Second
 func (p *Provider) resolverBridge(spec provider.Spec) string { return p.bridgeFor(spec.Trust) }
 
 // attachWorkspaceEgress puts a workspace's list on the host's end of its veth. Its
-// resolver binds to that end's address and asks its own trust's bridge's (resolverBridge).
+// resolver binds to that end's address and asks its own trust's bridge's (resolverBridge). AN
+// OPEN TIER'S RUNNER'S FORK (#1751) IS WATCHED, as a routed guest always is: one whose node asked
+// no names of it is given a policy that records them and refuses nothing.
 func (p *Provider) attachWorkspaceEgress(ctx context.Context, spec provider.Spec, n workspaceNetwork) error {
 	if p.egress == nil {
 		return fmt.Errorf("firecracker: %s has a network allowlist and this provider has no way to apply one",
 			spec.Name)
+	}
+
+	policy := spec.Egress
+	if policy == nil && spec.Forked && spec.Workload == provider.WorkloadJob {
+		policy = egress.Observe()
 	}
 
 	bridge := p.resolverBridge(spec)
@@ -827,7 +870,7 @@ func (p *Provider) attachWorkspaceEgress(ctx context.Context, spec provider.Spec
 	return p.egress.Attach(ctx, egress.Attachment{
 		Key: spec.Name, Interface: n.link.Host, Network: n.link.Host, Kind: egress.Routed,
 		Gateway: n.link.HostAddr, Upstream: netip.AddrPortFrom(upstream.Addr(), 53), Made: true,
-	}, spec.Egress)
+	}, policy)
 }
 
 // applyNamespaceRules puts the namespace's rules in force and proves it from the

@@ -88,6 +88,13 @@ func aRunnerForkSpec(t *testing.T, service netip.AddrPort) provider.Spec {
 	return spec
 }
 
+// loopbackMirrors is the node's three registry mirrors on the harness's bridge address, at
+// the ports given.
+func loopbackMirrors(docker, ghcr, quay uint16) config.RegistryMirrors {
+	return config.RegistryMirrors{DockerIO: fmt.Sprintf("https://127.0.0.1:%d", docker),
+		GHCRIO: fmt.Sprintf("https://127.0.0.1:%d", ghcr), QuayIO: fmt.Sprintf("https://127.0.0.1:%d", quay)}
+}
+
 // A RUNNER'S FORK IS A WORKSPACE'S NAMESPACE WITHOUT A WORKSPACE (#939): its network is
 // recorded with the guest service's port and no workspace's identity, the forwarder listens
 // on the golden's gateway at that port on its tap and carries a connection to the node's
@@ -285,7 +292,8 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 	}{
 		"unclassified work": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Trust = provider.TrustUnknown },
 			"only trusted work"},
-		"no list": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Egress = nil }, "no network allowlist"},
+		"an open tier on a guard not proved": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Egress = nil },
+			"host's guard is not proved"},
 		"no range": {func(_ *testing.T, h *harness, _ *provider.Spec) { h.p.pool = netip.Prefix{} },
 			"has no node.firecracker.workspace_network to give its veth an address in"},
 		"no guest service": {func(_ *testing.T, h *harness, _ *provider.Spec) { h.p.guestService = netip.AddrPort{} },
@@ -296,10 +304,45 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 		"a cache on another port": {func(_ *testing.T, h *harness, s *provider.Spec) {
 			s.CacheEndpoint = fmt.Sprintf("http://172.31.0.1:%d", h.p.guestService.Port()+1)
 		}, "the node's guest service listens on"},
-		"a node with registry mirrors": {func(_ *testing.T, _ *harness, s *provider.Spec) {
+		"an open tier with no egress host": {func(_ *testing.T, h *harness, s *provider.Spec) {
+			h.p.egress, s.Egress = nil, nil
+		}, "no egress host to watch a runner's fork by"},
+		"a mirror over http": {func(_ *testing.T, _ *harness, s *provider.Spec) {
+			s.RegistryMirrors = config.RegistryMirrors{DockerIO: "http://127.0.0.1:7740",
+				GHCRIO: "https://127.0.0.1:7741", QuayIO: "https://127.0.0.1:7742"}
+		}, "unusable registry mirrors"},
+		"mirrors by name": {func(_ *testing.T, _ *harness, s *provider.Spec) {
 			s.RegistryMirrors = config.RegistryMirrors{DockerIO: "https://mirror.example",
 				GHCRIO: "https://mirror.example:5001", QuayIO: "https://mirror.example:5002"}
-		}, "registry_mirrors are not reached from a runner's namespace"},
+		}, "is not on an address of this host's bridges"},
+		"a mirror on another host": {func(_ *testing.T, _ *harness, s *provider.Spec) {
+			s.RegistryMirrors = config.RegistryMirrors{DockerIO: "https://127.0.0.1:7740",
+				GHCRIO: "https://192.0.2.9:7741", QuayIO: "https://127.0.0.1:7742"}
+		}, "is not on an address of this host's bridges"},
+		"a bridge whose address does not read": {func(_ *testing.T, h *harness, s *provider.Spec) {
+			h.p.bridgeAddress = func(string) (netip.Prefix, error) { return netip.Prefix{}, errors.New("no such device") }
+			s.RegistryMirrors = loopbackMirrors(7740, 7741, 7742)
+		}, "could not be read"},
+		"a mirror on the service's port": {func(_ *testing.T, h *harness, s *provider.Spec) {
+			s.RegistryMirrors = loopbackMirrors(7740, h.p.guestService.Port(), 7742)
+		}, "a port its gateway already serves"},
+		"a mirror on the resolver's port": {func(_ *testing.T, _ *harness, s *provider.Spec) {
+			s.RegistryMirrors = loopbackMirrors(53, 7741, 7742)
+		}, "a port its gateway already serves"},
+		"two mirrors on one port": {func(_ *testing.T, h *harness, s *provider.Spec) {
+			h.p.cfg.UntrustedBridge = "br1"
+			h.p.bridgeAddress = func(name string) (netip.Prefix, error) {
+				return map[string]netip.Prefix{"br0": netip.MustParsePrefix("127.0.0.1/8"),
+					"br1": netip.MustParsePrefix("127.0.0.2/8")}[name], nil
+			}
+			s.RegistryMirrors = config.RegistryMirrors{DockerIO: "https://127.0.0.1:7740",
+				GHCRIO: "https://127.0.0.2:7740", QuayIO: "https://127.0.0.1:7742"}
+		}, "a port its gateway already serves"},
+		"a mirror on the golden's link": {func(_ *testing.T, h *harness, s *provider.Spec) {
+			h.p.bridgeAddress = func(string) (netip.Prefix, error) { return netip.MustParsePrefix("172.31.0.9/24"), nil }
+			s.RegistryMirrors = config.RegistryMirrors{DockerIO: "https://172.31.0.9:7740",
+				GHCRIO: "https://172.31.0.9:7741", QuayIO: "https://172.31.0.9:7742"}
+		}, "is on its golden's link"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -446,6 +489,635 @@ func TestOnlyAForkNeverReleasedMayStartCold(t *testing.T) {
 	}
 }
 
+// namedService is a listener answering every connection with name and closing it, so a test can
+// tell which of several it reached.
+func namedService(t *testing.T, name string) netip.AddrPort {
+	t.Helper()
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			// A WRITE THAT FAILED ANSWERS NOTHING, which the reader takes for no name.
+			if _, err := io.WriteString(c, name); err != nil {
+				_ = c.Close()
+
+				continue
+			}
+
+			_ = c.Close()
+		}
+	}()
+
+	return netip.MustParseAddrPort(ln.Addr().String())
+}
+
+// A RUNNER'S FORK REACHES EACH OF THE NODE'S REGISTRY MIRRORS ON THE HOST'S BRIDGE (#939): its
+// record names each by its address and port, a forwarder listens on the golden's gateway at
+// each mirror's port on its tap and carries a connection to that mirror and no other, and the
+// namespace's rules send the guest's connection to a mirror's address to that forwarder and
+// admit it only once released.
+func TestARunnersForkReachesEachMirrorThroughAForwarderOfItsOwn(t *testing.T) {
+	t.Parallel()
+
+	h, w, ns := workspaceHarness(t)
+	want := publishRunnerGolden(t, h)
+	service := echoService(t)
+	h.p.guestService = service
+
+	upstreams := []string{"docker.io", "ghcr.io", "quay.io"}
+	mirrors := map[uint16]string{}
+	ports := make([]uint16, 0, len(upstreams))
+
+	for _, upstream := range upstreams {
+		at := namedService(t, upstream)
+		mirrors[at.Port()] = upstream
+		ports = append(ports, at.Port())
+	}
+
+	spec := aRunnerForkSpec(t, service)
+	spec.RegistryMirrors = loopbackMirrors(ports[0], ports[1], ports[2])
+
+	if _, err := restoreWorkspace(t, h, spec, want); err != nil {
+		t.Fatalf("Restore of a runner's fork with mirrors: %v", err)
+	}
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantMirrors := []workspaceMirror{{"127.0.0.1", ports[0]}, {"127.0.0.1", ports[1]}, {"127.0.0.1", ports[2]}}
+	if res.Workspace == nil || !slices.Equal(res.Workspace.Mirrors, wantMirrors) ||
+		res.Workspace.Service != service.Port() {
+		t.Fatalf("the fork's network was recorded as %+v, want the service and the mirrors %v", res.Workspace,
+			wantMirrors)
+	}
+
+	ns.mu.Lock()
+	services := slices.Clone(ns.services)
+	ns.mu.Unlock()
+
+	if len(services) != 1+len(upstreams) {
+		t.Fatalf("the namespace holds %d listeners, want the service's and one a mirror", len(services))
+	}
+
+	for _, l := range services {
+		if l.device != res.Tap || l.gateway != netip.MustParseAddr("172.31.0.1") {
+			t.Errorf("a forwarder listens on %s at %s, want %s at the golden's gateway", l.device, l.gateway, res.Tap)
+		}
+
+		upstream, isMirror := mirrors[l.port]
+		if !isMirror {
+			continue
+		}
+
+		// ITS OWN MIRROR, AND NO OTHER, answers through it.
+		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "tcp4", l.ln.Addr().String())
+		if err != nil {
+			t.Fatalf("reach the forwarder on %d: %v", l.port, err)
+		}
+
+		if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := io.ReadAll(c)
+		_ = c.Close()
+
+		if err != nil || string(got) != upstream {
+			t.Errorf("the forwarder on %d answered %q, %v, want %s's mirror", l.port, got, err, upstream)
+		}
+
+		delete(mirrors, l.port)
+	}
+
+	if len(mirrors) != 0 {
+		t.Errorf("no forwarder listens for the mirrors %v", mirrors)
+	}
+
+	// THE GUEST'S CONNECTION TO A MIRROR'S ADDRESS GOES TO ITS FORWARDER, which the namespace admits
+	// only once released: held first, open last.
+	w.mu.Lock()
+	scripts := slices.Clone(w.insideScripts)
+	w.mu.Unlock()
+
+	if len(scripts) < 2 {
+		t.Fatalf("the namespace's rules were applied %d times, want held and then released", len(scripts))
+	}
+
+	for _, port := range ports {
+		redirect := fmt.Sprintf("ip daddr 127.0.0.1 tcp dport %d dnat ip to 172.31.0.1:%d", port, port)
+		admit := fmt.Sprintf("ip daddr 172.31.0.1 tcp dport %d ct state new accept", port)
+
+		if last := scripts[len(scripts)-1]; !strings.Contains(last, redirect) || !strings.Contains(last, admit) {
+			t.Errorf("the released fork's rules do not carry its mirror on %d:\n%s", port, last)
+		}
+
+		if strings.Contains(scripts[0], admit) {
+			t.Errorf("the held fork's rules admit its mirror on %d", port)
+		}
+	}
+
+	// THE RECORD A RECOVERY READS REFUSES MIRRORS ON A WORKSPACE'S RECORD, AND A MIRROR ITS
+	// NAMESPACE COULD NOT CARRY, though the record that holds them reads.
+	if _, err := res.Workspace.parse(); err != nil {
+		t.Fatalf("the fork's own record does not read: %v", err)
+	}
+
+	workspaces := *res.Workspace
+	workspaces.Runner, workspaces.Service = false, 0
+
+	if _, err := workspaces.parse(); err == nil || !strings.Contains(err.Error(), "names a runner's mirrors") {
+		t.Errorf("a workspace's record naming mirrors read as %v", err)
+	}
+
+	resolvers := *res.Workspace
+	resolvers.Mirrors = slices.Clone(resolvers.Mirrors)
+	resolvers.Mirrors[1].Port = 53
+
+	if _, err := resolvers.parse(); err == nil || !strings.Contains(err.Error(), "a runner's mirrors") {
+		t.Errorf("a record naming a mirror on the resolver's port read as %v", err)
+	}
+}
+
+// A MIRROR THAT CANNOT BE LISTENED FOR ENDS THE FORWARDERS ALREADY STARTED, so a fork that fails to
+// start leaves none listening.
+func TestAForwarderThatCannotListenEndsThoseStarted(t *testing.T) {
+	t.Parallel()
+
+	h, _, ns := workspaceHarness(t)
+	want := publishRunnerGolden(t, h)
+	service := echoService(t)
+	h.p.guestService = service
+
+	spec := aRunnerForkSpec(t, service)
+	spec.RegistryMirrors = loopbackMirrors(7740, 7741, 7742)
+
+	ns.mu.Lock()
+	ns.refuseService = 7741
+	ns.mu.Unlock()
+
+	if _, err := restoreWorkspace(t, h, spec, want); err == nil {
+		t.Fatal("a fork whose mirror could not be listened for was restored")
+	}
+
+	ns.mu.Lock()
+	started := slices.Clone(ns.services)
+	ns.mu.Unlock()
+
+	if len(started) != 2 {
+		t.Fatalf("the namespace listened %+v before its refusal, want the service's and the first mirror's", started)
+	}
+
+	for _, l := range started {
+		c, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(t.Context(), "tcp4", l.ln.Addr().String())
+		if err == nil {
+			_ = c.Close()
+
+			t.Errorf("the forwarder on %d still listens after its fork failed to start", l.port)
+		}
+	}
+}
+
+// A RESTARTED NODE SERVES A MIRRORS-ONLY FORK'S FORWARDERS AGAIN: a fork whose tier has no cache
+// still reaches its mirrors once the node that started it is gone.
+func TestARestartedNodeServesAForksMirrorsAgain(t *testing.T) {
+	t.Parallel()
+
+	h, _, ns := workspaceHarness(t)
+	want := publishRunnerGolden(t, h)
+	h.p.guestService = echoService(t)
+
+	spec := aRunnerForkSpec(t, h.p.guestService)
+	spec.CacheEndpoint, spec.CacheToken, spec.BuildKitCacheMountLimit = "", "", 0
+	spec.RegistryMirrors = loopbackMirrors(7740, 7741, 7742)
+
+	if _, err := restoreWorkspace(t, h, spec, want); err != nil {
+		t.Fatalf("Restore of a fork with mirrors and no cache: %v", err)
+	}
+
+	inode, err := ns.Inode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A NODE THAT RESTARTED: nothing of the namespace is held, so its forwarders are served anew.
+	h.p.workspaces.drop(theInstance)
+
+	fresh := &fakeNS{path: "/proc/78/ns/net", id: inode}
+	h.p.openNS = func(int) (netNamespace, error) { return fresh, nil }
+	h.p.pidOwner = func(int, string) (bool, error) { return true, nil }
+
+	h.p.KeepWorkspaces(t.Context(), []*provider.Instance{{Name: theInstance, Running: true}})
+
+	fresh.mu.Lock()
+	defer fresh.mu.Unlock()
+
+	var ports []uint16
+	for _, l := range fresh.services {
+		ports = append(ports, l.port)
+	}
+
+	slices.Sort(ports)
+
+	if !slices.Equal(ports, []uint16{7740, 7741, 7742}) {
+		t.Errorf("a restarted node's recovery listened on %v, want the three mirrors' ports", ports)
+	}
+}
+
+// A FORK'S FORWARDERS CARRY AT MOST maxForkConnections AT ONCE, TOGETHER: one past the bound is
+// closed as soon as it is taken, and never reaches what its forwarder names; one freed lets the next
+// through. Every forwarder of the fork shares the one bound.
+func TestAForksForwardersCarryABoundedNumberOfConnections(t *testing.T) {
+	t.Parallel()
+
+	h, _, _ := workspaceHarness(t)
+	want := publishRunnerGolden(t, h)
+	service := echoService(t)
+	h.p.guestService = service
+
+	upstreams := []netip.AddrPort{namedService(t, "docker.io"), namedService(t, "ghcr.io"), namedService(t, "quay.io")}
+
+	spec := aRunnerForkSpec(t, service)
+	spec.RegistryMirrors = loopbackMirrors(upstreams[0].Port(), upstreams[1].Port(), upstreams[2].Port())
+
+	if _, err := restoreWorkspace(t, h, spec, want); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	w := h.p.workspaces.get(theInstance)
+
+	w.forwardMu.Lock()
+	forwarders := slices.Clone(w.forwarders)
+	w.forwardMu.Unlock()
+
+	if len(forwarders) != 4 {
+		t.Fatalf("the fork holds %d forwarders, want the service's and three mirrors'", len(forwarders))
+	}
+
+	slots := forwarders[0].slots
+	for _, f := range forwarders {
+		if f.slots != slots || cap(f.slots) != maxForkConnections {
+			t.Fatalf("a forwarder's bound is %d and its own, want the fork's one of %d", cap(f.slots),
+				maxForkConnections)
+		}
+	}
+
+	// THE FORK HOLDS ITS BOUND: every slot taken, as by connections in flight.
+	for range maxForkConnections {
+		slots <- struct{}{}
+	}
+
+	mirror := forwarders[1]
+
+	read := func() (string, error) {
+		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "tcp4", mirror.ln.Addr().String())
+		if err != nil {
+			return "", err
+		}
+		defer c.Close()
+
+		if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return "", err
+		}
+
+		got, err := io.ReadAll(c)
+
+		return string(got), err
+	}
+
+	// CLOSED AT ONCE, its end of file read, never held waiting for a slot (a read's deadline).
+	if got, err := read(); got != "" || err != nil {
+		t.Errorf("a connection past the fork's bound answered %q, %v, want it closed at once", got, err)
+	}
+
+	<-slots
+
+	if got, err := read(); got != "docker.io" {
+		t.Errorf("a connection within the fork's bound answered %q, %v, want the mirror's", got, err)
+	}
+
+	// AND A CONNECTION THAT ENDED GIVES ITS SLOT BACK.
+	deadline := time.Now().Add(5 * time.Second)
+
+	for len(slots) != maxForkConnections-1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if n := len(slots); n != maxForkConnections-1 {
+		t.Errorf("the fork holds %d slots once its one connection ended, want %d", n, maxForkConnections-1)
+	}
+}
+
+// A TARGET THAT IS DOWN IS SAID ONCE, not once a connection: a job opening connections to a mirror
+// that is gone costs the node's journal a line a minute.
+func TestAForwardersTargetThatIsDownIsSaidOnce(t *testing.T) {
+	t.Parallel()
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A PORT NOTHING LISTENS ON: one listened on and closed.
+	gone, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	to := netip.MustParseAddrPort(gone.Addr().String())
+	_ = gone.Close()
+
+	var logged syncBuffer
+
+	ctx, cancel := context.WithCancel(t.Context())
+	f := &forwarder{ln: ln, to: to, what: "a registry mirror", log: slog.New(slog.NewTextHandler(&logged, nil)),
+		cancel: cancel, slots: make(chan struct{}, maxForkConnections)}
+
+	f.wg.Add(1)
+
+	go f.serve(ctx)
+
+	t.Cleanup(f.close)
+
+	for range 3 {
+		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+
+		// ENDED BY THE FORWARDER, its target refusing.
+		if _, err := io.ReadAll(c); err != nil {
+			t.Fatalf("a connection to a target that is down ended with %v, want its close", err)
+		}
+
+		_ = c.Close()
+	}
+
+	if said := strings.Count(logged.String(), "could not be carried"); said != 1 {
+		t.Errorf("a target that is down was said %d times for three connections, want once:\n%s", said,
+			logged.String())
+	}
+}
+
+// A RECOVERY SERVES A RECORDED MIRROR ONLY ON A BRIDGE OF THE HOST AS IT IS NOW: one the bridges no
+// longer hold is not dialled, and none is where the bridges cannot be read; the service's
+// forwarder is served either way.
+func TestARecoveryServesNoMirrorOffTheHostsBridges(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		bridges func(string) (netip.Prefix, error)
+		ports   []uint16
+	}{
+		"the bridges as they were": {func(string) (netip.Prefix, error) { return netip.MustParsePrefix("127.0.0.1/8"), nil },
+			[]uint16{7740, 7741, 7742}},
+		"a bridge readdressed": {func(string) (netip.Prefix, error) { return netip.MustParsePrefix("127.0.0.2/8"), nil },
+			nil},
+		"bridges that cannot be read": {func(string) (netip.Prefix, error) { return netip.Prefix{}, errors.New("gone") },
+			nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _, ns := workspaceHarness(t)
+			want := publishRunnerGolden(t, h)
+			service := echoService(t)
+			h.p.guestService = service
+
+			spec := aRunnerForkSpec(t, service)
+			spec.RegistryMirrors = loopbackMirrors(7740, 7741, 7742)
+
+			if _, err := restoreWorkspace(t, h, spec, want); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+
+			inode, err := ns.Inode()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			h.p.workspaces.drop(theInstance)
+
+			fresh := &fakeNS{path: "/proc/78/ns/net", id: inode}
+			h.p.openNS = func(int) (netNamespace, error) { return fresh, nil }
+			h.p.pidOwner = func(int, string) (bool, error) { return true, nil }
+			h.p.bridgeAddress = tc.bridges
+
+			h.p.KeepWorkspaces(t.Context(), []*provider.Instance{{Name: theInstance, Running: true}})
+
+			fresh.mu.Lock()
+			defer fresh.mu.Unlock()
+
+			var ports []uint16
+			for _, l := range fresh.services {
+				ports = append(ports, l.port)
+			}
+
+			slices.Sort(ports)
+
+			if want := append([]uint16{service.Port()}, tc.ports...); !slices.Equal(ports, slices.Sorted(slices.Values(want))) {
+				t.Errorf("the recovery listened on %v, want %v", ports, want)
+			}
+		})
+	}
+}
+
+// A MIRROR ON THE GOLDEN'S GATEWAY, the trusted bridge's role mirrors and its golden's case, is the
+// namespace's own address: its forwarder listens there, and nothing is redirected.
+func TestAMirrorOnTheGatewayIsCarriedWithoutARedirect(t *testing.T) {
+	t.Parallel()
+
+	h, w, ns := workspaceHarness(t)
+	want := publishRunnerGolden(t, h)
+	service := echoService(t)
+	h.p.guestService = service
+
+	gateway := netip.MustParsePrefix("172.31.0.1/24")
+	h.p.bridgeAddress = func(string) (netip.Prefix, error) { return gateway, nil }
+
+	spec := aRunnerForkSpec(t, service)
+	spec.RegistryMirrors = config.RegistryMirrors{DockerIO: "https://172.31.0.1:7740",
+		GHCRIO: "https://172.31.0.1:7741", QuayIO: "https://172.31.0.1:7742"}
+
+	if _, err := restoreWorkspace(t, h, spec, want); err != nil {
+		t.Fatalf("Restore of a fork whose mirrors are on its gateway: %v", err)
+	}
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.Workspace == nil {
+		t.Fatalf("the fork's record: %+v, %v", res.Workspace, err)
+	}
+
+	if want := []workspaceMirror{{"172.31.0.1", 7740}, {"172.31.0.1", 7741}, {"172.31.0.1", 7742}}; !slices.Equal(
+		res.Workspace.Mirrors, want) {
+		t.Errorf("the fork's mirrors were recorded %+v, want %+v", res.Workspace.Mirrors, want)
+	}
+
+	ns.mu.Lock()
+	listened := len(ns.services)
+	ns.mu.Unlock()
+
+	if listened != 4 {
+		t.Errorf("the namespace holds %d listeners, want the service's and the three mirrors'", listened)
+	}
+
+	w.mu.Lock()
+	scripts := slices.Clone(w.insideScripts)
+	w.mu.Unlock()
+
+	last := scripts[len(scripts)-1]
+
+	for _, port := range []int{7740, 7741, 7742} {
+		if !strings.Contains(last, fmt.Sprintf("ip daddr 172.31.0.1 tcp dport %d ct state new accept", port)) {
+			t.Errorf("the released fork's rules do not admit its mirror on %d:\n%s", port, last)
+		}
+	}
+
+	if strings.Contains(last, "dnat ip to 172.31.0.1:774") {
+		t.Errorf("a mirror on the gateway was redirected:\n%s", last)
+	}
+}
+
+// AN OPEN TIER'S FORK NEEDS A HOST THAT CAN WATCH IT, as a listed one does: on one that cannot, it
+// is refused before anything is claimed, and its job starts cold.
+func TestAnOpenTiersForkNeedsAHostThatCanWatchIt(t *testing.T) {
+	t.Parallel()
+
+	h, w, _ := workspaceHarness(t)
+	want := publishRunnerGolden(t, h)
+	service := echoService(t)
+	h.p.guestService = service
+
+	w.kernel.mu.Lock()
+	w.kernel.guardTable = theRolesGuard(theRolesInternalRanges)
+	w.kernel.mu.Unlock()
+
+	h.p.egress.Close()
+
+	spec := aRunnerForkSpec(t, service)
+	spec.Egress = nil
+
+	if _, err := restoreWorkspace(t, h, spec, want); err == nil || !strings.Contains(err.Error(), "cannot watch one") {
+		t.Fatalf("Restore of an open tier's fork on a host that cannot watch it = %v", err)
+	}
+
+	if _, err := os.Lstat(h.p.jailFor(theInstance).dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused open tier's fork claimed its jail: %v", err)
+	}
+}
+
+// theRolesGuard is the host role's guard from its defaults as nft 1.0.9 lists it (measured on
+// billet-testenv, 2026-12-10), with internal its set's elements: the table, its forward chain on
+// its hook, its internal ranges' set and its drop of a bridge guest's packets to them.
+func theRolesGuard(internal string) string {
+	return `{"nftables":[{"table":{"family":"inet","name":"billet_guard","handle":3}},` +
+		`{"chain":{"family":"inet","table":"billet_guard","name":"forward","handle":1,"type":"filter",` +
+		`"hook":"forward","prio":0,"policy":"accept"}},` +
+		`{"set":{"family":"inet","name":"guest_ifaces","table":"billet_guard","type":"ifname","handle":3,` +
+		`"elem":["br0","br1"]}},` +
+		`{"set":{"family":"inet","name":"internal_v4","table":"billet_guard","type":"ipv4_addr","handle":4,` +
+		`"flags":["interval"],"elem":[` + internal + `]}},` +
+		`{"rule":{"family":"inet","table":"billet_guard","chain":"forward","handle":14,` +
+		`"comment":"billet guest -> internal v4","expr":[` +
+		`{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"@guest_ifaces"}},` +
+		`{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"@internal_v4"}},` +
+		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}]}`
+}
+
+// theRolesInternalRanges is the host role's billet_guest_denied_ipv4 as nft lists its set.
+const theRolesInternalRanges = `{"prefix":{"addr":"10.0.0.0","len":8}},{"prefix":{"addr":"100.64.0.0","len":10}},` +
+	`{"prefix":{"addr":"169.254.0.0","len":16}},{"prefix":{"addr":"172.16.0.0","len":12}},` +
+	`{"prefix":{"addr":"192.168.0.0","len":16}}`
+
+// AN OPEN TIER'S RUNNER IS FORKED ONLY WHERE THE HOST ROLE'S GUARD IS PROVED TO KEEP ITS COLD
+// RUNNER OFF WHAT A FORK IS REFUSED (#1751), and then watched: its veth's routed guest records its
+// names under a policy that refuses nothing. A guard whose internal ranges an operator narrowed,
+// or that cannot be read, starts the job cold, before anything is claimed.
+func TestAnOpenTiersForkIsWatchedOnlyWhereTheGuardIsProved(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		guard string
+		says  string
+	}{
+		"the role's guard": {guard: theRolesGuard(theRolesInternalRanges)},
+		"a guard the operator narrowed": {guard: theRolesGuard(strings.Replace(theRolesInternalRanges,
+			`{"prefix":{"addr":"10.0.0.0","len":8}},`, "", 1)), says: "part of 10.0.0.0/8"},
+		"a guard with no drop": {guard: strings.Replace(theRolesGuard(theRolesInternalRanges),
+			"billet guest -> internal v4", "another", 1), says: "holds no whole drop"},
+		"a guard naming another bridge": {guard: strings.Replace(theRolesGuard(theRolesInternalRanges),
+			`"elem":["br0","br1"]`, `"elem":["br1"]`, 1), says: "does not name"},
+		"a guard that cannot be read": {guard: "-", says: "could not read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, w, _ := workspaceHarness(t)
+			want := publishRunnerGolden(t, h)
+			service := echoService(t)
+			h.p.guestService = service
+
+			w.kernel.mu.Lock()
+			w.kernel.guardTable = tc.guard
+			w.kernel.mu.Unlock()
+
+			spec := aRunnerForkSpec(t, service)
+			spec.Egress = nil
+
+			_, err := restoreWorkspace(t, h, spec, want)
+
+			if tc.says != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "open tier") {
+					t.Fatalf("Restore answered %v, want the fork refused for %q", err, tc.says)
+				}
+
+				if _, statErr := os.Lstat(h.p.jailFor(theInstance).dir()); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("a refused open tier's fork claimed its jail: %v", statErr)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Restore of an open tier's fork on the role's guard: %v", err)
+			}
+
+			// WATCHED, AND REFUSED NOTHING: a routed guest's chain, with no list.
+			w.kernel.mu.Lock()
+			scripts := strings.Join(w.kernel.scripts, "\n")
+			w.kernel.mu.Unlock()
+
+			if !strings.Contains(scripts, "add chain inet billet_egress_routed job_"+theInstance) {
+				t.Errorf("the open fork's veth was given no routed guest's chain:\n%s", scripts)
+			}
+
+			if strings.Contains(scripts, "allow_"+theInstance) || strings.Contains(scripts, "deny_"+theInstance) {
+				t.Errorf("the open fork's veth was given a list:\n%s", scripts)
+			}
+		})
+	}
+}
+
 // A RECOVERY KEEPS A RUNNING FORK'S FORWARDER: one whose DHCP stopped in this process has
 // its forwarder moved to the namespace it holds anew, so a connection the job has open lives
 // on; a node that restarted holds none, and serves a new one.
@@ -463,13 +1135,15 @@ func TestARecoveryKeepsARunnersForwarder(t *testing.T) {
 
 	old := h.p.workspaces.get(theInstance)
 
-	old.serviceMu.Lock()
-	f := old.service
-	old.serviceMu.Unlock()
+	old.forwardMu.Lock()
+	held := slices.Clone(old.forwarders)
+	old.forwardMu.Unlock()
 
-	if f == nil {
-		t.Fatal("the restored fork holds no forwarder")
+	if len(held) != 1 {
+		t.Fatalf("the restored fork holds %d forwarders, want its service's alone", len(held))
 	}
+
+	f := held[0]
 
 	c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "tcp4", f.ln.Addr().String())
 	if err != nil {
@@ -504,11 +1178,11 @@ func TestARecoveryKeepsARunnersForwarder(t *testing.T) {
 		t.Fatal("the recovery holds no new namespace")
 	}
 
-	again.serviceMu.Lock()
-	moved := again.service
-	again.serviceMu.Unlock()
+	again.forwardMu.Lock()
+	moved := slices.Clone(again.forwarders)
+	again.forwardMu.Unlock()
 
-	if moved != f {
+	if len(moved) != 1 || moved[0] != f {
 		t.Fatal("the recovery made a new forwarder in place of the one it held")
 	}
 
@@ -902,7 +1576,7 @@ func TestAForwarderOutlivesARefusedAccept(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	logged := &lockedBuffer{}
 	f := &forwarder{ln: flaky, to: service, log: slog.New(slog.NewTextHandler(logged, nil)).With("runner", theInstance),
-		cancel: cancel}
+		cancel: cancel, slots: make(chan struct{}, maxForkConnections)}
 
 	f.wg.Add(1)
 

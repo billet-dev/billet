@@ -80,6 +80,19 @@ type Binding struct {
 	// forwarder to its guest-facing service listens for a runner's fork (#939), and only once
 	// it is not Held. Zero admits none.
 	Service uint16
+	// Mirrors admits the guest's TCP to each mirror's port on its gateway, where the node's
+	// forwarder to that mirror listens for a runner's fork (#939), and only once it is not
+	// Held; and sends what it opens to a mirror on another address there too, so it never
+	// leaves the namespace.
+	Mirrors []Mirror
+}
+
+// Mirror is a registry mirror a runner's fork reaches through its gateway (#939): the address
+// its metadata names it by and its port, which the node's forwarder listens on at the gateway
+// and carries to that address and port in the host's namespace.
+type Mirror struct {
+	Addr netip.Addr
+	Port uint16
 }
 
 // HomePort is where a workspace's guest mounts its EFS home, on its gateway.
@@ -106,6 +119,25 @@ func (b Binding) Check() error {
 		return fmt.Errorf("workspacenet: the guest's service port %d is a home's or the namespace's own", b.Service)
 	}
 
+	ports := map[uint16]bool{b.Service: b.Service != 0}
+
+	for _, m := range b.Mirrors {
+		switch {
+		case !m.Addr.IsValid() || !m.Addr.Is4():
+			return fmt.Errorf("workspacenet: %s is not an IPv4 mirror", m.Addr)
+		case m.Addr != b.Gateway.Addr() && b.Gateway.Masked().Contains(m.Addr):
+			// ON THE GUEST'S OWN LINK the guest asks its neighbours for it, and nothing in the
+			// namespace would answer: only its gateway, or an address it routes to, is carried.
+			return fmt.Errorf("workspacenet: the mirror %s is on the guest's own link and not its gateway", m.Addr)
+		case ReservedService(m.Port):
+			return fmt.Errorf("workspacenet: the mirror's port %d is a home's or the namespace's own", m.Port)
+		case ports[m.Port]:
+			return fmt.Errorf("workspacenet: the mirror's port %d is the service's or another mirror's", m.Port)
+		}
+
+		ports[m.Port] = true
+	}
+
 	return nil
 }
 
@@ -125,7 +157,8 @@ func (b Binding) Check() error {
 //   - The namespace itself answers the guest's DHCP and nothing else it sends there, but
 //     for a released guest's NFS to its gateway when it has a home, which the node's
 //     tunnel listens for, and a released runner's fork's TCP to its gateway's service
-//     port, which the node's forwarder listens for.
+//     port and its mirrors' ports, which the node's forwarders listen for; its TCP to a
+//     mirror on another of the host's addresses is sent to that forwarder too.
 //   - A connection opened in the namespace (the node's, which alone can enter it)
 //     reaches the guest only on a preview port, and the namespace's DHCP replies
 //     reach it; every other new connection toward the guest is dropped.
@@ -163,6 +196,16 @@ func NamespaceScript(b Binding) (string, error) {
 	rule("prerouting", "iifname %s ip daddr %s meta l4proto { tcp, udp } th dport 53 dnat ip to %s:53",
 		guest, b.Gateway.Addr(), b.Resolver)
 
+	// A MIRROR ON ANOTHER ADDRESS OF THE HOST is carried by its forwarder on the gateway as one on
+	// the gateway is: what the guest opens to it never leaves the namespace, and the input chain
+	// below admits it only once the guest is released.
+	for _, m := range b.Mirrors {
+		if m.Addr != b.Gateway.Addr() {
+			rule("prerouting", "iifname %s ip daddr %s tcp dport %d dnat ip to %s:%d", guest, m.Addr, m.Port,
+				b.Gateway.Addr(), m.Port)
+		}
+	}
+
 	line("add chain %s postrouting { type nat hook postrouting priority srcnat; policy accept; }", namespaceTable)
 	rule("postrouting", "oifname %s masquerade", uplink)
 
@@ -189,6 +232,13 @@ func NamespaceScript(b Binding) (string, error) {
 	// guest-facing service in the host's namespace: the one port that service listens on.
 	if b.Service != 0 && !b.Held {
 		rule("input", "iifname %s ip daddr %s tcp dport %d ct state new accept", guest, b.Gateway.Addr(), b.Service)
+	}
+
+	// AND TO EACH MIRROR'S FORWARDER THERE, on the mirror's own port.
+	if !b.Held {
+		for _, m := range b.Mirrors {
+			rule("input", "iifname %s ip daddr %s tcp dport %d ct state new accept", guest, b.Gateway.Addr(), m.Port)
+		}
 	}
 
 	line("add chain %s output { type filter hook output priority filter; policy accept; }", namespaceTable)

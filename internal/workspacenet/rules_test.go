@@ -481,6 +481,124 @@ func TestOnlyAReleasedForkWithAServiceReachesItsForwarder(t *testing.T) {
 	}
 }
 
+// A RELEASED RUNNER'S FORK REACHES EACH MIRROR'S FORWARDER ON ITS GATEWAY, on the mirror's own
+// port alone, and what it opens to a mirror on another of the host's addresses is sent there; a
+// held fork reaches none, though the redirect stands, and every mirror that could not be carried
+// is refused.
+func TestOnlyAReleasedForkReachesItsMirrorsForwarders(t *testing.T) {
+	t.Parallel()
+
+	b := aBinding()
+	guest := strconv.Quote(b.Guest)
+	gateway := b.Gateway.Addr().String()
+	admit := func(port string) string {
+		return "add rule " + namespaceTable + " input iifname " + guest + " ip daddr " + gateway + " tcp dport " +
+			port + " ct state new accept\n"
+	}
+	redirect := "add rule " + namespaceTable + " prerouting iifname " + guest + " ip daddr 172.31.9.1 tcp dport 7741 " +
+		"dnat ip to " + gateway + ":7741\n"
+	mirrors := []Mirror{
+		{Addr: b.Gateway.Addr(), Port: 7740},
+		{Addr: netip.MustParseAddr("172.31.9.1"), Port: 7741},
+	}
+
+	for name, tc := range map[string]struct {
+		held  bool
+		admit int
+	}{
+		"released": {false, 1},
+		"held":     {true, 0},
+	} {
+		b := aBinding()
+		b.Mirrors, b.Held = mirrors, tc.held
+
+		script, err := NamespaceScript(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, port := range []string{"7740", "7741"} {
+			if got := strings.Count(script, admit(port)); got != tc.admit {
+				t.Errorf("%s: the script admits the forwarder on %s %d times:\n%s", name, port, got, script)
+			}
+		}
+
+		// ONE REDIRECT, for the mirror on another address, held or not: the input chain decides.
+		if strings.Count(script, redirect) != 1 || strings.Count(script, "dnat ip to "+gateway) != 1 {
+			t.Errorf("%s: the script does not send the other address's mirror alone to its forwarder:\n%s",
+				name, script)
+		}
+
+		// NOTHING ELSE NAMES A MIRROR'S PORT.
+		if got, want := strings.Count(script, "dport 774"), 2*tc.admit+1; got != want {
+			t.Errorf("%s: the script names a mirror's port %d times, want %d:\n%s", name, got, want, script)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		mirrors []Mirror
+		says    string
+	}{
+		"carried":              {mirrors: mirrors},
+		"not IPv4":             {[]Mirror{{Addr: netip.MustParseAddr("2001:db8::1"), Port: 7740}}, "is not an IPv4 mirror"},
+		"no address":           {[]Mirror{{Port: 7740}}, "is not an IPv4 mirror"},
+		"on the guest's link":  {[]Mirror{{Addr: netip.MustParseAddr("172.31.0.9"), Port: 7740}}, "on the guest's own link"},
+		"the namespace's port": {[]Mirror{{Addr: b.Gateway.Addr(), Port: 53}}, "the namespace's own"},
+		"a home's port":        {[]Mirror{{Addr: b.Gateway.Addr(), Port: HomePort}}, "the namespace's own"},
+		"no port":              {[]Mirror{{Addr: b.Gateway.Addr()}}, "the namespace's own"},
+		"the service's port":   {[]Mirror{{Addr: b.Gateway.Addr(), Port: 7718}}, "the service's or another mirror's"},
+		"another mirror's": {[]Mirror{{Addr: b.Gateway.Addr(), Port: 7740},
+			{Addr: netip.MustParseAddr("172.31.9.1"), Port: 7740}}, "the service's or another mirror's"},
+	} {
+		b := aBinding()
+		b.Service, b.Mirrors = 7718, tc.mirrors
+
+		_, err := NamespaceScript(b)
+
+		switch {
+		case tc.says == "" && err != nil:
+			t.Errorf("%s: mirrors the namespace can carry were refused: %v", name, err)
+		case tc.says != "" && (err == nil || !strings.Contains(err.Error(), tc.says)):
+			t.Errorf("%s: the mirrors were answered %v, want %q", name, err, tc.says)
+		}
+	}
+
+	// THE PROOF COUNTS THEM: a listing without the mirrors' rules does not hold a fork's script.
+	b.Mirrors = mirrors
+
+	with, err := NamespaceScript(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	without, err := NamespaceScript(aBinding())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := listedOf(with).Holds(with); err != nil {
+		t.Errorf("a listing of the mirrors' rules did not hold their script: %v", err)
+	}
+
+	if err := listedOf(without).Holds(with); err == nil {
+		t.Error("a listing without the mirrors' rules held their script")
+	}
+
+	// THE ADMITS ARE COUNTED, not only the redirect: a listing of the script short of the mirrors' admits
+	// alone does not hold it.
+	var short []string
+
+	for line := range strings.SplitSeq(with, "\n") {
+		if !strings.Contains(line, " input ") || !strings.Contains(line, "dport 774") {
+			short = append(short, line)
+		}
+	}
+
+	if err := listedOf(strings.Join(short, "\n")).Holds(with); err == nil || !strings.Contains(err.Error(), "input") {
+		t.Errorf("a listing short of the mirrors' admits held their script: %v", err)
+	}
+}
+
 // THE HOST'S RULES REFUSE EVERY NETWORK THE HOST IS ON BESIDE THE INTERNAL RANGES (#1320), each
 // once, by the same storage mark; a network that is not IPv4 refuses the rules.
 func TestTheHostRulesRefuseTheHostsNetworks(t *testing.T) {
