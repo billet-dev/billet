@@ -263,10 +263,10 @@ func diagnosed(ctx context.Context, spec goldenspec.Spec, checkout string, s Sta
 
 // warmUp is the rest of bringUp once the warm services are up: each healthy, the warm-up,
 // anything of the checkout services the warm-up started removed, the warm ones healthy without
-// them, every container judged, and the golden's records written. It answers the build's reason, and whether a failure
-// is to be diagnosed: a warm-up that failed is not, since its own output, already in the
-// transcript, is what its owner reads, and what compose's containers wrote after it would push
-// it out of what the hold answers.
+// them, every container judged, and the golden's records written. It answers the build's
+// reason, and whether a failure is to be diagnosed: a warm-up that failed is not, since its own
+// output, already in the transcript, is what its owner reads, and what compose's containers
+// wrote after it would push it out of what the hold answers.
 func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker, s StackSteps) (string, bool) {
 	t := TranscriptOf(ctx)
 	t.Step("waiting for the warm services to be healthy")

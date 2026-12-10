@@ -445,49 +445,67 @@ func TestAWarmUpNamesAProgram(t *testing.T) {
 }
 
 // A BUILD'S CHECKOUT SERVICES' IMAGES ARE MADE, NEVER A CONTAINER OF THEIRS, AND ONLY ITS WARM
-// SERVICES ARE STARTED, none they depend on: every image the project builds, then only the named
-// services' still missing pulled, then each one proved there; an image not made fails it, and a
-// list naming none is refused before compose is asked, since compose reads no service named as
+// SERVICES ARE STARTED, none they depend on: every image the project builds, then each image compose
+// names for the checkout services and what they depend on, its env files unread, pulled by docker
+// only where dockerd does not hold it, and proved there; a pull refused or nothing named fails it,
+// and a list naming none is refused before compose is asked, since compose reads no service named as
 // every one.
 func TestABuildMakesCheckoutImagesAndStartsTheWarmServicesAlone(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct {
-		missing bool
+		images string
+		refuse bool
+		ok     bool
+		last   string
 	}{
-		"every image made": {},
-		"an image missing": {missing: true},
+		"every image made": {images: `app:dev\npostgres:16\napp:dev\n`, ok: true},
+		"a pull refused":   {images: `app:dev\npostgres:16\n`, refuse: true, last: "pull --quiet postgres:16"},
+		"no image named":   {images: ``, last: "config --images --no-env-resolution api migrate"},
 	} {
 		dir := t.TempDir()
 		docker := filepath.Join(dir, "docker")
 		log := filepath.Join(dir, "calls")
+		held := filepath.Join(dir, "held")
 
-		inspect := "exit 0"
-		if c.missing {
-			inspect = `[ "$5" = "postgres:16" ] && exit 1; exit 0`
+		pull := "touch '" + held + "'; exit 0"
+		if c.refuse {
+			pull = "exit 1"
 		}
 
+		// DOCKERD HOLDS WHAT THE BUILD MADE (app:dev), AND postgres:16 ONCE PULLED.
 		script := "#!/bin/sh\necho \"$*\" >>'" + log + "'\n" +
-			"case \"$*\" in *' config --images '*) printf 'app:dev\\npostgres:16\\n'; exit 0;; esac\n" +
-			"[ \"$1\" = image ] && { " + inspect + "; }\nexit 0\n"
+			"case \"$*\" in *' config --images '*) printf '" + c.images + "'; exit 0;; esac\n" +
+			"if [ \"$1\" = image ]; then [ \"$5\" = app:dev ] && exit 0; [ -f '" + held + "' ] && exit 0; exit 1; fi\n" +
+			"if [ \"$1\" = pull ]; then " + pull + "; fi\nexit 0\n"
 		if err := forkSafeWriteFile(docker, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
 
 		d := &dockerCLI{bin: docker, checkout: dir, compose: goldenspec.Compose{Project: "app", Files: []string{"compose.yaml"},
-			EnvFile: ".billet/compose.env", Profiles: []string{"workspace"}}}
+			EnvFile: filepath.Join(".billet", "compose.env"), Profiles: []string{"workspace"}}}
 
 		err := d.Prepare(t.Context(), []string{"api", "migrate"})
-		if c.missing {
-			if err == nil {
-				t.Errorf("%s: Prepare = nil, want the missing image refused", name)
+		if (err == nil) != c.ok {
+			t.Fatalf("%s: Prepare = %v, want it to succeed %t", name, err, c.ok)
+		}
+
+		raw, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		project := "compose --project-directory " + dir + " --project-name app --file " + filepath.Join(dir, "compose.yaml") +
+			" --env-file " + filepath.Join(dir, ".billet", "compose.env") + " --profile workspace"
+		got := strings.Split(strings.TrimSpace(string(raw)), "\n")
+
+		if !c.ok {
+			// IT STOPPED WHERE IT FAILED, and asked nothing after.
+			if last := got[len(got)-1]; strings.TrimPrefix(last, project+" ") != c.last {
+				t.Errorf("%s: the last call was %q, want %q", name, last, c.last)
 			}
 
 			continue
-		}
-
-		if err != nil {
-			t.Fatalf("%s: Prepare = %v", name, err)
 		}
 
 		if err := d.UpServicesBuilt(t.Context(), []string{"db"}); err != nil {
@@ -502,24 +520,23 @@ func TestABuildMakesCheckoutImagesAndStartsTheWarmServicesAlone(t *testing.T) {
 			t.Error("an up of no service was asked of compose")
 		}
 
-		raw, err := os.ReadFile(log)
+		raw, err = os.ReadFile(log)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		project := "compose --project-directory " + dir + " --project-name app --file " + filepath.Join(dir, "compose.yaml") +
-			" --env-file " + filepath.Join(dir, ".billet", "compose.env") + " --profile workspace"
 		want := []string{
 			project + " build",
-			project + " pull --quiet --ignore-buildable --policy missing api migrate",
-			project + " config --images api migrate",
+			project + " config --images --no-env-resolution api migrate",
 			"image inspect --format {{.Id}} app:dev",
+			"image inspect --format {{.Id}} postgres:16",
+			"pull --quiet postgres:16",
 			"image inspect --format {{.Id}} postgres:16",
 			project + " up --detach --no-deps --build --quiet-pull db",
 		}
 
 		if got := strings.Split(strings.TrimSpace(string(raw)), "\n"); !slices.Equal(got, want) {
-			t.Errorf("compose was asked:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			t.Errorf("docker was asked:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
 }

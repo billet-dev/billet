@@ -613,7 +613,8 @@ services:
 			t.Errorf("a warm service whose probe answers %t: bringUp = %q, want %q", probe, why, want)
 		}
 
-		// A DECLARATION OF WARM SERVICES ALONE MAKES NO CHECKOUT IMAGE.
+		// A DECLARATION OF WARM SERVICES ALONE PREPARES NOTHING, its warm list never taken for a
+		// checkout one; preparing an empty list the fake refuses, as the guest's own does.
 		if slices.ContainsFunc(g.events, func(e string) bool { return strings.HasPrefix(e, "prepare") }) {
 			t.Errorf("a declaration with no checkout service prepared one: %q", g.events)
 		}
