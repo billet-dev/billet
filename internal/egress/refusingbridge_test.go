@@ -463,4 +463,9 @@ func TestAFullBuildIsEveryPublicDestinationRefusedWhatAWorkspaceIs(t *testing.T)
 		!strings.Contains(err.Error(), "only a workspace's egress, or a refused build's") {
 		t.Errorf("a public policy that does not refuse attached to a bridge guest = %v, want refused", err)
 	}
+
+	// REFUSED BEFORE ITS RECORD IS WRITTEN, which install's own refusal would not be.
+	if _, err := g.readFile(guestKey); err == nil {
+		t.Error("a public bridge guest that does not refuse was recorded")
+	}
 }

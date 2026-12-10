@@ -233,7 +233,7 @@ func TestAGoldenBuildIsLaunchedOnTheReachItsCommandCarries(t *testing.T) {
 
 	res = r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, none, false)
 	if res.OK || res.Workspace == nil || !res.Workspace.NothingStarted || len(host.fakeProvider.launched) != 0 ||
-		!strings.Contains(res.Error, "sent none of their hosts it checked") {
+		!strings.Contains(res.Error, "sent none of the hosts it checked") {
 		t.Errorf("a build carrying no reach = %+v (%s), %d starts", res.Workspace, res.Error,
 			len(host.fakeProvider.launched))
 	}
