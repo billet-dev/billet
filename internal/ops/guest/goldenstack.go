@@ -68,8 +68,8 @@ func stackSteps(repository, commit string) guestgolden.StackSteps {
 const diagnoseTimeout = 30 * time.Second
 
 // diagnoseLogLines is how many of each container's last lines a failed build keeps: few, since
-// what its hold answers is the transcript's last 8 KiB, which the step it failed at and each
-// container's state must fit in beside them.
+// what its hold answers is the transcript's last 8 KiB, which the step it failed at, what that
+// step said (at most guestgolden.MaxStepSaid) and each container's state must fit in beside them.
 const diagnoseLogLines = "15"
 
 // diagnoseStack writes to the build's transcript what the compose project holds once a step
@@ -140,7 +140,7 @@ func runBounded(ctx context.Context, dir string, env []string, name string, args
 	// THE PROGRAM BY NAME ALONE: its arguments may be the repository's words (a warm-up's
 	// command, a compose project), and nothing of them is quoted.
 	if err := cmd.Run(); err != nil {
-		transcript.Step("%s ended: %v", filepath.Base(name), err)
+		transcript.Ended("%s ended: %v", filepath.Base(name), err)
 
 		return nil, fmt.Errorf("%s: %w", filepath.Base(name), err)
 	}

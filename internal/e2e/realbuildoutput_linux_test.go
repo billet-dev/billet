@@ -152,7 +152,7 @@ func TestRealFirecrackerApplicationBuildKeepsWhatItsWarmUpSaid(t *testing.T) {
 		"billet-e2e: this warm-up fails on purpose\n",
 		"billet-e2e: and says so on its error stream\n",
 		"== the warm-up failed: ",
-		"== the build failed: build\n",
+		"== the build failed: build, at the step ",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("what the build kept does not say %q", want)
