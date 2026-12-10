@@ -224,8 +224,10 @@ const realPrepareCompose = `services:
 `
 
 // A REAL BUILD'S CHECKOUT SERVICES' IMAGES ARE MADE AND NOTHING ELSE OF THEIRS (2026-12-10): every
-// image there, a sibling's built image never pulled, the env file a build does not have never read,
-// no container and no volume of the project's, and the warm up starting its warm service alone.
+// image there, a sibling's built image never pulled (a pull of it is refused, failing Prepare), the
+// env file a build does not have never read, no container and no volume of the project's, and the
+// warm up starting its warm service alone. It pulls nothing, needing no egress: the pull of an image
+// dockerd does not hold is held by the stub test and was measured on the shared host the same day.
 func TestARealPrepareMakesCheckoutImagesAndNothingElse(t *testing.T) {
 	bin, err := exec.LookPath("docker")
 	if err != nil {
@@ -269,8 +271,11 @@ func TestARealPrepareMakesCheckoutImagesAndNothingElse(t *testing.T) {
 			t.Errorf("the test's own project was not torn down: %v", err)
 		}
 
-		if _, err := d.run(ctx, "image", "rm", project+"-api"); err != nil {
-			t.Errorf("the test's own image was not removed: %v", err)
+		// ONLY WHERE IT WAS MADE: a Prepare that failed early made none.
+		if d.holds(ctx, project+"-api") {
+			if _, err := d.run(ctx, "image", "rm", project+"-api"); err != nil {
+				t.Errorf("the test's own image was not removed: %v", err)
+			}
 		}
 	})
 
