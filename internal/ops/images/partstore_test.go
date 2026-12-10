@@ -1,6 +1,7 @@
 package images
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -98,7 +99,7 @@ func TestAPullThatGaveUpResumesAtItsFirstUnfinishedPart(t *testing.T) {
 
 	for _, a := range assets {
 		got, err := os.ReadFile(filepath.Join(again, a.Name))
-		if err != nil || string(got) != string(bodies[a.Name]) {
+		if err != nil || !bytes.Equal(got, bodies[a.Name]) {
 			t.Errorf("%s was placed as %d bytes (%v), want its own", a.Name, len(got), err)
 		}
 	}
@@ -160,7 +161,7 @@ func TestAKeptPartIsTakenOnlyWholeAndItsOwn(t *testing.T) {
 
 	for _, a := range assets {
 		got, err := os.ReadFile(filepath.Join(store.dir, a.SHA256))
-		if err != nil || string(got) != string(bodies[a.Name]) {
+		if err != nil || !bytes.Equal(got, bodies[a.Name]) {
 			t.Errorf("the store holds %s as %d bytes (%v), want its verified bytes", a.Name, len(got), err)
 		}
 	}
@@ -178,7 +179,7 @@ func TestOnePullAtATimeHoldsTheParts(t *testing.T) {
 		t.Fatalf("openPartStore = %v, %v", first, err)
 	}
 
-	if second, err := openPartStore(staging); err != nil || second != nil {
+	if second, err := openPartStore(staging); !errors.Is(err, errPartsHeld) || second != nil {
 		t.Errorf("a second pull meanwhile was given the parts: %v, %v", second, err)
 	}
 

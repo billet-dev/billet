@@ -1,4 +1,4 @@
-package scripts
+package scripts_test
 
 import (
 	"fmt"
@@ -71,7 +71,7 @@ func TestThePreludesRoomCountsThePartsAPullKept(t *testing.T) {
 				"df": fmt.Sprintf("#!/bin/sh\nprintf '  Avail\\n %s\\n'\n", fmt.Sprint(c.avail)),
 				"du": fmt.Sprintf("#!/bin/sh\nprintf '%d\\t%%s\\n' \"$4\"\n", c.kept),
 			} {
-				if err := os.WriteFile(filepath.Join(fake, tool), []byte(body), 0o755); err != nil {
+				if err := forkSafeWriteFile(filepath.Join(fake, tool), []byte(body), 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -936,7 +936,7 @@ func stageImage(
 	// THE PARTS AN EARLIER PULL VERIFIED (#1866), so a pull that gave up resumes at the first it had
 	// not; one that cannot be held is only no resume.
 	parts, err := openPartStore(staging)
-	if err != nil {
+	if err != nil && !errors.Is(err, errPartsHeld) {
 		fmt.Fprintf(env.Stderr, "warning: %v; every part is downloaded\n", err)
 	}
 

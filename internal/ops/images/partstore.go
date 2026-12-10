@@ -34,14 +34,17 @@ const (
 // publishes it.
 var partDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// errPartsHeld says another pull holds the parts now; this one downloads every part.
+var errPartsHeld = errors.New("another pull holds the parts kept")
+
 // partStore is staging's store of verified parts, held for one pull.
 type partStore struct {
 	dir  string
 	held *os.File
 }
 
-// openPartStore takes staging's store of verified parts for one pull, or nil, with no error,
-// where another pull holds it now.
+// openPartStore takes staging's store of verified parts for one pull, or errPartsHeld where
+// another pull holds it now.
 func openPartStore(staging string) (*partStore, error) {
 	held, err := os.OpenFile(filepath.Join(staging, partsHeldName), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
@@ -52,7 +55,7 @@ func openPartStore(staging string) (*partStore, error) {
 		_ = held.Close()
 
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, nil
+			return nil, errPartsHeld
 		}
 
 		return nil, fmt.Errorf("billet images pull: cannot hold the parts kept in %s: %w", staging, err)
@@ -187,7 +190,7 @@ func (s *partStore) verified(kept string, asset imagesource.Asset) (bool, error)
 
 	// NOTHING ELSE LINKS IT: a pull directory kept beside a completion may still write what it
 	// links.
-	if st, ok := info.Sys().(*syscall.Stat_t); !ok || uint64(st.Nlink) != 1 {
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Nlink != 1 {
 		return false, nil
 	}
 
@@ -214,8 +217,12 @@ func sameFile(a, b string) bool {
 // keep keeps placed, asset's verified file, for a later pull; a part that cannot be kept is only
 // one downloaded again.
 func (s *partStore) keep(asset imagesource.Asset, placed string) {
-	if partDigest.MatchString(asset.SHA256) {
-		_ = os.Link(placed, filepath.Join(s.dir, asset.SHA256))
+	if !partDigest.MatchString(asset.SHA256) {
+		return
+	}
+
+	if err := os.Link(placed, filepath.Join(s.dir, asset.SHA256)); err != nil {
+		return
 	}
 }
 
