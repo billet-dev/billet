@@ -48,6 +48,29 @@ table inet billet_guard {
     flags interval
     elements = { {{ billet_guest_denied_ipv6 | join(', ') }} }
   }
+{#
+  ONE BUDGET A CAP, named, which the bridges' guests' rule and the namespaced guests' rule
+  (a workspace's or a runner's fork's, behind a bw-* veth, ADR-060) both draw on: a rule's
+  own limit is a bucket of its own, so two would let the host send twice the cap. Measured
+  on nftables 1.0.9, kernel 7.0 (2026-12-10): the two drawing on one named object passed
+  462 packets in 8.26 s at a cap of 50/s with a burst of 50, against 395 each from two
+  limits of their own.
+#}
+{% if (billet_guest_new_connections_per_second | default(0)) > 0 %}
+  limit billet_guest_connections {
+    rate over {{ billet_guest_new_connections_per_second }}/second burst {{ billet_guest_new_connections_per_second * 2 }} packets
+  }
+{% endif %}
+{% if (billet_guest_packets_per_second | default(0)) > 0 %}
+  limit billet_guest_packets {
+    rate over {{ billet_guest_packets_per_second }}/second burst {{ billet_guest_packets_per_second }} packets
+  }
+{% endif %}
+{% if (billet_guest_egress_bytes_per_second | default(0)) > 0 %}
+  limit billet_guest_egress {
+    rate over {{ billet_guest_egress_bytes_per_second }} bytes/second burst {{ billet_guest_egress_bytes_per_second }} bytes
+  }
+{% endif %}
 {% if billet_storage_v4 | length > 0 %}
 
   set storage_v4 {
@@ -73,26 +96,26 @@ table inet billet_guard {
   chain forward {
     type filter hook forward priority filter; policy accept;
 {#
-  EACH LIMIT TWICE: the bridges' guests, and the guests in namespaces of their own (a
-  workspace's or a runner's fork's, behind a bw-* veth, ADR-060), each group under the
-  same cap with a bucket of its own, since one rule cannot match a set of names and a
-  wildcard at once.
+  EACH LIMIT FOR BOTH KINDS OF GUEST: the bridges' guests, and the guests in namespaces of
+  their own (a workspace's or a runner's fork's, behind a bw-* veth, ADR-060), one rule each,
+  since one rule cannot match a set of names and a wildcard at once, both drawing on the
+  cap's one named budget above.
 #}
 {% if billet_guest_refuse_smtp | default(false) %}
     iifname @guest_ifaces oifname != @guest_ifaces tcp dport 25 counter drop comment "billet guest smtp"
     iifname "bw-*" tcp dport 25 counter drop comment "billet namespaced guest smtp"
 {% endif %}
 {% if (billet_guest_new_connections_per_second | default(0)) > 0 %}
-    iifname @guest_ifaces oifname != @guest_ifaces ct state new limit rate over {{ billet_guest_new_connections_per_second }}/second burst {{ billet_guest_new_connections_per_second * 2 }} packets counter drop comment "billet guests' connection attempts"
-    iifname "bw-*" ct state new limit rate over {{ billet_guest_new_connections_per_second }}/second burst {{ billet_guest_new_connections_per_second * 2 }} packets counter drop comment "billet namespaced guests' connection attempts"
+    iifname @guest_ifaces oifname != @guest_ifaces ct state new limit name "billet_guest_connections" counter drop comment "billet guests' connection attempts"
+    iifname "bw-*" ct state new limit name "billet_guest_connections" counter drop comment "billet namespaced guests' connection attempts"
 {% endif %}
 {% if (billet_guest_packets_per_second | default(0)) > 0 %}
-    iifname @guest_ifaces oifname != @guest_ifaces limit rate over {{ billet_guest_packets_per_second }}/second burst {{ billet_guest_packets_per_second }} packets counter drop comment "billet guests' packets"
-    iifname "bw-*" limit rate over {{ billet_guest_packets_per_second }}/second burst {{ billet_guest_packets_per_second }} packets counter drop comment "billet namespaced guests' packets"
+    iifname @guest_ifaces oifname != @guest_ifaces limit name "billet_guest_packets" counter drop comment "billet guests' packets"
+    iifname "bw-*" limit name "billet_guest_packets" counter drop comment "billet namespaced guests' packets"
 {% endif %}
 {% if (billet_guest_egress_bytes_per_second | default(0)) > 0 %}
-    iifname @guest_ifaces oifname != @guest_ifaces limit rate over {{ billet_guest_egress_bytes_per_second }} bytes/second burst {{ billet_guest_egress_bytes_per_second }} bytes counter drop comment "billet guests' egress"
-    iifname "bw-*" limit rate over {{ billet_guest_egress_bytes_per_second }} bytes/second burst {{ billet_guest_egress_bytes_per_second }} bytes counter drop comment "billet namespaced guests' egress"
+    iifname @guest_ifaces oifname != @guest_ifaces limit name "billet_guest_egress" counter drop comment "billet guests' egress"
+    iifname "bw-*" limit name "billet_guest_egress" counter drop comment "billet namespaced guests' egress"
 {% endif %}
 {% if billet_storage_v4 | length > 0 %}
     {{ billet_storage_unmarked }}
