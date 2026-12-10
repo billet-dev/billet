@@ -72,6 +72,11 @@ func sizeless(t Tier) Tier {
 	t.Disk, t.SHM, t.BuildKitCacheMountLimit = 0, 0, 0
 	t.WarmPool, t.MaxConcurrent, t.Reserved, t.Workflows = 0, 0, 0, nil
 
+	// COLD WRITTEN OR LEFT OUT IS ONE START.
+	if t.Start == StartCold {
+		t.Start = ""
+	}
+
 	return t
 }
 

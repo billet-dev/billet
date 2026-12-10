@@ -97,4 +97,26 @@ func TestStartErrorsJudgesATierThatNeverWentThroughLoad(t *testing.T) {
 		!strings.Contains(errs[0].Error(), "Linux Firecracker") {
 		t.Errorf("a snapshot tier with no backend was answered %v", errs)
 	}
+
+	// A FIRECRACKER TIER THAT IS NOT LINUX, judged by the rule alone: Load refuses a Windows Firecracker
+	// tier on its own, so only the rule's own clause holds this.
+	windows := Tier{Start: StartSnapshot, Provider: ProviderFirecracker, GuestOS: GuestWindows}
+
+	if errs := windows.StartErrors("tiers[0]"); len(errs) == 0 || !strings.Contains(errs[0].Error(), "Linux Firecracker") {
+		t.Errorf("a Windows Firecracker tier's snapshot was answered %v", errs)
+	}
+
+	docker := windows
+	docker.Provider, docker.GuestOS = ProviderDocker, GuestLinux
+
+	if errs := docker.StartErrors("tiers[0]"); len(errs) == 0 || !strings.Contains(errs[0].Error(), "Linux Firecracker") {
+		t.Errorf("a Docker tier's snapshot was answered %v", errs)
+	}
+
+	linux := windows
+	linux.GuestOS = GuestLinux
+
+	if errs := linux.StartErrors("tiers[0]"); len(errs) != 0 {
+		t.Errorf("a Linux Firecracker tier's snapshot was refused: %v", errs)
+	}
 }

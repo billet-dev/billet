@@ -59,41 +59,45 @@ type GoldenBuildRequest struct {
 	// Rebuild is the rebuild the application's declaration opted in to (#1588),
 	// goldenspec.Rebuild's canonical encoding; only with an application, and empty for none.
 	Rebuild string
-	// Tier is the tier a runner golden is its runners' (#939): required of a runner golden, whose
-	// image and shape must be the tier's and whose builder is placed only where the tier could run,
-	// and refused of every other kind.
-	Tier *config.Tier
+	// Tier is the label of the tier a runner golden is its runners' (#939): required of a runner
+	// golden, judged by the tier as this allocator's own configuration holds it, whose image and shape
+	// the golden must have and whose builder is placed only where the tier could run; refused of every
+	// other kind.
+	Tier string
 }
 
-// checkRunnerGolden refuses a runner golden that is not its tier's (#939): a tier that starts from a
-// snapshot, its image on Firecracker and its shape, no repository, application or network.
-func checkRunnerGolden(req GoldenBuildRequest) error {
-	t := req.Tier
+// checkRunnerGolden answers the tier a runner golden is its runners' (#939), as this allocator's own
+// configuration holds it, never the caller's copy: one that starts from a snapshot it could take,
+// whose image on Firecracker and shape the golden has, with no repository, application or network.
+func (a *Allocator) checkRunnerGolden(req GoldenBuildRequest) (config.Tier, error) {
+	t, ok := a.tiers[req.Tier]
 
 	switch {
-	case t == nil:
-		return fmt.Errorf("%w: a runner golden names its tier", ErrWorkspaceRefused)
+	case req.Tier == "" || !ok:
+		return config.Tier{}, fmt.Errorf("%w: a runner golden names a configured tier, and %q is none",
+			ErrWorkspaceRefused, req.Tier)
 	case !t.Forks():
-		return fmt.Errorf("%w: tier %s starts its runners cold, so no golden is built for it", ErrWorkspaceRefused,
-			t.Label)
+		return config.Tier{}, fmt.Errorf("%w: tier %s starts its runners cold, so no golden is built for it",
+			ErrWorkspaceRefused, t.Label)
+	case len(t.StartErrors("")) > 0:
+		return config.Tier{}, fmt.Errorf("%w: tier %s could never fork: %w", ErrWorkspaceRefused, t.Label,
+			errors.Join(t.StartErrors("tier "+t.Label)...))
 	case req.Scope != "" || req.RepositoryID != 0:
-		return fmt.Errorf("%w: a runner golden names no repository", ErrWorkspaceRefused)
+		return config.Tier{}, fmt.Errorf("%w: a runner golden names no repository", ErrWorkspaceRefused)
 	case req.Application != "" || req.ApplicationCommit != "" || req.ApplicationDigest != "" || req.Rebuild != "":
-		return fmt.Errorf("%w: a runner golden is built from no repository's declaration", ErrWorkspaceRefused)
+		return config.Tier{}, fmt.Errorf("%w: a runner golden is built from no repository's declaration",
+			ErrWorkspaceRefused)
 	case req.Network != nil:
-		return fmt.Errorf("%w: a runner golden declares no workspace's network", ErrWorkspaceRefused)
+		return config.Tier{}, fmt.Errorf("%w: a runner golden declares no workspace's network", ErrWorkspaceRefused)
 	case req.Image != t.ImageFor(config.ProviderFirecracker):
-		return fmt.Errorf("%w: a runner golden of tier %s boots its image %q, not %q", ErrWorkspaceRefused, t.Label,
-			t.ImageFor(config.ProviderFirecracker), req.Image)
+		return config.Tier{}, fmt.Errorf("%w: a runner golden of tier %s boots its image %q, not %q",
+			ErrWorkspaceRefused, t.Label, t.ImageFor(config.ProviderFirecracker), req.Image)
 	case req.VCPU != t.VCPU || req.Memory != t.Memory:
-		return fmt.Errorf("%w: a runner golden of tier %s has its shape, %d vCPU and %s", ErrWorkspaceRefused,
-			t.Label, t.VCPU, t.Memory)
-	case !config.BrowserImageScoped(workspace.RunnerScope(t.Label)):
-		// A SCOPE A NODE CAN RECORD, by the bound a browser golden's is held to.
-		return fmt.Errorf("%w: tier %s's label makes a scope no node can record", ErrWorkspaceRefused, t.Label)
+		return config.Tier{}, fmt.Errorf("%w: a runner golden of tier %s has its shape, %d vCPU and %s",
+			ErrWorkspaceRefused, t.Label, t.VCPU, t.Memory)
 	}
 
-	return nil
+	return t, nil
 }
 
 // RequestGoldenBuild places and charges a golden-build compute and records the
@@ -112,6 +116,9 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden names the image it boots, "+
 			"unpadded", ErrWorkspaceRefused)
 	}
+
+	// runnerTier is a runner golden's tier, as this allocator's configuration holds it.
+	var runnerTier config.Tier
 
 	switch req.Kind {
 	case workspace.GoldenRepository:
@@ -153,11 +160,13 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 				"application", ErrWorkspaceRefused)
 		}
 	case workspace.GoldenRunner:
-		if err := checkRunnerGolden(req); err != nil {
+		t, err := a.checkRunnerGolden(req)
+		if err != nil {
 			return workspace.Golden{}, workspace.Compute{}, err
 		}
 
-		req.Scope = workspace.RunnerScope(req.Tier.Label)
+		runnerTier = t
+		req.Scope = workspace.RunnerScope(t.Label)
 	case workspace.GoldenBase:
 		// A BASE GOLDEN IS NO REPOSITORY'S (#1588): its image alone, the toolchain and the
 		// coding agents, its scope its image's, which no repository's and no browser
@@ -191,7 +200,7 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			ErrWorkspaceRefused)
 	}
 
-	if req.Tier != nil && req.Kind != workspace.GoldenRunner {
+	if req.Tier != "" && req.Kind != workspace.GoldenRunner {
 		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: only a runner golden is its tier's",
 			ErrWorkspaceRefused)
 	}
@@ -248,7 +257,7 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 		var serves map[string]bool
 
 		if req.Kind == workspace.GoldenRunner {
-			eligible, err := a.eligibleNodes(ctx, tx, *req.Tier)
+			eligible, err := a.eligibleNodes(ctx, tx, runnerTier)
 			if err != nil {
 				return err
 			}
@@ -291,7 +300,7 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			}
 
 			if req.Kind == workspace.GoldenRunner {
-				at += fmt.Sprintf(" that tier %s could run on", req.Tier.Label)
+				at += fmt.Sprintf(" that tier %s could run on", req.Tier)
 			}
 
 			at += a.ownAddressWords()

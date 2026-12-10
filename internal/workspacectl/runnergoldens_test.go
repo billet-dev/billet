@@ -36,23 +36,46 @@ func (c *recordingCopier) EnsureGolden(_ context.Context, node string, g workspa
 	return true, nil
 }
 
+// copies is every host asked a copy since the last copies, in order, and forgets them.
 func (c *recordingCopier) copies() [][2]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return slices.Clone(c.asked)
+	out := c.asked
+	c.asked = nil
+
+	return out
 }
 
-// runnerHarness is a ledger with one Firecracker host that builds goldens, a tier that starts from a
-// snapshot, its loop, and one clock for both.
+// The hosts a runner harness registers: the one that builds goldens, another the tier runs on in the
+// same store that builds none, one in another store, and a Docker host no Firecracker tier runs on.
+const (
+	runnerPeer      = "fc-2"
+	runnerElsewhere = "fc-3"
+	runnerDocker    = "dk-1"
+)
+
+// runnerHarness is a ledger with the hosts above, the tiers small and other that start from a
+// snapshot and cold that does not, the loop over them, and one clock for both.
 type runnerHarness struct {
+	db     *state.DB
 	a      *alloc.Allocator
-	tier   config.Tier
 	copier *recordingCopier
 	r      *RunnerGoldens
 
 	mu  sync.Mutex
 	now time.Time
+}
+
+// runnerTier is a 2 vCPU Firecracker tier of the image the harness's hosts boot.
+func runnerTier(label string, start config.TierStart) config.Tier {
+	return config.Tier{Label: label, Provider: config.ProviderFirecracker, GuestOS: config.GuestLinux, VCPU: 2,
+		Memory: 4 * config.GiB, Image: "ubuntu-2404-x64", Start: start}
+}
+
+func defaultRunnerTiers() []config.Tier {
+	return []config.Tier{runnerTier("small", config.StartSnapshot), runnerTier("other", config.StartSnapshot),
+		runnerTier("cold", config.StartCold)}
 }
 
 func newRunnerHarness(t *testing.T) *runnerHarness {
@@ -67,31 +90,43 @@ func newRunnerHarness(t *testing.T) *runnerHarness {
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	h.tier = config.Tier{Label: "small", Provider: config.ProviderFirecracker, GuestOS: config.GuestLinux, VCPU: 2,
-		Memory: 4 * config.GiB, Image: "ubuntu-2404-x64", Start: config.StartSnapshot}
+	h.db = db
+	h.reconfigure(t, defaultRunnerTiers()...)
 
-	if h.a, err = alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, []config.Tier{h.tier},
+	for _, reg := range []alloc.NodeRegistration{
+		{Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+			RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore},
+		{Name: runnerPeer, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+			RunsWorkspaces: true, GoldenStore: netStore},
+		{Name: runnerElsewhere, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+			RunsWorkspaces: true, GoldenStore: "ceph:other/pool"},
+		{Name: runnerDocker, Provider: config.ProviderDocker, VCPU: 8, Memory: 16 * config.GiB},
+	} {
+		reg.WireMin, reg.WireMax, reg.WireVersion = 12, alloc.WorkspaceWireVersion, alloc.WorkspaceWireVersion
+
+		if _, err := h.a.RegisterNode(t.Context(), reg); err != nil {
+			t.Fatalf("RegisterNode %s: %v", reg.Name, err)
+		}
+	}
+
+	return h
+}
+
+// reconfigure is the controller restarted with tiers: the same ledger, its allocator and the loop
+// built anew from them, as a deployment whose configuration changed has.
+func (h *runnerHarness) reconfigure(t *testing.T, tiers ...config.Tier) {
+	t.Helper()
+
+	var err error
+
+	if h.a, err = alloc.New(h.db, alloc.Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB}, tiers,
 		alloc.WithClock(h.clock)); err != nil {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
-	if _, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{
-		Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
-		WireMax: alloc.WorkspaceWireVersion, WireVersion: alloc.WorkspaceWireVersion, RunsWorkspaces: true,
-		BuildsGoldens: true, GoldenStore: netStore,
-	}); err != nil {
-		t.Fatalf("RegisterNode: %v", err)
+	if h.r, err = NewRunnerGoldens(h.a, tiers, h.copier, nil, WithRunnerGoldenClock(h.clock)); err != nil {
+		t.Fatalf("NewRunnerGoldens: %v", err)
 	}
-
-	cold := h.tier
-	cold.Label, cold.Start = "cold", config.StartCold
-
-	if h.r, err = NewRunnerGoldens(h.a, []config.Tier{h.tier, cold}, h.copier, nil,
-		WithRunnerGoldenClock(h.clock)); err != nil || h.r == nil {
-		t.Fatalf("NewRunnerGoldens = %v, %v", h.r, err)
-	}
-
-	return h
 }
 
 func (h *runnerHarness) clock() time.Time {
@@ -116,8 +151,8 @@ func (h *runnerHarness) pass(t *testing.T) {
 	}
 }
 
-// runners is every runner golden the ledger records, newest first.
-func (h *runnerHarness) runners(t *testing.T) []workspace.Golden {
+// runners is every runner golden of scope the ledger records, newest first.
+func (h *runnerHarness) runners(t *testing.T, scope string) []workspace.Golden {
 	t.Helper()
 
 	all, err := h.a.Goldens(t.Context(), true, 100)
@@ -125,23 +160,28 @@ func (h *runnerHarness) runners(t *testing.T) []workspace.Golden {
 		t.Fatal(err)
 	}
 
-	return slices.DeleteFunc(all, func(g workspace.Golden) bool { return g.Kind != workspace.GoldenRunner })
+	return slices.DeleteFunc(all, func(g workspace.Golden) bool {
+		return g.Kind != workspace.GoldenRunner || g.Scope != scope
+	})
 }
 
-// carry takes a golden's build through every step the controller takes, published when publish,
-// failed otherwise.
-func (h *runnerHarness) carry(t *testing.T, id string, publish bool) {
+// state is the golden id's state, the test failing where it cannot be read.
+func (h *runnerHarness) state(t *testing.T, id string) workspace.GoldenState {
+	t.Helper()
+
+	g, err := h.a.Golden(t.Context(), id)
+	if err != nil {
+		t.Fatalf("Golden %s: %v", id, err)
+	}
+
+	return g.State
+}
+
+// capture takes a golden's build through its capture, to publishing.
+func (h *runnerHarness) capture(t *testing.T, id string) {
 	t.Helper()
 
 	ctx := t.Context()
-
-	if !publish {
-		if err := h.a.FailGolden(ctx, id, workspace.GoldenBuilding, "its guest refused at its hold"); err != nil {
-			t.Fatalf("FailGolden: %v", err)
-		}
-
-		return
-	}
 
 	g, err := h.a.Golden(ctx, id)
 	if err != nil {
@@ -169,17 +209,36 @@ func (h *runnerHarness) carry(t *testing.T, id string, publish bool) {
 		err = h.a.MarkComputeGone(ctx, b.ID, next, workspace.ProofTeardownStopped, "")
 	}
 
-	if err == nil {
-		err = h.a.PublishGolden(ctx, g.ID)
-	}
-
 	if err != nil {
-		t.Fatalf("publish the runner golden: %v", err)
+		t.Fatalf("capture the golden: %v", err)
 	}
 }
 
-// A TIER THAT STARTS FROM A SNAPSHOT IS GIVEN ITS GOLDEN (#939): asked once while it builds, copied to
-// the host its tier runs on once published, and a tier that starts cold given none.
+// publish takes a golden's build through every step the controller takes until it is published.
+func (h *runnerHarness) publish(t *testing.T, id string) {
+	t.Helper()
+
+	h.capture(t, id)
+
+	if err := h.a.PublishGolden(t.Context(), id); err != nil {
+		t.Fatalf("PublishGolden: %v", err)
+	}
+}
+
+// fail records a golden's build failed.
+func (h *runnerHarness) fail(t *testing.T, id string) {
+	t.Helper()
+
+	if err := h.a.FailGolden(t.Context(), id, workspace.GoldenBuilding, "its guest refused at its hold"); err != nil {
+		t.Fatalf("FailGolden: %v", err)
+	}
+}
+
+// A TIER THAT STARTS FROM A SNAPSHOT IS GIVEN ITS GOLDEN (#939): asked once while it builds or
+// publishes, never one for a tier that starts cold, and once published copied to every host the tier
+// runs on that can hold it: its builder's, then, once shared, the others in its store; never one in
+// another store or one the tier cannot run on. A host that fails a copy stops neither the others nor
+// the pass.
 func TestATierThatForksIsGivenItsGolden(t *testing.T) {
 	t.Parallel()
 
@@ -187,122 +246,340 @@ func TestATierThatForksIsGivenItsGolden(t *testing.T) {
 
 	h.pass(t)
 
-	runners := h.runners(t)
-	if len(runners) != 1 || runners[0].Scope != "runner:small" || runners[0].State != workspace.GoldenBuilding ||
-		runners[0].Image != "ubuntu-2404-x64" || runners[0].VCPU != 2 || runners[0].Memory != 4*config.GiB {
-		t.Fatalf("the ledger holds %+v, want one golden of tier small building", runners)
+	small := h.runners(t, "runner:small")
+	if len(small) != 1 || small[0].State != workspace.GoldenBuilding || small[0].Image != "ubuntu-2404-x64" ||
+		small[0].VCPU != 2 || small[0].Memory != 4*config.GiB {
+		t.Fatalf("the ledger holds %+v, want one golden of tier small building", small)
 	}
 
-	// WHILE IT BUILDS, ASKED NO MORE, and copied nowhere.
+	if cold := h.runners(t, "runner:cold"); len(cold) != 0 {
+		t.Fatalf("a tier that starts cold was given a golden: %+v", cold)
+	}
+
+	// WHILE IT BUILDS, AND WHILE IT PUBLISHES, ASKED NO MORE, and copied nowhere.
+	h.advance(time.Minute)
+	h.pass(t)
+	h.capture(t, small[0].ID)
+	h.advance(time.Minute)
 	h.pass(t)
 
-	if got := h.runners(t); len(got) != 1 {
-		t.Fatalf("a pass while the golden builds asked another: %+v", got)
+	if got := h.runners(t, "runner:small"); len(got) != 1 {
+		t.Fatalf("a pass while the golden builds or publishes asked another: %+v", got)
 	}
 
 	if c := h.copier.copies(); len(c) != 0 {
-		t.Fatalf("a golden still building was copied: %v", c)
+		t.Fatalf("a golden not yet published was copied: %v", c)
 	}
 
-	h.carry(t, runners[0].ID, true)
+	if err := h.a.PublishGolden(t.Context(), small[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	h.copier.copies()
 	h.pass(t)
 
-	if c := h.copier.copies(); !slices.Equal(c, [][2]string{{netHost, runners[0].ID}}) {
-		t.Errorf("the published golden was copied %v, want to %s alone", c, netHost)
+	if c := h.copier.copies(); !slices.Contains(c, [2]string{netHost, small[0].ID}) ||
+		slices.ContainsFunc(c, func(a [2]string) bool { return a[1] == small[0].ID && a[0] != netHost }) {
+		t.Errorf("the golden, not yet shared, was copied %v, want to its builder %s alone", c, netHost)
 	}
 
-	if got := h.runners(t); len(got) != 1 {
+	if err := h.a.MarkGoldenShared(t.Context(), small[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	h.copier.fail[runnerPeer] = true
+	h.pass(t)
+
+	var hosts []string
+
+	for _, c := range h.copier.copies() {
+		if c[1] == small[0].ID {
+			hosts = append(hosts, c[0])
+		}
+	}
+
+	if !slices.Equal(hosts, []string{netHost, runnerPeer}) {
+		t.Errorf("the shared golden was copied to %v, want its store's hosts %s and %s alone, the second failing",
+			hosts, netHost, runnerPeer)
+	}
+
+	if got := h.runners(t, "runner:small"); len(got) != 1 {
 		t.Errorf("a pass with the golden published asked another: %+v", got)
 	}
 }
 
-// A NEWER GOLDEN OF THE TIER RETIRES THE ONE IT REPLACED (#939): the tier's image changing asks one of
-// the new image, the old one is kept while it builds, and retired once it is published.
+// A NEWER GOLDEN OF THE TIER RETIRES THE ONE IT REPLACED (#939), whatever of the tier changed: the
+// new one is asked, the old kept while it builds and retired once it is published, and nothing else
+// is retired: not the new one, not another tier's, not a repository's.
 func TestATiersNewGoldenRetiresTheOneItReplaced(t *testing.T) {
 	t.Parallel()
 
-	h := newRunnerHarness(t)
+	for name, change := range map[string]func(*config.Tier){
+		"its image":  func(t *config.Tier) { t.Image = "ubuntu-2404-x64@g2" },
+		"its vcpu":   func(t *config.Tier) { t.VCPU = 4 },
+		"its memory": func(t *config.Tier) { t.Memory = 8 * config.GiB },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	h.pass(t)
-	old := h.runners(t)[0]
-	h.carry(t, old.ID, true)
+			h := newRunnerHarness(t)
 
-	// THE TIER'S IMAGE MOVES ON, later: the ledger orders goldens by when they were asked.
-	h.advance(time.Minute)
-	h.r.tiers[0].Image = "ubuntu-2404-x64@g2"
+			h.pass(t)
 
-	h.pass(t)
+			old, other := h.runners(t, "runner:small")[0], h.runners(t, "runner:other")[0]
+			h.publish(t, old.ID)
+			h.publish(t, other.ID)
 
-	runners := h.runners(t)
-	if len(runners) != 2 || runners[0].Image != "ubuntu-2404-x64@g2" || runners[0].State != workspace.GoldenBuilding {
-		t.Fatalf("the ledger holds %+v, want a golden of the new image building beside the old", runners)
-	}
+			repository, _, err := h.a.RequestGoldenBuild(t.Context(), alloc.GoldenBuildRequest{
+				Scope: netRepository, RepositoryID: netRepoID, Image: "ubuntu-2404-x64", VCPU: 2, Memory: 4 * config.GiB,
+				RequestedBy: "test",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	if g, _ := h.a.Golden(t.Context(), old.ID); g.State != workspace.GoldenPublished {
-		t.Fatalf("the old golden is %s while its replacement builds, want published", g.State)
-	}
+			h.publish(t, repository.ID)
 
-	h.carry(t, runners[0].ID, true)
-	h.pass(t)
+			// THE TIER CHANGES, later: the ledger orders goldens by when they were asked.
+			h.advance(time.Minute)
 
-	if g, _ := h.a.Golden(t.Context(), old.ID); g.State != workspace.GoldenRetired {
-		t.Errorf("the old golden is %s once its replacement is published, want retired", g.State)
+			tiers := defaultRunnerTiers()
+			change(&tiers[0])
+			h.reconfigure(t, tiers...)
+			h.pass(t)
+
+			small := h.runners(t, "runner:small")
+			if len(small) != 2 || small[0].State != workspace.GoldenBuilding || small[0].ID == old.ID {
+				t.Fatalf("the ledger holds %+v, want a new golden building beside the old", small)
+			}
+
+			if got := h.state(t, old.ID); got != workspace.GoldenPublished {
+				t.Fatalf("the old golden is %s while its replacement builds, want published", got)
+			}
+
+			h.publish(t, small[0].ID)
+			h.pass(t)
+
+			for id, want := range map[string]workspace.GoldenState{
+				old.ID: workspace.GoldenRetired, small[0].ID: workspace.GoldenPublished,
+				other.ID: workspace.GoldenPublished, repository.ID: workspace.GoldenPublished,
+			} {
+				if got := h.state(t, id); got != want {
+					t.Errorf("golden %s is %s once the replacement is published, want %s", id, got, want)
+				}
+			}
+		})
 	}
 }
 
-// A GOLDEN THAT FAILED TO BUILD IS ASKED AGAIN ONLY ONCE ITS WAIT HAS PASSED (#939), so a build that
-// cannot succeed never loops against the tier's capacity.
-func TestAFailedRunnerGoldenWaitsBeforeItIsAskedAgain(t *testing.T) {
+// A RUNNER GOLDEN NO TIER STARTS FROM ANY MORE IS RETIRED (#939): its tier set back to cold, or gone,
+// leaves nothing that would restore it; the others' are kept.
+func TestARunnerGoldenNoTierOwnsIsRetired(t *testing.T) {
 	t.Parallel()
 
 	h := newRunnerHarness(t)
 
 	h.pass(t)
-	h.carry(t, h.runners(t)[0].ID, false)
 
-	h.advance(time.Minute)
-	h.pass(t)
-	h.advance(runnerRetryAfter - time.Minute)
+	small, other := h.runners(t, "runner:small")[0], h.runners(t, "runner:other")[0]
+	h.publish(t, small.ID)
+	h.publish(t, other.ID)
+
+	tiers := defaultRunnerTiers()
+	tiers[1].Start = config.StartCold
+	h.reconfigure(t, tiers...)
 	h.pass(t)
 
-	if got := h.runners(t); len(got) != 1 {
-		t.Fatalf("a failed golden was asked again within its wait: %+v", got)
+	if got := h.state(t, other.ID); got != workspace.GoldenRetired {
+		t.Errorf("the golden of a tier set back to cold is %s, want retired", got)
 	}
 
-	h.advance(2 * time.Minute)
-	h.pass(t)
-
-	if got := h.runners(t); len(got) != 2 || got[0].State != workspace.GoldenBuilding {
-		t.Fatalf("a failed golden was not asked again once its wait passed: %+v", got)
+	if got := h.state(t, small.ID); got != workspace.GoldenPublished {
+		t.Errorf("the golden of a tier still forking is %s, want published", got)
 	}
 }
 
-// NO ROOM FOR THE BUILD WAITS TOO, said, and the pass that met it is no failure.
+// A GOLDEN THAT FAILED TO BUILD IS ASKED AGAIN ONLY ONCE ITS WAIT HAS PASSED, DOUBLED WITH EACH
+// FAILURE IN A ROW (#939), so a build that cannot succeed never loops against the tier's capacity.
+func TestAFailedRunnerGoldenWaitsLongerEachTime(t *testing.T) {
+	t.Parallel()
+
+	h := newRunnerHarness(t)
+
+	h.pass(t)
+
+	for i, wait := range []time.Duration{runnerRetryAfter, 2 * runnerRetryAfter} {
+		asked := h.runners(t, "runner:small")
+		h.fail(t, asked[0].ID)
+
+		h.advance(time.Minute)
+		h.pass(t)
+		h.advance(wait - time.Minute)
+		h.pass(t)
+
+		if got := h.runners(t, "runner:small"); len(got) != len(asked) {
+			t.Fatalf("failure %d: a failed golden was asked again within its wait of %s: %+v", i+1, wait, got)
+		}
+
+		h.advance(2 * time.Minute)
+		h.pass(t)
+
+		if got := h.runners(t, "runner:small"); len(got) != len(asked)+1 || got[0].State != workspace.GoldenBuilding {
+			t.Fatalf("failure %d: a failed golden was not asked again once its wait of %s passed: %+v", i+1, wait, got)
+		}
+	}
+}
+
+// NO ROOM FOR THE BUILD WAITS TOO, the pass that met it no failure: asked again only once the wait has
+// passed, though room came meanwhile.
 func TestARunnerGoldenWithNoRoomWaits(t *testing.T) {
 	t.Parallel()
 
 	h := newRunnerHarness(t)
 
-	// THE TIER PINNED TO ANOTHER HOST: none it could run on has room for its golden's build.
-	h.r.tiers[0].Node = "elsewhere"
+	// NO HOST BUILDS GOLDENS WITH ROOM: the builder registered again too small for a 2 vCPU build.
+	small := alloc.NodeRegistration{Name: netHost, Provider: config.ProviderFirecracker, VCPU: 1,
+		Memory: 2 * config.GiB, RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore,
+		WireMin: 12, WireMax: alloc.WorkspaceWireVersion, WireVersion: alloc.WorkspaceWireVersion}
+
+	if _, err := h.a.RegisterNode(t.Context(), small); err != nil {
+		t.Fatal(err)
+	}
 
 	h.pass(t)
 
-	if got := h.runners(t); len(got) != 0 {
+	if got := h.runners(t, "runner:small"); len(got) != 0 {
 		t.Fatalf("a golden with no room was recorded: %+v", got)
 	}
 
-	if !h.clock().Before(h.r.waitUntil["small"]) {
-		t.Errorf("a golden with no room is not waiting: until %v", h.r.waitUntil["small"])
+	// ROOM COMES, AND THE WAIT HOLDS.
+	small.VCPU, small.Memory = 8, 16*config.GiB
+
+	if _, err := h.a.RegisterNode(t.Context(), small); err != nil {
+		t.Fatal(err)
+	}
+
+	h.advance(runnerRetryAfter - time.Minute)
+	h.pass(t)
+
+	if got := h.runners(t, "runner:small"); len(got) != 0 {
+		t.Fatalf("a golden was asked again within its wait: %+v", got)
+	}
+
+	h.advance(2 * time.Minute)
+	h.pass(t)
+
+	if got := h.runners(t, "runner:small"); len(got) != 1 {
+		t.Fatalf("a golden was not asked again once its wait passed: %+v", got)
 	}
 }
 
-// NO TIER THAT FORKS, NO LOOP.
-func TestNoTierThatForksHasNoRunnerGoldens(t *testing.T) {
+// A TIER THE LEDGER REFUSES WAITS, AND THE NEXT TIER IS KEPT REGARDLESS: a tier the loop knows and the
+// ledger's configuration does not.
+func TestATierTheLedgerRefusesWaitsAndTheNextIsKept(t *testing.T) {
 	t.Parallel()
 
-	r, err := NewRunnerGoldens(nil, []config.Tier{{Label: "cold"}}, nil, nil)
-	if err != nil || r != nil {
-		t.Errorf("NewRunnerGoldens with no forking tier = %v, %v, want none", r, err)
+	h := newRunnerHarness(t)
+
+	var err error
+	if h.r, err = NewRunnerGoldens(h.a, append([]config.Tier{runnerTier("ghost", config.StartSnapshot)},
+		defaultRunnerTiers()...), h.copier, nil, WithRunnerGoldenClock(h.clock)); err != nil {
+		t.Fatal(err)
+	}
+
+	h.pass(t)
+
+	if got := h.runners(t, "runner:small"); len(got) != 1 {
+		t.Fatalf("the tier after a refused one was not given its golden: %+v", got)
+	}
+
+	if !h.clock().Before(h.r.waitUntil["ghost"]) || h.r.failures["ghost"] != 1 {
+		t.Errorf("the refused tier waits until %v after %d failures, want a wait after one",
+			h.r.waitUntil["ghost"], h.r.failures["ghost"])
+	}
+}
+
+// RUN PASSES ON ITS INTERVAL until its context ends: a first pass asks the golden, a later one copies
+// it once published, and Run returns once cancelled.
+func TestRunnerGoldensRunPassesUntilCancelled(t *testing.T) {
+	t.Parallel()
+
+	h := newRunnerHarness(t)
+
+	r, err := NewRunnerGoldens(h.a, defaultRunnerTiers(), h.copier, nil, WithRunnerGoldenInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		r.Run(ctx)
+	}()
+
+	await := func(what string, ok func() bool) {
+		t.Helper()
+
+		for deadline := time.Now().Add(10 * time.Second); !ok(); {
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatalf("Run never %s", what)
+			}
+
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	var id string
+
+	await("asked the golden", func() bool {
+		if got := h.runners(t, "runner:small"); len(got) == 1 {
+			id = got[0].ID
+
+			return true
+		}
+
+		return false
+	})
+
+	h.publish(t, id)
+
+	await("copied the published golden", func() bool {
+		return slices.ContainsFunc(h.copier.copies(), func(c [2]string) bool { return c[1] == id })
+	})
+
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return once cancelled")
+	}
+}
+
+// THE LOOP NEEDS THE LEDGER, A WAY TO COPY AND AN INTERVAL.
+func TestRunnerGoldensNeedWhatTheyRunOn(t *testing.T) {
+	t.Parallel()
+
+	h := newRunnerHarness(t)
+
+	for name, build := range map[string]func() (*RunnerGoldens, error){
+		"no ledger": func() (*RunnerGoldens, error) { return NewRunnerGoldens(nil, nil, h.copier, nil) },
+		"no copier": func() (*RunnerGoldens, error) { return NewRunnerGoldens(h.a, nil, nil, nil) },
+		"no interval": func() (*RunnerGoldens, error) {
+			return NewRunnerGoldens(h.a, nil, h.copier, nil, WithRunnerGoldenInterval(0))
+		},
+	} {
+		if r, err := build(); err == nil || r != nil {
+			t.Errorf("%s: NewRunnerGoldens = %v, %v, want refused", name, r, err)
+		}
+	}
+
+	// AND NEEDS NO TIER THAT FORKS: it retires what none owns.
+	if r, err := NewRunnerGoldens(h.a, nil, h.copier, nil); err != nil || r == nil {
+		t.Errorf("NewRunnerGoldens with no forking tier = %v, %v, want a loop", r, err)
 	}
 }
