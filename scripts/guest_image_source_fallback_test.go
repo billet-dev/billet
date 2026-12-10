@@ -30,7 +30,7 @@ func TestAFileLaunchpadDoesNotAnswerIsTheArchivesSameBytes(t *testing.T) {
 		t.Parallel()
 
 		fx := newSourceFixture(t)
-		fx.srv.answerTimes(helloLaunchpad+helloOrig, 503, "", 100)
+		fx.srv.answerTimes(helloLaunchpad+helloOrig, 503, 100)
 		fx.srv.serve(universe, "hello upstream")
 
 		out, output, ok := fx.run(t, "6.1.155")
@@ -52,7 +52,7 @@ func TestAFileLaunchpadDoesNotAnswerIsTheArchivesSameBytes(t *testing.T) {
 		t.Parallel()
 
 		fx := newSourceFixture(t)
-		fx.srv.answerTimes(helloLaunchpad+helloOrig, 503, "", 100)
+		fx.srv.answerTimes(helloLaunchpad+helloOrig, 503, 100)
 		// AS LONG AS THE ONE IT STANDS FOR, so its digest, not its length, refuses it.
 		fx.srv.serve(main, "tampered upstr")
 
@@ -98,7 +98,7 @@ func TestASourceThatDidNotAnswerIsAskedAgainInAFinalPass(t *testing.T) {
 		t.Parallel()
 
 		fx := newSourceFixture(t)
-		fx.srv.answerTimes(dsc, 503, "", 5)
+		fx.srv.answerTimes(dsc, 503, 5)
 
 		_, output, ok := fx.run(t, "6.1.155")
 		if !ok {
@@ -118,7 +118,7 @@ func TestASourceThatDidNotAnswerIsAskedAgainInAFinalPass(t *testing.T) {
 		t.Parallel()
 
 		fx := newSourceFixture(t)
-		fx.srv.answerTimes(dsc, 503, "", 100)
+		fx.srv.answerTimes(dsc, 503, 100)
 
 		_, output, ok := fx.runInto(t, "6.1.155", filepath.Join(t.TempDir(), "sources"),
 			"BILLET_SOURCES_FINAL_DELAY=0")
@@ -135,7 +135,7 @@ func TestASourceThatDidNotAnswerIsAskedAgainInAFinalPass(t *testing.T) {
 		t.Parallel()
 
 		fx := newSourceFixture(t)
-		fx.srv.answerTimes(dsc, 503, "", 100)
+		fx.srv.answerTimes(dsc, 503, 100)
 
 		_, output, ok := fx.runInto(t, "6.1.155", filepath.Join(t.TempDir(), "sources"),
 			"BILLET_SOURCES_FINAL_WAIT=100000")

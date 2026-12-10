@@ -216,11 +216,11 @@ func (s *sourceServer) answerOnce(path string, status int, body string) {
 	s.once[path] = onceAnswer{status: status, body: body}
 }
 
-// answerTimes makes PATH's next N answers STATUS with BODY.
-func (s *sourceServer) answerTimes(path string, status int, body string, n int) {
+// answerTimes makes PATH's next N answers STATUS, with no body.
+func (s *sourceServer) answerTimes(path string, status, n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.once[path] = onceAnswer{status: status, body: body, again: n - 1}
+	s.once[path] = onceAnswer{status: status, again: n - 1}
 }
 
 // answerOnceHeld makes PATH's next answer STATUS, declaring BODY's length and
@@ -1177,7 +1177,7 @@ func TestTheDeadlineNamesASourceBetweenItsRetries(t *testing.T) {
 
 	fx := newSourceFixture(t)
 	path := "/ubuntu/+archive/primary/+sourcefiles/hello/2.10-3/hello_2.10.orig.tar.gz"
-	fx.srv.answerTimes(path, http.StatusInternalServerError, "", 2)
+	fx.srv.answerTimes(path, http.StatusInternalServerError, 2)
 	held := "/linux-6.1.155.tar.xz"
 	fx.srv.hold(held, 3)
 	_, output, ok := fx.runInto(t, "6.1.155", filepath.Join(t.TempDir(), "sources"),
