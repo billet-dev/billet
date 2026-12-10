@@ -170,7 +170,8 @@ func TestABuildReplacesAnEarlierRecord(t *testing.T) {
 	}
 
 	if said, err := os.ReadFile(transcript); err != nil ||
-		string(said) != "== the build's checkout could not be made\n== the build failed: build\n" {
+		string(said) != "== the build's checkout could not be made\n== the build failed: build, at the step "+
+			"\"the build's checkout could not be made\"\n" {
 		t.Errorf("the transcript after a build with nothing to build is %q, %v, want why, in place of the earlier one",
 			said, err)
 	}
