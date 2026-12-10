@@ -4,11 +4,13 @@ package firecracker
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -286,6 +288,87 @@ func TestRealFirecrackerAnUntrustedRunnersForkReachesItsCacheOnTheOtherBridge(t 
 
 	t.Logf("MEASURED: the untrusted fork reached the node's guest service on %s from behind %s, with its own token",
 		g.service.addr, gateway.Addr())
+}
+
+// AN UNTRUSTED TIER'S FORK OF A GOLDEN BUILT BEHIND THE TRUSTED BRIDGE IS KEPT AS ITS OWN TRUST IS
+// (#939, ADR-060's amendment): every runner golden is built trusted, since its build runs billet's
+// image alone, and a fork's isolation is its namespace's, never its golden's bridge's. The golden is
+// built behind the sandbox's bridge, the trusted one; the untrusted bridge is a dummy device of the
+// test's own. The fork's resolver is the untrusted bridge's, as the egress host recorded its
+// attachment; and a stand-in for what only the trusted bridge's guests reach (as the guard admits the
+// image verification port on the trusted bridge alone) on the trusted bridge's address is never
+// reached, while the fork reaches its cache, on its gateway, through its forwarder.
+//
+// It skips wherever realRunnerGolden does, and fails on a host whose Firecracker no measurement
+// admits an untrusted fork on (ADR-060).
+func TestRealFirecrackerAnUntrustedForkOfATrustedGoldenIsKeptAsItsTrustIs(t *testing.T) {
+	g, ok := realRunnerGolden(t)
+	if !ok {
+		return
+	}
+
+	name := provider.InstanceName(freshLease(t))
+	untrusted := dummyDevice(t, "bmu", name, netip.MustParseAddr("198.18.79.1"))
+	g.p.cfg.UntrustedBridge = untrusted.device
+
+	token := selftestToken(t)
+	trustedOnly := listenCounting(t, g.service.addr.Addr())
+
+	t.Cleanup(func() { destroyWithin(t, g.p, name, "cleanup the fork") })
+
+	// THE TRUSTED BRIDGE'S OWN FIRST, its attempt ended before the service is asked.
+	command := fmt.Sprintf("timeout 6 bash -c 'exec 3<>/dev/tcp/%s/%d' || true\n%s", trustedOnly.at.Addr(),
+		trustedOnly.at.Port(), selftestServiceAsker(name))
+
+	spec := runnerForkSpec(g.env, name, command, fmt.Sprintf("http://%s", g.service.addr), token, g.policy)
+	spec.Trust = provider.TrustUntrusted
+
+	if _, err := g.p.Restore(t.Context(), spec, g.snapshot, g.evidence); err != nil {
+		t.Fatalf("Restore of an untrusted fork of a trusted-built golden: %v", err)
+	}
+
+	// ITS RESOLVER IS THE UNTRUSTED BRIDGE'S, as the egress host recorded its attachment.
+	want := netip.AddrPortFrom(untrusted.addr, 53).String()
+
+	var upstreams []string
+
+	entries, err := os.ReadDir(g.egressDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join(g.egressDir, e.Name()))
+		if err != nil || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+
+		var rec struct {
+			Key      string `json:"key"`
+			Upstream string `json:"upstream"`
+		}
+
+		if json.Unmarshal(raw, &rec) == nil && rec.Key == name {
+			upstreams = append(upstreams, rec.Upstream)
+		}
+	}
+
+	if !slices.Equal(upstreams, []string{want}) {
+		t.Errorf("the untrusted fork's resolver asks %q, want the untrusted bridge's %s alone", upstreams, want)
+	}
+
+	got, reached := g.service.await(t, name, time.Now().Add(3*time.Minute))
+	if !reached || got != token {
+		t.Fatalf("the untrusted fork reached its cache %t, with its own token %t", reached, got == token)
+	}
+
+	if n := trustedOnly.count(); n != 0 {
+		t.Errorf("the trusted bridge's %s, which only its own guests reach, was reached %d times by the untrusted "+
+			"fork", trustedOnly.at, n)
+	}
+
+	t.Logf("MEASURED: an untrusted fork of a golden built behind the trusted bridge resolved through %s, reached "+
+		"its cache through its forwarder, and nothing else of the trusted bridge's", want)
 }
 
 // localAddresses is every address of the test's namespace, the host's as a node's process sees it.

@@ -99,6 +99,8 @@ type realRunnerGoldenEnv struct {
 	evidence provider.SnapshotEvidence
 	record   compatibility
 	policy   *egress.Policy
+	// egressDir is where the egress host records each guest's attachment.
+	egressDir string
 }
 
 func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
@@ -158,7 +160,8 @@ func realRunnerGoldenOn(t *testing.T, env realHost, trust provider.TrustClass) r
 		cfg.UntrustedBridge, cfg.Bridge = cfg.Bridge, trusted.device
 	}
 
-	host := egress.NewHost(t.TempDir(), slog.Default())
+	egressDir := t.TempDir()
+	host := egress.NewHost(egressDir, slog.Default())
 	t.Cleanup(host.Close)
 	host.Prepare(t.Context())
 
@@ -238,7 +241,7 @@ func realRunnerGoldenOn(t *testing.T, env realHost, trust provider.TrustClass) r
 	}
 
 	return realRunnerGoldenEnv{p: p, env: env, service: service, snapshot: snapshot, evidence: evidence,
-		record: record, policy: policy}
+		record: record, policy: policy, egressDir: egressDir}
 }
 
 // runnerForkSpec is a trusted runner's fork of the selftest golden, running command, with its
