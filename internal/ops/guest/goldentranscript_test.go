@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -173,10 +174,10 @@ func TestTheFailedStepsWordsSurviveItsDiagnosis(t *testing.T) {
 	var transcript guestgolden.Transcript
 
 	transcript.Step("bringing the compose project up")
-	_, _ = transcript.Write([]byte("Error response from daemon: error mounting to rootfs at /root/.aws/config\n"))
+	_, _ = fmt.Fprint(&transcript, "Error response from daemon: error mounting to rootfs at /root/.aws/config\n")
 	transcript.MarkFailed()
 	transcript.Step("docker compose logs")
-	_, _ = transcript.Write(bytes.Repeat([]byte("a container's line\n"), 2*guesthold.MaxOutput/19))
+	_, _ = fmt.Fprint(&transcript, strings.Repeat("a container's line\n", 2*guesthold.MaxOutput/19))
 
 	keepTranscript(path, &transcript, guestgolden.Outcome{State: guestgolden.Failed, Reason: guesthold.RefusedUnhealthy}, log)
 
@@ -195,7 +196,7 @@ func TestTheFailedStepsWordsSurviveItsDiagnosis(t *testing.T) {
 	var warmUp guestgolden.Transcript
 
 	warmUp.Step("running the warm-up")
-	_, _ = warmUp.Write([]byte("npm ERR! code E403\n"))
+	_, _ = fmt.Fprint(&warmUp, "npm ERR! code E403\n")
 
 	keepTranscript(unmarked, &warmUp, guestgolden.Outcome{State: guestgolden.Failed, Reason: guesthold.RefusedUnhealthy}, log)
 
