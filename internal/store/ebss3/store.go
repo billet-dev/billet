@@ -34,6 +34,9 @@ var (
 type snapshotInfo struct {
 	ID      string
 	Created time.Time
+	// SizeGiB is the size of the volume it was taken of, as EC2 describes it: what it can hold
+	// at most, never what it holds.
+	SizeGiB int64
 }
 
 type volumeInfo struct {

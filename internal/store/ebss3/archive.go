@@ -737,7 +737,8 @@ func (s Store) RecordBlobUse(
 		piece++
 	}
 
-	return nil
+	// ITS NAME BESIDE ITS OBJECTS (#1748), once a job, so a repository's quota can count it.
+	return s.recordBlobName(ctx, key)
 }
 
 func (s Store) recordBlobUses(

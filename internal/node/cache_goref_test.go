@@ -496,6 +496,12 @@ func TestAPullRequestsGoObjectsAreReadThroughAndUploadedUnderItsOwnRef(t *testin
 	if slices.Contains(storage.uses[own], inheritedRef) {
 		t.Fatalf("its own ref's uses %v name the default branch's entry", storage.uses[own])
 	}
+
+	// ITS REPOSITORY'S QUOTA, recorded as a Go volume's publication records it (#1748).
+	if want := map[string]int64{"test-deployment.scoped/untrusted/acme/api/": 50 << 30}; !maps.Equal(storage.quotas,
+		want) {
+		t.Fatalf("the publication recorded quotas %v; want %v", storage.quotas, want)
+	}
 }
 
 // A STORE OF OBJECTS READS ITS OWN REF FIRST, AND CACHES AND FORGETS AN ENTRY UNDER THE KEY IT
