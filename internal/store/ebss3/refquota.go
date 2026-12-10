@@ -44,18 +44,18 @@ func (s Store) refQuotaObject(scope string) string {
 
 func (s Store) blobNameObject(key string) string { return s.blobPrefix(key) + blobNameFile }
 
-// RecordRefQuota records that scope's ref keys are held to bytes, where whichever node sweeps the
+// RecordRefQuota records that scope's ref keys are held to quota bytes, where whichever node sweeps the
 // store finds it; an unchanged record is not written again.
-func (s Store) RecordRefQuota(ctx context.Context, scope string, bytes int64) error {
+func (s Store) RecordRefQuota(ctx context.Context, scope string, quota int64) error {
 	if s.bulk == nil {
 		return errNoBulk
 	}
 
-	if scope == "" || bytes <= 0 {
-		return fmt.Errorf("ebs-s3: a quota of %d bytes for scope %q is no quota", bytes, scope)
+	if scope == "" || quota <= 0 {
+		return fmt.Errorf("ebs-s3: a quota of %d bytes for scope %q is no quota", quota, scope)
 	}
 
-	want := refQuotaRecord{Scope: scope, Bytes: bytes}
+	want := refQuotaRecord{Scope: scope, Bytes: quota}
 
 	if got, err := s.readRefQuota(ctx, s.refQuotaObject(scope)); err == nil && got == want {
 		return nil

@@ -76,14 +76,14 @@ func newObjectStore() *objectStore {
 	}
 }
 
-func (s *objectStore) RecordRefQuota(_ context.Context, scope string, bytes int64) error {
+func (s *objectStore) RecordRefQuota(_ context.Context, scope string, quota int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.quotas == nil {
 		s.quotas = map[string]int64{}
 	}
-	s.quotas[scope] = bytes
+	s.quotas[scope] = quota
 
 	return nil
 }
