@@ -22,9 +22,9 @@ func aptWrapperRun(t *testing.T, script, body string) (int, string) {
 	}
 
 	dir := t.TempDir()
-	bin, real := filepath.Join(dir, "bin"), filepath.Join(dir, "real")
+	bin, tools := filepath.Join(dir, "bin"), filepath.Join(dir, "tools")
 
-	for _, d := range []string{bin, real} {
+	for _, d := range []string{bin, tools} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -33,17 +33,16 @@ func aptWrapperRun(t *testing.T, script, body string) (int, string) {
 	// ONLY THE PATHS MOVE: where the wrappers go and which tools they wrap. Every line the
 	// wrapper runs is the script's.
 	text := string(src)
-	for old, new := range map[string]string{
+	for from, to := range map[string]string{
 		"prefix=/usr/local/bin": "prefix=" + bin,
-		"/usr/bin/apt-key":      real + "/apt-key",
-		"/usr/bin/apt-get":      real + "/apt-get",
-		"/usr/bin/apt ":         real + "/apt ",
+		"for real_tool in /usr/bin/apt /usr/bin/apt-get /usr/bin/apt-key; do": "for real_tool in " + tools +
+			"/apt " + tools + "/apt-get " + tools + "/apt-key; do",
 	} {
-		if strings.Count(text, old) != 1 {
-			t.Fatalf("%s no longer names %q once", script, old)
+		if strings.Count(text, from) != 1 {
+			t.Fatalf("%s no longer names %q once", script, from)
 		}
 
-		text = strings.Replace(text, old, new, 1)
+		text = strings.Replace(text, from, to, 1)
 	}
 
 	moved := filepath.Join(dir, "configure-apt-mock.sh")
@@ -52,7 +51,7 @@ func aptWrapperRun(t *testing.T, script, body string) (int, string) {
 	}
 
 	for _, tool := range []string{"apt", "apt-get", "apt-key"} {
-		if err := forkSafeWriteFile(filepath.Join(real, tool), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		if err := forkSafeWriteFile(filepath.Join(tools, tool), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
