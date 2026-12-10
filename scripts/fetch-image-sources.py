@@ -20,6 +20,20 @@ Launchpad, which keeps only the published one, so the build fetches it now; the
 PostgreSQL archive, apt-archive.postgresql.org, which keeps every version; and
 Adoptium's own source tarball beside each Temurin release.
 
+A FILE LAUNCHPAD WOULD NOT SERVE IS ASKED OF UBUNTU'S ARCHIVE, AND A SOURCE STILL
+UNFETCHED OF BOTH AGAIN. On 2026-12-10 Launchpad's +sourcefiles answered 503s and
+timeouts, and then nothing, for about forty minutes (03:30 to 04:10 UTC), past each
+file's retries, and both legs of the guest build failed with 5 and 8 sources of
+about 440 unfetched. A file of Ubuntu's primary archive that Launchpad does not
+answer within its retries is asked of the archive's pool, archive.ubuntu.com,
+under each component in turn, and kept only if it is the file the .dsc Launchpad
+served names, by its name, its size and its sha256: the same bytes, wherever they
+came from. The .dsc itself comes from Launchpad alone, since nothing else vouches
+for it. And a source that still could not be fetched for want of an answer is
+asked for once more, in a final pass after a wait, each file with longer waits
+between its attempts, all within the deadline. A file that answers with other
+bytes than the .dsc names, or one Launchpad says is not there, fails at once.
+
 IT ENDS BY A DEADLINE, NAMING WHAT IT WAS STILL FETCHING (#993). An aarch64 run
 sat silent for two and a half hours, holding its builder (2026-11-30), where a
 whole fetch takes 4 to 45 minutes. Every socket operation is bounded, so a silent
@@ -38,7 +52,10 @@ Environment, for tests only:
   BILLET_SOURCES_TIMEOUT     60 (seconds for one socket operation)
   BILLET_SOURCES_PROGRESS    300 (seconds between progress lines)
   BILLET_SOURCES_GRACE       60 (seconds past the deadline before the hard stop)
+  BILLET_SOURCES_FINAL_WAIT  300 (seconds before the final pass asks again)
+  BILLET_SOURCES_FINAL_DELAY 15 (seconds of the final pass's first wait between attempts)
   BILLET_SOURCES_LAUNCHPAD   https://launchpad.net
+  BILLET_SOURCES_ARCHIVE     https://archive.ubuntu.com/ubuntu
   BILLET_SOURCES_PGDG        https://apt-archive.postgresql.org/pub/repos/apt
   BILLET_SOURCES_ADOPTIUM    https://github.com
   BILLET_SOURCES_KERNEL      https://cdn.kernel.org/pub/linux/kernel/v6.x
@@ -64,6 +81,10 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHPAD = os.environ.get("BILLET_SOURCES_LAUNCHPAD", "https://launchpad.net")
+ARCHIVE = os.environ.get("BILLET_SOURCES_ARCHIVE", "https://archive.ubuntu.com/ubuntu")
+# THE ARCHIVE'S COMPONENTS, in the order a file of Ubuntu's primary archive is looked for
+# in its pool: the .dsc says nothing of which one holds it.
+COMPONENTS = ("main", "universe", "restricted", "multiverse")
 PGDG = os.environ.get("BILLET_SOURCES_PGDG", "https://apt-archive.postgresql.org/pub/repos/apt")
 ADOPTIUM = os.environ.get("BILLET_SOURCES_ADOPTIUM", "https://github.com")
 KERNEL = os.environ.get("BILLET_SOURCES_KERNEL", "https://cdn.kernel.org/pub/linux/kernel/v6.x")
@@ -80,6 +101,9 @@ TEMURIN = re.compile(r"^temurin-([0-9]+)-jdk$")
 TEMURIN_VERSION = re.compile(r"^([0-9]+)\.0\.([0-9]+)\.([0-9]+)\.[0-9]+\+([0-9]+)(-[0-9A-Za-z.+~]+)?$")
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+~_-]*$")
 ATTEMPTS = 5
+# THE FINAL PASS'S PATIENCE: more attempts, each wait longer, beginning at 15 seconds, so a
+# file is asked for over about eight minutes where the first pass asks over half of one.
+FINAL_ATTEMPTS = 6
 # TWICE THE SLOWEST WHOLE FETCH MEASURED (45 minutes, 2026-11-02, run 41388166734).
 def seconds(name, default):
     """A duration from the environment, or NaN for one that is not a number, which
@@ -95,12 +119,24 @@ DEADLINE = seconds("BILLET_SOURCES_DEADLINE", "5400")
 TIMEOUT = seconds("BILLET_SOURCES_TIMEOUT", "60")
 PROGRESS = seconds("BILLET_SOURCES_PROGRESS", "300")
 GRACE = seconds("BILLET_SOURCES_GRACE", "60")
+FINAL_WAIT = seconds("BILLET_SOURCES_FINAL_WAIT", "300")
+FINAL_DELAY = seconds("BILLET_SOURCES_FINAL_DELAY", "15")
 # THE HARD STOP'S STATUS, apart from the deadline's 1, so what ended a run is known.
 HARD_STOP = 3
 
 
 class Failure(Exception):
     """A source that could not be fetched or verified."""
+
+
+class Unreachable(Failure):
+    """A file that did not answer whole within its retries: asked of the archive's pool,
+    and in the final pass. Never a verdict on its bytes."""
+
+
+class NotThere(Failure):
+    """An answer saying the file is not there: 403, 404 or 410. Final where it came
+    from."""
 
 
 class InFlight:
@@ -186,23 +222,25 @@ LABEL = threading.local()
 
 def retried(url, read):
     """READ applied to the response at URL, retried on what may pass; a 404 is final."""
-    delay = 2
-    for attempt in range(ATTEMPTS):
+    attempts, delay = getattr(LABEL, "patience", (ATTEMPTS, 2))
+    for attempt in range(attempts):
         IN_FLIGHT.start(getattr(LABEL, "name", "?"), url)
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "billet"}), timeout=TIMEOUT) as r:
                 return read(r)
         except urllib.error.HTTPError as e:
-            if e.code in (403, 404, 410) or attempt == ATTEMPTS - 1:
-                raise Failure(f"{url}: HTTP {e.code}") from e
+            if e.code in (403, 404, 410):
+                raise NotThere(f"{url}: HTTP {e.code}") from e
+            if attempt == attempts - 1:
+                raise Unreachable(f"{url}: HTTP {e.code}") from e
         except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
-            if attempt == ATTEMPTS - 1:
-                raise Failure(f"{url}: {e}") from e
+            if attempt == attempts - 1:
+                raise Unreachable(f"{url}: {e}") from e
         finally:
             IN_FLIGHT.done()
         time.sleep(delay)
         delay *= 2
-    raise Failure(f"{url}: no answer")
+    raise Unreachable(f"{url}: no answer")
 
 
 def whole_answer(r):
@@ -384,15 +422,38 @@ def dsc_files(text):
     return sha256
 
 
-def debian_source(directory, base, source, version):
-    """Fetch SOURCE at VERSION as its .dsc describes it, from the directory BASE."""
+def debian_source(directory, base, source, version, pool=False):
+    """Fetch SOURCE at VERSION as its .dsc describes it, from the directory BASE, and
+    with POOL, each file BASE did not answer from Ubuntu's archive's pool."""
     upstream = version.split(":", 1)[-1]
     dsc_name = f"{source}_{upstream}.dsc"
     dsc = get(base + urllib.parse.quote(dsc_name), dsc_whole)
     with open(os.path.join(directory, dsc_name), "wb") as f:
         f.write(dsc)
     for sha, size, name in dsc_files(dsc.decode("utf-8", "replace")):
-        save(directory, name, base + urllib.parse.quote(name), sha, size)
+        try:
+            save(directory, name, base + urllib.parse.quote(name), sha, size)
+        except Unreachable as first:
+            if not pool:
+                raise
+            # THE SAME FILE, BY ITS DIGEST: save keeps only the bytes the .dsc names, and
+            # a file of other bytes fails here as it would from Launchpad.
+            for url in pool_urls(source, name):
+                try:
+                    save(directory, name, url, sha, size)
+                    break
+                except (NotThere, Unreachable):
+                    continue
+            else:
+                raise Unreachable(f"{first}; and the archive's pool did not serve it under any component") \
+                    from first
+
+
+def pool_urls(source, name):
+    """Where Ubuntu's archive's pool may hold NAME of SOURCE: under each component."""
+    prefix = source[:4] if source.startswith("lib") else source[:1]
+    return [f"{ARCHIVE}/pool/{component}/{prefix}/{urllib.parse.quote(source)}/{urllib.parse.quote(name)}"
+            for component in COMPONENTS]
 
 
 def launchpad(archive, source, version):
@@ -427,9 +488,10 @@ def temurin(directory, major, version):
     save(directory, asset, base + asset, sums[0])
 
 
-def fetch(out, source, version):
+def fetch(out, source, version, again=False):
     """Fetch SOURCE at VERSION into a directory of its own under OUT, and return the
-    directory.
+    directory. AGAIN, in the final pass, empties what an earlier attempt left there
+    and asks each file more patiently.
 
     THE WHOLE VERSION NAMES THE DIRECTORY, epoch included: two versions that differ
     only in their epoch are two sources, and sharing a directory would let one
@@ -438,6 +500,10 @@ def fetch(out, source, version):
     if not SAFE.match(source) or not re.match(r"^[0-9A-Za-z.+~:_-]+$", version):
         raise Failure(f"refusing the source {source!r} {version!r}")
     directory = os.path.join(out, f"{source}_{version}")
+    if again:
+        LABEL.patience = (FINAL_ATTEMPTS, FINAL_DELAY)
+        if os.path.lexists(directory):
+            shutil.rmtree(directory)
     os.makedirs(directory)
     t = TEMURIN.match(source)
     if t:
@@ -447,11 +513,11 @@ def fetch(out, source, version):
     elif source in PPAS and "ppa" in version:
         debian_source(directory, launchpad(PPAS[source], source, version), source, version)
     else:
-        debian_source(directory, launchpad("ubuntu/+archive/primary", source, version), source, version)
+        debian_source(directory, launchpad("ubuntu/+archive/primary", source, version), source, version, pool=True)
     return directory
 
 
-def kernel(out, version, config):
+def kernel(out, version, config, again=False):
     """Fetch the pinned Linux tarball and copy the configuration it was built with."""
     LABEL.name = f"guest-kernel {version}"
     with open(PIN) as f:
@@ -459,6 +525,10 @@ def kernel(out, version, config):
     if version != pinned:
         raise Failure(f"the image's kernel is {version} and scripts/kernel/linux.pin pins {pinned}")
     directory = os.path.join(out, f"guest-kernel_{version}")
+    if again:
+        LABEL.patience = (FINAL_ATTEMPTS, FINAL_DELAY)
+        if os.path.lexists(directory):
+            shutil.rmtree(directory)
     os.makedirs(directory)
     save(directory, f"linux-{version}.tar.xz", f"{KERNEL}/linux-{version}.tar.xz", sha)
     shutil.copyfile(config, os.path.join(directory, "config"))
@@ -507,14 +577,15 @@ def main(argv):
     # and a print there blocks, where a signal still ends the run.
     signal.signal(signal.SIGALRM, lambda *_: os._exit(HARD_STOP))
     # NOT `<=`: a setting that was not a number is NaN, which every comparison fails.
-    clocks = (DEADLINE > 0, TIMEOUT > 0, PROGRESS > 0, GRACE >= 0)
-    if len(argv) != 5 or not all(clocks) or not all(map(math.isfinite, (DEADLINE, TIMEOUT, PROGRESS, GRACE))):
+    clocks = (DEADLINE > 0, TIMEOUT > 0, PROGRESS > 0, GRACE >= 0, FINAL_WAIT >= 0, FINAL_DELAY >= 0)
+    if len(argv) != 5 or not all(clocks) or not all(map(math.isfinite, (DEADLINE, TIMEOUT, PROGRESS, GRACE, FINAL_WAIT,
+                                                                         FINAL_DELAY))):
         signal.setitimer(signal.ITIMER_REAL, 10)
         if len(argv) != 5:
             print(__doc__.split("\n\n")[1], file=sys.stderr)
         else:
             print("fetch-image-sources: the deadline, the timeout and the progress interval must be positive numbers "
-                  "and the grace not negative", file=sys.stderr)
+                  "and the grace and the final pass's waits not negative", file=sys.stderr)
         return 2
     manifest, kernel_version, kernel_config, out = argv[1:]
     # ONE CLOCK FOR BOTH: the deadline that names what is fetching and the hard stop
@@ -534,53 +605,80 @@ def main(argv):
         return 1
     os.makedirs(out, exist_ok=True)
 
-    failures, fetched = [], []
+    fetched = []
     # NO `with`: leaving one joins every worker, and a worker blocked on a socket
     # would hold the deadline's exit for as long as it is blocked.
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
-    jobs = {pool.submit(fetch, out, s, v): (s, v) for s, v in pairs}
-    jobs[pool.submit(kernel, out, kernel_version, kernel_config)] = ("guest-kernel", kernel_version)
-    deadline, report = began + DEADLINE, began + PROGRESS
-    pending = set(jobs)
-    while pending:
-        now = time.monotonic()
-        if now >= deadline:
-            # A HARD EXIT, because a blocked worker cannot be stopped and the pool's
-            # threads would keep the process alive past any return from here; and
-            # whatever saying so raises, a closed pipe say, it still happens.
-            try:
-                print(f"fetch-image-sources: passed its deadline of {DEADLINE / 60:.0f} minutes with "
-                      f"{len(jobs) - len(pending)} of {len(jobs)} sources done; still fetching:", file=sys.stderr)
-                # A SOURCE BETWEEN ITS RETRIES HAS NOTHING IN FLIGHT, and is named by its job.
-                for line in IN_FLIGHT.describe(f"{jobs[job][0]} {jobs[job][1]}" for job in pending):
-                    print(f"fetch-image-sources:   {line}", file=sys.stderr)
-                sys.stdout.flush()
-                sys.stderr.flush()
-            finally:
-                os._exit(1)
-        if now >= report:
-            # HANDED TO THE PROGRESS THREAD, which alone waits on the output.
-            PROGRESS_LINES.put(f"fetch-image-sources: {len(jobs) - len(pending)} of {len(jobs)} sources done after "
-                               f"{(now - began) / 60:.0f} minutes; fetching:")
-            for line in IN_FLIGHT.describe():
-                PROGRESS_LINES.put(f"fetch-image-sources:   {line}")
-            report = now + PROGRESS
-        done, pending = concurrent.futures.wait(pending, timeout=max(0.0, min(deadline, report) - now),
-                                                return_when=concurrent.futures.FIRST_COMPLETED)
-        for job in done:
-            source, version = jobs[job]
-            try:
-                fetched.append((source, version, job.result()))
-            # ANY EXCEPTION IS THAT SOURCE'S FAILURE: one escaping this loop would end
-            # the deadline's watch, and the exit would then wait on the other workers.
-            except Exception as e:  # noqa: BLE001
-                failures.append(f"{'linux' if source == 'guest-kernel' else source} {version}: {e}")
+    total_jobs = len(pairs) + 1
+    deadline = began + DEADLINE
+
+    def drive(jobs):
+        """Collect JOBS' results under the deadline, and answer each that failed, with
+        its exception."""
+        failed = []
+        report = time.monotonic() + PROGRESS
+        pending = set(jobs)
+        while pending:
+            now = time.monotonic()
+            if now >= deadline:
+                # A HARD EXIT, because a blocked worker cannot be stopped and the pool's
+                # threads would keep the process alive past any return from here; and
+                # whatever saying so raises, a closed pipe say, it still happens.
+                try:
+                    print(f"fetch-image-sources: passed its deadline of {DEADLINE / 60:.0f} minutes with "
+                          f"{len(fetched)} of {total_jobs} sources done; still fetching:",
+                          file=sys.stderr)
+                    # A SOURCE BETWEEN ITS RETRIES HAS NOTHING IN FLIGHT, and is named by its job.
+                    for line in IN_FLIGHT.describe(f"{jobs[job][0]} {jobs[job][1]}" for job in pending):
+                        print(f"fetch-image-sources:   {line}", file=sys.stderr)
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                finally:
+                    os._exit(1)
+            if now >= report:
+                # HANDED TO THE PROGRESS THREAD, which alone waits on the output.
+                PROGRESS_LINES.put(f"fetch-image-sources: {len(fetched)} of {total_jobs} sources done after "
+                                   f"{(now - began) / 60:.0f} minutes; fetching:")
+                for line in IN_FLIGHT.describe():
+                    PROGRESS_LINES.put(f"fetch-image-sources:   {line}")
+                report = now + PROGRESS
+            done, pending = concurrent.futures.wait(pending, timeout=max(0.0, min(deadline, report) - now),
+                                                    return_when=concurrent.futures.FIRST_COMPLETED)
+            for job in done:
+                source, version = jobs[job]
+                try:
+                    fetched.append((source, version, job.result()))
+                # ANY EXCEPTION IS THAT SOURCE'S FAILURE: one escaping this loop would end
+                # the deadline's watch, and the exit would then wait on the other workers.
+                except Exception as e:  # noqa: BLE001
+                    failed.append((source, version, e))
+        return failed
+
+    def submit(source, version, again):
+        if source == "guest-kernel":
+            return pool.submit(kernel, out, version, kernel_config, again)
+        return pool.submit(fetch, out, source, version, again)
+
+    failed = drive({submit(s, v, False): (s, v) for s, v in pairs + [("guest-kernel", kernel_version)]})
+    # A FINAL PASS FOR WHAT DID NOT ANSWER, and only when nothing else failed: a file of
+    # other bytes, or one not there, fails the run whatever a second asking brings. It
+    # waits, more patiently asked, and all of it under the same deadline; with less room
+    # left before it than twice its wait, the wait and as long again for the pass, none
+    # is made and the run fails as it would have.
+    if (failed and all(isinstance(e, Unreachable) for _, _, e in failed)
+            and deadline - time.monotonic() >= 2 * FINAL_WAIT):
+        wait = FINAL_WAIT
+        PROGRESS_LINES.put(f"fetch-image-sources: {len(failed)} of {total_jobs} sources did not answer; asking them "
+                           f"again in {wait / 60:.0f} minutes, each file over longer waits")
+        time.sleep(wait)
+        failed = drive({submit(s, v, True): (s, v) for s, v, _ in failed})
     pool.shutdown(wait=False)
+    failures = [f"{'linux' if source == 'guest-kernel' else source} {version}: {e}" for source, version, e in failed]
     # THE HARD STOP HOLDS THROUGH SAYING WHAT FAILED, which a held output could block.
     if failures:
         for failure in sorted(failures):
             print(f"fetch-image-sources: {failure}", file=sys.stderr)
-        print(f"fetch-image-sources: {len(failures)} of {len(jobs)} sources could not be fetched and verified", file=sys.stderr)
+        print(f"fetch-image-sources: {len(failures)} of {total_jobs} sources could not be fetched and verified", file=sys.stderr)
         sys.stderr.flush()
         return 1
     # THE NETWORK IS DONE: what follows reads only the disk.
@@ -610,7 +708,7 @@ def main(argv):
     signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
     signal.setitimer(signal.ITIMER_REAL, GRACE or 60)
     try:
-        say(f"fetch-image-sources: {len(jobs)} sources, {files} files, {total} bytes; {len(reviewed)} reviewed as needing none")
+        say(f"fetch-image-sources: {total_jobs} sources, {files} files, {total} bytes; {len(reviewed)} reviewed as needing none")
     except OSError:
         # A CLOSED OUTPUT, AS A HELD ONE, ends a run that is done as a success, and
         # before the interpreter's exit would try the same write again.

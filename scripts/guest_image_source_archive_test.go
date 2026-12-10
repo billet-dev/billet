@@ -426,8 +426,11 @@ func (fx *sourceFixture) runInto(t *testing.T, kernelVersion, out string, env ..
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", "fetch-image-sources.py", fx.manifest, kernelVersion, fx.config, out)
-	cmd.Env = append(append(os.Environ(), env...),
+	// THE FINAL PASS AT ONCE unless a test says otherwise: its own env comes after, and
+	// the last of a name is the one a process sees.
+	cmd.Env = append(append(append(os.Environ(), "BILLET_SOURCES_FINAL_WAIT=0"), env...),
 		"BILLET_SOURCES_LAUNCHPAD="+fx.srv.URL,
+		"BILLET_SOURCES_ARCHIVE="+fx.srv.URL,
 		"BILLET_SOURCES_PGDG="+fx.srv.URL,
 		"BILLET_SOURCES_ADOPTIUM="+fx.srv.URL,
 		"BILLET_SOURCES_KERNEL="+fx.srv.URL,
