@@ -90,8 +90,8 @@ func TestARealLoopIsLetGoOnlyWhileOverTheDeviceItsStatusNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st, _ := info.Sys().(*syscall.Stat_t)
-	if st == nil {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
 		t.Fatalf("%s's stat has no device and inode", file)
 	}
 
@@ -122,8 +122,8 @@ func attach(t *testing.T, backing string) string {
 		t.Fatal(err)
 	}
 
-	st, _ := info.Sys().(*syscall.Stat_t)
-	if st == nil {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
 		t.Fatalf("%s's stat has no device and inode", backing)
 	}
 

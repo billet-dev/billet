@@ -716,7 +716,11 @@ func TestAScratchsLoopIsLetGoOnlyWhileOverItsFile(t *testing.T) {
 	host.swapped = true
 	host.mu.Unlock()
 
-	_ = h.p.removeScratch(t.Context(), s)
+	// WHETHER IT ANSWERS IS THE FAKE'S LISTING'S, which still names the file by its path; what it
+	// let go of is the test.
+	if err := h.p.removeScratch(t.Context(), s); err != nil {
+		t.Logf("removeScratch: %v", err)
+	}
 
 	host.mu.Lock()
 	backing := host.backing
