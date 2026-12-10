@@ -131,8 +131,14 @@ func TestARefusingBridgeGuestIsRefusedWhatAWorkspaceIs(t *testing.T) {
 		t.Error("the build is not served as asked")
 	}
 
-	if h.Serves(guestKey, listed(t, "example.com")) {
-		t.Error("a refusing build is served as a list that is not refused")
+	// THE REFUSAL ALONE TELLS THEM APART: the same list and deny list, not refusing.
+	unrefused, err := listed(t, "example.com").WithDeny([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if policy.Same(unrefused) || h.Serves(guestKey, unrefused) {
+		t.Error("a refusing build is the same as, or served as, its list and deny list not refused")
 	}
 }
 
