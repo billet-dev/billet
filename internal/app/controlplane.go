@@ -105,6 +105,8 @@ type Steering struct {
 	Schedules []schedulectl.Option
 	// Rebuilds are options for the goldens' rebuild loop (#1588).
 	Rebuilds []workspacectl.RebuildOption
+	// RunnerGoldens are options for the tiers' runner goldens' loop (#939).
+	RunnerGoldens []workspacectl.RunnerGoldenOption
 }
 
 // ControlPlane is a control plane opened and not yet this deployment's
@@ -816,6 +818,19 @@ func (c *Controller) Schedule(
 		}
 
 		c.loops.Background("golden rebuilds", rebuilds.Run)
+
+		// AND THE TIERS' RUNNER GOLDENS (#939), on a loop of their own: only the controller asks a
+		// tier's golden built, since its build is recorded once, and copies it to the hosts the tier
+		// runs on ahead of need. None runs where no tier starts from a snapshot.
+		runners, err := workspacectl.NewRunnerGoldens(cp.allocator, cp.cfg.Tiers, workspaces.Computes,
+			slog.Default(), cp.steering.RunnerGoldens...)
+		if err != nil {
+			return nil, err
+		}
+
+		if runners != nil {
+			c.loops.Background("runner goldens", runners.Run)
+		}
 	}
 
 	// THE REMOTE PLANE DRIVES ALL COMPUTE, and it is the only thing that can. A
