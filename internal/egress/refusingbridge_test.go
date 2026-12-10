@@ -459,7 +459,8 @@ func TestAFullBuildIsEveryPublicDestinationRefusedWhatAWorkspaceIs(t *testing.T)
 	other := newFakeNft()
 	g := preparedHost(t, other)
 
-	if err := g.Attach(t.Context(), aGuest(), Public()); err == nil {
-		t.Error("a public policy that does not refuse was attached to a bridge guest")
+	if err := g.Attach(t.Context(), aGuest(), Public()); err == nil ||
+		!strings.Contains(err.Error(), "only a workspace's egress, or a refused build's") {
+		t.Errorf("a public policy that does not refuse attached to a bridge guest = %v, want refused", err)
 	}
 }

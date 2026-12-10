@@ -1682,8 +1682,8 @@ func (b binding) derived() string {
 }
 
 // install writes a guest's rules from b, and remembers what of them the host's networks decided
-// and the networks it read. A PUBLIC GUEST AND A DENY LIST ARE A WORKSPACE'S ALONE, on every path
-// that writes one, an adoption's among them.
+// and the networks it read. A PUBLIC GUEST AND A DENY LIST ARE A WORKSPACE'S OR A REFUSING BUILD'S ALONE
+// (#1454), on every path that writes one, an adoption's among them.
 func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 	if b.public && b.kind != Routed && !a.policy.Refuses() {
 		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress, or a refused build's, is every "+
@@ -2898,8 +2898,9 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 
 	// A LIST NEEDS THEM, or a guest on the other bridge loses the node's caches; an
 	// open guest's chain judges nothing and never reads them. A PUBLIC GUEST IS A
-	// WORKSPACE'S ALONE: a tier's bridge guest has no rules keeping it from the internal
-	// ranges but the role's guard, which every public range would be read past.
+	// WORKSPACE'S OR A REFUSING BUILD'S ALONE (#1454): a tier's bridge guest has no rules
+	// keeping it from the internal ranges but the role's guard, which every public range would
+	// be read past.
 	var local hostNets
 
 	// A REFUSED BUILD'S AS WELL (#1454), whose bridge chain refuses what a workspace's does ahead of
@@ -4769,8 +4770,8 @@ func parseRecord(data []byte, key string) (attachmentFile, error) {
 			file.Hosts)
 	}
 
-	// SCHEMA 5 IS A REFUSING BRIDGE GUEST'S, and only its (#1454): a listed bridge port, neither public
-	// nor a session's hosts, whose deny list goes with it there.
+	// SCHEMA 5 IS A REFUSING BRIDGE GUEST'S, and only its (#1454): a listed bridge port, a list or public
+	// (a full build), never a session's hosts, whose deny list goes with it there.
 	if (file.Schema == refusingSchema) != file.Refuses {
 		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is schema %d, refuses %t", key,
 			file.Schema, file.Refuses)

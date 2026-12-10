@@ -2564,6 +2564,17 @@ func execute(
 			if cmd.Kind == nodeapi.CommandGoldenBuild {
 				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
 			}
+		case cmd.Workspace.Application != nil && negotiated < nodeapi.VersionBuildLevel &&
+			cmd.Workspace.Application.Wire() >= nodeapi.VersionBuildLevel:
+			// AN APPLICATION NAMING ITS BUILD'S OWN LEVEL ONLY ON THE WIRE THAT CARRIES IT (#1454): a
+			// plane below it never sends one, and one that does is not to be trusted with its reach.
+			res.Error = fmt.Sprintf("command %q carries an application naming build.level or "+
+				"build.package_managers, which needs protocol %d, and this registration negotiated %d", cmd.Kind,
+				nodeapi.VersionBuildLevel, negotiated)
+
+			if cmd.Kind == nodeapi.CommandGoldenBuild {
+				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
+			}
 		case cmd.Kind == nodeapi.CommandBrowserLaunch && negotiated < nodeapi.VersionBrowserSessions:
 			// A BROWSER SESSION ONLY ON THE WIRE THAT CARRIES IT (#1022): a plane below it
 			// never sends one, and its answer would carry what that plane cannot read.

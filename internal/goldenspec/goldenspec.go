@@ -706,12 +706,11 @@ func (s Spec) Check() error {
 	// pass, and to a workspace's own bound by Parse, which admits it.
 	errs = append(errs, config.CheckWorkspaceNetworkWithin("build", s.Build.Egress, nil, config.MaxEgressEntries)...)
 	errs = append(errs, checkRegistries(s.Build)...)
-	errs = append(errs, config.CheckEgressLevel("build", s.Build.Level, s.Build.PackageManagers, s.Build.Egress)...)
+	errs = append(errs, config.CheckBuildLevel(s.Build.Level, s.Build.PackageManagers, s.Build.Egress)...)
 
 	// A BUILD THAT REACHES NOTHING PULLS FROM NO REGISTRY (#1454): none is GitHub's runner
 	// endpoints alone.
-	if s.Build.Level.Valid() && s.Build.Level.Effective() == config.EgressNone && s.Build.Level != "" &&
-		len(s.Build.Registries) > 0 {
+	if s.Build.Level == config.EgressNone && len(s.Build.Registries) > 0 {
 		refuse("build.registries names %d registries, and build.level none reaches none", len(s.Build.Registries))
 	}
 

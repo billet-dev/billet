@@ -310,3 +310,28 @@ func TestADeclaredBuildUnderALimitedCeilingIsRefusedTheDenyList(t *testing.T) {
 		t.Errorf("a declared build reaching a denied host under a limited ceiling = %v, want refused", err)
 	}
 }
+
+// A DECLARED BUILD'S OWN LEVEL IS HELD TO THE CEILING AT ITS ADMISSION (#1454), before anything is
+// recorded: a full build under a limited ceiling is refused, and under a full one admitted.
+func TestADeclaredBuildsLevelIsHeldToTheCeilingAtAdmission(t *testing.T) {
+	t.Parallel()
+
+	full := strings.Replace(appDeclaration, "  egress: [registry.npmjs.org]\n", "  level: full\n", 1)
+
+	h := newNetworkHarness(t, ceiling)
+	h.declares(full)
+
+	_, err := AdmitGoldenBuild(t.Context(), h.cfg, h.access, appRequest(), DeclarationRead{})
+	if !errors.Is(err, alloc.ErrWorkspaceRefused) || !strings.Contains(fmt.Sprint(err), "level full reaches further") {
+		t.Errorf("a full build under a limited ceiling = %v, want refused at its admission", err)
+	}
+
+	open := newNetworkHarness(t, ceiling)
+	open.cfg.Network.Egress = &config.TierEgress{Allow: []string{}}
+	open.cfg.Network.Level = config.EgressFull
+	open.declares(full)
+
+	if _, err := AdmitGoldenBuild(t.Context(), open.cfg, open.access, appRequest(), DeclarationRead{}); err != nil {
+		t.Errorf("a full build under a full ceiling = %v, want it admitted", err)
+	}
+}

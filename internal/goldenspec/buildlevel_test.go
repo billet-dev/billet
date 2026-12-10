@@ -76,11 +76,11 @@ func TestABuildsLevelIsHeldToItsRules(t *testing.T) {
 	t.Parallel()
 
 	for lines, want := range map[string]string{
-		"  level: everything\n":                           "build.egress.level is",
-		"  level: full\n  egress: [registry.npmjs.org]\n": "level full takes no list",
-		"  level: none\n  egress: [registry.npmjs.org]\n": "level none takes no list",
-		"  level: full\n  package_managers: true\n":       "package_managers is level limited's",
-		"  level: none\n  package_managers: true\n":       "package_managers is level limited's",
+		"  level: everything\n":                           "build.level is",
+		"  level: full\n  egress: [registry.npmjs.org]\n": "build.egress lists 1 entries, and level full takes no list",
+		"  level: none\n  egress: [registry.npmjs.org]\n": "build.egress lists 1 entries, and level none takes no list",
+		"  level: full\n  package_managers: true\n":       "build.package_managers is level limited's",
+		"  level: none\n  package_managers: true\n":       "build.package_managers is level limited's",
 		"  level: none\n  registries: [docker-hub]\n":     "build.level none reaches none",
 	} {
 		_, err := Parse([]byte(withBuild(t, lines)))

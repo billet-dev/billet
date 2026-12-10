@@ -140,7 +140,9 @@ func TestABuildsLevelIsHeldToTheCeilingAtItsLaunch(t *testing.T) {
 	open := newAppBuildOver(t, nodeapi.Version, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}, Level: config.EgressFull}})
 
-	if _, _, err := open.a.RequestGoldenBuild(t.Context(), declaringLevel(t, "  level: full\n")); err != nil {
+	// NAMING A REGISTRY TOO, whose hosts a full build's reach already holds: no list is sent all the same.
+	if _, _, err := open.a.RequestGoldenBuild(t.Context(),
+		declaringLevel(t, "  level: full\n  registries: [docker-hub]\n")); err != nil {
 		t.Fatal(err)
 	}
 

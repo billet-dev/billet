@@ -1444,12 +1444,13 @@ type GoldenApplication struct {
 	Repository   string `json:"repository"`
 	RepositoryID int64  `json:"repository_id"`
 	// BuildHosts, from VersionBuildRegistries and on a golden_build of a declaration naming
-	// build.registries alone, is everything the build reaches by its declaration as the control
-	// plane held it to its configured network when it launched it (#1513): its build.egress, then
-	// each registry's host no entry of it covers, each an exact name. Its node compiles this list
-	// rather than expand the registries by its own billet's, so a node from another release
-	// reaches nothing the plane did not check. Never empty where it is carried: a registry's
-	// hosts are listed or covered by an entry of build.egress.
+	// build.registries, or from VersionBuildLevel the package managers' hosts (#1454), and only
+	// below level full, is everything the build reaches by its declaration as the control plane
+	// held it to its configured network when it launched it (#1513): its build.egress, then each
+	// registry's host and then each of the package managers' no entry before it covers, each an
+	// exact name. Its node compiles this list rather than expand them by its own billet's, so a
+	// node from another release reaches nothing the plane did not check. Never empty where it is
+	// carried: their hosts are listed or covered by an entry of build.egress.
 	BuildHosts []string `json:"build_hosts,omitempty"`
 	// Deny, from VersionBuildRefusal, is the operator's deny list
 	// (server.workspaces.network.egress.deny), IPv4 networks its node refuses the build whatever
@@ -1540,7 +1541,8 @@ func (a GoldenApplication) Check() error {
 	for i, h := range a.BuildHosts[n:] {
 		e, err := config.ParseEgressEntry(h)
 		if err != nil || e.Wildcard || e.Prefix.IsValid() || e.Name != h || slices.Contains(a.BuildHosts[:n+i], h) {
-			return errors.New("a golden's application reaches a registry's host that is no one exact name, or one twice")
+			return errors.New("a golden's application reaches a registry's or package manager's host that is no one " +
+				"exact name, or one twice")
 		}
 	}
 
