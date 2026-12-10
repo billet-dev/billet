@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/junioryono/billet/internal/loopdev"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,9 @@ type scratchHost struct {
 	deleted     bool
 	detachErr   error
 	detachKeeps bool
+	// swapped makes the scratch's loop device another file's by the time its detach reads it:
+	// its number freed and taken by another attach since the listing (#1845).
+	swapped bool
 }
 
 func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte, error) {
@@ -76,12 +80,10 @@ func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte,
 		}
 
 		return []byte(`{"loopdevices":[` + strings.Join(devices, ",") + `]}`), nil
+	// A DETACH BY NAME LETS GO OF WHATEVER HOLDS THE NUMBER NOW, as the kernel's does: nothing of
+	// billet's asks one (#1845), so a test reading it would see the wrong loop let go.
 	case bin == losetupBinary && slices.Contains(args, "--detach"):
-		if s.detachErr != nil {
-			return nil, s.detachErr
-		}
-
-		if args[len(args)-1] == s.loop && !s.detachKeeps {
+		if args[len(args)-1] == s.loop {
 			s.backing = ""
 		}
 	case bin == dmsetupBinary && args[0] == "remove":
@@ -103,6 +105,51 @@ func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte,
 	}
 
 	return nil, nil
+}
+
+// detach is the kernel's LOOP_CLR_FD on the descriptor a status was read from: it lets go of loop
+// only while match accepts its status, the scratch's loop over the file it was attached to (by
+// that file's device and inode) and the other loop over a file of its own; recorded as
+// `losetup --detach <loop>`, which the tests read it as.
+func (s *scratchHost) detach(loop string, match func(loopdev.Status) bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.runs = append(s.runs, []string{losetupBinary, "--detach", loop})
+
+	if s.detachErr != nil {
+		return false, s.detachErr
+	}
+
+	var status loopdev.Status
+
+	switch {
+	case loop == s.loop && s.backing != "":
+		info, err := os.Stat(s.backing)
+		if err != nil {
+			return false, err
+		}
+
+		dev, ino, _ := loopdev.FileOf(info)
+		status = loopdev.Status{Device: dev, Inode: ino}
+		if s.swapped {
+			status.Inode++
+		}
+	case loop == "/dev/loop3":
+		status = loopdev.Status{Device: 1, Inode: 1}
+	default:
+		return false, nil
+	}
+
+	if !match(status) {
+		return false, nil
+	}
+
+	if loop == s.loop && !s.detachKeeps {
+		s.backing = ""
+	}
+
+	return true, nil
 }
 
 func (s *scratchHost) runInput(_ context.Context, bin string, args []string, input []byte) ([]byte, error) {
@@ -169,7 +216,7 @@ func scratchHarness(t *testing.T) (*harness, *scratchHost, scratchRecord) {
 	}
 
 	host := &scratchHost{loop: "/dev/loop7", sysBlock: h.p.sysBlock, other: "/var/lib/other/disk.img"}
-	h.p.run, h.p.runInput = host.run, host.runInput
+	h.p.run, h.p.runInput, h.p.detachLoop = host.run, host.runInput, host.detach
 
 	s, err := h.p.scratchFor(theInstance)
 	if err != nil {
@@ -636,5 +683,59 @@ func TestAnUnreadableKernelTableIsCouldNotTell(t *testing.T) {
 
 	if err := ready.p.ScratchReady(); !errors.Is(err, errNoScratch) {
 		t.Errorf("a node with no scratch directory = %v, want errNoScratch", err)
+	}
+}
+
+// A SCRATCH'S LOOP DEVICE IS LET GO ONLY WHILE THE KERNEL SAYS IT IS OVER THE SCRATCH'S FILE, ON
+// ITS OWN DESCRIPTOR (#1845): one whose number was taken by another attach since the listing is
+// left as it is, never `losetup --detach` by its name; and a file that cannot be read while a loop
+// device is listed over it is could-not-tell, nothing let go.
+func TestAScratchsLoopIsLetGoOnlyWhileOverItsFile(t *testing.T) {
+	t.Parallel()
+
+	h, host, s := scratchHarness(t)
+
+	if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+
+	host.mu.Lock()
+	host.swapped = true
+	host.mu.Unlock()
+
+	_ = h.p.removeScratch(t.Context(), s)
+
+	host.mu.Lock()
+	backing := host.backing
+	host.mu.Unlock()
+
+	if backing == "" {
+		t.Error("a loop device another file's since the listing was let go of")
+	}
+
+	if host.index(losetupBinary, "--detach", "/dev/loop7") < 0 {
+		t.Error("the listed loop device was not asked through its own descriptor")
+	}
+
+	h, host, s = scratchHarness(t)
+
+	if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+
+	host.mu.Lock()
+	host.deleted = true
+	host.mu.Unlock()
+
+	if err := os.Remove(s.File); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.p.removeScratch(t.Context(), s); err == nil {
+		t.Error("a loop device listed over a scratch whose file cannot be read was read as none")
+	}
+
+	if host.index(losetupBinary, "--detach", "/dev/loop7") >= 0 {
+		t.Error("a loop device over a file that could not be told was let go of")
 	}
 }

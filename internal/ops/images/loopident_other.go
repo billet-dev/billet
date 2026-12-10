@@ -3,7 +3,6 @@
 package images
 
 import (
-	"errors"
 	"os"
 	"syscall"
 )
@@ -16,10 +15,4 @@ func fileIdentity(info os.FileInfo) (loopFile, bool) {
 	}
 
 	return loopFile{dev: uint64(st.Dev), ino: st.Ino}, true
-}
-
-// readLoopBacking cannot ask a loop device anything off Linux, where billet attaches
-// none; backsLoopDevice answers before it is reached.
-func readLoopBacking(string) (loopFile, bool, error) {
-	return loopFile{}, false, errors.New("loop devices are Linux's")
 }

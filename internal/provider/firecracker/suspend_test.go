@@ -368,7 +368,7 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 
 		return ran(ctx, bin, args)
 	}
-	h.p.runInput = host.runInput
+	h.p.runInput, h.p.detachLoop = host.runInput, host.detach
 
 	looked := h.p.lookPath
 	h.p.lookPath = func(bin string) (string, error) {

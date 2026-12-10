@@ -17,6 +17,7 @@ import (
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/junioryono/billet/internal/loopdev"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/firecracker"
 	"github.com/junioryono/billet/internal/store/ceph"
@@ -745,7 +746,22 @@ func firstOf(values []string) string {
 }
 
 // attachLoopDevice exposes path as a loop device and returns it with its detach.
+//
+// THE DETACH LETS GO OF THE DEVICE ONLY WHILE IT IS STILL OVER path, on the descriptor that read
+// it (loopdev.DetachIf, #1845), never `losetup --detach` by its name: a device torn down after
+// the attach, by its last close, may have its number taken by another attach, which a detach by
+// name would let go of. One no longer over path is not detached, and proveDetached then says
+// whether path is still backed.
 func attachLoopDevice(ctx context.Context, path string) (string, func(context.Context) error, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("billet images pull: cannot read %s before attaching it: %w", path, err)
+	}
+	id, ok := fileIdentity(info)
+	if !ok {
+		return "", nil, fmt.Errorf("billet images pull: cannot tell which file %s is", path)
+	}
+
 	out, err := exec.CommandContext(ctx, "losetup", "--find", "--show", path).Output()
 	if err != nil {
 		return "", nil, fmt.Errorf("billet images pull: cannot attach %s as a loop device: %w", path, err)
@@ -757,8 +773,8 @@ func attachLoopDevice(ctx context.Context, path string) (string, func(context.Co
 			"loop device", path, device)
 	}
 
-	return device, func(ctx context.Context) error {
-		if err := exec.CommandContext(ctx, "losetup", "--detach", device).Run(); err != nil {
+	return device, func(context.Context) error {
+		if _, err := loopdev.DetachIf(device, func(s loopdev.Status) bool { return s.IsFile(id.dev, id.ino) }); err != nil {
 			return fmt.Errorf("billet images pull: cannot detach %s from %s: %w", device, path, err)
 		}
 

@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/junioryono/billet/internal/loopdev"
 	"github.com/junioryono/billet/internal/provider"
 )
 
@@ -402,6 +403,13 @@ func (p *Provider) mapScratch(ctx context.Context, s scratchRecord, loop string,
 // recorded (unmountScratch), its mapping, every loop device the kernel says backs its file,
 // and the file. Never forced: a mapping or a loop device something still holds fails the
 // removal, which is asked again.
+//
+// A LOOP DEVICE IS LET GO ONLY WHILE THE KERNEL SAYS IT IS OVER THE SCRATCH'S FILE, by the file's
+// device and inode, on the descriptor that read it (#1845), never `losetup --detach` by the name
+// the listing gave: a device torn down after the listing may have its number taken by another
+// attach. A file that cannot be read while a loop device is listed over it is could-not-tell:
+// the scratch removes its file only once no loop device is over it, so one listed over a file
+// gone was let go of by something else.
 func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 	if s.Mount != "" {
 		if err := p.unmountHost(s.Mount); err != nil {
@@ -418,9 +426,22 @@ func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 		return err
 	}
 
-	for _, loop := range loops {
-		if _, err := p.run(ctx, losetupBinary, []string{"--detach", loop}); err != nil {
-			return fmt.Errorf("firecracker: detach %s from the scratch %s: %w", loop, s.File, err)
+	if len(loops) > 0 {
+		info, err := os.Stat(s.File)
+		if err != nil {
+			return fmt.Errorf("firecracker: %s are listed over the scratch %s, whose file cannot be read to "+
+				"tell them its own: %w", strings.Join(loops, ", "), s.File, err)
+		}
+
+		dev, ino, ok := loopdev.FileOf(info)
+		if !ok {
+			return fmt.Errorf("firecracker: cannot tell which file the scratch %s is", s.File)
+		}
+
+		for _, loop := range loops {
+			if _, err := p.detachLoop(loop, func(st loopdev.Status) bool { return st.IsFile(dev, ino) }); err != nil {
+				return fmt.Errorf("firecracker: detach %s from the scratch %s: %w", loop, s.File, err)
+			}
 		}
 	}
 
