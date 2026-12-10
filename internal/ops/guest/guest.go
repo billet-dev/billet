@@ -609,12 +609,20 @@ func browserHarden(env cli.Env, args []string) error {
 // started only by the engine, as that account, in a leaf of its own. Its exit status says what a
 // restore's pack was refused as.
 func browserHelper(env cli.Env, args []string) error {
-	if len(args) != 3 {
+	fs := cli.NewFlagSet("billet guest browser helper", env.Stdout)
+
+	if err := cli.ParseWithArgs(fs, args, 3); err != nil {
+		return err
+	}
+
+	if fs.NArg() != 3 {
 		return errors.New("usage: billet guest browser helper DIR OP NAME")
 	}
 
-	err := guestbrowser.RunHelper(args[0], args[1], args[2], env.Stdin, env.Stdout)
-	if code := guestbrowser.HelperExitCode(args[1], err); code > 1 {
+	dir, op, name := fs.Arg(0), fs.Arg(1), fs.Arg(2)
+
+	err := guestbrowser.RunHelper(dir, op, name, env.Stdin, env.Stdout)
+	if code := guestbrowser.HelperExitCode(op, err); code > 1 {
 		return &cli.ExitError{Code: code, Msg: err.Error(), Err: err}
 	}
 
