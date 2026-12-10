@@ -47,6 +47,12 @@ type scratchRecord struct {
 	File   string `json:"file"`
 	Mapper string `json:"mapper"`
 	Mount  string `json:"mount,omitempty"`
+	// FileDev and FileIno are the file's device and inode, as stat(2) gave them once it was made
+	// and before any loop device was attached to it (#1845): a loop over it is let go by them,
+	// even once the file is removed under it. Absent from a record an earlier billet wrote, or
+	// one written before the file was made, whose file is then read for them.
+	FileDev uint64 `json:"file_dev,omitempty"`
+	FileIno uint64 `json:"file_ino,omitempty"`
 }
 
 // scratchMapperPrefix begins a scratch's dm-crypt mapping's name, which ends in its compute's
@@ -292,7 +298,10 @@ func scratchSize(memory int64) int64 {
 // its names is removed first (removeScratch), then the sparse file, its loop device, the
 // dm-crypt mapping under a key drawn now, and the filesystem. A failure removes what it made,
 // and says so if it cannot. The caller records s before asking.
-func (p *Provider) makeScratch(ctx context.Context, s scratchRecord, size int64) error {
+//
+// made records s with its file's identity, once the file is made and before any loop device is
+// attached to it, so a loop over the file is let go by it whatever becomes of the file.
+func (p *Provider) makeScratch(ctx context.Context, s scratchRecord, size int64, made func(scratchRecord) error) error {
 	// WHOLE SECTORS, AND SOME: a mapping's table counts 512-byte sectors, and one that rounds a
 	// size down maps less than the file holds.
 	if size <= 0 || size%512 != 0 {
@@ -339,6 +348,22 @@ func (p *Provider) makeScratch(ctx context.Context, s scratchRecord, size int64)
 
 	if err := f.Close(); err != nil {
 		return fail(fmt.Errorf("firecracker: close the scratch %s: %w", s.File, err))
+	}
+
+	info, err := os.Stat(s.File)
+	if err != nil {
+		return fail(fmt.Errorf("firecracker: read the scratch %s it made: %w", s.File, err))
+	}
+
+	dev, ino, ok := loopdev.FileOf(info)
+	if !ok || ino == 0 {
+		return fail(fmt.Errorf("firecracker: cannot tell which file the scratch %s is", s.File))
+	}
+
+	s.FileDev, s.FileIno = dev, ino
+
+	if err := made(s); err != nil {
+		return fail(fmt.Errorf("firecracker: record the scratch %s's file: %w", s.File, err))
 	}
 
 	out, err := p.run(ctx, losetupBinary, []string{"--find", "--show", s.File})
@@ -407,9 +432,9 @@ func (p *Provider) mapScratch(ctx context.Context, s scratchRecord, loop string,
 // A LOOP DEVICE IS LET GO ONLY WHILE THE KERNEL SAYS IT IS OVER THE SCRATCH'S FILE, by the file's
 // device and inode, on the descriptor that read it (#1845), never `losetup --detach` by the name
 // the listing gave: a device torn down after the listing may have its number taken by another
-// attach. A file that cannot be read while a loop device is listed over it is could-not-tell:
-// the scratch removes its file only once no loop device is over it, so one listed over a file
-// gone was let go of by something else.
+// attach. The identity is the one s recorded when the file was made, so a loop over a file
+// removed under it is still let go; a record without one (an earlier billet's) has its file read,
+// and a file that cannot be read then is could-not-tell.
 func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 	if s.Mount != "" {
 		if err := p.unmountHost(s.Mount); err != nil {
@@ -427,15 +452,10 @@ func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 	}
 
 	if len(loops) > 0 {
-		info, err := os.Stat(s.File)
+		dev, ino, err := s.fileIdentity()
 		if err != nil {
-			return fmt.Errorf("firecracker: %s are listed over the scratch %s, whose file cannot be read to "+
-				"tell them its own: %w", strings.Join(loops, ", "), s.File, err)
-		}
-
-		dev, ino, ok := loopdev.FileOf(info)
-		if !ok {
-			return fmt.Errorf("firecracker: cannot tell which file the scratch %s is", s.File)
+			return fmt.Errorf("firecracker: %s are listed over the scratch %s: %w", strings.Join(loops, ", "), s.File,
+				err)
 		}
 
 		for _, loop := range loops {
@@ -464,6 +484,27 @@ func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 	}
 
 	return nil
+}
+
+// fileIdentity is s's file's device and inode: those s recorded, or, for a record without them,
+// its file's as it reads now.
+func (s scratchRecord) fileIdentity() (uint64, uint64, error) {
+	if s.FileIno != 0 {
+		return s.FileDev, s.FileIno, nil
+	}
+
+	info, err := os.Stat(s.File)
+	if err != nil {
+		return 0, 0, fmt.Errorf("its record names no file identity, and its file cannot be read to tell them its "+
+			"own: %w", err)
+	}
+
+	dev, ino, ok := loopdev.FileOf(info)
+	if !ok {
+		return 0, 0, errors.New("its record names no file identity, and its file says none")
+	}
+
+	return dev, ino, nil
 }
 
 // removeScratchMapping removes s's mapping, one already gone being success: absent by the

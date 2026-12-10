@@ -711,7 +711,11 @@ func (p *Provider) mountScratchForCapture(ctx context.Context, j jail, res *reso
 		return fmt.Errorf("record the scratch: %w", err)
 	}
 
-	if err := p.makeScratch(ctx, s, scratchSize(memory)); err != nil {
+	if err := p.makeScratch(ctx, s, scratchSize(memory), func(made scratchRecord) error {
+		s, res.Scratch = made, &made
+
+		return p.writeResources(j, *res)
+	}); err != nil {
 		return err
 	}
 
