@@ -141,3 +141,48 @@ func TestAnApplicationNamingItsLevelIsRefusedBelowItsWire(t *testing.T) {
 		t.Errorf("at the wire: answered %+v (%s), want the runtime asked", res.Workspace, res.Error)
 	}
 }
+
+// closedBuildCompute answers every workspace command as a build its node closed, for reason.
+type closedBuildCompute struct {
+	workspaceCompute
+
+	reason string
+}
+
+func (c *closedBuildCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Hold: &nodeapi.GoldenHold{
+		State: nodeapi.HoldUnfit, Reason: c.reason,
+	}}}
+}
+
+// A BUILD ITS NODE CLOSED IS SAID SO ONLY ON THE WIRE THAT CARRIES IT (#1487): a plane below it would
+// refuse the whole answer for a reason it does not know, so its hold is answered not yet held, as
+// before; at it, unfit for its node's reason. A guest's own reason is never touched.
+func TestABuildItsNodeClosedIsSaidSoOnlyOnTheWireThatCarriesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "g4", Kind: nodeapi.CommandGoldenHeld,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("c", 32)}}
+
+	for _, reason := range []string{nodeapi.UnfitEgressUnrestored} {
+		below := execute(t.Context(), &closedBuildCompute{reason: reason}, cmd, false, nodeapi.VersionBuildInterrupted-1)
+		if !below.OK || below.Workspace == nil || below.Workspace.Hold == nil ||
+			below.Workspace.Hold.State != nodeapi.HoldNotYet || below.Workspace.Hold.Reason != "" {
+			t.Errorf("%s below the wire: answered %+v (%s), want not yet held", reason, below.Workspace, below.Error)
+		}
+
+		at := execute(t.Context(), &closedBuildCompute{reason: reason}, cmd, false, nodeapi.VersionBuildInterrupted)
+		if !at.OK || at.Workspace == nil || at.Workspace.Hold == nil ||
+			at.Workspace.Hold.State != nodeapi.HoldUnfit || at.Workspace.Hold.Reason != reason {
+			t.Errorf("%s at the wire: answered %+v (%s), want unfit for it", reason, at.Workspace, at.Error)
+		}
+	}
+
+	guest := execute(t.Context(), &closedBuildCompute{reason: nodeapi.UnfitBuild}, cmd, false,
+		nodeapi.VersionBuildInterrupted-1)
+	if guest.Workspace == nil || guest.Workspace.Hold == nil || guest.Workspace.Hold.Reason != nodeapi.UnfitBuild {
+		t.Errorf("a guest's own reason below the wire was answered %+v, want it kept", guest.Workspace)
+	}
+}

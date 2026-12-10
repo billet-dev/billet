@@ -589,6 +589,15 @@ func (r *Runner) goldenHeld(ctx context.Context, cmd nodeapi.WorkspaceCommand, o
 		return err
 	}
 
+	// A BUILD ITS NODE CLOSED IS UNFIT FOR IT, whatever its guest would say (#1487): one whose rules
+	// were removed ran open meanwhile, and one whose root pool filled lost its writes. Nothing more is
+	// asked of the guest or pushed to it.
+	if unfit := r.interruptedFor(name); unfit != "" {
+		out.Hold = &nodeapi.GoldenHold{State: nodeapi.HoldUnfit, Reason: unfit}
+
+		return nil
+	}
+
 	holder, err := capability[provider.GoldenBuildHolder](r.provider, "ask a golden build where its guest is")
 	if err != nil {
 		return err

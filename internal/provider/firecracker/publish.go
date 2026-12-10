@@ -165,6 +165,14 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		return provider.SnapshotEvidence{}, err
 	}
 
+	// NO GOLDEN OF A BUILD WHOSE RULES WERE REMOVED AND NOT PUT BACK (#1487): it may have run open,
+	// and nothing it made is one. Read from egress's own record of the guests owed an end, which a
+	// restarted node keeps, under the lease's lock; never captured, so its golden fails.
+	if p.egress != nil && slices.Contains(p.egress.Ending(), id) {
+		return provider.SnapshotEvidence{}, fmt.Errorf("firecracker: %w: %s's network rules were removed and could "+
+			"not be put back, so it may have run open", provider.ErrCaptureUnwound, id)
+	}
+
 	// AN APPLICATION'S BUILD ONLY BY A CAPTURE THAT NAMES IT AND CLEARS EVERY TOKEN ITS GUEST
 	// WAS PUSHED (#518), judged under the lock a push takes: a control plane that never
 	// proved them ended, a stale one or an older one, captures nothing that may hold one live.

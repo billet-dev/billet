@@ -260,6 +260,11 @@ type Runner struct {
 	// again (#754), even when a later sweep no longer lists it and stoppedSince is
 	// forgotten. Under mu.
 	everStopped map[string]bool
+	// interrupted is each instance no lease or custody entry holds that its provider asked to stop for
+	// a reason golden_held answers (#1487): a golden build whose network rules were removed and could
+	// not be put back, which its next poll answers unfit for. Keyed by instance, and read only while
+	// its notices go on (interruptedForget). Under mu.
+	interrupted map[string]interruption
 	// sets caches tier to scale-set id. Looked up once per tier rather than per
 	// launch, because it does not change while the process runs and a lookup on
 	// the launch path is a round trip in front of every job.
@@ -1298,6 +1303,14 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 		}
 
 		return r.tendOne(ctx, entry)
+	}
+
+	// NO JOB'S (#1487): an instance no lease or custody entry holds, named as a compute's is, is
+	// recorded, and a golden build's next poll answered unfit for it, so its golden fails saying why
+	// rather than timing out; the notice is taken, and said once, not every time it comes again. A
+	// job's notice that misses here is named again by its provider and taken above.
+	if unfit, ok := nodeUnfitReasons[notice.Reason]; ok && r.recordInterruption(notice.InstanceID, unfit) {
+		return nil
 	}
 
 	return fmt.Errorf("%w: %s", errInterruptionNotOwned, notice.InstanceID)

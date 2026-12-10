@@ -346,6 +346,12 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 	return hold, nil
 }
 
+// nodeUnfitWords is what a golden's detail says of a build its node closed (#1487).
+var nodeUnfitWords = map[string]string{
+	nodeapi.UnfitEgressUnrestored: "its node closed its build's guest: something other than billet removed the " +
+		"build's network rules and they could not be put back, so it may have run open (#1450)",
+}
+
 // outputWithheld is what a golden's detail says of what its build said where it is withheld.
 const outputWithheld = "; what its build said is withheld, since it could carry a token"
 
@@ -394,6 +400,12 @@ const maxGoldenDetail = 512
 // a lower bound says so; one that names nothing and is a lower bound says that only where a
 // refused name could explain the failure.
 func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool, budget int) string {
+	// A BUILD ITS NODE CLOSED IS SAID IN ITS NODE'S WORDS (#1487): its guest refused nothing, and
+	// its node read nothing of its guest for it.
+	if words, ok := nodeUnfitWords[hold.Reason]; ok {
+		return words
+	}
+
 	detail := "its guest refused at its hold: " + hold.Reason
 
 	// THE GUEST'S NAMES TOGETHER, as a guest could split a token across them; billet's own
