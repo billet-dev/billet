@@ -292,7 +292,8 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 	}{
 		"unclassified work": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Trust = provider.TrustUnknown },
 			"only trusted work"},
-		"no list": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Egress = nil }, "no network allowlist"},
+		"an open tier on a guard not proved": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Egress = nil },
+			"host's guard is not proved"},
 		"no range": {func(_ *testing.T, h *harness, _ *provider.Spec) { h.p.pool = netip.Prefix{} },
 			"has no node.firecracker.workspace_network to give its veth an address in"},
 		"no guest service": {func(_ *testing.T, h *harness, _ *provider.Spec) { h.p.guestService = netip.AddrPort{} },
@@ -615,6 +616,94 @@ func TestARunnersForkReachesEachMirrorThroughAForwarderOfItsOwn(t *testing.T) {
 		if strings.Contains(scripts[0], admit) {
 			t.Errorf("the held fork's rules admit its mirror on %d", port)
 		}
+	}
+}
+
+// theRolesGuard is the host role's guard from its defaults as nft 1.0.9 lists it (measured on
+// billet-testenv, 2026-12-10), with internal its set's elements: the table, its forward chain on
+// its hook, its internal ranges' set and its drop of a bridge guest's packets to them.
+func theRolesGuard(internal string) string {
+	return `{"nftables":[{"table":{"family":"inet","name":"billet_guard","handle":3}},` +
+		`{"chain":{"family":"inet","table":"billet_guard","name":"forward","handle":1,"type":"filter",` +
+		`"hook":"forward","prio":0,"policy":"accept"}},` +
+		`{"set":{"family":"inet","name":"internal_v4","table":"billet_guard","type":"ipv4_addr","handle":4,` +
+		`"flags":["interval"],"elem":[` + internal + `]}},` +
+		`{"rule":{"family":"inet","table":"billet_guard","chain":"forward","handle":14,` +
+		`"comment":"billet guest -> internal v4","expr":[` +
+		`{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"@guest_ifaces"}},` +
+		`{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"@internal_v4"}},` +
+		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}]}`
+}
+
+// theRolesInternalRanges is the host role's billet_guest_denied_ipv4 as nft lists its set.
+const theRolesInternalRanges = `{"prefix":{"addr":"10.0.0.0","len":8}},{"prefix":{"addr":"100.64.0.0","len":10}},` +
+	`{"prefix":{"addr":"169.254.0.0","len":16}},{"prefix":{"addr":"172.16.0.0","len":12}},` +
+	`{"prefix":{"addr":"192.168.0.0","len":16}}`
+
+// AN OPEN TIER'S RUNNER IS FORKED ONLY WHERE THE HOST ROLE'S GUARD IS PROVED TO KEEP ITS COLD
+// RUNNER OFF WHAT A FORK IS REFUSED (#1751), and then watched: its veth's routed guest records its
+// names under a policy that refuses nothing. A guard whose internal ranges an operator narrowed,
+// or that cannot be read, starts the job cold, before anything is claimed.
+func TestAnOpenTiersForkIsWatchedOnlyWhereTheGuardIsProved(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		guard string
+		says  string
+	}{
+		"the role's guard": {guard: theRolesGuard(theRolesInternalRanges)},
+		"a guard the operator narrowed": {guard: theRolesGuard(strings.Replace(theRolesInternalRanges,
+			`{"prefix":{"addr":"10.0.0.0","len":8}},`, "", 1)), says: "part of 10.0.0.0/8"},
+		"a guard with no drop": {guard: strings.Replace(theRolesGuard(theRolesInternalRanges),
+			"billet guest -> internal v4", "another", 1), says: "holds no whole drop"},
+		"a guard that cannot be read": {guard: "-", says: "could not read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, w, _ := workspaceHarness(t)
+			want := publishRunnerGolden(t, h)
+			service := echoService(t)
+			h.p.guestService = service
+
+			w.kernel.mu.Lock()
+			w.kernel.guardTable = tc.guard
+			w.kernel.mu.Unlock()
+
+			spec := aRunnerForkSpec(t, service)
+			spec.Egress = nil
+
+			_, err := restoreWorkspace(t, h, spec, want)
+
+			if tc.says != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "open tier") {
+					t.Fatalf("Restore answered %v, want the fork refused for %q", err, tc.says)
+				}
+
+				if _, statErr := os.Lstat(h.p.jailFor(theInstance).dir()); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("a refused open tier's fork claimed its jail: %v", statErr)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Restore of an open tier's fork on the role's guard: %v", err)
+			}
+
+			// WATCHED, AND REFUSED NOTHING: a routed guest's chain, with no list.
+			w.kernel.mu.Lock()
+			scripts := strings.Join(w.kernel.scripts, "\n")
+			w.kernel.mu.Unlock()
+
+			if !strings.Contains(scripts, "add chain inet billet_egress_routed job_"+theInstance) {
+				t.Errorf("the open fork's veth was given no routed guest's chain:\n%s", scripts)
+			}
+
+			if strings.Contains(scripts, "allow_"+theInstance) || strings.Contains(scripts, "deny_"+theInstance) {
+				t.Errorf("the open fork's veth was given a list:\n%s", scripts)
+			}
+		})
 	}
 }
 

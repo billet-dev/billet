@@ -844,11 +844,18 @@ const unmakeTimeout = 10 * time.Second
 func (p *Provider) resolverBridge(spec provider.Spec) string { return p.bridgeFor(spec.Trust) }
 
 // attachWorkspaceEgress puts a workspace's list on the host's end of its veth. Its
-// resolver binds to that end's address and asks its own trust's bridge's (resolverBridge).
+// resolver binds to that end's address and asks its own trust's bridge's (resolverBridge). AN
+// OPEN TIER'S RUNNER'S FORK (#1751) IS WATCHED, as a routed guest always is: one whose node asked
+// no names of it is given a policy that records them and refuses nothing.
 func (p *Provider) attachWorkspaceEgress(ctx context.Context, spec provider.Spec, n workspaceNetwork) error {
 	if p.egress == nil {
 		return fmt.Errorf("firecracker: %s has a network allowlist and this provider has no way to apply one",
 			spec.Name)
+	}
+
+	policy := spec.Egress
+	if policy == nil && spec.Forked && spec.Workload == provider.WorkloadJob {
+		policy = egress.Observe()
 	}
 
 	bridge := p.resolverBridge(spec)
@@ -863,7 +870,7 @@ func (p *Provider) attachWorkspaceEgress(ctx context.Context, spec provider.Spec
 	return p.egress.Attach(ctx, egress.Attachment{
 		Key: spec.Name, Interface: n.link.Host, Network: n.link.Host, Kind: egress.Routed,
 		Gateway: n.link.HostAddr, Upstream: netip.AddrPortFrom(upstream.Addr(), 53), Made: true,
-	}, spec.Egress)
+	}, policy)
 }
 
 // applyNamespaceRules puts the namespace's rules in force and proves it from the

@@ -146,7 +146,8 @@ type forkWays struct {
 }
 
 // checkRunnerFork refuses a runner's fork this node cannot run, before anything is claimed,
-// so its caller boots the job cold instead: only where its egress is a list (#1751), on a
+// so its caller boots the job cold instead: only where its egress is a list or the host role's
+// guard is proved to keep a cold runner off what a fork is refused (#1751), on a
 // node given a range for its veths and told where its guest service listens, of a golden
 // whose network was recorded, whose gateway is where the guest's metadata sends it, whose
 // mirrors are on the host's bridges, and with the host's rules around every namespace proved
@@ -166,9 +167,9 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 		// (reachable), so a tier that may be attached to starts its job cold.
 		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s's tier may be attached to, and a runner's fork is "+
 			"dialled at its hold alone", spec.Name)
-	case !spec.Egress.Listed():
-		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s's tier has no network allowlist, and a runner's fork "+
-			"runs only where its egress is a list", spec.Name)
+	case !spec.Egress.Listed() && p.egress == nil:
+		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s's tier has no network allowlist, and this "+
+			"provider has no egress host to watch a runner's fork by", spec.Name)
 	case !p.pool.IsValid():
 		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s is a runner's fork, and this node has no "+
 			"node.firecracker.workspace_network to give its veth an address in", spec.Name)
@@ -178,6 +179,25 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 
 	if err := p.checkGoldenNetwork(*golden.Network); err != nil {
 		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %w: %s: %w", errNotWorkspaceGolden, snapshot, err)
+	}
+
+	// AN OPEN TIER'S FORK ONLY WHERE IT REACHES WHAT ITS COLD RUNNER DOES (#1751): the host's rules
+	// around a namespace refuse it every internal range, and a cold runner on the bridge is refused
+	// them only by the host role's guard, whose set an operator may narrow. Measured on billet-testenv
+	// (2026-12-10) under the role's defaults, the two reach the same but for the host's on-link public
+	// neighbours, which only the cold runner reaches (#1320), the cache and the mirrors, which a fork
+	// reaches through its forwarders, and the host's other addresses, which neither reaches.
+	if !spec.Egress.Listed() {
+		// A ROUTED GUEST IS WATCHED, so its host must be ready to watch it, as a listed one's is.
+		if err := p.EgressReady(); err != nil {
+			return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s is an open tier's runner's fork, and "+
+				"this host cannot watch one: %w", spec.Name, err)
+		}
+
+		if err := p.egress.CheckGuestsInternal(ctx); err != nil {
+			return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s is an open tier's runner's fork, and the "+
+				"host's guard is not proved to keep its cold runner off what a fork is refused: %w", spec.Name, err)
+		}
 	}
 
 	// AN UNTRUSTED TIER'S FORK ONLY ON A FIRECRACKER ITS VSOCK WAS MEASURED ON (ADR-060).

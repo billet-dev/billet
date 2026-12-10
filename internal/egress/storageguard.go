@@ -146,8 +146,9 @@ type guardRule struct {
 	// iface is the interface match: the guard's set of guest interfaces, or every
 	// workspace's veth.
 	iface string
-	// inSet is a match of the destination in @storage_v4.
-	inSet bool
+	// inSet is a match of the destination in @storage_v4, and inInternal one in @internal_v4,
+	// the guard's internal ranges.
+	inSet, inInternal bool
 	// excluded is what a match of the destination unequal to excludes.
 	excluded []interval
 	// ports is a match of the destination port that covers every one of StoragePorts.
@@ -176,7 +177,7 @@ func (r guardRule) admitsStorage(guestNet netip.Prefix) bool {
 // that network's daemons from the drop.
 func (r guardRule) dropsUnmarked(storage []netip.Prefix, shared []interval, guests []netip.Prefix) bool {
 	if r.comment != StorageUnmarkedComment || r.iface != "@guest_ifaces" || !r.markNe || !r.inSet || !r.ports ||
-		!r.drops || r.unread || r.passes {
+		!r.drops || r.unread || r.inInternal || r.passes {
 		return false
 	}
 
@@ -239,7 +240,7 @@ func union(intervals []interval) []interval {
 // own namespace rules keep it off every guest network.
 func (r guardRule) dropsWorkspaceUnmarked() bool {
 	return r.comment == WorkspaceStorageUnmarkedComment && r.iface == workspaceLinks && r.markNe && r.inSet &&
-		r.ports && r.drops && !r.unread && !r.passes && len(r.excluded) == 0
+		r.ports && r.drops && !r.unread && !r.inInternal && !r.passes && len(r.excluded) == 0
 }
 
 // CheckWorkspaceStorage answers whether the host role's guard keeps every workspace's
@@ -534,9 +535,17 @@ func readMatch(r *guardRule, m guardMatch) {
 		}
 	case m.Left.Payload != nil && m.Left.Payload.Field == "daddr" && m.Op == "==":
 		var set string
-		if json.Unmarshal(m.Right, &set) == nil && set == "@storage_v4" {
+
+		switch {
+		case json.Unmarshal(m.Right, &set) != nil:
+			r.unread = true
+		case set == "@storage_v4":
 			r.inSet = true
-		} else {
+		case set == "@internal_v4" && m.Left.Payload.Protocol == "ip":
+			// A NARROWING OF ANY STORAGE RULE, which reads it as the unread match it was before
+			// the internal ranges' drop was read (dropsUnmarked, dropsWorkspaceUnmarked).
+			r.inInternal = true
+		default:
 			r.unread = true
 		}
 	case m.Left.Payload != nil && m.Left.Payload.Field == "daddr" && m.Op == "!=":
