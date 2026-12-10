@@ -12,9 +12,11 @@ import (
 	"github.com/junioryono/billet/internal/workspacenet"
 )
 
-// refusedBridgeNets is the networks a bridge guest's chain refuses whatever its list: the rule
+// refusedBridgeNets is the networks the bridge guest guestKey's chain refuses whatever its list: the rule
 // naming the internal ranges, as refusedNets reads a workspace's.
-func refusedBridgeNets(script, key string) []string {
+func refusedBridgeNets(script string) []string {
+	key := guestKey
+
 	for line := range strings.SplitSeq(script, "\n") {
 		if nets, ok := strings.CutPrefix(strings.TrimSpace(line), "add rule bridge billet_egress job_"+key+" ip daddr { "); ok {
 			body, tail, cut := strings.Cut(nets, " }")
@@ -98,7 +100,7 @@ func TestARefusingBridgeGuestIsRefusedWhatAWorkspaceIs(t *testing.T) {
 
 	script := scriptWith(t, f, "add chain bridge billet_egress job_"+guestKey)
 
-	refused := refusedBridgeNets(script, guestKey)
+	refused := refusedBridgeNets(script)
 	for _, want := range []string{"10.0.0.0/8", "45.12.7.128/26", "198.51.100.0/24", "203.0.113.7/32"} {
 		if !slices.Contains(refused, want) {
 			t.Errorf("a refusing build is refused %v, want %s among them:\n%s", refused, want, script)
@@ -158,7 +160,7 @@ func TestARefusingBuildWithNoDenyListIsStillRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refused := refusedBridgeNets(scriptWith(t, f, "add chain bridge billet_egress job_"+guestKey), guestKey)
+	refused := refusedBridgeNets(scriptWith(t, f, "add chain bridge billet_egress job_"+guestKey))
 	if !slices.Contains(refused, "45.12.7.128/26") {
 		t.Errorf("a refusing build with no deny list is refused %v, want the host's network among them", refused)
 	}
@@ -241,7 +243,7 @@ func TestARunningRefusingBuildIsRefusedAJoinedNetworkAtTheNextSweep(t *testing.T
 		t.Fatal("a sweep after the host joined a network wrote nothing")
 	}
 
-	if refused := refusedBridgeNets(scripts[len(scripts)-1], guestKey); !slices.Contains(refused, "45.12.9.0/28") ||
+	if refused := refusedBridgeNets(scripts[len(scripts)-1]); !slices.Contains(refused, "45.12.9.0/28") ||
 		!slices.Contains(refused, "45.12.7.128/26") {
 		t.Errorf("after the host joined a network a running build is refused %v, want both of its networks", refused)
 	}
@@ -431,7 +433,7 @@ func TestAFullBuildIsEveryPublicDestinationRefusedWhatAWorkspaceIs(t *testing.T)
 
 	script := scriptWith(t, f, "add chain bridge billet_egress job_"+guestKey)
 
-	refused := refusedBridgeNets(script, guestKey)
+	refused := refusedBridgeNets(script)
 	for _, want := range []string{"10.0.0.0/8", "45.12.7.128/26", "198.51.100.0/24", "203.0.113.7/32"} {
 		if !slices.Contains(refused, want) {
 			t.Errorf("a full build is refused %v, want %s among them:\n%s", refused, want, script)
