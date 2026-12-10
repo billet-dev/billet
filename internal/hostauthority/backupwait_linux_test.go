@@ -4,6 +4,7 @@ package hostauthority
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -82,7 +83,11 @@ func startHolder(t *testing.T, path string, holdFor time.Duration, args ...strin
 		t.Fatal(err)
 	}
 
-	cmd := exec.CommandContext(t.Context(), bin, args...)
+	// NOT THE TEST'S CONTEXT, which ends just before the cleanups run: a holder that let
+	// the lock go and was exiting then was killed by exec as well, and its Wait answered
+	// "context canceled" for a holder that exited 0 (#1867's CI, 2026-12-10). The cleanup
+	// kills and reaps it alone.
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), bin, args...)
 	cmd.Env = append(os.Environ(), holdEnv+"="+path, holdForEnv+"="+holdFor.String())
 
 	out, err := cmd.StdoutPipe()

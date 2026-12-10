@@ -334,9 +334,13 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 		// build that said nothing.
 		output, withheld := keptOutput(hold.Output, bearers, unknown)
 
-		detail := unfitDetail(hold, bearers, unknown, maxGoldenDetail)
+		// WHAT ITS BUILD SAID LEADS, where it is kept (#1868): it says what failed, and the names its
+		// resolver refused are often its guest's own background lookups, which pointed away from it.
+		said := output != ""
+
+		detail := unfitDetail(hold, said, bearers, unknown, maxGoldenDetail)
 		if withheld {
-			detail = unfitDetail(hold, bearers, unknown, maxGoldenDetail-len(outputWithheld)) + outputWithheld
+			detail = unfitDetail(hold, said, bearers, unknown, maxGoldenDetail-len(outputWithheld)) + outputWithheld
 		}
 
 		return nodeapi.GoldenHold{}, c.alloc.FailGoldenWithOutput(ctx, g.ID, workspace.GoldenBuilding,
@@ -399,7 +403,11 @@ const maxGoldenDetail = 512
 // Names that would take it past maxGoldenDetail are counted rather than named. A record that is
 // a lower bound says so; one that names nothing and is a lower bound says that only where a
 // refused name could explain the failure.
-func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool, budget int) string {
+//
+// WHERE ITS BUILD'S OUTPUT IS KEPT (said), the detail points at it first and names what the
+// resolver refused after it, as what may be its guest's own background lookups (#1868): never
+// the step that failed, which is the output's, and the guest's word, quoted nowhere in billet's.
+func unfitDetail(hold nodeapi.GoldenHold, said bool, bearers []string, unaccounted bool, budget int) string {
 	// A BUILD ITS NODE CLOSED IS SAID IN ITS NODE'S WORDS (#1487): its guest refused nothing, and
 	// its node read nothing of its guest for it.
 	if words, ok := nodeUnfitWords[hold.Reason]; ok {
@@ -407,6 +415,12 @@ func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool, bu
 	}
 
 	detail := "its guest refused at its hold: " + hold.Reason
+	refused := "its build's resolver refused "
+
+	if said {
+		detail += "; see what its build said, in billet workspaces goldens show"
+		refused = "its build's resolver also refused, perhaps in its guest's own background lookups, "
+	}
 
 	// THE GUEST'S NAMES TOGETHER, as a guest could split a token across them; billet's own
 	// registries' hosts are none of a guest's.
@@ -447,8 +461,8 @@ func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool, bu
 				at = "at least "
 			}
 
-			return detail + fmt.Sprintf("; its build's resolver refused %s%d %s it does not quote, since %s could "+
-				"carry a token", at, withheld, plural(withheld, "name", "names"), plural(withheld, "it", "any"))
+			return detail + fmt.Sprintf("; %s%s%d %s it does not quote, since %s could carry a token", refused, at,
+				withheld, plural(withheld, "name", "names"), plural(withheld, "it", "any"))
 		case incomplete && explains:
 			return detail + "; what its build's resolver refused is not known whole"
 		default:
@@ -456,7 +470,7 @@ func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool, bu
 		}
 	}
 
-	detail += "; its build's resolver refused "
+	detail += "; " + refused
 
 	for i, name := range names {
 		named := fmt.Sprintf("%q", name)

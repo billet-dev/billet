@@ -28,7 +28,7 @@ func (h *appBuild) buildOutput(t *testing.T, id string) string {
 }
 
 // A BUILD UNFIT AT ITS HOLD KEEPS WHAT IT SAID BESIDE ITS FAILURE, in the transaction that fails
-// it, for its owner to read; its failure says what it always said.
+// it, for its owner to read; its failure points at it (#1868).
 func TestABuildUnfitAtItsHoldKeepsWhatItSaid(t *testing.T) {
 	t.Parallel()
 
@@ -44,8 +44,10 @@ func TestABuildUnfitAtItsHoldKeepsWhatItSaid(t *testing.T) {
 	h.pass(t)
 
 	got := h.golden(t, g.ID)
-	if got.State != workspace.GoldenFailed || got.Detail != "its guest refused at its hold: build" {
-		t.Errorf("the golden is %s (%q), want failed for its build", got.State, got.Detail)
+	// POINTED AT WHAT IT SAID (#1868), which its owner reads with goldens show.
+	if got.State != workspace.GoldenFailed ||
+		got.Detail != "its guest refused at its hold: build; see what its build said, in billet workspaces goldens show" {
+		t.Errorf("the golden is %s (%q), want failed for its build, pointing at what it said", got.State, got.Detail)
 	}
 
 	if output := h.buildOutput(t, g.ID); output != said {

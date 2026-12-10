@@ -182,7 +182,7 @@ func TestAnUnfitBuildsDetailFitsWhatAGoldenKeeps(t *testing.T) {
 			t.Fatalf("%s: the hold is none its wire carries: %v", name, err)
 		}
 
-		got := unfitDetail(tc.hold, tc.bearers, tc.unaccounted, maxGoldenDetail)
+		got := unfitDetail(tc.hold, false, tc.bearers, tc.unaccounted, maxGoldenDetail)
 		if got != tc.want {
 			t.Errorf("%s: detail = %q, want %q", name, got, tc.want)
 		}

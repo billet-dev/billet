@@ -67,8 +67,10 @@ func stackSteps(repository, commit string) guestgolden.StackSteps {
 // whatever ended the build's own bound.
 const diagnoseTimeout = 30 * time.Second
 
-// diagnoseLogLines is how many of each container's last lines a failed build keeps.
-const diagnoseLogLines = "50"
+// diagnoseLogLines is how many of each container's last lines a failed build keeps: few, since
+// what its hold answers is the transcript's last 8 KiB, which the step it failed at and each
+// container's state must fit in beside them.
+const diagnoseLogLines = "15"
 
 // diagnoseStack writes to the build's transcript what the compose project holds once a step
 // after its start failed: every container compose knows, and each one's last lines.
@@ -89,7 +91,8 @@ func diagnoseWith(ctx context.Context, bin string, compose goldenspec.Compose, c
 
 	d := &dockerCLI{bin: bin, compose: compose, checkout: checkout}
 
-	for _, ask := range [][]string{{"ps", "--all"}, {"logs", "--no-color", "--timestamps", "--tail", diagnoseLogLines}} {
+	// THE CONTAINERS' STATE LAST, after their lines, so their exit codes stay in what the hold answers.
+	for _, ask := range [][]string{{"logs", "--no-color", "--timestamps", "--tail", diagnoseLogLines}, {"ps", "--all"}} {
 		t.Step("docker compose %s", strings.Join(ask, " "))
 
 		out, err := d.run(ctx, d.composeArgs(ask...)...)
