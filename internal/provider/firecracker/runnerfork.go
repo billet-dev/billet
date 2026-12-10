@@ -27,7 +27,7 @@ import (
 // by the same code under the same host rules, recorded in the jail's network record
 // without a workspace's identity; the node's guest-facing service, which the guest's
 // metadata names on the golden's gateway, is reached through a forwarder the node holds in
-// the namespace.
+// the namespace, and so is each of the node's registry mirrors, on its own port.
 
 // runnerFork reports whether a start is a tier's runner restored from a golden into a
 // namespace of its own.
@@ -135,74 +135,78 @@ func refuseVsockListeners(j jail) error {
 	return nil
 }
 
-// forwardDialTimeout bounds the forwarder's connection to the node's guest service.
+// forwardDialTimeout bounds a forwarder's connection to what it carries the guest to.
 const forwardDialTimeout = 5 * time.Second
+
+// forkWays is what a runner's fork reaches through its gateway: the node's guest service on
+// its port (zero for a tier with no cache) and the node's registry mirrors.
+type forkWays struct {
+	service uint16
+	mirrors []workspaceMirror
+}
 
 // checkRunnerFork refuses a runner's fork this node cannot run, before anything is claimed,
 // so its caller boots the job cold instead: only where its egress is a list (#1751), on a
 // node given a range for its veths and told where its guest service listens, of a golden
-// whose network was recorded, whose gateway is where the guest's metadata sends it, and
-// with the host's rules around every namespace proved in force. Its trust was Restore's to
-// refuse. It answers the golden's network and the service port the namespace admits, zero
-// for a tier with no cache.
+// whose network was recorded, whose gateway is where the guest's metadata sends it, whose
+// mirrors are on the host's bridges, and with the host's rules around every namespace proved
+// in force. Its trust was Restore's to refuse. It answers the golden's network and what the
+// namespace admits.
 func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snapshot string,
 	golden compatibility,
-) (goldenNetwork, uint16, error) {
+) (goldenNetwork, forkWays, error) {
 	switch {
 	case !provider.RunnerScope(golden.Scope):
 		// ONLY A RUNNER'S GOLDEN (ADR-060), a build of its image alone: never an application's,
 		// whose build ran a repository's code, nor a workspace's base.
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and %s is no runner's golden",
+		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s is a runner's fork, and %s is no runner's golden",
 			spec.Name, snapshot)
 	case spec.GuestAttach || spec.GuestHold != "" || spec.GuestSSH != nil:
 		// A TERMINAL IS DIALLED ON ITS GUEST'S OWN PORT, which a runner's fork is never dialled on
 		// (reachable), so a tier that may be attached to starts its job cold.
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier may be attached to, and a runner's fork is "+
+		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s's tier may be attached to, and a runner's fork is "+
 			"dialled at its hold alone", spec.Name)
 	case !spec.Egress.Listed():
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier has no network allowlist, and a runner's fork "+
+		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s's tier has no network allowlist, and a runner's fork "+
 			"runs only where its egress is a list", spec.Name)
-	case !spec.RegistryMirrors.Empty():
-		// THE NODE'S MIRRORS (node.registry_mirrors, which the host role sets by default) are on
-		// the host's own addresses or the site's network, which a runner on the bridge reaches
-		// and the host's rules around a namespace refuse: a fork would pull from wherever its
-		// list allows instead, or fail to. Refused until a namespace admits each mirror's exact
-		// address and port, so its job starts cold.
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and this node's "+
-			"registry_mirrors are not reached from a runner's namespace yet", spec.Name)
 	case !p.pool.IsValid():
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and this node has no "+
+		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s is a runner's fork, and this node has no "+
 			"node.firecracker.workspace_network to give its veth an address in", spec.Name)
 	case golden.Network == nil:
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %w: %s", errNotWorkspaceGolden, snapshot)
+		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %w: %s", errNotWorkspaceGolden, snapshot)
 	}
 
 	if err := p.checkGoldenNetwork(*golden.Network); err != nil {
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %w: %s: %w", errNotWorkspaceGolden, snapshot, err)
+		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %w: %s: %w", errNotWorkspaceGolden, snapshot, err)
 	}
 
 	// AN UNTRUSTED TIER'S FORK ONLY ON A FIRECRACKER ITS VSOCK WAS MEASURED ON (ADR-060).
 	if spec.Trust == provider.TrustUntrusted {
 		if err := p.untrustedForkReady(ctx, spec); err != nil {
-			return goldenNetwork{}, 0, err
+			return goldenNetwork{}, forkWays{}, err
 		}
 	}
 
 	service, err := p.forkService(spec, *golden.Network)
 	if err != nil {
-		return goldenNetwork{}, 0, err
+		return goldenNetwork{}, forkWays{}, err
+	}
+
+	mirrors, err := p.forkMirrors(spec, *golden.Network, service)
+	if err != nil {
+		return goldenNetwork{}, forkWays{}, err
 	}
 
 	if err := p.checkPoolRoutes(ctx); err != nil {
-		return goldenNetwork{}, 0, err
+		return goldenNetwork{}, forkWays{}, err
 	}
 
 	if err := p.ensureHostRules(ctx); err != nil {
-		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and the host's rules around "+
+		return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s is a runner's fork, and the host's rules around "+
 			"namespaces are not in force: %w", spec.Name, err)
 	}
 
-	return *golden.Network, service, nil
+	return *golden.Network, forkWays{service: service, mirrors: mirrors}, nil
 }
 
 // forkService is the port a runner's fork reaches the node's guest service on, through its
@@ -258,10 +262,87 @@ func (p *Provider) forkService(spec provider.Spec, network goldenNetwork) (uint1
 	return uint16(port), nil
 }
 
+// forkMirrors is each registry mirror the guest's metadata names, as its fork reaches it: the
+// address and port its forwarder carries the guest to (#939). A FORK REACHES ONLY WHAT A COLD
+// RUNNER DOES: a mirror is the host's own, on one of its bridges' addresses, which the host
+// role's guard admits a bridge's guest to on its port, never a name, another host's address or
+// the site's network, and its port is one no other way through the gateway takes. Anything else
+// starts the job cold. None for a node naming no mirrors.
+func (p *Provider) forkMirrors(spec provider.Spec, network goldenNetwork, service uint16) ([]workspaceMirror, error) {
+	if spec.RegistryMirrors.Empty() {
+		return nil, nil
+	}
+
+	gateway, err := netip.ParsePrefix(network.Gateway)
+	if err != nil {
+		return nil, fmt.Errorf("firecracker: the golden's gateway %q does not read: %w", network.Gateway, err)
+	}
+
+	// THE BRIDGES' ADDRESSES AS THE HOST HOLDS THEM NOW: one that cannot be read is could-not-tell,
+	// and the job starts cold.
+	var bridges []netip.Addr
+
+	for _, bridge := range []string{p.cfg.Bridge, p.cfg.UntrustedBridge} {
+		if bridge == "" {
+			continue
+		}
+
+		addr, err := p.bridgeAddress(bridge)
+		if err != nil {
+			return nil, fmt.Errorf("firecracker: %s is a runner's fork with registry mirrors, and the address of %s "+
+				"could not be read: %w", spec.Name, bridge, err)
+		}
+
+		bridges = append(bridges, addr.Addr())
+	}
+
+	ports := map[uint16]bool{service: service != 0}
+	out := make([]workspaceMirror, 0, 3)
+
+	for _, origin := range []string{spec.RegistryMirrors.DockerIO, spec.RegistryMirrors.GHCRIO,
+		spec.RegistryMirrors.QuayIO} {
+		u, err := url.Parse(origin)
+		if err != nil || u.Scheme != "https" {
+			return nil, fmt.Errorf("firecracker: %s has a registry mirror that is not an https origin", spec.Name)
+		}
+
+		addr, err := netip.ParseAddr(u.Hostname())
+		if err != nil || !addr.Is4() || !slices.Contains(bridges, addr) {
+			return nil, fmt.Errorf("firecracker: %s is a runner's fork, and its registry mirror %s is not on an "+
+				"address of this host's bridges, so a fork would not reach it as a cold runner does", spec.Name, origin)
+		}
+
+		port := uint64(443)
+		if u.Port() != "" {
+			if port, err = strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
+				return nil, fmt.Errorf("firecracker: %s's registry mirror %s names no port", spec.Name, origin)
+			}
+		}
+
+		// ITS PORT IS ITS OWN ON THE GATEWAY, where every way the namespace admits is told apart by
+		// its port alone.
+		if workspacenet.ReservedService(uint16(port)) || ports[uint16(port)] {
+			return nil, fmt.Errorf("firecracker: %s is a runner's fork, and its registry mirror %s is on a port "+
+				"its gateway already serves", spec.Name, origin)
+		}
+
+		// ON THE GUEST'S OWN LINK, but not its gateway, the guest would ask its neighbours for it.
+		if addr != gateway.Addr() && gateway.Masked().Contains(addr) {
+			return nil, fmt.Errorf("firecracker: %s is a runner's fork, and its registry mirror %s is on its "+
+				"golden's link", spec.Name, origin)
+		}
+
+		ports[uint16(port)] = true
+		out = append(out, workspaceMirror{Address: addr.String(), Port: uint16(port)})
+	}
+
+	return out, nil
+}
+
 // runnerRecordFor is the network a runner's fork will have, from the tap index it was
-// given, the golden's network and its service port: a workspace's record with no
-// workspace's identity, preview or home.
-func (p *Provider) runnerRecordFor(res resources, network goldenNetwork, service uint16, spec provider.Spec,
+// given, the golden's network and what it reaches through its gateway: a workspace's record
+// with no workspace's identity, preview or home.
+func (p *Provider) runnerRecordFor(res resources, network goldenNetwork, ways forkWays, spec provider.Spec,
 ) (workspaceRecord, error) {
 	index, err := tapIndex(res.Tap)
 	if err != nil {
@@ -276,7 +357,7 @@ func (p *Provider) runnerRecordFor(res resources, network goldenNetwork, service
 	rec := workspaceRecord{
 		Link: link.Host, HostAddr: link.HostAddr.String(), NamespaceAddr: link.NamespaceAddr.String(),
 		Address: network.Address, MAC: network.MAC, Gateway: network.Gateway, GatewayMAC: network.GatewayMAC,
-		Runner: true, Service: service,
+		Runner: true, Service: ways.service, Mirrors: slices.Clone(ways.mirrors),
 	}
 
 	if _, err := rec.parse(); err != nil {
@@ -286,71 +367,109 @@ func (p *Provider) runnerRecordFor(res resources, network goldenNetwork, service
 	return rec, nil
 }
 
-// forwarder carries each connection its listener takes, inside a fork's namespace, to the
-// node's guest service in the host's namespace, until it is closed.
+// forwarder carries each connection its listener takes, inside a fork's namespace, to what
+// it names in the host's namespace (the node's guest service, or a registry mirror), until
+// it is closed.
 type forwarder struct {
 	ln     net.Listener
 	to     netip.AddrPort
+	what   string
 	log    *slog.Logger
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
 
-// serveGuestService starts a runner's fork's forwarder on its gateway, bound to its tap, and
-// holds it on w; a namespace with no service port gets none.
+// forwardsOf is each way a runner's fork's namespace takes its guest's connections on its
+// gateway, by its port, to what in the host's namespace: the node's guest service, then each
+// registry mirror at its own address. None for a namespace with no service and no mirror.
+func (p *Provider) forwardsOf(n workspaceNetwork) ([]forward, error) {
+	var out []forward
+
+	if n.service != 0 {
+		if !p.guestService.IsValid() {
+			return nil, errors.New("this provider was not told where the node's guest service listens")
+		}
+
+		out = append(out, forward{port: n.service, to: p.guestService, what: "the node's guest service"})
+	}
+
+	for _, m := range n.mirrors {
+		out = append(out, forward{port: m.Port, to: netip.AddrPortFrom(m.Addr, m.Port), what: "a registry mirror"})
+	}
+
+	return out, nil
+}
+
+// forward is one way through a fork's gateway: its port there, and where it is carried to.
+type forward struct {
+	port uint16
+	to   netip.AddrPort
+	what string
+}
+
+// serveGuestService starts a runner's fork's forwarders on its gateway, bound to its tap, and
+// holds them on w; a namespace with no way through its gateway gets none. ONE THAT CANNOT
+// LISTEN closes those already started, so the launch's unwind finds none of them.
 func (p *Provider) serveGuestService(ctx context.Context, name string, w *workspaceNet, tap string,
 	n workspaceNetwork,
 ) error {
-	if n.service == 0 {
-		return nil
-	}
-
-	if !p.guestService.IsValid() {
-		return errors.New("this provider was not told where the node's guest service listens")
-	}
-
-	ln, err := w.ns.ListenService(ctx, tap, n.lease.Gateway.Addr(), n.service)
-	if err != nil {
+	forwards, err := p.forwardsOf(n)
+	if err != nil || len(forwards) == 0 {
 		return err
 	}
 
-	// IT OUTLIVES THE LAUNCH THAT MADE IT, as the guest does: ended only by its close.
-	serving, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	f := &forwarder{ln: ln, to: p.guestService, log: p.log.With("runner", name), cancel: cancel}
+	started := make([]*forwarder, 0, len(forwards))
 
-	w.serviceMu.Lock()
-	w.service = f
-	w.serviceMu.Unlock()
+	for _, fw := range forwards {
+		ln, err := w.ns.ListenService(ctx, tap, n.lease.Gateway.Addr(), fw.port)
+		if err != nil {
+			for _, f := range started {
+				f.close()
+			}
 
-	f.wg.Add(1)
+			return fmt.Errorf("listen for %s on %d: %w", fw.what, fw.port, err)
+		}
 
-	go f.serve(serving)
+		// IT OUTLIVES THE LAUNCH THAT MADE IT, as the guest does: ended only by its close.
+		serving, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		f := &forwarder{ln: ln, to: fw.to, what: fw.what, log: p.log.With("runner", name), cancel: cancel}
+
+		f.wg.Add(1)
+
+		go f.serve(serving)
+
+		started = append(started, f)
+	}
+
+	w.forwardMu.Lock()
+	w.forwarders = started
+	w.forwardMu.Unlock()
 
 	return nil
 }
 
 // keepGuestService gives w, the namespace a recovery holds anew, a runner's fork's
-// forwarder: the one this process already serves there, moved over so replacing the old
-// hold ends none of the job's connections, or a new one when this process holds none in
-// that namespace (a node that restarted).
+// forwarders: those this process already serves there, moved over so replacing the old hold
+// ends none of the job's connections, or new ones when this process holds none in that
+// namespace (a node that restarted).
 func (p *Provider) keepGuestService(ctx context.Context, name string, w *workspaceNet, tap string,
 	n workspaceNetwork,
 ) error {
-	if n.service == 0 {
+	if n.service == 0 && len(n.mirrors) == 0 {
 		return nil
 	}
 
 	if old := p.workspaces.get(name); old != nil && old != w {
 		if sameNamespace(w.ns, old.ns) == nil {
-			old.serviceMu.Lock()
-			f := old.service
-			old.service = nil
-			old.serviceMu.Unlock()
+			old.forwardMu.Lock()
+			forwarders := old.forwarders
+			old.forwarders = nil
+			old.forwardMu.Unlock()
 
-			if f != nil {
-				w.serviceMu.Lock()
-				w.service = f
-				w.serviceMu.Unlock()
+			if len(forwarders) > 0 {
+				w.forwardMu.Lock()
+				w.forwarders = forwarders
+				w.forwardMu.Unlock()
 
 				return nil
 			}
@@ -360,7 +479,6 @@ func (p *Provider) keepGuestService(ctx context.Context, name string, w *workspa
 	return p.serveGuestService(ctx, name, w, tap, n)
 }
 
-// forwardBackoff bounds how long serve waits after a refused Accept before asking again.
 const forwardBackoff = time.Second
 
 // serve takes the guest's connections until the forwarder is closed. ONLY A CLOSE ENDS IT:
@@ -386,7 +504,8 @@ func (f *forwarder) serve(ctx context.Context) {
 			if time.Since(said) >= time.Minute {
 				said = time.Now()
 
-				f.log.Warn("a runner's fork's forwarder could not take a connection, and asks again", "error", err)
+				f.log.Warn("a runner's fork's forwarder could not take a connection, and asks again", "to", f.what,
+					"error", err)
 			}
 
 			timer := time.NewTimer(wait)
@@ -413,7 +532,7 @@ func (f *forwarder) serve(ctx context.Context) {
 	}
 }
 
-// carry joins one guest connection to the node's guest service, each way until either end
+// carry joins one guest connection to what its forwarder names, each way until either end
 // closes, and both closes when the forwarder does.
 func (f *forwarder) carry(ctx context.Context, c net.Conn) {
 	defer f.wg.Done()
@@ -424,10 +543,9 @@ func (f *forwarder) carry(ctx context.Context, c net.Conn) {
 	up, err := d.DialContext(ctx, "tcp", f.to.String())
 	if err != nil {
 		// THE GUEST'S CONNECTION ENDS, as one to a service that is down would; said, so a
-		// cache service that is down or moved is visible.
+		// cache service or a mirror that is down or moved is visible.
 		if ctx.Err() == nil {
-			f.log.Warn("a runner's fork could not be carried to the node's guest service", "service", f.to,
-				"error", err)
+			f.log.Warn("a runner's fork could not be carried to "+f.what, "to", f.to, "error", err)
 		}
 
 		return
