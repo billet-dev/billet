@@ -1354,6 +1354,13 @@ jobs:
         if: matrix.group == 'roles'
         run: scripts/gates/scenario.sh registry-mirror-check
 
+      # A converge that changes the deployment backup's schedule, on real systemd, starts
+      # no backup: a Persistent timer's catch-up held the authority lock under the same
+      # converge's `billet check` (2026-12-10).
+      - name: Prove a changed backup schedule starts no backup in its own converge
+        if: matrix.group == 'roles'
+        run: scripts/gates/scenario.sh backup-schedule-check
+
       - name: Pin the fail-closed ledger mount units
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh ledger-mount-render

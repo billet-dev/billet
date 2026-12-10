@@ -105,8 +105,75 @@
   notify: Reload systemd
   when: billet_server_should_run
 
+# A CHANGED SCHEDULE FIRES NO BACKUP IN THE CONVERGE THAT CHANGED IT. Measured on systemd
+# 255 (2026-12-10): a Persistent timer given a schedule with a slot elapsed since its last
+# trigger runs its service at once, at the daemon-reload that gives it to a running timer
+# or at the start of a stopped one; the reference controller's backup then held the
+# authority lock under the same converge's `billet check`. So the timer is stopped
+# before the reload below reads the new schedule, its stamp is dated now after it, and
+# the enable starts it on the new schedule alone, its first run the next slot.
+#
+# DATED, NOT CLEANED: `systemctl clean --what=state` removes the stamp, but an enabled
+# timer keeps its last trigger in memory across a stop and a reload, and a start reads
+# the stamp only when there is one, so the catch-up fired after a clean all the same.
+# A start that reads a stamp dated now owes nothing. Asked of systemd, not of the files,
+# whether the timer runs, since the timer that would fire is the one systemd loaded.
+- name: Ask systemd whether the deployment backup timer runs, before its changed schedule is read
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - --property=ActiveState
+      - --value
+      - billet-backup.timer
+  register: billet_backup_timer_state
+  changed_when: false
+  failed_when: billet_backup_timer_state.rc != 0
+  become: true
+  when:
+    - billet_server_should_run
+    - not ansible_check_mode
+    - billet_backup_schedule.changed | default(false)
+
+- name: Stop the deployment backup timer before its changed schedule is read
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - stop
+      - billet-backup.timer
+  changed_when: true
+  become: true
+  when:
+    - billet_server_should_run
+    - not ansible_check_mode
+    - billet_backup_schedule.changed | default(false)
+    - billet_backup_timer_state.stdout | default('') | trim != 'inactive'
+
 - name: Apply deployment backup unit changes
   ansible.builtin.meta: flush_handlers
+
+- name: Make the directory systemd keeps its timers' stamps in
+  ansible.builtin.file:
+    path: /var/lib/systemd/timers
+    state: directory
+  become: true
+  when:
+    - billet_server_should_run
+    - not ansible_check_mode
+    - billet_backup_schedule.changed | default(false)
+
+- name: Date the deployment backup timer's last trigger now, so its changed schedule catches up on none
+  ansible.builtin.file:
+    path: /var/lib/systemd/timers/stamp-billet-backup.timer
+    state: touch
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  when:
+    - billet_server_should_run
+    - not ansible_check_mode
+    - billet_backup_schedule.changed | default(false)
 
 # ASKED OF SYSTEMD, NOT OF THE FILESYSTEM, because a drop-in is effective
 # wherever systemd's search path found it. check_mode false because the answer
@@ -169,7 +236,8 @@
     - (billet_backup_dropin_files.files | default([])) | length > 0
 
 # THE TIMER, NOT THE SERVICE: the service is a oneshot the timer triggers, and
-# enabling a oneshot directly runs it at every boot and then never again.
+# enabling a oneshot directly runs it at every boot and then never again. A timer
+# stopped above for its changed schedule is started here on it.
 - name: Enable the deployment backup timer
   ansible.builtin.systemd_service:
     name: billet-backup.timer
@@ -180,19 +248,6 @@
     - billet_server_should_run
     - not ansible_check_mode
   notify: billet unit files changed
-
-# A CHANGED SCHEDULE TAKES EFFECT NOW: the timer is started again on it, as the node
-# backup's is (#1696), never left to what a reload does to a timer already armed.
-- name: Start the deployment backup timer again on its changed schedule
-  ansible.builtin.systemd_service:
-    name: billet-backup.timer
-    state: restarted
-  become: true
-  when:
-    - billet_server_should_run
-    - billet_backup_timer | bool
-    - not ansible_check_mode
-    - billet_backup_schedule.changed | default(false)
 
 - name: Inspect the deployment backup timer on a host whose server may not run
   ansible.builtin.stat:
