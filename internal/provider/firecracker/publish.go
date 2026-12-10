@@ -106,8 +106,9 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 
 	lease, _ := provider.LeaseOf(id)
 
-	// A CAPTURE ASKED AGAIN AFTER ITS ANSWER WAS LOST (#1434) answers what it published, before
-	// anything asks the guest: a capture leaves its guest paused, a paused guest answers no
+	// A CAPTURE ASKED AGAIN AFTER ITS ANSWER WAS LOST (#1434) answers what it published, or that it
+	// can never be made where it paused its guest and published nothing, before anything asks the
+	// guest: a capture leaves its guest paused, a paused guest answers no
 	// hold, and a retry that waited for one would wait out the hold's bound on every pass while
 	// its golden never published. Read under the lease's lock and let go of before any wait.
 	if ev, replayed, err := p.replayCapture(ctx, id, snapshot, scope, app, cleared, goldens); replayed || err != nil {
@@ -451,8 +452,9 @@ const maxCaptureAttempts = 16
 // the capture, whose guest has not been paused. The caller holds the lease's lock.
 //
 // A REAL RETRY RARELY GETS HERE: a capture that failed after its pause leaves its guest
-// paused, and a paused guest does not answer its hold, which a capture asks first. The
-// settling is for one that does, and the teardown (removeCaptureGenerations) for the rest.
+// paused, which a capture asked again answers as one that can never be made (#1434), before
+// anything here. The settling is for an attempt that recorded its generation and never paused
+// its guest, and the teardown (removeCaptureGenerations) for the rest.
 //
 // WITH WHAT THE CAPTURE ASKED (#1434): its snapshot name, its scope and the revision its guest
 // said, in the same write, which is what a capture asked again replays a publication by.

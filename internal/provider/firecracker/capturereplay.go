@@ -68,11 +68,22 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 		// PAUSED BY ITS CAPTURE, AND NOTHING PUBLISHED (#1434): the capture failed after its pause,
 		// so its guest answers no hold and holds what the pause froze, and no capture of it is ever
 		// made. Said at once, as a capture that can never succeed, so the golden fails rather than
-		// wait out the hold's bound on every pass.
+		// wait out the hold's bound on every pass; and only for the capture the jail records asked
+		// (another name is not its), and never where the jail records that it published, whose
+		// publication gone is could-not-tell, never nothing published.
 		if !found {
 			unwound, err := p.pausedByCapture(ctx, j, res)
 			if err != nil || !unwound {
 				return err
+			}
+
+			switch {
+			case res.Capture.Snapshot != snapshot || res.Capture.Scope != scope:
+				return fmt.Errorf("firecracker: %s was paused by a capture of %s for scope %s, not this one",
+					id, bounded(res.Capture.Snapshot), bounded(res.Capture.Scope))
+			case res.Capture.Record != "":
+				return fmt.Errorf("firecracker: %s's capture published %s, which is no longer in the store; "+
+					"whether it can be captured again cannot be told", id, bounded(res.Capture.Snapshot))
 			}
 
 			return fmt.Errorf("firecracker: %w: %s; launch the build again", provider.ErrCaptureUnwound, id)

@@ -522,3 +522,78 @@ func TestAReplayThatCannotSayWhatItPublishedSaysSo(t *testing.T) {
 		t.Errorf("a replay whose components could not be read answered %+v, %v; want no evidence", again, err)
 	}
 }
+
+// A CAPTURE IS SAID NEVER TO BE MADE ONLY ON PROOF (#1434): a VMM that does not answer, or one
+// answering as another microVM, is not a guest its capture paused, and a publication the jail
+// records its capture made, now gone from the store, is could-not-tell, never nothing published.
+// None of them is ever answered unwound.
+func TestACaptureIsSaidNeverToBeMadeOnlyOnProof(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		// published makes the first capture publish; otherwise its snapshot's answer is lost.
+		published bool
+		set       func(t *testing.T, h *harness, vmm *fakeVMM)
+		says      string
+		// asksGuest says the capture falls through to asking its guest at its hold, as one whose
+		// VMM cannot say it is paused does.
+		asksGuest bool
+	}{
+		"a VMM that does not answer": {set: func(_ *testing.T, h *harness, _ *fakeVMM) {
+			h.p.apiAs = func(string, int) *vmmAPI { return newVMMAPI("/nonexistent/billet-vmm.sock") }
+		}, asksGuest: true},
+		"a VMM answering as another": {set: func(_ *testing.T, _ *harness, vmm *fakeVMM) {
+			vmm.mu.Lock()
+			vmm.id = "billet-" + strings.Repeat("e", 32)
+			vmm.mu.Unlock()
+		}, says: "calls itself"},
+		"a recorded publication gone": {published: true, set: func(t *testing.T, h *harness, _ *fakeVMM) {
+			t.Helper()
+
+			dir := filepath.Join(h.p.snapshotsDir(), "gold-1")
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		}, says: "no longer in the store"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			_, vmm := h.launchGolden(t)
+
+			h.disk.mu.Lock()
+			h.disk.snapshotLost = !c.published
+			h.disk.mu.Unlock()
+
+			if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); (err == nil) != c.published {
+				t.Fatalf("the first capture answered %v", err)
+			}
+
+			quietOnceCaptured(h, vmm)
+			c.set(t, h, vmm)
+
+			asked := asksSoFar(h)
+
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+
+			_, err := h.p.Capture(ctx, theInstance, "gold-1", theScope)
+			if err == nil || errors.Is(err, provider.ErrCaptureUnwound) {
+				t.Fatalf("the capture asked again answered %v, want an error that is not unwound", err)
+			}
+
+			if c.says != "" && !strings.Contains(err.Error(), c.says) {
+				t.Errorf("the capture asked again answered %v, want it saying %q", err, c.says)
+			}
+
+			if got := heldAsks(h, asked); c.asksGuest != slices.Contains(got, "unanswered while paused "+theInstance) {
+				t.Errorf("the capture asked again asked %v of its guest; want it asked at its hold %v", got, c.asksGuest)
+			}
+		})
+	}
+}

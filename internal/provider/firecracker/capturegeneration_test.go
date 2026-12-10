@@ -120,7 +120,8 @@ func TestABuilderWhoseCaptureGenerationWouldNotGoIsKept(t *testing.T) {
 // OWN, AND KEEPS THEM ALL IN ITS RECORD (#1267): a half-made snapshot is never carried into
 // the golden its retry publishes, and the record still names the earlier one, so a create
 // that lands after the retry's look (which the fake does not stage) is the teardown's to
-// remove. (The retry's guest runs again, as one whose earlier attempt never paused it; one its
+// remove. (The fake's first attempt fails after its pause, and its VMM is then set running by
+// hand, standing in for an attempt that recorded its generation and never paused its guest; one its
 // capture left paused with nothing published is never captured again, #1434.)
 func TestACaptureTriedAgainSettlesTheGenerationsBeforeIt(t *testing.T) {
 	t.Parallel()

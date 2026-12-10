@@ -141,7 +141,7 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 
 	// EVIDENCE TRAVELS WITH A CAPTURE THAT PUBLISHED, durable or not yet: a restore
 	// can already find it, so the record is written either way.
-	if res.Workspace.Evidence == nil {
+	if res.Workspace == nil || res.Workspace.Evidence == nil {
 		return fmt.Errorf("capture of %s on %s: %s", b.ID, b.Node, res.Error)
 	}
 
