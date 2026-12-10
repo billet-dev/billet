@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/junioryono/billet/internal/goldenspec"
 )
@@ -101,12 +102,14 @@ func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
 			said, MaxStepSaidLines)
 	}
 
-	// WITHIN ITS BYTES, WHOLE LINES: a line the bound cut into is let go; but a last line past the
-	// bound, all there is, keeps its tail, said cut, with or without its newline.
+	// WITHIN ITS BYTES: a line the bound cut into keeps its tail, said cut, before what follows it,
+	// with or without its newline; a cut just after a newline keeps whole lines.
 	for name, tc := range map[string]struct{ wrote, want string }{
-		"a cut line before the last": {strings.Repeat("x", 3*MaxStepSaid) + "\nthe last line\n", "the last line\n"},
-		"one long line":              {"y" + strings.Repeat("x", 3*MaxStepSaid) + "\n", "…" + strings.Repeat("x", MaxStepSaid-1) + "\n"},
-		"one long line, unended":     {"y" + strings.Repeat("x", 3*MaxStepSaid), "…" + strings.Repeat("x", MaxStepSaid) + "\n"},
+		"a cut line before the last": {strings.Repeat("x", 3*MaxStepSaid) + "\nthe last line\n",
+			"…" + strings.Repeat("x", MaxStepSaid-len("\nthe last line\n")) + "\nthe last line\n"},
+		"a cut after a newline":  {"a\n" + strings.Repeat("z", MaxStepSaid-1) + "\n", strings.Repeat("z", MaxStepSaid-1) + "\n"},
+		"one long line":          {"y" + strings.Repeat("x", 3*MaxStepSaid) + "\n", "…" + strings.Repeat("x", MaxStepSaid-1) + "\n"},
+		"one long line, unended": {"y" + strings.Repeat("x", 3*MaxStepSaid), "…" + strings.Repeat("x", MaxStepSaid) + "\n"},
 		// EXACTLY THE BOUND, never cut: its first line is whole.
 		"exactly the bound": {"first\n" + strings.Repeat("z", MaxStepSaid-7) + "\n",
 			"first\n" + strings.Repeat("z", MaxStepSaid-7) + "\n"},
@@ -114,12 +117,32 @@ func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
 		var long Transcript
 
 		long.Step("building the image")
-		_, _ = fmt.Fprint(&long, tc.wrote)
+
+		// IN TWO WRITES WHERE IT HAS A FIRST LINE, so a cut is told across them.
+		if first, rest, ok := strings.Cut(tc.wrote, "\n"); ok && len(first) < 8 {
+			_, _ = fmt.Fprint(&long, first+"\n")
+			_, _ = fmt.Fprint(&long, rest)
+		} else {
+			_, _ = fmt.Fprint(&long, tc.wrote)
+		}
+
 		long.MarkFailed()
 
 		if got := long.FailedSaid(); got != tc.want {
 			t.Errorf("%s: the step's last words are %q (%d bytes); want %d bytes", name, got, len(got), len(tc.want))
 		}
+	}
+
+	// A FAILED PROGRAM'S LONG LAST LINE KEEPS ITS TAIL, though its ending follows it.
+	var ended Transcript
+
+	ended.Step("bringing the compose project up")
+	_, _ = fmt.Fprint(&ended, strings.Repeat("x", 3000)+"\n")
+	ended.Ended("docker ended: exit status 1")
+	ended.MarkFailed()
+
+	if got, tail := ended.FailedSaid(), "\n== docker ended: exit status 1\n"; got != "…"+strings.Repeat("x", MaxStepSaid-len(tail))+tail {
+		t.Errorf("a failed program's long last line was kept as %q; want its tail, then its ending", got)
 	}
 
 	// A LONG LINE WRITTEN IN PIECES IS HELD TO THE BOUND AS ONE WRITTEN WHOLE.
@@ -173,23 +196,33 @@ func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
 func TestAnUnhealthyStackFailedAtItsWaitForHealth(t *testing.T) {
 	t.Parallel()
 
-	g := aStackGuest()
-	g.docker.made[2].ExitCode = 1
+	for name, mutate := range map[string]func(*stackGuest){
+		"a one-shot that failed": func(g *stackGuest) { g.docker.made[2].ExitCode = 1 },
+		// ITS BOUND PASSED, never healthy.
+		"a stack never healthy": func(g *stackGuest) { g.probe = false },
+	} {
+		g := aStackGuest()
+		mutate(g)
 
-	steps := g.steps()
-	steps.Diagnose = func(ctx context.Context, _ goldenspec.Compose, _ string) {
-		TranscriptOf(ctx).Step("docker compose logs")
-	}
+		steps := g.steps()
+		steps.Diagnose = func(ctx context.Context, _ goldenspec.Compose, _ string) {
+			TranscriptOf(ctx).Step("docker compose logs")
+		}
 
-	var transcript Transcript
+		var transcript Transcript
 
-	ctx := WithTranscript(t.Context(), &transcript)
+		ctx, cancel := context.WithTimeout(WithTranscript(t.Context(), &transcript), 300*time.Millisecond)
 
-	if why := bringUp(ctx, aStackSpec(t), theCheckout, aCommit, steps); why == "" {
-		t.Fatal("a stack whose one-shot failed was brought up")
-	}
+		why := bringUp(ctx, aStackSpec(t), theCheckout, aCommit, steps)
 
-	if got := transcript.FailedAt(); got != "waiting for every service to be healthy" {
-		t.Errorf("the build says it failed at %q, want its wait for health", got)
+		cancel()
+
+		if why == "" {
+			t.Fatalf("%s: the stack was brought up", name)
+		}
+
+		if got := transcript.FailedAt(); got != "waiting for every service to be healthy" {
+			t.Errorf("%s: the build says it failed at %q, want its wait for health", name, got)
+		}
 	}
 }

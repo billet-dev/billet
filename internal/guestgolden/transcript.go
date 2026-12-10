@@ -42,9 +42,9 @@ type Transcript struct {
 	// step is the step begun last, and failedAt the one a failure was marked at (MarkFailed): what
 	// the build's last line names, since a failure's diagnosis begins steps of its own after it.
 	step, failedAt string
-	// said is the last MaxStepSaid bytes written since step began, cut when earlier ones were let
-	// go; failedSaid and failedCut what they held when the failure was marked, and marked whether
-	// one was.
+	// said is the last MaxStepSaid bytes written since step began, cut when they begin inside a
+	// line whose start was let go; failedSaid and failedCut what they held when the failure was
+	// marked, and marked whether one was.
 	said, failedSaid []byte
 	cut, failedCut   bool
 	marked           bool
@@ -67,9 +67,18 @@ func (t *Transcript) Write(p []byte) (int, error) {
 
 // sayLocked keeps p among what the step begun last said, its last MaxStepSaid bytes; never more,
 // so a long write holds no more than the bound for the rest of the build.
+//
+// THE BYTE LET GO LAST says whether what is kept begins inside a line: a cut just after a newline
+// keeps whole lines.
 func (t *Transcript) sayLocked(p []byte) {
 	if len(p) >= MaxStepSaid {
-		t.cut = t.cut || len(t.said) > 0 || len(p) > MaxStepSaid
+		switch {
+		case len(p) > MaxStepSaid:
+			t.cut = p[len(p)-MaxStepSaid-1] != '\n'
+		case len(t.said) > 0:
+			t.cut = t.said[len(t.said)-1] != '\n'
+		}
+
 		t.said = append(t.said[:0], p[len(p)-MaxStepSaid:]...)
 
 		return
@@ -77,8 +86,8 @@ func (t *Transcript) sayLocked(p []byte) {
 
 	t.said = append(t.said, p...)
 	if extra := len(t.said) - MaxStepSaid; extra > 0 {
+		t.cut = t.said[extra-1] != '\n'
 		t.said = append(t.said[:0], t.said[extra:]...)
-		t.cut = true
 	}
 }
 
@@ -157,14 +166,10 @@ func (t *Transcript) FailedSaid() string {
 
 	said := t.failedSaid
 
-	// WHOLE LINES: one the byte bound cut into is let go, unless it is all there is, whose tail is
-	// kept, said cut.
+	// A LINE THE BOUND CUT INTO KEEPS ITS TAIL, SAID CUT: a failed program's last line is often its
+	// longest, and its ending always follows it.
 	if t.failedCut {
-		if i := bytes.IndexByte(said, '\n'); i >= 0 && strings.TrimSpace(string(said[i+1:])) != "" {
-			said = said[i+1:]
-		} else {
-			said = append([]byte("…"), said...)
-		}
+		said = append([]byte("…"), said...)
 	}
 
 	lines := strings.Split(strings.TrimRight(string(said), "\n"), "\n")

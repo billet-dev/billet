@@ -182,12 +182,13 @@ func TestTheFailedStepsWordsSurviveItsDiagnosis(t *testing.T) {
 	keepTranscript(path, &transcript, guestgolden.Outcome{State: guestgolden.Failed, Reason: guesthold.RefusedUnhealthy}, log)
 
 	got := transcriptOutput(path, log)()
-	want := "== the build failed: unhealthy, at the step \"bringing the compose project up\"\n" +
-		"== what that step said last:\nError response from daemon: error mounting to rootfs at /root/.aws/config\n"
+	want := "== what the step it failed at said last:\n" +
+		"Error response from daemon: error mounting to rootfs at /root/.aws/config\n" +
+		"== the build failed: unhealthy, at the step \"bringing the compose project up\"\n"
 
 	if !bytes.HasSuffix(got, []byte(want)) {
-		t.Fatalf("the hold answered %d bytes ending %q; want them ending with the build's last line and its "+
-			"step's words", len(got), got[max(0, len(got)-300):])
+		t.Fatalf("the hold answered %d bytes ending %q; want them ending with the step's words and the "+
+			"build's last line", len(got), got[max(0, len(got)-300):])
 	}
 
 	// A FAILURE NOT DIAGNOSED, its step never marked, repeats nothing: its step's words are already
