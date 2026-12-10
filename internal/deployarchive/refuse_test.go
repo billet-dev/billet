@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/wirecert"
 )
 
@@ -673,8 +674,15 @@ func TestAnEmptyPreflightLedgerIsReplacedAndAPopulatedOneIsNot(t *testing.T) {
 
 // preflight creates the ledger `billet check` would leave, optionally with a
 // row in it.
+//
+// FROM THE TEMPLATE this binary's own state.Open migrated, which the open then
+// verifies, as newDeployment's is: migrating from empty ran every migration under
+// the ledger's thirty-second startup budget, which a loaded CI runner missed at
+// migration 139 on 2026-12-10 (main's run 48493725903, TestAWidenedPlanIsRefused).
 func preflight(t *testing.T, stateDir string, populated bool) {
 	t.Helper()
+
+	ledgertest.Seed(t, stateDir)
 
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {
