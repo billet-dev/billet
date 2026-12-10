@@ -346,8 +346,8 @@ func TestAnApplicationsBuildIsCapturedOnlyClearingItsTokens(t *testing.T) {
 		t.Fatalf("the build was launched as %+v", launch)
 	}
 
-	if floor := h.wire.floors[nodeapi.CommandGoldenBuild]; floor != nodeapi.VersionApplicationStarts {
-		t.Errorf("the launch was held to wire %d, want %d", floor, nodeapi.VersionApplicationStarts)
+	if floor := h.wire.floors[nodeapi.CommandGoldenBuild]; floor != nodeapi.VersionBuildRefusal {
+		t.Errorf("the launch was held to wire %d, want %d", floor, nodeapi.VersionBuildRefusal)
 	}
 
 	// HEARD HOLDING NONE: each poll carries the build's one token.
@@ -801,12 +801,17 @@ func TestAStoppingControllerLeavesItsBuildsTokens(t *testing.T) {
 }
 
 // A BUILD IS NEVER LAUNCHED WHERE IT CANNOT BE BUILT: a host process below the wire, or nothing
-// to mint its token, fails the golden.
+// to mint its token, fails the golden. The host is placed at the build's wire and its process
+// found below it at the launch, a rollback since: one registered below it is never placed one.
 func TestAnApplicationsBuildIsRefusedWhereItCannotBeBuilt(t *testing.T) {
 	t.Parallel()
 
-	below := newAppBuild(t, nodeapi.VersionApplicationStarts-1)
+	below := newAppBuild(t, nodeapi.VersionBuildRefusal)
 	g, _ := below.request(t)
+
+	below.wire.mu.Lock()
+	below.wire.wires[ctlNode] = nodeapi.VersionApplicationStarts - 1
+	below.wire.mu.Unlock()
 
 	below.pass(t)
 

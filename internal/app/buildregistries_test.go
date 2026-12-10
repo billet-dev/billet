@@ -200,10 +200,12 @@ func TestABuildNamingRegistriesIsSentOnlyAtTheirWire(t *testing.T) {
 	floors := maps.Clone(h.wire.floors)
 	h.wire.mu.Unlock()
 
-	for _, kind := range []nodeapi.CommandKind{nodeapi.CommandGoldenBuild, nodeapi.CommandGoldenHeld,
-		nodeapi.CommandGoldenCapture} {
-		if floors[kind] != nodeapi.VersionBuildRegistries {
-			t.Errorf("%s was held to wire %d, want %d", kind, floors[kind], nodeapi.VersionBuildRegistries)
+	// THE LAUNCH TO THE REFUSAL'S WIRE, newer than the registries' (#1454); the poll and the capture
+	// to the registries'.
+	for kind, want := range map[nodeapi.CommandKind]int{nodeapi.CommandGoldenBuild: nodeapi.VersionBuildRefusal,
+		nodeapi.CommandGoldenHeld: nodeapi.VersionBuildRegistries, nodeapi.CommandGoldenCapture: nodeapi.VersionBuildRegistries} {
+		if floors[kind] != want {
+			t.Errorf("%s was held to wire %d, want %d", kind, floors[kind], want)
 		}
 	}
 
@@ -340,10 +342,10 @@ func TestAnUnfitBuildHandedAnotherControllersTokenNamesOnlyRegistries(t *testing
 	}
 }
 
-// WHERE THE OPERATOR DENIES A NETWORK, A CEILING ADDING THE PACKAGE MANAGERS' HOSTS COVERS NO
-// BUILD'S REGISTRY AT ITS LAUNCH (#1513): a deny list added since its admission fails it,
-// since a build's guest is on its node's bridge, where the deny list does not reach.
-func TestADenyListTakesThePackageManagersCoverAwayAtLaunch(t *testing.T) {
+// A DENY LIST ADDED SINCE ITS ADMISSION TAKES NOTHING FROM THE PACKAGE MANAGERS' COVER AT ITS LAUNCH
+// (#1454): its node refuses the build the deny list, which its launch carries, so a ceiling adding
+// those hosts still covers its registry.
+func TestADenyListLeavesThePackageManagersCoverAtLaunch(t *testing.T) {
 	t.Parallel()
 
 	on := true
@@ -357,13 +359,11 @@ func TestADenyListTakesThePackageManagersCoverAwayAtLaunch(t *testing.T) {
 
 	h.pass(t)
 
-	if got := h.golden(t, g.ID); got.State != workspace.GoldenFailed ||
-		!strings.HasSuffix(got.Detail, "build.registries' docker-hub reaches registry-1.docker.io, which "+
-			"server.workspaces.network.egress does not: allow it (its package_managers covers no build's registry "+
-			"while its deny list names a network, which a build's guest is not refused, #1454)") ||
-		h.wire.count(nodeapi.CommandGoldenBuild) != 0 {
-		t.Errorf("a deny list since its admission: the golden is %s (%q), %d launches", got.State, got.Detail,
-			h.wire.count(nodeapi.CommandGoldenBuild))
+	launch := h.lastAsked(nodeapi.CommandGoldenBuild)
+	if got := h.golden(t, g.ID); got.State == workspace.GoldenFailed || launch == nil || launch.Application == nil ||
+		!slices.Equal(launch.Application.Deny, []string{"203.0.113.7/32"}) {
+		t.Errorf("a deny list since its admission: the golden is %s (%q), launched as %+v, want launched carrying "+
+			"the deny list", got.State, got.Detail, launch)
 	}
 }
 

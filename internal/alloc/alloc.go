@@ -289,7 +289,7 @@ func WithPlacement(p config.PlacementPolicy) Option {
 // workspace, created or resumed, a browser session and a golden build, #1511) only on a host
 // whose newest registration said it learned its own public address and refuses it to every
 // workspace (#1437): a host that said it learns none, that has learned none yet, or that is
-// too old to say is placed none. A build's guest is not refused the address even so (#1454):
+// too old to say is placed none. A build's guest is refused the address by its node (#1454);
 // the requirement is about which hosts may run it.
 func WithOwnAddressRequired(require bool) Option {
 	return func(a *Allocator) { a.requireOwnAddress = require }
