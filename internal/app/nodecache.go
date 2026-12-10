@@ -700,6 +700,9 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 	// full pass that follows removes them by the proofs it takes of everything it removes.
 	holdRefQuotas(ctx, storage, namespace, time.Now(), log)
 
+	// AND ON EBS-S3 THEIR GO CACHES, counted exactly, dropped by this pass itself (#1748).
+	holdObjectRefQuotas(ctx, storage, namespace, time.Now(), log)
+
 	if err := storage.Evict(ctx, cacheEvictionAge); err != nil && ctx.Err() == nil {
 		log.Warn("could not evict expired cache generations; will retry", "error", err)
 	}

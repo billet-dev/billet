@@ -848,6 +848,7 @@ type snapshotItem struct {
 	ID      string        `xml:"snapshotId"`
 	State   string        `xml:"status"`
 	Created time.Time     `xml:"startTime"`
+	SizeGiB int64         `xml:"volumeSize"`
 	Tags    []resourceTag `xml:"tagSet>item"`
 }
 
@@ -926,7 +927,7 @@ func (e ebsAPI) ListSnapshots(ctx context.Context) ([]snapshotInfo, error) {
 		}
 		for _, snapshot := range page.Snapshots {
 			if snapshot.State == "completed" {
-				out = append(out, snapshotInfo{ID: snapshot.ID, Created: snapshot.Created})
+				out = append(out, snapshotInfo{ID: snapshot.ID, Created: snapshot.Created, SizeGiB: snapshot.SizeGiB})
 			}
 		}
 		if page.NextToken == "" {

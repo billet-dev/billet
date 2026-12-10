@@ -52,6 +52,12 @@ type fakeBulk struct {
 	failRange error
 	// partSizes records every part size a completion assembled.
 	partSizes []int
+	// failDelete fails every delete of the objects it names.
+	failDelete map[string]error
+	// onDelete runs as a delete starts, outside the lock.
+	onDelete func(key string)
+	// failGet fails every whole-object read of the objects it names.
+	failGet map[string]error
 }
 
 type fakeBulkObject struct {
@@ -136,6 +142,9 @@ func (f *fakeBulk) GetRange(
 func (f *fakeBulk) GetAll(_ context.Context, key string) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.failGet[key]; err != nil {
+		return nil, err
+	}
 	object, ok := f.objects[key]
 	if !ok {
 		return nil, errObjectAbsent
@@ -318,8 +327,14 @@ func (f *fakeBulk) List(ctx context.Context, prefix string) ([]string, error) {
 }
 
 func (f *fakeBulk) Delete(_ context.Context, key string) error {
+	if f.onDelete != nil {
+		f.onDelete(key)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.failDelete[key]; err != nil {
+		return err
+	}
 	delete(f.objects, key)
 
 	return nil
