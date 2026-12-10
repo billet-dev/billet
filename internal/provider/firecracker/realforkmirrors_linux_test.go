@@ -206,6 +206,66 @@ func TestRealFirecrackerAnOpenTiersForkReachesWhatItsColdRunnerDoes(t *testing.T
 	}
 }
 
+// AN UNTRUSTED TIER'S RUNNER IS BUILT AND FORKED, AND REACHES ITS CACHE ON THE OTHER BRIDGE (#939,
+// step 1c). The golden is built behind the untrusted bridge, the sandbox's own; the node's guest
+// service listens on the trusted bridge's address (a dummy device standing for it), as a node's one
+// node.cache.listen does, so the fork's metadata names its cache on an address that is not its
+// gateway, which the namespace sends to the forwarder. The stand-in records the fork's request with
+// its own token; the record names the service's address.
+//
+// It skips wherever realRunnerGolden does.
+func TestRealFirecrackerAnUntrustedRunnersForkReachesItsCacheOnTheOtherBridge(t *testing.T) {
+	g, ok := realRunnerGoldenOf(t, provider.TrustUntrusted)
+	if !ok {
+		return
+	}
+
+	name := provider.InstanceName(freshLease(t))
+	token := selftestToken(t)
+
+	t.Cleanup(func() { destroyWithin(t, g.p, name, "cleanup the fork") })
+
+	spec := runnerForkSpec(g.env, name, selftestServiceAsker(name), fmt.Sprintf("http://%s", g.service.addr), token,
+		g.policy)
+	spec.Trust = provider.TrustUntrusted
+
+	began := time.Now()
+
+	if _, err := g.p.Restore(t.Context(), spec, g.snapshot, g.evidence); err != nil {
+		t.Fatalf("Restore of an untrusted runner's fork: %v", err)
+	}
+
+	t.Logf("MEASURED: an untrusted runner's fork restored from request to released in %s",
+		time.Since(began).Round(time.Millisecond))
+
+	res, err := resourcesOf(g.p.jailFor(name))
+	if err != nil || res.Workspace == nil {
+		t.Fatalf("the fork's record: %+v, %v", res.Workspace, err)
+	}
+
+	gateway, err := netip.ParsePrefix(res.Workspace.Gateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Workspace.ServiceAddr != g.service.addr.Addr().String() || gateway.Addr() == g.service.addr.Addr() {
+		t.Fatalf("the fork's service was recorded on %q behind %s, want the other bridge's %s", res.Workspace.ServiceAddr,
+			gateway.Addr(), g.service.addr.Addr())
+	}
+
+	got, reached := g.service.await(t, name, time.Now().Add(3*time.Minute))
+	if !reached {
+		t.Fatal("the untrusted fork never reached the node's guest service on the other bridge")
+	}
+
+	if got != token {
+		t.Error("the untrusted fork reached the service with another token")
+	}
+
+	t.Logf("MEASURED: the untrusted fork reached the node's guest service on %s from behind %s, with its own token",
+		g.service.addr, gateway.Addr())
+}
+
 // localAddresses is every address of the test's namespace, the host's as a node's process sees it.
 func localAddresses(t *testing.T) []netip.Addr {
 	t.Helper()

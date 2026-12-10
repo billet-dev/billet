@@ -78,8 +78,13 @@ type Binding struct {
 	Home bool
 	// Service admits the guest's TCP to its gateway's Service port, where the node's
 	// forwarder to its guest-facing service listens for a runner's fork (#939), and only once
-	// it is not Held. Zero admits none.
-	Service uint16
+	// it is not Held. Zero admits none. ServiceAddr is the address the guest's metadata names
+	// the service by, when it is another of the host's than the gateway (the node's one service
+	// address, on the trusted bridge, while an untrusted tier's golden is built behind the
+	// untrusted one): the guest's TCP to it on the service's port is sent to that forwarder, as a
+	// mirror's is. Invalid for one on the gateway.
+	Service     uint16
+	ServiceAddr netip.Addr
 	// Mirrors admits the guest's TCP to each mirror's port on its gateway, where the node's
 	// forwarder to that mirror listens for a runner's fork (#939), and only once it is not
 	// Held; and sends what it opens to a mirror on another address there too, so it never
@@ -117,6 +122,14 @@ func (b Binding) Check() error {
 		return errors.New("workspacenet: preview port 0")
 	case b.Service != 0 && ReservedService(b.Service):
 		return fmt.Errorf("workspacenet: the guest's service port %d is a home's or the namespace's own", b.Service)
+	case b.ServiceAddr.IsValid() && b.Service == 0:
+		return errors.New("workspacenet: the guest's service is named on an address with no port")
+	case b.ServiceAddr.IsValid() && !b.ServiceAddr.Is4():
+		return fmt.Errorf("workspacenet: %s is not an IPv4 address of the guest's service", b.ServiceAddr)
+	case b.ServiceAddr.IsValid() && b.ServiceAddr != b.Gateway.Addr() && b.Gateway.Masked().Contains(b.ServiceAddr):
+		// ON THE GUEST'S OWN LINK the guest asks its neighbours for it, and nothing in the namespace
+		// would answer: only its gateway, or an address it routes to, is carried.
+		return fmt.Errorf("workspacenet: the guest's service %s is on its own link and not its gateway", b.ServiceAddr)
 	}
 
 	ports := map[uint16]bool{b.Service: b.Service != 0}
@@ -196,9 +209,14 @@ func NamespaceScript(b Binding) (string, error) {
 	rule("prerouting", "iifname %s ip daddr %s meta l4proto { tcp, udp } th dport 53 dnat ip to %s:53",
 		guest, b.Gateway.Addr(), b.Resolver)
 
-	// A MIRROR ON ANOTHER ADDRESS OF THE HOST is carried by its forwarder on the gateway as one on
-	// the gateway is: what the guest opens to it never leaves the namespace, and the input chain
-	// below admits it only once the guest is released.
+	// THE GUEST SERVICE AND A MIRROR ON ANOTHER ADDRESS OF THE HOST are carried by their forwarders
+	// on the gateway as ones on the gateway are: what the guest opens to them never leaves the
+	// namespace, and the input chain below admits them only once the guest is released.
+	if b.ServiceAddr.IsValid() && b.ServiceAddr != b.Gateway.Addr() {
+		rule("prerouting", "iifname %s ip daddr %s tcp dport %d dnat ip to %s:%d", guest, b.ServiceAddr, b.Service,
+			b.Gateway.Addr(), b.Service)
+	}
+
 	for _, m := range b.Mirrors {
 		if m.Addr != b.Gateway.Addr() {
 			rule("prerouting", "iifname %s ip daddr %s tcp dport %d dnat ip to %s:%d", guest, m.Addr, m.Port,

@@ -140,10 +140,12 @@ func refuseVsockListeners(j jail) error {
 const forwardDialTimeout = 5 * time.Second
 
 // forkWays is what a runner's fork reaches through its gateway: the node's guest service on
-// its port (zero for a tier with no cache) and the node's registry mirrors.
+// its port (zero for a tier with no cache) and the address its metadata names it by where that
+// is not the gateway (invalid where it is), and the node's registry mirrors.
 type forkWays struct {
-	service uint16
-	mirrors []workspaceMirror
+	service     uint16
+	serviceAddr netip.Addr
+	mirrors     []workspaceMirror
 }
 
 // checkRunnerFork refuses a runner's fork this node cannot run, before anything is claimed,
@@ -208,7 +210,7 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 		}
 	}
 
-	service, err := p.forkService(spec, *golden.Network)
+	service, serviceAddr, err := p.forkService(spec, *golden.Network)
 	if err != nil {
 		return goldenNetwork{}, forkWays{}, err
 	}
@@ -227,60 +229,76 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 			"namespaces are not in force: %w", spec.Name, err)
 	}
 
-	return *golden.Network, forkWays{service: service, mirrors: mirrors}, nil
+	return *golden.Network, forkWays{service: service, serviceAddr: serviceAddr, mirrors: mirrors}, nil
 }
 
 // forkService is the port a runner's fork reaches the node's guest service on, through its
-// gateway: the port of the endpoint its metadata names, which must be the golden's gateway
-// and the port the node's service listens on. Zero for a job given no cache endpoint.
-func (p *Provider) forkService(spec provider.Spec, network goldenNetwork) (uint16, error) {
+// gateway, and the address its metadata names it by where that is not the gateway: the
+// endpoint's, which must be the golden's gateway or another of the host's bridges' addresses
+// (the node's one service address, on the trusted bridge, while an untrusted tier's golden is
+// built behind the untrusted one, which a cold runner reaches through the guard's admit of the
+// service's port), on the port the node's service listens on. Zero for a job given no cache
+// endpoint.
+func (p *Provider) forkService(spec provider.Spec, network goldenNetwork) (uint16, netip.Addr, error) {
 	if spec.CacheEndpoint == "" {
-		return 0, nil
+		return 0, netip.Addr{}, nil
 	}
 
 	if !p.guestService.IsValid() {
-		return 0, fmt.Errorf("firecracker: %s is a runner's fork with a cache, and this provider was not told "+
+		return 0, netip.Addr{}, fmt.Errorf("firecracker: %s is a runner's fork with a cache, and this provider was not told "+
 			"where the node's guest service listens", spec.Name)
 	}
 
 	gateway, err := netip.ParsePrefix(network.Gateway)
 	if err != nil {
-		return 0, fmt.Errorf("firecracker: the golden's gateway %q does not read: %w", network.Gateway, err)
+		return 0, netip.Addr{}, fmt.Errorf("firecracker: the golden's gateway %q does not read: %w", network.Gateway, err)
 	}
 
 	u, err := url.Parse(spec.CacheEndpoint)
 	if err != nil || u.Scheme != "http" || u.Port() == "" {
-		return 0, fmt.Errorf("firecracker: %s's cache endpoint is not an http origin with a port", spec.Name)
+		return 0, netip.Addr{}, fmt.Errorf("firecracker: %s's cache endpoint is not an http origin with a port", spec.Name)
 	}
 
 	host, err := netip.ParseAddr(u.Hostname())
 	if err != nil {
-		return 0, fmt.Errorf("firecracker: %s's cache endpoint names no address", spec.Name)
+		return 0, netip.Addr{}, fmt.Errorf("firecracker: %s's cache endpoint names no address", spec.Name)
 	}
 
 	port, err := strconv.ParseUint(u.Port(), 10, 16)
 	if err != nil || port == 0 {
-		return 0, fmt.Errorf("firecracker: %s's cache endpoint names no port", spec.Name)
+		return 0, netip.Addr{}, fmt.Errorf("firecracker: %s's cache endpoint names no port", spec.Name)
 	}
 
-	// THE GUEST SENDS TO ITS GATEWAY, the golden's, which inside the namespace is the tap's
-	// own address: a golden built behind another bridge address would send its cache
-	// somewhere nothing in the namespace answers, so it is never forked here.
+	// THE GATEWAY, OR ANOTHER OF THE HOST'S BRIDGES, read now: inside the namespace the gateway is
+	// the tap's own address, and the namespace sends one on another bridge to the forwarder there.
+	// Anything else, or bridges that cannot be read, is never forked.
+	var named netip.Addr
+
 	if host != gateway.Addr() {
-		return 0, fmt.Errorf("firecracker: %s's cache endpoint is on %s, and its golden's gateway is %s, so the "+
-			"golden was built behind another bridge", spec.Name, host, gateway.Addr())
+		bridges, err := p.bridgeAddresses()
+		if err != nil {
+			return 0, netip.Addr{}, fmt.Errorf("firecracker: %s is a runner's fork whose cache endpoint is not its "+
+				"golden's gateway: %w", spec.Name, err)
+		}
+
+		if !host.Is4() || !slices.Contains(bridges, host) || gateway.Masked().Contains(host) {
+			return 0, netip.Addr{}, fmt.Errorf("firecracker: %s's cache endpoint is on %s, which is neither its golden's "+
+				"gateway %s nor another of this host's bridges", spec.Name, host, gateway.Addr())
+		}
+
+		named = host
 	}
 
 	if port != uint64(p.guestService.Port()) {
-		return 0, fmt.Errorf("firecracker: %s's cache endpoint is on port %d, and the node's guest service "+
+		return 0, netip.Addr{}, fmt.Errorf("firecracker: %s's cache endpoint is on port %d, and the node's guest service "+
 			"listens on %d", spec.Name, port, p.guestService.Port())
 	}
 
 	if workspacenet.ReservedService(uint16(port)) {
-		return 0, fmt.Errorf("firecracker: %s's cache endpoint is on a port its namespace serves itself", spec.Name)
+		return 0, netip.Addr{}, fmt.Errorf("firecracker: %s's cache endpoint is on a port its namespace serves itself", spec.Name)
 	}
 
-	return uint16(port), nil
+	return uint16(port), named, nil
 }
 
 // forkMirrors is each registry mirror the guest's metadata names, as its fork reaches it: the
@@ -389,6 +407,10 @@ func (p *Provider) runnerRecordFor(res resources, network goldenNetwork, ways fo
 		Link: link.Host, HostAddr: link.HostAddr.String(), NamespaceAddr: link.NamespaceAddr.String(),
 		Address: network.Address, MAC: network.MAC, Gateway: network.Gateway, GatewayMAC: network.GatewayMAC,
 		Runner: true, Service: ways.service, Mirrors: slices.Clone(ways.mirrors),
+	}
+
+	if ways.serviceAddr.IsValid() {
+		rec.ServiceAddr = ways.serviceAddr.String()
 	}
 
 	if _, err := rec.parse(); err != nil {

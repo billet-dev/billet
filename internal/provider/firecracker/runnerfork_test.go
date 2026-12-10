@@ -298,9 +298,17 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 			"has no node.firecracker.workspace_network to give its veth an address in"},
 		"no guest service": {func(_ *testing.T, h *harness, _ *provider.Spec) { h.p.guestService = netip.AddrPort{} },
 			"where the node's guest service listens"},
-		"a cache on another address": {func(_ *testing.T, h *harness, s *provider.Spec) {
+		"a cache on another host": {func(_ *testing.T, h *harness, s *provider.Spec) {
 			s.CacheEndpoint = fmt.Sprintf("http://172.20.0.1:%d", h.p.guestService.Port())
-		}, "another bridge"},
+		}, "nor another of this host's bridges"},
+		"a cache on the golden's link": {func(_ *testing.T, h *harness, s *provider.Spec) {
+			h.p.bridgeAddress = func(string) (netip.Prefix, error) { return netip.MustParsePrefix("172.31.0.9/24"), nil }
+			s.CacheEndpoint = fmt.Sprintf("http://172.31.0.9:%d", h.p.guestService.Port())
+		}, "nor another of this host's bridges"},
+		"a cache on bridges that cannot be read": {func(_ *testing.T, h *harness, s *provider.Spec) {
+			h.p.bridgeAddress = func(string) (netip.Prefix, error) { return netip.Prefix{}, errors.New("gone") }
+			s.CacheEndpoint = fmt.Sprintf("http://127.0.0.1:%d", h.p.guestService.Port())
+		}, "is not its golden's gateway"},
 		"a cache on another port": {func(_ *testing.T, h *harness, s *provider.Spec) {
 			s.CacheEndpoint = fmt.Sprintf("http://172.31.0.1:%d", h.p.guestService.Port()+1)
 		}, "the node's guest service listens on"},
@@ -1115,6 +1123,100 @@ func TestAnOpenTiersForkIsWatchedOnlyWhereTheGuardIsProved(t *testing.T) {
 				t.Errorf("the open fork's veth was given a list:\n%s", scripts)
 			}
 		})
+	}
+}
+
+// A FORK'S CACHE ON ANOTHER OF THE HOST'S BRIDGES (the node's one service address, on the trusted
+// bridge, while an untrusted tier's golden is built behind the untrusted one, #939) is recorded by
+// its address, the namespace sends the guest's connection to it to the forwarder on the gateway once
+// released, and the forwarder carries it to the node's guest service.
+func TestARunnersForkReachesItsCacheOnAnotherBridge(t *testing.T) {
+	t.Parallel()
+
+	h, w, ns := workspaceHarness(t)
+	want := publishRunnerGolden(t, h)
+	service := echoService(t)
+	h.p.guestService = service
+
+	// THE HARNESS'S BRIDGES ARE ON 127.0.0.1, where the service listens; the golden's gateway is
+	// 172.31.0.1.
+	spec := aRunnerForkSpec(t, service)
+	spec.CacheEndpoint = fmt.Sprintf("http://127.0.0.1:%d", service.Port())
+
+	if _, err := restoreWorkspace(t, h, spec, want); err != nil {
+		t.Fatalf("Restore of a fork whose cache is on another bridge: %v", err)
+	}
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.Workspace == nil {
+		t.Fatalf("the fork's record: %+v, %v", res.Workspace, err)
+	}
+
+	if res.Workspace.Service != service.Port() || res.Workspace.ServiceAddr != "127.0.0.1" {
+		t.Fatalf("the fork's service was recorded %d on %q, want %d on 127.0.0.1", res.Workspace.Service,
+			res.Workspace.ServiceAddr, service.Port())
+	}
+
+	w.mu.Lock()
+	scripts := slices.Clone(w.insideScripts)
+	w.mu.Unlock()
+
+	redirect := fmt.Sprintf("ip daddr 127.0.0.1 tcp dport %d dnat ip to 172.31.0.1:%d", service.Port(), service.Port())
+	admit := fmt.Sprintf("ip daddr 172.31.0.1 tcp dport %d ct state new accept", service.Port())
+
+	if len(scripts) < 2 {
+		t.Fatalf("the namespace's rules were applied %d times, want held and then released", len(scripts))
+	}
+
+	if last := scripts[len(scripts)-1]; !strings.Contains(last, redirect) || !strings.Contains(last, admit) {
+		t.Errorf("the released fork's rules do not carry its cache on another bridge:\n%s", last)
+	}
+
+	if strings.Contains(scripts[0], admit) {
+		t.Error("the held fork's rules admit its cache")
+	}
+
+	ns.mu.Lock()
+	services := slices.Clone(ns.services)
+	ns.mu.Unlock()
+
+	if len(services) != 1 || services[0].port != service.Port() ||
+		services[0].gateway != netip.MustParseAddr("172.31.0.1") {
+		t.Fatalf("the forwarder listens on %+v, want one at 172.31.0.1:%d", services, service.Port())
+	}
+
+	c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "tcp4", services[0].ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := io.WriteString(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != "ping" {
+		t.Errorf("the forwarder answered %q, %v, want the service's echo", got, err)
+	}
+
+	// THE RECORD A RECOVERY READS REFUSES A SERVICE'S ADDRESS WITH NO RUNNER'S SERVICE.
+	alone := *res.Workspace
+	alone.Service = 0
+
+	if _, err := alone.parse(); err == nil || !strings.Contains(err.Error(), "names a service's address") {
+		t.Errorf("a record naming a service's address with no service read as %v", err)
+	}
+
+	linked := *res.Workspace
+	linked.ServiceAddr = "172.31.0.9"
+
+	if _, err := linked.parse(); err == nil || !strings.Contains(err.Error(), "on its own link") {
+		t.Errorf("a record naming a service on the golden's link read as %v", err)
 	}
 }
 

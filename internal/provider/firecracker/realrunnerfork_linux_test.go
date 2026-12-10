@@ -104,6 +104,16 @@ type realRunnerGoldenEnv struct {
 func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 	t.Helper()
 
+	return realRunnerGoldenOf(t, provider.TrustTrusted)
+}
+
+// realRunnerGoldenOf is realRunnerGolden for a tier of trust. AN UNTRUSTED TIER'S GOLDEN IS BUILT
+// BEHIND THE UNTRUSTED BRIDGE, the sandbox's own, while the node's guest service listens on the
+// trusted bridge's address, as a node's one node.cache.listen does: a dummy device of the test's
+// own stands for the trusted bridge, so a fork reaches its cache on another of the host's bridges.
+func realRunnerGoldenOf(t *testing.T, trust provider.TrustClass) (realRunnerGoldenEnv, bool) {
+	t.Helper()
+
 	pool := os.Getenv("BILLET_TEST_WORKSPACE_NETWORK")
 	if pool == "" {
 		t.Skip("set BILLET_TEST_WORKSPACE_NETWORK to a range for the forks' veths to run this")
@@ -116,6 +126,11 @@ func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 
 	cfg := env.cfg
 	cfg.WorkspaceNetwork = pool
+
+	if trust == provider.TrustUntrusted {
+		trusted := dummyDevice(t, "bms", provider.InstanceName(env.lease), netip.MustParseAddr("198.18.78.1"))
+		cfg.UntrustedBridge, cfg.Bridge = cfg.Bridge, trusted.device
+	}
 
 	host := egress.NewHost(t.TempDir(), slog.Default())
 	t.Cleanup(host.Close)
@@ -130,14 +145,20 @@ func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 		t.Fatalf("New: %v", err)
 	}
 
-	// THE NODE'S GUEST SERVICE, as node.cache.listen is: on the bridge's own address.
-	bridge, err := p.bridgeAddress(cfg.Bridge)
+	// THE NODE'S GUEST SERVICE, as node.cache.listen is: on the trusted bridge's own address.
+	trusted, err := p.bridgeAddress(cfg.Bridge)
 	if err != nil {
 		t.Fatalf("the bridge's address: %v", err)
 	}
 
-	service := serveSelftestGuestService(t, bridge.Addr())
+	service := serveSelftestGuestService(t, trusted.Addr())
 	p.guestService = service.addr
+
+	// AND THE GOLDEN BEHIND ITS TRUST'S BRIDGE.
+	bridge, err := p.bridgeAddress(p.bridgeFor(trust))
+	if err != nil {
+		t.Fatalf("the golden's bridge's address: %v", err)
+	}
 
 	builder := provider.InstanceName(env.lease)
 	snapshot := "selftest-rf-" + env.lease[:12]
@@ -165,9 +186,9 @@ func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 
 	if _, err := p.Launch(t.Context(), provider.Spec{
 		Name: builder, Image: env.image, VCPU: 2, Memory: 1 * config.GiB,
-		Trust: provider.TrustTrusted, Workload: provider.WorkloadGoldenBuild,
+		Trust: trust, Workload: provider.WorkloadGoldenBuild,
 	}); err != nil {
-		t.Fatalf("Launch the builder: %v", err)
+		t.Fatalf("Launch the %s builder: %v", trust, err)
 	}
 
 	evidence, err := p.Capture(t.Context(), builder, snapshot, "runner:selftest")

@@ -85,6 +85,10 @@ type workspaceRecord struct {
 	// for a fork whose tier has no cache, and on every workspace's record.
 	Runner  bool   `json:"runner,omitempty"`
 	Service uint16 `json:"service,omitempty"`
+	// ServiceAddr is the address the fork's metadata names its guest service by, when it is
+	// another of the host's bridges' than its gateway (#939): the namespace sends it to the
+	// forwarder on the gateway. Empty for one on the gateway, and on every workspace's record.
+	ServiceAddr string `json:"service_addr,omitempty"`
 	// Mirrors are the registry mirrors a runner's fork reaches through its gateway (#939), each
 	// on its own port, where the node's forwarder to it listens; none on every workspace's
 	// record.
@@ -115,9 +119,10 @@ type workspaceNetwork struct {
 	description string
 	// home is the record's Home.
 	home bool
-	// service is the record's Service, and mirrors its Mirrors.
-	service uint16
-	mirrors []workspacenet.Mirror
+	// service is the record's Service, serviceAddr its ServiceAddr, and mirrors its Mirrors.
+	service     uint16
+	serviceAddr netip.Addr
+	mirrors     []workspacenet.Mirror
 }
 
 // parse proves a workspace record names a network billet can make, refusing a field it
@@ -153,6 +158,18 @@ func (r workspaceRecord) parse() (workspaceNetwork, error) {
 		return workspaceNetwork{}, err
 	}
 
+	var serviceAddr netip.Addr
+
+	if r.ServiceAddr != "" {
+		addr, err := netip.ParseAddr(r.ServiceAddr)
+		if err != nil {
+			return workspaceNetwork{}, fmt.Errorf("firecracker: a runner's service address %q does not read: %w",
+				r.ServiceAddr, err)
+		}
+
+		serviceAddr = addr
+	}
+
 	mirrors := make([]workspacenet.Mirror, 0, len(r.Mirrors))
 
 	for _, m := range r.Mirrors {
@@ -175,12 +192,13 @@ func (r workspaceRecord) parse() (workspaceNetwork, error) {
 		description: fmt.Sprintf("%s (%s) behind %s", address, mac, r.Link),
 		home:        r.Home,
 		service:     r.Service,
+		serviceAddr: serviceAddr,
 		mirrors:     mirrors,
 	}
 	n.bindingFor = func(tap string) workspacenet.Binding {
 		return workspacenet.Binding{
 			Guest: tap, Gateway: gateway, Resolver: hostAddr.Addr(), PreviewPorts: previews.PreviewPorts,
-			Home: r.Home, Service: r.Service, Mirrors: slices.Clone(mirrors),
+			Home: r.Home, Service: r.Service, ServiceAddr: serviceAddr, Mirrors: slices.Clone(mirrors),
 		}
 	}
 
@@ -196,14 +214,17 @@ func (r workspaceRecord) parse() (workspaceNetwork, error) {
 			"on %d", r.Service)
 	case len(r.Mirrors) > 0 && !r.Runner:
 		return workspaceNetwork{}, errors.New("firecracker: a workspace's network record names a runner's mirrors")
+	case r.ServiceAddr != "" && (!r.Runner || r.Service == 0):
+		return workspaceNetwork{}, errors.New("firecracker: a network record names a service's address with no " +
+			"runner's service")
 	case r.Service != 0 && workspacenet.ReservedService(r.Service):
 		return workspaceNetwork{}, fmt.Errorf("firecracker: a runner's service on %d is a port its namespace "+
 			"serves itself", r.Service)
 	}
 
-	// A MIRROR THE NAMESPACE COULD NOT CARRY is refused before anything is made of the record:
-	// one on the guest's link, on a port the namespace serves or another's.
-	if len(mirrors) > 0 {
+	// A MIRROR OR A SERVICE'S ADDRESS THE NAMESPACE COULD NOT CARRY is refused before anything is
+	// made of the record: one on the guest's link, on a port the namespace serves or another's.
+	if len(mirrors) > 0 || serviceAddr.IsValid() {
 		if err := n.bindingFor(tapPrefix + "0").Check(); err != nil {
 			return workspaceNetwork{}, fmt.Errorf("firecracker: a runner's mirrors: %w", err)
 		}
