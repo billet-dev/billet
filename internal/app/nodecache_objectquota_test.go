@@ -184,3 +184,43 @@ func TestAnotherDeploymentsQuotaDropsNothing(t *testing.T) {
 
 	holdObjectRefQuotas(t.Context(), struct{}{}, quotaNamespace, now, slog.New(slog.DiscardHandler))
 }
+
+// evictingObjectHolder is an ebs-s3 store an eviction pass runs, saying in what order.
+type evictingObjectHolder struct {
+	*objectQuotaHolder
+
+	calls []string
+}
+
+func (e *evictingObjectHolder) DropBlobKey(ctx context.Context, key string, idleSince time.Time) error {
+	e.calls = append(e.calls, "drop")
+
+	return e.objectQuotaHolder.DropBlobKey(ctx, key, idleSince)
+}
+
+func (e *evictingObjectHolder) Evict(context.Context, time.Duration) error {
+	e.calls = append(e.calls, "evict")
+
+	return nil
+}
+
+// THE EVICTION PASS HOLDS AN EBS-S3 SITE'S REPOSITORIES TO THEIR QUOTAS (#1748), before its age
+// eviction.
+func TestTheEvictionPassHoldsAnObjectStoresQuotas(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	key := goRefKeyOf("acme/api", "a")
+
+	store := &evictingObjectHolder{objectQuotaHolder: &objectQuotaHolder{
+		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30},
+		keys:   []ebss3.BlobKeyUse{{Key: key, Bytes: 4 << 30, LastUsed: now.Add(-9 * time.Hour)}},
+	}}
+
+	evictPass(t.Context(), store, func(context.Context) error { return nil }, make(chan struct{}), quotaNamespace,
+		slog.New(slog.DiscardHandler))
+
+	if want := []string{"drop", "evict"}; !slices.Equal(store.calls, want) {
+		t.Fatalf("the pass ran %v; want %v", store.calls, want)
+	}
+}
