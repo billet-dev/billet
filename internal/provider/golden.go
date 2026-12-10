@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/junioryono/billet/internal/agentauth"
@@ -131,6 +132,15 @@ func (e SnapshotEvidence) Missing() string {
 
 // maxScope bounds a golden's scope.
 const maxScope = 256
+
+// RunnerScopePrefix begins the scope of a golden a tier's runner is forked from (#939): a build
+// of its image alone, which carried nothing of a repository's, so its memory may be every fork's,
+// an untrusted tier's among them (ADR-060). No repository's name, an application's golden's scope,
+// can begin with it, since none holds a colon.
+const RunnerScopePrefix = "runner:"
+
+// RunnerScope reports whether scope is a runner's golden's.
+func RunnerScope(scope string) bool { return strings.HasPrefix(scope, RunnerScopePrefix) }
 
 // CheckScope refuses a scope a node could not compare exactly: empty, longer than
 // 256 bytes, holding anything but printable ASCII, or beginning with a dash or a

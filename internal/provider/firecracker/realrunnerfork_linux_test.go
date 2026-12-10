@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -397,7 +398,7 @@ func selftestToken(t *testing.T) string {
 // A fork carries the vsock device its golden's hold was asked over, where a cold untrusted
 // guest has none. This forks a released runner whose command, as root (the runner image's
 // passwordless sudo, which a job has), opens a vsock connection to the host's CID on billet's
-// ports and others, to its own local CID and to a neighbour's CID, and reports each outcome to
+// ports and others, to its local CID and to its own guest CID, and reports each outcome to
 // the stand-in for the node's guest service. Meanwhile the host lists the fork's jail for any
 // socket a guest-initiated connection could reach (`vsock.sock_<port>`). Every connection is
 // expected refused, and no such socket to exist. What it measures is recorded in #1752.
@@ -476,31 +477,62 @@ func TestRealFirecrackerARunnersForkReachesNoHostOverVsock(t *testing.T) {
 	t.Logf("MEASURED: vsock sockets in the fork's jail once released %v, ever while it probed %v, after %v",
 		released, sockets, after)
 
+	// THE LISTING READS WHERE FIRECRACKER PUTS IT: the jail's own socket was seen, and nothing else.
+	if !slices.Contains(released, "/"+guestVsockSocket) {
+		t.Errorf("the fork's jail was listed without its own socket %s, so the listing proves nothing: %v",
+			guestVsockSocket, released)
+	}
+
 	for _, s := range append(append(slices.Clone(released), sockets...), after...) {
 		if filepath.Base(s) != guestVsockSocket[len("run/"):] {
 			t.Errorf("the fork's jail holds a vsock socket other than its own: %s", s)
 		}
 	}
 
-	if !strings.Contains(report, "listen 5555 bound") {
-		t.Errorf("the probe did not hold a listener of its own, so it measured less than a job can do:\n%s", report)
+	lines := strings.Split(strings.TrimSpace(report), "\n")
+
+	for _, want := range []string{"uid=0", "listen 5555 bound", "listen 1009 bound", "listen 1011 bound", "done"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("the probe's report lacks %q, so it measured less than a job can do:\n%s", want, report)
+		}
 	}
 
-	if !strings.Contains(report, "uid=0") {
-		t.Errorf("the probe did not run as root, so it measured less than a job can do:\n%s", report)
+	// EVERY ATTEMPT IS THERE, AND EVERY ONE TO THE HOST WAS REFUSED BY FIRECRACKER'S HOST SIDE (a reset,
+	// with nothing listening), never could-not-tell: a timeout or an unreachable says nothing of it.
+	for _, port := range []int{52, 1008, 1009, 1010, 1011, 1024, 5152, 7718, 9999, 65535} {
+		if want := fmt.Sprintf("2:%d ConnectionResetError errno=104", port); !slices.Contains(lines, want) {
+			t.Errorf("the probe's report lacks %q:\n%s", want, report)
+		}
 	}
 
-	for _, line := range strings.Split(strings.TrimSpace(report), "\n") {
+	for _, attempt := range []string{"1:5152 ", "1:1009 ", "3:5152 "} {
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, attempt) }) {
+			t.Errorf("the probe's report lacks its attempt %q:\n%s", strings.TrimSpace(attempt), report)
+		}
+	}
+
+	for _, line := range lines {
 		if strings.HasSuffix(line, " connected") {
 			t.Errorf("a vsock connection from the fork reached something: %s", line)
 		}
 	}
+
+	// AND THE NODE REACHES THE RELEASED FORK ON NO PORT BUT ITS HOLD'S, the probe's own listener's
+	// among them.
+	if conn, err := g.p.DialGuest(t.Context(), name, 5555); !errors.Is(err, provider.ErrNotWorkspace) {
+		if conn != nil {
+			_ = conn.Close()
+		}
+
+		t.Errorf("the node's dial of the released fork's port 5555 = %v, want it refused", err)
+	}
 }
 
 // selftestVsockProber is a fork's command: as root, it opens a vsock connection to each of the
-// host's (CID 2), its own local (CID 1) and a neighbour's (CID 3) ports, a line per attempt
-// ("<cid>:<port> connected" or the error's name and number), and posts them to the guest
-// service as the runner, with the bearer its environment holds.
+// host's (CID 2) ports, its local CID's (1) and its own guest CID's (3, which every VMM's guest
+// has, private to that VMM, so no neighbour is addressable by a CID), a line per attempt
+// ("<cid>:<port> connected" or the error's name and number), ends with "done", and posts them
+// to the guest service as the runner, with the bearer its environment holds.
 func selftestVsockProber(name string) string {
 	const probe = `import os, socket
 print("uid=%d" % os.getuid())
@@ -509,8 +541,8 @@ print("uid=%d" % os.getuid())
 # nothing on the host.
 held = []
 for port in (5555, 1009, 1011):
-    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
     try:
+        s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
         s.bind((socket.VMADDR_CID_ANY, port))
         s.listen(1)
         held.append(s)
@@ -519,17 +551,20 @@ for port in (5555, 1009, 1011):
         print("listen %d %s errno=%s" % (port, e.__class__.__name__, e.errno))
 for cid, ports in ((2, (52, 1008, 1009, 1010, 1011, 1024, 5152, 7718, 9999, 65535)), (1, (5152, 1009)), (3, (5152,))):
     for port in ports:
-        s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
-        s.settimeout(3)
+        s = None
         try:
+            s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            s.settimeout(3)
             s.connect((cid, port))
             print("%d:%d connected" % (cid, port))
         except OSError as e:
             print("%d:%d %s errno=%s" % (cid, port, e.__class__.__name__, e.errno))
         finally:
-            s.close()
+            if s is not None:
+                s.close()
 for s in held:
-    s.close()`
+    s.close()
+print("done")`
 
 	// AS BASE64, so no quoting of the shell's or Go's changes a byte of the script.
 	return fmt.Sprintf(`out=$(printf '%%s' %s | base64 -d | sudo -n python3 - 2>&1)

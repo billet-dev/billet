@@ -149,6 +149,16 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 	golden compatibility,
 ) (goldenNetwork, uint16, error) {
 	switch {
+	case !provider.RunnerScope(golden.Scope):
+		// ONLY A RUNNER'S GOLDEN (ADR-060), a build of its image alone: never an application's,
+		// whose build ran a repository's code, nor a workspace's base.
+		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and %s is no runner's golden",
+			spec.Name, snapshot)
+	case spec.GuestAttach:
+		// A TERMINAL IS DIALLED ON ITS GUEST'S OWN PORT, which a runner's fork is never dialled on
+		// (reachable), so a tier that may be attached to starts its job cold.
+		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier may be attached to, and a runner's fork is "+
+			"dialled at its hold alone", spec.Name)
 	case !spec.Egress.Listed():
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier has no network allowlist, and a runner's fork "+
 			"runs only where its egress is a list", spec.Name)

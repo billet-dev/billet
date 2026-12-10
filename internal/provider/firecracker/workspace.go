@@ -801,17 +801,25 @@ const sysctlBinary = "sysctl"
 // unmakeTimeout bounds deleting a pair that failed before its name was on it.
 const unmakeTimeout = 10 * time.Second
 
+// resolverBridge is the bridge whose resolver a namespace's guest's resolver asks: its own
+// trust's, as a cold guest's is (ADR-060), so an untrusted tier's fork never shares the trusted
+// bridge's dnsmasq, its cache or its forwarding budget. A workspace is trusted, and asks the
+// trusted bridge's.
+func (p *Provider) resolverBridge(spec provider.Spec) string { return p.bridgeFor(spec.Trust) }
+
 // attachWorkspaceEgress puts a workspace's list on the host's end of its veth. Its
-// resolver binds to that end's address and asks the trusted bridge's.
+// resolver binds to that end's address and asks its own trust's bridge's (resolverBridge).
 func (p *Provider) attachWorkspaceEgress(ctx context.Context, spec provider.Spec, n workspaceNetwork) error {
 	if p.egress == nil {
 		return fmt.Errorf("firecracker: %s has a network allowlist and this provider has no way to apply one",
 			spec.Name)
 	}
 
-	upstream, err := p.bridgeAddress(p.cfg.Bridge)
+	bridge := p.resolverBridge(spec)
+
+	upstream, err := p.bridgeAddress(bridge)
 	if err != nil {
-		return fmt.Errorf("firecracker: find the resolver on %s for %s: %w", p.cfg.Bridge, spec.Name, err)
+		return fmt.Errorf("firecracker: find the resolver on %s for %s: %w", bridge, spec.Name, err)
 	}
 
 	// MADE BY THIS LAUNCH: its veth was renamed onto its name, which the kernel refuses where

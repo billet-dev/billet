@@ -59,6 +59,18 @@ func echoService(t *testing.T) netip.AddrPort {
 	return netip.MustParseAddrPort(ln.Addr().String())
 }
 
+// publishRunnerGolden publishes a runner's golden (provider.RunnerScopePrefix) whose capture
+// recorded its network, and answers its evidence.
+func publishRunnerGolden(t *testing.T, h *harness) provider.SnapshotEvidence {
+	t.Helper()
+
+	dir := publish(t, h, "gold-1", 0o444)
+
+	return writeCompatibility(t, h, dir, func(c *compatibility) {
+		c.Network, c.Scope = theGoldenNetwork(), provider.RunnerScopePrefix+"selftest"
+	})
+}
+
 // aRunnerForkSpec is a runner's fork that should be restored: a trusted job with a list, a
 // cache endpoint on the golden's gateway at the guest service's port, and one cache.
 func aRunnerForkSpec(t *testing.T, service netip.AddrPort) provider.Spec {
@@ -83,7 +95,7 @@ func TestARunnersForkRunsInANamespaceWithItsForwarder(t *testing.T) {
 	t.Parallel()
 
 	h, w, ns := workspaceHarness(t)
-	want := publishWorkspaceGolden(t, h)
+	want := publishRunnerGolden(t, h)
 	service := echoService(t)
 	h.p.guestService = service
 
@@ -292,7 +304,7 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 			t.Parallel()
 
 			h, _, ns := workspaceHarness(t)
-			want := publishWorkspaceGolden(t, h)
+			want := publishRunnerGolden(t, h)
 			h.p.guestService = echoService(t)
 
 			spec := aRunnerForkSpec(t, h.p.guestService)
@@ -373,7 +385,7 @@ func TestOnlyAForkNeverReleasedMayStartCold(t *testing.T) {
 			t.Parallel()
 
 			h, w, _ := workspaceHarness(t)
-			want := publishWorkspaceGolden(t, h)
+			want := publishRunnerGolden(t, h)
 			h.p.guestService = echoService(t)
 			// LONG ENOUGH FOR THE WRITE, which must land before it, and short enough to end an
 			// answer that never comes.
@@ -440,7 +452,7 @@ func TestARecoveryKeepsARunnersForwarder(t *testing.T) {
 	t.Parallel()
 
 	h, _, ns := workspaceHarness(t)
-	want := publishWorkspaceGolden(t, h)
+	want := publishRunnerGolden(t, h)
 	service := echoService(t)
 	h.p.guestService = service
 
@@ -544,6 +556,13 @@ func TestARunnersForkIsRefusedWhatItCannotUse(t *testing.T) {
 		}, says: "asks for a runner's fork but runs"},
 		"a golden with no network": {golden: func(c *compatibility) { c.Network = nil },
 			says: "records no network"},
+		"an application's golden": {golden: func(c *compatibility) { c.Scope = "acme/widgets" },
+			says: "is no runner's golden"},
+		"a workspace's base golden": {golden: func(c *compatibility) { c.Scope = "base:ubuntu-2404-x64" },
+			says: "is no runner's golden"},
+		"a tier that may be attached to": {change: func(_ *testing.T, _ *harness, s *provider.Spec) {
+			s.GuestAttach = true
+		}, says: "may be attached to"},
 		"an https endpoint": {change: func(_ *testing.T, h *harness, s *provider.Spec) {
 			s.CacheEndpoint = fmt.Sprintf("https://172.31.0.1:%d", h.p.guestService.Port())
 		}, says: "not an http origin with a port"},
@@ -562,7 +581,7 @@ func TestARunnersForkIsRefusedWhatItCannotUse(t *testing.T) {
 
 			dir := publish(t, h, "gold-1", 0o444)
 			want := writeCompatibility(t, h, dir, func(c *compatibility) {
-				c.Network = theGoldenNetwork()
+				c.Network, c.Scope = theGoldenNetwork(), provider.RunnerScopePrefix+"selftest"
 				if tc.golden != nil {
 					tc.golden(c)
 				}
@@ -590,7 +609,7 @@ func TestARunnersForkWithNoCacheHasNoForwarder(t *testing.T) {
 	t.Parallel()
 
 	h, w, ns := workspaceHarness(t)
-	want := publishWorkspaceGolden(t, h)
+	want := publishRunnerGolden(t, h)
 	h.p.guestService = echoService(t)
 
 	spec := aRunnerForkSpec(t, h.p.guestService)
@@ -685,7 +704,7 @@ func TestARunnersForkIsNoWorkspacesOwn(t *testing.T) {
 
 	// AND A WORKSPACE'S LAUNCH NAMING A RUNNER'S FORK'S JAIL IS REFUSED, its record the host's.
 	h, _, _ := workspaceHarness(t)
-	want := publishWorkspaceGolden(t, h)
+	want := publishRunnerGolden(t, h)
 	h.p.guestService = echoService(t)
 
 	spec := aRunnerForkSpec(t, h.p.guestService)
@@ -783,7 +802,7 @@ func TestARestoreRefusalBesideALiveJailSaysNothing(t *testing.T) {
 	t.Parallel()
 
 	h, _, _ := workspaceHarness(t)
-	want := publishWorkspaceGolden(t, h)
+	want := publishRunnerGolden(t, h)
 	h.p.guestService = echoService(t)
 
 	defer jailUnder("firecracker-v0.0.1")(t, h)()
@@ -917,16 +936,28 @@ func TestAForwarderOutlivesARefusedAccept(t *testing.T) {
 	}
 }
 
-// AN UNTRUSTED TIER'S RUNNER IS FORKED (ADR-060), and nothing else untrusted is restored: an
-// untrusted workspace is refused before anything is claimed.
+// AN UNTRUSTED TIER'S RUNNER IS FORKED (ADR-060), beside its jail's own vsock socket, and the node
+// then reaches it at no port but its hold's; an untrusted workspace is refused before anything
+// is claimed. (Admitting every untrusted restore is caught here; a plain untrusted job is held
+// to its refusal by TestARestoreTakesOnlyTrustedJobs.)
 func TestAnUntrustedTiersRunnerIsForked(t *testing.T) {
 	t.Parallel()
 
 	h, _, _ := workspaceHarness(t)
-	want := publishWorkspaceGolden(t, h)
+	want := publishRunnerGolden(t, h)
 	h.p.guestService = echoService(t)
 	h.p.cfg.UntrustedBridge = "bru0"
 	answerVMMVersion(h, "Firecracker v1.16.2\n")
+
+	// THE JAIL'S OWN SOCKET, which a real VMM makes and a fake does not: no listener's.
+	h.hold.mu.Lock()
+	h.hold.whileProving = func(instance string) {
+		own := filepath.Join(h.p.jailFor(instance).root(), guestVsockSocket)
+		if err := os.WriteFile(own, nil, 0o600); err != nil {
+			t.Errorf("plant the jail's own socket: %v", err)
+		}
+	}
+	h.hold.mu.Unlock()
 
 	spec := aRunnerForkSpec(t, h.p.guestService)
 	spec.Trust = provider.TrustUntrusted
@@ -938,6 +969,27 @@ func TestAnUntrustedTiersRunnerIsForked(t *testing.T) {
 	res, err := resourcesOf(h.p.jailFor(theInstance))
 	if err != nil || res.Workspace == nil || !res.Workspace.Runner || !res.Released {
 		t.Fatalf("the untrusted fork was recorded %+v (%v), want a released runner's fork", res.Workspace, err)
+	}
+
+	// ITS DNS GOES TO THE UNTRUSTED BRIDGE'S RESOLVER, a trusted spec's to the trusted bridge's.
+	if got := h.p.resolverBridge(spec); got != "bru0" {
+		t.Errorf("an untrusted fork's resolver is %q's, want the untrusted bridge bru0's", got)
+	}
+
+	trusted := spec
+	trusted.Trust = provider.TrustTrusted
+
+	if got := h.p.resolverBridge(trusted); got != h.p.cfg.Bridge {
+		t.Errorf("a trusted fork's resolver is %q's, want the trusted bridge %q's", got, h.p.cfg.Bridge)
+	}
+
+	// THROUGH THE DIAL'S OWN CALLER, not the rule alone.
+	if conn, err := h.p.DialGuest(t.Context(), theInstance, 7022); !errors.Is(err, provider.ErrNotWorkspace) {
+		if conn != nil {
+			_ = conn.Close()
+		}
+
+		t.Errorf("the node's dial of the released untrusted fork's port 7022 = %v, want it refused", err)
 	}
 
 	other, _, _ := workspaceHarness(t)
@@ -975,7 +1027,7 @@ func TestAnUntrustedForkNeedsAMeasuredFirecracker(t *testing.T) {
 			t.Parallel()
 
 			h, _, _ := workspaceHarness(t)
-			want := publishWorkspaceGolden(t, h)
+			want := publishRunnerGolden(t, h)
 			h.p.guestService = echoService(t)
 			h.p.cfg.UntrustedBridge = "bru0"
 			answerVMMVersion(h, tc.version)
@@ -1072,13 +1124,58 @@ func TestARunnersForkIsDialledAtItsHoldAlone(t *testing.T) {
 	}
 
 	for _, port := range []int{1008, 1009, 1011, 5555} {
-		if err := reachable(runner, port); err == nil {
-			t.Errorf("a released runner's fork is reached on port %d", port)
+		if err := reachable(runner, port); !errors.Is(err, provider.ErrNotWorkspace) {
+			t.Errorf("a released runner's fork on port %d = %v, want it refused as no workspace's", port, err)
 		}
 
 		if err := reachable(workspace, port); err != nil {
 			t.Errorf("a released workspace's fork is refused port %d: %v", port, err)
 		}
+	}
+}
+
+// AN APPLICATION'S BUILD IS NEVER PUBLISHED AS A RUNNER'S GOLDEN (ADR-060), refused before anything
+// of the build is asked: its build ran a repository's code and held its token, and a runner's
+// golden's memory is every fork's.
+func TestAnApplicationsBuildIsNeverARunnersGolden(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	_, err := h.p.CaptureApplication(t.Context(), theInstance, "gold-1", provider.RunnerScopePrefix+"selftest",
+		theApplication(), nil)
+	if err == nil || !strings.Contains(err.Error(), "never published as a runner's golden") {
+		t.Fatalf("CaptureApplication under a runner's scope = %v, want it refused", err)
+	}
+
+	if !provider.RunnerScope(provider.RunnerScopePrefix+"x") || provider.RunnerScope("acme/widgets") ||
+		provider.RunnerScope("base:ubuntu-2404-x64") {
+		t.Error("RunnerScope does not tell a runner's scope from a repository's or a base's")
+	}
+}
+
+// A JAIL WHOSE VSOCK'S DIRECTORY CANNOT BE LISTED IS REFUSED, could-not-tell never taken for no
+// listener; one holding only the jail's own socket is not.
+func TestAnUnlistedVsockDirectoryIsRefused(t *testing.T) {
+	t.Parallel()
+
+	j := jail{base: t.TempDir(), execName: "firecracker", id: theInstance}
+
+	if err := refuseVsockListeners(j); err == nil || !strings.Contains(err.Error(), "could not be told") {
+		t.Errorf("a jail with no run directory = %v, want it refused as could-not-tell", err)
+	}
+
+	run := filepath.Dir(filepath.Join(j.root(), guestVsockSocket))
+	if err := os.MkdirAll(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(j.root(), guestVsockSocket), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := refuseVsockListeners(j); err != nil {
+		t.Errorf("a jail holding only its own socket = %v, want it let be", err)
 	}
 }
 
@@ -1088,7 +1185,7 @@ func TestARunnersForkBesideAVsockListenerIsNeverReleased(t *testing.T) {
 	t.Parallel()
 
 	h, _, _ := workspaceHarness(t)
-	want := publishWorkspaceGolden(t, h)
+	want := publishRunnerGolden(t, h)
 	h.p.guestService = echoService(t)
 
 	// PLANTED WHILE THE FORK PROVES ITSELF, after its jail and VMM are there and before its release.
