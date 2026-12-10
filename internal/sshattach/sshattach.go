@@ -619,7 +619,12 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn, source string) {
 	}
 
 	sconn, channels, requests, err := ssh.NewServerConn(conn, s.sshConfig(ctx, conn))
-	s.endHandshake(source)
+
+	// THE HANDSHAKE'S SLOT IS KEPT BY A CONNECTION THAT IS NEVER SERVED, through the refusal it
+	// is held open for (refuseConnection), so the bounds on handshakes, from one source and in
+	// all, bound those too: given back only once it closes, or once it is served.
+	endHandshake := sync.OnceFunc(func() { s.endHandshake(source) })
+	defer endHandshake()
 
 	why := s.takeRefusal(remote)
 
@@ -665,8 +670,8 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn, source string) {
 		node: ext[extNode], tier: ext[extTier], remote: remote, session: newSessionID()}
 
 	if !IsLease(id.lease) || id.login == "" || id.key == "" || id.lease != sconn.User() {
-		s.cfg.Log.Error("an SSH connection authenticated without the identity its key was admitted with; closed",
-			"remote", remote)
+		s.cfg.Log.Error("an SSH connection authenticated without the identity its key was admitted with; "+
+			"refused and closed", "remote", remote)
 		s.refuseConnection(conn, sconn, channels, &wg, rejections, ssh.Prohibited, "this connection is closing")
 
 		return
@@ -681,6 +686,8 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn, source string) {
 		return
 	}
 	defer s.release()
+
+	endHandshake()
 
 	s.serveChannels(ctx, conn, id, channels, rejections, &wg)
 }
@@ -737,7 +744,9 @@ func (w *owedWriter[T]) close() { close(w.owed) }
 // close arrived could wait for good, its channel registered after the library had dropped every
 // channel the connection held (v0.57.0's mux.openChannel; a gateway test hung CI's job on it,
 // run 48435699864, 2026-12-10). A client that opens its session at once hears the refusal; one
-// that never does is closed at the bound, as a connection that is only ever refused.
+// that never does is closed at the bound, as a connection that is only ever refused. It holds
+// its handshake's slot all the while (serveConn), so no client holds more of them than it could
+// hold handshakes.
 func (s *Server) refuseConnection(conn net.Conn, sconn *ssh.ServerConn, channels <-chan ssh.NewChannel,
 	wg *sync.WaitGroup, rejections *owedWriter[rejection], reason ssh.RejectionReason, message string,
 ) {
