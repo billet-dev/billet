@@ -86,10 +86,11 @@ func (p *Policy) WithDeny(prefixes []netip.Prefix) (*Policy, error) {
 // guest too (#1454): an application's golden build, whose guest is on its node's bridge and not
 // in a namespace of its own, since its forks are restored with its address. deny is the
 // operator's deny list, which may be empty: the internal ranges, the host's own networks and
-// the node's own public addresses are refused whatever it holds.
+// the node's own public addresses are refused whatever it holds. A public policy may be refusing
+// (a build at level full), never a session's hosts.
 func (p *Policy) Refusing(deny []netip.Prefix) (*Policy, error) {
-	if p.IsPublic() || p.IsHosts() {
-		return nil, errors.New("egress: only a list is refused as a workspace is on a bridge guest")
+	if p.IsHosts() {
+		return nil, errors.New("egress: a session's hosts are refused as a workspace's only on its own veth")
 	}
 
 	q, err := p.WithDeny(deny)

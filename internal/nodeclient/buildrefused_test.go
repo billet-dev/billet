@@ -109,3 +109,35 @@ func TestAnApplicationNamingRegistriesIsRefusedBelowItsWire(t *testing.T) {
 		t.Errorf("at the wire: answered %+v (%s), want the runtime asked", res.Workspace, res.Error)
 	}
 }
+
+// AN APPLICATION NAMING ITS BUILD'S OWN LEVEL IS REFUSED ON A WIRE BELOW THE ONE THAT CARRIES IT
+// (#1454): a plane below it never sends one, so its build is answered not attempted and its runtime
+// is never asked.
+func TestAnApplicationNamingItsLevelIsRefusedBelowItsWire(t *testing.T) {
+	t.Parallel()
+
+	spec, err := goldenspec.Parse([]byte("version: 1\ncompose: {files: [compose.yaml], project: app}\n" +
+		"build:\n  level: full\nservices:\n  db: {class: warm, health: compose}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := spec.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := nodeapi.Command{ID: "g3", Kind: nodeapi.CommandGoldenBuild, Workspace: &nodeapi.WorkspaceCommand{
+		Compute: strings.Repeat("b", 32), Application: &nodeapi.GoldenApplication{Declaration: string(raw)},
+	}}
+
+	res := execute(t.Context(), &unfitBuildCompute{}, cmd, false, nodeapi.VersionBuildLevel-1)
+	if res.OK || res.Workspace == nil || !res.Workspace.NotAttempted ||
+		!strings.Contains(res.Error, fmt.Sprintf("needs protocol %d", nodeapi.VersionBuildLevel)) {
+		t.Errorf("below the wire: answered %+v (%s), want not attempted", res.Workspace, res.Error)
+	}
+
+	if res := execute(t.Context(), &unfitBuildCompute{}, cmd, false, nodeapi.VersionBuildLevel); !res.OK {
+		t.Errorf("at the wire: answered %+v (%s), want the runtime asked", res.Workspace, res.Error)
+	}
+}

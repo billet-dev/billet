@@ -99,3 +99,57 @@ func TestANodeStillLearningItsOwnAddressAttemptsNoApplicationsBuild(t *testing.T
 		}
 	}
 }
+
+// levelDeclaration is a declaration whose build is buildLines, given as written.
+func levelDeclaration(t *testing.T, buildLines string) string {
+	t.Helper()
+
+	spec, err := goldenspec.Parse([]byte("version: 1\ncompose: {files: [compose.yaml], project: web}\n" +
+		"build:\n" + buildLines + "services:\n  db: {class: warm, health: compose}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	enc, err := spec.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(enc)
+}
+
+// A BUILD REACHES AS FAR AS ITS OWN LEVEL SAYS, AND IS REFUSED WHAT A WORKSPACE IS AT EACH (#1454):
+// full is every public destination, none GitHub's runner endpoints alone, and a limited build adding
+// the package managers' hosts reaches those its plane checked, never this billet's own, and is built
+// on nothing less.
+func TestABuildReachesAsFarAsItsOwnLevelSays(t *testing.T) {
+	t.Parallel()
+
+	full, _, err := buildOf(provider.GoldenApplication{Declaration: levelDeclaration(t, "  level: full\n")}, nil, nil)
+	if err != nil || !full.IsPublic() || !full.Refuses() || !full.AllowsName("anything.example") {
+		t.Errorf("a full build's policy is public %t, refusing %t (%v), want both", full != nil && full.IsPublic(),
+			full != nil && full.Refuses(), err)
+	}
+
+	none, _, err := buildOf(provider.GoldenApplication{Declaration: levelDeclaration(t, "  level: none\n")}, nil, nil)
+	if err != nil || none.IsPublic() || !none.Refuses() || none.AllowsName("registry.npmjs.org") ||
+		!none.AllowsName("github.com") {
+		t.Errorf("a build at none reaches npm %t, GitHub %t (%v), want GitHub's endpoints alone",
+			none != nil && none.AllowsName("registry.npmjs.org"), none != nil && none.AllowsName("github.com"), err)
+	}
+
+	limited := provider.GoldenApplication{Declaration: levelDeclaration(t, "  level: limited\n  egress: [mirror.example]\n")}
+
+	checked := []string{"mirror.example", "pypi.org"}
+
+	policy, _, err := buildOf(limited, checked, nil)
+	if err != nil || !policy.Refuses() || !policy.AllowsName("pypi.org") || policy.AllowsName("registry.npmjs.org") {
+		t.Errorf("a limited build adding the package managers reaches pypi %t, npm %t (%v), want what its plane "+
+			"checked alone", policy != nil && policy.AllowsName("pypi.org"),
+			policy != nil && policy.AllowsName("registry.npmjs.org"), err)
+	}
+
+	if _, _, err := buildOf(limited, nil, nil); err == nil || !strings.Contains(err.Error(), "sent none of the hosts") {
+		t.Errorf("a build adding the package managers with no hosts sent: buildOf = %v, want it refused", err)
+	}
+}

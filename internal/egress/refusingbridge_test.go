@@ -12,9 +12,11 @@ import (
 	"github.com/junioryono/billet/internal/workspacenet"
 )
 
-// refusedBridgeNets is the networks a bridge guest's chain refuses whatever its list: the rule
+// refusedBridgeNets is the networks the bridge guest guestKey's chain refuses whatever its list: the rule
 // naming the internal ranges, as refusedNets reads a workspace's.
-func refusedBridgeNets(script, key string) []string {
+func refusedBridgeNets(script string) []string {
+	key := guestKey
+
 	for line := range strings.SplitSeq(script, "\n") {
 		if nets, ok := strings.CutPrefix(strings.TrimSpace(line), "add rule bridge billet_egress job_"+key+" ip daddr { "); ok {
 			body, tail, cut := strings.Cut(nets, " }")
@@ -98,7 +100,7 @@ func TestARefusingBridgeGuestIsRefusedWhatAWorkspaceIs(t *testing.T) {
 
 	script := scriptWith(t, f, "add chain bridge billet_egress job_"+guestKey)
 
-	refused := refusedBridgeNets(script, guestKey)
+	refused := refusedBridgeNets(script)
 	for _, want := range []string{"10.0.0.0/8", "45.12.7.128/26", "198.51.100.0/24", "203.0.113.7/32"} {
 		if !slices.Contains(refused, want) {
 			t.Errorf("a refusing build is refused %v, want %s among them:\n%s", refused, want, script)
@@ -158,7 +160,7 @@ func TestARefusingBuildWithNoDenyListIsStillRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refused := refusedBridgeNets(scriptWith(t, f, "add chain bridge billet_egress job_"+guestKey), guestKey)
+	refused := refusedBridgeNets(scriptWith(t, f, "add chain bridge billet_egress job_"+guestKey))
 	if !slices.Contains(refused, "45.12.7.128/26") {
 		t.Errorf("a refusing build with no deny list is refused %v, want the host's network among them", refused)
 	}
@@ -241,21 +243,26 @@ func TestARunningRefusingBuildIsRefusedAJoinedNetworkAtTheNextSweep(t *testing.T
 		t.Fatal("a sweep after the host joined a network wrote nothing")
 	}
 
-	if refused := refusedBridgeNets(scripts[len(scripts)-1], guestKey); !slices.Contains(refused, "45.12.9.0/28") ||
+	if refused := refusedBridgeNets(scripts[len(scripts)-1]); !slices.Contains(refused, "45.12.9.0/28") ||
 		!slices.Contains(refused, "45.12.7.128/26") {
 		t.Errorf("after the host joined a network a running build is refused %v, want both of its networks", refused)
 	}
 }
 
-// ONLY A LIST IS REFUSED AS A WORKSPACE IS ON A BRIDGE (#1454): a public policy or a session's hosts
-// asking it is refused, since neither is a bridge guest's.
-func TestOnlyAListIsRefusing(t *testing.T) {
+// A LIST OR A FULL BUILD IS REFUSED AS A WORKSPACE IS ON A BRIDGE (#1454): a session's hosts, which
+// are a browser session's on its own veth, and an open policy, which judges nothing, asking it are
+// refused.
+func TestOnlyAListOrAPublicPolicyIsRefusing(t *testing.T) {
 	t.Parallel()
 
-	for name, p := range map[string]*Policy{"public": Public(), "hosts": mustHosts(t, "example.com")} {
-		if _, err := p.Refusing(nil); err == nil {
-			t.Errorf("a %s policy was made refusing", name)
+	for name, p := range map[string]*Policy{"a list": listed(t, "example.com"), "public": Public()} {
+		if q, err := p.Refusing(nil); err != nil || !q.Refuses() {
+			t.Errorf("%s was not made refusing: %v", name, err)
 		}
+	}
+
+	if _, err := mustHosts(t, "example.com").Refusing(nil); err == nil {
+		t.Error("a session's hosts were made refusing")
 	}
 
 	if _, err := Observe().Refusing(nil); err == nil {
@@ -287,6 +294,14 @@ func TestARefusingRecordIsReadStrictly(t *testing.T) {
 		t.Fatalf("a refusing build's record was refused: %v", err)
 	}
 
+	// A FULL BUILD'S, public and refusing on a bridge (#1454).
+	full := good
+	full.Public, full.Allow = true, nil
+
+	if _, err := parseRecord(encode(full), guestKey); err != nil {
+		t.Fatalf("a refusing full build's record was refused: %v", err)
+	}
+
 	const notOne = "refuses as a workspace is and is not"
 
 	for name, c := range map[string]struct {
@@ -298,7 +313,9 @@ func TestARefusingRecordIsReadStrictly(t *testing.T) {
 		"schema 5, not refusing": {func(f *attachmentFile) { f.Refuses = false }, "is schema 5, refuses false"},
 		"refusing, unlisted":     {func(f *attachmentFile) { f.Listed, f.Allow = false, nil }, notOne},
 		"refusing, routed":       {func(f *attachmentFile) { f.Kind = Routed }, notOne},
-		"refusing, public":       {func(f *attachmentFile) { f.Public, f.Allow = true, nil }, notOne},
+		"public on a bridge, not refusing": {func(f *attachmentFile) {
+			f.Schema, f.Refuses, f.Public, f.Allow, f.Deny = publicSchema, false, true, nil, nil
+		}, "is public and names a list, is not listed, or is not a workspace's"},
 		"deny, not refusing": {func(f *attachmentFile) { f.Schema, f.Refuses = publicSchema, false },
 			"names a deny list and is not"},
 	} {
@@ -389,5 +406,68 @@ func TestARefusingBuildIsClosedOrLeftWhileTheHostsRoutesCannotBeRead(t *testing.
 					strings.Join(after, "\n"))
 			}
 		})
+	}
+}
+
+// A FULL BUILD IS EVERY PUBLIC DESTINATION, REFUSED WHAT A WORKSPACE IS (#1454): its bridge chain
+// refuses the internal ranges, its host's networks, its node's own address and the deny list ahead
+// of every public range, its record reads back public and refusing, and a public policy that does
+// not refuse is still never a bridge guest's.
+func TestAFullBuildIsEveryPublicDestinationRefusedWhatAWorkspaceIs(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := aHost(t, f)
+	h.locals = func() ([]netip.Prefix, error) { return []netip.Prefix{netip.MustParsePrefix("45.12.7.130/26")}, nil }
+	h.own = heldOwn(t, "203.0.113.7")
+	h.Prepare(t.Context())
+
+	policy, err := Public().Refusing([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.Attach(t.Context(), aGuest(), policy); err != nil {
+		t.Fatal(err)
+	}
+
+	script := scriptWith(t, f, "add chain bridge billet_egress job_"+guestKey)
+
+	refused := refusedBridgeNets(script)
+	for _, want := range []string{"10.0.0.0/8", "45.12.7.128/26", "198.51.100.0/24", "203.0.113.7/32"} {
+		if !slices.Contains(refused, want) {
+			t.Errorf("a full build is refused %v, want %s among them:\n%s", refused, want, script)
+		}
+	}
+
+	whole := strings.Index(script, "ip daddr { "+strings.Join(refused, ", ")+" } goto deny_"+guestKey)
+	public := strings.Index(script, "ip daddr @cidr_"+guestKey+" accept")
+
+	if whole < 0 || public < 0 || whole > public {
+		t.Errorf("the refusal does not come before every public range:\n%s", script)
+	}
+
+	file, err := h.readFile(guestKey)
+	if err != nil || !file.Public || !file.Refuses || file.Schema != refusingSchema {
+		t.Fatalf("the full build's record is %+v (%v), want public and refusing, schema %d", file, err,
+			refusingSchema)
+	}
+
+	back, err := policyOf(file)
+	if err != nil || !back.Same(policy) || !back.IsPublic() || !back.Refuses() {
+		t.Errorf("the record reads back as %+v (%v), want the full build's refusing policy", back, err)
+	}
+
+	other := newFakeNft()
+	g := preparedHost(t, other)
+
+	if err := g.Attach(t.Context(), aGuest(), Public()); err == nil ||
+		!strings.Contains(err.Error(), "only a workspace's egress, or a refused build's") {
+		t.Errorf("a public policy that does not refuse attached to a bridge guest = %v, want refused", err)
+	}
+
+	// REFUSED BEFORE ITS RECORD IS WRITTEN, which install's own refusal would not be.
+	if _, err := g.readFile(guestKey); err == nil {
+		t.Error("a public bridge guest that does not refuse was recorded")
 	}
 }

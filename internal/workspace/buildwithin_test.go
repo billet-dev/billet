@@ -44,7 +44,7 @@ func TestABuildsRegistriesAreHeldToTheCeiling(t *testing.T) {
 		"a registry that is none under none":         {nil, []config.Registry{"mcr"}, none, `"mcr", which is no registry`},
 		"no registries under a list":                 {[]string{"registry-1.docker.io"}, nil, wildcard, ""},
 	} {
-		err := BuildWithin(c.egress, c.registries, c.ceiling)
+		err := BuildWithin(c.egress, c.registries, "", false, c.ceiling)
 
 		switch {
 		case c.want == "" && err != nil:
@@ -62,13 +62,13 @@ func TestARefusalOffersThePackageManagersOnlyWhereTheyCover(t *testing.T) {
 
 	other := Network{Allow: []string{"other.example"}}
 
-	err := BuildWithin(nil, []config.Registry{config.RegistryECRPublic}, other)
+	err := BuildWithin(nil, []config.Registry{config.RegistryECRPublic}, "", false, other)
 	if err == nil || err.Error() != "build.registries' ecr-public reaches public.ecr.aws, which "+
 		"server.workspaces.network.egress does not: allow it" {
 		t.Errorf("ECR Public refused: %v", err)
 	}
 
-	err = BuildWithin(nil, []config.Registry{config.RegistryGHCR}, other)
+	err = BuildWithin(nil, []config.Registry{config.RegistryGHCR}, "", false, other)
 	if err == nil || err.Error() != "build.registries' ghcr reaches ghcr.io, which server.workspaces.network.egress "+
 		"does not: allow it, or turn on its package_managers" {
 		t.Errorf("GHCR refused: %v", err)
@@ -80,7 +80,7 @@ func TestARefusalOffersThePackageManagersOnlyWhereTheyCover(t *testing.T) {
 func TestThePackageManagersCoverIsALimitedCeilings(t *testing.T) {
 	t.Parallel()
 
-	err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub},
+	err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, "", false,
 		Network{Level: config.EgressNone, PackageManagers: true})
 	if err == nil || !strings.Contains(err.Error(), "level none reaches no registry") {
 		t.Fatalf("BuildWithin = %v, want docker hub refused under none", err)
@@ -95,13 +95,53 @@ func TestADenyListLeavesThePackageManagersCover(t *testing.T) {
 
 	packages := Network{Level: config.EgressLimited, PackageManagers: true, Allow: []string{}}
 
-	if err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, packages); err != nil {
+	if err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, "", false, packages); err != nil {
 		t.Fatalf("BuildWithin = %v, want docker hub covered by the package managers' hosts", err)
 	}
 
-	err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, Network{Allow: []string{"other.example"}})
+	err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, "", false, Network{Allow: []string{"other.example"}})
 	if err == nil || err.Error() != "build.registries' docker-hub reaches registry-1.docker.io, which "+
 		"server.workspaces.network.egress does not: allow it, or turn on its package_managers" {
 		t.Errorf("no package managers: BuildWithin = %v, want docker hub refused offering them", err)
+	}
+}
+
+// A BUILD'S OWN LEVEL IS HELD TO THE CEILING AS A WORKSPACE'S IS (#1454): full only under a full
+// ceiling, the package managers' hosts only where the ceiling adds them or is full, and none or a
+// list within any ceiling that allows it.
+func TestABuildsLevelIsHeldToTheCeiling(t *testing.T) {
+	t.Parallel()
+
+	limited := Network{Level: config.EgressLimited, Allow: []string{"mirror.example"}}
+	packages := Network{Level: config.EgressLimited, PackageManagers: true, Allow: []string{"mirror.example"}}
+	full := Network{Level: config.EgressFull}
+
+	for name, c := range map[string]struct {
+		level    config.EgressLevel
+		packages bool
+		ceiling  Network
+		want     string
+	}{
+		"full under limited":             {config.EgressFull, false, limited, "level full reaches further"},
+		"full under full":                {config.EgressFull, false, full, ""},
+		"packages under a list":          {config.EgressLimited, true, limited, "package_managers adds"},
+		"packages under packages":        {config.EgressLimited, true, packages, ""},
+		"packages under full":            {config.EgressLimited, true, full, ""},
+		"none under limited":             {config.EgressNone, false, limited, ""},
+		"limited, no packages, its list": {config.EgressLimited, false, limited, ""},
+	} {
+		var egress []string
+		if c.level == config.EgressLimited {
+			egress = []string{"mirror.example"}
+		}
+
+		err := BuildWithin(egress, nil, c.level, c.packages, c.ceiling)
+
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: BuildWithin = %v, want it within", name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: BuildWithin = %v, want refused saying %q", name, err, c.want)
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/goldenspec"
 )
 
 // A BUILD'S DENY LIST IS ONE ITS NODE CAN REFUSE (#1454): masked IPv4 networks, each spelled as
@@ -47,5 +48,59 @@ func TestABuildsDenyListIsHeldToWhatItsNodeRefuses(t *testing.T) {
 		if name != "too many" && strings.Contains(err.Error(), deny[0]) {
 			t.Errorf("%s: the refusal quotes the entry: %v", name, err)
 		}
+	}
+}
+
+// levelApplication is agApplication whose build is buildLines.
+func levelApplication(t *testing.T, buildLines string) GoldenApplication {
+	t.Helper()
+
+	spec, err := goldenspec.Parse([]byte("version: 1\ncompose: {files: [compose.yaml], project: app}\n" +
+		"build:\n" + buildLines + "services:\n  db: {class: warm, health: compose}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := spec.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a := agApplication(t)
+	a.Declaration = string(raw)
+
+	return a
+}
+
+// A BUILD NAMING ITS OWN LEVEL OR THE PACKAGE MANAGERS' HOSTS IS SENT ONLY AT THE WIRE THAT READS THEM
+// (#1454), whichever it names; and its launch may carry the package managers' hosts its plane checked,
+// as a build naming registries carries theirs, while one naming neither carries none.
+func TestABuildNamingItsLevelIsSentAtItsWire(t *testing.T) {
+	t.Parallel()
+
+	for lines, want := range map[string]int{
+		"  level: full\n": VersionBuildLevel,
+		"  level: none\n": VersionBuildLevel,
+		"  level: limited\n  package_managers: false\n":          VersionBuildLevel,
+		"  package_managers: true\n  egress: [mirror.example]\n": VersionBuildLevel,
+		"  egress: [mirror.example]\n":                           VersionApplicationStarts,
+	} {
+		if got := levelApplication(t, lines).Wire(); got != want {
+			t.Errorf("%q: Wire = %d, want %d", lines, got, want)
+		}
+	}
+
+	packages := levelApplication(t, "  level: limited\n  egress: [mirror.example]\n")
+	packages.BuildHosts = []string{"mirror.example", "pypi.org", "registry.npmjs.org"}
+
+	if err := packages.Check(); err != nil {
+		t.Errorf("a build adding the package managers carrying their hosts = %v", err)
+	}
+
+	plain := levelApplication(t, "  egress: [mirror.example]\n")
+	plain.BuildHosts = []string{"mirror.example", "pypi.org"}
+
+	if err := plain.Check(); err == nil || !strings.Contains(err.Error(), "no package managers' hosts") {
+		t.Errorf("a build naming neither registries nor the package managers carrying hosts = %v, want refused", err)
 	}
 }

@@ -256,7 +256,7 @@ func TestAPublicPolicyIsAWorkspacesAlone(t *testing.T) {
 	h := preparedHost(t, f)
 
 	err := h.Attach(t.Context(), aGuest(), Public())
-	if err == nil || !strings.Contains(err.Error(), "only a workspace's egress is every public destination") {
+	if err == nil || !strings.Contains(err.Error(), "only a workspace's egress, or a refused build's, is every") {
 		t.Fatalf("a bridge guest given a public policy = %v, want refused", err)
 	}
 
@@ -598,7 +598,7 @@ func TestEveryInstallRefusesAPublicBridgeGuest(t *testing.T) {
 	a := &attached{Attachment: aGuest(), listed: true, policy: Public(), fwd: &forwarder{}}
 
 	if err := h.install(t.Context(), a, a.binding(hostNets{})); err == nil ||
-		!strings.Contains(err.Error(), "only a workspace's egress is every public destination") {
+		!strings.Contains(err.Error(), "only a workspace's egress, or a refused build's, is every") {
 		t.Errorf("an install of a public bridge guest answered %v, want refused", err)
 	}
 }

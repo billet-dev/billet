@@ -104,6 +104,12 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its host's node process "+
 				"speaks wire %d, below the %d that refuses a build its host's networks and the deny list",
 				target.Wire, nodeapi.VersionBuildRefusal))
+		case spec.Build.NamesLevel() && target.Wire < nodeapi.VersionBuildLevel:
+			// A NODE BELOW IT WOULD REFUSE THE DECLARATION UNREAD (#1454), its build's level a field it
+			// does not know.
+			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its declaration names "+
+				"build.level or build.package_managers, and its host's node process speaks wire %d, below the %d "+
+				"that reads them", target.Wire, nodeapi.VersionBuildLevel))
 		}
 	}
 
@@ -111,7 +117,11 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 	// compiles these rather than its own billet's (#1513); and only to a process at the wire
 	// that reads them, whichever process the command reaches.
 	app := applicationOf(g)
-	if len(spec.Build.Registries) > 0 {
+
+	// AND THE PACKAGE MANAGERS' HOSTS WHERE IT ADDS THEM (#1454), carried as the registries' are; a full
+	// build's reach is every public destination, which no list says.
+	if (len(spec.Build.Registries) > 0 || spec.Build.PackageManagers) &&
+		spec.Build.Level.Effective() != config.EgressFull {
 		app.BuildHosts = spec.Build.Hosts()
 	}
 
@@ -143,7 +153,8 @@ func buildEgressWithin(cfg *config.WorkspacesConfig, g workspace.Golden) (golden
 		return goldenspec.Spec{}, err
 	}
 
-	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, configured); err != nil {
+	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, spec.Build.Level,
+		spec.Build.PackageManagers, configured); err != nil {
 		return goldenspec.Spec{}, fmt.Errorf("its build.egress is no longer within server.workspaces.network: %w", err)
 	}
 

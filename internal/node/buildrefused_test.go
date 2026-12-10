@@ -170,7 +170,7 @@ func TestABuildsPolicyReachesTheRegistriesHostsItsPlaneChecked(t *testing.T) {
 	}
 
 	if _, _, err := buildOf(provider.GoldenApplication{Declaration: named}, nil, nil); err == nil ||
-		!strings.Contains(err.Error(), "sent none of their hosts it checked") {
+		!strings.Contains(err.Error(), "sent none of the hosts it checked") {
 		t.Errorf("registries named and no hosts sent: buildOf = %v, want it refused", err)
 	}
 
@@ -233,7 +233,7 @@ func TestAGoldenBuildIsLaunchedOnTheReachItsCommandCarries(t *testing.T) {
 
 	res = r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, none, false)
 	if res.OK || res.Workspace == nil || !res.Workspace.NothingStarted || len(host.fakeProvider.launched) != 0 ||
-		!strings.Contains(res.Error, "sent none of their hosts it checked") {
+		!strings.Contains(res.Error, "sent none of the hosts it checked") {
 		t.Errorf("a build carrying no reach = %+v (%s), %d starts", res.Workspace, res.Error,
 			len(host.fakeProvider.launched))
 	}

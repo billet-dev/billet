@@ -99,6 +99,12 @@ const RegistriesGoldenWireVersion = 88
 // denies, so its plane would only ever fail it there.
 const RefusedGoldenWireVersion = 111
 
+// LevelGoldenWireVersion is the oldest wire a golden build whose declaration names its build's
+// own level or package managers' hosts is placed on (nodeapi.VersionBuildLevel, #1454, mirrored
+// and held equal by the same test): an older node refuses the declaration unread, so its build
+// would only ever fail there.
+const LevelGoldenWireVersion = 112
+
 // BaseWorkspaceWireVersion is the oldest node wire a workspace created from the deployment's
 // base golden is placed on (#1588): its launch asks its guest to run its repository's setup,
 // which an older host would drop unread. It is nodeapi.VersionWorkspaceSetup, which this

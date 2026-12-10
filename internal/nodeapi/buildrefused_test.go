@@ -175,7 +175,7 @@ func TestAnApplicationsWireIsTheOneThatReadsIt(t *testing.T) {
 		"none named":         {plain, VersionApplicationStarts},
 		"registries named":   {named, VersionBuildRegistries},
 		"carrying a reach":   {carrying, VersionBuildRegistries},
-		"one that is unread": {unread, VersionBuildRegistries},
+		"one that is unread": {unread, VersionBuildLevel},
 	} {
 		if got := c.app.Wire(); got != c.want {
 			t.Errorf("%s: Wire = %d, want %d", name, got, c.want)
