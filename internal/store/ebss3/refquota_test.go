@@ -312,6 +312,34 @@ func TestANameThatCouldNotBeReadFailsTheListing(t *testing.T) {
 	}
 }
 
+// A NAME PAST ITS BOUND IS NO NAME, and stops no pass: it names nothing of its directory.
+func TestANamePastItsBoundIsNoName(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	store, bulk := archiveStore(&now)
+
+	ref := blobRef(storecontract.BlobTableCAS, 'a')
+	for _, key := range []string{"named", "huge"} {
+		if err := store.PutBlob(t.Context(), key, ref, strings.NewReader("x"), 1); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := store.RecordBlobUse(t.Context(), key, "job", []storecontract.BlobRef{ref}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	huge := strings.Repeat("x", maxBlobName+1)
+	if err := bulk.PutStream(t.Context(), store.blobNameObject("huge"), strings.NewReader(huge), int64(len(huge)),
+		false); err != nil {
+		t.Fatal(err)
+	}
+
+	keys, unnamed, err := store.BlobKeys(t.Context())
+	if err != nil || unnamed != 1 || len(keys) != 1 || keys[0].Key != "named" {
+		t.Fatalf("BlobKeys = %+v, %d unnamed, %v; want the named key and one unnamed", keys, unnamed, err)
+	}
+}
+
 // NO QUOTA IS RECORDED THAT NO READER WOULD ACCEPT.
 func TestANoQuotaIsRefused(t *testing.T) {
 	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)

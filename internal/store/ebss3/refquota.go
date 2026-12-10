@@ -32,6 +32,10 @@ const (
 
 var _ storecontract.RefQuotaRecorder = Store{}
 
+// errTooLarge is readSmall's refusal of an object past its bound: read whole, it is not what it
+// should be, which is an answer, never a failure to read.
+var errTooLarge = errors.New("larger than its bound")
+
 // refQuotaRecord is a scope's quota as the store records it.
 type refQuotaRecord struct {
 	Scope string `json:"scope"`
@@ -203,10 +207,11 @@ func (s Store) BlobKeys(ctx context.Context) ([]BlobKeyUse, int, error) {
 
 		body, err := s.readSmall(ctx, prefix+digest+"/"+blobNameFile, maxBlobName)
 
-		// GONE SINCE THE LISTING, OR NOT ITS OWN: a name whose digest is not its directory's names
-		// nothing of it. ANY OTHER FAILURE COULD NOT TELL, and the pass that asked is retried rather
+		// GONE SINCE THE LISTING, OR NOT ITS OWN: a name past its bound, or whose digest is not its
+		// directory's, names nothing of it. ANY OTHER FAILURE COULD NOT TELL, and the pass that asked is retried rather
 		// than told the key has no name, which would take another key in its place.
-		if errors.Is(err, errObjectAbsent) || err == nil && keyDigest(string(body)) != digest {
+		if errors.Is(err, errObjectAbsent) || errors.Is(err, errTooLarge) ||
+			err == nil && keyDigest(string(body)) != digest {
 			unnamed++
 
 			continue
@@ -305,7 +310,7 @@ func (s Store) readSmall(ctx context.Context, object string, limit int64) ([]byt
 	}
 
 	if int64(len(read)) > limit {
-		return nil, fmt.Errorf("ebs-s3: %s is larger than %d bytes", object, limit)
+		return nil, fmt.Errorf("ebs-s3: %s is larger than %d bytes: %w", object, limit, errTooLarge)
 	}
 
 	return read, nil
