@@ -28,8 +28,12 @@ type BootstrapRequest struct {
 	// (`wirecert.AuthorityLockPath`), repaired when present; named by the caller
 	// because this leaf may not import the package that owns the name.
 	InnerLock string
-	// Wait bounds every blocking acquisition.
-	Wait time.Duration
+	// Wait bounds every blocking acquisition. BackupWait is the longer bound the global
+	// lock's wait goes on to while `billet local backup` holds it; zero is BackupWait's
+	// default, and a negative waits no longer for one.
+	Wait, BackupWait time.Duration
+	// Waiting is told who holds the global lock when the wait goes on for a backup.
+	Waiting func(holder string)
 }
 
 // BootstrapResult is what the installer reads before it decides anything else.
@@ -87,26 +91,39 @@ func Bootstrap(ctx context.Context, req BootstrapRequest) (BootstrapResult, erro
 		wait = time.Minute
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, wait)
+	backupWait := req.BackupWait
+	if backupWait == 0 {
+		backupWait = BackupWait
+	}
+
+	// THE LONGER BOUND OUTSIDE, THE ORDINARY ONE ON EVERY WAIT BUT THE GLOBAL LOCK'S
+	// FOR A BACKUP: nothing here waits past either.
+	ctx, cancel := context.WithTimeout(ctx, max(wait, backupWait))
 	defer cancel()
 
 	if err := os.MkdirAll(Root, 0o755); err != nil {
 		return res, fmt.Errorf("retirement: create %s: %w", Root, err)
 	}
 
-	init, err := AcquireInit(ctx, req.IdentityDir, &req.Account, 0)
+	initCtx, cancelInit := context.WithTimeout(ctx, wait)
+	init, err := AcquireInit(initCtx, req.IdentityDir, &req.Account, 0)
+
+	cancelInit()
+
 	if err != nil {
 		return res, err
 	}
 
-	err = bootstrapUnderInit(ctx, req, &res)
+	err = bootstrapUnderInit(ctx, req, wait, backupWait, &res)
 
 	// The releases are joined rather than deferred and discarded: a lock that
 	// failed to release is the next installer's wait that ends "locked by" this one.
 	return res, errors.Join(err, init.Release())
 }
 
-func bootstrapUnderInit(ctx context.Context, req BootstrapRequest, res *BootstrapResult) error {
+func bootstrapUnderInit(ctx context.Context, req BootstrapRequest, wait, backupWait time.Duration,
+	res *BootstrapResult,
+) error {
 	fresh, err := metadataAbsent()
 	if err != nil {
 		return err
@@ -128,7 +145,8 @@ func bootstrapUnderInit(ctx context.Context, req BootstrapRequest, res *Bootstra
 		res.IdentityDirAbsent = !present
 	}
 
-	hold, err := Acquire(ctx, AcquireOptions{Privileged: true, Account: &req.Account})
+	hold, err := Acquire(ctx, AcquireOptions{Privileged: true, Account: &req.Account, Wait: wait,
+		BackupWait: backupWait, Waiting: req.Waiting})
 	if err != nil {
 		return err
 	}

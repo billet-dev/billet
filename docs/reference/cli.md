@@ -216,6 +216,7 @@ The privileged bootstrap the package's postinstall, `billet local up` and the ho
 | `--account` | the service account the units run as |
 | `--group` | the service group (defaults to the account's name) |
 | `--wait` | how long to wait for a lock another billet holds (default `1m`) |
+| `--backup-wait` | how long to wait in all while `billet local backup` holds the authority lock (default `15m`): the daily backup holds it for its whole run, which took 98 s on a 1.3 GB ledger, so a converge waits it out instead of failing at `--wait`, saying so on standard error. Any other holder, or one that cannot be told apart, keeps `--wait`. `billet local up` waits the same way ([#1776](https://github.com/billet-dev/billet/issues/1776)) |
 | `--json` | print the answer as JSON |
 
 ### `billet local unit-paths`
