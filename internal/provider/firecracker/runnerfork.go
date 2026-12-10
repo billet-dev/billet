@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/junioryono/billet/internal/provider"
@@ -194,7 +195,7 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 				"this host cannot watch one: %w", spec.Name, err)
 		}
 
-		if err := p.egress.CheckGuestsInternal(ctx); err != nil {
+		if err := p.egress.CheckGuestsInternal(ctx, p.bridgeFor(spec.Trust)); err != nil {
 			return goldenNetwork{}, forkWays{}, fmt.Errorf("firecracker: %s is an open tier's runner's fork, and the "+
 				"host's guard is not proved to keep its cold runner off what a fork is refused: %w", spec.Name, err)
 		}
@@ -300,20 +301,9 @@ func (p *Provider) forkMirrors(spec provider.Spec, network goldenNetwork, servic
 
 	// THE BRIDGES' ADDRESSES AS THE HOST HOLDS THEM NOW: one that cannot be read is could-not-tell,
 	// and the job starts cold.
-	var bridges []netip.Addr
-
-	for _, bridge := range []string{p.cfg.Bridge, p.cfg.UntrustedBridge} {
-		if bridge == "" {
-			continue
-		}
-
-		addr, err := p.bridgeAddress(bridge)
-		if err != nil {
-			return nil, fmt.Errorf("firecracker: %s is a runner's fork with registry mirrors, and the address of %s "+
-				"could not be read: %w", spec.Name, bridge, err)
-		}
-
-		bridges = append(bridges, addr.Addr())
+	bridges, err := p.bridgeAddresses()
+	if err != nil {
+		return nil, fmt.Errorf("firecracker: %s is a runner's fork with registry mirrors: %w", spec.Name, err)
 	}
 
 	ports := map[uint16]bool{service: service != 0}
@@ -359,6 +349,27 @@ func (p *Provider) forkMirrors(spec provider.Spec, network goldenNetwork, servic
 	return out, nil
 }
 
+// bridgeAddresses is the address of each of the node's bridges, as the host holds it now; one
+// that cannot be read is an error, never a bridge with none.
+func (p *Provider) bridgeAddresses() ([]netip.Addr, error) {
+	var out []netip.Addr
+
+	for _, bridge := range []string{p.cfg.Bridge, p.cfg.UntrustedBridge} {
+		if bridge == "" {
+			continue
+		}
+
+		addr, err := p.bridgeAddress(bridge)
+		if err != nil {
+			return nil, fmt.Errorf("the address of %s could not be read: %w", bridge, err)
+		}
+
+		out = append(out, addr.Addr())
+	}
+
+	return out, nil
+}
+
 // runnerRecordFor is the network a runner's fork will have, from the tap index it was
 // given, the golden's network and what it reaches through its gateway: a workspace's record
 // with no workspace's identity, preview or home.
@@ -397,12 +408,26 @@ type forwarder struct {
 	log    *slog.Logger
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	// slots is the fork's connections in flight, shared by every forwarder of its namespace
+	// (maxForkConnections), and refusedAt when it last said it could not carry one.
+	slots     chan struct{}
+	refusedAt atomic.Int64
 }
+
+// maxForkConnections bounds the connections a fork's forwarders carry at once, together: each
+// holds two descriptors and goroutines in the node process, so a root job opening connections
+// to its gateway without end would otherwise exhaust the node every other job runs under. One
+// past it is closed as soon as it is taken. A pull asks a few at once (Docker's default is three
+// downloads a pull), so a job's own work stays far below it.
+const maxForkConnections = 256
 
 // forwardsOf is each way a runner's fork's namespace takes its guest's connections on its
 // gateway, by its port, to what in the host's namespace: the node's guest service, then each
-// registry mirror at its own address. None for a namespace with no service and no mirror.
-func (p *Provider) forwardsOf(n workspaceNetwork) ([]forward, error) {
+// registry mirror at its own address. None for a namespace with no service and no mirror. A
+// RECORDED MIRROR IS CARRIED ONLY TO ONE OF THE HOST'S BRIDGES AS IT IS NOW: a recovery after the
+// node's mirrors or bridges changed serves none that is not, and none at all where the bridges
+// cannot be read, so no forwarder dials an address only an old configuration named.
+func (p *Provider) forwardsOf(name string, n workspaceNetwork) ([]forward, error) {
 	var out []forward
 
 	if n.service != 0 {
@@ -413,7 +438,26 @@ func (p *Provider) forwardsOf(n workspaceNetwork) ([]forward, error) {
 		out = append(out, forward{port: n.service, to: p.guestService, what: "the node's guest service"})
 	}
 
+	if len(n.mirrors) == 0 {
+		return out, nil
+	}
+
+	bridges, err := p.bridgeAddresses()
+	if err != nil {
+		p.log.Warn("a runner's fork's registry mirrors are not served, since this host's bridges could not be read",
+			"runner", name, "error", err)
+
+		return out, nil
+	}
+
 	for _, m := range n.mirrors {
+		if !slices.Contains(bridges, m.Addr) {
+			p.log.Warn("a runner's fork's registry mirror is not served, since it is on no bridge of this host now",
+				"runner", name, "mirror", netip.AddrPortFrom(m.Addr, m.Port))
+
+			continue
+		}
+
 		out = append(out, forward{port: m.Port, to: netip.AddrPortFrom(m.Addr, m.Port), what: "a registry mirror"})
 	}
 
@@ -433,12 +477,13 @@ type forward struct {
 func (p *Provider) serveGuestService(ctx context.Context, name string, w *workspaceNet, tap string,
 	n workspaceNetwork,
 ) error {
-	forwards, err := p.forwardsOf(n)
+	forwards, err := p.forwardsOf(name, n)
 	if err != nil || len(forwards) == 0 {
 		return err
 	}
 
 	started := make([]*forwarder, 0, len(forwards))
+	slots := make(chan struct{}, maxForkConnections)
 
 	for _, fw := range forwards {
 		ln, err := w.ns.ListenService(ctx, tap, n.lease.Gateway.Addr(), fw.port)
@@ -452,7 +497,8 @@ func (p *Provider) serveGuestService(ctx context.Context, name string, w *worksp
 
 		// IT OUTLIVES THE LAUNCH THAT MADE IT, as the guest does: ended only by its close.
 		serving, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		f := &forwarder{ln: ln, to: fw.to, what: fw.what, log: p.log.With("runner", name), cancel: cancel}
+		f := &forwarder{ln: ln, to: fw.to, what: fw.what, log: p.log.With("runner", name), cancel: cancel,
+			slots: slots}
 
 		f.wg.Add(1)
 
@@ -546,16 +592,42 @@ func (f *forwarder) serve(ctx context.Context) {
 		// A NEW EPISODE OF REFUSALS IS SAID AGAIN, however soon.
 		wait, said = 5*time.Millisecond, time.Time{}
 
+		// ONE PAST THE FORK'S BOUND IS CLOSED, as a service that is full would.
+		select {
+		case f.slots <- struct{}{}:
+		default:
+			_ = c.Close()
+
+			f.refused("a runner's fork holds as many connections as its forwarders carry at once, and one more " +
+				"was closed")
+
+			continue
+		}
+
 		f.wg.Add(1)
 
 		go f.carry(ctx, c)
 	}
 }
 
+// refused says why a connection was not carried at the first refusal and once a minute after, so a
+// job that opens connections without end, or a target that is down, costs the node's journal a line
+// a minute.
+func (f *forwarder) refused(msg string, args ...any) {
+	now := time.Now().UnixNano()
+
+	if last := f.refusedAt.Load(); now-last < int64(time.Minute) || !f.refusedAt.CompareAndSwap(last, now) {
+		return
+	}
+
+	f.log.Warn(msg, append([]any{"to", f.what}, args...)...)
+}
+
 // carry joins one guest connection to what its forwarder names, each way until either end
 // closes, and both closes when the forwarder does.
 func (f *forwarder) carry(ctx context.Context, c net.Conn) {
 	defer f.wg.Done()
+	defer func() { <-f.slots }()
 	defer c.Close()
 
 	d := net.Dialer{Timeout: forwardDialTimeout}
@@ -565,7 +637,7 @@ func (f *forwarder) carry(ctx context.Context, c net.Conn) {
 		// THE GUEST'S CONNECTION ENDS, as one to a service that is down would; said, so a
 		// cache service or a mirror that is down or moved is visible.
 		if ctx.Err() == nil {
-			f.log.Warn("a runner's fork could not be carried to "+f.what, "to", f.to, "error", err)
+			f.refused("a runner's fork could not be carried to what its forwarder names", "at", f.to, "error", err)
 		}
 
 		return

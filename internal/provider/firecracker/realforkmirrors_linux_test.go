@@ -47,7 +47,7 @@ func TestRealFirecrackerARunnersForkReachesItsMirrorsAndNoMoreOfTheHost(t *testi
 		t.Fatalf("the bridge's address: %v", err)
 	}
 
-	other := dummyBridge(t, name)
+	other := dummyDevice(t, "bmd", name, netip.MustParseAddr("198.18.77.1"))
 	g.p.cfg.UntrustedBridge = other.device
 
 	mirrors := []*countingListener{
@@ -105,6 +105,14 @@ func TestRealFirecrackerARunnersForkReachesItsMirrorsAndNoMoreOfTheHost(t *testi
 		if n := m.count(); n < 1 {
 			t.Errorf("the mirror %s was reached %d times, want the fork's connection", m.at, n)
 		}
+
+		// BY ITS FORWARDER, in the host's namespace, whose connection to an address of its own comes from
+		// that address: never from the fork's veth, which a path through the host's rules would be.
+		for _, from := range m.from() {
+			if from != m.at.Addr() {
+				t.Errorf("the mirror %s was reached from %s, want its forwarder on the host", m.at, from)
+			}
+		}
 	}
 
 	for _, d := range decoys {
@@ -149,14 +157,17 @@ func TestRealFirecrackerAnOpenTiersForkReachesWhatItsColdRunnerDoes(t *testing.T
 	mirrors := []*countingListener{
 		listenCounting(t, bridge.Addr()), listenCounting(t, bridge.Addr()), listenCounting(t, bridge.Addr()),
 	}
-	decoy := listenCounting(t, bridge.Addr())
+
+	// AN ADDRESS OF THE HOST'S IN AN INTERNAL RANGE, on a device of its own, which the guard admits a
+	// cold runner to on no port of this one's and the host's rules a fork to on none at all.
+	internal := listenCounting(t, dummyDevice(t, "bmi", name, netip.MustParseAddr("10.99.77.1")).addr)
 
 	t.Cleanup(func() { destroyWithin(t, g.p, name, "cleanup the fork") })
 
 	const internet = "1.1.1.1:443"
 
 	spec := runnerForkSpec(g.env, name, selftestTCPProber(name, []string{mirrors[0].at.String(),
-		decoy.at.String(), internet}), fmt.Sprintf("http://%s", g.service.addr), selftestToken(t), nil)
+		internal.at.String(), internet}), fmt.Sprintf("http://%s", g.service.addr), selftestToken(t), nil)
 	spec.RegistryMirrors = config.RegistryMirrors{
 		DockerIO: "https://" + mirrors[0].at.String(), GHCRIO: "https://" + mirrors[1].at.String(),
 		QuayIO: "https://" + mirrors[2].at.String(),
@@ -182,8 +193,12 @@ func TestRealFirecrackerAnOpenTiersForkReachesWhatItsColdRunnerDoes(t *testing.T
 		t.Errorf("the mirror %s was reached %d times, want the fork's connection", mirrors[0].at, n)
 	}
 
-	if n := decoy.count(); n != 0 || slices.Contains(lines, decoy.at.String()+" connected") {
-		t.Errorf("the host's %s, which no mirror is on, was reached %d times by the open fork", decoy.at, n)
+	if n := internal.count(); n != 0 || slices.Contains(lines, internal.at.String()+" connected") {
+		t.Errorf("the host's %s, in an internal range, was reached %d times by the open fork", internal.at, n)
+	}
+
+	if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, internal.at.String()+" ") }) {
+		t.Errorf("the probe's report lacks its attempt at %s:\n%s", internal.at, report)
 	}
 }
 
@@ -193,13 +208,13 @@ type dummy struct {
 	addr   netip.Addr
 }
 
-// dummyBridge makes a dummy device holding an address of its own in the test's namespace, which
-// the provider may be told is a bridge, and removes it at the test's end.
-func dummyBridge(t *testing.T, name string) dummy {
+// dummyDevice makes a dummy device, named prefix and the lease of the fork name, holding addr in the
+// test's namespace, which the provider may be told is a bridge, and removes it at the test's end.
+func dummyDevice(t *testing.T, prefix, name string, addr netip.Addr) dummy {
 	t.Helper()
 
 	lease, _ := provider.LeaseOf(name)
-	d := dummy{device: "bmd" + lease[:8], addr: netip.MustParseAddr("198.18.77.1")}
+	d := dummy{device: prefix + lease[:8], addr: addr}
 
 	run := func(args ...string) {
 		t.Helper()
@@ -217,12 +232,22 @@ func dummyBridge(t *testing.T, name string) dummy {
 	return d
 }
 
-// countingListener counts the connections that reach it, closing each.
+// countingListener counts the connections that reach it, closing each, and records where each came
+// from.
 type countingListener struct {
 	at netip.AddrPort
 
-	mu sync.Mutex
-	n  int
+	mu    sync.Mutex
+	n     int
+	froms []netip.Addr
+}
+
+// from is the addresses its connections came from.
+func (c *countingListener) from() []netip.Addr {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Clone(c.froms)
 }
 
 func (c *countingListener) count() int {
@@ -254,8 +279,11 @@ func listenCounting(t *testing.T, addr netip.Addr) *countingListener {
 				return
 			}
 
+			from, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
+
 			c.mu.Lock()
 			c.n++
+			c.froms = append(c.froms, from.Addr())
 			c.mu.Unlock()
 
 			_ = conn.Close()

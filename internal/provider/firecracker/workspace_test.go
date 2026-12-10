@@ -361,9 +361,11 @@ type fakeNS struct {
 	// id is the namespace's identity, apart from its path as a real one's is: two
 	// handles on one namespace have different paths. Zero gives one of its own.
 	id uint64
-	// idErr fails a read of its identity, and listenErr a DHCP listener in it.
-	idErr     error
-	listenErr error
+	// idErr fails a read of its identity, and listenErr a DHCP listener in it; refuseService
+	// fails ListenService on the one port it names.
+	idErr         error
+	listenErr     error
+	refuseService uint16
 	// homes are the listeners ListenHome made, each on loopback, by the device and gateway
 	// it was asked for, and services those ListenService made, with the port asked for.
 	homes    []fakeHomeListen
@@ -394,6 +396,12 @@ func (n *fakeNS) ListenService(ctx context.Context, device string, gateway netip
 	ln, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
+	}
+
+	if n.refuseService != 0 && port == n.refuseService {
+		_ = ln.Close()
+
+		return nil, errors.New("address already in use")
 	}
 
 	n.services = append(n.services, fakeServiceListen{device: device, gateway: gateway, port: port, ln: ln})

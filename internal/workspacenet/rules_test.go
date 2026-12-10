@@ -535,21 +535,31 @@ func TestOnlyAReleasedForkReachesItsMirrorsForwarders(t *testing.T) {
 		}
 	}
 
-	for name, m := range map[string][]Mirror{
-		"not IPv4":             {{Addr: netip.MustParseAddr("2001:db8::1"), Port: 7740}},
-		"no address":           {{Port: 7740}},
-		"on the guest's link":  {{Addr: netip.MustParseAddr("172.31.0.9"), Port: 7740}},
-		"the namespace's port": {{Addr: b.Gateway.Addr(), Port: 53}},
-		"a home's port":        {{Addr: b.Gateway.Addr(), Port: HomePort}},
-		"no port":              {{Addr: b.Gateway.Addr()}},
-		"the service's port":   {{Addr: b.Gateway.Addr(), Port: 7718}},
-		"another mirror's":     {{Addr: b.Gateway.Addr(), Port: 7740}, {Addr: netip.MustParseAddr("172.31.9.1"), Port: 7740}},
+	for name, tc := range map[string]struct {
+		mirrors []Mirror
+		says    string
+	}{
+		"carried":              {mirrors: mirrors},
+		"not IPv4":             {[]Mirror{{Addr: netip.MustParseAddr("2001:db8::1"), Port: 7740}}, "is not an IPv4 mirror"},
+		"no address":           {[]Mirror{{Port: 7740}}, "is not an IPv4 mirror"},
+		"on the guest's link":  {[]Mirror{{Addr: netip.MustParseAddr("172.31.0.9"), Port: 7740}}, "on the guest's own link"},
+		"the namespace's port": {[]Mirror{{Addr: b.Gateway.Addr(), Port: 53}}, "the namespace's own"},
+		"a home's port":        {[]Mirror{{Addr: b.Gateway.Addr(), Port: HomePort}}, "the namespace's own"},
+		"no port":              {[]Mirror{{Addr: b.Gateway.Addr()}}, "the namespace's own"},
+		"the service's port":   {[]Mirror{{Addr: b.Gateway.Addr(), Port: 7718}}, "the service's or another mirror's"},
+		"another mirror's": {[]Mirror{{Addr: b.Gateway.Addr(), Port: 7740},
+			{Addr: netip.MustParseAddr("172.31.9.1"), Port: 7740}}, "the service's or another mirror's"},
 	} {
 		b := aBinding()
-		b.Service, b.Mirrors = 7718, m
+		b.Service, b.Mirrors = 7718, tc.mirrors
 
-		if _, err := NamespaceScript(b); err == nil {
-			t.Errorf("%s: a mirror that cannot be carried was rendered", name)
+		_, err := NamespaceScript(b)
+
+		switch {
+		case tc.says == "" && err != nil:
+			t.Errorf("%s: mirrors the namespace can carry were refused: %v", name, err)
+		case tc.says != "" && (err == nil || !strings.Contains(err.Error(), tc.says)):
+			t.Errorf("%s: the mirrors were answered %v, want %q", name, err, tc.says)
 		}
 	}
 
@@ -566,8 +576,26 @@ func TestOnlyAReleasedForkReachesItsMirrorsForwarders(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := listedOf(with).Holds(with); err != nil {
+		t.Errorf("a listing of the mirrors' rules did not hold their script: %v", err)
+	}
+
 	if err := listedOf(without).Holds(with); err == nil {
 		t.Error("a listing without the mirrors' rules held their script")
+	}
+
+	// THE ADMITS ARE COUNTED, not only the redirect: a listing of the script short of the mirrors' admits
+	// alone does not hold it.
+	var short []string
+
+	for line := range strings.SplitSeq(with, "\n") {
+		if !strings.Contains(line, " input ") || !strings.Contains(line, "dport 774") {
+			short = append(short, line)
+		}
+	}
+
+	if err := listedOf(strings.Join(short, "\n")).Holds(with); err == nil || !strings.Contains(err.Error(), "input") {
+		t.Errorf("a listing short of the mirrors' admits held their script: %v", err)
 	}
 }
 
