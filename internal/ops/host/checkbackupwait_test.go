@@ -2,6 +2,10 @@ package host
 
 import (
 	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"strings"
 	"testing"
 	"time"
@@ -60,4 +64,67 @@ func TestTheChecksBackupWaitDefaultsToTheBootstrapsBound(t *testing.T) {
 	if _, configOnly, err = parseCheck(env, []string{"--config-only"}); err != nil || configOnly == nil || len(configOnly) != 0 {
 		t.Fatalf("--config-only alone is a config-only run with nothing beside it, got %#v, %v", configOnly, err)
 	}
+}
+
+// THE CHECK OPENS ITS IDENTITY THROUGH checkIntent, and `billet local up`'s check asks the
+// backup wait: every hostauthority.Open in check.go passes checkIntent's answer, and the
+// checkOptions local up hands its check name retirement.BackupWait as its backupWait.
+func TestTheChecksIdentityOpenIsCheckIntent(t *testing.T) {
+	fset := token.NewFileSet()
+
+	found := 0
+
+	for _, file := range []string{"check.go", "localup.go"} {
+		f, err := parser.ParseFile(fset, file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+
+			switch fn := types.ExprString(call.Fun); {
+			case fn == "hostauthority.Open" && file == "check.go":
+				found++
+
+				if len(call.Args) != 3 || !strings.HasPrefix(types.ExprString(call.Args[2]), "checkIntent(") {
+					t.Errorf("%s: the check opens its identity with %s, not checkIntent", fset.Position(call.Pos()),
+						types.ExprString(call.Args[len(call.Args)-1]))
+				}
+			case fn == "check" && file == "localup.go" && len(call.Args) == 3:
+				found++
+
+				if !asksBackupWait(call.Args[2]) {
+					t.Errorf("%s: local up's check is without the backup wait", fset.Position(call.Pos()))
+				}
+			}
+
+			return true
+		})
+	}
+
+	if found != 2 {
+		t.Fatalf("found %d of the check's identity open and local up's check, want one of each", found)
+	}
+}
+
+// asksBackupWait says whether opts is a checkOptions literal whose backupWait is
+// retirement.BackupWait.
+func asksBackupWait(opts ast.Expr) bool {
+	lit, ok := opts.(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+
+	for _, elt := range lit.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if ok && types.ExprString(kv.Key) == "backupWait" && types.ExprString(kv.Value) == "retirement.BackupWait" {
+			return true
+		}
+	}
+
+	return false
 }

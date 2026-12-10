@@ -213,8 +213,10 @@ func (a *Access) initialise(ctx context.Context, intent Intent) error {
 
 	if class.Mode != retirement.ModeFresh {
 		// An installer or another initialisation got there first; this caller
-		// proceeds on whatever the host now is, holding its init lock still.
-		ex, err := wirecert.ResolveExclusionFor(ctx, a.dir, intent.lockWait())
+		// proceeds on whatever the host now is, holding its init lock still. The
+		// ordinary wait alone: a backup's longer one would hold the init and lifecycle
+		// locks with it.
+		ex, err := wirecert.ResolveExclusion(ctx, a.dir, intent.Wait)
 		if err != nil {
 			return errors.Join(err, a.Release())
 		}

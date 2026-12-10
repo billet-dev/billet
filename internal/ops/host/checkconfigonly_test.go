@@ -140,7 +140,7 @@ func TestCheckConfigOnlyRefusesAFullChecksFlags(t *testing.T) {
 
 	var others int
 
-	for _, m := range regexp.MustCompile(`(?m)^[ \t]+-([a-z-]+)`).FindAllStringSubmatch(help.String(), -1) {
+	for _, m := range regexp.MustCompile(`(?m)^[ \t]+-([a-z-]+)(?:[ \t]+([a-z]+))?$`).FindAllStringSubmatch(help.String(), -1) {
 		if m[1] == "config" || m[1] == "config-only" {
 			continue
 		}
@@ -148,8 +148,13 @@ func TestCheckConfigOnlyRefusesAFullChecksFlags(t *testing.T) {
 		others++
 
 		// WITH ITS VALUE ATTACHED, so a flag that takes one cannot swallow
-		// --config; every flag the check has today parses "true".
-		_, err := runConfigOnly(t, "--config-only", "--"+m[1]+"=true", "--config", path)
+		// --config: a value of the type its help names, "true" for a bool.
+		value := map[string]string{"": "true", "duration": "1m"}[m[2]]
+		if value == "" {
+			t.Fatalf("--%s takes a %s, which this test gives no value of", m[1], m[2])
+		}
+
+		_, err := runConfigOnly(t, "--config-only", "--"+m[1]+"="+value, "--config", path)
 		if err == nil || !strings.Contains(err.Error(), "checks the file alone") {
 			t.Fatalf("--%s beside --config-only: %v", m[1], err)
 		}

@@ -740,6 +740,7 @@
         billet_backup_enable: "{{ billet_host_backup_tasks | selectattr('name', 'equalto', 'Enable the deployment backup timer') | first }}"
         billet_backup_stop: "{{ billet_host_backup_tasks | selectattr('name', 'equalto', 'Stop the deployment backup timer before its changed schedule is read') | first }}"
         billet_backup_forget: "{{ billet_host_backup_tasks | selectattr('name', 'match', 'Date the deployment backup timer') | first }}"
+        billet_backup_owed: "{{ billet_host_backup_tasks | selectattr('name', 'equalto', 'Note whether the deployment backup timer is owed its stamp for a newer schedule') | first }}"
 
     - name: The backup units are installed, fenced and refused on the right terms
       vars:
@@ -777,8 +778,16 @@
           - billet_backup_stop['ansible.builtin.command'].argv == ['systemctl', 'stop', 'billet-backup.timer']
           - billet_backup_forget['ansible.builtin.file'].path == '/var/lib/systemd/timers/stamp-billet-backup.timer'
           - billet_backup_forget['ansible.builtin.file'].state == 'touch'
-          - "'billet_backup_schedule.changed' in (billet_backup_stop.when | string)"
-          - "'billet_backup_schedule.changed' in (billet_backup_forget.when | string)"
+          - "'billet_backup_reschedule' in (billet_backup_stop.when | string)"
+          - "'billet_backup_reschedule' in (billet_backup_forget.when | string)"
+          # OWED UNTIL DONE: a schedule newer than the last trigger, not only this run's change.
+          - "'billet_backup_schedule.changed' in billet_backup_owed['ansible.builtin.set_fact'].billet_backup_reschedule"
+          - "'.stat.mtime >' in billet_backup_owed['ansible.builtin.set_fact'].billet_backup_reschedule"
+          - billet_backup_names.index("Install the deployment backup timer's schedule") < billet_backup_names.index(billet_backup_owed.name)
+          - billet_backup_names.index(billet_backup_owed.name) < billet_backup_names.index('Stop the deployment backup timer before its changed schedule is read')
+          # STARTED ON ITS STAMP before anything below can refuse and leave it stopped.
+          - billet_backup_names.index(billet_backup_forget.name) < billet_backup_names.index('Start the deployment backup timer on its dated stamp')
+          - billet_backup_names.index('Start the deployment backup timer on its dated stamp') < billet_backup_names.index('Refuse a drop-in on the deployment backup unit')
           - billet_host_backup_text | regex_findall('state:\\s*restarted') | length == 0
         fail_msg: >-
           backup.yml must install the backup units and enable the timer only where
