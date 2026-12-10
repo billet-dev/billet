@@ -29,6 +29,9 @@ type Transcript struct {
 	mu   sync.Mutex
 	buf  []byte
 	over bool
+	// step is the step begun last, and failedAt the one a failure was marked at (MarkFailed): what
+	// the build's last line names, since a failure's diagnosis begins steps of its own after it.
+	step, failedAt string
 }
 
 // Write appends p, keeping the transcript's last MaxTranscript bytes.
@@ -52,7 +55,48 @@ func (t *Transcript) Write(p []byte) (int, error) {
 
 // Step marks the start of one of the build's steps.
 func (t *Transcript) Step(format string, args ...any) {
-	_, _ = fmt.Fprintf(t, "== "+format+"\n", args...)
+	if t == nil {
+		return
+	}
+
+	step := fmt.Sprintf(format, args...)
+
+	t.mu.Lock()
+	t.step = step
+	t.mu.Unlock()
+
+	_, _ = fmt.Fprintf(t, "== %s\n", step)
+}
+
+// MarkFailed marks the step begun last as the one the build failed at, before anything is begun
+// to diagnose it; the first mark stands.
+func (t *Transcript) MarkFailed() {
+	if t == nil {
+		return
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.failedAt == "" {
+		t.failedAt = t.step
+	}
+}
+
+// FailedAt is the step the build failed at: the one marked, or else the step begun last.
+func (t *Transcript) FailedAt() string {
+	if t == nil {
+		return ""
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.failedAt != "" {
+		return t.failedAt
+	}
+
+	return t.step
 }
 
 // Bytes is what the transcript keeps, marked where earlier bytes were let go.

@@ -120,7 +120,7 @@ func TestAFailedStackIsDiagnosedWhateverEndedItsBuild(t *testing.T) {
 
 	// A DOCKER THAT ANSWERS EACH COMPOSE QUESTION BY ITS LAST WORDS, as compose would answer them.
 	script := "#!/bin/sh\ncase \"$*\" in\n*' ps --all') echo 'app-db-1  exited (1)' ;;\n" +
-		"*' logs --no-color --timestamps --tail 50') echo 'db-1 | FATAL: password authentication failed' ;;\n" +
+		"*' logs --no-color --timestamps --tail 15') echo 'db-1 | FATAL: password authentication failed' ;;\n" +
 		"*) echo \"asked $*\" >&2; exit 2 ;;\nesac\n"
 	if err := forkSafeWriteFile(docker, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -133,11 +133,11 @@ func TestAFailedStackIsDiagnosedWhateverEndedItsBuild(t *testing.T) {
 
 	diagnoseWith(ended, docker, goldenspec.Compose{Project: "app", Files: []string{"compose.yaml"}}, dir)
 
+	// THE CONTAINERS' STATE LAST, after their lines (#1866's follow-up): what the hold answers is
+	// the transcript's last bytes, so their exit codes stay in it.
 	got := string(transcript.Bytes())
-	for _, want := range []string{"== docker compose ps --all\napp-db-1  exited (1)\n",
-		"== docker compose logs --no-color --timestamps --tail 50\ndb-1 | FATAL: password authentication failed\n"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("the transcript does not say %q:\n%s", want, got)
-		}
+	if want := "== docker compose logs --no-color --timestamps --tail 15\ndb-1 | FATAL: password authentication " +
+		"failed\n== docker compose ps --all\napp-db-1  exited (1)\n"; got != want {
+		t.Errorf("the transcript says\n%s\nwant\n%s", got, want)
 	}
 }
