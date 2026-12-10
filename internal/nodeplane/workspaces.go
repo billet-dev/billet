@@ -599,6 +599,9 @@ func refusedDeliveries(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 		return "names an application, and only a golden build, its poll or its capture does"
 	case len(body.ClearedTokens) > 0 && (kind != nodeapi.CommandGoldenCapture || body.Application == nil):
 		return "clears tokens, and only an application's capture does"
+	case body.Application != nil && len(body.Application.Deny) > 0 && kind != nodeapi.CommandGoldenBuild:
+		// ONLY ITS LAUNCH, at the wire that refuses it (#1454): a poll or a capture is sent at its own.
+		return "carries a deny list, and only an application's build does"
 	case body.Application != nil:
 		if err := body.Application.Check(); err != nil {
 			return fmt.Sprintf("names an application that is refused: %v", err)

@@ -1,0 +1,53 @@
+add set bridge billet_egress allow_billet-0123456789abcdef { type ipv4_addr; size 4096; }
+add set bridge billet_egress cidr_billet-0123456789abcdef { type ipv4_addr; flags interval; auto-merge; }
+flush set bridge billet_egress allow_billet-0123456789abcdef
+flush set bridge billet_egress cidr_billet-0123456789abcdef
+add element bridge billet_egress cidr_billet-0123456789abcdef { 198.51.100.0/24 }
+add set bridge billet_egress denied_billet-0123456789abcdef { type ipv4_addr . inet_proto . inet_service; size 256; flags dynamic; counter; }
+flush set bridge billet_egress denied_billet-0123456789abcdef
+add counter bridge billet_egress denied_c_billet-0123456789abcdef
+add counter bridge billet_egress outside_c_billet-0123456789abcdef
+add counter bridge billet_egress ipv6_c_billet-0123456789abcdef
+add chain bridge billet_egress deny_billet-0123456789abcdef
+flush chain bridge billet_egress deny_billet-0123456789abcdef
+add rule bridge billet_egress deny_billet-0123456789abcdef ip protocol { tcp, udp } update @denied_billet-0123456789abcdef { ip daddr . ip protocol . th dport }
+add rule bridge billet_egress deny_billet-0123456789abcdef counter name denied_c_billet-0123456789abcdef
+add rule bridge billet_egress deny_billet-0123456789abcdef ip protocol tcp reject with tcp reset
+add rule bridge billet_egress deny_billet-0123456789abcdef reject
+add rule bridge billet_egress deny_billet-0123456789abcdef drop
+add chain bridge billet_egress job_billet-0123456789abcdef
+flush chain bridge billet_egress job_billet-0123456789abcdef
+add rule bridge billet_egress job_billet-0123456789abcdef ether type arp accept
+add rule bridge billet_egress job_billet-0123456789abcdef ether type ip6 counter name ipv6_c_billet-0123456789abcdef drop
+add rule bridge billet_egress job_billet-0123456789abcdef ip daddr 255.255.255.255 udp dport 67 accept
+add rule bridge billet_egress job_billet-0123456789abcdef ip saddr != 172.31.91.0/24 goto deny_billet-0123456789abcdef
+add rule bridge billet_egress job_billet-0123456789abcdef ip daddr 172.31.91.1 meta l4proto { tcp, udp } th dport 53 meta mark set 0xb1e70009 accept
+add rule bridge billet_egress job_billet-0123456789abcdef ip daddr { 10.20.0.0/16 } ip daddr != 172.31.91.0/24 tcp dport { 3300, 6789, 6800-7568 } meta mark set 0xb1e80000 accept
+add rule bridge billet_egress job_billet-0123456789abcdef ip daddr 172.31.91.1 accept
+add rule bridge billet_egress job_billet-0123456789abcdef meta l4proto { tcp, udp } th dport 53 counter name outside_c_billet-0123456789abcdef goto deny_billet-0123456789abcdef
+add rule bridge billet_egress job_billet-0123456789abcdef ip daddr { 45.12.7.130 } accept
+add rule bridge billet_egress job_billet-0123456789abcdef ip daddr 172.31.91.0/24 goto deny_billet-0123456789abcdef
+add rule bridge billet_egress job_billet-0123456789abcdef ip daddr @allow_billet-0123456789abcdef accept
+add rule bridge billet_egress job_billet-0123456789abcdef ip daddr @cidr_billet-0123456789abcdef accept
+add rule bridge billet_egress job_billet-0123456789abcdef goto deny_billet-0123456789abcdef
+add chain bridge billet_egress fwd_billet-0123456789abcdef
+flush chain bridge billet_egress fwd_billet-0123456789abcdef
+add rule bridge billet_egress fwd_billet-0123456789abcdef meta pkttype { broadcast, multicast } drop
+add rule bridge billet_egress fwd_billet-0123456789abcdef counter name denied_c_billet-0123456789abcdef drop
+add element bridge billet_egress ports { "fc-tap7" : jump fwd_billet-0123456789abcdef }
+add element bridge billet_egress guests { "fc-tap7" : jump job_billet-0123456789abcdef }
+add element inet billet_egress_routed bridge_ports { "fc-tap7" }
+add chain ip billet_egress_nat dns_billet-0123456789abcdef
+flush chain ip billet_egress_nat dns_billet-0123456789abcdef
+add rule ip billet_egress_nat dns_billet-0123456789abcdef udp dport 53 ct mark set 0xb1e70009 redirect to :5300
+add rule ip billet_egress_nat dns_billet-0123456789abcdef tcp dport 53 ct mark set 0xb1e70009 redirect to :5300
+add element ip billet_egress_nat jobs { 0xb1e70009 : jump dns_billet-0123456789abcdef }
+add chain ip billet_egress_nat own_billet-0123456789abcdef
+flush chain ip billet_egress_nat own_billet-0123456789abcdef
+add rule ip billet_egress_nat own_billet-0123456789abcdef meta mark != 0xb1e70009 drop
+add rule ip billet_egress_nat own_billet-0123456789abcdef ct mark != 0xb1e70009 drop
+add element ip billet_egress_nat owners { 0xb1e70009 : jump own_billet-0123456789abcdef }
+add chain bridge billet_egress reply_billet-0123456789abcdef
+flush chain bridge billet_egress reply_billet-0123456789abcdef
+add rule bridge billet_egress reply_billet-0123456789abcdef oifname != "fc-tap7" drop
+add element bridge billet_egress replies { 0xb1e70009 : jump reply_billet-0123456789abcdef }

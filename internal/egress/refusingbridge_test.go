@@ -2,9 +2,11 @@ package egress
 
 import (
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/junioryono/billet/internal/workspacenet"
@@ -306,5 +308,86 @@ func TestARefusingRecordIsReadStrictly(t *testing.T) {
 		if _, err := parseRecord(encode(bad), guestKey); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: the record answered %v, want refused saying %q", name, err, c.want)
 		}
+	}
+}
+
+// NO RULES ARE WRITTEN FROM A GUESS FOR A REFUSING BUILD EITHER (#1454): while its host's routes
+// cannot be read, a build whose rules are gone is closed until they can be, as a workspace is, and
+// one whose rules are proved in force is left; a CI job, which needs no routes, is never closed for
+// them.
+func TestARefusingBuildIsClosedOrLeftWhileTheHostsRoutesCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	drop := "add rule bridge billet_egress job_" + guestKey + " drop"
+
+	for name, c := range map[string]struct {
+		refusing, gone, closed bool
+	}{
+		"a build, its rules gone":      {refusing: true, gone: true, closed: true},
+		"a build, its rules in force":  {refusing: true},
+		"a CI job, its rules in force": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu     sync.Mutex
+				failed bool
+			)
+
+			f := newFakeNft()
+			h := aHost(t, f)
+			h.routes = func() ([]netip.Prefix, error) {
+				mu.Lock()
+				defer mu.Unlock()
+
+				if failed {
+					return nil, errors.New("netlink is busy")
+				}
+
+				return nil, nil
+			}
+			h.locals = func() ([]netip.Prefix, error) { return []netip.Prefix{netip.MustParsePrefix("45.12.7.130/26")}, nil }
+			h.Prepare(t.Context())
+
+			policy := listed(t, "example.com")
+			if c.refusing {
+				policy = refusingBuild(t)
+			}
+
+			if err := h.Attach(t.Context(), aGuest(), policy); err != nil {
+				t.Fatal(err)
+			}
+
+			local, err := h.networksFor(BridgePort, c.refusing)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			f.mu.Lock()
+			if c.gone {
+				f.tableListing = func(string) string { return `{"nftables":[]}` }
+			} else {
+				f.tableListing = bridgeListing(h.live[guestKey].binding(local))
+			}
+			f.mu.Unlock()
+
+			mu.Lock()
+			failed = true
+			mu.Unlock()
+
+			before := len(f.allScripts())
+			h.verify(t.Context())
+
+			after := f.allScripts()[before:]
+			if closed := slices.ContainsFunc(after, func(s string) bool { return strings.Contains(s, drop) }); closed != c.closed {
+				t.Errorf("closed %t, want %t; scripts:\n%s", closed, c.closed, strings.Join(after, "\n"))
+			}
+
+			if !c.gone && len(after) != 0 {
+				t.Errorf("rules proved in force were written while the routes could not be read:\n%s",
+					strings.Join(after, "\n"))
+			}
+		})
 	}
 }

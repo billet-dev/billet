@@ -2054,9 +2054,9 @@ func (h *Host) Ending() []string {
 	return keys
 }
 
-// rewrite writes a running public guest's rules again from the host's networks as they are
-// now. A failure leaves the rules it had, which keep out the networks they were written for,
-// and is tried again at the next sweep.
+// rewrite writes a running refused guest's rules (a workspace's, or a refusing build's,
+// #1454) again from the host's networks as they are now. A failure leaves the rules it had,
+// which keep out the networks they were written for, and is tried again at the next sweep.
 func (h *Host) rewrite(ctx context.Context, a *attached, local hostNets) {
 	installed := a.installed
 
@@ -2069,13 +2069,13 @@ func (h *Host) rewrite(ctx context.Context, a *attached, local hostNets) {
 			return
 		}
 
-		h.log.Error("this host's networks changed, and a public guest's rules could not be written again for "+
+		h.log.Error("this host's networks changed, and a refused guest's rules could not be written again for "+
 			"them; this is tried again at the next sweep", "guest", a.Key, "error", err)
 
 		return
 	}
 
-	h.log.Info("this host's networks changed, and a public guest's rules were written again for them",
+	h.log.Info("this host's networks changed, and a refused guest's rules were written again for them",
 		"guest", a.Key)
 }
 

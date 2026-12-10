@@ -1453,8 +1453,10 @@ const (
 	//
 	// REFUSED, NEVER REPORTED: a node below it reads the build's list alone, its deny list a field
 	// it does not know, so the plane launches no application's build on one and fails the golden
-	// saying so. Only the launch is held to it; a build launched before goes on as it began.
-	// MinVersion does not move.
+	// saying so. Only the launch is held to it: a build whose launch was answered goes on as it
+	// began, and one placed, or launched unanswered, when its plane moved to this wire is failed.
+	// The deny list's grammar (masked IPv4 networks, GoldenApplication.Check) is this wire's, so a
+	// deny list that names more takes a wire step of its own. MinVersion does not move.
 	VersionBuildRefusal = 111
 )
 

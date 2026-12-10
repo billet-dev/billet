@@ -452,8 +452,21 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		spec.Application.BuildTimeout = timeout
 	}
 
+	// READ ONCE, BEFORE THE BACKEND IS ASKED (#1454, #1511): an application's build is refused its
+	// node's own address as a workspace is, so a node still learning one starts none, and only what
+	// it said before decides what a failure proves.
+	learning := cmd.Application != nil && ownAddressLearned(r.provider) != nil
+
 	if started, err := r.alreadyStarted(ctx, name); err != nil || started {
 		return err
+	}
+
+	// NOT ATTEMPTED, AND ASKED AGAIN: an answer of nothing started alone would fail the golden for
+	// an address the node has not learned yet.
+	if learning {
+		out.NothingStarted, out.NotAttempted = true, true
+
+		return egress.ErrOwnAddressUnlearned
 	}
 
 	if err := r.provider.Accepts(spec.Trust); err != nil {
@@ -463,7 +476,13 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	}
 
 	if _, err := r.provider.Launch(ctx, spec); err != nil {
-		out.NothingStarted = r.nothingStarted(ctx, name)
+		// A BUILD REFUSED FOR AN ADDRESS ITS NODE CANNOT VOUCH FOR SAYS NOTHING OF IT (#1509): its
+		// answer goes stale with the clock, so a launch begun fresh can be refused for it, and the
+		// build is asked again rather than ended.
+		if cmd.Application == nil || (!errors.Is(err, egress.ErrOwnAddressUnlearned) &&
+			ownAddressLearned(r.provider) == nil) {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+		}
 
 		return fmt.Errorf("start golden build %s: %w", name, err)
 	}

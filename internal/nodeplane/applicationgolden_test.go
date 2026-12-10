@@ -49,6 +49,8 @@ func TestABuildsTokenAndApplicationAreRefusedWhereTheyDoNotBelong(t *testing.T) 
 	app := anApplication(t)
 	broken := *app
 	broken.Commit = "main"
+	denying := *app
+	denying.Deny = []string{"198.51.100.0/24"}
 
 	fingerprint := "sha256:" + strings.Repeat("c", 64)
 
@@ -82,6 +84,10 @@ func TestABuildsTokenAndApplicationAreRefusedWhereTheyDoNotBelong(t *testing.T) 
 			"only an application's capture"},
 		"a bearer cleared as a fingerprint": {nodeapi.CommandGoldenCapture, app, nil, []nodeapi.ClearedToken{{Fingerprint: "ghs_bearer"}},
 			"clears tokens that are refused"},
+		"a deny list on a build's poll": {nodeapi.CommandGoldenHeld, &denying,
+			[]nodeapi.WorkspaceDelivery{aBuildToken("acme/web")}, nil, "only an application's build"},
+		"a deny list on a build's capture": {nodeapi.CommandGoldenCapture, &denying, nil,
+			[]nodeapi.ClearedToken{{Fingerprint: fingerprint}}, "only an application's build"},
 	} {
 		res, _, err := p.WorkspaceCommand(t.Context(), "n1", c.kind, nodeapi.WorkspaceCommand{Compute: "c1",
 			Network: network, Repository: "acme/web", Application: c.app, Deliveries: c.deliveries,
