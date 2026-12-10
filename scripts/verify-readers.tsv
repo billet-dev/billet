@@ -18,6 +18,7 @@ ansible_collections/junioryono/billet/roles/development_host/files/verify-reposi
 ansible_collections/junioryono/billet/roles/development_host/tasks/packages-linux.yml	scripts
 ansible_collections/junioryono/billet/roles/host/	internal/initconfig
 ansible_collections/junioryono/billet/roles/host/	internal/ops/host
+ansible_collections/junioryono/billet/roles/host/defaults/main.yml	internal/provider/firecracker
 ansible_collections/junioryono/billet/roles/host/tasks/	internal/ops/host
 ansible_collections/junioryono/billet/roles/host/tasks/account.yml	deploy
 ansible_collections/junioryono/billet/roles/host/tasks/ceph-homes.yml	internal/store/ceph

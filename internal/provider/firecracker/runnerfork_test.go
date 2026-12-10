@@ -11,7 +11,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -924,6 +926,7 @@ func TestAnUntrustedTiersRunnerIsForked(t *testing.T) {
 	want := publishWorkspaceGolden(t, h)
 	h.p.guestService = echoService(t)
 	h.p.cfg.UntrustedBridge = "bru0"
+	answerVMMVersion(h, "Firecracker v1.16.2\n")
 
 	spec := aRunnerForkSpec(t, h.p.guestService)
 	spec.Trust = provider.TrustUntrusted
@@ -946,6 +949,105 @@ func TestAnUntrustedTiersRunnerIsForked(t *testing.T) {
 
 	if _, err := restoreWorkspace(t, other, ws, otherWant); err == nil || !strings.Contains(err.Error(), "only trusted work") {
 		t.Errorf("an untrusted workspace's restore = %v, want it refused for its trust", err)
+	}
+}
+
+// AN UNTRUSTED TIER'S RUNNER IS FORKED ONLY ON A FIRECRACKER ADR-060 WAS MEASURED ON: a later
+// release, a prerelease of the measured one, an older one, and an answer that cannot be read are
+// each refused before anything is claimed, so the job starts cold; a trusted tier's is forked
+// whatever the release.
+func TestAnUntrustedForkNeedsAMeasuredFirecracker(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		version string
+		trust   provider.TrustClass
+		ok      bool
+	}{
+		"the measured release":         {"Firecracker v1.16.2\n", provider.TrustUntrusted, true},
+		"a later release":              {"Firecracker v1.17.0\n", provider.TrustUntrusted, false},
+		"a prerelease of the measured": {"Firecracker v1.16.2-rc.1\n", provider.TrustUntrusted, false},
+		"an older release":             {"Firecracker v1.16.1\n", provider.TrustUntrusted, false},
+		"an unread answer":             {"something else\n", provider.TrustUntrusted, false},
+		"a trusted tier's, later":      {"Firecracker v1.17.0\n", provider.TrustTrusted, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _, _ := workspaceHarness(t)
+			want := publishWorkspaceGolden(t, h)
+			h.p.guestService = echoService(t)
+			h.p.cfg.UntrustedBridge = "bru0"
+			answerVMMVersion(h, tc.version)
+
+			spec := aRunnerForkSpec(t, h.p.guestService)
+			spec.Trust = tc.trust
+
+			_, err := restoreWorkspace(t, h, spec, want)
+
+			switch {
+			case tc.ok && err != nil:
+				t.Fatalf("Restore on %q = %v, want it forked", tc.version, err)
+			case !tc.ok && (err == nil || !errors.Is(err, provider.ErrNeverReleased)):
+				t.Fatalf("Restore on %q = %v, want it refused as never released", tc.version, err)
+			case !tc.ok && !strings.Contains(err.Error(), "ADR-060") && !strings.Contains(err.Error(), "could not be told"):
+				t.Fatalf("Restore on %q = %v, want it refused for its Firecracker", tc.version, err)
+			}
+
+			if !tc.ok {
+				if _, _, cloned := h.disk.goldenCalls(); len(cloned) != 0 {
+					t.Errorf("a refused fork cloned %v", cloned)
+				}
+			}
+		})
+	}
+}
+
+// THE HOST ROLE'S FIRECRACKER IS ONE AN UNTRUSTED FORK WAS MEASURED ON (ADR-060), so a bump of
+// it fails here until TestRealFirecrackerARunnersForkReachesNoHostOverVsock has passed on the new
+// release and it is added to untrustedForkMeasured with its measurement in the record. Without
+// that, every host the role converges onto it starts every untrusted job cold.
+func TestTheRolesFirecrackerIsOneAnUntrustedForkWasMeasuredOn(t *testing.T) {
+	t.Parallel()
+
+	defaults := filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "roles", "host",
+		"defaults", "main.yml")
+
+	raw, err := os.ReadFile(defaults)
+	if err != nil {
+		t.Fatalf("read the host role's defaults: %v", err)
+	}
+
+	m := regexp.MustCompile(`(?m)^billet_firecracker_version: v(\d+)\.(\d+)\.(\d+)\s*$`).FindSubmatch(raw)
+	if m == nil {
+		t.Fatalf("%s names no billet_firecracker_version a release's number reads from", defaults)
+	}
+
+	var pinned [3]int
+	for i := range pinned {
+		if pinned[i], err = strconv.Atoi(string(m[i+1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !slices.Contains(untrustedForkMeasured, pinned) {
+		t.Errorf("the host role pins Firecracker v%d.%d.%d, which no untrusted fork was measured on: run "+
+			"TestRealFirecrackerARunnersForkReachesNoHostOverVsock on it, record the measurement in ADR-060, "+
+			"and add it to untrustedForkMeasured; until then every untrusted job on it starts cold",
+			pinned[0], pinned[1], pinned[2])
+	}
+}
+
+// answerVMMVersion has the harness's VMM binary answer --version with version, and run
+// everything else as before.
+func answerVMMVersion(h *harness, version string) {
+	ran := h.p.run
+	h.p.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if bin == h.p.execPath && len(args) == 1 && args[0] == "--version" {
+			return []byte(version), nil
+		}
+
+		return ran(ctx, bin, args)
 	}
 }
 
