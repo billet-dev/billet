@@ -233,6 +233,17 @@ billet_automatic_updates: true
 # unit is refused, as on the two services: the mount fence is rendered into it.
 billet_backup_timer: true
 
+# WHEN THE DEPLOYMENT BACKUP RUNS: the timer's OnCalendar= and RandomizedDelaySec=,
+# rendered as a drop-in beside the package's unit (billet-backup.timer.d/schedule.conf),
+# which stays the package's. The defaults are the package's own, daily within an hour of
+# midnight UTC. The backup holds the authority lock for its whole run (98 s on a 1.3 GB
+# ledger, 2026-12-10), which a converge's `billet local prepare` waits out (#1776); a
+# deployment that converges around midnight moves it away, as to the node backup's
+# window: "*-*-* 02:00:00 UTC" and "2h". Each is checked by systemd-analyze before it is
+# written.
+billet_backup_on_calendar: daily
+billet_backup_randomized_delay: 1h
+
 # A NODE HOST'S BACKUP (#1574, `billet node backup`): the units are installed on every
 # host whose node is enabled, and the timer runs them daily between 02:00 and 05:00 UTC
 # only when this is true, since each run stops the cluster's only monitor for a moment and

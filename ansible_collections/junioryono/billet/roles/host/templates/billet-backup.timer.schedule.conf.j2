@@ -1,0 +1,7 @@
+# Rendered by billet's host role from billet_backup_on_calendar and
+# billet_backup_randomized_delay. The timer beside it is the package's unit, unchanged;
+# the empty OnCalendar= clears the unit's own schedule, so this one replaces it.
+[Timer]
+OnCalendar=
+OnCalendar={{ billet_backup_on_calendar }}
+RandomizedDelaySec={{ billet_backup_randomized_delay }}
