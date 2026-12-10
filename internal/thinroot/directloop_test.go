@@ -48,7 +48,7 @@ func TestALaunchsLoopIsLetGoBeforeAnythingOfItsVolume(t *testing.T) {
 	trimmed := slices.ContainsFunc(h.host.trims, func(s string) bool { return strings.Contains(s, nameA) })
 	h.host.mu.Unlock()
 
-	if !present || trimmed || !slices.Contains(ran, "losetup -d /dev/loop0") {
+	if !present || trimmed || !slices.Contains(ran, "detach loop0") {
 		t.Fatalf("a purge with the volume's loop held open removed it (%t), trimmed it (%t) or did not ask the "+
 			"loop to go: %v", !present, trimmed, ran)
 	}
@@ -143,7 +143,7 @@ func TestALoopACrashLeftIsLetGoBeforeItsNameIsLaunchedAgain(t *testing.T) {
 	ran := slices.Clone(h.host.calls[calls:])
 	h.host.mu.Unlock()
 
-	detach := slices.Index(ran, "losetup -d /dev/loop0")
+	detach := slices.Index(ran, "detach loop0")
 	remove := slices.IndexFunc(ran, func(c string) bool {
 		return strings.HasPrefix(c, "dmsetup remove") &&
 			strings.HasSuffix(c, nameA)
