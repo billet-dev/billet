@@ -428,6 +428,14 @@ func TestAFailedRunnerGoldenWaitsLongerEachTime(t *testing.T) {
 			t.Fatalf("failure %d: a failed golden was not asked again once its wait of %s passed: %+v", i+1, wait, got)
 		}
 	}
+
+	// ONE PUBLISHED ENDS THE RUN OF FAILURES, so the next failure waits the first wait again.
+	h.publish(t, h.runners(t, "runner:small")[0].ID)
+	h.pass(t)
+
+	if n, asked := h.r.failures["small"], h.r.asked["small"]; n != 0 || asked != "" {
+		t.Errorf("once its golden is published the tier counts %d failures and follows %q, want none", n, asked)
+	}
 }
 
 // NO ROOM FOR THE BUILD WAITS TOO, the pass that met it no failure: asked again only once the wait has
