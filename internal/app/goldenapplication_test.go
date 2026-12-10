@@ -143,10 +143,10 @@ type appBuild struct {
 	offset *atomic.Int64
 }
 
-func newAppBuild(t *testing.T, hostWire int) *appBuild {
+func newAppBuild(t *testing.T) *appBuild {
 	t.Helper()
 
-	return newAppBuildWith(t, hostWire)
+	return newAppBuildWith(t, nodeapi.Version)
 }
 
 // newAppBuildWith is newAppBuild whose controller is also given opts, after its own.
@@ -333,7 +333,7 @@ func (h *appBuild) launchAndHear(t *testing.T) {
 func TestAnApplicationsBuildIsCapturedOnlyClearingItsTokens(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, _ := h.request(t)
 
 	h.launchAndHear(t)
@@ -346,8 +346,8 @@ func TestAnApplicationsBuildIsCapturedOnlyClearingItsTokens(t *testing.T) {
 		t.Fatalf("the build was launched as %+v", launch)
 	}
 
-	if floor := h.wire.floors[nodeapi.CommandGoldenBuild]; floor != nodeapi.VersionApplicationStarts {
-		t.Errorf("the launch was held to wire %d, want %d", floor, nodeapi.VersionApplicationStarts)
+	if floor := h.wire.floors[nodeapi.CommandGoldenBuild]; floor != nodeapi.VersionBuildRefusal {
+		t.Errorf("the launch was held to wire %d, want %d", floor, nodeapi.VersionBuildRefusal)
 	}
 
 	// HEARD HOLDING NONE: each poll carries the build's one token.
@@ -422,7 +422,7 @@ func TestAnApplicationsBuildIsCapturedOnlyClearingItsTokens(t *testing.T) {
 func TestAnotherProcesssTokenIsWaitedOutBeforeCapture(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	_, b := h.request(t)
 
 	// LAUNCHED BY ANOTHER PROCESS, its guest holding that process's token.
@@ -474,7 +474,7 @@ func TestAnotherProcesssTokenIsWaitedOutBeforeCapture(t *testing.T) {
 func TestABuildAnotherProcessLaunchedIsHandedItsToken(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, b := h.request(t)
 
 	epoch, err := h.a.MarkComputeLaunching(t.Context(), b.ID, b.Epoch, "inc-1")
@@ -521,7 +521,7 @@ func TestAnApplicationsBuildUnfitAtItsHoldFails(t *testing.T) {
 			Digest: "sha256:" + strings.Repeat("d", 64)}, "claiming no build of the application"},
 		"claiming nothing": {&nodeapi.GoldenHold{State: nodeapi.HoldHeld}, "claiming no build of the application"},
 	} {
-		h := newAppBuild(t, nodeapi.Version)
+		h := newAppBuild(t)
 		g, _ := h.request(t)
 
 		h.launchAndHear(t)
@@ -561,7 +561,7 @@ func TestAHoldAnswerOutsideItsVocabularyIsNeverRead(t *testing.T) {
 		"a token held, none recorded": {State: nodeapi.HoldHeld, Commit: appBuildCommit, Digest: appBuildDigest,
 			TokenHeld: true},
 	} {
-		h := newAppBuild(t, nodeapi.Version)
+		h := newAppBuild(t)
 		g, _ := h.request(t)
 
 		h.pass(t)
@@ -584,7 +584,7 @@ func TestAHoldAnswerOutsideItsVocabularyIsNeverRead(t *testing.T) {
 func TestABuildsTokenIsCarriedOnlyWithLifeLeft(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, _ := h.request(t)
 	h.launchAndHear(t)
 
@@ -622,7 +622,7 @@ func TestABuildsTokenIsCarriedOnlyWithLifeLeft(t *testing.T) {
 func TestAFailedMintStillReadsTheHold(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, _ := h.request(t)
 	h.launchAndHear(t)
 
@@ -647,7 +647,7 @@ func TestAFailedMintStillReadsTheHold(t *testing.T) {
 func TestAPollOfABuildsHoldIsBounded(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	h.request(t)
 	h.pass(t)
 
@@ -690,7 +690,7 @@ func TestAPollOfABuildsHoldIsBounded(t *testing.T) {
 func TestAPollsRefusalNeverQuotesItsToken(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	h.request(t)
 	h.launchAndHear(t)
 
@@ -715,7 +715,7 @@ func TestAPollsRefusalNeverQuotesItsToken(t *testing.T) {
 func TestATokenOfAnotherRepositoryIsNeverCarried(t *testing.T) {
 	t.Parallel()
 
-	moved := newAppBuild(t, nodeapi.Version)
+	moved := newAppBuild(t)
 	moved.access.repoID = 9999
 	g, _ := moved.request(t)
 
@@ -737,7 +737,7 @@ func TestATokenOfAnotherRepositoryIsNeverCarried(t *testing.T) {
 		t.Errorf("the token minted for another repository was never revoked: %v", log)
 	}
 
-	refused := newAppBuild(t, nodeapi.Version)
+	refused := newAppBuild(t)
 	refused.request(t)
 	refused.launchAndHear(t)
 	refused.access.failMints(&github.UnrevokedTokens{Tokens: []github.RepositoryToken{
@@ -756,7 +756,7 @@ func TestATokenOfAnotherRepositoryIsNeverCarried(t *testing.T) {
 func TestAStoppingControllerLeavesItsBuildsTokens(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	h.request(t)
 
 	// THE FIRST PASSES launch the build, hear it, and poll it with its token, before the loop
@@ -801,12 +801,17 @@ func TestAStoppingControllerLeavesItsBuildsTokens(t *testing.T) {
 }
 
 // A BUILD IS NEVER LAUNCHED WHERE IT CANNOT BE BUILT: a host process below the wire, or nothing
-// to mint its token, fails the golden.
+// to mint its token, fails the golden. The host is placed at the build's wire and its process
+// found below it at the launch, a rollback since: one registered below it is never placed one.
 func TestAnApplicationsBuildIsRefusedWhereItCannotBeBuilt(t *testing.T) {
 	t.Parallel()
 
-	below := newAppBuild(t, nodeapi.VersionApplicationStarts-1)
+	below := newAppBuild(t)
 	g, _ := below.request(t)
+
+	below.wire.mu.Lock()
+	below.wire.wires[ctlNode] = nodeapi.VersionApplicationStarts - 1
+	below.wire.mu.Unlock()
 
 	below.pass(t)
 
@@ -834,7 +839,7 @@ func TestAnApplicationsBuildIsRefusedWhereItCannotBeBuilt(t *testing.T) {
 func TestATokenIsTimedFromWhenItWasFirstSeen(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	_, b := h.request(t)
 
 	epoch, err := h.a.MarkComputeLaunching(t.Context(), b.ID, b.Epoch, "inc-1")
@@ -866,7 +871,7 @@ func TestATokenIsTimedFromWhenItWasFirstSeen(t *testing.T) {
 func TestARevocationNeverConfirmedIsWaitedOut(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	h.request(t)
 	h.launchAndHear(t)
 	h.pass(t)

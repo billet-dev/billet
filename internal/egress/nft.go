@@ -324,6 +324,11 @@ type binding struct {
 	fresh bool
 }
 
+// refusing says the rules refuse what a workspace's do whatever the list: a workspace's always, and a
+// bridge guest's only when it carries a refusal (#1454), so every other bridge guest's rules are
+// written as they were.
+func (b binding) refusing() bool { return b.kind == Routed || len(b.refuse) > 0 }
+
 // attachScript installs a guest's rules, in one transaction across the tables: the
 // guest's chain, its sets and its redirect exist together or not at all. RUN AGAIN IT
 // REPAIRS THEM: each chain is flushed as it is made, and a set keeps what is in it.
@@ -455,7 +460,7 @@ func attachScript(b binding) string {
 		// holds one, or comes to once the node learns it, would otherwise reach it on Ceph's ports,
 		// and a router's hairpin answers there as anywhere. A start whose storage network holds one is
 		// refused (Attach); this holds while it runs.
-		if b.kind == Routed && len(b.own) > 0 {
+		if b.refusing() && len(b.own) > 0 {
 			own := make([]string, 0, len(b.own))
 			for _, p := range b.own {
 				own = append(own, p.String())
@@ -517,8 +522,10 @@ func attachScript(b binding) string {
 		// OPERATOR DENIES, whatever its list names or its level (#1320): the host's own rules drop
 		// the internal ranges as the guard does a bridge guest's, and refusing all of them here
 		// resets the connect at once and records it as this workspace's refusal. A name the guest
-		// resolves to one of them is refused here too, after its list admitted the address.
-		if b.kind == Routed {
+		// resolves to one of them is refused here too, after its list admitted the address. AND
+		// NEITHER DOES A REFUSING BRIDGE GUEST (#1454), an application's golden build, after the
+		// host's own addresses above, which the role's guard judges by port.
+		if b.refusing() {
 			// A BINDING WITH NO REFUSAL IS A PROBE'S: install refuses a workspace's that came to
 			// none (binding.err), so the internal ranges stand in only for rules nothing runs.
 			refuse := b.refuse

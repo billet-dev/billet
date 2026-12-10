@@ -93,6 +93,12 @@ const TaskWireVersion = 94
 // only ever fail there.
 const RegistriesGoldenWireVersion = 88
 
+// RefusedGoldenWireVersion is the oldest wire every golden build that declares an application
+// is placed on (nodeapi.VersionBuildRefusal, #1454, mirrored and held equal by the same test): an
+// older node would build it on its list alone, reaching its host's networks and what the operator
+// denies, so its plane would only ever fail it there.
+const RefusedGoldenWireVersion = 111
+
 // BaseWorkspaceWireVersion is the oldest node wire a workspace created from the deployment's
 // base golden is placed on (#1588): its launch asks its guest to run its repository's setup,
 // which an older host would drop unread. It is nodeapi.VersionWorkspaceSetup, which this

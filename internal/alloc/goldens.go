@@ -155,15 +155,12 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 		return workspace.Golden{}, workspace.Compute{}, err
 	}
 
-	// THE OLDEST WIRE ITS BUILD IS PLACED AT: an application's, and one naming registries a host
-	// that reaches them (#1513), which an older one would refuse unread.
+	// THE OLDEST WIRE ITS BUILD IS PLACED AT: an application's on a host that refuses it what a
+	// workspace is (#1454), which also reads its registries (#1513) and starts its stack (#518).
 	var minWire int64
 
-	switch {
-	case application != nil && len(application.Build.Registries) > 0:
-		minWire = RegistriesGoldenWireVersion
-	case application != nil:
-		minWire = ApplicationGoldenWireVersion
+	if application != nil {
+		minWire = max(RefusedGoldenWireVersion, RegistriesGoldenWireVersion, ApplicationGoldenWireVersion)
 	}
 
 	var network string

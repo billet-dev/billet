@@ -98,6 +98,12 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its declaration names "+
 				"build.registries, and its host's node process speaks wire %d, below the %d that reaches them",
 				target.Wire, nodeapi.VersionBuildRegistries))
+		case target.Wire < nodeapi.VersionBuildRefusal:
+			// A NODE BELOW IT READS THE BUILD'S LIST ALONE (#1454): neither its host's networks nor the
+			// deny list would be refused it.
+			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its host's node process "+
+				"speaks wire %d, below the %d that refuses a build its host's networks and the deny list",
+				target.Wire, nodeapi.VersionBuildRefusal))
 		}
 	}
 
@@ -109,9 +115,12 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 		app.BuildHosts = spec.Build.Hosts()
 	}
 
+	// AND WHAT THE OPERATOR DENIES, which its node refuses it beside its host's networks (#1454).
+	app.Deny = deniedOf(c.cfg)
+
 	_, _, err = c.StartAt(ctx, b, nodeapi.CommandGoldenBuild, nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Application: app,
-	}, app.Wire())
+	}, max(app.Wire(), nodeapi.VersionBuildRefusal))
 
 	return err
 }
@@ -134,8 +143,7 @@ func buildEgressWithin(cfg *config.WorkspacesConfig, g workspace.Golden) (golden
 		return goldenspec.Spec{}, err
 	}
 
-	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, configured,
-		len(deniedOf(cfg)) > 0); err != nil {
+	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, configured); err != nil {
 		return goldenspec.Spec{}, fmt.Errorf("its build.egress is no longer within server.workspaces.network: %w", err)
 	}
 
@@ -145,7 +153,7 @@ func buildEgressWithin(cfg *config.WorkspacesConfig, g workspace.Golden) (golden
 
 	// AND THE NETWORKS EVERY WORKSPACE IS REFUSED, as its admission held it to them: a deny list
 	// that grew since then fails the build rather than launch it reaching what was denied.
-	if err := buildWithinRefusals(spec.Build.Egress, configured, deniedOf(cfg)); err != nil {
+	if err := buildWithinRefusals(spec.Build.Egress, deniedOf(cfg)); err != nil {
 		return goldenspec.Spec{}, fmt.Errorf("its build.egress is no longer within server.workspaces.network: %w", err)
 	}
 

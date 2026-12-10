@@ -66,6 +66,25 @@ func TestAWorkspaceIsAttachedOnlyOnceItsHostsNetworksAreKnown(t *testing.T) {
 	if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
 		t.Errorf("a listed bridge guest was refused for routes it does not need: %v", err)
 	}
+
+	// A REFUSING BUILD NEEDS THEM, as a workspace does (#1454): its refusal is made from them.
+	f = newFakeNft()
+	h = aHost(t, f)
+	h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
+	h.Prepare(t.Context())
+
+	refusing, err := listed(t, "example.com").Refusing(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.Attach(t.Context(), aGuest(), refusing); err == nil || !strings.Contains(err.Error(), "reaches directly") {
+		t.Errorf("a refusing build whose host's routes are unread: Attach answered %v, want refused", err)
+	}
+
+	if slices.ContainsFunc(f.allScripts(), func(s string) bool { return strings.Contains(s, "job_"+guestKey) }) {
+		t.Error("a refusing build whose host's networks are unknown was given rules")
+	}
 }
 
 // AN UNCERTAIN WRITE IS NEVER TAKEN FOR WRITTEN (#1320): nft can fail after the kernel took the

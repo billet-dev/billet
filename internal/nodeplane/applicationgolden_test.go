@@ -49,6 +49,8 @@ func TestABuildsTokenAndApplicationAreRefusedWhereTheyDoNotBelong(t *testing.T) 
 	app := anApplication(t)
 	broken := *app
 	broken.Commit = "main"
+	denying := *app
+	denying.Deny = []string{"198.51.100.0/24"}
 
 	fingerprint := "sha256:" + strings.Repeat("c", 64)
 
@@ -82,6 +84,10 @@ func TestABuildsTokenAndApplicationAreRefusedWhereTheyDoNotBelong(t *testing.T) 
 			"only an application's capture"},
 		"a bearer cleared as a fingerprint": {nodeapi.CommandGoldenCapture, app, nil, []nodeapi.ClearedToken{{Fingerprint: "ghs_bearer"}},
 			"clears tokens that are refused"},
+		"a deny list on a build's poll": {nodeapi.CommandGoldenHeld, &denying,
+			[]nodeapi.WorkspaceDelivery{aBuildToken("acme/web")}, nil, "only an application's build"},
+		"a deny list on a build's capture": {nodeapi.CommandGoldenCapture, &denying, nil,
+			[]nodeapi.ClearedToken{{Fingerprint: fingerprint}}, "only an application's build"},
 	} {
 		res, _, err := p.WorkspaceCommand(t.Context(), "n1", c.kind, nodeapi.WorkspaceCommand{Compute: "c1",
 			Network: network, Repository: "acme/web", Application: c.app, Deliveries: c.deliveries,
@@ -100,7 +106,9 @@ func TestABuildsTokenAndApplicationAreRefusedWhereTheyDoNotBelong(t *testing.T) 
 
 // AN APPLICATION'S BUILD, ITS POLL CARRYING ITS TOKEN, AND ITS CAPTURE CLEARING TOKENS, GO ONLY
 // TO A PROCESS AT THE APPLICATION'S WIRE (VersionApplicationStarts, #518), whatever floor the caller names: an
-// older one would build the image alone. At the wire, the poll is handed whole.
+// older one would build the image alone. At the wire, the poll and the capture are handed whole; the
+// build's launch alone waits for the wire that refuses it what a workspace is (VersionBuildRefusal,
+// #1454), so a build launched before goes on as it began.
 func TestAnApplicationsBuildGoesOnlyToAProcessThatBuildsOne(t *testing.T) {
 	t.Parallel()
 
@@ -162,8 +170,19 @@ func TestAnApplicationsBuildGoesOnlyToAProcessThatBuildsOne(t *testing.T) {
 
 	register(nodeapi.VersionApplicationStarts, "current")
 
+	// THE LAUNCH IS NOT HANDED BELOW THE REFUSAL'S WIRE, the poll and the capture are.
+	answered := send(nodeapi.CommandGoldenBuild, build)
+
+	if cmd, took, err := p.Poll(t.Context(), "n1", "current"); err != nil || took {
+		t.Fatalf("a process below the refusal's wire was handed %s, %t, %v", cmd.Kind, took, err)
+	}
+
+	if res := <-answered; res.OK || !strings.Contains(res.Error, "was not delivered") {
+		t.Fatalf("the build a process below the refusal's wire was not handed answered %+v, want not delivered", res)
+	}
+
 	for kind, body := range map[nodeapi.CommandKind]nodeapi.WorkspaceCommand{
-		nodeapi.CommandGoldenBuild: build, nodeapi.CommandGoldenHeld: poll, nodeapi.CommandGoldenCapture: capture,
+		nodeapi.CommandGoldenHeld: poll, nodeapi.CommandGoldenCapture: capture,
 	} {
 		answered := send(kind, body)
 
@@ -183,6 +202,24 @@ func TestAnApplicationsBuildGoesOnlyToAProcessThatBuildsOne(t *testing.T) {
 		if res := <-answered; !res.OK {
 			t.Fatalf("the %s answered %+v", kind, res)
 		}
+	}
+
+	register(nodeapi.VersionBuildRefusal, "refusing")
+
+	answered = send(nodeapi.CommandGoldenBuild, build)
+
+	cmd, took, err := p.Poll(t.Context(), "n1", "refusing")
+	if err != nil || !took || cmd.Kind != nodeapi.CommandGoldenBuild || cmd.Workspace == nil ||
+		cmd.Workspace.Application == nil || cmd.Workspace.Application.Commit != app.Commit {
+		t.Fatalf("a process at the refusal's wire polled %+v, %t, %v, want the golden_build whole", cmd, took, err)
+	}
+
+	if err := p.Result("n1", "refusing", nodeapi.CommandResult{ID: cmd.ID, OK: true}); err != nil {
+		t.Fatalf("result: %v", err)
+	}
+
+	if res := <-answered; !res.OK {
+		t.Fatalf("the golden_build answered %+v", res)
 	}
 }
 
@@ -256,7 +293,7 @@ func TestAnApplicationsBuildNamingRegistriesGoesOnlyToAProcessThatReadsThem(t *t
 		t.Fatalf("the build an older process was not handed answered %+v, want not delivered", res)
 	}
 
-	register(nodeapi.VersionBuildRegistries, "current")
+	register(nodeapi.VersionBuildRefusal, "current")
 
 	answered = send()
 

@@ -60,10 +60,10 @@ func dockerHubCeiling() *config.WorkspacesConfig {
 }
 
 // A BUILD NAMING REGISTRIES IS LAUNCHED ONLY ON A NODE THAT REACHES THEM (#1513): it is never
-// placed on a host below VersionBuildRegistries, which would refuse its declaration unread; one
-// whose host's process is found below it at its launch fails saying why and nothing is
-// launched; a build naming none is launched there as before; and one at it is launched, its
-// registries within the ceiling.
+// placed on a host below them, which would refuse its declaration unread, nor below the wire that
+// refuses every application's build what a workspace is (#1454), which is newer; one whose host's
+// process is found below the registries' at its launch fails saying why and nothing is launched;
+// and one at the newest is launched, its registries within the ceiling.
 func TestABuildNamingRegistriesIsLaunchedOnlyWhereTheyAreReached(t *testing.T) {
 	t.Parallel()
 
@@ -71,13 +71,13 @@ func TestABuildNamingRegistriesIsLaunchedOnlyWhereTheyAreReached(t *testing.T) {
 
 	if _, _, err := unplaced.a.RequestGoldenBuild(t.Context(), declaringDockerHub(t)); !errors.Is(err, alloc.ErrNoCapacity) ||
 		!strings.Contains(err.Error(), fmt.Sprintf("no host that builds goldens at wire %d or newer has",
-			nodeapi.VersionBuildRegistries)) {
+			nodeapi.VersionBuildRefusal)) {
 		t.Errorf("a build naming registries with only a host below their wire: RequestGoldenBuild = %v, want "+
 			"no capacity", err)
 	}
 
 	// PLACED AT THE WIRE, ITS PROCESS FOUND BELOW IT AT ITS LAUNCH: a rollback since.
-	below := newAppBuildOver(t, nodeapi.VersionBuildRegistries, dockerHubCeiling())
+	below := newAppBuildOver(t, nodeapi.VersionBuildRefusal, dockerHubCeiling())
 	g := below.requestDeclaringDockerHub(t)
 
 	below.wire.mu.Lock()
@@ -94,18 +94,7 @@ func TestABuildNamingRegistriesIsLaunchedOnlyWhereTheyAreReached(t *testing.T) {
 			below.wire.count(nodeapi.CommandGoldenBuild))
 	}
 
-	plain := newAppBuildOver(t, nodeapi.VersionBuildRegistries-1, dockerHubCeiling())
-	g, _ = plain.request(t)
-
-	plain.pass(t)
-
-	if got := plain.golden(t, g.ID); got.State == workspace.GoldenFailed ||
-		plain.wire.count(nodeapi.CommandGoldenBuild) != 1 {
-		t.Errorf("no registries below the wire: the golden is %s (%q), %d launches", got.State, got.Detail,
-			plain.wire.count(nodeapi.CommandGoldenBuild))
-	}
-
-	at := newAppBuildOver(t, nodeapi.VersionBuildRegistries, dockerHubCeiling())
+	at := newAppBuildOver(t, nodeapi.VersionBuildRefusal, dockerHubCeiling())
 	g = at.requestDeclaringDockerHub(t)
 
 	at.pass(t)
@@ -155,7 +144,7 @@ func TestABuildsRegistriesAreHeldToTheCeilingAtItsLaunch(t *testing.T) {
 func TestABuildUnfitAtItsHoldFailsNamingWhatItsResolverRefused(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, _ := h.request(t)
 
 	h.launchAndHear(t)
@@ -211,10 +200,12 @@ func TestABuildNamingRegistriesIsSentOnlyAtTheirWire(t *testing.T) {
 	floors := maps.Clone(h.wire.floors)
 	h.wire.mu.Unlock()
 
-	for _, kind := range []nodeapi.CommandKind{nodeapi.CommandGoldenBuild, nodeapi.CommandGoldenHeld,
-		nodeapi.CommandGoldenCapture} {
-		if floors[kind] != nodeapi.VersionBuildRegistries {
-			t.Errorf("%s was held to wire %d, want %d", kind, floors[kind], nodeapi.VersionBuildRegistries)
+	// THE LAUNCH TO THE REFUSAL'S WIRE, newer than the registries' (#1454); the poll and the capture
+	// to the registries'.
+	for kind, want := range map[nodeapi.CommandKind]int{nodeapi.CommandGoldenBuild: nodeapi.VersionBuildRefusal,
+		nodeapi.CommandGoldenHeld: nodeapi.VersionBuildRegistries, nodeapi.CommandGoldenCapture: nodeapi.VersionBuildRegistries} {
+		if floors[kind] != want {
+			t.Errorf("%s was held to wire %d, want %d", kind, floors[kind], want)
 		}
 	}
 
@@ -271,7 +262,7 @@ func TestADenyListGrownSinceAdmissionFailsTheBuildAtItsLaunch(t *testing.T) {
 func TestAnUnfitBuildsFailureNamesNoTokenAndFitsTheLedger(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 
 	h.access.mu.Lock()
 	h.access.body = "REGISTRYBUILDTOKEN"
@@ -310,7 +301,7 @@ func TestAnUnfitBuildsFailureNamesNoTokenAndFitsTheLedger(t *testing.T) {
 		long[i] = fmt.Sprintf("%d%s.example", i, strings.Repeat("a", 240))
 	}
 
-	h = newAppBuild(t, nodeapi.Version)
+	h = newAppBuild(t)
 	g, _ = h.request(t)
 
 	h.launchAndHear(t)
@@ -330,7 +321,7 @@ func TestAnUnfitBuildsFailureNamesNoTokenAndFitsTheLedger(t *testing.T) {
 func TestAnUnfitBuildHandedAnotherControllersTokenNamesOnlyRegistries(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, _ := h.request(t)
 
 	h.launchAndHear(t)
@@ -351,10 +342,10 @@ func TestAnUnfitBuildHandedAnotherControllersTokenNamesOnlyRegistries(t *testing
 	}
 }
 
-// WHERE THE OPERATOR DENIES A NETWORK, A CEILING ADDING THE PACKAGE MANAGERS' HOSTS COVERS NO
-// BUILD'S REGISTRY AT ITS LAUNCH (#1513): a deny list added since its admission fails it,
-// since a build's guest is on its node's bridge, where the deny list does not reach.
-func TestADenyListTakesThePackageManagersCoverAwayAtLaunch(t *testing.T) {
+// A DENY LIST ADDED SINCE ITS ADMISSION TAKES NOTHING FROM THE PACKAGE MANAGERS' COVER AT ITS LAUNCH
+// (#1454): its node refuses the build the deny list, which its launch carries, so a ceiling adding
+// those hosts still covers its registry.
+func TestADenyListLeavesThePackageManagersCoverAtLaunch(t *testing.T) {
 	t.Parallel()
 
 	on := true
@@ -368,13 +359,11 @@ func TestADenyListTakesThePackageManagersCoverAwayAtLaunch(t *testing.T) {
 
 	h.pass(t)
 
-	if got := h.golden(t, g.ID); got.State != workspace.GoldenFailed ||
-		!strings.HasSuffix(got.Detail, "build.registries' docker-hub reaches registry-1.docker.io, which "+
-			"server.workspaces.network.egress does not: allow it (its package_managers covers no build's registry "+
-			"while its deny list names a network, which a build's guest is not refused, #1454)") ||
-		h.wire.count(nodeapi.CommandGoldenBuild) != 0 {
-		t.Errorf("a deny list since its admission: the golden is %s (%q), %d launches", got.State, got.Detail,
-			h.wire.count(nodeapi.CommandGoldenBuild))
+	launch := h.lastAsked(nodeapi.CommandGoldenBuild)
+	if got := h.golden(t, g.ID); got.State == workspace.GoldenFailed || launch == nil || launch.Application == nil ||
+		!slices.Equal(launch.Application.Deny, []string{"203.0.113.7/32"}) {
+		t.Errorf("a deny list since its admission: the golden is %s (%q), launched as %+v, want launched carrying "+
+			"the deny list", got.State, got.Detail, launch)
 	}
 }
 

@@ -44,7 +44,7 @@ func TestABuildsRegistriesAreHeldToTheCeiling(t *testing.T) {
 		"a registry that is none under none":         {nil, []config.Registry{"mcr"}, none, `"mcr", which is no registry`},
 		"no registries under a list":                 {[]string{"registry-1.docker.io"}, nil, wildcard, ""},
 	} {
-		err := BuildWithin(c.egress, c.registries, c.ceiling, false)
+		err := BuildWithin(c.egress, c.registries, c.ceiling)
 
 		switch {
 		case c.want == "" && err != nil:
@@ -62,13 +62,13 @@ func TestARefusalOffersThePackageManagersOnlyWhereTheyCover(t *testing.T) {
 
 	other := Network{Allow: []string{"other.example"}}
 
-	err := BuildWithin(nil, []config.Registry{config.RegistryECRPublic}, other, false)
+	err := BuildWithin(nil, []config.Registry{config.RegistryECRPublic}, other)
 	if err == nil || err.Error() != "build.registries' ecr-public reaches public.ecr.aws, which "+
 		"server.workspaces.network.egress does not: allow it" {
 		t.Errorf("ECR Public refused: %v", err)
 	}
 
-	err = BuildWithin(nil, []config.Registry{config.RegistryGHCR}, other, false)
+	err = BuildWithin(nil, []config.Registry{config.RegistryGHCR}, other)
 	if err == nil || err.Error() != "build.registries' ghcr reaches ghcr.io, which server.workspaces.network.egress "+
 		"does not: allow it, or turn on its package_managers" {
 		t.Errorf("GHCR refused: %v", err)
@@ -81,36 +81,27 @@ func TestThePackageManagersCoverIsALimitedCeilings(t *testing.T) {
 	t.Parallel()
 
 	err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub},
-		Network{Level: config.EgressNone, PackageManagers: true}, false)
+		Network{Level: config.EgressNone, PackageManagers: true})
 	if err == nil || !strings.Contains(err.Error(), "level none reaches no registry") {
 		t.Fatalf("BuildWithin = %v, want docker hub refused under none", err)
 	}
 }
 
-// WHERE THE OPERATOR DENIES ANY NETWORK, THE PACKAGE MANAGERS' HOSTS COVER NO BUILD'S REGISTRY,
-// and its refusal offers no package_managers: a build's guest is on its node's bridge, where
-// the deny list a workspace is refused in its namespace does not reach.
-func TestADenyListTakesThePackageManagersCoverAway(t *testing.T) {
+// A DENY LIST TAKES NOTHING FROM THE PACKAGE MANAGERS' COVER (#1454): a build's node refuses it the
+// deny list as a workspace's does, so a registry those hosts hold is covered by them whatever the
+// operator denies.
+func TestADenyListLeavesThePackageManagersCover(t *testing.T) {
 	t.Parallel()
 
 	packages := Network{Level: config.EgressLimited, PackageManagers: true, Allow: []string{}}
 
-	if err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, packages, false); err != nil {
-		t.Fatalf("no deny list: BuildWithin = %v", err)
+	if err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, packages); err != nil {
+		t.Fatalf("BuildWithin = %v, want docker hub covered by the package managers' hosts", err)
 	}
 
-	err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, packages, true)
+	err := BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, Network{Allow: []string{"other.example"}})
 	if err == nil || err.Error() != "build.registries' docker-hub reaches registry-1.docker.io, which "+
-		"server.workspaces.network.egress does not: allow it (its package_managers covers no build's registry "+
-		"while its deny list names a network, which a build's guest is not refused, #1454)" {
-		t.Errorf("a deny list: BuildWithin = %v, want docker hub held to the list, saying why package_managers "+
-			"does not cover it", err)
-	}
-
-	// A DENY LIST WITH NO PACKAGE MANAGERS' COVER TO TAKE AWAY OFFERS NOTHING OF IT.
-	err = BuildWithin(nil, []config.Registry{config.RegistryDockerHub}, Network{Allow: []string{"other.example"}}, true)
-	if err == nil || err.Error() != "build.registries' docker-hub reaches registry-1.docker.io, which "+
-		"server.workspaces.network.egress does not: allow it" {
-		t.Errorf("a deny list and no package managers: BuildWithin = %v", err)
+		"server.workspaces.network.egress does not: allow it, or turn on its package_managers" {
+		t.Errorf("no package managers: BuildWithin = %v, want docker hub refused offering them", err)
 	}
 }
