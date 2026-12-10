@@ -122,6 +122,22 @@ func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
 		}
 	}
 
+	// A LONG LINE WRITTEN IN PIECES IS HELD TO THE BOUND AS ONE WRITTEN WHOLE.
+	var pieces Transcript
+
+	pieces.Step("building the image")
+
+	for range 3 * MaxStepSaid / 100 {
+		_, _ = fmt.Fprint(&pieces, strings.Repeat("x", 100))
+	}
+
+	_, _ = fmt.Fprint(&pieces, "\n")
+	pieces.MarkFailed()
+
+	if got := pieces.FailedSaid(); got != "…"+strings.Repeat("x", MaxStepSaid-1)+"\n" {
+		t.Errorf("a long line written in pieces was kept as %d bytes; want its last %d, said cut", len(got), MaxStepSaid)
+	}
+
 	// NOTHING OF THE STEP BEFORE IT: a step's words begin at its mark; and a failure not marked
 	// repeats nothing, its step's words already the transcript's last.
 	var quiet Transcript
@@ -149,5 +165,31 @@ func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
 
 	if got := none.FailedSaid(); got != "" {
 		t.Fatalf("a nil transcript said %q", got)
+	}
+}
+
+// A STACK THAT WAS NOT HEALTHY FAILED AT ITS WAIT FOR HEALTH (#1875), never at the description of
+// its services that follows, which begins a step of its own.
+func TestAnUnhealthyStackFailedAtItsWaitForHealth(t *testing.T) {
+	t.Parallel()
+
+	g := aStackGuest()
+	g.docker.made[2].ExitCode = 1
+
+	steps := g.steps()
+	steps.Diagnose = func(ctx context.Context, _ goldenspec.Compose, _ string) {
+		TranscriptOf(ctx).Step("docker compose logs")
+	}
+
+	var transcript Transcript
+
+	ctx := WithTranscript(t.Context(), &transcript)
+
+	if why := bringUp(ctx, aStackSpec(t), theCheckout, aCommit, steps); why == "" {
+		t.Fatal("a stack whose one-shot failed was brought up")
+	}
+
+	if got := transcript.FailedAt(); got != "waiting for every service to be healthy" {
+		t.Errorf("the build says it failed at %q, want its wait for health", got)
 	}
 }
