@@ -227,11 +227,15 @@ const (
 	// workspaces restored from it, each cloning its repository and running its setup in its
 	// own guest. Its scope is BaseScope's.
 	GoldenBase GoldenKind = "base"
+	// GoldenRunner is a tier's runners' golden (#939): its image alone at the tier's shape and
+	// trust, which the tier's runners are forked from and nothing else is. Its scope is
+	// RunnerScope's.
+	GoldenRunner GoldenKind = "runner"
 )
 
 // Valid reports whether k is one of the closed vocabulary.
 func (k GoldenKind) Valid() bool {
-	return k == GoldenRepository || k == GoldenBrowser || k == GoldenBase
+	return k == GoldenRepository || k == GoldenBrowser || k == GoldenBase || k == GoldenRunner
 }
 
 // BrowserScope is the scope a browser golden of image is admitted for: what its
@@ -242,6 +246,10 @@ func BrowserScope(image string) string { return "browser:" + image }
 // BaseScope is the scope a base golden of image is admitted for (#1588), as BrowserScope is
 // a browser golden's: no repository's, and no browser golden's.
 func BaseScope(image string) string { return "base:" + image }
+
+// RunnerScope is the scope a runner golden of tier is admitted for (#939), config's one spelling:
+// no repository's, browser golden's or base golden's, and the only one a node forks a runner from.
+func RunnerScope(tier string) string { return config.RunnerGoldenScope(tier) }
 
 // CopyState is where one node's published copy of a golden is.
 type CopyState string

@@ -14,6 +14,14 @@ const (
 	StartSnapshot TierStart = "snapshot"
 )
 
+// RunnerGoldenScopePrefix begins the scope of a golden a tier's runner is forked from (#939), its
+// one spelling: the ledger records a runner golden under it, and a node forks a runner only from a
+// golden whose scope begins with it (ADR-060).
+const RunnerGoldenScopePrefix = "runner:"
+
+// RunnerGoldenScope is the scope of the golden tier's runners are forked from.
+func RunnerGoldenScope(tier string) string { return RunnerGoldenScopePrefix + tier }
+
 // Forks says the tier's runners start from its golden.
 func (t Tier) Forks() bool { return t.Start == StartSnapshot }
 

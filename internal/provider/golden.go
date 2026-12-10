@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/agentauth"
+	"github.com/junioryono/billet/internal/config"
 )
 
 // Workload is what a Spec asks a backend to run.
@@ -137,7 +138,7 @@ const maxScope = 256
 // of its image alone, which carried nothing of a repository's, so its memory may be every fork's,
 // an untrusted tier's among them (ADR-060). WHAT KEEPS AN APPLICATION'S BUILD OUT OF IT is the
 // capture's refusal to publish one under it, never the scope's spelling.
-const RunnerScopePrefix = "runner:"
+const RunnerScopePrefix = config.RunnerGoldenScopePrefix
 
 // RunnerScope reports whether scope is a runner's golden's.
 func RunnerScope(scope string) bool { return strings.HasPrefix(scope, RunnerScopePrefix) }
