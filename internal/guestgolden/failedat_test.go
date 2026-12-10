@@ -101,22 +101,45 @@ func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
 			said, MaxStepSaidLines)
 	}
 
-	// WITHIN ITS BYTES, WHOLE LINES: a line the bound cut into is let go.
-	var long Transcript
+	// WITHIN ITS BYTES, WHOLE LINES: a line the bound cut into is let go; but a last line past the
+	// bound, all there is, keeps its tail, said cut, with or without its newline.
+	for name, tc := range map[string]struct{ wrote, want string }{
+		"a cut line before the last": {strings.Repeat("x", 3*MaxStepSaid) + "\nthe last line\n", "the last line\n"},
+		"one long line":              {"y" + strings.Repeat("x", 3*MaxStepSaid) + "\n", "…" + strings.Repeat("x", MaxStepSaid-1) + "\n"},
+		"one long line, unended":     {"y" + strings.Repeat("x", 3*MaxStepSaid), "…" + strings.Repeat("x", MaxStepSaid) + "\n"},
+		// EXACTLY THE BOUND, never cut: its first line is whole.
+		"exactly the bound": {"first\n" + strings.Repeat("z", MaxStepSaid-7) + "\n",
+			"first\n" + strings.Repeat("z", MaxStepSaid-7) + "\n"},
+	} {
+		var long Transcript
 
-	long.Step("running the warm-up")
-	_, _ = fmt.Fprint(&long, strings.Repeat("x", 3*MaxStepSaid)+"\nthe last line\n")
+		long.Step("building the image")
+		_, _ = fmt.Fprint(&long, tc.wrote)
+		long.MarkFailed()
 
-	if got := long.FailedSaid(); got != "the last line\n" {
-		t.Fatalf("an unmarked step's last words past the bound are %q; want its last whole line", got)
+		if got := long.FailedSaid(); got != tc.want {
+			t.Errorf("%s: the step's last words are %q (%d bytes); want %d bytes", name, got, len(got), len(tc.want))
+		}
 	}
 
+	// NOTHING OF THE STEP BEFORE IT: a step's words begin at its mark; and a failure not marked
+	// repeats nothing, its step's words already the transcript's last.
 	var quiet Transcript
 
-	// NOTHING OF THE STEP BEFORE IT: a step's words begin at its mark.
 	quiet.Step("an earlier step")
 	_, _ = fmt.Fprint(&quiet, "the earlier step's words\n")
 	quiet.Step("a step that said nothing")
+
+	var unmarked Transcript
+
+	unmarked.Step("running the warm-up")
+	_, _ = fmt.Fprint(&unmarked, "npm ERR! code E403\n")
+
+	if got := unmarked.FailedSaid(); got != "" {
+		t.Fatalf("a failure not marked repeated %q", got)
+	}
+
+	quiet.MarkFailed()
 
 	if got := quiet.FailedSaid(); got != "" {
 		t.Fatalf("a step that said nothing said %q", got)

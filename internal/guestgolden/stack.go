@@ -385,6 +385,7 @@ func awaitHealthySince(ctx context.Context, spec goldenspec.Spec, names []string
 
 			healthy, why := judgeHealth(ctx, spec, names, since, containers, s)
 			if why != "" {
+				TranscriptOf(ctx).MarkFailed()
 				describeServices(TranscriptOf(ctx), spec, names, last)
 
 				return why
@@ -400,6 +401,7 @@ func awaitHealthySince(ctx context.Context, spec goldenspec.Spec, names []string
 		select {
 		case <-ctx.Done():
 			pause.Stop()
+			TranscriptOf(ctx).MarkFailed()
 			describeServices(TranscriptOf(ctx), spec, names, last)
 
 			return guesthold.RefusedTimedOut

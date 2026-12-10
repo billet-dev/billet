@@ -190,7 +190,8 @@ func TestTheFailedStepsWordsSurviveItsDiagnosis(t *testing.T) {
 			"step's words", len(got), got[max(0, len(got)-300):])
 	}
 
-	// A FAILURE NOT DIAGNOSED, its step never marked, says the step's words read before its last line.
+	// A FAILURE NOT DIAGNOSED, its step never marked, repeats nothing: its step's words are already
+	// what comes before its last line.
 	unmarked := filepath.Join(t.TempDir(), "golden-build.log")
 
 	var warmUp guestgolden.Transcript
@@ -201,7 +202,44 @@ func TestTheFailedStepsWordsSurviveItsDiagnosis(t *testing.T) {
 	keepTranscript(unmarked, &warmUp, guestgolden.Outcome{State: guestgolden.Failed, Reason: guesthold.RefusedUnhealthy}, log)
 
 	if got := transcriptOutput(unmarked, log)(); !bytes.HasSuffix(got,
-		[]byte("== what that step said last:\nnpm ERR! code E403\n")) {
-		t.Fatalf("an undiagnosed failure's output is %q; want its step's words after its last line", got)
+		[]byte("npm ERR! code E403\n== the build failed: unhealthy, at the step \"running the warm-up\"\n")) {
+		t.Fatalf("an undiagnosed failure's output is %q; want its step's words and then its last line alone", got)
+	}
+}
+
+// A PROGRAM THAT FAILED ENDS NO STEP (#1875): compose's own error, written to the transcript by the
+// one runner of the build's programs, is still its step's when the failure is marked, and the step
+// the build failed at is the compose up, not the program's ending.
+func TestAFailedProgramsErrorIsItsStepsWhenMarked(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	docker := filepath.Join(dir, "docker")
+
+	if err := forkSafeWriteFile(docker, []byte("#!/bin/sh\n"+
+		"echo 'Error response from daemon: error mounting to rootfs at /root/.aws/config' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var transcript guestgolden.Transcript
+
+	ctx := guestgolden.WithTranscript(t.Context(), &transcript)
+
+	transcript.Step("bringing the compose project up")
+
+	if err := (&dockerCLI{bin: docker, checkout: dir}).Up(ctx); err == nil {
+		t.Fatal("a compose up that exited 1 came up")
+	}
+
+	transcript.MarkFailed()
+	transcript.Step("docker compose logs")
+
+	if got := transcript.FailedAt(); got != "bringing the compose project up" {
+		t.Errorf("the build failed at %q; want the compose up", got)
+	}
+
+	if got := transcript.FailedSaid(); !strings.Contains(got, "error mounting to rootfs at /root/.aws/config\n") ||
+		!strings.Contains(got, "== docker ended: exit status 1\n") {
+		t.Errorf("the failed step said %q; want compose's error and its ending", got)
 	}
 }
