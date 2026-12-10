@@ -2,6 +2,7 @@ package alloc
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,6 +96,15 @@ func TestARunnerGoldensBuilderIsPlacedWhereItsTierRuns(t *testing.T) {
 	if _, _, err := a.RequestGoldenBuild(t.Context(), req); !errors.Is(err, ErrNoCapacity) ||
 		!strings.Contains(err.Error(), "that tier small could run on") {
 		t.Fatalf("a runner golden of a tier pinned elsewhere: %v, want no room where the tier runs", err)
+	}
+
+	// AND ITS COPIES ARE FETCHED BY THE SAME RULE: no host for the pinned tier, this one for it unpinned.
+	if nodes, err := a.TierNodes(t.Context(), pinned); err != nil || len(nodes) != 0 {
+		t.Errorf("TierNodes of the pinned tier = %v, %v, want none", nodes, err)
+	}
+
+	if nodes, err := a.TierNodes(t.Context(), forkingTier()); err != nil || !slices.Equal(nodes, []string{wsHost}) {
+		t.Errorf("TierNodes of the tier = %v, %v, want %s", nodes, err, wsHost)
 	}
 
 	// THE SAME TIER UNPINNED IS BUILT HERE: the pin alone kept it off.
