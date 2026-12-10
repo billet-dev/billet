@@ -443,3 +443,129 @@ func TestAWarmUpNamesAProgram(t *testing.T) {
 		}
 	}
 }
+
+// A BUILD'S CHECKOUT SERVICES' IMAGES ARE MADE, NEVER A CONTAINER OF THEIRS, AND ONLY ITS WARM
+// SERVICES ARE STARTED, none they depend on: every image the project builds, then each image compose
+// names for the checkout services and what they depend on, its env files unread, pulled by docker
+// only where dockerd does not hold it and the project neither builds nor forbids pulling it, at the
+// platform a service names, and proved there; and a list naming none is refused before compose is
+// asked, since compose reads no service named as every one.
+func TestABuildMakesCheckoutImagesAndStartsTheWarmServicesAlone(t *testing.T) {
+	t.Parallel()
+
+	const stack = `{"services":{"api":{"build":{"context":"x"}},"migrate":{"image":"app-api"},` +
+		`"db":{"image":"postgres:16"},"pinned":{"image":"busybox:1.36","platform":"linux/arm64"}}}`
+
+	pulled := "touch \"$dir/pulled-$key\"; exit 0"
+
+	for name, c := range map[string]struct {
+		config, held, pull string
+		ok                 bool
+		last               string
+		never              string
+	}{
+		"every image made": {config: stack, held: "app-api", pull: pulled, ok: true},
+		"a pull refused": {config: stack, held: "app-api", pull: "exit 1",
+			last: "pull --quiet --platform linux/arm64 -- busybox:1.36"},
+		"a pull that left it absent": {config: stack, held: "app-api", pull: "exit 0",
+			last: "image inspect --format {{.Id}} -- busybox:1.36"},
+		// WHAT THE PROJECT BUILDS IS NEVER PULLED, whatever a registry holds of its name.
+		"a built image missing": {config: stack, pull: pulled, last: "image inspect --format {{.Id}} -- app-api",
+			never: "-- app-api"},
+		"an image forbidden a pull, missing": {config: `{"services":{"local":{"image":"acme/local","pull_policy":"never"}}}`,
+			pull: pulled, last: "image inspect --format {{.Id}} -- acme/local", never: "pull"},
+		"no image named":  {config: `{"services":{}}`, pull: "exit 1", last: "config --format json --no-env-resolution api migrate"},
+		"a config unread": {config: `not json`, pull: "exit 1", last: "config --format json --no-env-resolution api migrate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			docker := filepath.Join(dir, "docker")
+			log := filepath.Join(dir, "calls")
+			config := filepath.Join(dir, "config.json")
+
+			if err := os.WriteFile(config, []byte(c.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			// DOCKERD HOLDS c.held, AND WHAT A PULL LEFT; the image is the last argument.
+			script := "#!/bin/sh\ndir='" + dir + "'\necho \"$*\" >>'" + log + "'\n" +
+				"case \"$*\" in *' config --format json '*) cat '" + config + "'; exit 0;; esac\n" +
+				"eval last=\\${$#}\nkey=$(echo \"$last\" | tr '/:@' '___')\n" +
+				"if [ \"$1\" = image ]; then [ \"$last\" = '" + c.held + "' ] && exit 0; " +
+				"[ -f \"$dir/pulled-$key\" ] && exit 0; exit 1; fi\n" +
+				"if [ \"$1\" = pull ]; then " + c.pull + "; fi\nexit 0\n"
+			if err := forkSafeWriteFile(docker, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			d := &dockerCLI{bin: docker, checkout: dir, compose: goldenspec.Compose{Project: "app",
+				Files: []string{"compose.yaml"}, EnvFile: filepath.Join(".billet", "compose.env"),
+				Profiles: []string{"workspace"}}}
+
+			err := d.Prepare(t.Context(), []string{"api", "migrate"})
+			if (err == nil) != c.ok {
+				t.Fatalf("Prepare = %v, want it to succeed %t", err, c.ok)
+			}
+
+			project := "compose --project-directory " + dir + " --project-name app --file " +
+				filepath.Join(dir, "compose.yaml") + " --env-file " + filepath.Join(dir, ".billet", "compose.env") +
+				" --profile workspace"
+
+			calls := func() []string {
+				raw, err := os.ReadFile(log)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				return strings.Split(strings.TrimSpace(strings.ReplaceAll(string(raw), project+" ", "")), "\n")
+			}
+
+			if !c.ok {
+				// IT STOPPED WHERE IT FAILED, and asked nothing after; and never pulled what it may not.
+				got := calls()
+				if last := got[len(got)-1]; last != c.last {
+					t.Errorf("the last call was %q, want %q", last, c.last)
+				}
+
+				for _, call := range got {
+					if c.never != "" && strings.HasPrefix(call, "pull") && strings.Contains(call, c.never) {
+						t.Errorf("it pulled what the project makes or forbids pulling: %q", call)
+					}
+				}
+
+				return
+			}
+
+			if err := d.UpServicesBuilt(t.Context(), []string{"db"}); err != nil {
+				t.Fatalf("UpServicesBuilt = %v", err)
+			}
+
+			if err := d.Prepare(t.Context(), nil); err == nil {
+				t.Error("a Prepare of no service was asked of compose")
+			}
+
+			if err := d.UpServicesBuilt(t.Context(), nil); err == nil {
+				t.Error("an up of no service was asked of compose")
+			}
+
+			want := []string{
+				"build",
+				"config --format json --no-env-resolution api migrate",
+				"image inspect --format {{.Id}} -- app-api",
+				"image inspect --format {{.Id}} -- busybox:1.36",
+				"pull --quiet --platform linux/arm64 -- busybox:1.36",
+				"image inspect --format {{.Id}} -- busybox:1.36",
+				"image inspect --format {{.Id}} -- postgres:16",
+				"pull --quiet -- postgres:16",
+				"image inspect --format {{.Id}} -- postgres:16",
+				"up --detach --no-deps --build --quiet-pull db",
+			}
+
+			if got := calls(); !slices.Equal(got, want) {
+				t.Errorf("docker was asked:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}

@@ -75,8 +75,8 @@ const (
 	// with no option, never bind-mounting the checkout or any other path.
 	ClassWarm Class = "warm"
 	// ClassCheckout is a service started from each workspace's own checkout after its
-	// restore. In the golden it is built and may run for the warm-up, and is removed
-	// before the capture.
+	// restore, once its secrets are in place. A build, which holds no secrets, makes its image
+	// and never starts it; anything of it the warm-up starts is removed before the capture.
 	ClassCheckout Class = "checkout"
 )
 
