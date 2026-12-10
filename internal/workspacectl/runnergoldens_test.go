@@ -93,7 +93,7 @@ func newRunnerHarness(t *testing.T) *runnerHarness {
 	h.db = db
 	h.reconfigure(t, defaultRunnerTiers()...)
 
-	for _, reg := range []alloc.NodeRegistration{
+	regs := []alloc.NodeRegistration{
 		{Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
 			RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore},
 		{Name: runnerPeer, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
@@ -101,10 +101,13 @@ func newRunnerHarness(t *testing.T) *runnerHarness {
 		{Name: runnerElsewhere, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
 			RunsWorkspaces: true, GoldenStore: "ceph:other/pool"},
 		{Name: runnerDocker, Provider: config.ProviderDocker, VCPU: 8, Memory: 16 * config.GiB},
-	} {
+	}
+
+	for i := range regs {
+		reg := &regs[i]
 		reg.WireMin, reg.WireMax, reg.WireVersion = 12, alloc.WorkspaceWireVersion, alloc.WorkspaceWireVersion
 
-		if _, err := h.a.RegisterNode(t.Context(), reg); err != nil {
+		if _, err := h.a.RegisterNode(t.Context(), *reg); err != nil {
 			t.Fatalf("RegisterNode %s: %v", reg.Name, err)
 		}
 	}

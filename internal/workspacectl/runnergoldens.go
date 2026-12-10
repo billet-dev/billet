@@ -81,9 +81,9 @@ func NewRunnerGoldens(a *alloc.Allocator, tiers []config.Tier, copier GoldenCopi
 
 	var forking []config.Tier
 
-	for _, t := range tiers {
-		if t.Forks() {
-			forking = append(forking, t)
+	for i := range tiers {
+		if tiers[i].Forks() {
+			forking = append(forking, tiers[i])
 		}
 	}
 
@@ -154,9 +154,9 @@ func (r *RunnerGoldens) Pass(ctx context.Context) error {
 
 	errs := r.retireOrphans(ctx, view.published)
 
-	for _, t := range r.tiers {
-		if err := r.keep(ctx, t, view); err != nil {
-			errs = append(errs, fmt.Errorf("tier %s: %w", t.Label, err))
+	for i := range r.tiers {
+		if err := r.keep(ctx, &r.tiers[i], view); err != nil {
+			errs = append(errs, fmt.Errorf("tier %s: %w", r.tiers[i].Label, err))
 		}
 	}
 
@@ -167,13 +167,14 @@ func (r *RunnerGoldens) Pass(ctx context.Context) error {
 // was renamed or is gone: nothing would ever restore it, and its copies hold every host it is on.
 func (r *RunnerGoldens) retireOrphans(ctx context.Context, published []workspace.Golden) []error {
 	owned := make(map[string]bool, len(r.tiers))
-	for _, t := range r.tiers {
-		owned[workspace.RunnerScope(t.Label)] = true
+	for i := range r.tiers {
+		owned[workspace.RunnerScope(r.tiers[i].Label)] = true
 	}
 
 	var errs []error
 
-	for _, g := range published {
+	for i := range published {
+		g := &published[i]
 		if g.Kind != workspace.GoldenRunner || owned[g.Scope] {
 			continue
 		}
@@ -192,13 +193,13 @@ func (r *RunnerGoldens) retireOrphans(ctx context.Context, published []workspace
 }
 
 // keep is one tier's pass.
-func (r *RunnerGoldens) keep(ctx context.Context, t config.Tier, view goldensView) error {
+func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensView) error {
 	scope := workspace.RunnerScope(t.Label)
 	image := t.ImageFor(config.ProviderFirecracker)
 
 	// THE TIER'S OWN: its image and its shape as the configuration says now. A golden of another is
 	// never restored for it, and is retired once one of the tier's is published.
-	own := func(g workspace.Golden) bool {
+	own := func(g *workspace.Golden) bool {
 		return g.Kind == workspace.GoldenRunner && g.Scope == scope && g.Image == image && g.VCPU == t.VCPU &&
 			g.Memory == t.Memory
 	}
@@ -207,15 +208,16 @@ func (r *RunnerGoldens) keep(ctx context.Context, t config.Tier, view goldensVie
 	var current *workspace.Golden
 
 	for i := range view.published {
-		if own(view.published[i]) {
+		if own(&view.published[i]) {
 			current = &view.published[i]
 		}
 	}
 
 	var pending bool
 
-	for _, g := range view.unsettled {
-		if own(g) && (g.State == workspace.GoldenBuilding || g.State == workspace.GoldenPublishing) {
+	for i := range view.unsettled {
+		if g := &view.unsettled[i]; own(g) && (g.State == workspace.GoldenBuilding ||
+			g.State == workspace.GoldenPublishing) {
 			pending = true
 		}
 	}
@@ -229,7 +231,8 @@ func (r *RunnerGoldens) keep(ctx context.Context, t config.Tier, view goldensVie
 	if current != nil {
 		// THE ONES IT REPLACED: a launch names only the newest. One that cannot be retired now is said,
 		// and the tier's copies are kept regardless.
-		for _, g := range view.published {
+		for i := range view.published {
+			g := &view.published[i]
 			if g.Kind != workspace.GoldenRunner || g.Scope != scope || g.ID == current.ID {
 				continue
 			}
@@ -243,7 +246,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t config.Tier, view goldensVie
 			r.log.Info("retired a tier's runner golden a newer one replaced", "tier", t.Label, "golden", g.ID)
 		}
 
-		r.copy(ctx, t, *current, view.stores)
+		r.copy(ctx, t, current, view.stores)
 	}
 
 	if current != nil || pending || r.now().Before(r.waitUntil[t.Label]) {
@@ -277,7 +280,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t config.Tier, view goldensVie
 
 // follow reads the build this process last asked for t: published, the tier's failures are over;
 // failed, it waits; still building, nothing.
-func (r *RunnerGoldens) follow(ctx context.Context, t config.Tier) error {
+func (r *RunnerGoldens) follow(ctx context.Context, t *config.Tier) error {
 	id := r.asked[t.Label]
 	if id == "" {
 		return nil
@@ -304,7 +307,7 @@ func (r *RunnerGoldens) follow(ctx context.Context, t config.Tier) error {
 
 // failed counts one more failure of t's golden in a row, and waits runnerRetryAfter doubled with each
 // one before it, at most runnerRetryMost, saying so.
-func (r *RunnerGoldens) failed(t config.Tier, what, detail string) {
+func (r *RunnerGoldens) failed(t *config.Tier, what, detail string) {
 	r.failures[t.Label]++
 
 	wait := runnerRetryAfter
@@ -325,8 +328,8 @@ func (r *RunnerGoldens) failed(t config.Tier, what, detail string) {
 // copy puts the tier's golden on every host the tier could be placed on now that can hold it: its
 // builder's, or one in its store once it is shared there. A host it cannot be put on is said and asked
 // again next pass; its runners start cold there meanwhile.
-func (r *RunnerGoldens) copy(ctx context.Context, t config.Tier, g workspace.Golden, stores map[string]string) {
-	nodes, err := r.alloc.TierNodes(ctx, t)
+func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.Golden, stores map[string]string) {
+	nodes, err := r.alloc.TierNodes(ctx, *t)
 	if err != nil {
 		r.log.Warn("could not read which hosts a tier runs on, so its golden is copied to none this pass",
 			"tier", t.Label, "error", err)
@@ -339,7 +342,7 @@ func (r *RunnerGoldens) copy(ctx context.Context, t config.Tier, g workspace.Gol
 			continue
 		}
 
-		if _, err := r.copier.EnsureGolden(ctx, node, g); err != nil {
+		if _, err := r.copier.EnsureGolden(ctx, node, *g); err != nil {
 			r.log.Warn("a tier's runner golden could not be put on a host it runs on, whose runners start cold "+
 				"there meanwhile", "tier", t.Label, "golden", g.ID, "node", node, "error", err)
 		}
