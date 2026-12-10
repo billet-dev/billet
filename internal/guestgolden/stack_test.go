@@ -90,8 +90,15 @@ func (d *fakeDocker) Up(context.Context) error {
 	return nil
 }
 
+// errNoServices is the fake's refusal of a list naming none, as the guest's own refuses it.
+var errNoServices = errors.New("no service named")
+
 // Prepare records the services whose images were made, and makes no container.
 func (d *fakeDocker) Prepare(_ context.Context, services []string) error {
+	if len(services) == 0 {
+		return errNoServices
+	}
+
 	d.record("prepare " + strings.Join(services, ","))
 
 	return d.prepareErr
@@ -99,6 +106,10 @@ func (d *fakeDocker) Prepare(_ context.Context, services []string) error {
 
 // UpServicesBuilt makes the named services' containers alone, and what dockerd holds besides.
 func (d *fakeDocker) UpServicesBuilt(_ context.Context, services []string) error {
+	if len(services) == 0 {
+		return errNoServices
+	}
+
 	d.record("up " + strings.Join(services, ","))
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -550,7 +561,12 @@ func TestABuildNeverStartsACheckoutService(t *testing.T) {
 	g.docker.made[2].ExitCode = 1
 	g.probe = false
 
-	if why := bringUp(t.Context(), aStackSpec(t), theCheckout, aCommit, g.steps()); why != "" {
+	// BOUNDED, so a build waiting for a checkout service fails here rather than at the package's
+	// own timeout.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	if why := bringUp(ctx, aStackSpec(t), theCheckout, aCommit, g.steps()); why != "" {
 		t.Fatalf("bringUp = %q, want built: no checkout service is started, healthy or not", why)
 	}
 
@@ -586,13 +602,20 @@ services:
 		g.docker.made[0].Health = ""
 		g.probe = probe
 
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		// ROOM TO PASS, and a short bound to time out in.
+		bound := map[bool]time.Duration{true: 30 * time.Second, false: 300 * time.Millisecond}[probe]
+		ctx, cancel := context.WithTimeout(t.Context(), bound)
 		why := bringUp(ctx, spec, theCheckout, aCommit, g.steps())
 
 		cancel()
 
 		if want := map[bool]string{true: "", false: guesthold.RefusedTimedOut}[probe]; why != want {
 			t.Errorf("a warm service whose probe answers %t: bringUp = %q, want %q", probe, why, want)
+		}
+
+		// A DECLARATION OF WARM SERVICES ALONE MAKES NO CHECKOUT IMAGE.
+		if slices.ContainsFunc(g.events, func(e string) bool { return strings.HasPrefix(e, "prepare") }) {
+			t.Errorf("a declaration with no checkout service prepared one: %q", g.events)
 		}
 	}
 }

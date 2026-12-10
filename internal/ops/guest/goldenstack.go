@@ -370,21 +370,47 @@ func (d *dockerCLI) Up(ctx context.Context) error {
 // errNoServices refuses a compose command naming no service, which compose reads as every one.
 var errNoServices = errors.New("no service named, which compose would read as every one")
 
-// Prepare builds the named services' images and pulls those it does not build, making no
-// container and no volume: the images a workspace's start runs them from, with no build and no
-// pull (UpServices in goldenstart.go).
+// Prepare makes the named services' images, and no container and no volume: the images a
+// workspace's start runs them from, with no build and no pull (UpServices in goldenstart.go). It
+// builds every image the project builds, then pulls only those of the named services still
+// missing, as compose's up does, and answers an error unless every one is there.
+//
+// EVERY IMAGE THE PROJECT BUILDS FIRST: a service may name an image another service builds, which
+// no registry holds, and a pull of it was refused (compose 5.6.0, measured on the shared host on
+// 2026-12-10), or would replace what the commit built with a registry's.
 func (d *dockerCLI) Prepare(ctx context.Context, services []string) error {
 	if len(services) == 0 {
 		return errNoServices
 	}
 
-	if _, err := d.run(ctx, d.composeArgs(append([]string{"build"}, services...)...)...); err != nil {
+	if _, err := d.run(ctx, d.composeArgs("build")...); err != nil {
 		return err
 	}
 
-	_, err := d.run(ctx, d.composeArgs(append([]string{"pull", "--quiet", "--ignore-buildable"}, services...)...)...)
+	if _, err := d.run(ctx, d.composeArgs(append([]string{"pull", "--quiet", "--ignore-buildable", "--policy", "missing"},
+		services...)...)...); err != nil {
+		return err
+	}
 
-	return err
+	images, err := d.run(ctx, d.composeArgs(append([]string{"config", "--images"}, services...)...)...)
+	if err != nil {
+		return err
+	}
+
+	// EACH ONE THERE, never one a corner of compose's policies left out: a workspace's start
+	// neither builds nor pulls.
+	named := strings.Fields(string(images))
+	if len(named) == 0 {
+		return errors.New("compose named no image of the checkout services")
+	}
+
+	for _, image := range named {
+		if _, err := d.run(ctx, "image", "inspect", "--format", "{{.Id}}", image); err != nil {
+			return errors.New("an image of the checkout services was not made")
+		}
+	}
+
+	return nil
 }
 
 // UpServicesBuilt builds, pulls and starts the named services, none they depend on.

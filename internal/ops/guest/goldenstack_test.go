@@ -444,51 +444,82 @@ func TestAWarmUpNamesAProgram(t *testing.T) {
 	}
 }
 
-// A BUILD'S CHECKOUT SERVICES ARE BUILT AND PULLED, NEVER CREATED, AND ONLY ITS WARM SERVICES ARE
-// STARTED, none they depend on; a list naming none is refused before compose is asked, since
-// compose reads no service named as every one.
+// A BUILD'S CHECKOUT SERVICES' IMAGES ARE MADE, NEVER A CONTAINER OF THEIRS, AND ONLY ITS WARM
+// SERVICES ARE STARTED, none they depend on: every image the project builds, then only the named
+// services' still missing pulled, then each one proved there; an image not made fails it, and a
+// list naming none is refused before compose is asked, since compose reads no service named as
+// every one.
 func TestABuildMakesCheckoutImagesAndStartsTheWarmServicesAlone(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	docker := filepath.Join(dir, "docker")
-	log := filepath.Join(dir, "calls")
+	for name, c := range map[string]struct {
+		missing bool
+	}{
+		"every image made": {},
+		"an image missing": {missing: true},
+	} {
+		dir := t.TempDir()
+		docker := filepath.Join(dir, "docker")
+		log := filepath.Join(dir, "calls")
 
-	if err := forkSafeWriteFile(docker, []byte("#!/bin/sh\necho \"$*\" >>'"+log+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+		inspect := "exit 0"
+		if c.missing {
+			inspect = `[ "$5" = "postgres:16" ] && exit 1; exit 0`
+		}
 
-	d := &dockerCLI{bin: docker, checkout: dir, compose: goldenspec.Compose{Project: "app", Files: []string{"compose.yaml"}}}
+		script := "#!/bin/sh\necho \"$*\" >>'" + log + "'\n" +
+			"case \"$*\" in *' config --images '*) printf 'app:dev\\npostgres:16\\n'; exit 0;; esac\n" +
+			"[ \"$1\" = image ] && { " + inspect + "; }\nexit 0\n"
+		if err := forkSafeWriteFile(docker, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
 
-	if err := d.Prepare(t.Context(), []string{"api", "migrate"}); err != nil {
-		t.Fatalf("Prepare = %v", err)
-	}
+		d := &dockerCLI{bin: docker, checkout: dir, compose: goldenspec.Compose{Project: "app", Files: []string{"compose.yaml"},
+			EnvFile: ".billet/compose.env", Profiles: []string{"workspace"}}}
 
-	if err := d.UpServicesBuilt(t.Context(), []string{"db"}); err != nil {
-		t.Fatalf("UpServicesBuilt = %v", err)
-	}
+		err := d.Prepare(t.Context(), []string{"api", "migrate"})
+		if c.missing {
+			if err == nil {
+				t.Errorf("%s: Prepare = nil, want the missing image refused", name)
+			}
 
-	if err := d.Prepare(t.Context(), nil); err == nil {
-		t.Error("a Prepare of no service was asked of compose")
-	}
+			continue
+		}
 
-	if err := d.UpServicesBuilt(t.Context(), nil); err == nil {
-		t.Error("an up of no service was asked of compose")
-	}
+		if err != nil {
+			t.Fatalf("%s: Prepare = %v", name, err)
+		}
 
-	raw, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
+		if err := d.UpServicesBuilt(t.Context(), []string{"db"}); err != nil {
+			t.Fatalf("UpServicesBuilt = %v", err)
+		}
 
-	project := "compose --project-directory " + dir + " --project-name app --file " + filepath.Join(dir, "compose.yaml")
-	want := []string{
-		project + " build api migrate",
-		project + " pull --quiet --ignore-buildable api migrate",
-		project + " up --detach --no-deps --build --quiet-pull db",
-	}
+		if err := d.Prepare(t.Context(), nil); err == nil {
+			t.Error("a Prepare of no service was asked of compose")
+		}
 
-	if got := strings.Split(strings.TrimSpace(string(raw)), "\n"); !slices.Equal(got, want) {
-		t.Errorf("compose was asked:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		if err := d.UpServicesBuilt(t.Context(), nil); err == nil {
+			t.Error("an up of no service was asked of compose")
+		}
+
+		raw, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		project := "compose --project-directory " + dir + " --project-name app --file " + filepath.Join(dir, "compose.yaml") +
+			" --env-file " + filepath.Join(dir, ".billet/compose.env") + " --profile workspace"
+		want := []string{
+			project + " build",
+			project + " pull --quiet --ignore-buildable --policy missing api migrate",
+			project + " config --images api migrate",
+			"image inspect --format {{.Id}} app:dev",
+			"image inspect --format {{.Id}} postgres:16",
+			project + " up --detach --no-deps --build --quiet-pull db",
+		}
+
+		if got := strings.Split(strings.TrimSpace(string(raw)), "\n"); !slices.Equal(got, want) {
+			t.Errorf("compose was asked:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
 	}
 }

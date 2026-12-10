@@ -162,10 +162,11 @@ type StackService struct {
 	KeepProcess bool              `json:"keep_process,omitempty"`
 }
 
-// bringUp brings the declared stack up in the guest and leaves the golden its warm part: the
-// commit checked out, every compose service classified and healthy, the warm-up run, the
-// checkout services removed, every container left judged, and the checkout emptied. It
-// answers the build's reason, or nothing once the stack is the golden's.
+// bringUp brings the declared stack's warm part up in the guest and leaves it the golden's: the
+// commit checked out, every compose service classified, the checkout services' images made and
+// none of them started, the warm services healthy, the warm-up run, anything of the checkout
+// services removed, every container left judged, and the checkout emptied. It answers the
+// build's reason, or nothing once the stack is the golden's.
 //
 // ONCE COMPOSE RUNS, THE GUEST'S ROOT IS THE REPOSITORY'S: what is judged here (the classes,
 // the containers' privileges and mounts) catches a declaration's mistakes, not malice. What
@@ -262,8 +263,7 @@ func diagnosed(ctx context.Context, spec goldenspec.Spec, checkout string, s Sta
 
 // warmUp is the rest of bringUp once the warm services are up: each healthy, the warm-up,
 // anything of the checkout services the warm-up started removed, the warm ones healthy without
-// them, every container
-// judged, and the golden's records written. It answers the build's reason, and whether a failure
+// them, every container judged, and the golden's records written. It answers the build's reason, and whether a failure
 // is to be diagnosed: a warm-up that failed is not, since its own output, already in the
 // transcript, is what its owner reads, and what compose's containers wrote after it would push
 // it out of what the hold answers.
