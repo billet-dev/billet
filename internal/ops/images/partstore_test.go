@@ -14,6 +14,7 @@ import (
 
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/junioryono/billet/internal/provider/firecracker"
 )
 
 // someParts is n assets whose bytes are their index's, with their digests and sizes.
@@ -69,6 +70,11 @@ func TestAPullThatGaveUpResumesAtItsFirstUnfinishedPart(t *testing.T) {
 	err = downloadInto(t.Context(), quietEnv(), first, assets, dir, writeParts(dir, bodies, assets[2].Name, &asked))
 	if err == nil {
 		t.Fatal("a pull whose third part failed went on")
+	}
+
+	// ITS OWN STAGING GOES AS IT RETURNS, as a pull's cleanup removes it.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
 	}
 
 	first.release()
@@ -184,4 +190,150 @@ func TestOnePullAtATimeHoldsTheParts(t *testing.T) {
 	}
 
 	third.release()
+}
+
+// A TAKEN PART IS THE KEPT FILE, NOT A COPY (#1866): linked into the pull's directory, so keeping
+// parts never doubles what a staging disk holds.
+func TestATakenPartIsTheKeptFileNotACopy(t *testing.T) {
+	t.Parallel()
+
+	staging := t.TempDir()
+	assets, bodies := someParts(2)
+
+	store, err := openPartStore(staging)
+	if err != nil || store == nil {
+		t.Fatalf("openPartStore = %v, %v", store, err)
+	}
+	defer store.release()
+
+	for _, a := range assets {
+		if err := os.WriteFile(filepath.Join(store.dir, a.SHA256), bodies[a.Name], 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := t.TempDir()
+
+	var asked []string
+
+	if err := downloadInto(t.Context(), quietEnv(), store, assets, dir, writeParts(dir, bodies, "", &asked)); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(asked) != 0 {
+		t.Errorf("parts kept whole were downloaded again: %v", asked)
+	}
+
+	for _, a := range assets {
+		placed, err := os.Lstat(filepath.Join(dir, a.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		kept, err := os.Lstat(filepath.Join(store.dir, a.SHA256))
+		if err != nil || !os.SameFile(placed, kept) {
+			t.Errorf("%s was placed as another file than the one kept (%v)", a.Name, err)
+		}
+	}
+}
+
+// A KEPT PART IS TAKEN ONLY IF IT IS THE PULL'S ACCOUNT'S ALONE (#1866): a link to the right bytes,
+// a part another account could write to, and a part something else still links are each refused
+// and downloaded again; a store another account can write to keeps nothing.
+func TestAKeptPartIsTakenOnlyIfItIsThePullsAlone(t *testing.T) {
+	t.Parallel()
+
+	staging := t.TempDir()
+	assets, bodies := someParts(3)
+
+	store, err := openPartStore(staging)
+	if err != nil || store == nil {
+		t.Fatalf("openPartStore = %v, %v", store, err)
+	}
+
+	elsewhere := t.TempDir()
+
+	// A LINK to the right bytes.
+	target := filepath.Join(elsewhere, "the right bytes")
+	if err := os.WriteFile(target, bodies[assets[0].Name], 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(target, filepath.Join(store.dir, assets[0].SHA256)); err != nil {
+		t.Fatal(err)
+	}
+
+	// ANOTHER CAN WRITE TO IT.
+	if err := os.WriteFile(filepath.Join(store.dir, assets[1].SHA256), bodies[assets[1].Name], 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(filepath.Join(store.dir, assets[1].SHA256), 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	// SOMETHING ELSE STILL LINKS IT.
+	if err := os.WriteFile(filepath.Join(store.dir, assets[2].SHA256), bodies[assets[2].Name], 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Link(filepath.Join(store.dir, assets[2].SHA256), filepath.Join(elsewhere, "still linked")); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+
+	var asked []string
+
+	if err := downloadInto(t.Context(), quietEnv(), store, assets, dir, writeParts(dir, bodies, "", &asked)); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []string{assets[0].Name, assets[1].Name, assets[2].Name}; !slices.Equal(asked, want) {
+		t.Errorf("downloaded %v, want every part refused downloaded again, %v", asked, want)
+	}
+
+	store.release()
+
+	// A STORE ANOTHER CAN WRITE TO keeps nothing.
+	if err := os.Chmod(filepath.Join(staging, partsDirName), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	if open, err := openPartStore(staging); err == nil || open != nil {
+		t.Errorf("a store another account can write to was opened: %v, %v", open, err)
+	}
+}
+
+// THE PARTS GO ONLY ONCE THE WHOLE THEY MAKE IS VERIFIED (#1866): an assembly whose image does not
+// hash to its digest keeps them for a pull that tries again, and a verified one lets them go, before
+// anything is decompressed.
+func TestThePartsGoOnlyOnceTheWholeTheyMakeIsVerified(t *testing.T) {
+	t.Parallel()
+
+	rootfs := []byte("a root filesystem, for the purposes of this test")
+	sum := sha256.Sum256(rootfs)
+
+	manifest := &imagesource.Manifest{
+		Schema: imagesource.SchemaV1, GuestContract: firecracker.GuestContract, Arch: hostArch(),
+		Rootfs: imagesource.Asset{Name: "rootfs.img", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(rootfs))},
+	}
+
+	for name, body := range map[string][]byte{"damaged": []byte(strings.Repeat("x", len(rootfs))), "whole": rootfs} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "rootfs.img"), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		forgotten := 0
+
+		_, err := unpackRootfs(t.Context(), quietEnv(), manifest, dir, func() { forgotten++ })
+
+		switch {
+		case name == "damaged" && (err == nil || forgotten != 0):
+			t.Errorf("a damaged assembly answered %v and let the parts go %d times, want refused and kept", err, forgotten)
+		case name == "whole" && (err != nil || forgotten != 1):
+			t.Errorf("a verified assembly answered %v and let the parts go %d times, want once", err, forgotten)
+		}
+	}
 }

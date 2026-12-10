@@ -113,7 +113,7 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 }
 
 // pullImage is cmdImagesPull, ended by end with errPullBudget once its budget runs out.
-func pullImage(ctx context.Context, env cli.Env, args []string, end context.CancelCauseFunc) (pullErr error) {
+func pullImage(ctx context.Context, env cli.Env, args []string, end context.CancelCauseFunc) error {
 	fs := cli.NewFlagSet("billet images pull", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 
@@ -326,14 +326,6 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	if err != nil {
 		return err
 	}
-
-	// THE PARTS KEPT FOR A RESUME GO ONCE THE IMAGE IS IN (#1866), where its assembly did not
-	// already take them: a pull that failed in its downloads leaves them for the next.
-	defer func() {
-		if pullErr == nil {
-			forget()
-		}
-	}()
 
 	// KEPT AFTER A COMPLETION WHOSE MICROVM WAS NOT PROVED GONE, because the file
 	// it was given is still attached to it and may still be being written.
@@ -996,6 +988,9 @@ func downloadInto(ctx context.Context, env cli.Env, parts *partStore, downloads 
 
 	for _, asset := range downloads {
 		if parts != nil && parts.take(asset, dir) {
+			fmt.Fprintf(env.Stdout, "taking %s (%s), verified by an earlier pull\n", asset.Name,
+				cli.HumanBytes(asset.Size))
+
 			kept++
 
 			continue
@@ -1015,7 +1010,7 @@ func downloadInto(ctx context.Context, env cli.Env, parts *partStore, downloads 
 	}
 
 	if kept > 0 {
-		fmt.Fprintf(env.Stdout, "%d of %d parts were verified by an earlier pull, and taken from it\n", kept,
+		fmt.Fprintf(env.Stdout, "%d of %d assets were taken from an earlier pull's download\n", kept,
 			len(downloads))
 	}
 

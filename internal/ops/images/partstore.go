@@ -1,11 +1,15 @@
 package images
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -56,20 +60,53 @@ func openPartStore(staging string) (*partStore, error) {
 
 	dir := filepath.Join(staging, partsDirName)
 
-	// A DIRECTORY OF ITS OWN, never a link to elsewhere, whose parts are read only once verified.
+	// A DIRECTORY OF ITS OWN, never a link to elsewhere: anything else there is removed, never
+	// followed, and made again.
+	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+		_ = os.Remove(dir)
+	}
+
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		_ = held.Close()
 
 		return nil, fmt.Errorf("billet images pull: cannot keep parts in %s: %w", dir, err)
 	}
 
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+	// AND THIS PULL'S ACCOUNT'S ALONE: a directory another can write to, or another's, keeps nothing
+	// a pull would take, since a part it holds lasts beyond the pull that made it.
+	if err := ownedAlone(dir, true); err != nil {
 		_ = held.Close()
 
-		return nil, fmt.Errorf("billet images pull: %s is not a directory parts may be kept in", dir)
+		return nil, fmt.Errorf("billet images pull: %s keeps no parts: %w", dir, err)
 	}
 
 	return &partStore{dir: dir, held: held}, nil
+}
+
+// ownedAlone refuses a path that is not a directory (dir) or a regular file of this process's
+// account that no one else can write to.
+func ownedAlone(path string, dir bool) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+
+	return ownedAloneInfo(info, dir)
+}
+
+func ownedAloneInfo(info os.FileInfo, dir bool) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+
+	switch {
+	case dir && !info.IsDir(), !dir && !info.Mode().IsRegular():
+		return errors.New("it is not what billet keeps there")
+	case !ok || int(st.Uid) != os.Geteuid():
+		return errors.New("it is not this account's")
+	case info.Mode().Perm()&0o022 != 0:
+		return errors.New("another account can write to it")
+	}
+
+	return nil
 }
 
 // prune removes every part the store holds that is not one of assets, and anything else in it:
@@ -93,8 +130,9 @@ func (s *partStore) prune(assets []imagesource.Asset) {
 }
 
 // take places asset in dir from the store, and reports whether it did: only a regular file of
-// its size whose bytes hash to its digest, linked there under its name. One that does not is
-// removed, and the asset is downloaded as before.
+// this account's, no one else can write to and nothing else links, of its size, whose bytes,
+// read from the one descriptor it opened, hash to its digest, linked there under its name and
+// proved the same file. One that is not is removed, and the asset is downloaded as before.
 func (s *partStore) take(asset imagesource.Asset, dir string) bool {
 	if !partDigest.MatchString(asset.SHA256) {
 		return false
@@ -102,18 +140,75 @@ func (s *partStore) take(asset imagesource.Asset, dir string) bool {
 
 	kept := filepath.Join(s.dir, asset.SHA256)
 
-	info, err := os.Lstat(kept)
+	ok, err := s.verified(kept, asset)
 	if err != nil {
 		return false
 	}
 
-	if !info.Mode().IsRegular() || info.Size() != asset.Size || imagesource.VerifyFile(kept, asset.SHA256) != nil {
+	if !ok {
 		_ = os.Remove(kept)
 
 		return false
 	}
 
-	return os.Link(kept, filepath.Join(dir, asset.Name)) == nil
+	placed := filepath.Join(dir, asset.Name)
+
+	if os.Link(kept, placed) != nil {
+		return false
+	}
+
+	// THE FILE VERIFIED, NOT ONE PUT IN ITS PLACE since.
+	if !sameFile(kept, placed) {
+		_ = os.Remove(placed)
+
+		return false
+	}
+
+	return true
+}
+
+// verified reports whether kept is asset's, read through one descriptor that follows no link;
+// an error says it is not there.
+func (s *partStore) verified(kept string, asset imagesource.Asset) (bool, error) {
+	f, err := os.OpenFile(kept, os.O_RDONLY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+
+		return false, nil
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil || ownedAloneInfo(info, false) != nil || info.Size() != asset.Size {
+		return false, nil
+	}
+
+	// NOTHING ELSE LINKS IT: a pull directory kept beside a completion may still write what it
+	// links.
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || uint64(st.Nlink) != 1 {
+		return false, nil
+	}
+
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return false, nil
+	}
+
+	return hex.EncodeToString(sum.Sum(nil)) == asset.SHA256, nil
+}
+
+// sameFile reports whether a and b name one file.
+func sameFile(a, b string) bool {
+	ai, err := os.Lstat(a)
+	if err != nil {
+		return false
+	}
+
+	bi, err := os.Lstat(b)
+
+	return err == nil && os.SameFile(ai, bi)
 }
 
 // keep keeps placed, asset's verified file, for a later pull; a part that cannot be kept is only
