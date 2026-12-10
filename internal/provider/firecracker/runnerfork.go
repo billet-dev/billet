@@ -9,7 +9,10 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,6 +84,30 @@ func (p *Provider) neverReleased(ctx context.Context, name string, held bool, er
 
 // neverReleasedLockWait bounds the judgement's wait for a lease's lock it does not hold.
 const neverReleasedLockWait = 5 * time.Second
+
+// refuseVsockListeners refuses a jail whose run directory holds a socket a connection from its
+// guest's vsock would reach: Firecracker connects one to the host only through
+// `<uds_path>_<port>` beside the jail's own socket (ADR-060). A directory that cannot be read
+// is could-not-tell, and refused too.
+func refuseVsockListeners(j jail) error {
+	dir := filepath.Dir(filepath.Join(j.root(), guestVsockSocket))
+	own := filepath.Base(guestVsockSocket)
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("firecracker: %s is not released, since what listens on its vsock could not be told: %w",
+			j.id, err)
+	}
+
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), own+"_") {
+			return fmt.Errorf("firecracker: %s is not released, since its jail holds %s, a listener its guest's "+
+				"vsock reaches", j.id, bounded(e.Name()))
+		}
+	}
+
+	return nil
+}
 
 // forwardDialTimeout bounds the forwarder's connection to the node's guest service.
 const forwardDialTimeout = 5 * time.Second

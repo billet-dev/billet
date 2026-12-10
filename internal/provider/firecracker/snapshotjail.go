@@ -383,6 +383,16 @@ func (p *Provider) restoreInto(
 		}
 	}
 
+	// A RUNNER'S FORK IS NEVER RELEASED BESIDE A HOST LISTENER ON ITS VSOCK (ADR-060): its job may
+	// be an untrusted one, root in its guest, and a socket in its jail named for a port is what a
+	// connection from the guest would reach. Nothing of billet's makes one; one that is there, or
+	// a jail that cannot be listed, is refused.
+	if spec.Forked && spec.Workload == provider.WorkloadJob {
+		if err := refuseVsockListeners(j); err != nil {
+			return nil, err
+		}
+	}
+
 	// NOT RELEASED FOR A CALLER THAT GAVE UP while it was proved: once a release begins
 	// it is carried through on a context of its own (releaseHold), so this is the last
 	// point at which the restore's own ending decides.

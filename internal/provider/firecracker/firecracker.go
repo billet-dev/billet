@@ -944,12 +944,14 @@ func refuseRestore(spec provider.Spec, snapshot string) error {
 			errSnapshotNotPublished, spec.Name)
 	}
 
-	// TRUSTED WORK ONLY, until a fork is made unique before it runs (#938): every fork
-	// of a golden shares its machine id, its Docker identity and anything else its
-	// userspace held, and carries the vsock device its hold was asked over.
-	if spec.Trust != provider.TrustTrusted {
-		return fmt.Errorf("firecracker: %s is %s work, and only trusted work is restored from a golden "+
-			"until a fork is made unique before it runs", spec.Name, spec.Trust)
+	// TRUSTED WORK ONLY, BUT A RUNNER'S FORK, which an untrusted tier may run too (ADR-060): it is
+	// proved unique before its release (#938), its vsock reaches nothing on the host and is
+	// dialled at its hold alone, and its golden carries no secret. Every other restore is a
+	// workspace's or a browser's, trusted by their own rules.
+	untrustedFork := spec.Trust == provider.TrustUntrusted && spec.Forked && spec.Workload == provider.WorkloadJob
+	if spec.Trust != provider.TrustTrusted && !untrustedFork {
+		return fmt.Errorf("firecracker: %s is %s work, and only trusted work, or a runner's fork, is restored "+
+			"from a golden", spec.Name, spec.Trust)
 	}
 
 	if spec.Workload == provider.WorkloadGoldenBuild {

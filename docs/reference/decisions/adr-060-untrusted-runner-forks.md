@@ -1,0 +1,37 @@
+# ADR-060: An untrusted tier's runner may start from a golden, because its fork's vsock reaches nothing on the host
+
+Accepted, 2026-12-10. Issue #1752, for [#939](https://github.com/billet-dev/billet/issues/939).
+
+## Context
+
+[#939](https://github.com/billet-dev/billet/issues/939) starts a tier's CI runners from a golden rather than a cold boot, each fork in a network namespace of its own (#1788). Its first version forked only trusted tiers, for the reason `Restore`'s guard gave since #508: a fork shares its golden's identity until it is proved unique, and it carries the vsock device its golden's hold was asked over. #938 made a fork prove itself unique before its release. The vsock device is the reason left, and every tier of the reference deployment is untrusted, so #939 pays off on the reference fleet only if an untrusted tier's runner may fork.
+
+A cold untrusted guest has no vsock device: a cold launch configures one only where its tier may be attached to (`debug.attach`), which config refuses on an untrusted tier (#28). A golden build has one, since its capture asks its hold over it, and every fork restores with it. Firecracker cannot remove a device from a running VM.
+
+## Decision
+
+**An untrusted tier's runner may be restored from a golden, as a trusted tier's is, on the conditions below.** The vsock device a fork carries reaches nothing on the host from the guest, and the node reaches it only for the fork's release.
+
+**What a job can do with the device is what a root process can, and it reaches nothing.** A job is root in its guest: the runner image gives its account passwordless sudo, which billet's guest relies on. So nothing inside the guest is a defense: a driver unbound before the release, or a port closed, a root job can load or open again. Measured on ubuntu-01 on 2026-12-10 (Firecracker v1.16.2, `TestRealFirecrackerARunnersForkReachesNoHostOverVsock`, a released runner's fork running as uid 0):
+- it bound and listened on vsock ports of its own choosing and on ports billet's guest services use;
+- every connection it opened to the host's CID was reset: ports 52, 1008 to 1011, 1024, 5152, 7718, 9999 and 65535;
+- a connection to its own CID timed out, and one to a neighbour's CID failed with ENODEV;
+- the only vsock socket in its jail, once released, throughout the probe and after it, was its own `run/vsock.sock`.
+
+Firecracker connects a guest's connection to the host only to a process listening on the jail's `vsock.sock_<port>`, and nothing of billet's makes one.
+
+**The conditions, each held by code:**
+
+- **No host listener, ever.** No process of billet's listens on a fork's `vsock.sock_<port>`, and a fork whose jail holds one is never released.
+- **The node dials a runner's fork only at its hold.** It dials before the release, and for the release's own confirmation; it never dials any other port, before or after (`reachable` refuses them for a runner's record). A fork's services are a workspace's (#1788's `workspacesOwn`), and a terminal is a trusted tier's (`debug.attach`).
+- **A golden carries no secret.** Its memory is every fork's, so a golden build is refused a registration, a command, a cache endpoint and its token, and anything else every fork would hold (`checkGoldenBuild`). A fork is given its own after its proof, in its own metadata.
+- **A fork is proved unique before its release** (#938), and starts cold only on proof it was never released and is gone (#1788).
+
+**What is accepted.** A fork's VMM emulates one more virtio device than a cold untrusted guest's, inside the same jail, cgroup and seccomp filter. The device is Firecracker's own and supported in its production; billet adds nothing that reads from it. That surface is accepted, as every other device a guest drives is.
+
+## Consequences
+
+- `Restore` admits an untrusted runner's fork; it still refuses every other untrusted restore (a workspace's is trusted by its own rule).
+- #939's runners still fork only where the tier's egress is a list (#1751) and the node runs no registry mirrors, until those land; every reference tier is untrusted and open, so #1751 is on the reference fleet's path too.
+- A change that adds a host listener on a guest's vsock, or a dial of a runner's fork past its release, changes this record.
+- The measurement is in [#1752](https://github.com/billet-dev/billet/issues/1752).

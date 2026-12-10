@@ -268,7 +268,7 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 		change func(*testing.T, *harness, *provider.Spec)
 		says   string
 	}{
-		"an untrusted tier": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Trust = provider.TrustUntrusted },
+		"unclassified work": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Trust = provider.TrustUnknown },
 			"only trusted work"},
 		"no list": {func(_ *testing.T, _ *harness, s *provider.Spec) { s.Egress = nil }, "no network allowlist"},
 		"no range": {func(_ *testing.T, h *harness, _ *provider.Spec) { h.p.pool = netip.Prefix{} },
@@ -787,7 +787,7 @@ func TestARestoreRefusalBesideALiveJailSaysNothing(t *testing.T) {
 	defer jailUnder("firecracker-v0.0.1")(t, h)()
 
 	spec := aRunnerForkSpec(t, h.p.guestService)
-	spec.Trust = provider.TrustUntrusted
+	spec.Trust = provider.TrustUnknown
 
 	_, err := restoreWorkspace(t, h, spec, want)
 	if err == nil || !strings.Contains(err.Error(), "only trusted work") {
@@ -912,5 +912,105 @@ func TestAForwarderOutlivesARefusedAccept(t *testing.T) {
 	if said != 1 || !strings.Contains(logged.String(), theInstance) {
 		t.Errorf("two quick refusals were said %d times, naming the fork %v:\n%s", said,
 			strings.Contains(logged.String(), theInstance), logged.String())
+	}
+}
+
+// AN UNTRUSTED TIER'S RUNNER IS FORKED (ADR-060), and nothing else untrusted is restored: an
+// untrusted workspace is refused before anything is claimed.
+func TestAnUntrustedTiersRunnerIsForked(t *testing.T) {
+	t.Parallel()
+
+	h, _, _ := workspaceHarness(t)
+	want := publishWorkspaceGolden(t, h)
+	h.p.guestService = echoService(t)
+	h.p.cfg.UntrustedBridge = "bru0"
+
+	spec := aRunnerForkSpec(t, h.p.guestService)
+	spec.Trust = provider.TrustUntrusted
+
+	if _, err := restoreWorkspace(t, h, spec, want); err != nil {
+		t.Fatalf("Restore of an untrusted tier's runner: %v", err)
+	}
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.Workspace == nil || !res.Workspace.Runner || !res.Released {
+		t.Fatalf("the untrusted fork was recorded %+v (%v), want a released runner's fork", res.Workspace, err)
+	}
+
+	other, _, _ := workspaceHarness(t)
+	otherWant := publishWorkspaceGolden(t, other)
+	other.p.cfg.UntrustedBridge = "bru0"
+
+	ws := aWorkspaceSpec(t)
+	ws.Trust = provider.TrustUntrusted
+
+	if _, err := restoreWorkspace(t, other, ws, otherWant); err == nil || !strings.Contains(err.Error(), "only trusted work") {
+		t.Errorf("an untrusted workspace's restore = %v, want it refused for its trust", err)
+	}
+}
+
+// A RUNNER'S FORK IS DIALLED AT ITS HOLD ALONE (ADR-060), before its release and after; a
+// workspace's released fork is reached on its other ports, as it always was.
+func TestARunnersForkIsDialledAtItsHoldAlone(t *testing.T) {
+	t.Parallel()
+
+	id := provedIdentity(theInstance)
+	runner := resources{Workspace: &workspaceRecord{Runner: true}, Released: true,
+		Unique: &uniqueRecord{MachineID: id.MachineID, HostKeys: id.HostKeys, Hostname: id.Hostname, Docker: id.Docker,
+			Barrier: guesthold.BarrierRevision}}
+	workspace := runner
+	workspace.Workspace = &workspaceRecord{WorkspaceID: theWorkspaceID}
+
+	if !runner.Unique.proved() {
+		t.Fatal("the test's proof is not a whole proof")
+	}
+
+	if err := reachable(runner, guesthold.Port); err != nil {
+		t.Errorf("a runner's fork's hold is refused: %v", err)
+	}
+
+	for _, port := range []int{1008, 1009, 1011, 5555} {
+		if err := reachable(runner, port); err == nil {
+			t.Errorf("a released runner's fork is reached on port %d", port)
+		}
+
+		if err := reachable(workspace, port); err != nil {
+			t.Errorf("a released workspace's fork is refused port %d: %v", port, err)
+		}
+	}
+}
+
+// A RUNNER'S FORK BESIDE A LISTENER ON ITS VSOCK IS NEVER RELEASED (ADR-060): a socket named for
+// a port in its jail is what a connection from its guest would reach.
+func TestARunnersForkBesideAVsockListenerIsNeverReleased(t *testing.T) {
+	t.Parallel()
+
+	h, _, _ := workspaceHarness(t)
+	want := publishWorkspaceGolden(t, h)
+	h.p.guestService = echoService(t)
+
+	// PLANTED WHILE THE FORK PROVES ITSELF, after its jail and VMM are there and before its release.
+	h.hold.mu.Lock()
+	h.hold.whileProving = func(instance string) {
+		listener := filepath.Join(h.p.jailFor(instance).root(), guestVsockSocket+"_9999")
+		if err := os.WriteFile(listener, nil, 0o600); err != nil {
+			t.Errorf("plant a listener: %v", err)
+		}
+	}
+	h.hold.mu.Unlock()
+
+	_, err := restoreWorkspace(t, h, aRunnerForkSpec(t, h.p.guestService), want)
+	if err == nil || !strings.Contains(err.Error(), "a listener its guest's vsock reaches") {
+		t.Fatalf("Restore = %v, want it refused for the listener", err)
+	}
+
+	for _, e := range h.hold.events() {
+		if strings.HasPrefix(e, "release") {
+			t.Errorf("a fork beside a listener was asked %q", e)
+		}
+	}
+
+	if !errors.Is(err, provider.ErrNeverReleased) {
+		t.Errorf("Restore = %v, want it said never released, its fork gone", err)
 	}
 }
