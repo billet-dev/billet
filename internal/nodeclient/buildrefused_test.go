@@ -166,7 +166,7 @@ func TestABuildItsNodeClosedIsSaidSoOnlyOnTheWireThatCarriesIt(t *testing.T) {
 	cmd := nodeapi.Command{ID: "g4", Kind: nodeapi.CommandGoldenHeld,
 		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("c", 32)}}
 
-	for _, reason := range []string{nodeapi.UnfitEgressUnrestored, nodeapi.UnfitRootPoolFull} {
+	for _, reason := range []string{nodeapi.UnfitEgressUnrestored} {
 		below := execute(t.Context(), &closedBuildCompute{reason: reason}, cmd, false, nodeapi.VersionBuildInterrupted-1)
 		if !below.OK || below.Workspace == nil || below.Workspace.Hold == nil ||
 			below.Workspace.Hold.State != nodeapi.HoldNotYet || below.Workspace.Hold.Reason != "" {

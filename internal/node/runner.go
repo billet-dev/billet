@@ -262,10 +262,10 @@ type Runner struct {
 	// again (#754), even when a later sweep no longer lists it and stoppedSince is
 	// forgotten. Under mu.
 	everStopped map[string]bool
-	// interrupted is each workspace compute's instance its provider asked to stop for a reason of the
-	// node's own (#1487): a golden build whose network rules were removed and could not be put back,
-	// or whose root pool filled, which its next golden_held answers unfit for. Keyed by instance,
-	// forgotten once its notices stop for interruptedForget. Under mu.
+	// interrupted is each instance no lease or custody entry holds that its provider asked to stop for
+	// a reason golden_held answers (#1487): a golden build whose network rules were removed and could
+	// not be put back, which its next poll answers unfit for. Keyed by instance, and read only while
+	// its notices go on (interruptedForget). Under mu.
 	interrupted map[string]interruption
 	// sets caches tier to scale-set id. Looked up once per tier rather than per
 	// launch, because it does not change while the process runs and a lookup on
@@ -1307,9 +1307,10 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 		return r.tendOne(ctx, entry)
 	}
 
-	// A WORKSPACE COMPUTE'S, NO JOB'S (#1487): a golden build's guest the provider closed is
-	// recorded, and its next poll answered unfit for it, so its golden fails saying why rather than
-	// timing out; the notice is acknowledged, and said once, not every time it comes again.
+	// NO JOB'S (#1487): an instance no lease or custody entry holds, named as a compute's is, is
+	// recorded, and a golden build's next poll answered unfit for it, so its golden fails saying why
+	// rather than timing out; the notice is taken, and said once, not every time it comes again. A
+	// job's notice that misses here is named again by its provider and taken above.
 	if unfit, ok := nodeUnfitReasons[notice.Reason]; ok && r.recordInterruption(notice.InstanceID, unfit) {
 		return nil
 	}
@@ -1328,15 +1329,14 @@ type interruption struct {
 const interruptedForget = 10 * time.Minute
 
 // nodeUnfitReasons maps the reasons a provider stops a guest for to what golden_held answers a
-// golden build interrupted for them (#1487).
+// golden build interrupted for them (#1487). A root pool's is none: a build's root is never on it.
 var nodeUnfitReasons = map[string]string{
 	lease.EgressUnrestoredReason: nodeapi.UnfitEgressUnrestored,
-	lease.RootPoolFullReason:     nodeapi.UnfitRootPoolFull,
 }
 
-// recordInterruption records that instance, a workspace compute's, was interrupted for unfit, and
-// reports whether it is a compute's; an instance named for anything else is not recorded. Said
-// once a compute, as its provider names it again every poolStopRepeat.
+// recordInterruption records that instance, named as a compute's is, was interrupted for unfit, and
+// reports whether it was recorded; an instance named for anything else is not. Said once an
+// instance, as its provider names it again every poolStopRepeat.
 func (r *Runner) recordInterruption(instance, unfit string) bool {
 	compute, ok := provider.LeaseOf(instance)
 	if !ok || workspace.CheckID(compute) != nil {
@@ -1361,19 +1361,27 @@ func (r *Runner) recordInterruption(instance, unfit string) bool {
 	r.mu.Unlock()
 
 	if !known {
-		r.log.Warn("a workspace compute's guest was closed by its node; a golden build's next poll is answered "+
-			"unfit for it", "instance", instance, "reason", unfit)
+		r.log.Warn("an instance no lease or custody entry holds was closed by its node; a golden build's next "+
+			"poll is answered unfit for it", "instance", instance, "reason", unfit)
 	}
 
 	return true
 }
 
-// interruptedFor is what instance was interrupted for, or "" for nothing.
+// interruptedFor is what instance was interrupted for, or "" for nothing, or for a record whose
+// notices stopped interruptedForget ago.
 func (r *Runner) interruptedFor(instance string) string {
+	now := r.now()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	return r.interrupted[instance].unfit
+	i, ok := r.interrupted[instance]
+	if !ok || now.Sub(i.seen) > interruptedForget {
+		return ""
+	}
+
+	return i.unfit
 }
 
 // strayCleanup is the proof and provider evidence gathered while reconciling an

@@ -350,8 +350,6 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 var nodeUnfitWords = map[string]string{
 	nodeapi.UnfitEgressUnrestored: "its node closed its build's guest: something other than billet removed the " +
 		"build's network rules and they could not be put back, so it may have run open (#1450)",
-	nodeapi.UnfitRootPoolFull: "its node closed its build's guest: the node's root pool filled, so its writes " +
-		"may be lost",
 }
 
 // outputWithheld is what a golden's detail says of what its build said where it is withheld.

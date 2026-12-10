@@ -1471,11 +1471,11 @@ const (
 
 	// VersionBuildInterrupted is the version from which golden_held may answer a build unfit for a
 	// reason its node decided (#1487): UnfitEgressUnrestored, its network rules removed and not put
-	// back, or UnfitRootPoolFull, so its golden fails saying why rather than timing out.
+	// back, so its golden fails saying why rather than timing out.
 	//
-	// REPORTED, NEVER REFUSED: a node strips them for a plane below it, whose strict check refuses a
-	// reason it does not know, and answers that plane not yet held, as before, so its build times out
-	// as it did. MinVersion does not move.
+	// REPORTED, NEVER REFUSED: a node strips it for a plane below it, whose strict check refuses a
+	// reason it does not know, and answers that plane not yet held, so its build times out rather
+	// than be read further. MinVersion does not move.
 	VersionBuildInterrupted = 113
 )
 
