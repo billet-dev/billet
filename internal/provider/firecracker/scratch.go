@@ -459,7 +459,7 @@ func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 		}
 
 		for _, loop := range loops {
-			if _, err := p.detachLoop(loop, func(st loopdev.Status) bool { return st.IsFile(dev, ino) }); err != nil {
+			if _, err := p.detachLoopFn()(loop, func(st loopdev.Status) bool { return st.IsFile(dev, ino) }); err != nil {
 				return fmt.Errorf("firecracker: detach %s from the scratch %s: %w", loop, s.File, err)
 			}
 		}
@@ -484,6 +484,16 @@ func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 	}
 
 	return nil
+}
+
+// detachLoopFn is the provider's detachLoop, the kernel's (loopdev.DetachIf) for a provider built
+// without New.
+func (p *Provider) detachLoopFn() func(string, func(loopdev.Status) bool) (bool, error) {
+	if p.detachLoop == nil {
+		return loopdev.DetachIf
+	}
+
+	return p.detachLoop
 }
 
 // fileIdentity is s's file's device and inode: those s recorded, or, for a record without them,
