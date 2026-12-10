@@ -419,6 +419,9 @@ type fakeDisk struct {
 	forkViews  map[string]bool
 	viewCalls  []string
 	onSnapshot func()
+	// afterPublishRoot runs once a golden's system disk is published, holding mu, before the
+	// publication is answered: where a test makes what the capture does next fail.
+	afterPublishRoot func()
 	// onViewCall runs as each view call is recorded, and cloneViewErr fails a view's clone.
 	onViewCall   func(call string)
 	cloneViewErr error
@@ -839,6 +842,10 @@ func (d *fakeDisk) PublishRoot(_ context.Context, name, golden, generation strin
 	ref := golden + "@" + generation
 	d.published = append(d.published, name+" -> "+ref)
 
+	if d.afterPublishRoot != nil {
+		d.afterPublishRoot()
+	}
+
 	return ref, d.publishRefErr
 }
 
@@ -1221,6 +1228,10 @@ type fakeHold struct {
 	// says is the revision a guest answers when asked its revision at its hold (#1321); zero,
 	// it hangs up, as a guest whose billet predates the question does.
 	says int
+	// quietWhilePaused, set, says whether instance's guest is paused now, and a dial to a paused
+	// one waits until its caller gives up, as a real one does: its vCPUs run nothing, so its
+	// vsock accepts no connection (#1434). Unset, a paused guest answers as a running one.
+	quietWhilePaused func(instance string) bool
 }
 
 // restored is a snapshot loaded into instance's VMM: a guest at its hold again, held
@@ -1260,6 +1271,17 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 	// A DIAL THAT NEVER ANSWERS, until its caller gives up.
 	if blocked != nil {
 		blocked(instance)
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
+	f.mu.Lock()
+	quiet := f.quietWhilePaused
+	f.mu.Unlock()
+
+	if quiet != nil && quiet(instance) {
+		f.record("unanswered while paused " + instance)
 		<-ctx.Done()
 
 		return nil, ctx.Err()

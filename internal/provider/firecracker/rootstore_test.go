@@ -382,7 +382,7 @@ func TestAFirstCaptureAsksWhereItsCloneWasMade(t *testing.T) {
 	h.disk.rootStoreNow = "ceph:bbbb/billet-cache"
 	h.disk.mu.Unlock()
 
-	if _, err := h.p.recordCaptureGeneration(t.Context(), h.disk, j, res); err == nil ||
+	if _, err := h.p.recordCaptureGeneration(t.Context(), h.disk, j, res, captureRecord{}); err == nil ||
 		!strings.Contains(err.Error(), "the store is ceph:bbbb/billet-cache now") {
 		t.Fatalf("a first capture on a node whose store changed = %v, want it refused", err)
 	}
@@ -484,7 +484,7 @@ func TestACaptureSettlesItsGenerationsOnlyWhereItsCloneWasMade(t *testing.T) {
 	h.disk.rootStoreNow = "ceph:bbbb/billet-cache"
 	h.disk.mu.Unlock()
 
-	if _, err := h.p.recordCaptureGeneration(t.Context(), h.disk, j, res); err == nil ||
+	if _, err := h.p.recordCaptureGeneration(t.Context(), h.disk, j, res, captureRecord{}); err == nil ||
 		!strings.Contains(err.Error(), "the store is ceph:bbbb/billet-cache now") {
 		t.Fatalf("a capture's settling on a node whose store changed = %v, want it refused", err)
 	}

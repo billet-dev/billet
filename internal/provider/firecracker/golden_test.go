@@ -243,10 +243,13 @@ func TestACaptureWhoseMemoryIsNotPublishedWithdrawsItsDisk(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
-			// THE NAME IS TAKEN, so the memory's publication fails after the disk's.
-			publish(t, h, "gold-1", 0o444)
 			h.launchGolden(t)
 			h.disk.withdrawErr = tc.withdrawErr
+
+			// THE NAME TAKEN ONCE THE DISK IS PUBLISHED, so the memory's publication fails after
+			// the disk's: taken before the capture, it is refused before anything is paused
+			// (TestACaptureOfANameAnotherPublishedPausesNothing).
+			h.disk.afterPublishRoot = func() { publish(t, h, "gold-1", 0o444) }
 
 			evidence, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
