@@ -147,7 +147,13 @@ func keepTranscript(path string, t *guestgolden.Transcript, o guestgolden.Outcom
 		return
 	}
 
-	t.Step("the build failed: %s", o.Reason)
+	// THE STEP IT FAILED AT, LAST: what the hold answers is the transcript's last bytes, which a
+	// failed stack's diagnosis fills with its containers' lines.
+	if at := t.FailedAt(); at != "" {
+		t.Step("the build failed: %s, at the step %q", o.Reason, at)
+	} else {
+		t.Step("the build failed: %s", o.Reason)
+	}
 
 	if err := guestgolden.WriteTranscript(path, t); err != nil {
 		log.Warn("the failed build's transcript could not be kept", "error", err)

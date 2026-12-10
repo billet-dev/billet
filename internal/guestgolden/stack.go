@@ -231,6 +231,9 @@ func bringUp(ctx context.Context, spec goldenspec.Spec, checkout, commit string,
 // a failure.
 func diagnosed(ctx context.Context, spec goldenspec.Spec, checkout string, s StackSteps, why string) string {
 	if why != "" && s.Diagnose != nil {
+		// THE STEP IT FAILED AT, before the diagnosis begins its own: what the build's last line
+		// names, so it is in what the hold answers however much the stack's containers said.
+		TranscriptOf(ctx).MarkFailed()
 		s.Diagnose(ctx, spec.Compose, checkout)
 	}
 
