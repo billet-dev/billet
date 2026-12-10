@@ -624,13 +624,12 @@ func TestAGoldensLevelIsAdmittedAndRecorded(t *testing.T) {
 }
 
 // A BUILD NAMES NO NETWORK EVERY WORKSPACE IS REFUSED (#1320, #1513, #1454): its node refuses it
-// those at every connect, so at every level a prefix the deny list or an internal range overlaps is
-// refused at its admission, a limited ceiling's list allowing it or not, and one apart from both is
+// those at every connect, so a prefix the deny list or an internal range overlaps is refused at its
+// admission whatever its ceiling's level, a list allowing it or not, and one apart from both is
 // not.
 func TestABuildNamesNoRefusedNetwork(t *testing.T) {
 	t.Parallel()
 
-	full := workspace.Network{Level: config.EgressFull}
 	deny := []string{"203.0.113.7/32"}
 
 	for egress, want := range map[string]string{
@@ -638,31 +637,12 @@ func TestABuildNamesNoRefusedNetwork(t *testing.T) {
 		"10.9.0.0/16":    "overlaps 10.0.0.0/8",
 		"0.0.0.0/1":      "overlaps 10.0.0.0/8",
 	} {
-		if err := buildWithinRefusals([]string{egress}, full, deny); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("a build naming %s under a full ceiling answered %v, want refused saying %q", egress, err, want)
+		if err := buildWithinRefusals([]string{egress}, deny); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("a build naming %s answered %v, want refused saying %q", egress, err, want)
 		}
 	}
 
-	if err := buildWithinRefusals([]string{"198.18.0.0/24", "registry.npmjs.org"}, full, deny); err != nil {
+	if err := buildWithinRefusals([]string{"198.18.0.0/24", "registry.npmjs.org"}, deny); err != nil {
 		t.Errorf("a build naming nothing refused answered %v", err)
-	}
-
-	limited := workspace.Network{Level: config.EgressLimited}
-
-	// UNDER A LIMITED CEILING the deny list holds as well: its list may allow a network the deny
-	// list carves a host out of.
-	if err := buildWithinRefusals([]string{"203.0.113.0/24"}, limited, deny); err == nil ||
-		!strings.Contains(err.Error(), "overlaps 203.0.113.7/32") {
-		t.Errorf("a denied host inside a limited ceiling's network answered %v, want it refused", err)
-	}
-
-	// AND AN INTERNAL RANGE, which its node refuses it whatever the operator's list allows.
-	if err := buildWithinRefusals([]string{"10.9.0.0/16"}, limited, deny); err == nil ||
-		!strings.Contains(err.Error(), "overlaps 10.0.0.0/8") {
-		t.Errorf("an internal network inside a limited ceiling's list answered %v, want it refused", err)
-	}
-
-	if err := buildWithinRefusals([]string{"198.18.0.0/24", "registry.npmjs.org"}, limited, deny); err != nil {
-		t.Errorf("a limited build naming nothing refused answered %v, want it left to its ceiling's list", err)
 	}
 }

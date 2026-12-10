@@ -144,7 +144,7 @@ func TestABuildsRegistriesAreHeldToTheCeilingAtItsLaunch(t *testing.T) {
 func TestABuildUnfitAtItsHoldFailsNamingWhatItsResolverRefused(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, _ := h.request(t)
 
 	h.launchAndHear(t)
@@ -262,7 +262,7 @@ func TestADenyListGrownSinceAdmissionFailsTheBuildAtItsLaunch(t *testing.T) {
 func TestAnUnfitBuildsFailureNamesNoTokenAndFitsTheLedger(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 
 	h.access.mu.Lock()
 	h.access.body = "REGISTRYBUILDTOKEN"
@@ -301,7 +301,7 @@ func TestAnUnfitBuildsFailureNamesNoTokenAndFitsTheLedger(t *testing.T) {
 		long[i] = fmt.Sprintf("%d%s.example", i, strings.Repeat("a", 240))
 	}
 
-	h = newAppBuild(t, nodeapi.Version)
+	h = newAppBuild(t)
 	g, _ = h.request(t)
 
 	h.launchAndHear(t)
@@ -321,7 +321,7 @@ func TestAnUnfitBuildsFailureNamesNoTokenAndFitsTheLedger(t *testing.T) {
 func TestAnUnfitBuildHandedAnotherControllersTokenNamesOnlyRegistries(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, _ := h.request(t)
 
 	h.launchAndHear(t)

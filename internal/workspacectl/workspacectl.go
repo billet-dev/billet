@@ -481,7 +481,7 @@ const ResumeWire = max(nodeapi.VersionHomes, nodeapi.VersionWorkspaceClone)
 // a limited ceiling's list may allow a network either carves out of. A name resolves on the node,
 // beyond what this sees, and so do the networks its host is on; the node refuses what it resolves
 // into.
-func buildWithinRefusals(egress []string, configured workspace.Network, deny []string) error {
+func buildWithinRefusals(egress []string, deny []string) error {
 	denied := make([]netip.Prefix, 0, len(deny))
 
 	for _, raw := range deny {
@@ -1568,7 +1568,7 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 			req.Scope, err)
 	}
 
-	if err := buildWithinRefusals(spec.Build.Egress, configured, deniedOf(cfg)); err != nil {
+	if err := buildWithinRefusals(spec.Build.Egress, deniedOf(cfg)); err != nil {
 		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's build.egress: %w", alloc.ErrWorkspaceRefused,
 			req.Scope, err)
 	}

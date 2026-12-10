@@ -32,7 +32,7 @@ func (h *appBuild) buildOutput(t *testing.T, id string) string {
 func TestABuildUnfitAtItsHoldKeepsWhatItSaid(t *testing.T) {
 	t.Parallel()
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, _ := h.request(t)
 
 	h.launchAndHear(t)
@@ -65,7 +65,7 @@ func TestAWithheldOutputIsSaidBesideALongDetail(t *testing.T) {
 		long[i] = fmt.Sprintf("%d%s.example", i, strings.Repeat("a", 52))
 	}
 
-	h := newAppBuild(t, nodeapi.Version)
+	h := newAppBuild(t)
 	g, _ := h.request(t)
 
 	h.launchAndHear(t)
@@ -104,7 +104,7 @@ func TestWhatABuildSaidIsWithheldWhereItCouldCarryAToken(t *testing.T) {
 		"a token's shape":            {said: func(string) string { return "token: ghp_anything\n" }},
 		"another controller's token": {said: func(string) string { return "npm ERR! missing script\n" }, other: true},
 	} {
-		h := newAppBuild(t, nodeapi.Version)
+		h := newAppBuild(t)
 
 		h.access.mu.Lock()
 		h.access.body = "OUTPUTBUILDTOKEN0123456789abcdefgh"

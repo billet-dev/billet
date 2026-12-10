@@ -153,7 +153,7 @@ func buildEgressWithin(cfg *config.WorkspacesConfig, g workspace.Golden) (golden
 
 	// AND THE NETWORKS EVERY WORKSPACE IS REFUSED, as its admission held it to them: a deny list
 	// that grew since then fails the build rather than launch it reaching what was denied.
-	if err := buildWithinRefusals(spec.Build.Egress, configured, deniedOf(cfg)); err != nil {
+	if err := buildWithinRefusals(spec.Build.Egress, deniedOf(cfg)); err != nil {
 		return goldenspec.Spec{}, fmt.Errorf("its build.egress is no longer within server.workspaces.network: %w", err)
 	}
 
