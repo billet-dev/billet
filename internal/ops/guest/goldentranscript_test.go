@@ -188,4 +188,19 @@ func TestTheFailedStepsWordsSurviveItsDiagnosis(t *testing.T) {
 		t.Fatalf("the hold answered %d bytes ending %q; want them ending with the build's last line and its "+
 			"step's words", len(got), got[max(0, len(got)-300):])
 	}
+
+	// A FAILURE NOT DIAGNOSED, its step never marked, says the step's words read before its last line.
+	unmarked := filepath.Join(t.TempDir(), "golden-build.log")
+
+	var warmUp guestgolden.Transcript
+
+	warmUp.Step("running the warm-up")
+	_, _ = warmUp.Write([]byte("npm ERR! code E403\n"))
+
+	keepTranscript(unmarked, &warmUp, guestgolden.Outcome{State: guestgolden.Failed, Reason: guesthold.RefusedUnhealthy}, log)
+
+	if got := transcriptOutput(unmarked, log)(); !bytes.HasSuffix(got,
+		[]byte("== what that step said last:\nnpm ERR! code E403\n")) {
+		t.Fatalf("an undiagnosed failure's output is %q; want its step's words after its last line", got)
+	}
 }
