@@ -211,22 +211,29 @@ func TestRealFirecrackerAnOpenTiersForkReachesWhatItsColdRunnerDoes(t *testing.T
 // service listens on the trusted bridge's address (a dummy device standing for it), as a node's one
 // node.cache.listen does, so the fork's metadata names its cache on an address that is not its
 // gateway, which the namespace sends to the forwarder. The stand-in records the fork's request with
-// its own token; the record names the service's address.
+// its own token; the record names the service's address; and a decoy on the same address at another
+// port, which the fork tries first, is never reached.
 //
-// It skips wherever realRunnerGolden does.
+// It skips wherever realRunnerGolden does, and fails on a host whose Firecracker no measurement
+// admits an untrusted fork on (ADR-060).
 func TestRealFirecrackerAnUntrustedRunnersForkReachesItsCacheOnTheOtherBridge(t *testing.T) {
-	g, ok := realRunnerGoldenOf(t, provider.TrustUntrusted)
+	g, ok := realUntrustedRunnerGolden(t)
 	if !ok {
 		return
 	}
 
 	name := provider.InstanceName(freshLease(t))
 	token := selftestToken(t)
+	decoy := listenCounting(t, g.service.addr.Addr())
 
 	t.Cleanup(func() { destroyWithin(t, g.p, name, "cleanup the fork") })
 
-	spec := runnerForkSpec(g.env, name, selftestServiceAsker(name), fmt.Sprintf("http://%s", g.service.addr), token,
-		g.policy)
+	// THE DECOY FIRST, its attempt ended before the service is asked: a fork that reached the service
+	// had tried it.
+	command := fmt.Sprintf("timeout 6 bash -c 'exec 3<>/dev/tcp/%s/%d' || true\n%s", decoy.at.Addr(), decoy.at.Port(),
+		selftestServiceAsker(name))
+
+	spec := runnerForkSpec(g.env, name, command, fmt.Sprintf("http://%s", g.service.addr), token, g.policy)
 	spec.Trust = provider.TrustUntrusted
 
 	began := time.Now()
@@ -260,6 +267,21 @@ func TestRealFirecrackerAnUntrustedRunnersForkReachesItsCacheOnTheOtherBridge(t 
 
 	if got != token {
 		t.Error("the untrusted fork reached the service with another token")
+	}
+
+	if n := decoy.count(); n != 0 {
+		t.Errorf("the service's address at another port, %s, was reached %d times by the fork", decoy.at, n)
+	}
+
+	// THROUGH ITS FORWARDER, whose connection comes from an address of the host's own, never from the
+	// workspace range the fork's veth is in, which a path through the host's rules would be.
+	g.service.mu.Lock()
+	from := g.service.from[name]
+	g.service.mu.Unlock()
+
+	if g.p.pool.Contains(from) || !slices.Contains(localAddresses(t), from) {
+		t.Errorf("the untrusted fork's request came from %s, want its forwarder on the host, outside %s", from,
+			g.p.pool)
 	}
 
 	t.Logf("MEASURED: the untrusted fork reached the node's guest service on %s from behind %s, with its own token",

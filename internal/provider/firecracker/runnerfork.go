@@ -269,9 +269,10 @@ func (p *Provider) forkService(spec provider.Spec, network goldenNetwork) (uint1
 		return 0, netip.Addr{}, fmt.Errorf("firecracker: %s's cache endpoint names no port", spec.Name)
 	}
 
-	// THE GATEWAY, OR ANOTHER OF THE HOST'S BRIDGES, read now: inside the namespace the gateway is
-	// the tap's own address, and the namespace sends one on another bridge to the forwarder there.
-	// Anything else, or bridges that cannot be read, is never forked.
+	// THE GATEWAY, OR THE NODE'S SERVICE ADDRESS ON ANOTHER OF THE HOST'S BRIDGES, read now: inside
+	// the namespace the gateway is the tap's own address, and the namespace sends the service's one
+	// on another bridge to the forwarder there. Anything else, bridges that cannot be read among it,
+	// is never forked.
 	var named netip.Addr
 
 	if host != gateway.Addr() {
@@ -281,7 +282,8 @@ func (p *Provider) forkService(spec provider.Spec, network goldenNetwork) (uint1
 				"golden's gateway: %w", spec.Name, err)
 		}
 
-		if !host.Is4() || !slices.Contains(bridges, host) || gateway.Masked().Contains(host) {
+		if !host.Is4() || host != p.guestService.Addr() || !slices.Contains(bridges, host) ||
+			gateway.Masked().Contains(host) {
 			return 0, netip.Addr{}, fmt.Errorf("firecracker: %s's cache endpoint is on %s, which is neither its golden's "+
 				"gateway %s nor another of this host's bridges", spec.Name, host, gateway.Addr())
 		}

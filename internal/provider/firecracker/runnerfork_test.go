@@ -305,6 +305,17 @@ func TestARunnersForkThisNodeCannotRunIsRefusedNeverReleased(t *testing.T) {
 			h.p.bridgeAddress = func(string) (netip.Prefix, error) { return netip.MustParsePrefix("172.31.0.9/24"), nil }
 			s.CacheEndpoint = fmt.Sprintf("http://172.31.0.9:%d", h.p.guestService.Port())
 		}, "nor another of this host's bridges"},
+		"a cache on a mapped address": {func(_ *testing.T, h *harness, s *provider.Spec) {
+			s.CacheEndpoint = fmt.Sprintf("http://[::ffff:127.0.0.1]:%d", h.p.guestService.Port())
+		}, "nor another of this host's bridges"},
+		"a cache on a bridge the service is not on": {func(_ *testing.T, h *harness, s *provider.Spec) {
+			h.p.cfg.UntrustedBridge = "br1"
+			h.p.bridgeAddress = func(name string) (netip.Prefix, error) {
+				return map[string]netip.Prefix{"br0": netip.MustParsePrefix("127.0.0.1/8"),
+					"br1": netip.MustParsePrefix("127.0.0.2/8")}[name], nil
+			}
+			s.CacheEndpoint = fmt.Sprintf("http://127.0.0.2:%d", h.p.guestService.Port())
+		}, "nor another of this host's bridges"},
 		"a cache on bridges that cannot be read": {func(_ *testing.T, h *harness, s *provider.Spec) {
 			h.p.bridgeAddress = func(string) (netip.Prefix, error) { return netip.Prefix{}, errors.New("gone") }
 			s.CacheEndpoint = fmt.Sprintf("http://127.0.0.1:%d", h.p.guestService.Port())
@@ -1138,13 +1149,36 @@ func TestARunnersForkReachesItsCacheOnAnotherBridge(t *testing.T) {
 	service := echoService(t)
 	h.p.guestService = service
 
-	// THE HARNESS'S BRIDGES ARE ON 127.0.0.1, where the service listens; the golden's gateway is
-	// 172.31.0.1.
+	// AN UNTRUSTED TIER'S, the case this exists for: the service listens on the trusted bridge's
+	// 127.0.0.1, the untrusted bridge is on 127.0.0.2, and the golden's gateway is 172.31.0.1. So the
+	// service is on neither the gateway nor the fork's own trust's bridge.
+	h.p.cfg.UntrustedBridge = "bru0"
+	answerVMMVersion(h, "Firecracker v1.16.2\n")
+
+	address := h.p.bridgeAddress
+	h.p.bridgeAddress = func(name string) (netip.Prefix, error) {
+		if name == "bru0" {
+			return netip.MustParsePrefix("127.0.0.2/8"), nil
+		}
+
+		return address(name)
+	}
+
+	h.hold.mu.Lock()
+	h.hold.whileProving = func(instance string) {
+		own := filepath.Join(h.p.jailFor(instance).root(), guestVsockSocket)
+		if err := os.WriteFile(own, nil, 0o600); err != nil {
+			t.Errorf("plant the jail's own socket: %v", err)
+		}
+	}
+	h.hold.mu.Unlock()
+
 	spec := aRunnerForkSpec(t, service)
+	spec.Trust = provider.TrustUntrusted
 	spec.CacheEndpoint = fmt.Sprintf("http://127.0.0.1:%d", service.Port())
 
 	if _, err := restoreWorkspace(t, h, spec, want); err != nil {
-		t.Fatalf("Restore of a fork whose cache is on another bridge: %v", err)
+		t.Fatalf("Restore of an untrusted fork whose cache is on the trusted bridge: %v", err)
 	}
 
 	res, err := resourcesOf(h.p.jailFor(theInstance))
@@ -1174,6 +1208,11 @@ func TestARunnersForkReachesItsCacheOnAnotherBridge(t *testing.T) {
 
 	if strings.Contains(scripts[0], admit) {
 		t.Error("the held fork's rules admit its cache")
+	}
+
+	// THE REDIRECT STANDS HELD OR NOT: the input chain decides.
+	if !strings.Contains(scripts[0], redirect) {
+		t.Errorf("the held fork's rules do not carry its cache's redirect:\n%s", scripts[0])
 	}
 
 	ns.mu.Lock()
@@ -1210,6 +1249,13 @@ func TestARunnersForkReachesItsCacheOnAnotherBridge(t *testing.T) {
 
 	if _, err := alone.parse(); err == nil || !strings.Contains(err.Error(), "names a service's address") {
 		t.Errorf("a record naming a service's address with no service read as %v", err)
+	}
+
+	unread := *res.Workspace
+	unread.ServiceAddr = "not an address"
+
+	if _, err := unread.parse(); err == nil || !strings.Contains(err.Error(), "does not read") {
+		t.Errorf("a record naming a service's address that does not read read as %v", err)
 	}
 
 	linked := *res.Workspace

@@ -104,14 +104,32 @@ type realRunnerGoldenEnv struct {
 func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 	t.Helper()
 
-	return realRunnerGoldenOf(t, provider.TrustTrusted)
+	env, ok := realRunnerHost(t)
+	if !ok {
+		return realRunnerGoldenEnv{}, false
+	}
+
+	return realRunnerGoldenOn(t, env, provider.TrustTrusted), true
 }
 
-// realRunnerGoldenOf is realRunnerGolden for a tier of trust. AN UNTRUSTED TIER'S GOLDEN IS BUILT
-// BEHIND THE UNTRUSTED BRIDGE, the sandbox's own, while the node's guest service listens on the
-// trusted bridge's address, as a node's one node.cache.listen does: a dummy device of the test's
-// own stands for the trusted bridge, so a fork reaches its cache on another of the host's bridges.
-func realRunnerGoldenOf(t *testing.T, trust provider.TrustClass) (realRunnerGoldenEnv, bool) {
+// realUntrustedRunnerGolden is realRunnerGolden for an untrusted tier. ITS GOLDEN IS BUILT BEHIND
+// THE UNTRUSTED BRIDGE, the sandbox's own, while the node's guest service listens on the trusted
+// bridge's address, as a node's one node.cache.listen does: a dummy device of the test's own stands
+// for the trusted bridge, so a fork reaches its cache on another of the host's bridges.
+func realUntrustedRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
+	t.Helper()
+
+	env, ok := realRunnerHost(t)
+	if !ok {
+		return realRunnerGoldenEnv{}, false
+	}
+
+	return realRunnerGoldenOn(t, env, provider.TrustUntrusted), true
+}
+
+// realRunnerHost is the sandbox a real runner's fork is made in, with the range its veths take
+// their addresses from (BILLET_TEST_WORKSPACE_NETWORK).
+func realRunnerHost(t *testing.T) (realHost, bool) {
 	t.Helper()
 
 	pool := os.Getenv("BILLET_TEST_WORKSPACE_NETWORK")
@@ -121,11 +139,19 @@ func realRunnerGoldenOf(t *testing.T, trust provider.TrustClass) (realRunnerGold
 
 	env, ok := requireRealHost(t)
 	if !ok {
-		return realRunnerGoldenEnv{}, false
+		return realHost{}, false
 	}
 
+	env.cfg.WorkspaceNetwork = pool
+
+	return env, true
+}
+
+// realRunnerGoldenOn builds a golden of trust in the sandbox env is.
+func realRunnerGoldenOn(t *testing.T, env realHost, trust provider.TrustClass) realRunnerGoldenEnv {
+	t.Helper()
+
 	cfg := env.cfg
-	cfg.WorkspaceNetwork = pool
 
 	if trust == provider.TrustUntrusted {
 		trusted := dummyDevice(t, "bms", provider.InstanceName(env.lease), netip.MustParseAddr("198.18.78.1"))
@@ -212,7 +238,7 @@ func realRunnerGoldenOf(t *testing.T, trust provider.TrustClass) (realRunnerGold
 	}
 
 	return realRunnerGoldenEnv{p: p, env: env, service: service, snapshot: snapshot, evidence: evidence,
-		record: record, policy: policy}, true
+		record: record, policy: policy}
 }
 
 // runnerForkSpec is a trusted runner's fork of the selftest golden, running command, with its
@@ -302,6 +328,8 @@ type selftestGuestService struct {
 
 	mu   sync.Mutex
 	seen map[string]string
+	// from is the address each fork's request came from.
+	from map[string]netip.Addr
 	// reports is each fork's report, the body it posted to /selftest/report/<name>.
 	reports map[string]string
 }
@@ -318,7 +346,7 @@ func serveSelftestGuestService(t *testing.T, addr netip.Addr) *selftestGuestServ
 	}
 
 	s := &selftestGuestService{addr: netip.MustParseAddrPort(ln.Addr().String()), seen: map[string]string{},
-		reports: map[string]string{}}
+		from: map[string]netip.Addr{}, reports: map[string]string{}}
 
 	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
@@ -349,8 +377,15 @@ func serveSelftestGuestService(t *testing.T, addr netip.Addr) *selftestGuestServ
 				return
 			}
 
+			// AN ADDRESS THAT DOES NOT READ IS RECORDED AS NONE, which no check of where it came from passes.
+			var from netip.Addr
+			if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+				from = peer.Addr()
+			}
+
 			s.mu.Lock()
 			s.seen[name] = token
+			s.from[name] = from
 			s.mu.Unlock()
 
 			_, _ = fmt.Fprintln(w, "seen")
