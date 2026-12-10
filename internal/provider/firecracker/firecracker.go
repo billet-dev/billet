@@ -58,6 +58,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/deploymentid"
 	"github.com/junioryono/billet/internal/egress"
+	"github.com/junioryono/billet/internal/loopdev"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/workspace"
 	"github.com/junioryono/billet/internal/workspacenet"
@@ -355,6 +356,9 @@ type Provider struct {
 	// (/dev/mapper) and sysBlock the kernel's block devices (/sys/block); a test points each
 	// elsewhere.
 	dmCrypt, modulesDir, mapperDir, sysBlock string
+	// detachLoop lets go of a loop device only while match accepts its status, on the
+	// descriptor that read it (loopdev.DetachIf, #1845); a test answers its own.
+	detachLoop func(loop string, match func(loopdev.Status) bool) (bool, error)
 	// flushDisk writes a mapped device's dirty host pages back (flushDevice): a root
 	// disk's before a capture publishes it, and a cache volume's before its drive is
 	// replaced. A seam because a test's disks are no devices.
@@ -672,6 +676,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		dmCrypt:        dmCryptModule,
 		mapperDir:      "/dev/mapper",
 		sysBlock:       "/sys/block",
+		detachLoop:     loopdev.DetachIf,
 		runHolding:     execRunnerHolding,
 		lookPath:       exec.LookPath,
 		mknod:          mknodBlock,

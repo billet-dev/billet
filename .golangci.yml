@@ -778,8 +778,9 @@ linters:
             - $gostd
 
         # A loop device's backing read from the kernel, and a loop let go on the
-        # descriptor that read it (#1837), for the thin pool's direct loops and
-        # usage's block stack; a leaf, the standard library and x/sys only.
+        # descriptor that read it (#1837, #1845): billet's one LOOP_GET_STATUS64
+        # and LOOP_CLR_FD, for every package that reads or lets go of a loop; a
+        # leaf, the standard library and x/sys only.
         loopdev:
           list-mode: strict
           files:
