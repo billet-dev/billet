@@ -110,6 +110,12 @@ func (p *Provider) dialJail(ctx context.Context, j jail, res resources, port int
 // is recorded proved unique and released. A guest that is no workspace's is not
 // restored by a workspace's launch, and is reached as it was.
 func reachable(res resources, port int) error {
+	// A RUNNER'S FORK IS DIALLED AT ITS HOLD ALONE, before its release and after (ADR-060): it
+	// serves the node nothing, and may be an untrusted job's, root in its guest.
+	if res.Workspace != nil && res.Workspace.Runner && port != guesthold.Port {
+		return fmt.Errorf("%w: a runner's fork is reached at its hold only", provider.ErrNotWorkspace)
+	}
+
 	if res.Workspace == nil || port == guesthold.Port || (res.Released && res.Unique.proved()) {
 		return nil
 	}

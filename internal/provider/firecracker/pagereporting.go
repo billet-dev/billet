@@ -81,31 +81,43 @@ var (
 // its first line and whether it is floor or later: a prerelease of floor comes before its release. A
 // version that cannot be had or read is an error, never taken as new enough.
 func (p *Provider) vmmAtLeast(ctx context.Context, floor [3]int) (string, bool, error) {
+	line, got, release, err := p.vmmVersion(ctx)
+	if err != nil {
+		return line, false, err
+	}
+
+	order := slices.Compare(got[:], floor[:])
+
+	return line, order > 0 || (order == 0 && release), nil
+}
+
+// vmmVersion asks the binary the jailer is given (execPath) its version, once, bounded, and
+// answers its first line, its number, and whether it is a release rather than a prerelease. A
+// version that cannot be had or read is an error.
+func (p *Provider) vmmVersion(ctx context.Context) (string, [3]int, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, vmmVersionTimeout)
 	defer cancel()
 
 	out, err := p.run(ctx, p.execPath, []string{"--version"})
 	if err != nil {
-		return "", false, fmt.Errorf("%w: %w", errVMMVersionUnreported, err)
+		return "", [3]int{}, false, fmt.Errorf("%w: %w", errVMMVersionUnreported, err)
 	}
 
 	line := firstLine(string(out))
 
 	m := firecrackerVersion.FindStringSubmatch(line)
 	if m == nil {
-		return line, false, errVMMVersionUnread
+		return line, [3]int{}, false, errVMMVersionUnread
 	}
 
 	var got [3]int
 	for i := range got {
 		if got[i], err = strconv.Atoi(m[i+1]); err != nil {
-			return line, false, fmt.Errorf("%w: %w", errVMMVersionUnread, err)
+			return line, [3]int{}, false, fmt.Errorf("%w: %w", errVMMVersionUnread, err)
 		}
 	}
 
-	order := slices.Compare(got[:], floor[:])
-
-	return line, order > 0 || (order == 0 && m[4] == ""), nil
+	return line, got, m[4] == "", nil
 }
 
 // minSuspendVersion is the first Firecracker a suspension may run on (#514): before v1.16.2 a bare

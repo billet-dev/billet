@@ -9,7 +9,11 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,6 +86,55 @@ func (p *Provider) neverReleased(ctx context.Context, name string, held bool, er
 // neverReleasedLockWait bounds the judgement's wait for a lease's lock it does not hold.
 const neverReleasedLockWait = 5 * time.Second
 
+// untrustedForkMeasured are the Firecracker releases ADR-060's measurement was made on: an
+// untrusted tier's runner is forked only on one of them. A NEW RELEASE IS ADDED HERE ONLY ONCE
+// TestRealFirecrackerARunnersForkReachesNoHostOverVsock has passed on it, its measurement
+// recorded in ADR-060: a release that changes the vsock device's model changes what a root job
+// reaches through it, and until then a host running it starts an untrusted job cold.
+var untrustedForkMeasured = [][3]int{{1, 16, 2}}
+
+// untrustedForkReady refuses an untrusted tier's fork on a VMM that is not exactly a release
+// ADR-060 was measured on: a later one among them, a prerelease, and a version that could not
+// be read.
+func (p *Provider) untrustedForkReady(ctx context.Context, spec provider.Spec) error {
+	line, got, release, err := p.vmmVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("firecracker: %s is an untrusted tier's runner, and whether %s is a Firecracker its "+
+			"fork was measured on could not be told: %w", spec.Name, p.execPath, err)
+	}
+
+	if !release || !slices.Contains(untrustedForkMeasured, got) {
+		return fmt.Errorf("firecracker: %s is an untrusted tier's runner, and %s is %s, which ADR-060's "+
+			"measurement of a fork's vsock was not made on", spec.Name, p.execPath, bounded(line))
+	}
+
+	return nil
+}
+
+// refuseVsockListeners refuses a jail whose run directory holds a socket a connection from its
+// guest's vsock would reach: Firecracker connects one to the host only through
+// `<uds_path>_<port>` beside the jail's own socket (ADR-060). A directory that cannot be read
+// is could-not-tell, and refused too.
+func refuseVsockListeners(j jail) error {
+	dir := filepath.Dir(filepath.Join(j.root(), guestVsockSocket))
+	own := filepath.Base(guestVsockSocket)
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("firecracker: %s is not released, since what listens on its vsock could not be told: %w",
+			j.id, err)
+	}
+
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), own+"_") {
+			return fmt.Errorf("firecracker: %s is not released, since its jail holds %s, a listener its guest's "+
+				"vsock reaches", j.id, bounded(e.Name()))
+		}
+	}
+
+	return nil
+}
+
 // forwardDialTimeout bounds the forwarder's connection to the node's guest service.
 const forwardDialTimeout = 5 * time.Second
 
@@ -96,6 +149,16 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 	golden compatibility,
 ) (goldenNetwork, uint16, error) {
 	switch {
+	case !provider.RunnerScope(golden.Scope):
+		// ONLY A RUNNER'S GOLDEN (ADR-060), a build of its image alone: never an application's,
+		// whose build ran a repository's code, nor a workspace's base.
+		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and %s is no runner's golden",
+			spec.Name, snapshot)
+	case spec.GuestAttach || spec.GuestHold != "" || spec.GuestSSH != nil:
+		// A TERMINAL IS DIALLED ON ITS GUEST'S OWN PORT, which a runner's fork is never dialled on
+		// (reachable), so a tier that may be attached to starts its job cold.
+		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier may be attached to, and a runner's fork is "+
+			"dialled at its hold alone", spec.Name)
 	case !spec.Egress.Listed():
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier has no network allowlist, and a runner's fork "+
 			"runs only where its egress is a list", spec.Name)
@@ -116,6 +179,13 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 
 	if err := p.checkGoldenNetwork(*golden.Network); err != nil {
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %w: %s: %w", errNotWorkspaceGolden, snapshot, err)
+	}
+
+	// AN UNTRUSTED TIER'S FORK ONLY ON A FIRECRACKER ITS VSOCK WAS MEASURED ON (ADR-060).
+	if spec.Trust == provider.TrustUntrusted {
+		if err := p.untrustedForkReady(ctx, spec); err != nil {
+			return goldenNetwork{}, 0, err
+		}
 	}
 
 	service, err := p.forkService(spec, *golden.Network)

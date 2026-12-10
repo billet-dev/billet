@@ -552,8 +552,16 @@ func theGoldenNetwork() *goldenNetwork {
 func workspaceHarness(t *testing.T, opts ...egress.Option) (*harness, *workspaceHost, *fakeNS) {
 	t.Helper()
 
+	return workspaceHarnessIn(t, t.TempDir(), opts...)
+}
+
+// workspaceHarnessIn is workspaceHarness whose egress host keeps its records in dir, which a
+// test reads an attachment's persisted fields from.
+func workspaceHarnessIn(t *testing.T, dir string, opts ...egress.Option) (*harness, *workspaceHost, *fakeNS) {
+	t.Helper()
+
 	k := &egressKernel{}
-	h, _ := egressHarness(t, k, opts...)
+	h, _ := egressHarnessIn(t, k, dir, opts...)
 
 	w := &workspaceHost{aliases: map[string]string{}, kernel: k}
 	ns := &fakeNS{path: "/proc/4242/fd/9"}

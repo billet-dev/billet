@@ -94,6 +94,14 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		return provider.SnapshotEvidence{}, fmt.Errorf("firecracker: capture %s: %w", bounded(id), err)
 	}
 
+	// A RUNNER'S GOLDEN IS NEVER AN APPLICATION'S BUILD (ADR-060): that build ran a repository's code
+	// and held its token, and a runner's golden's memory is every fork's, an untrusted tier's among
+	// them.
+	if app != nil && provider.RunnerScope(scope) {
+		return provider.SnapshotEvidence{}, fmt.Errorf("firecracker: capture %s: an application's build is "+
+			"never published as a runner's golden (%s)", bounded(id), bounded(scope))
+	}
+
 	goldenName, err := goldenNameFor(id)
 	if err != nil {
 		return provider.SnapshotEvidence{}, err

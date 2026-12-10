@@ -897,17 +897,34 @@ func TestTheRolesOptionalDropsAheadOfTheUnmarkedDropAreNoPassage(t *testing.T) {
 		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
 	attempts := `{"rule":{"comment":"billet guests' connection attempts","expr":[` + guests + `,` +
 		`{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":"new"}},` +
-		`{"limit":{"rate":50,"burst":100,"per":"second","inv":true}},` +
+		`{"limit":"billet_guest_connections"},` +
 		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
 	packets := `{"rule":{"comment":"billet guests' packets","expr":[` + guests + `,` +
-		`{"limit":{"rate":2000,"burst":2000,"per":"second","inv":true}},` +
+		`{"limit":"billet_guest_packets"},` +
 		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
 	bytes := `{"rule":{"comment":"billet guests' egress","expr":[` + guests + `,` +
-		`{"limit":{"rate":1000000,"burst":1000000,"per":"second","rate_unit":"bytes","burst_unit":"bytes","inv":true}},` +
+		`{"limit":"billet_guest_egress"},` +
+		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
+
+	// AND THEIR TWINS FOR THE NAMESPACED GUESTS' VETHS (ADR-060), drops as well.
+	veths := `{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"bw-*"}}`
+	nsSMTP := `{"rule":{"comment":"billet namespaced guest smtp","expr":[` + veths + `,` +
+		`{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":25}},` +
+		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
+	nsAttempts := `{"rule":{"comment":"billet namespaced guests' connection attempts","expr":[` + veths + `,` +
+		`{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":"new"}},` +
+		`{"limit":"billet_guest_connections"},` +
+		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
+	nsPackets := `{"rule":{"comment":"billet namespaced guests' packets","expr":[` + veths + `,` +
+		`{"limit":"billet_guest_packets"},` +
+		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
+	nsBytes := `{"rule":{"comment":"billet namespaced guests' egress","expr":[` + veths + `,` +
+		`{"limit":"billet_guest_egress"},` +
 		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
 
 	f := guardAdmitting()
-	f.guardForward = guardOf(guardRule0, smtp, attempts, packets, bytes, unmarkedRule, establishedRule, storageRule)
+	f.guardForward = guardOf(guardRule0, smtp, nsSMTP, attempts, nsAttempts, packets, nsPackets, bytes, nsBytes,
+		unmarkedRule, establishedRule, storageRule)
 	h := preparedHost(t, f)
 
 	if err := h.Attach(t.Context(), aGuest(), withStorage(t, listed(t, "example.com"), cephNet...)); err != nil {
@@ -929,6 +946,17 @@ const (
 		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
 	forwardAccept = `{"rule":{"family":"inet","table":"billet_guard","chain":"forward","expr":[` +
 		`{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":["established","related"]}},{"accept":null}]}}`
+	// namedBudget is the role's named packet budget its two packet limits draw on, as nft 1.0.9
+	// lists the object (measured 2026-12-10), and namespacedLimit the namespaced guests' veths'
+	// rule referring to it (ADR-060), which the role renders ahead of the workspaces' drop: a
+	// drop, so no passage.
+	namedBudget = `{"limit":{"family":"inet","name":"billet_guest_packets","table":"billet_guard","handle":4,` +
+		`"rate":2000,"per":"second","inv":true,"burst":2000}}`
+	namespacedLimit = `{"rule":{"family":"inet","table":"billet_guard","chain":"forward",` +
+		`"comment":"billet namespaced guests' packets","expr":[` +
+		`{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"bw-*"}},` +
+		`{"limit":"billet_guest_packets"},` +
+		`{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}`
 	guardStorageSet = `{"set":{"family":"inet","name":"storage_v4","table":"billet_guard","type":"ipv4_addr",` +
 		`"flags":["interval"],"elem":[{"prefix":{"addr":"10.20.0.0","len":24}},"198.51.100.7"]}}`
 )
@@ -1005,7 +1033,10 @@ func TestTheGuardsDropForEveryVethIsReadWhole(t *testing.T) {
 		storage []netip.Prefix
 		want    string // "" is a proof
 	}{
-		"the whole drop ahead of the accept":  {listing: guardTableOf(guardStorageSet, workspaceDrop, forwardAccept)},
+		"the whole drop ahead of the accept": {listing: guardTableOf(guardStorageSet, workspaceDrop, forwardAccept)},
+		"the namespaced guests' limits ahead of the whole drop (ADR-060)": {
+			listing: guardTableOf(guardStorageSet, namedBudget, namespacedLimit, workspaceDrop, forwardAccept),
+		},
 		"no storage network, and none needed": {listing: guardTableOf(forwardAccept)},
 		"no storage network for a workspace's own": {
 			listing: guardTableOf(forwardAccept), storage: cephNet, want: "holds no storage network",
