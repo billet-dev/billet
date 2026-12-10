@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -87,7 +88,34 @@ func preludeUpToItsBinary(t *testing.T) string {
 	if strings.Count(string(template), check) != 1 {
 		t.Fatalf("the prelude no longer asks %q once", check)
 	}
-	body := strings.Replace(string(template), work, "work="+t.TempDir()+"\n", 1)
+	// RUN BY A POOL HOST'S BASH, never by an older one standing at /bin/bash. A pool host
+	// is Linux, whose bash is 5 (5.2 on Ubuntu 24.04, 5.3 on 26.04). macOS's /bin/bash
+	// is 3.2.57, which fires an ERR trap that set -E carries into a $(...) although its
+	// caller handles the failure with `|| v=""`: there the prelude printed the trap's
+	// "stopped at line" beside its own refusal, and under bash 5.3 it did not (#1846,
+	// measured 2026-12-10). So the prelude runs under the bash on PATH, and a machine
+	// whose bash is older than a pool host's could not run it as one does.
+	const shebang = "#!/bin/bash\n"
+	if !strings.HasPrefix(string(template), shebang) {
+		t.Fatalf("the prelude no longer begins with %q", shebang)
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("this test runs the prelude, which needs bash on PATH")
+	}
+	major, err := exec.Command(bash, "-c", "echo ${BASH_VERSINFO[0]}").Output()
+	if err != nil {
+		t.Fatalf("ask %s its version: %v", bash, err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(major)))
+	if err != nil {
+		t.Fatalf("%s says its major version is %q", bash, major)
+	}
+	if n < 4 {
+		t.Skipf("the prelude runs on a pool host's bash, 4 or newer; %s is bash %d", bash, n)
+	}
+	body := "#!" + bash + "\n" + strings.TrimPrefix(string(template), shebang)
+	body = strings.Replace(body, work, "work="+t.TempDir()+"\n", 1)
 	body = strings.Replace(body, check, "billet version --release", 1)
 	script := filepath.Join(t.TempDir(), "prelude.sh")
 	if err := forkSafeWriteFile(script, []byte(body), 0o700); err != nil {
