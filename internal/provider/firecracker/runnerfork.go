@@ -154,7 +154,7 @@ func (p *Provider) checkRunnerFork(ctx context.Context, spec provider.Spec, snap
 		// whose build ran a repository's code, nor a workspace's base.
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s is a runner's fork, and %s is no runner's golden",
 			spec.Name, snapshot)
-	case spec.GuestAttach:
+	case spec.GuestAttach || spec.GuestHold != "" || spec.GuestSSH != nil:
 		// A TERMINAL IS DIALLED ON ITS GUEST'S OWN PORT, which a runner's fork is never dialled on
 		// (reachable), so a tier that may be attached to starts its job cold.
 		return goldenNetwork{}, 0, fmt.Errorf("firecracker: %s's tier may be attached to, and a runner's fork is "+

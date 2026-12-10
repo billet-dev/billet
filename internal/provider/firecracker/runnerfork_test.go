@@ -2,6 +2,7 @@ package firecracker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -943,11 +944,23 @@ func TestAForwarderOutlivesARefusedAccept(t *testing.T) {
 func TestAnUntrustedTiersRunnerIsForked(t *testing.T) {
 	t.Parallel()
 
-	h, _, _ := workspaceHarness(t)
+	records := t.TempDir()
+	h, _, _ := workspaceHarnessIn(t, records)
 	want := publishRunnerGolden(t, h)
 	h.p.guestService = echoService(t)
 	h.p.cfg.UntrustedBridge = "bru0"
 	answerVMMVersion(h, "Firecracker v1.16.2\n")
+
+	// THE UNTRUSTED BRIDGE ON AN ADDRESS OF ITS OWN, so the resolver its fork's DNS is sent to says
+	// which bridge it is.
+	address := h.p.bridgeAddress
+	h.p.bridgeAddress = func(name string) (netip.Prefix, error) {
+		if name == "bru0" {
+			return netip.MustParsePrefix("127.0.0.2/8"), nil
+		}
+
+		return address(name)
+	}
 
 	// THE JAIL'S OWN SOCKET, which a real VMM makes and a fake does not: no listener's.
 	h.hold.mu.Lock()
@@ -971,9 +984,32 @@ func TestAnUntrustedTiersRunnerIsForked(t *testing.T) {
 		t.Fatalf("the untrusted fork was recorded %+v (%v), want a released runner's fork", res.Workspace, err)
 	}
 
-	// ITS DNS GOES TO THE UNTRUSTED BRIDGE'S RESOLVER, a trusted spec's to the trusted bridge's.
-	if got := h.p.resolverBridge(spec); got != "bru0" {
-		t.Errorf("an untrusted fork's resolver is %q's, want the untrusted bridge bru0's", got)
+	// ITS DNS GOES TO THE UNTRUSTED BRIDGE'S RESOLVER, as the attachment the egress host recorded says,
+	// and a trusted spec's to the trusted bridge's.
+	entries, err := os.ReadDir(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var upstreams []string
+
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join(records, e.Name()))
+		if err != nil || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+
+		var rec struct {
+			Upstream string `json:"upstream"`
+		}
+
+		if json.Unmarshal(raw, &rec) == nil && rec.Upstream != "" {
+			upstreams = append(upstreams, rec.Upstream)
+		}
+	}
+
+	if !slices.Equal(upstreams, []string{"127.0.0.2:53"}) {
+		t.Errorf("the untrusted fork's resolver asks %q, want the untrusted bridge's 127.0.0.2:53 alone", upstreams)
 	}
 
 	trusted := spec

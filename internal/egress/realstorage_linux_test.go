@@ -183,7 +183,9 @@ func TestRealTheRolesRenderedGuardIsProved(t *testing.T) { //nolint:paralleltest
 	// THE OPTIONS IT IS RENDERED WITH, ahead of the unmarked drop, which is what this
 	// proves the check lets past.
 	for _, comment := range []string{"billet guest smtp", "billet guests' connection attempts",
-		"billet guests' packets", "billet guests' egress"} {
+		"billet guests' packets", "billet guests' egress", "billet namespaced guest smtp",
+		"billet namespaced guests' connection attempts", "billet namespaced guests' packets",
+		"billet namespaced guests' egress"} {
 		if !strings.Contains(string(listing), `comment "`+comment+`"`) {
 			t.Fatalf("the rendered guard is not rendered with %q:\n%s", comment, listing)
 		}

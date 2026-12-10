@@ -93,10 +93,10 @@ func (k *egressKernel) holds(needle string) bool {
 
 // egressHarness is a harness whose provider holds a prepared Host on a fake kernel, with
 // its gateway on loopback so the resolver really binds.
-func egressHarness(t *testing.T, k *egressKernel, opts ...egress.Option) (*harness, *egress.Host) {
+func egressHarness(t *testing.T, k *egressKernel) (*harness, *egress.Host) {
 	t.Helper()
 
-	return egressHarnessIn(t, k, t.TempDir(), opts...)
+	return egressHarnessIn(t, k, t.TempDir())
 }
 
 // egressHarnessIn is egressHarness whose Host keeps its records in dir.

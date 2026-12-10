@@ -135,8 +135,8 @@ const maxScope = 256
 
 // RunnerScopePrefix begins the scope of a golden a tier's runner is forked from (#939): a build
 // of its image alone, which carried nothing of a repository's, so its memory may be every fork's,
-// an untrusted tier's among them (ADR-060). No repository's name, an application's golden's scope,
-// can begin with it, since none holds a colon.
+// an untrusted tier's among them (ADR-060). WHAT KEEPS AN APPLICATION'S BUILD OUT OF IT is the
+// capture's refusal to publish one under it, never the scope's spelling.
 const RunnerScopePrefix = "runner:"
 
 // RunnerScope reports whether scope is a runner's golden's.
