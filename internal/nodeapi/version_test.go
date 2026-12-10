@@ -257,6 +257,10 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			"two would be placed a build naming registries it refuses unread", VersionBuildRegistries,
 			alloc.RegistriesGoldenWireVersion)
 	}
+	if VersionBuildLevel != alloc.LevelGoldenWireVersion {
+		t.Errorf("nodeapi.VersionBuildLevel = %d, alloc.LevelGoldenWireVersion = %d: a host between the two would "+
+			"be placed a build naming its own level it refuses unread", VersionBuildLevel, alloc.LevelGoldenWireVersion)
+	}
 	if VersionBuildRefusal != alloc.RefusedGoldenWireVersion {
 		t.Errorf("nodeapi.VersionBuildRefusal = %d, alloc.RefusedGoldenWireVersion = %d: a host between the two "+
 			"would be placed an application's build its plane then fails, or one it builds unrefused",

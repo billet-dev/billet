@@ -101,6 +101,13 @@ func CheckRecordedWorkspaceEgress(where string, level EgressLevel, packages bool
 	return CheckWorkspaceNetworkWithin(where, allow, ports, MaxEgressEntries)
 }
 
+// CheckEgressLevel holds a level to its rules: one billet names, a list only at limited, and the
+// package managers' hosts only there. A golden's build's level is held to them (#1454), its list to
+// a node's bound rather than a workspace's, since a build is given no coding agent's hosts.
+func CheckEgressLevel(where string, level EgressLevel, packages bool, allow []string) []error {
+	return checkEgressLevel(where, level, packages, allow)
+}
+
 func checkEgressLevel(where string, level EgressLevel, packages bool, allow []string) []error {
 	var errs []error
 

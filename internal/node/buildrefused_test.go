@@ -170,7 +170,7 @@ func TestABuildsPolicyReachesTheRegistriesHostsItsPlaneChecked(t *testing.T) {
 	}
 
 	if _, _, err := buildOf(provider.GoldenApplication{Declaration: named}, nil, nil); err == nil ||
-		!strings.Contains(err.Error(), "sent none of their hosts it checked") {
+		!strings.Contains(err.Error(), "sent none of the hosts it checked") {
 		t.Errorf("registries named and no hosts sent: buildOf = %v, want it refused", err)
 	}
 

@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 111
+	Version = 112
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1458,6 +1458,16 @@ const (
 	// The deny list's grammar (masked IPv4 networks, GoldenApplication.Check) is this wire's, so a
 	// deny list that names more takes a wire step of its own. MinVersion does not move.
 	VersionBuildRefusal = 111
+
+	// VersionBuildLevel is the version from which a node reads an application's golden build's
+	// own level and package managers' hosts (#1454): build.level none, limited or full and
+	// build.package_managers in its declaration, a full build compiled as every public destination
+	// its node refuses what a workspace is, and the package managers' hosts carried in BuildHosts.
+	//
+	// REFUSED, NEVER REPORTED: a node below it decodes the declaration strictly and refuses keys it
+	// does not know, so the plane places and launches a build naming either only on one at it, as
+	// it does one naming registries (GoldenApplication.Wire). MinVersion does not move.
+	VersionBuildLevel = 112
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end

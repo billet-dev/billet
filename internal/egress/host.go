@@ -1685,9 +1685,9 @@ func (b binding) derived() string {
 // and the networks it read. A PUBLIC GUEST AND A DENY LIST ARE A WORKSPACE'S ALONE, on every path
 // that writes one, an adoption's among them.
 func (h *Host) install(ctx context.Context, a *attached, b binding) error {
-	if b.public && b.kind != Routed {
-		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress is every public destination",
-			b.key, b.kind)
+	if b.public && b.kind != Routed && !a.policy.Refuses() {
+		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress, or a refused build's, is every "+
+			"public destination", b.key, b.kind)
 	}
 
 	if b.tcpOnly && b.kind != Routed {
@@ -2902,9 +2902,11 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 	// ranges but the role's guard, which every public range would be read past.
 	var local hostNets
 
-	if p.IsPublic() && a.Kind != Routed {
-		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress is every public destination",
-			a.Key, a.Kind)
+	// A REFUSED BUILD'S AS WELL (#1454), whose bridge chain refuses what a workspace's does ahead of
+	// every public range.
+	if p.IsPublic() && a.Kind != Routed && !p.Refuses() {
+		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress, or a refused build's, is every "+
+			"public destination", a.Key, a.Kind)
 	}
 
 	if p.IsHosts() && a.Kind != Routed {
@@ -4774,7 +4776,7 @@ func parseRecord(data []byte, key string) (attachmentFile, error) {
 			file.Schema, file.Refuses)
 	}
 
-	if file.Refuses && (!file.Listed || file.Kind != BridgePort || file.Public || file.Hosts) {
+	if file.Refuses && (!file.Listed || file.Kind != BridgePort || file.Hosts) {
 		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s refuses as a workspace is and is not a "+
 			"listed bridge guest's list", key)
 	}
@@ -4795,7 +4797,7 @@ func parseRecord(data []byte, key string) (attachmentFile, error) {
 			"workspace's, or names more than %d", key, MaxDeny)
 	}
 
-	if file.Public && (!file.Listed || len(file.Allow) > 0 || file.Kind != Routed) {
+	if file.Public && (!file.Listed || len(file.Allow) > 0 || (file.Kind != Routed && !file.Refuses)) {
 		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is public and names a list, is not "+
 			"listed, or is not a workspace's", key)
 	}

@@ -522,16 +522,30 @@ func buildOf(app provider.GoldenApplication, buildHosts, deny []string) (*egress
 
 	hosts := spec.Build.Egress
 
-	if len(spec.Build.Registries) > 0 {
+	// ITS OWN LEVEL (#1454): full is every public destination, refused below what a workspace is;
+	// none is GitHub's runner endpoints alone; limited, or none named, its list.
+	level := spec.Build.Level.Effective()
+
+	if level == config.EgressLimited && (len(spec.Build.Registries) > 0 || spec.Build.PackageManagers) {
 		if len(buildHosts) == 0 {
-			return nil, 0, errors.New("the application's declaration names build.registries, and its control " +
-				"plane sent none of their hosts it checked")
+			return nil, 0, errors.New("the application's declaration names build.registries or the package " +
+				"managers' hosts, and its control plane sent none of the hosts it checked")
 		}
 
 		hosts = buildHosts
 	}
 
-	policy, err := egress.Compile(hosts)
+	var policy *egress.Policy
+
+	switch level {
+	case config.EgressFull:
+		policy = egress.Public()
+	case config.EgressNone:
+		policy, err = egress.Compile(nil)
+	default:
+		policy, err = egress.Compile(hosts)
+	}
+
 	if err != nil {
 		return nil, 0, fmt.Errorf("the application's build.egress: %w", err)
 	}

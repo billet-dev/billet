@@ -163,6 +163,11 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 		minWire = max(RefusedGoldenWireVersion, RegistriesGoldenWireVersion, ApplicationGoldenWireVersion)
 	}
 
+	// AND ONE NAMING ITS BUILD'S OWN LEVEL OR PACKAGE MANAGERS' HOSTS ON A HOST THAT READS THEM (#1454).
+	if application != nil && application.Build.NamesLevel() {
+		minWire = max(minWire, LevelGoldenWireVersion)
+	}
+
 	var network string
 
 	if req.Network != nil {
