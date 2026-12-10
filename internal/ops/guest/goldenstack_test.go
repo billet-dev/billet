@@ -508,7 +508,7 @@ func TestABuildMakesCheckoutImagesAndStartsTheWarmServicesAlone(t *testing.T) {
 		}
 
 		project := "compose --project-directory " + dir + " --project-name app --file " + filepath.Join(dir, "compose.yaml") +
-			" --env-file " + filepath.Join(dir, ".billet/compose.env") + " --profile workspace"
+			" --env-file " + filepath.Join(dir, ".billet", "compose.env") + " --profile workspace"
 		want := []string{
 			project + " build",
 			project + " pull --quiet --ignore-buildable --policy missing api migrate",
