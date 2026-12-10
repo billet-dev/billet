@@ -35,8 +35,8 @@ func TestADiagnosedFailureNamesTheStepItFailedAt(t *testing.T) {
 		t.Fatal("a stack whose compose up failed was brought up")
 	}
 
-	if got := transcript.FailedAt(); got != "bringing the compose project up" {
-		t.Errorf("the build says it failed at %q, want the compose up", got)
+	if got := transcript.FailedAt(); got != "bringing the warm services up" {
+		t.Errorf("the build says it failed at %q, want the warm services' up", got)
 	}
 }
 
@@ -209,9 +209,9 @@ func TestAnUnhealthyStackFailedAtItsWaitForHealth(t *testing.T) {
 	t.Parallel()
 
 	for name, mutate := range map[string]func(*stackGuest){
-		"a one-shot that failed": func(g *stackGuest) { g.docker.made[2].ExitCode = 1 },
+		"a warm service that died": func(g *stackGuest) { g.docker.made[0].State = "exited" },
 		// ITS BOUND PASSED, never healthy.
-		"a stack never healthy": func(g *stackGuest) { g.probe = false },
+		"a warm service never healthy": func(g *stackGuest) { g.docker.made[0].Health = "starting" },
 	} {
 		g := aStackGuest()
 		mutate(g)
@@ -233,7 +233,7 @@ func TestAnUnhealthyStackFailedAtItsWaitForHealth(t *testing.T) {
 			t.Fatalf("%s: the stack was brought up", name)
 		}
 
-		if got := transcript.FailedAt(); got != "waiting for every service to be healthy" {
+		if got := transcript.FailedAt(); got != "waiting for the warm services to be healthy" {
 			t.Errorf("%s: the build says it failed at %q, want its wait for health", name, got)
 		}
 	}

@@ -443,3 +443,52 @@ func TestAWarmUpNamesAProgram(t *testing.T) {
 		}
 	}
 }
+
+// A BUILD'S CHECKOUT SERVICES ARE BUILT AND PULLED, NEVER CREATED, AND ONLY ITS WARM SERVICES ARE
+// STARTED, none they depend on; a list naming none is refused before compose is asked, since
+// compose reads no service named as every one.
+func TestABuildMakesCheckoutImagesAndStartsTheWarmServicesAlone(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	docker := filepath.Join(dir, "docker")
+	log := filepath.Join(dir, "calls")
+
+	if err := forkSafeWriteFile(docker, []byte("#!/bin/sh\necho \"$*\" >>'"+log+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &dockerCLI{bin: docker, checkout: dir, compose: goldenspec.Compose{Project: "app", Files: []string{"compose.yaml"}}}
+
+	if err := d.Prepare(t.Context(), []string{"api", "migrate"}); err != nil {
+		t.Fatalf("Prepare = %v", err)
+	}
+
+	if err := d.UpServicesBuilt(t.Context(), []string{"db"}); err != nil {
+		t.Fatalf("UpServicesBuilt = %v", err)
+	}
+
+	if err := d.Prepare(t.Context(), nil); err == nil {
+		t.Error("a Prepare of no service was asked of compose")
+	}
+
+	if err := d.UpServicesBuilt(t.Context(), nil); err == nil {
+		t.Error("an up of no service was asked of compose")
+	}
+
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	project := "compose --project-directory " + dir + " --project-name app --file " + filepath.Join(dir, "compose.yaml")
+	want := []string{
+		project + " build api migrate",
+		project + " pull --quiet --ignore-buildable api migrate",
+		project + " up --detach --no-deps --build --quiet-pull db",
+	}
+
+	if got := strings.Split(strings.TrimSpace(string(raw)), "\n"); !slices.Equal(got, want) {
+		t.Errorf("compose was asked:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

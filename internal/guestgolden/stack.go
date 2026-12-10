@@ -85,8 +85,14 @@ type Docker interface {
 	Start(ctx context.Context) error
 	// Services is every service the compose project names, as compose reads it.
 	Services(ctx context.Context) ([]string, error)
-	// Up builds, pulls and starts every service.
+	// Up builds, pulls and starts every service: a workspace's setup, which holds its secrets.
 	Up(ctx context.Context) error
+	// Prepare builds and pulls the named services' images, making no container and no volume of
+	// theirs: a build's checkout services, whose images its golden carries and which only a
+	// workspace's start, holding its secrets, starts.
+	Prepare(ctx context.Context, services []string) error
+	// UpServicesBuilt builds, pulls and starts the named services, none they depend on.
+	UpServicesBuilt(ctx context.Context, services []string) error
 	// Containers is every container dockerd holds, whoever made it: an error is
 	// could-not-tell, never none.
 	Containers(ctx context.Context) ([]Container, error)
@@ -213,10 +219,24 @@ func bringUp(ctx context.Context, spec goldenspec.Spec, checkout, commit string,
 		return guesthold.RefusedUnclassified
 	}
 
-	t.Step("bringing the compose project up")
+	// A BUILD HOLDS NO SECRETS, so it never starts a checkout service, which a workspace's start
+	// gives its secrets: their images are built and pulled into the golden, and no container or
+	// volume of theirs is made.
+	if checkoutServices := spec.CheckoutServices(); len(checkoutServices) > 0 {
+		t.Step("building and pulling the checkout services' images")
 
-	if err := d.Up(ctx); err != nil {
-		return diagnosed(ctx, spec, checkout, s, failed(ctx))
+		if err := d.Prepare(ctx, checkoutServices); err != nil {
+			return failed(ctx)
+		}
+	}
+
+	// NONE NAMED IS NONE STARTED: compose's up of no service names every one.
+	if warm := spec.WarmServices(); len(warm) > 0 {
+		t.Step("bringing the warm services up")
+
+		if err := d.UpServicesBuilt(ctx, warm); err != nil {
+			return diagnosed(ctx, spec, checkout, s, failed(ctx))
+		}
 	}
 
 	why, diagnose := warmUp(ctx, spec, checkout, d, s)
@@ -240,17 +260,18 @@ func diagnosed(ctx context.Context, spec goldenspec.Spec, checkout string, s Sta
 	return why
 }
 
-// warmUp is the rest of bringUp once the compose project is up: every service healthy, the
-// warm-up, the checkout services removed, the warm ones healthy without them, every container
+// warmUp is the rest of bringUp once the warm services are up: each healthy, the warm-up,
+// anything of the checkout services the warm-up started removed, the warm ones healthy without
+// them, every container
 // judged, and the golden's records written. It answers the build's reason, and whether a failure
 // is to be diagnosed: a warm-up that failed is not, since its own output, already in the
 // transcript, is what its owner reads, and what compose's containers wrote after it would push
 // it out of what the hold answers.
 func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker, s StackSteps) (string, bool) {
 	t := TranscriptOf(ctx)
-	t.Step("waiting for every service to be healthy")
+	t.Step("waiting for the warm services to be healthy")
 
-	if why := awaitHealthySince(ctx, spec, spec.ServiceNames(), time.Time{}, d, s); why != "" {
+	if why := awaitHealthySince(ctx, spec, spec.WarmServices(), time.Time{}, d, s); why != "" {
 		return why, true
 	}
 

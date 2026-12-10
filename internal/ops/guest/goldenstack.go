@@ -367,6 +367,38 @@ func (d *dockerCLI) Up(ctx context.Context) error {
 	return err
 }
 
+// errNoServices refuses a compose command naming no service, which compose reads as every one.
+var errNoServices = errors.New("no service named, which compose would read as every one")
+
+// Prepare builds the named services' images and pulls those it does not build, making no
+// container and no volume: the images a workspace's start runs them from, with no build and no
+// pull (UpServices in goldenstart.go).
+func (d *dockerCLI) Prepare(ctx context.Context, services []string) error {
+	if len(services) == 0 {
+		return errNoServices
+	}
+
+	if _, err := d.run(ctx, d.composeArgs(append([]string{"build"}, services...)...)...); err != nil {
+		return err
+	}
+
+	_, err := d.run(ctx, d.composeArgs(append([]string{"pull", "--quiet", "--ignore-buildable"}, services...)...)...)
+
+	return err
+}
+
+// UpServicesBuilt builds, pulls and starts the named services, none they depend on.
+func (d *dockerCLI) UpServicesBuilt(ctx context.Context, services []string) error {
+	if len(services) == 0 {
+		return errNoServices
+	}
+
+	_, err := d.run(ctx, d.composeArgs(append([]string{"up", "--detach", "--no-deps", "--build", "--quiet-pull"},
+		services...)...)...)
+
+	return err
+}
+
 // Remove stops and removes the services' containers and their anonymous volumes.
 func (d *dockerCLI) Remove(ctx context.Context, services []string) error {
 	_, err := d.run(ctx, d.composeArgs(append([]string{"rm", "--stop", "--force", "--volumes"}, services...)...)...)
