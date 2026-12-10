@@ -3,6 +3,8 @@ package guestgolden
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/junioryono/billet/internal/goldenspec"
@@ -63,5 +65,59 @@ func TestAnUndiagnosedFailureNamesTheStepBegunLast(t *testing.T) {
 
 	if got := none.FailedAt(); got != "" {
 		t.Errorf("a nil transcript names %q", got)
+	}
+}
+
+// THE FAILED STEP'S OWN LAST WORDS ARE KEPT FROM ITS MARK (#1875): its last MaxStepSaidLines lines,
+// whole, none of its mark's line, and nothing a diagnosis said after it; unmarked, the step begun
+// last's; and a nil transcript keeps none.
+func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
+	t.Parallel()
+
+	var transcript Transcript
+
+	transcript.Step("bringing the compose project up")
+
+	for i := range MaxStepSaidLines + 2 {
+		_, _ = fmt.Fprintf(&transcript, "line %d\n", i)
+	}
+
+	_, _ = fmt.Fprint(&transcript, "Error response from daemon: error mounting to rootfs at /root/.aws/config\n")
+
+	transcript.MarkFailed()
+	transcript.Step("docker compose logs")
+	_, _ = fmt.Fprint(&transcript, "a diagnosis line\n")
+
+	said := transcript.FailedSaid()
+	lines := strings.Split(strings.TrimSuffix(said, "\n"), "\n")
+
+	if len(lines) != MaxStepSaidLines || lines[len(lines)-1] != "Error response from daemon: error mounting to rootfs at /root/.aws/config" ||
+		lines[0] != "line 3" || strings.Contains(said, "==") || strings.Contains(said, "diagnosis") {
+		t.Fatalf("the failed step's last words are %q; want its last %d lines, ending with the daemon's error",
+			said, MaxStepSaidLines)
+	}
+
+	// WITHIN ITS BYTES, WHOLE LINES: a line the bound cut into is let go.
+	var long Transcript
+
+	long.Step("running the warm-up")
+	_, _ = fmt.Fprint(&long, strings.Repeat("x", 3*MaxStepSaid)+"\nthe last line\n")
+
+	if got := long.FailedSaid(); got != "the last line\n" {
+		t.Fatalf("an unmarked step's last words past the bound are %q; want its last whole line", got)
+	}
+
+	var quiet Transcript
+
+	quiet.Step("a step that said nothing")
+
+	if got := quiet.FailedSaid(); got != "" {
+		t.Fatalf("a step that said nothing said %q", got)
+	}
+
+	var none *Transcript
+
+	if got := none.FailedSaid(); got != "" {
+		t.Fatalf("a nil transcript said %q", got)
 	}
 }

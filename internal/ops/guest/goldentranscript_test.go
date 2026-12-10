@@ -160,3 +160,32 @@ func TestTheHoldAnswersTheTranscriptsTail(t *testing.T) {
 		t.Fatalf("a directory where the transcript belongs answered %q, want none", got)
 	}
 }
+
+// WHAT THE FAILED STEP SAID SURVIVES ITS DIAGNOSIS (#1875): a diagnosis longer than the output the
+// hold answers pushes the step's own error out of it, yet the step's last words follow the build's
+// last line, inside the hold's answer.
+func TestTheFailedStepsWordsSurviveItsDiagnosis(t *testing.T) {
+	t.Parallel()
+
+	log := slog.New(slog.DiscardHandler)
+	path := filepath.Join(t.TempDir(), "golden-build.log")
+
+	var transcript guestgolden.Transcript
+
+	transcript.Step("bringing the compose project up")
+	_, _ = transcript.Write([]byte("Error response from daemon: error mounting to rootfs at /root/.aws/config\n"))
+	transcript.MarkFailed()
+	transcript.Step("docker compose logs")
+	_, _ = transcript.Write(bytes.Repeat([]byte("a container's line\n"), 2*guesthold.MaxOutput/19))
+
+	keepTranscript(path, &transcript, guestgolden.Outcome{State: guestgolden.Failed, Reason: guesthold.RefusedUnhealthy}, log)
+
+	got := transcriptOutput(path, log)()
+	want := "== the build failed: unhealthy, at the step \"bringing the compose project up\"\n" +
+		"== what that step said last:\nError response from daemon: error mounting to rootfs at /root/.aws/config\n"
+
+	if !bytes.HasSuffix(got, []byte(want)) {
+		t.Fatalf("the hold answered %d bytes ending %q; want them ending with the build's last line and its "+
+			"step's words", len(got), got[max(0, len(got)-300):])
+	}
+}

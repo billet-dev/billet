@@ -1,12 +1,14 @@
 package guestgolden
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/junioryono/billet/internal/durablefile"
@@ -21,6 +23,14 @@ const TranscriptPath = "/var/lib/billet/golden-build.log"
 // step it failed at and what that step said.
 const MaxTranscript = 64 << 10
 
+// What a build keeps of what its failed step itself said, repeated beside its last line (#1875):
+// the step's last lines, at most so many and so many bytes, so a diagnosis that follows it never
+// pushes them out of the output its hold answers.
+const (
+	MaxStepSaidLines = 10
+	MaxStepSaid      = 2 << 10
+)
+
 // Transcript is what a build said as it ran, its own steps and what the programs it ran wrote
 // to their error streams, the warm-up's output among them, keeping its last MaxTranscript
 // bytes. It is the guest's word, shown to whoever reads the golden's failure, and decides
@@ -32,6 +42,9 @@ type Transcript struct {
 	// step is the step begun last, and failedAt the one a failure was marked at (MarkFailed): what
 	// the build's last line names, since a failure's diagnosis begins steps of its own after it.
 	step, failedAt string
+	// said is the last MaxStepSaid bytes written since step began, and failedSaid what it held
+	// when the failure was marked.
+	said, failedSaid []byte
 }
 
 // Write appends p, keeping the transcript's last MaxTranscript bytes.
@@ -43,14 +56,24 @@ func (t *Transcript) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.appendLocked(p)
+
+	t.said = append(t.said, p...)
+	if extra := len(t.said) - MaxStepSaid; extra > 0 {
+		t.said = append(t.said[:0], t.said[extra:]...)
+	}
+
+	return len(p), nil
+}
+
+// appendLocked appends p to what the transcript keeps, keeping its last MaxTranscript bytes.
+func (t *Transcript) appendLocked(p []byte) {
 	t.buf = append(t.buf, p...)
 
 	if extra := len(t.buf) - MaxTranscript; extra > 0 {
 		t.buf = append(t.buf[:0], t.buf[extra:]...)
 		t.over = true
 	}
-
-	return len(p), nil
 }
 
 // Step marks the start of one of the build's steps.
@@ -62,10 +85,11 @@ func (t *Transcript) Step(format string, args ...any) {
 	step := fmt.Sprintf(format, args...)
 
 	t.mu.Lock()
-	t.step = step
-	t.mu.Unlock()
+	defer t.mu.Unlock()
 
-	_, _ = fmt.Fprintf(t, "== %s\n", step)
+	// ITS MARK IS NONE OF WHAT IT SAID.
+	t.step, t.said = step, t.said[:0]
+	t.appendLocked([]byte("== " + step + "\n"))
 }
 
 // MarkFailed marks the step begun last as the one the build failed at, before anything is begun
@@ -80,7 +104,44 @@ func (t *Transcript) MarkFailed() {
 
 	if t.failedAt == "" {
 		t.failedAt = t.step
+		t.failedSaid = bytes.Clone(t.said)
 	}
+}
+
+// FailedSaid is the last lines the step the build failed at wrote, at most MaxStepSaidLines whole
+// lines within MaxStepSaid bytes: what it said up to its mark, or, unmarked, what the step begun
+// last has said.
+func (t *Transcript) FailedSaid() string {
+	if t == nil {
+		return ""
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	said := t.said
+	if t.failedAt != "" {
+		said = t.failedSaid
+	}
+
+	// WHOLE LINES: one the byte bound cut into is let go.
+	if len(said) == MaxStepSaid {
+		if i := bytes.IndexByte(said, '\n'); i >= 0 {
+			said = said[i+1:]
+		}
+	}
+
+	lines := strings.Split(strings.TrimRight(string(said), "\n"), "\n")
+	if len(lines) > MaxStepSaidLines {
+		lines = lines[len(lines)-MaxStepSaidLines:]
+	}
+
+	out := strings.Join(lines, "\n")
+	if strings.TrimSpace(out) == "" {
+		return ""
+	}
+
+	return out + "\n"
 }
 
 // FailedAt is the step the build failed at: the one marked, or else the step begun last.
