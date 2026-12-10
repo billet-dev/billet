@@ -226,7 +226,7 @@ func (r workspaceRecord) parse() (workspaceNetwork, error) {
 	// made of the record: one on the guest's link, on a port the namespace serves or another's.
 	if len(mirrors) > 0 || serviceAddr.IsValid() {
 		if err := n.bindingFor(tapPrefix + "0").Check(); err != nil {
-			return workspaceNetwork{}, fmt.Errorf("firecracker: a runner's mirrors: %w", err)
+			return workspaceNetwork{}, fmt.Errorf("firecracker: a runner's ways through its gateway: %w", err)
 		}
 	}
 

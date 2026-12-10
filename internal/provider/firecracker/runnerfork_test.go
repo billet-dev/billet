@@ -656,7 +656,7 @@ func TestARunnersForkReachesEachMirrorThroughAForwarderOfItsOwn(t *testing.T) {
 	resolvers.Mirrors = slices.Clone(resolvers.Mirrors)
 	resolvers.Mirrors[1].Port = 53
 
-	if _, err := resolvers.parse(); err == nil || !strings.Contains(err.Error(), "a runner's mirrors") {
+	if _, err := resolvers.parse(); err == nil || !strings.Contains(err.Error(), "the namespace's own") {
 		t.Errorf("a record naming a mirror on the resolver's port read as %v", err)
 	}
 }
