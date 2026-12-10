@@ -578,7 +578,7 @@ func sweepUnrecordedImages(ctx context.Context, env cli.Env, tools containerTool
 // record is written last, so a launch never resolves to an image that was not proved.
 func pullDockerImage(ctx context.Context, env cli.Env, cfg *config.Config, tools containerTools,
 	deployment, name string, accepted []config.ImageComponent, opts dockerPullOptions,
-) error {
+) (pullErr error) {
 	generation := ceph.GenerationPrefix + pullNow().UTC().Format(ceph.GenerationLayout)
 
 	// A GENERATION IS NEWER THAN EVERY ONE RECORDED, or a clock that stepped back would
@@ -591,10 +591,17 @@ func pullDockerImage(ctx context.Context, env cli.Env, cfg *config.Config, tools
 			"newest recorded; nothing was made", generation, name, newest)
 	}
 
-	manifest, dir, cleanup, err := stageImage(ctx, env, cfg, opts.stage)
+	manifest, dir, cleanup, forget, err := stageImage(ctx, env, cfg, opts.stage)
 	if err != nil {
 		return err
 	}
+
+	// THE PARTS KEPT FOR A RESUME GO ONCE THE IMAGE IS IN (#1866), and only then.
+	defer func() {
+		if pullErr == nil {
+			forget()
+		}
+	}()
 
 	staged := true
 	unstage := func() {
@@ -623,7 +630,7 @@ func pullDockerImage(ctx context.Context, env cli.Env, cfg *config.Config, tools
 			"published\n\n", int(manifest.Age(pullNow()).Hours()/24))
 	}
 
-	raw, err := unpackRootfs(ctx, env, manifest, dir)
+	raw, err := unpackRootfs(ctx, env, manifest, dir, forget)
 	if err != nil {
 		return err
 	}
