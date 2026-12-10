@@ -873,7 +873,18 @@ func TestAClientRefusedChannelsThroughAKeyExchangeCannotStopTheGateway(t *testin
 	// proxy, runs after it. Joined before it, an OpenChannel whose request the deaf proxy
 	// held stayed blocked on a far end still open, and the package ran to its 35-minute
 	// timeout (#1142). Bounded, so a regression fails here, naming itself.
-	var asking sync.WaitGroup
+	//
+	// AN ASK STRANDED ONCE THE CLIENT'S CONNECTION HAS ENDED IS THE LIBRARY'S, NOT A REGRESSION:
+	// x/crypto/ssh v0.57.0's mux.openChannel registers its channel and sends its open, then waits
+	// on the channel, and one registered after the read loop dropped every channel, its open sent
+	// before the connection closed, waits for good, with no far end left to answer it (the race
+	// #1853 measured; it stranded asks here on main's run 48527771672, 2026-12-10). Nothing wakes
+	// it, so it is said and left, never joined; one still asking while the connection had not ended
+	// is waiting on a far end still open, which is #1142's, and fails.
+	var (
+		asking sync.WaitGroup
+		closed atomic.Bool
+	)
 
 	t.Cleanup(func() {
 		joined := make(chan struct{})
@@ -886,7 +897,13 @@ func TestAClientRefusedChannelsThroughAKeyExchangeCannotStopTheGateway(t *testin
 		select {
 		case <-joined:
 		case <-time.After(30 * time.Second):
-			t.Error("a channel request was still asking 30 s after the client and the proxy closed")
+			if !closed.Load() {
+				t.Error("a channel request was still asking 30 s after the proxy closed, its connection never ended")
+
+				return
+			}
+
+			t.Log("a channel request was stranded by x/crypto's openChannel after its connection ended; left")
 		}
 	})
 
@@ -931,6 +948,7 @@ func TestAClientRefusedChannelsThroughAKeyExchangeCannotStopTheGateway(t *testin
 
 		//nolint:errcheck // how the connection ended is not what this waits for, only that it did
 		client.Wait()
+		closed.Store(true)
 	}()
 
 	select {
