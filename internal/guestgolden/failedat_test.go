@@ -133,6 +133,18 @@ func TestTheFailedStepsOwnLastWordsAreKeptFromItsMark(t *testing.T) {
 		}
 	}
 
+	// A CUT JUST AFTER A NEWLINE AMONG SMALL WRITES keeps the line that follows it whole.
+	var small Transcript
+
+	small.Step("building the image")
+	_, _ = fmt.Fprint(&small, "ab\ncd")
+	_, _ = fmt.Fprint(&small, strings.Repeat("z", MaxStepSaid-3)+"\n")
+	small.MarkFailed()
+
+	if got, want := small.FailedSaid(), "cd"+strings.Repeat("z", MaxStepSaid-3)+"\n"; got != want {
+		t.Errorf("a cut just after a newline kept %q; want the line after it whole", got)
+	}
+
 	// A FAILED PROGRAM'S LONG LAST LINE KEEPS ITS TAIL, though its ending follows it.
 	var ended Transcript
 
