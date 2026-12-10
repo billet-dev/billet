@@ -71,7 +71,27 @@ type AcquireOptions struct {
 	Account *ServiceAccount
 	// Poll is how often a blocked acquisition retries; the zero value is 50ms.
 	Poll time.Duration
+	// Wait bounds the wait for a holder; zero is ctx's bound alone. BackupWait is the
+	// longer bound, from the same start, it goes on to while `billet local backup` and
+	// nothing else holds the lock; zero, or no more than Wait, waits no longer for one.
+	Wait, BackupWait time.Duration
+	// Waiting is told who holds the lock when the wait goes on for a backup, once.
+	Waiting func(holder string)
+	// heldByBackup answers whether a backup holds the lock, lockedByBackup's /proc
+	// read unless a test of this package says otherwise.
+	heldByBackup func(*os.File) bool
 }
+
+// BackupWait is how long a converge's bootstrap waits, in all, for the daily
+// `billet local backup`, which holds the global lock for its whole run: the reference
+// controller's ran 98 s on 2026-12-10 (00:35:22 to 00:37:00, a 1.3 GB ledger) and held
+// the lock across a converge's whole 60 s wait, failing it (#1776). Any other holder
+// keeps the ordinary wait.
+const BackupWait = 15 * time.Minute
+
+// backupRecheck is how often a wait that went on for a backup asks again who holds the
+// lock, so a holder that took it after the backup is waited for no longer than anyone.
+const backupRecheck = 5 * time.Second
 
 // Acquire takes the global lock, BLOCKING under ctx.
 //
@@ -95,16 +115,70 @@ func Acquire(ctx context.Context, opts AcquireOptions) (*Hold, error) {
 		poll = 50 * time.Millisecond
 	}
 
-	if err := FlockUnder(ctx, f, poll); err != nil {
+	if err := flockWaiting(ctx, f, poll, opts); err != nil {
 		return nil, errors.Join(fmt.Errorf("retirement: lock %s: %w", path, err), f.Close())
 	}
 
 	return &Hold{f: f, path: path, created: created}, nil
 }
 
+// flockWaiting takes LOCK_EX on f within opts.Wait, and when that runs out while
+// `billet local backup` holds the lock, goes on waiting until opts.BackupWait from the
+// start, as long as a backup is what holds it (#1776).
+func flockWaiting(ctx context.Context, f *os.File, poll time.Duration, opts AcquireOptions) error {
+	if opts.Wait <= 0 {
+		return FlockUnder(ctx, f, poll)
+	}
+
+	heldByBackup := opts.heldByBackup
+	if heldByBackup == nil {
+		heldByBackup = lockedByBackup
+	}
+
+	began := time.Now()
+
+	first, cancel := context.WithTimeout(ctx, opts.Wait)
+	err := FlockUnder(first, f, poll)
+
+	cancel()
+
+	if err == nil || opts.BackupWait <= opts.Wait || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) ||
+		!heldByBackup(f) {
+		return err
+	}
+
+	if opts.Waiting != nil {
+		opts.Waiting(lockHolder(f))
+	}
+
+	// ONLY WHILE A BACKUP HOLDS IT: asked again every backupRecheck, so a holder that
+	// took the lock after the backup ended is waited for no longer than anyone.
+	for {
+		left := opts.BackupWait - time.Since(began)
+		if left <= 0 {
+			return fmt.Errorf("%w; it went on waiting %s in all for a `billet local backup`", err, opts.BackupWait)
+		}
+
+		step, cancel := context.WithTimeout(ctx, min(left, backupRecheck))
+		err = FlockUnder(step, f, poll)
+
+		cancel()
+
+		if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+
+		if !heldByBackup(f) {
+			return fmt.Errorf("%w; it waited for a `billet local backup`, and another holder took the lock "+
+				"after it", err)
+		}
+	}
+}
+
 // FlockUnder takes LOCK_EX on f, retrying LOCK_NB every poll until ctx ends,
 // since flock(2) itself has no deadline. The timer is stopped on every exit so
-// a short poll leaks nothing.
+// a short poll leaks nothing. A wait that ends names who locked the file, which
+// takes up to lockerWait past the deadline (#1776), a one-attempt wait included.
 func FlockUnder(ctx context.Context, f *os.File, poll time.Duration) error {
 	if poll <= 0 {
 		poll = 50 * time.Millisecond
@@ -125,7 +199,9 @@ func FlockUnder(ctx context.Context, f *os.File, poll time.Duration) error {
 
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("held by another billet and the wait for it ended: %w", ctx.Err())
+			// WHO LOCKED IT IS SAID (#1776): a wait that ends names the process that took
+			// the lock, so a polling loop is told from a transaction or a backup.
+			return fmt.Errorf("held: locked by %s, and the wait for it ended: %w", lockHolder(f), ctx.Err())
 		case <-timer.C:
 			timer.Reset(poll)
 		}

@@ -16,6 +16,8 @@ import (
 func retireEveryJob(t *testing.T, stateDir, lease string) {
 	t.Helper()
 
+	seedLedger(t, stateDir)
+
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {
 		t.Fatalf("open the ledger: %v", err)

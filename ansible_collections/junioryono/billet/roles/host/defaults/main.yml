@@ -233,6 +233,17 @@ billet_automatic_updates: true
 # unit is refused, as on the two services: the mount fence is rendered into it.
 billet_backup_timer: true
 
+# WHEN THE DEPLOYMENT BACKUP RUNS: the timer's OnCalendar= and RandomizedDelaySec=,
+# rendered as a drop-in beside the package's unit (billet-backup.timer.d/schedule.conf),
+# which stays the package's. The defaults are the package's own, daily within an hour of
+# midnight UTC. The backup holds the authority lock for its whole run (98 s on a 1.3 GB
+# ledger, 2026-12-10), which a converge's `billet local prepare` waits out (#1776); a
+# deployment that converges around midnight moves it away, as to the node backup's
+# window: "*-*-* 02:00:00 UTC" and "2h". Each is checked by systemd-analyze before it is
+# written.
+billet_backup_on_calendar: daily
+billet_backup_randomized_delay: 1h
+
 # A NODE HOST'S BACKUP (#1574, `billet node backup`): the units are installed on every
 # host whose node is enabled, and the timer runs them daily between 02:00 and 05:00 UTC
 # only when this is true, since each run stops the cluster's only monitor for a moment and
@@ -404,6 +415,18 @@ billet_ceph_osd_memory_target_gib: 4
 # already rejects both.
 billet_lvm_rbd_filter: true
 billet_lvm_system_dir: /etc/lvm
+# Keep LVM's own scans (pvs, vgs, an unscoped vgchange -ay) on this host's PVs alone,
+# never a volume group a guest wrote into a disk billet gives it (junioryono/billet#1760):
+# billet builds billet.devices under billet_lvm_system_dir/devices listing every PV on
+# the host's own devices, then names it in lvmlocal.conf beside the filter, with
+# use_devicesfile = 1, in one write, and adds a PV the file lacks on every converge.
+# cephadm's pvcreate, run on the host, adds a new OSD's PV itself. Off until a reboot of
+# a Ceph host has proved its OSDs activate under it; a Ceph host's (billet_ceph_enabled),
+# beside billet_lvm_rbd_filter, with a billet that has `node lvm-devices`. Turning it off takes the setting out and leaves the
+# file, which LVM then reads no more.
+billet_lvm_devices_file: false
+# The billet the devices file's tasks ask; a scenario test points it at a fake.
+billet_lvm_devices_billet: /usr/bin/billet
 # The image a bootstrap runs the Ceph daemons from. Empty, the default, is the tag
 # of the host's own ceph-common release (quay.io/ceph/ceph:v<major.minor.patch>), so
 # the daemons and every client on the host agree; cephadm's own default is a floating

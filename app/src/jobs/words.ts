@@ -132,6 +132,57 @@ export function runUrl(repository: string, run: number, attempt: number): string
   return `https://github.com/${repo}/actions/runs/${run}${attempt > 0 ? `/attempts/${attempt}` : ""}`;
 }
 
+// joulesWords is an energy in microjoules as people read it: joules, kilojoules or megajoules, a
+// tenth of each; a kilowatt-hour is 3.6 MJ, and kWh is said beside the megajoules past one.
+export function joulesWords(microjoules: number): string {
+  const j = microjoules / 1e6;
+  if (j >= 1e6) {
+    const kwh = j / 3.6e6;
+    return `${grouped(j / 1e6, 1)} MJ${kwh >= 1 ? ` (${grouped(kwh, 1)} kWh)` : ""}`;
+  }
+  if (j >= 1000) {
+    return `${grouped(j / 1000, 1)} kJ`;
+  }
+
+  return `${grouped(j, 1)} J`;
+}
+
+// kwhWords is a fleet's energy in kilowatt-hours, the unit a bill uses, with joules under a
+// tenth of one.
+export function kwhWords(microjoules: number): string {
+  const kwh = microjoules / 3.6e12;
+
+  return kwh >= 0.1 ? `${grouped(kwh, kwh >= 100 ? 0 : 1)} kWh` : joulesWords(microjoules);
+}
+
+// energySourceShort is a source in a word or two, for a tile or a table.
+export function energySourceShort(source: string): string {
+  return (
+    { rapl: "CPU counter", "rapl-unsplit": "CPU counter, idle inside", meter: "wall-plug meter", process: "macOS estimate", estimate: "estimated" }[
+      source
+    ] ?? (source || "source not recorded")
+  );
+}
+
+// energySourceWords is where a job's energy figure came from, as the host recorded it.
+export function energySourceWords(source: string | undefined): string {
+  switch (source) {
+    case "rapl":
+      return "the CPU's energy counter (RAPL), split into the job's share and the host's idle draw";
+    case "rapl-unsplit":
+      return "the CPU's energy counter (RAPL), with the host's idle draw inside it";
+    case "meter":
+      return "a meter at the wall plug, for the whole machine";
+    case "process":
+      return "macOS's own estimate for the VM's process, without the machine's idle draw";
+    case undefined:
+    case "":
+      return "a source not recorded";
+    default:
+      return `a source this app does not know (${source})`;
+  }
+}
+
 // bytesWords is a count of bytes as people read it, in powers of 1024.
 export function bytesWords(n: number): string {
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];

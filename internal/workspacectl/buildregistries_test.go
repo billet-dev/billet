@@ -42,9 +42,7 @@ func TestADeclarationsRegistriesAreAdmittedWithinTheCeiling(t *testing.T) {
 		"docker hub under the package managers and a deny list": {"[docker-hub]", func(n *config.WorkspaceNetwork) {
 			on := true
 			n.Level, n.PackageManagers, n.Deny = config.EgressLimited, &on, []string{"203.0.113.7/32"}
-		}, "build.registries' docker-hub reaches registry-1.docker.io, which server.workspaces.network.egress " +
-			"does not: allow it (its package_managers covers no build's registry while its deny list names a " +
-			"network, which a build's guest is not refused, #1454)"},
+		}, ""},
 		"ecr public under the package managers": {"[ecr-public]", func(n *config.WorkspaceNetwork) {
 			on := true
 			n.Level, n.PackageManagers = config.EgressLimited, &on
@@ -184,7 +182,7 @@ func TestAnUnfitBuildsDetailFitsWhatAGoldenKeeps(t *testing.T) {
 			t.Fatalf("%s: the hold is none its wire carries: %v", name, err)
 		}
 
-		got := unfitDetail(tc.hold, tc.bearers, tc.unaccounted)
+		got := unfitDetail(tc.hold, false, tc.bearers, tc.unaccounted, maxGoldenDetail)
 		if got != tc.want {
 			t.Errorf("%s: detail = %q, want %q", name, got, tc.want)
 		}

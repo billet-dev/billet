@@ -2,6 +2,7 @@ package host
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -138,7 +139,7 @@ func (f guestDisksFixture) partition(disk, part, uevent string) {
 
 func (f guestDisksFixture) check(maintenance bool) (string, error) {
 	env, out := guestDisksEnv()
-	err := checkGuestDisks(env, f.h, maintenance)
+	err := checkGuestDisks(context.Background(), env, f.h, maintenance)
 
 	return out.String(), err
 }
@@ -328,7 +329,7 @@ func TestTheCheckJudgesGuestDisksBesideTheFirecrackerHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(src)
-	call := strings.Index(body, "cacheFailure = errors.Join(cacheFailure, checkGuestDisks(env, thisGuestDisksHost(), opts.maintenanceProbe))")
+	call := strings.Index(body, "cacheFailure = errors.Join(cacheFailure, checkGuestDisks(ctx, env, thisGuestDisksHost(env), opts.maintenanceProbe))")
 	cluster := strings.Index(body, "if err := checkCephCluster(")
 	if call < 0 || cluster < 0 || call > cluster {
 		t.Fatalf("check.go does not defer the guest-disks verdict before the cluster can return (call %d, cluster %d)",

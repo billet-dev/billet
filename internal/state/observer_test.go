@@ -58,7 +58,7 @@ func (o *recordingObserver) snapshot() (waited int, held []bool, retries int) {
 func TestTheObserverIsToldHowEachWriteWent(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir())
+	db, err := Open(t.Context(), seededDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func (o *blockingObserver) WriteHeld(d time.Duration, committed bool) {
 func TestTheObserverRunsAfterTheWriterSlotIsReleased(t *testing.T) {
 	for _, commit := range []bool{true, false} {
 		t.Run(map[bool]string{true: "commit", false: "rollback"}[commit], func(t *testing.T) {
-			db, err := Open(t.Context(), t.TempDir())
+			db, err := Open(t.Context(), seededDir(t))
 			if err != nil {
 				t.Fatal(err)
 			}

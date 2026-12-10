@@ -181,6 +181,10 @@ type ReadOps interface {
 	ListPoolServingHosts(ctx context.Context) ([]ledgerdb.ListPoolServingHostsRow, error)
 	PoolHostReleased(ctx context.Context, name string) (bool, error)
 	CountNodeHoldings(ctx context.Context, node string) (ledgerdb.CountNodeHoldingsRow, error)
+	ReadNodeCordon(ctx context.Context, name string) (ledgerdb.ReadNodeCordonRow, error)
+	ListCordonClearanceTargets(ctx context.Context) ([]ledgerdb.ListCordonClearanceTargetsRow, error)
+	ListCordonedNodes(ctx context.Context) ([]ledgerdb.ListCordonedNodesRow, error)
+	ListNodeOpenComputes(ctx context.Context, node string) ([]ledgerdb.ListNodeOpenComputesRow, error)
 	ReadJobConclusion(ctx context.Context, leaseID string) (sql.NullString, error)
 	ReadJobFailureReason(ctx context.Context, leaseID string) (string, error)
 	ReadJobNode(ctx context.Context, leaseID string) (sql.NullString, error)
@@ -326,11 +330,13 @@ type ReadOps interface {
 	ListWorkspaceComputesOf(ctx context.Context, workspaceID string) ([]ledgerdb.WorkspaceCompute, error)
 	ListWorkspaceGenerations(ctx context.Context, workspaceID string) ([]ledgerdb.WorkspaceGeneration, error)
 	ListWorkspaceNodes(ctx context.Context) ([]ledgerdb.ListWorkspaceNodesRow, error)
+	ListCordonedWorkspaceNodes(ctx context.Context) ([]ledgerdb.ListCordonedWorkspaceNodesRow, error)
 	ListWorkspaces(ctx context.Context, arg ledgerdb.ListWorkspacesParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfOwner(ctx context.Context, arg ledgerdb.ListWorkspacesOfOwnerParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListWorkspacesOfConversationParams) ([]ledgerdb.Workspace, error)
 	ListOpenWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListOpenWorkspacesOfConversationParams) ([]ledgerdb.ListOpenWorkspacesOfConversationRow, error)
 	ReadGolden(ctx context.Context, id string) (ledgerdb.Golden, error)
+	GetGoldenBuildOutput(ctx context.Context, goldenID string) ([]ledgerdb.GetGoldenBuildOutputRow, error)
 	ReadNodeDecommissionedAt(ctx context.Context, name string) (string, error)
 	ReadWorkspace(ctx context.Context, id string) (ledgerdb.Workspace, error)
 	ReadWorkspaceCompute(ctx context.Context, id string) (ledgerdb.WorkspaceCompute, error)
@@ -566,6 +572,10 @@ type WriteOps interface {
 	MarkLeaseDeregistered(ctx context.Context, id string) error
 	MarkLeaseFailure(ctx context.Context, arg ledgerdb.MarkLeaseFailureParams) error
 	MarkNodeDraining(ctx context.Context, arg ledgerdb.MarkNodeDrainingParams) (int64, error)
+	CordonNode(ctx context.Context, arg ledgerdb.CordonNodeParams) (ledgerdb.CordonNodeRow, error)
+	UncordonNode(ctx context.Context, arg ledgerdb.UncordonNodeParams) (int64, error)
+	RecordCordonClearanceRun(ctx context.Context, arg ledgerdb.RecordCordonClearanceRunParams) (int64, error)
+	EndCordonClearanceRun(ctx context.Context, name string) error
 	MarkNodeNotLive(ctx context.Context, arg ledgerdb.MarkNodeNotLiveParams) error
 	MarkPoolRunnerBusy(ctx context.Context, arg ledgerdb.MarkPoolRunnerBusyParams) error
 	MarkPoolRunnerRetired(ctx context.Context, arg ledgerdb.MarkPoolRunnerRetiredParams) error
@@ -749,6 +759,8 @@ type WriteOps interface {
 	SetWorkspaceSecretsRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceSecretsRefusalParams) (int64, error)
 	SetWorkspaceHomePersistRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceHomePersistRefusalParams) (int64, error)
 	SetWorkspaceRemovalRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceRemovalRefusalParams) (int64, error)
+	SetWorkspaceStartWaiting(ctx context.Context, arg ledgerdb.SetWorkspaceStartWaitingParams) (int64, error)
+	ClearWorkspaceStartWaiting(ctx context.Context, id string) (int64, error)
 	SetWorkspaceSuspendHolders(ctx context.Context, arg ledgerdb.SetWorkspaceSuspendHoldersParams) (int64, error)
 	RecoverWorkspace(ctx context.Context, arg ledgerdb.RecoverWorkspaceParams) (int64, error)
 	SetWorkspaceGenerationEndedHolders(ctx context.Context, arg ledgerdb.SetWorkspaceGenerationEndedHoldersParams) (int64, error)
@@ -758,6 +770,7 @@ type WriteOps interface {
 	SetWorkspaceConversationHome(ctx context.Context, arg ledgerdb.SetWorkspaceConversationHomeParams) (int64, error)
 	RequestWorkspace(ctx context.Context, arg ledgerdb.RequestWorkspaceParams) (int64, error)
 	SetGoldenState(ctx context.Context, arg ledgerdb.SetGoldenStateParams) (int64, error)
+	InsertGoldenBuildOutput(ctx context.Context, arg ledgerdb.InsertGoldenBuildOutputParams) error
 	SetWorkspaceComputePhase(ctx context.Context, arg ledgerdb.SetWorkspaceComputePhaseParams) (int64, error)
 	RecordWorkspaceDispatch(ctx context.Context, arg ledgerdb.RecordWorkspaceDispatchParams) error
 	InsertWorkspaceDestroyProof(ctx context.Context, arg ledgerdb.InsertWorkspaceDestroyProofParams) error

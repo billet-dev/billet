@@ -78,6 +78,21 @@ type Exclusion struct {
 // directory in the gap, and the recreation would land beside the archive. Off
 // Linux there is no retirement and the inner lock creates as it always did.
 func ResolveExclusion(ctx context.Context, stateDir string, wait time.Duration) (Exclusion, error) {
+	return ResolveExclusionFor(ctx, stateDir, LockWait{Wait: wait})
+}
+
+// LockWait is how long a command waits for the global lock: Wait for any holder, and
+// BackupWait, from the same start, while `billet local backup` alone holds it (#1776).
+// A BackupWait no longer than Wait waits for a backup no longer than for anyone.
+type LockWait struct {
+	Wait, BackupWait time.Duration
+	// Waiting is told who holds the lock when the wait goes on for a backup, once.
+	Waiting func(holder string)
+}
+
+// ResolveExclusionFor is ResolveExclusion with the global lock's wait said whole.
+func ResolveExclusionFor(ctx context.Context, stateDir string, lw LockWait) (Exclusion, error) {
+	wait := lw.Wait
 	if !retirement.SupportedHere() {
 		return Exclusion{Legacy: true, Create: true, Wait: wait}, nil
 	}
@@ -89,7 +104,7 @@ func ResolveExclusion(ctx context.Context, stateDir string, wait time.Duration) 
 
 	switch class.Mode {
 	case retirement.ModePrepared:
-		hold, err := acquireGlobal(ctx, wait, &class.Account)
+		hold, err := acquireGlobal(ctx, lw, &class.Account)
 		if err != nil {
 			return Exclusion{}, err
 		}
@@ -131,7 +146,7 @@ func ResolveRetiringExclusion(ctx context.Context, stateDir string, wait time.Du
 			"account is recorded, so no global exclusion is in force", stateDir, class.Mode)
 	}
 
-	hold, err := acquireGlobal(ctx, wait, &class.Account)
+	hold, err := acquireGlobal(ctx, LockWait{Wait: wait}, &class.Account)
 	if err != nil {
 		return Exclusion{}, err
 	}
@@ -141,16 +156,27 @@ func ResolveRetiringExclusion(ctx context.Context, stateDir string, wait time.Du
 	return Exclusion{Hold: hold, Wait: wait, Account: &acct, ownsHold: true}, nil
 }
 
-// acquireGlobal takes the global lock under wait (a zero wait is one attempt).
-func acquireGlobal(ctx context.Context, wait time.Duration, acct *retirement.ServiceAccount) (*retirement.Hold, error) {
+// acquireGlobal takes the global lock under lw.Wait (a zero wait is one attempt), and
+// on to lw.BackupWait while a backup holds it.
+func acquireGlobal(ctx context.Context, lw LockWait, acct *retirement.ServiceAccount) (*retirement.Hold, error) {
+	wait := lw.Wait
 	if wait <= 0 {
 		wait = time.Millisecond
+	}
+
+	opts := retirement.AcquireOptions{Privileged: os.Geteuid() == 0, Account: acct}
+
+	if lw.BackupWait > wait {
+		// The acquisition bounds itself: Wait for anyone, BackupWait for a backup alone.
+		opts.Wait, opts.BackupWait, opts.Waiting = wait, lw.BackupWait, lw.Waiting
+
+		return retirement.Acquire(ctx, opts)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 
-	return retirement.Acquire(ctx, retirement.AcquireOptions{Privileged: os.Geteuid() == 0, Account: acct})
+	return retirement.Acquire(ctx, opts)
 }
 
 // Release drops whatever the resolution took. A hold the caller supplied is
@@ -337,7 +363,7 @@ func LockAuthorityWith(ctx context.Context, stateDir string, ex Exclusion) (*Aut
 		return nil, err
 	}
 
-	hold, err := acquireGlobal(ctx, ex.Wait, nil)
+	hold, err := acquireGlobal(ctx, LockWait{Wait: ex.Wait}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("wirecert: hand off to the global authority lock an installer published: %w", err)
 	}

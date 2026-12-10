@@ -138,11 +138,24 @@ type Build struct {
 	// its hosts (config.RegistryHosts) beside Egress, as written and each once. Encoded only
 	// where named, so a declaration from before them encodes as it did.
 	Registries []config.Registry `json:"registries,omitempty"`
+	// Level is how far the build reaches (#1454), in a workspace's words: none, limited (its
+	// list) or full (every public destination), its node refusing it what a workspace is
+	// whatever it names. PackageManagers adds the package managers' hosts (config.PackageHosts)
+	// to a limited build's list. Both encoded only where named, so a declaration from before
+	// them encodes as it did and reads as a list.
+	Level           config.EgressLevel `json:"level,omitempty"`
+	PackageManagers bool               `json:"package_managers,omitempty"`
 }
 
+// NamesLevel reports whether the build names a level or the package managers' hosts (#1454),
+// which only a node at the wire that reads them builds.
+func (b Build) NamesLevel() bool { return b.Level != "" || b.PackageManagers }
+
 // Hosts is everything the build's guest may reach by its declaration: Egress, then each
-// registry's hosts that no entry before it already reaches, in the order written. What its
-// node compiles and its control plane holds to the configured network.
+// registry's hosts that no entry before it already reaches, in the order written, then, where
+// it asks, the package managers' hosts no entry before them reaches. What its node compiles and
+// its control plane holds to the configured network. A full build's reach is every public
+// destination, which no list says.
 func (b Build) Hosts() []string {
 	hosts := slices.Clone(b.Egress)
 
@@ -157,6 +170,18 @@ func (b Build) Hosts() []string {
 	for _, r := range b.Registries {
 		registry, _ := config.RegistryHosts(r)
 		for _, h := range registry {
+			e, err := config.ParseEgressEntry(h)
+			if err != nil || slices.ContainsFunc(listed, func(l config.EgressEntry) bool { return l.Covers(e) }) {
+				continue
+			}
+
+			hosts = append(hosts, h)
+			listed = append(listed, e)
+		}
+	}
+
+	if b.PackageManagers {
+		for _, h := range config.PackageHosts() {
 			e, err := config.ParseEgressEntry(h)
 			if err != nil || slices.ContainsFunc(listed, func(l config.EgressEntry) bool { return l.Covers(e) }) {
 				continue
@@ -225,10 +250,12 @@ type fileCompose struct {
 }
 
 type fileBuild struct {
-	WarmUp     []string `yaml:"warm_up"`
-	Timeout    string   `yaml:"timeout"`
-	Egress     []string `yaml:"egress"`
-	Registries []string `yaml:"registries"`
+	WarmUp          []string `yaml:"warm_up"`
+	Timeout         string   `yaml:"timeout"`
+	Egress          []string `yaml:"egress"`
+	Registries      []string `yaml:"registries"`
+	Level           string   `yaml:"level"`
+	PackageManagers *bool    `yaml:"package_managers"`
 }
 
 type fileStart struct {
@@ -387,7 +414,8 @@ func Parse(raw []byte) (Spec, error) {
 		Version: f.Version,
 		Compose: Compose{Files: f.Compose.Files, Project: f.Compose.Project, Profiles: f.Compose.Profiles,
 			EnvFile: f.Compose.EnvFile},
-		Build:    Build{WarmUp: f.Build.WarmUp, Egress: f.Build.Egress, Registries: registriesOf(f.Build.Registries)},
+		Build: Build{WarmUp: f.Build.WarmUp, Egress: f.Build.Egress, Registries: registriesOf(f.Build.Registries),
+			Level: config.EgressLevel(f.Build.Level)},
 		Start:    Start{Argv: f.Start.Argv},
 		Services: make(map[string]Service, len(f.Services)),
 	}
@@ -395,6 +423,13 @@ func Parse(raw []byte) (Spec, error) {
 	var err error
 	if s.Build.Timeout, err = timeout("build.timeout", f.Build.Timeout, DefaultBuildTimeout); err != nil {
 		return Spec{}, err
+	}
+
+	// A LEVEL OF LIMITED GIVEN ALONE ADDS THE PACKAGE MANAGERS' HOSTS, as a workspace's network's
+	// does (#1454); a list given with no level reads as it always has.
+	s.Build.PackageManagers = s.Build.Level == config.EgressLimited
+	if f.Build.PackageManagers != nil {
+		s.Build.PackageManagers = *f.Build.PackageManagers
 	}
 
 	if s.Start.Timeout, err = timeout("start.timeout", f.Start.Timeout, DefaultStartTimeout); err != nil {
@@ -671,6 +706,13 @@ func (s Spec) Check() error {
 	// pass, and to a workspace's own bound by Parse, which admits it.
 	errs = append(errs, config.CheckWorkspaceNetworkWithin("build", s.Build.Egress, nil, config.MaxEgressEntries)...)
 	errs = append(errs, checkRegistries(s.Build)...)
+	errs = append(errs, config.CheckBuildLevel(s.Build.Level, s.Build.PackageManagers, s.Build.Egress)...)
+
+	// A BUILD THAT REACHES NOTHING PULLS FROM NO REGISTRY (#1454): none is GitHub's runner
+	// endpoints alone.
+	if s.Build.Level == config.EgressNone && len(s.Build.Registries) > 0 {
+		refuse("build.registries names %d registries, and build.level none reaches none", len(s.Build.Registries))
+	}
 
 	if s.Network != nil {
 		errs = append(errs, config.CheckRecordedWorkspaceEgress("network", s.Network.Level,
@@ -738,8 +780,8 @@ func checkRegistries(b Build) []error {
 // which another billet may lengthen.
 func (b Build) CheckReach() error {
 	if n := len(b.Hosts()); n > config.MaxEgressEntries {
-		return fmt.Errorf("%w: build.egress and the hosts of build.registries come to %d entries, past the %d a "+
-			"build may have", ErrRefused, n, config.MaxEgressEntries)
+		return fmt.Errorf("%w: build.egress, the hosts of build.registries and the package managers' come to %d "+
+			"entries, past the %d a build may have", ErrRefused, n, config.MaxEgressEntries)
 	}
 
 	return nil

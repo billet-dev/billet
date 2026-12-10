@@ -58,6 +58,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/deploymentid"
 	"github.com/junioryono/billet/internal/egress"
+	"github.com/junioryono/billet/internal/loopdev"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/workspace"
 	"github.com/junioryono/billet/internal/workspacenet"
@@ -289,9 +290,9 @@ type Provider struct {
 	// mount namespace (#514), vmmRoot is the VMM's view of its chroot (/proc/<pid>/root), and
 	// freeBytes the room a filesystem has and its device: seams because each needs root and a
 	// running VMM.
-	mountInVMM   func(pid int, device, target string, uid, gid int) error
-	unmountInVMM func(pid int, target string) error
-	vmmRoot      func(pid int) string
+	mountInVMM   func(pid int, is vmmIdentity, device, target string, uid, gid int) error
+	unmountInVMM func(pid int, is vmmIdentity, target string) error
+	vmmRoot      func(pid int, is vmmIdentity) (string, func(), error)
 	freeBytes    func(path string) (uint64, uint64, error)
 	// scratchMounted proves a directory, as a VMM's view of its chroot shows it, is the root of
 	// a scratch's device (scratchMountedIn).
@@ -355,6 +356,9 @@ type Provider struct {
 	// (/dev/mapper) and sysBlock the kernel's block devices (/sys/block); a test points each
 	// elsewhere.
 	dmCrypt, modulesDir, mapperDir, sysBlock string
+	// detachLoop lets go of a loop device only while match accepts its status, on the
+	// descriptor that read it (loopdev.DetachIf, #1845); a test answers its own.
+	detachLoop func(loop string, match func(loopdev.Status) bool) (bool, error)
 	// flushDisk writes a mapped device's dirty host pages back (flushDevice): a root
 	// disk's before a capture publishes it, and a cache volume's before its drive is
 	// replaced. A seam because a test's disks are no devices.
@@ -436,6 +440,8 @@ type Provider struct {
 	// resuming names the instances a ResumeWorkspace call of this process carries now (#514): a
 	// resume found unwoken that none carries is ended (RestoredReleased).
 	resuming sync.Map
+	// suspendRoom is the room every suspension this process carries now holds (#1687).
+	suspendRoom roomReserved
 	// createNS and openNS make a workspace's namespace and open a running VMM's; seams,
 	// because a test host has no namespaces to make.
 	createNS func() (netNamespace, error)
@@ -670,6 +676,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		dmCrypt:        dmCryptModule,
 		mapperDir:      "/dev/mapper",
 		sysBlock:       "/sys/block",
+		detachLoop:     loopdev.DetachIf,
 		runHolding:     execRunnerHolding,
 		lookPath:       exec.LookPath,
 		mknod:          mknodBlock,
@@ -688,7 +695,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		jailWrote:      jailWritten,
 		mountInVMM:     mountInVMM,
 		unmountInVMM:   unmountInVMM,
-		vmmRoot:        func(pid int) string { return fmt.Sprintf("/proc/%d/root", pid) },
+		vmmRoot:        vmmRootOf,
 		freeBytes:      statfsFree,
 		scratchMounted: scratchMountedIn,
 		mountResume:    mountResumeScratch,
@@ -3533,12 +3540,14 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 		return nil, false, nil
 	}
 
-	running, err := p.running(ctx, j)
+	// ENDED AS List SAYS IT (#1798): its cgroup emptied, or its process proved by its pid and
+	// start time to be no longer this jail's VMM; anything it cannot read is not ended.
+	running, ended, err := p.runState(ctx, j)
 	if err != nil {
 		return nil, false, err
 	}
 
-	inst := &Instance{ID: name, Name: name, Running: running}
+	inst := &Instance{ID: name, Name: name, Running: running, Ended: ended}
 	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
 
 	return inst, true, nil

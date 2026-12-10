@@ -852,6 +852,100 @@
         ],
         "type": "object"
       },
+      "api.EnergyFigure": {
+        "additionalProperties": false,
+        "description": "EnergyFigure is one job's energy by one source: its active energy and the host's idle draw the source split off, zero for a source that splits none.",
+        "properties": {
+          "active_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idle_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active_uj",
+          "idle_uj",
+          "source"
+        ],
+        "type": "object"
+      },
+      "api.EnergyGroup": {
+        "additionalProperties": false,
+        "description": "EnergyGroup is one group's jobs and their energy by source. Unmeasured counts the jobs whose energy no host measured and no model estimated, which is not energy none: they are in Jobs and in no source.",
+        "properties": {
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergySource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unmeasured": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "jobs",
+          "name",
+          "sources",
+          "unmeasured"
+        ],
+        "type": "object"
+      },
+      "api.EnergySource": {
+        "additionalProperties": false,
+        "description": "EnergySource is one source's energy over a group's jobs: their active energy, the host's idle draw it split off (zero for a source that splits none), and one job's active energy at p50 and p90, nearest rank.",
+        "properties": {
+          "active_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idle_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "p50_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "p90_uj": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active_uj",
+          "idle_uj",
+          "jobs",
+          "p50_uj",
+          "p90_uj",
+          "source"
+        ],
+        "type": "object"
+      },
       "api.ErrorBody": {
         "additionalProperties": false,
         "description": "ErrorBody is what was refused and why. Code is one word a program reads; Message is billet's own words for a person, and never quotes what a request, GitHub or a guest wrote.",
@@ -1029,6 +1123,98 @@
           "states",
           "until",
           "window"
+        ],
+        "type": "object"
+      },
+      "api.JobEnergy": {
+        "additionalProperties": false,
+        "description": "JobEnergy is the energy of the jobs the caller may see that started in a window, from the statistics' own read: the whole window, bucket by bucket, and by tier, workflow, repository and host. EACH SOURCE IS KEPT APART, never summed with another: a CPU's counter, a meter at the wall and an estimate measure different things.",
+        "properties": {
+          "bucket_ms": {
+            "description": "BucketMillis is each bucket's length; the first starts at Since.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "partial": {
+            "description": "Partial says the window held more jobs than one read takes, so its oldest are left out.",
+            "type": "boolean"
+          },
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "since": {
+            "type": "string"
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/api.EnergyGroup"
+              }
+            ],
+            "description": "Total is the whole window."
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC.",
+            "type": "string"
+          },
+          "workflows": {
+            "items": {
+              "$ref": "#/components/schemas/api.EnergyGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bucket_ms",
+          "buckets",
+          "nodes",
+          "partial",
+          "repositories",
+          "since",
+          "tiers",
+          "total",
+          "until",
+          "window",
+          "workflows"
         ],
         "type": "object"
       },
@@ -1286,6 +1472,17 @@
           "disruption": {
             "type": "string"
           },
+          "energy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api.EnergyFigure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Energy is the job's energy and where it came from: its host's measurement, or for a bought shape no host measured an estimate, said as one; null for neither, which is not energy none."
+          },
           "finished_at": {
             "type": "string"
           },
@@ -1390,6 +1587,7 @@
           "cache",
           "conclusion",
           "disruption",
+          "energy",
           "finished_at",
           "head_branch",
           "head_sha",
@@ -2491,6 +2689,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "energy_uj": {
+            "description": "EnergyMicrojoules is the job's active energy so far, as its host attributed it; zero throughout where energy is among the series' Unmeasured, never measured as none.",
+            "format": "int64",
+            "type": "integer"
+          },
           "gap": {
             "type": "string"
           },
@@ -2515,6 +2718,7 @@
           "cpu_us",
           "disk_read_bytes",
           "disk_write_bytes",
+          "energy_uj",
           "gap",
           "memory_bytes",
           "net_rx_bytes",
@@ -2791,6 +2995,14 @@
         "additionalProperties": false,
         "description": "GoldenRequest is a person's request for a repository's first golden (#1588), as its requester reads it.",
         "properties": {
+          "build_output": {
+            "description": "BuildOutput, on one request read alone, is what its golden's build said where it failed at its hold: the last lines of the build's own report, its warm-up's output among them, at most 8 KiB. It is the build's guest's own word, not billet's, withheld where it could carry a token.",
+            "type": "string"
+          },
+          "build_output_unread": {
+            "description": "BuildOutputUnread, on one request read alone, says its golden's failed build may have said something that could not be read: GitHub did not prove again that the caller may write its repository, or the ledger could not be read. Never set beside BuildOutput.",
+            "type": "boolean"
+          },
           "decided_at": {
             "type": "string"
           },
@@ -2873,6 +3085,14 @@
         "additionalProperties": false,
         "description": "GoldenRequestResponse is a request recorded, or, Pending, the one already open for its repository, answered as it is.",
         "properties": {
+          "build_output": {
+            "description": "BuildOutput, on one request read alone, is what its golden's build said where it failed at its hold: the last lines of the build's own report, its warm-up's output among them, at most 8 KiB. It is the build's guest's own word, not billet's, withheld where it could carry a token.",
+            "type": "string"
+          },
+          "build_output_unread": {
+            "description": "BuildOutputUnread, on one request read alone, says its golden's failed build may have said something that could not be read: GitHub did not prove again that the caller may write its repository, or the ledger could not be read. Never set beside BuildOutput.",
+            "type": "boolean"
+          },
           "decided_at": {
             "type": "string"
           },
@@ -2959,6 +3179,17 @@
           "port",
           "url"
         ],
+        "type": "object"
+      },
+      "apiwire.RecoverWorkspaceRequest": {
+        "additionalProperties": false,
+        "description": "RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770).",
+        "properties": {
+          "acknowledge_loss": {
+            "description": "AcknowledgeLoss is the owner's acknowledgement that a recovery gives up the workspace's memory, its system disk and its suspensions for good, required of every client but the owner's own hand (billet's command line and a session): a connector's call may be an agent's, reading what someone else wrote.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "apiwire.RepositoryGoldenRequest": {
@@ -3803,7 +4034,7 @@
             "type": "string"
           },
           "recovery": {
-            "description": "Recovery says why a workspace needs recovery, which only an operator gives it.",
+            "description": "Recovery says why a workspace needs recovery, which its owner's or an operator's recovery, or a removal, ends.",
             "type": "string"
           },
           "ref": {
@@ -3860,6 +4091,14 @@
               "array",
               "null"
             ]
+          },
+          "start_waiting": {
+            "description": "StartWaiting is what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is resuming now.",
+            "type": "string"
+          },
+          "start_waiting_since": {
+            "description": "StartWaitingSince is when its host began not attempting the resume StartWaiting names.",
+            "type": "string"
           },
           "state": {
             "description": "State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed.",
@@ -8572,6 +8811,103 @@
         "summary": "How many of the jobs the caller may see were assigned in a window, by state and GitHub's result"
       }
     },
+    "/api/v1/jobs/energy": {
+      "get": {
+        "operationId": "getJobEnergy",
+        "parameters": [
+          {
+            "description": "the jobs that started in the last 24h, 7d or 30d; default 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this tier",
+            "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobEnergy"
+                }
+              }
+            },
+            "description": "The energy of the jobs the caller may see that started in a window, each source apart: the whole window, bucket by bucket, and by tier, workflow, repository and host"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "The energy of the jobs the caller may see that started in a window, each source apart: the whole window, bucket by bucket, and by tier, workflow, repository and host"
+      }
+    },
     "/api/v1/jobs/stats": {
       "get": {
         "operationId": "getJobStats",
@@ -11594,6 +11930,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/apiwire.RecoverWorkspaceRequest"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "202": {
             "content": {
@@ -11603,7 +11949,7 @@
                 }
               }
             },
-            "description": "Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up"
+            "description": "Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up; acknowledge_loss is required of every client but billet's own"
           },
           "400": {
             "content": {
@@ -11686,7 +12032,7 @@
             "description": "who the caller is, what they may see, or what they asked for could not be read just now"
           }
         },
-        "summary": "Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up"
+        "summary": "Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up; acknowledge_loss is required of every client but billet's own"
       }
     },
     "/api/v1/workspaces/{id}/resume": {

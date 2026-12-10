@@ -25,9 +25,11 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/junioryono/billet/internal/guestcgroup"
 	"github.com/junioryono/billet/internal/regularfile"
 )
 
@@ -51,14 +53,11 @@ const (
 	reclaimTries    = 5
 	reclaimPause    = time.Second
 	portFileName    = "DevToolsActivePort"
-	launchPrefix    = "launch-"
 	savedPrefix     = "saved-"
 	partialSuffix   = ".partial"
 	maxPortFile     = 512
 	maxDisplayLine  = 16
 	stateDirMode    = 0o711
-	profileDirMode  = 0o700
-	xauthorityMode  = 0o600
 	savedPackMode   = 0o600
 	verifyPageTitle = "billet"
 )
@@ -79,13 +78,20 @@ type Engine struct {
 	cfg Config
 
 	// marker and markerOwner are the barrier's proof: UniqueMarker and root. stateOwner
-	// is who must own the state directory and every directory above it: root.
+	// is who must own the state and policy directories: root, and every directory above them
+	// too, in a Firecracker guest; the engine's own account, in a MicroVM.
 	marker      string
 	markerOwner uint32
 	// hardened is the proof Chrome's whole path was taken (HardenedMarker), owned as the
 	// barrier's marker is.
 	hardened   string
 	stateOwner uint32
+	// namespaced is ServeOn's proof that a MicroVM's engine runs in the namespace its agent
+	// makes it (proveNamespace), without which it starts nothing: what it leaves to the agent
+	// is left only there. browser is the account the proof found mapped beside the engine's,
+	// which every launch is held to.
+	namespaced bool
+	browser    ids
 	// observedBy and exitedBy are the real tests' views: what a verification read, with
 	// the Accept-Language header Chrome sent for it, and
 	// a profile after its browser exited cleanly and before it is packed.
@@ -95,11 +101,16 @@ type Engine struct {
 	// error is one that would not end, or could not be told. A unit test stands in for
 	// it, since its own account is no browser's.
 	accountEnded func(uid uint32) error
+	// reapOrphans reaps every child of the engine that has exited, in a MicroVM, where the
+	// engine is a child subreaper; a test whose process is none stands in for it.
+	reapOrphans func()
 
 	op       sync.Mutex
 	kept     *kept
 	pending  *browser
 	launches int
+	// helpers counts the helpers run, each in a leaf named for its number.
+	helpers int
 
 	mu       sync.Mutex
 	cur      *browser
@@ -122,7 +133,8 @@ func NewEngine(cfg Config) *Engine {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 
-	return &Engine{cfg: cfg, marker: UniqueMarker, hardened: HardenedMarker, accountEnded: endAccount}
+	return &Engine{cfg: cfg, marker: UniqueMarker, hardened: HardenedMarker, accountEnded: endAccount,
+		reapOrphans: reapExited}
 }
 
 // browser is one launch.
@@ -138,6 +150,10 @@ type browser struct {
 	home    string
 	chrome  *exec.Cmd
 	xvfb    *exec.Cmd
+	// cg is the launch's leaf of the delegated subtree, in a MicroVM: every process of the
+	// launch starts into it, and it is removed only once nothing of it runs. Nil elsewhere,
+	// and once removed.
+	cg      *guestcgroup.Launch
 	cdp     *cdpConn
 	hub     *hub
 	port    int
@@ -443,9 +459,18 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		e.mu.Unlock()
 	}()
 
-	// NOTHING STARTS BEFORE THE BARRIER: nothing of the pack is unpacked and nothing run.
-	if err := proveUnique(e.marker, e.markerOwner); err != nil {
-		return Started{}, err
+	// NOTHING STARTS BEFORE THE BARRIER: nothing of the pack is unpacked and nothing run. In a
+	// MicroVM the barrier is the agent's proof of a fork, which it makes before it starts the
+	// engine at all (guestmicrovm); a marker of root's could not be told from another's there.
+	switch {
+	case e.cfg.Launches == "":
+		if err := proveUnique(e.marker, e.markerOwner); err != nil {
+			return Started{}, err
+		}
+	case !e.namespaced:
+		e.cfg.Log.Warn("a MicroVM's engine not proved in its agent's namespace starts nothing")
+
+		return Started{}, ErrInternal
 	}
 
 	b, add, err := e.admit(id, learn, hosts)
@@ -453,7 +478,7 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		return Started{}, err
 	}
 
-	if err := e.prepare(b, pack); err != nil {
+	if err := e.prepare(ctx, b, pack); err != nil {
 		return Started{}, err
 	}
 
@@ -464,7 +489,7 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		// A LAUNCH THAT FAILED IS REMOVED ONLY ONCE NOTHING OF IT RUNS. One whose processes
 		// could not be proved ended is kept, its handles with it, for the next start to end
 		// before it starts anything: a launch forgotten could not be reaped.
-		if !e.stopProcesses(b) {
+		if !e.stopProcesses(ctx, b) {
 			b.closedClean, b.saveAsked = false, false
 			e.keepPending(b)
 			e.cfg.Log.Warn("a launch that failed could not be proved ended, so it is kept")
@@ -472,7 +497,7 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 			return Started{}, ErrInternal
 		}
 
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 
 		return Started{}, err
 	}
@@ -503,6 +528,30 @@ func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addit
 
 	if err := validate(); err != nil {
 		return nil, Addition{}, err
+	}
+
+	// IN A MICROVM, CHROME'S AND XVFB'S PATHS ARE THE AGENT'S TO PROVE, as real root, before it
+	// starts the engine: from inside the engine's namespace root's files read as the overflow
+	// id, which proves nothing.
+	// What it may still read is whether they are there: a Chrome absent is said as absent, so its
+	// node ends the fork rather than asking again.
+	if e.cfg.Launches != "" {
+		switch ok, err := present(e.cfg.Chrome); {
+		case err != nil:
+			e.cfg.Log.Warn("could not tell whether Chrome is installed", "error", ioClass(err))
+
+			return nil, Addition{}, ErrInternal
+		case !ok:
+			return nil, Addition{}, ErrChromeAbsent
+		}
+
+		if id.Mode == ModeHeadful {
+			if ok, err := present(e.cfg.Xvfb); err != nil || !ok {
+				return nil, Addition{}, ErrStartFailed
+			}
+		}
+
+		return e.admitAccount(id, learn, hosts)
 	}
 
 	// NO CHROME WHOSE WHOLE PATH WAS NOT TAKEN: the program's own path may be root's while
@@ -541,11 +590,44 @@ func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addit
 		}
 	}
 
+	return e.admitAccount(id, learn, hosts)
+}
+
+// present says whether path, absolute and clean, names a regular file some account may run, its
+// link followed as exec follows it: whether a program is there, never whose it is. A name absent
+// is no; one that could not be read is an error, never no.
+func present(path string) (bool, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false, errors.New("guestbrowser: " + path + " is not an absolute, clean path")
+	}
+
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return info.Mode().IsRegular() && info.Mode()&0o111 != 0, nil
+}
+
+// admitAccount is admit's part past the programs' paths: the account, the fonts, the hook, the
+// policy, and the launch's id.
+func (e *Engine) admitAccount(id Identity, learn bool, hosts []string) (*browser, Addition, error) {
 	uid, gid, err := e.account()
 	if err != nil {
 		e.cfg.Log.Warn("could not find the browser account", "error", err)
 
 		return nil, Addition{}, ErrStartFailed
+	}
+
+	// IN A MICROVM, THE ACCOUNT ITS NAMESPACE WAS PROVED FOR, and no other.
+	if e.cfg.Launches != "" && (ids{uid, gid}) != e.browser {
+		e.cfg.Log.Warn("the browser account is not the one the engine's namespace maps")
+
+		return nil, Addition{}, ErrInternal
 	}
 
 	fonts, err := FontDigest(e.cfg.FontDirs)
@@ -580,7 +662,7 @@ func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addit
 		}
 	}
 
-	if err := installPolicyFor(e.cfg.PolicyDir, e.stateOwner, uid, gid, hosts); err != nil {
+	if err := installPolicyIn(e.cfg.PolicyDir, e.proveDir, e.stateOwner, uid, gid, hosts); err != nil {
 		e.cfg.Log.Warn("could not install the browser policy", "error", err)
 
 		return nil, Addition{}, ErrInternal
@@ -610,7 +692,11 @@ func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addit
 
 // prepare makes the launch's directory, its profile and a home of its own, and restores
 // pack into the profile.
-func (e *Engine) prepare(b *browser, pack io.Reader) error {
+func (e *Engine) prepare(ctx context.Context, b *browser, pack io.Reader) error {
+	if e.cfg.Launches != "" {
+		return e.prepareMicroVM(ctx, b, pack)
+	}
+
 	uid, gid := b.uid, b.gid
 
 	if err := e.stateDir(); err != nil {
@@ -636,15 +722,15 @@ func (e *Engine) prepare(b *browser, pack io.Reader) error {
 
 	// A KEPT LAUNCH GOES ONLY ONCE ITS OWN PROCESSES ARE PROVED ENDED, by its own handles
 	// and its own account, whatever the account is now.
-	if e.pending != nil && !e.processesEnded(e.pending) {
+	if e.pending != nil && !e.processesEnded(ctx, e.pending) {
 		return ErrInternal
 	}
 
-	e.dropPending()
+	e.dropPending(ctx)
 
 	// NOTHING OF AN EARLIER LAUNCH IS LEFT FOR THIS ONE TO FIND: its Chrome runs as the
 	// same account, and a profile that outlived its launch would be in reach.
-	if err := e.sweep(); err != nil {
+	if err := e.sweep(ctx); err != nil {
 		e.cfg.Log.Warn("an earlier launch could not be removed, so none starts", "error", ioClass(err))
 
 		return ErrInternal
@@ -666,7 +752,7 @@ func (e *Engine) prepare(b *browser, pack io.Reader) error {
 	// configuration, a cache) reaches the next.
 	for _, d := range []string{b.profile, b.home} {
 		if err := os.Mkdir(d, profileDirMode); err != nil || os.Chown(d, int(uid), int(gid)) != nil {
-			e.removeDir(b)
+			e.removeDir(ctx, b)
 
 			return ErrInternal
 		}
@@ -678,7 +764,7 @@ func (e *Engine) prepare(b *browser, pack io.Reader) error {
 
 	root, err := os.OpenRoot(b.profile)
 	if err != nil {
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 
 		return ErrInternal
 	}
@@ -688,7 +774,7 @@ func (e *Engine) prepare(b *browser, pack io.Reader) error {
 
 	if err != nil {
 		e.cfg.Log.Info("a profile pack was refused", "error", ioClass(err))
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 
 		return packErr(err)
 	}
@@ -701,6 +787,12 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 	// THE ACCOUNT THE LAUNCH WAS PREPARED FOR, not looked up again: what owns its profile
 	// and what a stop ends is what runs.
 	cred := &syscall.Credential{Uid: b.uid, Gid: b.gid, Groups: []uint32{}}
+
+	if err := e.makeLeaf(b); err != nil {
+		e.cfg.Log.Warn("could not make the launch's cgroup", "error", ioClass(err))
+
+		return Started{}, ErrStartFailed
+	}
 
 	var (
 		display, xauth string
@@ -798,11 +890,7 @@ func (e *Engine) startDisplay(ctx context.Context, b *browser, cred *syscall.Cre
 
 	xauth := filepath.Join(b.dir, "Xauthority")
 
-	if err := os.WriteFile(xauth, cookie, xauthorityMode); err != nil {
-		return "", "", err
-	}
-
-	if err := os.Chown(xauth, int(cred.Uid), int(cred.Gid)); err != nil {
+	if err := e.writeCookie(ctx, b, xauth, cookie, cred); err != nil {
 		return "", "", err
 	}
 
@@ -821,7 +909,7 @@ func (e *Engine) startDisplay(ctx context.Context, b *browser, cred *syscall.Cre
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + b.home}
 	cmd.Dir = b.home
 	cmd.ExtraFiles = []*os.File{w}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred, Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = e.attr(b, cred)
 
 	err = cmd.Start()
 	_ = w.Close()
@@ -886,7 +974,7 @@ func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred
 	cmd.Env = append(b.id.chromeEnv(b.home, display, xauth), add.Env...)
 	cmd.Dir = b.home
 	cmd.ExtraFiles = []*os.File{toChrome, fromChrome}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred, Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = e.attr(b, cred)
 
 	err = cmd.Start()
 	_ = toChrome.Close()
@@ -910,9 +998,291 @@ func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred
 	return nil
 }
 
+// errNotSubreaper is an engine asked for a MicroVM's launch that is not its launches' subreaper:
+// what a launch left would go to the agent above it, which reaps nothing it did not start, and no
+// stop could prove the launch ended.
+var errNotSubreaper = errors.New("guestbrowser: the engine is not its launches' subreaper")
+
+// ownDir proves dir, a clean absolute path, a directory owner owns that no other account may
+// write, not reached through a link: the engine's own, in a MicroVM, which the agent made and
+// whose ancestors it proved. Nor may the browser account change any directory above it, which
+// would let it put another in its place. Nothing is made: a directory absent is the agent's
+// failure, and refuses.
+func ownDir(dir string, owner uint32, browser ids) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return errors.New("guestbrowser: " + dir + " is not a clean absolute path")
+	}
+
+	// NOT THROUGH A LINK ANYWHERE: each directory above it is one, as the agent proved it, and
+	// what a link would lead to the agent never proved. No owner is read above it.
+	for p := filepath.Dir(dir); p != "/"; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+
+		if !info.IsDir() {
+			return fmt.Errorf("guestbrowser: %s passes through what is not a directory: %w", dir, errUntrustedDir)
+		}
+
+		// ONLY THE BROWSER ACCOUNT'S OWN IDS ARE READ HERE, which its namespace maps: one it
+		// owns, one its group may write, or one any account may write without its sticky bit.
+		st, ok := info.Sys().(*syscall.Stat_t)
+		perm := info.Mode().Perm()
+
+		if !ok || st.Uid == browser.uid || (st.Gid == browser.gid && perm&0o020 != 0) ||
+			(perm&0o002 != 0 && info.Mode()&fs.ModeSticky == 0) {
+			return fmt.Errorf("guestbrowser: the browser account could change %s, above %s: %w", p, dir, errUntrustedDir)
+		}
+	}
+
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || st.Uid != owner {
+		return fmt.Errorf("guestbrowser: %s is not a directory the engine's account owns: %w", dir, errUntrustedDir)
+	}
+
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("guestbrowser: %s may be written by another account: %w", dir, errUntrustedDir)
+	}
+
+	return nil
+}
+
+// errNotEngineNamespace is a MicroVM's engine not in the namespace its agent makes it: root, or
+// a user namespace mapping anything but its own account and the browser account's, each to
+// itself.
+var errNotEngineNamespace = errors.New("guestbrowser: the engine is not in the namespace a MicroVM's agent makes it")
+
+// proveNamespace proves a MicroVM's engine runs in the namespace its agent makes it, and records
+// it, with its own account as the owner of its state and policy: refused for root, or for a user
+// namespace whose maps are not exactly the engine's own account and the browser account's, each
+// to itself, neither root's nor the overflow id (ADR-057). Only the agent makes that namespace
+// (two lines of ids, neither the writer's own alone, need privilege over both in the namespace
+// above), and in no other may the engine trust what it leaves to the agent.
+func (e *Engine) proveNamespace() error {
+	uidMap, err := os.ReadFile("/proc/self/uid_map")
+	if err != nil {
+		return err
+	}
+
+	gidMap, err := os.ReadFile("/proc/self/gid_map")
+	if err != nil {
+		return err
+	}
+
+	overflowUID, err := readID("/proc/sys/kernel/overflowuid")
+	if err != nil {
+		return err
+	}
+
+	overflowGID, err := readID("/proc/sys/kernel/overflowgid")
+	if err != nil {
+		return err
+	}
+
+	// THE MAPS' SHAPE FIRST, so an engine outside its agent's namespace is refused as such
+	// whatever its accounts are.
+	self, overflow := ids{uint32(os.Geteuid()), uint32(os.Getegid())}, ids{overflowUID, overflowGID}
+	if !identityPair(string(uidMap), self.uid, self.uid, overflow.uid) ||
+		!identityPair(string(gidMap), self.gid, self.gid, overflow.gid) {
+		return errNotEngineNamespace
+	}
+
+	buid, bgid, err := e.account()
+	if err != nil {
+		return fmt.Errorf("guestbrowser: the browser account: %w", err)
+	}
+
+	browser := ids{buid, bgid}
+	if err := engineMaps(string(uidMap), string(gidMap), self, browser, overflow); err != nil {
+		return err
+	}
+
+	e.stateOwner, e.browser, e.namespaced = self.uid, browser, true
+
+	return nil
+}
+
+// ids is an account's uid and gid.
+type ids struct{ uid, gid uint32 }
+
+// readID reads one id, as a /proc/sys/kernel file holds it.
+func readID(path string) (uint32, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+
+	id, err := strconv.ParseUint(strings.TrimSuffix(string(raw), "\n"), 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("guestbrowser: %s holds %q", path, raw)
+	}
+
+	return uint32(id), nil
+}
+
+// engineMaps judges a user namespace's maps for an engine running as self, beside the browser
+// account: each map exactly the two, each to itself, the two different, neither root's nor the
+// overflow id.
+func engineMaps(uidMap, gidMap string, self, browser, overflow ids) error {
+	if self.uid == browser.uid || self.gid == browser.gid ||
+		!identityPair(uidMap, self.uid, browser.uid, overflow.uid) || !identityPair(gidMap, self.gid, browser.gid, overflow.gid) {
+		return errNotEngineNamespace
+	}
+
+	return nil
+}
+
+// identityPair says whether a map is exactly two lines, each one id to itself, the ids a and b,
+// neither root's nor overflow.
+func identityPair(m string, a, b, overflow uint32) bool {
+	lines := strings.Split(strings.TrimSuffix(m, "\n"), "\n")
+	if len(lines) != 2 {
+		return false
+	}
+
+	var seen []uint64
+
+	for _, line := range lines {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[0] != f[1] || f[2] != "1" {
+			return false
+		}
+
+		id, err := strconv.ParseUint(f[0], 10, 32)
+		if err != nil || id == 0 || id == uint64(overflow) || strconv.FormatUint(id, 10) != f[0] {
+			return false
+		}
+
+		seen = append(seen, id)
+	}
+
+	return slices.Contains(seen, uint64(a)) && slices.Contains(seen, uint64(b))
+}
+
+// makeLeaf makes b's leaf of the delegated subtree, in a MicroVM; elsewhere it makes nothing.
+// The leaf is named for the launch, which no other launch shares. It refuses unless the engine
+// is a child subreaper, as ServeOn makes it.
+func (e *Engine) makeLeaf(b *browser) error {
+	if e.cfg.Launches == "" {
+		return nil
+	}
+
+	// THE KERNEL WRITES AN INT THROUGH THE POINTER, so the call is the syscall itself, which
+	// keeps what the pointer names in place for its length (unsafe.Pointer's rule for Syscall).
+	var subreaper int32
+	if _, _, errno := unix.Syscall(unix.SYS_PRCTL, unix.PR_GET_CHILD_SUBREAPER,
+		uintptr(unsafe.Pointer(&subreaper)), 0); errno != 0 {
+		return errno
+	}
+
+	if subreaper == 0 {
+		return errNotSubreaper
+	}
+
+	cg, err := guestcgroup.NewLaunch(e.cfg.Launches, b.launch)
+	if err != nil {
+		return err
+	}
+
+	b.cg = cg
+
+	return nil
+}
+
+// attr is how a process of b's launch is started as cred: in a group of its own, killed with
+// the engine. In a MicroVM it starts in a session of its own instead, so nothing of it shares
+// the engine's session or its terminal; a session's leader leads a group of its own too, which
+// signalGroup's kill reaches (a group asked as well is refused, as setpgid always is of a
+// session's leader). And it is cloned into the launch's leaf, so it is never outside it.
+func (e *Engine) attr(b *browser, cred *syscall.Credential) *syscall.SysProcAttr {
+	if b.cg == nil {
+		return &syscall.SysProcAttr{Credential: cred, Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	}
+
+	return &syscall.SysProcAttr{Credential: cred, Setsid: true, Pdeathsig: syscall.SIGKILL,
+		UseCgroupFD: true, CgroupFD: b.cg.FD()}
+}
+
+// leafEnded ends whatever still runs in b's leaf, reaps what that left the engine until the leaf
+// is charged for nothing, and removes the leaf, which the kernel refuses while anything of it
+// runs (ADR-057): nothing of the launch runs, and nothing of it is left unreaped. Without a leaf
+// it is true at once. A leaf not proved so is kept for a stop asked again. Its bound is its
+// own, not the request's: a stop finishes what it began even once the request that asked for it
+// is gone.
+func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
+	if b.cg == nil {
+		return true
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killBound)
+	defer cancel()
+
+	if err := b.cg.End(ctx); err != nil {
+		e.cfg.Log.Warn("the launch's cgroup could not be emptied", "error", ioClass(err))
+
+		return false
+	}
+
+	// WHAT THE LAUNCH LEFT IS REAPED before its leaf goes: a zombie runs nothing, but stays
+	// charged to the launches' pids.max until it is reaped (measured 2026-12-09), and its
+	// parent, once the launch's processes are gone, is the engine. A leaf reads unpopulated a
+	// moment before its last process can be waited for (the kernel leaves the cgroup before it
+	// notifies its parent), so the reap goes on until the leaf is charged for nothing.
+	if err := b.cg.Reap(ctx, e.reapOrphans); err != nil {
+		e.cfg.Log.Warn("what the launch left could not be reaped", "error", ioClass(err))
+
+		return false
+	}
+
+	if err := b.cg.Remove(); err != nil {
+		e.cfg.Log.Warn("the launch's cgroup could not be removed", "error", ioClass(err))
+
+		return false
+	}
+
+	b.cg = nil
+
+	return true
+}
+
+// reapExited reaps every child of the process that has exited, and returns once none that
+// has is left. It is asked only once a launch's own Chrome and display are reaped, so what it
+// reaps is only what those left behind, which came to the engine as their subreaper: in a
+// MicroVM the process the engine runs in starts nothing but a launch's processes and its
+// helpers, which is what makes a wait for any child safe there. A helper is asked for the same
+// way, after its own run is reaped, and so runs only while no launch's process is unreaped
+// (prepare before Xvfb, save and removal after Chrome and its display are reaped): a helper
+// beside Chrome would let this reap what Chrome's watch waits on.
+func reapExited() {
+	for {
+		var ws unix.WaitStatus
+
+		pid, err := unix.Wait4(-1, &ws, unix.WNOHANG, nil)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
+		if err != nil || pid <= 0 {
+			return
+		}
+	}
+}
+
 // readPortFile reads Chrome's DevToolsActivePort, which names its loopback port and the
 // browser target's path, once Chrome has written it.
 func (e *Engine) readPortFile(ctx context.Context, b *browser) error {
+	// IN A MICROVM THE PROFILE IS THE BROWSER ACCOUNT'S, which the engine cannot read, and no
+	// helper runs beside Chrome: Chrome's DevTools endpoint is found another way there.
+	if e.cfg.Launches != "" {
+		return errNoPortFile
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, portFileBound)
 	defer cancel()
 
@@ -1446,7 +1816,7 @@ func (e *Engine) Stop(ctx context.Context, launch string, save bool) (*Saved, er
 	case b != nil && b.launch == launch:
 		return e.stopRunning(ctx, b, save)
 	case e.pending != nil && e.pending.launch == launch:
-		return e.retryPending(save)
+		return e.retryPending(ctx, save)
 	case e.kept != nil && e.kept.launch == launch:
 		// A KEPT PACK IS A SAVE THE FIRST STOP ASKED FOR: a stop asked again without one is
 		// not the same stop, and the pack, the node's only copy, stays.
@@ -1477,7 +1847,7 @@ func (e *Engine) stopRunning(ctx context.Context, b *browser, save bool) (*Saved
 	// still running could be writing the profile. One that could not be proved gone keeps
 	// the profile and the launch, and a stop of it asked again tries again; a clean
 	// profile is never lost to a cleanup that could not tell.
-	if !e.stopProcesses(b) {
+	if !e.stopProcesses(ctx, b) {
 		e.keepPending(b)
 		e.cfg.Log.Warn("a browser stopped but its account could not be proved empty, so its profile is kept")
 
@@ -1485,14 +1855,14 @@ func (e *Engine) stopRunning(ctx context.Context, b *browser, save bool) (*Saved
 	}
 
 	if !save {
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 		e.cfg.Log.Info("a browser stopped")
 
 		return nil, nil //nolint:nilnil // a stop without a save answers no pack and no refusal
 	}
 
 	if !clean {
-		e.removeDir(b)
+		e.removeDir(ctx, b)
 		e.cfg.Log.Info("a browser stopped uncleanly, so its profile is not saved")
 
 		return nil, ErrUncleanExit
@@ -1502,13 +1872,13 @@ func (e *Engine) stopRunning(ctx context.Context, b *browser, save bool) (*Saved
 		e.exitedBy(b.profile)
 	}
 
-	if err := e.save(b); err != nil {
+	if err := e.save(ctx, b); err != nil {
 		e.keepPending(b)
 
 		return nil, err
 	}
 
-	e.removeDir(b)
+	e.removeDir(ctx, b)
 	e.cfg.Log.Info("a browser stopped and its profile was packed")
 
 	return e.openKept()
@@ -1517,7 +1887,7 @@ func (e *Engine) stopRunning(ctx context.Context, b *browser, save bool) (*Saved
 // retryPending is a stop of the launch whose profile is kept, after a save that failed
 // or a cleanup that could not be proved: once nothing of the account runs, packed now,
 // or discarded without a save, or refused as unclean if Chrome did not close cleanly.
-func (e *Engine) retryPending(save bool) (*Saved, error) {
+func (e *Engine) retryPending(ctx context.Context, save bool) (*Saved, error) {
 	b := e.pending
 
 	// THE STOP ASKED AGAIN ASKS WHAT THE FIRST ASKED: a discard is never made a save, nor
@@ -1526,29 +1896,29 @@ func (e *Engine) retryPending(save bool) (*Saved, error) {
 		return nil, ErrRequestInvalid
 	}
 
-	if !e.processesEnded(b) {
+	if !e.processesEnded(ctx, b) {
 		e.cfg.Log.Warn("the launch's processes could still not be proved ended")
 
 		return nil, ErrInternal
 	}
 
 	if !save {
-		e.dropPending()
+		e.dropPending(ctx)
 
 		return nil, nil //nolint:nilnil // a stop without a save answers no pack and no refusal
 	}
 
 	if !b.closedClean {
-		e.dropPending()
+		e.dropPending(ctx)
 
 		return nil, ErrUncleanExit
 	}
 
-	if err := e.save(b); err != nil {
+	if err := e.save(ctx, b); err != nil {
 		return nil, err
 	}
 
-	e.dropPending()
+	e.dropPending(ctx)
 	e.cfg.Log.Info("a kept profile was packed")
 
 	return e.openKept()
@@ -1564,9 +1934,9 @@ func (e *Engine) keepPending(b *browser) {
 }
 
 // dropPending discards a profile kept for a save asked again.
-func (e *Engine) dropPending() {
+func (e *Engine) dropPending(ctx context.Context) {
 	if e.pending != nil {
-		e.removeDir(e.pending)
+		e.removeDir(ctx, e.pending)
 	}
 
 	e.pending = nil
@@ -1823,7 +2193,7 @@ func reapDisplay(b *browser) bool {
 // stopProcesses ends what a launch runs and reaps it: its viewers, its loops, Chrome if
 // it is still there, its display, and every other process of the browser account. It
 // answers whether none of the account's remains.
-func (e *Engine) stopProcesses(b *browser) bool {
+func (e *Engine) stopProcesses(ctx context.Context, b *browser) bool {
 	if b.hub != nil {
 		b.hub.close()
 	}
@@ -1842,13 +2212,13 @@ func (e *Engine) stopProcesses(b *browser) bool {
 	// logs after.
 	b.loops.Wait()
 
-	return e.processesEnded(b) && reaped
+	return e.processesEnded(ctx, b) && reaped
 }
 
 // processesEnded reaps what of the launch is still unreaped, Chrome and its display, and
 // ends every other process of the browser account, answering whether none remains: a
 // process that would not exit, or an account not proved empty, is no proof.
-func (e *Engine) processesEnded(b *browser) bool {
+func (e *Engine) processesEnded(ctx context.Context, b *browser) bool {
 	if ok, _ := reapChrome(b); !ok { //nolint:errcheck // only whether it was reaped is asked here
 		e.cfg.Log.Warn("Chrome did not exit when it was killed")
 
@@ -1858,6 +2228,10 @@ func (e *Engine) processesEnded(b *browser) bool {
 	if !reapDisplay(b) {
 		e.cfg.Log.Warn("the display did not exit when it was killed")
 
+		return false
+	}
+
+	if !e.leafEnded(ctx, b) {
 		return false
 	}
 
@@ -1875,8 +2249,17 @@ func (e *Engine) processesEnded(b *browser) bool {
 }
 
 // removeDir removes a launch's directory, its profile and home with it.
-func (e *Engine) removeDir(b *browser) {
+func (e *Engine) removeDir(ctx context.Context, b *browser) {
 	if b.dir == "" {
+		return
+	}
+
+	// IN A MICROVM THE LAUNCH'S TREE IS THE BROWSER ACCOUNT'S, removed as it by the helper.
+	if e.cfg.Launches != "" {
+		if err := e.runHelper(ctx, b.uid, b.gid, HelperRemove, filepath.Base(b.dir), nil, nil); err != nil {
+			e.cfg.Log.Warn("a launch directory was not removed", "error", ioClass(err))
+		}
+
 		return
 	}
 
@@ -1886,7 +2269,7 @@ func (e *Engine) removeDir(b *browser) {
 }
 
 // save packs b's profile into a kept pack of b's launch.
-func (e *Engine) save(b *browser) error {
+func (e *Engine) save(ctx context.Context, b *browser) error {
 	e.dropKept()
 
 	// WRITTEN APART AND PUBLISHED WHOLE: an attempt that fails leaves nothing under the
@@ -1907,7 +2290,14 @@ func (e *Engine) save(b *browser) error {
 		return ErrInternal
 	}
 
-	size, err := packInto(b.profile, f)
+	var size int64
+
+	if e.cfg.Launches != "" {
+		size, err = e.packByHelper(ctx, b, f)
+	} else {
+		size, err = packInto(b.profile, f)
+	}
+
 	if err == nil {
 		err = os.Rename(partial, path)
 	}
@@ -1981,7 +2371,19 @@ func (e *Engine) dropKept() {
 // stateDir proves the state directory one the engine trusts, making it if it is absent:
 // the nearest of it and its ancestors that exists is proved before anything is made
 // under it, so nothing is made through a link or in another account's directory.
-func (e *Engine) stateDir() error { return provedDir(e.cfg.State, e.stateOwner, stateDirMode) }
+func (e *Engine) stateDir() error { return e.proveDir(e.cfg.State, stateDirMode) }
+
+// proveDir proves dir one the engine may trust, made with mode where the engine makes it: every
+// directory from / down root's or the engine owner's, in a Firecracker guest; in a MicroVM, dir
+// itself the engine's own account's and written by no other, its ancestors the agent's to prove,
+// as real root, before it started the engine.
+func (e *Engine) proveDir(dir string, mode os.FileMode) error {
+	if e.cfg.Launches != "" {
+		return ownDir(dir, e.stateOwner, e.browser)
+	}
+
+	return provedDir(dir, e.stateOwner, mode)
+}
 
 // engineName says name is one the engine makes in its state directory: a launch's
 // directory or a saved pack, by its exact shape.
@@ -2002,7 +2404,7 @@ func engineName(name string) bool {
 // sweep removes every launch directory and saved pack in the state directory that the
 // engine is not keeping, and answers the first that could not be: a directory that
 // cannot be read is no proof it holds none.
-func (e *Engine) sweep() error {
+func (e *Engine) sweep(ctx context.Context) error {
 	entries, err := os.ReadDir(e.cfg.State)
 	if err != nil {
 		return err
@@ -2024,12 +2426,24 @@ func (e *Engine) sweep() error {
 		}
 	}
 
-	return first
+	if e.cfg.Launches == "" || first != nil {
+		return first
+	}
+
+	// IN A MICROVM THE LAUNCH TREES ARE THE BROWSER ACCOUNT'S, swept as it, the account the
+	// engine's namespace was proved for, by the helper, all but the one kept for a stop asked
+	// again.
+	keep := ""
+	if e.pending != nil && e.pending.dir != "" {
+		keep = filepath.Base(e.pending.dir)
+	}
+
+	return e.runHelper(ctx, e.browser.uid, e.browser.gid, HelperSweep, keep, nil, nil)
 }
 
 // reclaim removes what an earlier engine left in the state directory, none of which
 // this engine's stops can name, once the directory is proved one the engine trusts.
-func (e *Engine) reclaim() error {
+func (e *Engine) reclaim(ctx context.Context) error {
 	if err := e.stateDir(); err != nil {
 		return fmt.Errorf("guestbrowser: the browser state directory: %w", err)
 	}
@@ -2054,7 +2468,7 @@ func (e *Engine) reclaim() error {
 	var err error
 
 	for range reclaimTries {
-		if err = e.sweep(); err == nil {
+		if err = e.sweep(ctx); err == nil {
 			return nil
 		}
 
@@ -2080,8 +2494,8 @@ func (e *Engine) Shutdown(ctx context.Context) {
 
 	// A KEPT PROFILE GOES ONLY ONCE NOTHING OF THE ACCOUNT RUNS; otherwise the next
 	// engine's reclaim, which asks the same, removes it.
-	if e.pending != nil && e.processesEnded(e.pending) {
-		e.dropPending()
+	if e.pending != nil && e.processesEnded(ctx, e.pending) {
+		e.dropPending(ctx)
 	}
 
 	e.dropKept()
@@ -2126,7 +2540,28 @@ func (e *Engine) liveHub() *hub {
 // ServeOn serves the engine on ls until ctx ends or one of them fails, then ends any
 // browser without saving. What an earlier engine left is removed first.
 func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
-	if err := e.reclaim(); err != nil {
+	// IN A MICROVM THE ENGINE REAPS what a launch leaves: the agent above it, PID 1, reaps only
+	// what it started, so a launch's orphans would otherwise stay zombies charged to the
+	// launches' pids.max until no launch could start (measured 2026-12-09).
+	if e.cfg.Launches != "" {
+		if err := e.proveNamespace(); err != nil {
+			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+				_ = l.Close()
+			}
+
+			return err
+		}
+
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+				_ = l.Close()
+			}
+
+			return fmt.Errorf("guestbrowser: become the launches' subreaper: %w", err)
+		}
+	}
+
+	if err := e.reclaim(ctx); err != nil {
 		for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
 			_ = l.Close()
 		}

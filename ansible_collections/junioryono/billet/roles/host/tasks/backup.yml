@@ -29,8 +29,193 @@
   notify: Reload systemd
   when: billet_server_should_run
 
+# THE SCHEDULE AS ITS OWN DROP-IN, so the unit stays the package's (unit-parity holds the
+# two equal). Each value is asked of systemd-analyze on the host first, so a schedule
+# systemd would read as no schedule, or refuse at its reload, is refused here instead.
+- name: Refuse a deployment backup schedule that is not one line
+  ansible.builtin.assert:
+    that:
+      - billet_backup_on_calendar is string
+      - billet_backup_on_calendar | trim | length > 0
+      - billet_backup_on_calendar.splitlines() | length == 1
+      - billet_backup_randomized_delay is string
+      - billet_backup_randomized_delay | trim | length > 0
+      - billet_backup_randomized_delay.splitlines() | length == 1
+    fail_msg: >-
+      billet_backup_on_calendar and billet_backup_randomized_delay are each one line,
+      a systemd calendar expression and a time span (for example
+      "*-*-* 02:00:00 UTC" and "2h").
+  when: billet_server_should_run
+
+- name: Ask systemd whether the deployment backup's schedule is a calendar expression
+  ansible.builtin.command:
+    argv:
+      - systemd-analyze
+      - calendar
+      - "{{ billet_backup_on_calendar }}"
+  register: billet_backup_calendar_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: billet_server_should_run
+
+- name: Ask systemd whether the deployment backup's delay is a time span
+  ansible.builtin.command:
+    argv:
+      - systemd-analyze
+      - timespan
+      - "{{ billet_backup_randomized_delay }}"
+  register: billet_backup_delay_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: billet_server_should_run
+
+- name: Refuse a deployment backup schedule systemd does not read
+  ansible.builtin.assert:
+    that:
+      - billet_backup_calendar_check.rc == 0
+      - billet_backup_delay_check.rc == 0
+    fail_msg: >-
+      systemd-analyze does not read billet_backup_on_calendar
+      ({{ billet_backup_on_calendar }}: {{ billet_backup_calendar_check.stderr | default('') | trim }})
+      or billet_backup_randomized_delay
+      ({{ billet_backup_randomized_delay }}: {{ billet_backup_delay_check.stderr | default('') | trim }}).
+  when: billet_server_should_run
+
+- name: Make the deployment backup timer's drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/billet-backup.timer.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when: billet_server_should_run
+
+- name: Install the deployment backup timer's schedule
+  ansible.builtin.template:
+    src: billet-backup.timer.schedule.conf.j2
+    dest: /etc/systemd/system/billet-backup.timer.d/schedule.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: billet_backup_schedule
+  become: true
+  notify: Reload systemd
+  when: billet_server_should_run
+
+# A CHANGED SCHEDULE FIRES NO BACKUP IN THE CONVERGE THAT CHANGED IT. Measured on systemd
+# 255 (2026-12-10): a Persistent timer given a schedule with a slot elapsed since its last
+# trigger runs its service at once, at the daemon-reload that gives it to a running timer
+# or at the start of a stopped one; the reference controller's backup then held the
+# authority lock under the same converge's `billet check`. So the timer is stopped
+# before the reload below reads the new schedule, its stamp is dated now after it, and
+# the enable starts it on the new schedule alone, its first run the next slot.
+#
+# DATED, NOT CLEANED: `systemctl clean --what=state` removes the stamp, but an enabled
+# timer keeps its last trigger in memory across a stop and a reload, and a start reads
+# the stamp only when there is one, so the catch-up fired after a clean all the same.
+# A start that reads a stamp dated now owes nothing. Asked of systemd, not of the files,
+# whether the timer runs, since the timer that would fire is the one systemd loaded.
+#
+# OWED UNTIL IT IS DONE, NOT ONLY IN THE RUN THAT WROTE THE SCHEDULE: a converge that
+# stopped between the schedule and the stamp leaves a schedule newer than the last
+# trigger, and the next converge, whose template changes nothing, dates the stamp then.
+# A stamp dated in the run that wrote the schedule is newer than it, so nothing is owed
+# after; a timer that never ran has no stamp, and is dated once.
+- name: Inspect the deployment backup timer's schedule and its last trigger
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - /etc/systemd/system/billet-backup.timer.d/schedule.conf
+    - /var/lib/systemd/timers/stamp-billet-backup.timer
+  register: billet_backup_schedule_files
+  become: true
+  when: billet_server_should_run
+
+- name: Note whether the deployment backup timer is owed its stamp for a newer schedule
+  ansible.builtin.set_fact:
+    billet_backup_reschedule: >-
+      {{ (billet_backup_schedule.changed | default(false))
+         or (not billet_backup_schedule_files.results[1].stat.exists)
+         or (billet_backup_schedule_files.results[0].stat.exists
+             and billet_backup_schedule_files.results[0].stat.mtime > billet_backup_schedule_files.results[1].stat.mtime) }}
+  when: billet_server_should_run
+
+- name: Ask systemd whether the deployment backup timer runs, before its changed schedule is read
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - --property=ActiveState
+      - --value
+      - billet-backup.timer
+  register: billet_backup_timer_state
+  changed_when: false
+  failed_when: billet_backup_timer_state.rc != 0
+  become: true
+  when:
+    - billet_server_should_run
+    - not ansible_check_mode
+    - billet_backup_reschedule | default(false) | bool
+
+- name: Stop the deployment backup timer before its changed schedule is read
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - stop
+      - billet-backup.timer
+  changed_when: true
+  become: true
+  when:
+    - billet_server_should_run
+    - not ansible_check_mode
+    - billet_backup_reschedule | default(false) | bool
+    - billet_backup_timer_state.stdout | default('') | trim != 'inactive'
+
 - name: Apply deployment backup unit changes
   ansible.builtin.meta: flush_handlers
+
+- name: Make the directory systemd keeps its timers' stamps in
+  ansible.builtin.file:
+    path: /var/lib/systemd/timers
+    state: directory
+  become: true
+  when:
+    - billet_server_should_run
+    - not ansible_check_mode
+    - billet_backup_reschedule | default(false) | bool
+
+- name: Date the deployment backup timer's last trigger now, so its changed schedule catches up on none
+  ansible.builtin.file:
+    path: /var/lib/systemd/timers/stamp-billet-backup.timer
+    state: touch
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  when:
+    - billet_server_should_run
+    - not ansible_check_mode
+    - billet_backup_reschedule | default(false) | bool
+
+# STARTED AT ONCE ON ITS STAMP, so nothing the checks below refuse leaves the timer
+# stopped; the enable below then owns its state.
+- name: Start the deployment backup timer on its dated stamp
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - start
+      - billet-backup.timer
+  changed_when: true
+  become: true
+  when:
+    - billet_server_should_run
+    - billet_backup_timer | bool
+    - not ansible_check_mode
+    - billet_backup_reschedule | default(false) | bool
 
 # ASKED OF SYSTEMD, NOT OF THE FILESYSTEM, because a drop-in is effective
 # wherever systemd's search path found it. check_mode false because the answer
@@ -93,7 +278,8 @@
     - (billet_backup_dropin_files.files | default([])) | length > 0
 
 # THE TIMER, NOT THE SERVICE: the service is a oneshot the timer triggers, and
-# enabling a oneshot directly runs it at every boot and then never again.
+# enabling a oneshot directly runs it at every boot and then never again. A timer
+# stopped above for its changed schedule is started here on it.
 - name: Enable the deployment backup timer
   ansible.builtin.systemd_service:
     name: billet-backup.timer
@@ -131,6 +317,7 @@
   loop:
     - billet-backup.timer
     - billet-backup.service
+    - billet-backup.timer.d/schedule.conf
   become: true
   notify: Reload systemd
   when: not billet_server_should_run

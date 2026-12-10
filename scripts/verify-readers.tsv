@@ -43,6 +43,7 @@ ansible_collections/junioryono/billet/tests/fixtures/guard-prepare/	internal/ops
 ansible_collections/junioryono/billet/tests/fixtures/guard-prepare/dry-run-guard.json	internal/ops/host
 ansible_collections/junioryono/billet/tests/fixtures/guard-status/	internal/ops/host
 ansible_collections/junioryono/billet/tests/fixtures/guard-status/malformed-record.json	internal/ops/host
+ansible_collections/junioryono/billet/tests/fixtures/node-cordon/	internal/ops/fleetops
 ansible_collections/junioryono/billet/tests/fixtures/root-pool-fallback/	internal/thinroot
 ansible_collections/junioryono/billet/tests/gate-binaries.sh	scripts
 ansible_collections/junioryono/billet/tests/node-prepare-check.sh	scripts
@@ -151,3 +152,6 @@ ansible_collections/junioryono/billet/roles/host/templates/guest-disks-dm.rules.
 ansible_collections/junioryono/billet/roles/host/templates/	deploy
 ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2	internal/store/ebss3
 deploy/billet-guest-disks.rules	internal/store/ebss3
+ansible_collections/junioryono/billet/roles/	scripts
+ansible_collections/junioryono/billet/playbooks/	scripts
+deploy/	scripts

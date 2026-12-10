@@ -359,12 +359,18 @@ func installPolicy(dir string, owner, uid, gid uint32) error {
 // installPolicyFor is installPolicy for a launch held to hosts, a list of allowed hosts
 // (policyFor), nil for none.
 func installPolicyFor(dir string, owner, uid, gid uint32, hosts []string) error {
+	return installPolicyIn(dir, func(d string, mode os.FileMode) error { return provedDir(d, owner, mode) }, owner,
+		uid, gid, hosts)
+}
+
+// installPolicyIn is installPolicyFor with the policy directory proved by prove.
+func installPolicyIn(dir string, prove func(string, os.FileMode) error, owner, uid, gid uint32, hosts []string) error {
 	want, keys, err := policyFor(hosts)
 	if err != nil {
 		return err
 	}
 
-	if err := provedDir(dir, owner, 0o755); err != nil {
+	if err := prove(dir, 0o755); err != nil {
 		return fmt.Errorf("guestbrowser: the policy directory: %w", err)
 	}
 

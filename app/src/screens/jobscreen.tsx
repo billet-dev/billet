@@ -7,7 +7,7 @@ import { useId, useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
-import { bytesWords, durationWords, grouped, type JobRecord, refWords, runUrl, when, workflowOf } from "../jobs/words";
+import { bytesWords, durationWords, energySourceWords, grouped, joulesWords, type JobRecord, refWords, runUrl, when, workflowOf } from "../jobs/words";
 import { BackLink, Body, colors, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
@@ -261,9 +261,27 @@ function UsageView({ rec }: { rec: JobRecord }) {
         {measured.cpu ? `${durationWords(Math.round((u.cpu_user_us + u.cpu_system_us) / 1000))} of CPU time` : "not measured"}
       </Field>
       <Field label="Peak memory">{measured.memory ? bytesWords(u.memory_peak_bytes) : "not measured"}</Field>
+      <Field label="Energy">{energyWords(rec)}</Field>
       {recorded("Recorded", when(u.recorded_at))}
     </>
   );
+}
+
+// energyWords is a job's energy as its host measured it and from where, the idle draw beside it
+// where the source splits one off; or, for a bought shape no host measured, the API's estimate,
+// said as one.
+export function energyWords(rec: JobRecord): string {
+  const u = rec.usage;
+  if (u && u.measured?.energy) {
+    const idle = u.energy_source === "rapl" || u.energy_source === "meter" ? `, and ${joulesWords(u.energy_idle_uj)} of the host's idle draw` : "";
+    return `${joulesWords(u.energy_active_uj)} used by the job${idle}, from ${energySourceWords(u.energy_source)}`;
+  }
+  const e = rec.energy_estimate;
+  if (e) {
+    return `about ${joulesWords(e.joules * 1e6)}, estimated rather than measured: ${e.vcpu} vCPUs for ${durationWords(e.duration_seconds * 1000)} at an assumed ${Math.round(e.assumed_utilization * 100)}% CPU`;
+  }
+
+  return "not measured";
 }
 
 function TestsView({ tests }: { tests: JobRecord["tests"] }) {
@@ -297,9 +315,12 @@ function SuiteView({ suite }: { suite: NonNullable<NonNullable<JobRecord["tests"
 
   return (
     <>
-      <Field label={suite.name || "(unnamed suite)"}>
-        {`${suite.tests} tests, ${suite.failures} failed, ${suite.errors} errored, ${suite.skipped} skipped${suite.complete ? "" : " (its cases not all listed)"}`}
-      </Field>
+      <View style={styles.suite}>
+        <Text style={styles.suiteName}>{suite.name || "(unnamed suite)"}</Text>
+        <Text style={styles.suiteCounts}>
+          {`${grouped(suite.tests)} tests, ${grouped(suite.failures)} failed, ${grouped(suite.errors)} errored, ${grouped(suite.skipped)} skipped${suite.complete ? "" : " (its cases not all listed)"}`}
+        </Text>
+      </View>
       {failing.map((c, i) => (
         <Body key={`${i}-${c.name}`}>
           {`${c.status}: ${c.name}${c.duration_ms !== null && c.duration_ms !== undefined ? ` (${caseTime(c.duration_ms)})` : ""}`}
@@ -313,6 +334,24 @@ function SuiteView({ suite }: { suite: NonNullable<NonNullable<JobRecord["tests"
 // durationWords would round to none.
 export function caseTime(ms: number): string {
   return ms >= 0 && ms < 1000 ? `${Math.round(ms)} ms` : durationWords(ms);
+}
+
+// stepRows is each step's start counted from the first step's, and how long until the next step
+// began, both by the guest's clock alone (its marks are Unix seconds there, never billet's). A
+// step whose next began before it, which a clock that moved back could record, says no time.
+export function stepRows(steps: { name: string; at_s: number }[]): { name: string; offset: string; took: string | null }[] {
+  const first = steps[0]?.at_s ?? 0;
+
+  return steps.map((s, i) => {
+    const next = steps[i + 1];
+    const span = next !== undefined ? next.at_s - s.at_s : null;
+
+    return {
+      name: s.name,
+      offset: s.at_s >= first ? `+${durationWords((s.at_s - first) * 1000)}` : "earlier",
+      took: span !== null && span >= 0 ? durationWords(span * 1000) : null,
+    };
+  });
 }
 
 const verdictWords: Record<string, string> = {
@@ -342,9 +381,10 @@ function GuestView({ guest, retiredAt }: { guest: JobRecord["guest"]; retiredAt:
       <Field label="Report">{verdictWords[guest.verdict] ?? guest.verdict}</Field>
       {recorded("Why", guest.why)}
       {recorded("Agent", guest.report?.agent_version)}
-      {steps.map((s, i) => (
-        <Field key={`${i}-${s.name}`} label={`Step at ${s.at_s}s`}>
-          {s.name}
+      {steps.length > 0 ? <Body muted>Each step from when the first began, by its VM's clock, and how long until the next began.</Body> : null}
+      {stepRows(steps).map((r, i) => (
+        <Field key={`${i}-${r.name}`} label={r.offset}>
+          {r.took !== null ? `${r.name} (${r.took})` : r.name}
         </Field>
       ))}
     </>
@@ -358,4 +398,8 @@ const styles = StyleSheet.create({
   fact: { fontSize: 13, color: colors.text2 },
   panel: { gap: space.m },
   hidden: { display: "none" },
+  // A suite's name is a path a 168px label would wrap, so it takes the row's spare width.
+  suite: { flexDirection: "row", flexWrap: "wrap", columnGap: space.m, paddingVertical: space.xs },
+  suiteName: { flexGrow: 1, flexBasis: 280, fontSize: 13, color: colors.text, fontFamily: "monospace" },
+  suiteCounts: { fontSize: 13, color: colors.text2 },
 });

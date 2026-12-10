@@ -97,3 +97,31 @@ func TestAShowSaysWhatItsAgentIsDoingAsItsGuestsWord(t *testing.T) {
 		t.Errorf("a show with no agent names one:\n%s", out.String())
 	}
 }
+
+// A RESUME ITS HOST KEEPS NOT TAKING IS SHOWN WAITING, AND SINCE WHEN (#1687's follow-up), and a
+// workspace whose answer names none shows no such line.
+func TestAWaitingResumeIsShown(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	if err := printWorkspace(&out, apiwire.WorkspaceResponse{ID: "w", Name: "n", State: "resuming",
+		StartWaiting: "its host has not taken it", StartWaitingSince: "2026-12-09T18:00:00Z"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(out.String(), "waiting:") || !strings.Contains(out.String(), "since 2026-12-09T18:00:00Z") ||
+		!strings.Contains(out.String(), "its host has not taken it") {
+		t.Errorf("a waiting resume is shown as %q", out.String())
+	}
+
+	out.Reset()
+
+	if err := printWorkspace(&out, apiwire.WorkspaceResponse{ID: "w", Name: "n", State: "resuming"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(out.String(), "waiting:") {
+		t.Errorf("a resume waiting on nothing is shown as %q", out.String())
+	}
+}

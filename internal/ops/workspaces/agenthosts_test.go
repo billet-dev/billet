@@ -12,6 +12,7 @@ import (
 	"github.com/junioryono/billet/internal/app"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -102,7 +103,8 @@ func TestShowReadsTheAgentsHostsAsTheStartDoes(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	cfgPath, _ := goldenHost(t)
+	cfgPath, stateDir := goldenHost(t)
+	ledgertest.Seed(t, stateDir)
 
 	a, db, closeDB, err := app.OpenOperator(ctx, cfgPath)
 	if err != nil {

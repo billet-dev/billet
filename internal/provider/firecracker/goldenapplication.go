@@ -139,18 +139,26 @@ func (p *Provider) dialBuildReceiver(ctx context.Context, j jail, res resources)
 // GoldenHold asks a golden build's guest where it is (#518): at its hold and claiming what
 // it built, not yet listening there, or unfit for a reason of the hold's closed set; with
 // every token its jail recorded. Anything else is an error, which the caller reads as
-// could-not-tell: a guest a failed capture left paused answers nothing, and so is never
-// captured again here.
+// could-not-tell. A guest its capture paused answers no hold, and is answered held, as its jail
+// records it claiming (#1434), so its capture asked again answers what it published or that it
+// can never be made.
 func (p *Provider) GoldenHold(ctx context.Context, id string) (provider.GoldenHold, error) {
 	// ONE BUDGET FOR THE LEASE'S LOCK AND BOTH ASKS, so the poll's bound is never outrun.
 	ctx, cancel := context.WithTimeout(ctx, 2*claimAttempt)
 	defer cancel()
 
-	var res resources
+	var (
+		res      resources
+		captured bool
+	)
 
 	if err := p.withOwnJail(ctx, id, func(j jail) error {
 		var err error
-		res, err = resourcesOf(j)
+		if res, err = resourcesOf(j); err != nil {
+			return err
+		}
+
+		captured, err = p.pausedCaptured(ctx, j, res)
 
 		return err
 	}); err != nil {
@@ -160,6 +168,19 @@ func (p *Provider) GoldenHold(ctx context.Context, id string) (provider.GoldenHo
 	tokens := make([]provider.PushedToken, 0, len(res.BuildTokens))
 	for _, t := range res.BuildTokens {
 		tokens = append(tokens, provider.PushedToken{Fingerprint: t.Fingerprint, ExpiresAt: t.ExpiresAt})
+	}
+
+	// A GUEST ITS CAPTURE PAUSED (#1434) answers no hold, and was held claiming what its jail
+	// records when it was captured: answered so, so the capture asked again is reached, which
+	// answers what it published (replayCapture) or that it can never be made, rather than a poll
+	// that never reaches it.
+	if captured {
+		hold := provider.GoldenHold{State: provider.HoldHeld, TokenHeld: res.BuildTokenHeld, Tokens: tokens}
+		if res.Application != nil {
+			hold.Commit, hold.Digest = res.Application.Commit, res.Application.Digest
+		}
+
+		return hold, nil
 	}
 
 	hold, err := p.askClaim(ctx, id)
@@ -179,6 +200,7 @@ func (p *Provider) askClaim(ctx context.Context, id string) (provider.GoldenHold
 	var (
 		commit, digest string
 		claimed        bool
+		output         []byte
 		err            error
 	)
 
@@ -192,7 +214,7 @@ func (p *Provider) askClaim(ctx context.Context, id string) (provider.GoldenHold
 			}
 
 			var err error
-			commit, digest, claimed, err = guesthold.AskClaim(rw)
+			commit, digest, claimed, output, err = guesthold.AskClaimOrOutput(rw)
 
 			return err
 		})
@@ -214,7 +236,7 @@ func (p *Provider) askClaim(ctx context.Context, id string) (provider.GoldenHold
 	case errors.Is(err, provider.ErrNoGuestListener):
 		return provider.GoldenHold{State: provider.HoldNotYet}, nil
 	case errors.Is(err, guesthold.ErrUnfit) && refused:
-		return provider.GoldenHold{State: provider.HoldUnfit, Reason: refusal.Reason}, nil
+		return provider.GoldenHold{State: provider.HoldUnfit, Reason: refusal.Reason, Output: output}, nil
 	default:
 		return provider.GoldenHold{}, fmt.Errorf("firecracker: ask %s's hold: %w", id, err)
 	}

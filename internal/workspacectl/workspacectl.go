@@ -476,13 +476,12 @@ func configuredHome(h *config.HomesConfig) string {
 const ResumeWire = max(nodeapi.VersionHomes, nodeapi.VersionWorkspaceClone)
 
 // buildWithinRefusals refuses a build's egress that names a network every workspace is refused
-// (#1320): a build's tap is a bridge guest's, which neither the deny list nor a workspace's
-// refusal of the host's networks reaches. At every level a prefix the deny list overlaps is
-// refused, since a limited ceiling's list may allow a network the deny list carves a host out
-// of. Under a full ceiling, which has no list to hold an entry to, so is a prefix an internal
-// range overlaps; under a limited one an internal prefix is its operator's list's to allow. A
-// name resolves on the node, beyond what this sees, and a build's own refusals are #1454's.
-func buildWithinRefusals(egress []string, configured workspace.Network, deny []string) error {
+// (#1320), so a declaration hears at its admission and its launch what its node would refuse it at
+// every connect (#1454): at every level a prefix the deny list or an internal range overlaps, since
+// a limited ceiling's list may allow a network either carves out of. A name resolves on the node,
+// beyond what this sees, and so do the networks its host is on; the node refuses what it resolves
+// into.
+func buildWithinRefusals(egress []string, deny []string) error {
 	denied := make([]netip.Prefix, 0, len(deny))
 
 	for _, raw := range deny {
@@ -494,13 +493,9 @@ func buildWithinRefusals(egress []string, configured workspace.Network, deny []s
 		denied = append(denied, p)
 	}
 
-	refused := denied
-
-	if configured.Level.Effective() == config.EgressFull {
-		var err error
-		if refused, err = workspacenet.RefusedRanges(nil, denied); err != nil {
-			return err
-		}
+	refused, err := workspacenet.RefusedRanges(nil, denied)
+	if err != nil {
+		return err
 	}
 
 	for _, raw := range egress {
@@ -1568,13 +1563,13 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 			goldenspec.Path, err)
 	}
 
-	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, configured,
-		len(deniedOf(cfg)) > 0); err != nil {
+	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, spec.Build.Level,
+		spec.Build.PackageManagers, configured); err != nil {
 		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's build.egress: %w", alloc.ErrWorkspaceRefused,
 			req.Scope, err)
 	}
 
-	if err := buildWithinRefusals(spec.Build.Egress, configured, deniedOf(cfg)); err != nil {
+	if err := buildWithinRefusals(spec.Build.Egress, deniedOf(cfg)); err != nil {
 		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's build.egress: %w", alloc.ErrWorkspaceRefused,
 			req.Scope, err)
 	}

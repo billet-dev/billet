@@ -100,14 +100,14 @@ func (n Network) Within(ceiling Network) error {
 // whose hosts must be covered as a listed host is, unless ceiling is full, which covers every
 // one, or adds the package managers' hosts and they hold each of the registry's
 // (config.RegistryCoveredByPackageHosts), which the operator allowed already. A refusal names
-// the registry and the host.
-//
-// THE PACKAGE MANAGERS' COVER IS NOT A BUILD'S WHERE THE OPERATOR DENIES ANY NETWORK (denied):
-// a workspace given those hosts is refused the deny list in its own namespace, and a build's
-// guest is on its node's bridge, where it is not (#1454), so there its registries are held to
-// the list the operator writes, as every name a build lists is.
-func BuildWithin(egress []string, registries []config.Registry, ceiling Network, denied bool) error {
-	if err := (Network{Allow: slices.Clone(egress)}).Within(ceiling); err != nil {
+// the registry and the host. The deny list is its node's to refuse a build, as a workspace's is
+// (#1454), so it changes nothing here. The build's own level and package managers' hosts
+// (#1454) are held to the ceiling as a workspace's are (Within): a full build only under a full
+// ceiling, and the package managers' hosts only where it adds them.
+func BuildWithin(egress []string, registries []config.Registry, level config.EgressLevel, packages bool,
+	ceiling Network,
+) error {
+	if err := (Network{Allow: slices.Clone(egress), Level: level, PackageManagers: packages}).Within(ceiling); err != nil {
 		return err
 	}
 
@@ -128,7 +128,7 @@ func BuildWithin(egress []string, registries []config.Registry, ceiling Network,
 		}
 	}
 
-	packages := ceiling.PackageManagers && ceiling.Level.Effective() == config.EgressLimited && !denied
+	covered := ceiling.PackageManagers && ceiling.Level.Effective() == config.EgressLimited
 
 	var parsed []config.EgressEntry
 
@@ -149,7 +149,7 @@ func BuildWithin(egress []string, registries []config.Registry, ceiling Network,
 			return fmt.Errorf("build.registries names %q, which billet holds no hosts of", r)
 		}
 
-		if packages && config.RegistryCoveredByPackageHosts(r) {
+		if covered && config.RegistryCoveredByPackageHosts(r) {
 			continue
 		}
 
@@ -164,13 +164,8 @@ func BuildWithin(egress []string, registries []config.Registry, ceiling Network,
 			}
 
 			hint := "allow it"
-
-			switch {
-			case config.RegistryCoveredByPackageHosts(r) && !denied:
+			if config.RegistryCoveredByPackageHosts(r) {
 				hint += ", or turn on its package_managers"
-			case config.RegistryCoveredByPackageHosts(r) && ceiling.PackageManagers:
-				hint += " (its package_managers covers no build's registry while its deny list names a network, " +
-					"which a build's guest is not refused, #1454)"
 			}
 
 			return fmt.Errorf("build.registries' %s reaches %s, which server.workspaces.network.egress does not: %s",

@@ -33,6 +33,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The role holds each OSD's memory at a number the inventory states, never cephadm's autotune (#756).**
 - **The role links Firecracker only once billet says no suspension on the node would be stranded (#514).**
 - **The role keeps LVM's scans off the RBD and NBD devices the host maps (#922).**
+- **With `billet_lvm_devices_file`, LVM's own scans read the host's PVs alone, through `billet.devices`, built before it is named, never `system.devices`, and never with `use_devicesfile=0` (#1760).**
 - **The role never bootstraps a new Ceph cluster on a host whose drives hold a cluster's OSDs, or whose drives it could not read (#1574).**
 - **The role starts a restored cluster by its daemons, after catching its monitor's store up from the OSDs, and runs a node host's backup only when asked (#1574).**
 - **A converge restarts services, so never drive one from a runner billet manages.**
@@ -40,6 +41,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The ordinary node restart is requested, never awaited.**
 - **A node is drained for a configuration change only when billet says the node reads it (`billet node config-change`, #183).**
 - **Every node stop the role performs is proved by the node's ending, and every node start is admitted.**
+- **An operation that drains a node cordons it on its controller first, and lifts only the cordon it took (#1673).**
 - **The role's variables that must be supplied, never guessed.**
 - **The role gives a node's root pool only a drive billet calls blank, by its by-id path, and never takes a pool away under its volumes (#707).**
 - **The role runs the site's registry mirrors on every Firecracker host, and names them in the node's configuration (#543).**

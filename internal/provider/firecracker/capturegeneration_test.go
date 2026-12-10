@@ -120,13 +120,14 @@ func TestABuilderWhoseCaptureGenerationWouldNotGoIsKept(t *testing.T) {
 // OWN, AND KEEPS THEM ALL IN ITS RECORD (#1267): a half-made snapshot is never carried into
 // the golden its retry publishes, and the record still names the earlier one, so a create
 // that lands after the retry's look (which the fake does not stage) is the teardown's to
-// remove. (The fake's hold answers while its guest is paused, as a real one does not; this
-// is the retry that reaches the capture's record.)
+// remove. (The fake's first attempt fails after its pause, and its VMM is then set running by
+// hand, standing in for an attempt that recorded its generation and never paused its guest; one its
+// capture left paused with nothing published is never captured again, #1434.)
 func TestACaptureTriedAgainSettlesTheGenerationsBeforeIt(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	h.launchGolden(t)
+	_, vmm := h.launchGolden(t)
 
 	const first, second = "g20261202092212", "g20261202092310"
 
@@ -141,6 +142,10 @@ func TestACaptureTriedAgainSettlesTheGenerationsBeforeIt(t *testing.T) {
 	h.disk.mu.Lock()
 	h.disk.snapshotLost, h.disk.nextGeneration = false, second
 	h.disk.mu.Unlock()
+
+	vmm.mu.Lock()
+	vmm.state = stateRunning
+	vmm.mu.Unlock()
 
 	if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); err != nil {
 		t.Fatalf("Capture tried again: %v", err)

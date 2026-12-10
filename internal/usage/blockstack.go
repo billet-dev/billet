@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/junioryono/billet/internal/loopdev"
 )
 
 // A cgroup's io.stat charges a write once at every block device it passes through:
@@ -232,21 +234,50 @@ func (r Reader) below(dev string) ([]string, error) {
 // is, or the device of the filesystem it is on; "" for a file on a tmpfs or a
 // ramfs, below which nothing is charged.
 //
+// A LOOP OVER A BLOCK DEVICE IS NAMED BY THE KERNEL'S DEVICE NUMBER for its backing
+// (LOOP_GET_STATUS64's lo_rdevice), never its path: backing_file is printed relative
+// to whoever reads it, so a loop a node process attached reads `/dm-<n>` once that
+// process's mount namespace ended, which names nothing here (#1719, #1837). Only a
+// loop over a regular file is followed by its path. The status is read on the loop
+// opened read-only, which raises no change event; a loop the kernel is tearing down
+// refuses the open and is read as detached, as one whose backing_file has gone is,
+// and should the sampler's close be the last of a loop asked to let go, the teardown
+// runs at it rather than at the other opener's.
+//
 // ONLY A DIRECT-IO LOOP: a buffered one's writes sit dirty in its backing file's
 // page cache, charged to the job's memory too, so file_dirty would count them a
 // second time beside the loop's own line until the backing is written back, and
 // the job's maximum would keep that. The kernel falls back to buffered IO when the
 // backing's block size does not fit, and loop/dio says which it did.
 func (r Reader) loop(dev, entry, path string) (string, error) {
-	if !strings.HasPrefix(path, "/") || strings.HasSuffix(path, " (deleted)") {
-		return "", fmt.Errorf("usage: loop %s's backing file %q cannot be followed", dev, path)
-	}
 	dio, err := r.readAt(filepath.Join(entry, "loop", "dio"))
 	if err != nil {
 		return "", fmt.Errorf("usage: loop %s's dio: %w", dev, err)
 	}
 	if strings.TrimSuffix(dio, "\n") != "1" {
 		return "", fmt.Errorf("usage: loop %s is not direct-io, so its writes are dirty in its backing's cache too", dev)
+	}
+	status := r.LoopStatus
+	if status == nil {
+		status = func(loop string) (string, bool, error) { return loopdev.Backing(r.path("/dev/" + loop)) }
+	}
+	rdev, bound, err := status(filepath.Base(entry))
+	switch {
+	case errors.Is(err, loopdev.ErrSettling):
+		return "", fmt.Errorf("%w: %s, being torn down", errLoopDetached, dev)
+	case err != nil:
+		return "", fmt.Errorf("usage: loop %s's status: %w", dev, err)
+	case !bound:
+		return "", fmt.Errorf("%w: %s", errLoopDetached, dev)
+	case rdev != loopdev.NoBacking:
+		if !majMin(rdev) {
+			return "", fmt.Errorf("usage: loop %s's backing device reads %q, not MAJ:MIN", dev, rdev)
+		}
+
+		return rdev, nil
+	}
+	if !strings.HasPrefix(path, "/") || strings.HasSuffix(path, " (deleted)") {
+		return "", fmt.Errorf("usage: loop %s's backing file %q cannot be followed", dev, path)
 	}
 	resolve := r.LoopBacking
 	if resolve == nil {

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/goldenspec"
@@ -154,15 +155,17 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 		return workspace.Golden{}, workspace.Compute{}, err
 	}
 
-	// THE OLDEST WIRE ITS BUILD IS PLACED AT: an application's, and one naming registries a host
-	// that reaches them (#1513), which an older one would refuse unread.
+	// THE OLDEST WIRE ITS BUILD IS PLACED AT: an application's on a host that refuses it what a
+	// workspace is (#1454), which also reads its registries (#1513) and starts its stack (#518).
 	var minWire int64
 
-	switch {
-	case application != nil && len(application.Build.Registries) > 0:
-		minWire = RegistriesGoldenWireVersion
-	case application != nil:
-		minWire = ApplicationGoldenWireVersion
+	if application != nil {
+		minWire = max(RefusedGoldenWireVersion, RegistriesGoldenWireVersion, ApplicationGoldenWireVersion)
+	}
+
+	// AND ONE NAMING ITS BUILD'S OWN LEVEL OR PACKAGE MANAGERS' HOSTS ON A HOST THAT READS THEM (#1454).
+	if application != nil && application.Build.NamesLevel() {
+		minWire = max(minWire, LevelGoldenWireVersion)
 	}
 
 	var network string
@@ -491,6 +494,64 @@ func (a *Allocator) MarkGoldenShared(ctx context.Context, id string) error {
 // whose evidence was refused. Its builder is stopped and released on its own proof.
 func (a *Allocator) FailGolden(ctx context.Context, id string, from workspace.GoldenState, detail string) error {
 	return a.setGolden(ctx, id, from, workspace.GoldenFailed, boundDetail(detail))
+}
+
+// maxGoldenBuildOutput bounds what a golden keeps of what its unfit build said, as the ledger's
+// check holds it (migration 140).
+const maxGoldenBuildOutput = 8 << 10
+
+// FailGoldenWithOutput is FailGolden for a build unfit at its hold that said what it said,
+// keeping output beside the failure in the same transaction: the first kept, never replaced. It is
+// the build's guest's word, already made text and scrubbed by its caller, kept to its last
+// maxGoldenBuildOutput bytes, and nothing reads it but whoever is shown the golden's failure.
+func (a *Allocator) FailGoldenWithOutput(ctx context.Context, id string, from workspace.GoldenState, detail,
+	output string,
+) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		if err := setGoldenTx(ctx, q, a, id, from, workspace.GoldenFailed, boundDetail(detail)); err != nil {
+			return err
+		}
+
+		if output == "" {
+			return nil
+		}
+
+		for len(output) > maxGoldenBuildOutput {
+			_, size := utf8.DecodeRuneInString(output)
+			output = output[size:]
+		}
+
+		if err := q.InsertGoldenBuildOutput(ctx, ledgerdb.InsertGoldenBuildOutputParams{
+			GoldenID: id, Output: output, RecordedAt: ts(a.now()),
+		}); err != nil {
+			return fmt.Errorf("alloc: keep what golden %s's build said: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
+// GoldenBuildOutput is what a golden's unfit build said and when it was kept, nothing for a
+// golden that kept none.
+func (a *Allocator) GoldenBuildOutput(ctx context.Context, id string) (string, string, error) {
+	var output, recordedAt string
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).GetGoldenBuildOutput(ctx, id)
+		if err != nil {
+			return fmt.Errorf("alloc: read what golden %s's build said: %w", id, err)
+		}
+
+		if len(rows) > 0 {
+			output, recordedAt = rows[0].Output, rows[0].RecordedAt
+		}
+
+		return nil
+	})
+
+	return output, recordedAt, err
 }
 
 // RetireGolden stops new workspaces from starting from a golden. It removes nothing:

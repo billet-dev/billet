@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +206,49 @@ func TestOnlyTheOwnersOwnHandConfirmsASchedule(t *testing.T) {
 			if after.Paused() != tc.refused || (after.PermissionMode == schedule.PermissionBypass) == tc.refused {
 				t.Errorf("the schedule is paused %t in %s, want it changed only by the owner's own hand", after.Paused(),
 					after.PermissionMode)
+			}
+		})
+	}
+}
+
+// A RECOVERY BY ANOTHER CLIENT THAN THE OWNER'S OWN HAND ACKNOWLEDGES WHAT IT GIVES UP (#1770): a
+// token minted to another client (a connector holding one for the API beside its MCP one) is refused
+// without acknowledge_loss before anything is asked, and recorded with it; billet's command line's
+// token and a session recover without it, as billet ws and the app do.
+func TestARecoveryByAnotherClientAcknowledgesItsLoss(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		as      func(*testing.T) *webauth.Grant
+		body    string
+		refused bool
+	}{
+		"another client's token, unacknowledged":       {as: anotherClient, refused: true},
+		"another client's token, acknowledged falsely": {as: anotherClient, body: `{"acknowledge_loss":false}`, refused: true},
+		"another client's token, acknowledged":         {as: anotherClient, body: `{"acknowledge_loss":true}`},
+		"billet's command line's token":                {as: billetCLI},
+		"a session":                                    {as: theOwner},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ws := backend()
+
+			code, body := send(t, workspacesAPI(t, ws), tc.as(t), http.MethodPost, "/api/v1/workspaces/{id}/recover",
+				"/api/v1/workspaces/"+wsID(1)+"/recover", tc.body)
+
+			ws.mu.Lock()
+			asked := slices.Clone(ws.requests)
+			ws.mu.Unlock()
+
+			switch {
+			case tc.refused && (code != http.StatusBadRequest || len(asked) != 0 ||
+				!strings.Contains(string(body), "acknowledge_loss")):
+				t.Errorf("answered %d %s after asking %q, want 400 naming acknowledge_loss and nothing asked", code,
+					body, asked)
+			case !tc.refused && (code != http.StatusAccepted || len(asked) != 1 ||
+				!strings.HasPrefix(asked[0], "recover ")):
+				t.Errorf("answered %d %s after asking %q, want 202 and the recovery asked", code, body, asked)
 			}
 		})
 	}

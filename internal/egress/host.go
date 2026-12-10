@@ -47,6 +47,11 @@ const (
 	// a guest. A billet rolled back below it cannot read the file, so the guest is lost and closed,
 	// never read as a list that adds GitHub's endpoints, nor as open.
 	hostsSchema = 4
+	// refusingSchema is a bridge guest refused what a workspace is (#1454, Policy.Refusing): an
+	// application's golden build, its deny list with it, written only for such a guest. A billet
+	// rolled back below it cannot read the file, so the guest is lost and closed, never read as a
+	// list that reaches the host's networks.
+	refusingSchema = 5
 	// maxRecordBytes bounds reading a file this package writes.
 	maxRecordBytes = 1 << 20
 	recordSuffix   = ".json"
@@ -496,11 +501,11 @@ func (h *Host) networks() (hostNets, error) {
 	return hostNets{addrs: addrs, routes: routes, own: h.own.prefixes()}, nil
 }
 
-// networksFor reads what a guest of kind needs of the host's networks: a workspace's refusal needs
-// its routes too, and a bridge guest only its addresses, so a route this node cannot read stops
-// no bridge guest.
-func (h *Host) networksFor(kind Kind) (hostNets, error) {
-	if kind == Routed {
+// networksFor reads what a guest of kind needs of the host's networks: a refusal (a workspace's, or a
+// refusing bridge guest's, #1454) needs its routes too, and any other bridge guest only its
+// addresses, so a route this node cannot read stops no other bridge guest.
+func (h *Host) networksFor(kind Kind, refusing bool) (hostNets, error) {
+	if kind == Routed || refusing {
 		return h.networks()
 	}
 
@@ -1427,10 +1432,10 @@ func (h *Host) verify(ctx context.Context) {
 	}
 
 	for _, a := range guests {
-		// ONLY A LISTED ROUTED GUEST NEEDS THE ROUTES: an open routed guest's rules (a browser
-		// session an older node started) are its DNS alone.
+		// ONLY A REFUSED GUEST NEEDS THE ROUTES, a listed workspace or a refusing bridge guest (#1454):
+		// an open routed guest's rules (a browser session an older node started) are its DNS alone.
 		netsErr := addrsErr
-		if a.listed && a.Kind == Routed && netsErr == nil {
+		if a.refusing() && netsErr == nil {
 			netsErr = routesErr
 		}
 
@@ -1495,7 +1500,7 @@ func (h *Host) verify(ctx context.Context) {
 			// written and not proved gone are left as they are, as when no table could be read, and one
 			// this process closed has its drop written again here, since its rules were never written.
 			if a.listed && (a.applied == "" || held.enforcement(a.installed) == proofGone ||
-				(a.Kind == Routed && !refusesEach(a.installed.own, local.own))) {
+				(a.refusing() && !refusesEach(a.installed.own, local.own))) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
 			}
 		case held.enforcement(judged()) == proofGone:
@@ -1503,7 +1508,7 @@ func (h *Host) verify(ctx context.Context) {
 		case held.enforcement(judged()) == proofUnknown:
 			// WHAT ITS TABLES COULD NOT SAY IS NOT WRITTEN OVER, nor its networks rewritten from it.
 			h.unproved(ctx, a, err)
-		case a.listed && a.Kind == Routed && a.binding(local).derived() != a.applied:
+		case a.refusing() && a.binding(local).derived() != a.applied:
 			// THE HOST'S NETWORKS OR ITS OWN ADDRESSES CHANGED since a workspace's rules were written,
 			// those rules proved in force as written, or nft could not say they were: written again, so
 			// a network it joined or an address it learned is refused, and never inside a public range.
@@ -1575,7 +1580,7 @@ func (h *Host) unproved(ctx context.Context, a *attached, why error) {
 		h.closeLost(ctx, a)
 	case (a.closedByUs || a.closing) && a.listed:
 		h.closeLive(ctx, a, why, false)
-	case a.listed && a.Kind == Routed && !refusesEach(a.installed.own, h.own.prefixes()):
+	case a.refusing() && !refusesEach(a.installed.own, h.own.prefixes()):
 		// A WORKSPACE WHOSE RULES DO NOT REFUSE AN OWN ADDRESS THIS NODE HOLDS (#1510): its own address is
 		// known, needing nothing read, and what it was written from is not enough.
 		h.closeLive(ctx, a, errors.Join(why, errOwnAddressUnrefused), false)
@@ -1620,7 +1625,7 @@ func (a *attached) binding(local hostNets) binding {
 		local: local.addrs, public: a.policy.IsPublic(), tcpOnly: a.policy.IsHosts(),
 	}
 
-	if a.Kind == Routed && b.listed {
+	if a.refusing() {
 		b.refuse, b.err = workspacenet.RefusedRanges(local.onLink(), a.policy.Deny())
 		if b.err == nil && len(b.refuse) == 0 {
 			b.err = errors.New("egress: a workspace's refusal came to nothing")
@@ -1634,6 +1639,12 @@ func (a *attached) binding(local hostNets) binding {
 	}
 
 	return b
+}
+
+// refusing says the guest's rules refuse what a workspace's do whatever its list: a listed
+// workspace's always, and a listed bridge guest's whose policy asks (#1454, Policy.Refusing).
+func (a *attached) refusing() bool {
+	return a.listed && (a.Kind == Routed || a.policy.Refuses())
 }
 
 // ownInStorage says whether any storage network holds one of the node's own addresses.
@@ -1671,12 +1682,12 @@ func (b binding) derived() string {
 }
 
 // install writes a guest's rules from b, and remembers what of them the host's networks decided
-// and the networks it read. A PUBLIC GUEST AND A DENY LIST ARE A WORKSPACE'S ALONE, on every path
-// that writes one, an adoption's among them.
+// and the networks it read. A PUBLIC GUEST AND A DENY LIST ARE A WORKSPACE'S OR A REFUSING BUILD'S ALONE
+// (#1454), on every path that writes one, an adoption's among them.
 func (h *Host) install(ctx context.Context, a *attached, b binding) error {
-	if b.public && b.kind != Routed {
-		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress is every public destination",
-			b.key, b.kind)
+	if b.public && b.kind != Routed && !a.policy.Refuses() {
+		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress, or a refused build's, is every "+
+			"public destination", b.key, b.kind)
 	}
 
 	if b.tcpOnly && b.kind != Routed {
@@ -1684,8 +1695,9 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 			b.kind)
 	}
 
-	if len(a.policy.Deny()) > 0 && b.kind != Routed {
-		return fmt.Errorf("egress: %s is a %s guest, and a deny list is a workspace's", b.key, b.kind)
+	if len(a.policy.Deny()) > 0 && b.kind != Routed && !a.policy.Refuses() {
+		return fmt.Errorf("egress: %s is a %s guest, and a deny list is a workspace's or a refused build's", b.key,
+			b.kind)
 	}
 
 	if b.err != nil {
@@ -2042,9 +2054,9 @@ func (h *Host) Ending() []string {
 	return keys
 }
 
-// rewrite writes a running public guest's rules again from the host's networks as they are
-// now. A failure leaves the rules it had, which keep out the networks they were written for,
-// and is tried again at the next sweep.
+// rewrite writes a running refused guest's rules (a workspace's, or a refusing build's,
+// #1454) again from the host's networks as they are now. A failure leaves the rules it had,
+// which keep out the networks they were written for, and is tried again at the next sweep.
 func (h *Host) rewrite(ctx context.Context, a *attached, local hostNets) {
 	installed := a.installed
 
@@ -2057,13 +2069,13 @@ func (h *Host) rewrite(ctx context.Context, a *attached, local hostNets) {
 			return
 		}
 
-		h.log.Error("this host's networks changed, and a public guest's rules could not be written again for "+
+		h.log.Error("this host's networks changed, and a refused guest's rules could not be written again for "+
 			"them; this is tried again at the next sweep", "guest", a.Key, "error", err)
 
 		return
 	}
 
-	h.log.Info("this host's networks changed, and a public guest's rules were written again for them",
+	h.log.Info("this host's networks changed, and a refused guest's rules were written again for them",
 		"guest", a.Key)
 }
 
@@ -2137,7 +2149,7 @@ func policyOf(file attachmentFile) (*Policy, error) {
 		p, err = Compile(file.Allow)
 	}
 
-	if err == nil && len(file.Deny) > 0 {
+	if err == nil && (len(file.Deny) > 0 || file.Refuses) {
 		deny := make([]netip.Prefix, 0, len(file.Deny))
 
 		for _, raw := range file.Deny {
@@ -2149,7 +2161,11 @@ func policyOf(file attachmentFile) (*Policy, error) {
 			deny = append(deny, pr)
 		}
 
-		p, err = p.WithDeny(deny)
+		if file.Refuses {
+			p, err = p.Refusing(deny)
+		} else {
+			p, err = p.WithDeny(deny)
+		}
 	}
 
 	if err != nil || len(file.Storage) == 0 {
@@ -2882,13 +2898,16 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 
 	// A LIST NEEDS THEM, or a guest on the other bridge loses the node's caches; an
 	// open guest's chain judges nothing and never reads them. A PUBLIC GUEST IS A
-	// WORKSPACE'S ALONE: a tier's bridge guest has no rules keeping it from the internal
-	// ranges but the role's guard, which every public range would be read past.
+	// WORKSPACE'S OR A REFUSING BUILD'S ALONE (#1454): a tier's bridge guest has no rules
+	// keeping it from the internal ranges but the role's guard, which every public range would
+	// be read past.
 	var local hostNets
 
-	if p.IsPublic() && a.Kind != Routed {
-		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress is every public destination",
-			a.Key, a.Kind)
+	// A REFUSED BUILD'S AS WELL (#1454), whose bridge chain refuses what a workspace's does ahead of
+	// every public range.
+	if p.IsPublic() && a.Kind != Routed && !p.Refuses() {
+		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress, or a refused build's, is every "+
+			"public destination", a.Key, a.Kind)
 	}
 
 	if p.IsHosts() && a.Kind != Routed {
@@ -2896,8 +2915,9 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 			a.Kind)
 	}
 
-	if len(p.Deny()) > 0 && a.Kind != Routed {
-		return fmt.Errorf("egress: %s is a %s guest, and a deny list is a workspace's", a.Key, a.Kind)
+	if len(p.Deny()) > 0 && a.Kind != Routed && !p.Refuses() {
+		return fmt.Errorf("egress: %s is a %s guest, and a deny list is a workspace's or a refused build's", a.Key,
+			a.Kind)
 	}
 
 	if err := h.ownGate(a.Kind, p, reserved != 0); err != nil {
@@ -2907,11 +2927,11 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 	// A WORKSPACE'S RANGES ARE MADE BEFORE ANYTHING IS INSTALLED: ones that cannot be are
 	// could-not-tell, and refuse the attach rather than leave its LAN or deny list unrefused.
 	if p.Listed() {
-		if local, err = h.networksFor(a.Kind); err != nil {
+		if local, err = h.networksFor(a.Kind, p.Refuses()); err != nil {
 			return err
 		}
 
-		if a.Kind == Routed {
+		if a.Kind == Routed || p.Refuses() {
 			if _, err := workspacenet.RefusedRanges(local.onLink(), p.Deny()); err != nil {
 				return err
 			}
@@ -3040,7 +3060,7 @@ func (h *Host) reopenName(ctx context.Context, key, iface string) {
 // (#1512): a full workspace, or an open routed guest (a browser session an older node started), would
 // be restored refusing none of the addresses the record held; it is closed instead.
 func (h *Host) ownGate(kind Kind, p *Policy, restoring bool) error {
-	if kind != Routed || !h.own.Configured() {
+	if (kind != Routed && !p.Refuses()) || !h.own.Configured() {
 		return nil
 	}
 
@@ -4427,7 +4447,7 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 	var local hostNets
 
 	if file.Listed {
-		if local, err = h.networksFor(attachment.Kind); err != nil {
+		if local, err = h.networksFor(attachment.Kind, p.Refuses()); err != nil {
 			return fail("read the host's addresses for", err)
 		}
 	}
@@ -4593,6 +4613,9 @@ type attachmentFile struct {
 	// Hosts is a browser session's list of allowed hosts (#1031): Allow is exact names, compiled
 	// without GitHub's runner endpoints. Schema 4 alone, written for such a guest only.
 	Hosts bool `json:"hosts,omitempty"`
+	// Refuses is a listed bridge guest refused what a workspace is (#1454, Policy.Refusing), Deny its
+	// deny list. Schema 5 alone, written for such a guest only.
+	Refuses bool `json:"refuses,omitempty"`
 }
 
 // attachment is what the file says the guest was attached as. A gateway or an
@@ -4628,7 +4651,7 @@ func (h *Host) writeFile(a Attachment, p *Policy, mark uint32) error {
 	file := attachmentFile{
 		Schema: recordSchema, Key: a.Key, Interface: a.Interface, Kind: a.Kind, Network: a.Network,
 		Listed: p.Listed(), Allow: p.allow, Storage: prefixStrings(p.Storage()), Mark: mark, Public: p.IsPublic(),
-		Deny: prefixStrings(p.Deny()), Hosts: p.IsHosts(),
+		Deny: prefixStrings(p.Deny()), Hosts: p.IsHosts(), Refuses: p.Refuses(),
 	}
 
 	if len(file.Deny) == 0 {
@@ -4650,6 +4673,8 @@ func (h *Host) writeFile(a Attachment, p *Policy, mark uint32) error {
 	switch {
 	case file.Hosts:
 		file.Schema = hostsSchema
+	case file.Refuses:
+		file.Schema = refusingSchema
 	case file.Public || len(file.Deny) > 0:
 		file.Schema = publicSchema
 	case file.Gateway == "" && file.Upstream == "":
@@ -4717,7 +4742,7 @@ func parseRecord(data []byte, key string) (attachmentFile, error) {
 	// only its: public on another schema, or schema 3 without it, is a file this cannot read
 	// as it says.
 	if (file.Schema != recordSchema && file.Schema != 1 && file.Schema != publicSchema &&
-		file.Schema != hostsSchema) || file.Key != key {
+		file.Schema != hostsSchema && file.Schema != refusingSchema) || file.Key != key {
 		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is schema %d for %q", key, file.Schema,
 			file.Key)
 	}
@@ -4745,7 +4770,19 @@ func parseRecord(data []byte, key string) (attachmentFile, error) {
 			file.Hosts)
 	}
 
-	if !file.Hosts && (file.Schema == publicSchema) != (file.Public || len(file.Deny) > 0) {
+	// SCHEMA 5 IS A REFUSING BRIDGE GUEST'S, and only its (#1454): a listed bridge port, a list or public
+	// (a full build), never a session's hosts, whose deny list goes with it there.
+	if (file.Schema == refusingSchema) != file.Refuses {
+		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is schema %d, refuses %t", key,
+			file.Schema, file.Refuses)
+	}
+
+	if file.Refuses && (!file.Listed || file.Kind != BridgePort || file.Hosts) {
+		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s refuses as a workspace is and is not a "+
+			"listed bridge guest's list", key)
+	}
+
+	if !file.Hosts && !file.Refuses && (file.Schema == publicSchema) != (file.Public || len(file.Deny) > 0) {
 		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is schema %d, public %t, with %d "+
 			"denied networks", key, file.Schema, file.Public, len(file.Deny))
 	}
@@ -4756,12 +4793,12 @@ func parseRecord(data []byte, key string) (attachmentFile, error) {
 			"a listed routed guest's list of 1 to %d hosts with no storage network", key, MaxHosts)
 	}
 
-	if len(file.Deny) > 0 && (!file.Listed || file.Kind != Routed || len(file.Deny) > MaxDeny) {
+	if len(file.Deny) > 0 && (!file.Listed || (file.Kind != Routed && !file.Refuses) || len(file.Deny) > MaxDeny) {
 		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s names a deny list and is not a listed "+
 			"workspace's, or names more than %d", key, MaxDeny)
 	}
 
-	if file.Public && (!file.Listed || len(file.Allow) > 0 || file.Kind != Routed) {
+	if file.Public && (!file.Listed || len(file.Allow) > 0 || (file.Kind != Routed && !file.Refuses)) {
 		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is public and names a list, is not "+
 			"listed, or is not a workspace's", key)
 	}

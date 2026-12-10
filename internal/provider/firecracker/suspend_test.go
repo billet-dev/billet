@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -180,6 +181,16 @@ type mountsInVMM struct {
 	mounted bool
 	dir     string
 	before  []string
+	// unproved names each call whose proof of the VMM's identity accepted a process that is not
+	// the jail's VMM: this test process, whose command line names no jail (#1687).
+	unproved []string
+}
+
+// proves records, for call, whether is refuses this test process, which no jail's VMM is.
+func (m *mountsInVMM) proves(call string, is vmmIdentity) {
+	if is == nil || is(os.Getpid()) == nil {
+		m.unproved = append(m.unproved, call)
+	}
 }
 
 // entries names what dir holds.
@@ -213,9 +224,11 @@ func (m *mountsInVMM) leave() {
 	m.mounted = false
 }
 
-func (m *mountsInVMM) mount(pid int, device, target string, uid, gid int) error {
+func (m *mountsInVMM) mount(pid int, is vmmIdentity, device, target string, uid, gid int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.proves("mount", is)
 
 	m.calls = append(m.calls, fmt.Sprintf("mount %d %s %s %d:%d", pid, device, target, uid, gid))
 
@@ -230,9 +243,11 @@ func (m *mountsInVMM) mount(pid int, device, target string, uid, gid int) error 
 	return nil
 }
 
-func (m *mountsInVMM) unmount(pid int, target string) error {
+func (m *mountsInVMM) unmount(pid int, is vmmIdentity, target string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.proves("unmount", is)
 
 	m.calls = append(m.calls, fmt.Sprintf("unmount %d %s", pid, target))
 
@@ -241,6 +256,24 @@ func (m *mountsInVMM) unmount(pid int, target string) error {
 	}
 
 	return nil
+}
+
+// calledFrom says whether fn, a method's name as the runtime spells it after its package's, is
+// on the calling goroutine's stack.
+func calledFrom(fn string) bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, "."+fn) {
+			return true
+		}
+
+		if !more {
+			return false
+		}
+	}
 }
 
 // vmmEnded is the VMM's namespace gone with it, and the mount with that.
@@ -304,11 +337,13 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 	h.p.mountInVMM, h.p.unmountInVMM = mounts.mount, mounts.unmount
 
 	// A VMM STOPPED TAKES ITS NAMESPACE'S MOUNTS WITH IT. The harness's VMM is no process, so its
-	// stop proves it gone from the first read of its cgroup's state, which a suspension never
-	// makes: that read is where it ends.
+	// stop proves it gone from the first read of its cgroup's state, and that read, the stop's
+	// alone, is where it ends: an undo's read of whether its VMM ended (#1800) ends nothing.
 	state := h.p.cgroupStateFn
 	h.p.cgroupStateFn = func(j jail) (cgroupState, error) {
-		mounts.vmmEnded()
+		if calledFrom("(*Provider).stopVMM") {
+			mounts.vmmEnded()
+		}
 
 		return state(j)
 	}
@@ -333,7 +368,7 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 
 		return ran(ctx, bin, args)
 	}
-	h.p.runInput = host.runInput
+	h.p.runInput, h.p.detachLoop = host.runInput, host.detach
 
 	looked := h.p.lookPath
 	h.p.lookPath = func(bin string) (string, error) {
@@ -347,12 +382,16 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 	root := h.p.jailFor(theInstance).root()
 	nowhere := filepath.Join(t.TempDir(), "not-the-vmm")
 	h.p.vmmProcess = func(jail) (int, error) { return theVMMPID, nil }
-	h.p.vmmRoot = func(pid int) string {
+	h.p.vmmRoot = func(pid int, is vmmIdentity) (string, func(), error) {
+		mounts.mu.Lock()
+		mounts.proves("view", is)
+		mounts.mu.Unlock()
+
 		if pid == theVMMPID && mounts.isMounted() {
-			return root
+			return root, func() {}, nil
 		}
 
-		return nowhere
+		return nowhere, func() {}, nil
 	}
 
 	// WHAT THE VMM WRITES WITH ITS SCRATCH UNMOUNTED IS NOT ON THE SCRATCH: it is taken away, as
@@ -1466,6 +1505,9 @@ func TestAnUndoThatCannotFindItsVMMIsCouldNotTell(t *testing.T) {
 
 	if res, err := resourcesOf(h.p.jailFor(theInstance)); err != nil || res.Scratch == nil || res.Suspend == nil {
 		t.Errorf("the jail no longer records the scratch and the suspension: %+v, %v", res, err)
+	} else if res.Scratch.FileIno == 0 {
+		// THE FILE'S IDENTITY IS IN THE JAIL (#1845), which a loop over it is let go by.
+		t.Errorf("the jail records the scratch without its file's identity: %+v", *res.Scratch)
 	}
 }
 

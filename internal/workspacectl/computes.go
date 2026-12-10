@@ -38,6 +38,10 @@ type Computes struct {
 	mu          sync.Mutex
 	absentSince map[string]time.Time
 	lastFind    map[string]time.Time
+	// notAttempted is this process's run of starts a host answered not attempted, by compute
+	// (#1687's follow-up), kept only in memory: a restarted controller asks at once and starts
+	// the run again.
+	notAttempted map[string]*startRun
 
 	// homes names the home a workspace's destroy lets go of, nil for a deployment that
 	// gives none (homes.go).
@@ -63,7 +67,110 @@ func NewComputes(a *alloc.Allocator, wire Wire, log *slog.Logger, now func() tim
 	}
 
 	return &Computes{ledger: a, wire: wire, log: log, now: now, findEvery: findEvery, absenceGrace: grace,
-		absentSince: map[string]time.Time{}, lastFind: map[string]time.Time{}}, nil
+		absentSince: map[string]time.Time{}, lastFind: map[string]time.Time{},
+		notAttempted: map[string]*startRun{}}, nil
+}
+
+// startRun is a run of a compute's resumes its host answered not attempted: the node process that
+// answered, when the first was seen, how many, when the resume may be asked again, and whether it
+// was said past its threshold.
+type startRun struct {
+	incarnation string
+	since, next time.Time
+	asks        int
+	said        bool
+}
+
+// A resume its host answered not attempted is asked again after startRetryFirst, the interval
+// doubling with each answer to startRetryMax, so a host that cannot take it (its generation is that
+// host's alone, and it has no room for its scratch) is not asked every pass for ever; once the run
+// has lasted startWaitSaid, it is said once, as a warning and on its workspace, which its show reads
+// (#1687's follow-up). Only a resume: a create, a fork, a build and a browser session are asked
+// again every pass as before, since each has a window of its own to start in or none at all.
+// startWaitingWords is what a waiting resume's workspace is told: billet's words, never its host's,
+// which can name the host.
+const startWaitingWords = "its host has not taken it, which happens while the host has no room for its " +
+	"scratch or takes no work; it is asked again, less often, and never given up"
+
+const (
+	startRetryFirst = 5 * time.Second
+	startRetryMax   = 5 * time.Minute
+	startWaitSaid   = 10 * time.Minute
+)
+
+// StartHeld says whether cmp's resume, answered not attempted, waits before it is asked again
+// (#1687's follow-up); a node process other than the one that answered starts the run again.
+// Asked before anything is prepared for the resume, and again where it is sent.
+func (c *Computes) StartHeld(cmp workspace.Compute) bool {
+	target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	r := c.notAttempted[cmp.ID]
+
+	switch {
+	case r == nil:
+		return false
+	case ok && target.Incarnation != r.incarnation:
+		delete(c.notAttempted, cmp.ID)
+
+		return false
+	}
+
+	return c.now().Before(r.next)
+}
+
+// startAnswered ends cmp's run of starts not attempted: its host answered something else.
+func (c *Computes) startAnswered(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.notAttempted, id)
+}
+
+// startNotAttempted counts one more start of cmp its host answered not attempted for why, holds
+// the next ask back, and once the run has lasted startWaitSaid says so, once: as a warning, and
+// on cmp's workspace while it starts on it.
+func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute, incarnation, why string) {
+	now := c.now()
+
+	c.mu.Lock()
+
+	r := c.notAttempted[cmp.ID]
+	if r == nil || r.incarnation != incarnation {
+		r = &startRun{incarnation: incarnation, since: now}
+		c.notAttempted[cmp.ID] = r
+	}
+
+	r.asks++
+	r.next = now.Add(min(startRetryFirst<<min(r.asks-1, 10), startRetryMax))
+
+	say := !r.said && now.Sub(r.since) >= startWaitSaid
+	if say {
+		r.said = true
+	}
+
+	since, asks, next := r.since, r.asks, r.next
+
+	c.mu.Unlock()
+
+	if !say {
+		return
+	}
+
+	c.log.Warn("a resume its host keeps not attempting has waited past its threshold; it is asked again, less "+
+		"often", "compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next, "reason", why)
+
+	// THE OWNER IS TOLD WHY, NEVER WHICH HOST: the host's words are the log's, above.
+	if err := c.ledger.NoteStartWaiting(ctx, cmp.WorkspaceID, cmp.ID, startWaitingWords, since); err != nil {
+		c.log.Warn("could not record a waiting start on its workspace; it is said again at the next answer",
+			"workspace", cmp.WorkspaceID, "compute", cmp.ID, "error", err)
+
+		c.mu.Lock()
+		r.said = false
+		c.mu.Unlock()
+	}
 }
 
 // GoldenEvidence is a golden's ledger record as a restore carries it back to its node.
@@ -124,6 +231,12 @@ func (c *Computes) Start(ctx context.Context, cmp workspace.Compute, kind nodeap
 func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind nodeapi.CommandKind,
 	body nodeapi.WorkspaceCommand, minWire int,
 ) (*nodeapi.WorkspaceResult, bool, error) {
+	// A RESUME ITS HOST ANSWERED NOT ATTEMPTED WAITS ITS TURN (#1687's follow-up), before anything is
+	// recorded of this attempt.
+	if kind == nodeapi.CommandWorkspaceResume && c.StartHeld(cmp) {
+		return nil, false, nil
+	}
+
 	target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
 	if !ok {
 		return nil, false, nil
@@ -146,6 +259,15 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 	// WHAT THE NODE SAID IS LOGGED AND RECORDED BELOW, and never with a token or a key the
 	// start carried in it.
 	res.Error = scrubbedCommand(res.Error, body)
+
+	// A RUN OF RESUMES NOT ATTEMPTED ENDS WITH ANY OTHER ANSWER.
+	switch {
+	case kind != nodeapi.CommandWorkspaceResume:
+	case !res.OK && res.Workspace.NotAttempted:
+		c.startNotAttempted(ctx, cmp, target.Incarnation, res.Error)
+	default:
+		c.startAnswered(cmp.ID)
+	}
 
 	// THE REVISION ITS GOLDEN'S FORKS PROVE, as this fork proved it (#1321), from a process at
 	// the wire that says it, and only beside its own word that the golden is too old for the start,
@@ -355,6 +477,15 @@ func (c *Computes) Stop(ctx context.Context, cmp workspace.Compute) error {
 // error, a host not registered) starts the run again, because "could not tell" is
 // not "absent".
 func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, error) {
+	gone, _, err := c.Observe(ctx, cmp)
+
+	return gone, err
+}
+
+// Observe is Presence, and also whether the instance its host found is proved ended by that host
+// (#1798): its process exited, as its backend proves it, which only a process at
+// VersionVMMEnded says. A VMM whose jail outlived it is found, and only this says it is no more.
+func (c *Computes) Observe(ctx context.Context, cmp workspace.Compute) (bool, bool, error) {
 	now := c.now()
 
 	c.mu.Lock()
@@ -362,13 +493,14 @@ func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, e
 	c.mu.Unlock()
 
 	if asked && now.Sub(last) < c.findEvery {
-		return false, nil
+		return false, false, nil
 	}
 
-	if _, ok := c.wire.WorkspaceTargetOf(cmp.Node); !ok {
+	target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
+	if !ok {
 		c.ForgetAbsence(cmp.ID)
 
-		return false, nil
+		return false, false, nil
 	}
 
 	c.mu.Lock()
@@ -386,19 +518,20 @@ func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, e
 	case err != nil || !res.OK:
 		c.ForgetAbsence(cmp.ID)
 
-		return false, resultErr(res, err)
+		return false, false, resultErr(res, err)
 	case res.Workspace == nil:
 		// AN ANSWER THAT CARRIES NO OBSERVATION IS NO ABSENCE: only the node's own finding
 		// of nothing is one, and a run of absences starts again.
 		c.ForgetAbsence(cmp.ID)
 
-		return false, fmt.Errorf("%s answered a find of %s with no observation", cmp.Node, cmp.ID)
+		return false, false, fmt.Errorf("%s answered a find of %s with no observation", cmp.Node, cmp.ID)
 	}
 
 	if res.Workspace.Found {
 		c.ForgetAbsence(cmp.ID)
 
-		return false, nil
+		// ENDED ONLY ON THE NODE'S PROOF, AND ONLY FROM A PROCESS THAT SAYS IT (#1798).
+		return false, res.Workspace.Ended && !res.Workspace.Running && target.Wire >= nodeapi.VersionVMMEnded, nil
 	}
 
 	c.mu.Lock()
@@ -409,7 +542,7 @@ func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, e
 	c.mu.Unlock()
 
 	if !seen || now.Sub(first) < c.absenceGrace {
-		return false, nil
+		return false, false, nil
 	}
 
 	c.log.Warn("a running compute's host has found no instance for it twice, across the grace; it is "+
@@ -424,10 +557,10 @@ func (c *Computes) Presence(ctx context.Context, cmp workspace.Compute) (bool, e
 	// last writes is could-not-tell, recorded before the proof, which waits for a later pass
 	// when the write fails.
 	if err := c.endedUnsettled(ctx, cmp); err != nil {
-		return false, err
+		return false, false, err
 	}
 
-	return true, c.ledger.MarkComputeGone(ctx, cmp.ID, cmp.Epoch, workspace.ProofInventoryAbsent, "")
+	return true, false, c.ledger.MarkComputeGone(ctx, cmp.ID, cmp.Epoch, workspace.ProofInventoryAbsent, "")
 }
 
 // Forget drops what this process observed of computes that are no
@@ -441,6 +574,12 @@ func (c *Computes) Forget(open map[string]bool) {
 			if !open[id] {
 				delete(m, id)
 			}
+		}
+	}
+
+	for id := range c.notAttempted {
+		if !open[id] {
+			delete(c.notAttempted, id)
 		}
 	}
 }

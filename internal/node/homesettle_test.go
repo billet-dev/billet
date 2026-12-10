@@ -466,7 +466,10 @@ func TestASuspendCarriesItsHoldersBothWays(t *testing.T) {
 		wantEnded  int
 		aborted    bool
 		wantFor    string
+		vmmEnded   bool
 	}{
+		"refused for its VMM's end": {suspendErr: fmt.Errorf("%w: %w: a suspension", provider.ErrSuspendAborted,
+			provider.ErrSuspendVMMEnded), aborted: true, vmmEnded: true},
 		"refused for its agent": {suspendErr: fmt.Errorf("%w: a suspension: %w", provider.ErrSuspendAborted,
 			provider.ErrSuspendAgentBusy), aborted: true, wantFor: nodeapi.AbortedForAgent},
 		"refused for its holders": {suspendErr: fmt.Errorf("%w: a suspension: %w", provider.ErrSuspendAborted,
@@ -500,6 +503,11 @@ func TestASuspendCarriesItsHoldersBothWays(t *testing.T) {
 			// WHY ITS GUEST REFUSED IT IS SAID ONLY FOR ITS AGENT (#1682).
 			if res.Workspace.AbortedFor != tc.wantFor {
 				t.Errorf("the suspend answered aborted for %q, want %q", res.Workspace.AbortedFor, tc.wantFor)
+			}
+
+			// AND A VMM PROVED ENDED IS SAID SO (#1798).
+			if res.Workspace.Ended != tc.vmmEnded {
+				t.Errorf("the suspend answered ended %t, want %t", res.Workspace.Ended, tc.vmmEnded)
 			}
 
 			host.mu.Lock()

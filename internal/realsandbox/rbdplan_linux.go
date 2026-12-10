@@ -59,7 +59,10 @@ type unmapPlan struct {
 //     with any status, is never unmapped: what has its name may be another's by now;
 //   - nor is a spec any call mapped on two clusters, made there or not, a spec an unmap
 //     by spec with no status named, a snapshot's map, or a map of an image the runs did
-//     not make, which a production party maps of its own.
+//     not make, which a production party maps of its own;
+//   - nor is a store's lock image (rbdLockImages) ever the runs', even one a run made: every
+//     party on its pool shares it by name, so whichever run's create came first made it for
+//     all of them.
 //
 // What a spec is counted bounds its unmaps, but an unmap by a device's path (every one
 // the Ceph store makes) names no spec and is not subtracted, so after a clean run the
@@ -130,7 +133,7 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 		ended := c.done && c.status == 0
 
 		switch {
-		case c.call.created != "" && ended:
+		case c.call.created != "" && ended && !lockImage(c.call.created):
 			made[image{c.call.conf, c.call.created}] = true
 		case c.call.removed != "":
 			// A NAME TAKEN AWAY IS NO LONGER THE RUNS', whatever the call answered: what has it
@@ -145,7 +148,7 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 				}
 			}
 
-			if c.call.renamed != "" && ended && was {
+			if c.call.renamed != "" && ended && was && !lockImage(c.call.renamed) {
 				made[image{c.call.conf, c.call.renamed}] = true
 			}
 		case c.call.mapped == "":
@@ -185,6 +188,13 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 	}
 
 	return plan
+}
+
+// lockImage says a spec (pool/image) names one of the store's lock images.
+func lockImage(spec string) bool {
+	_, name, _ := strings.Cut(spec, "/")
+
+	return slices.Contains(rbdLockImages, name)
 }
 
 // A refusal spells out at most unreadCalls of the calls it cannot read, and quotes at most

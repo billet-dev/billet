@@ -439,6 +439,11 @@ func (s *CacheService) releaseBlobVolume(
 	}
 	if journal.Phase == phasePublished {
 		s.keepPublished(hv, root, written)
+
+		// A REF'S OBJECTS ARE HELD TO ITS REPOSITORY'S QUOTA (#1748), recorded as its volumes' are.
+		if hv.Ref != "" {
+			s.recordRefQuota(ctx, session)
+		}
 	}
 
 	return done()

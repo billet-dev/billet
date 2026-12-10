@@ -52,8 +52,15 @@ type WorkspaceResponse struct {
 	// forked from.
 	Branch     string `json:"branch"`
 	ForkedFrom string `json:"forked_from"`
-	// Recovery says why a workspace needs recovery, which only an operator gives it.
+	// Recovery says why a workspace needs recovery, which its owner's or an operator's recovery, or a
+	// removal, ends.
 	Recovery string `json:"recovery"`
+	// StartWaiting is what its resume waits for, as its host keeps answering it not attempted
+	// (no room for its scratch, a host draining), once it has waited ten minutes (#1687's
+	// follow-up): asked again less often, never given up. Empty unless it is resuming now.
+	StartWaiting string `json:"start_waiting,omitempty"`
+	// StartWaitingSince is when its host began not attempting the resume StartWaiting names.
+	StartWaitingSince string `json:"start_waiting_since,omitempty"`
 	// TokenRefusal says why its running VMM has no repository token, so a push from it
 	// fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none
 	// was refused.
@@ -428,6 +435,15 @@ type CreateWorkspaceRequest struct {
 	PermissionMode string `json:"permission_mode,omitempty"`
 }
 
+// RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770).
+type RecoverWorkspaceRequest struct {
+	// AcknowledgeLoss is the owner's acknowledgement that a recovery gives up the workspace's
+	// memory, its system disk and its suspensions for good, required of every client but the
+	// owner's own hand (billet's command line and a session): a connector's call may be an
+	// agent's, reading what someone else wrote.
+	AcknowledgeLoss bool `json:"acknowledge_loss,omitempty"`
+}
+
 // SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it.
 type SuspendWorkspaceRequest struct {
 	// EndHolders ends the processes holding the workspace's home rather than have the suspension
@@ -488,6 +504,15 @@ type GoldenRequest struct {
 	DecidedAt string `json:"decided_at,omitempty"`
 	// Detail is why it ended as it did: an operator's reason for a refusal, or its golden's end.
 	Detail string `json:"detail,omitempty"`
+	// BuildOutput, on one request read alone, is what its golden's build said where it failed at
+	// its hold: the last lines of the build's own report, its warm-up's output among them, at most
+	// 8 KiB. It is the build's guest's own word, not billet's, withheld where it could carry a
+	// token.
+	BuildOutput string `json:"build_output,omitempty"`
+	// BuildOutputUnread, on one request read alone, says its golden's failed build may have said
+	// something that could not be read: GitHub did not prove again that the caller may write its
+	// repository, or the ledger could not be read. Never set beside BuildOutput.
+	BuildOutputUnread bool `json:"build_output_unread,omitempty"`
 }
 
 // GoldenRequestBody asks for a repository's first golden.

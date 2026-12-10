@@ -113,6 +113,10 @@ func baseRoutes() []Route {
 			Summary: "How the jobs the caller may see that started in a window went over it, bucket by " +
 				"bucket: results, and wait and run at p50 and p90", Response: JobTrends{},
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/energy", OperationID: "getJobEnergy",
+			Summary: "The energy of the jobs the caller may see that started in a window, each source apart: " +
+				"the whole window, bucket by bucket, and by tier, workflow, repository and host", Response: JobEnergy{},
+			Parameters: statsParameters[:3], Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/counts", OperationID: "getJobCounts",
 			Summary: "How many of the jobs the caller may see were assigned in a window, by state and " +
 				"GitHub's result", Response: JobCounts{},
@@ -188,9 +192,10 @@ func baseRoutes() []Route {
 		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/recover", OperationID: "recoverWorkspace",
 			Summary: "Record a request to recover one of the caller's workspaces that needs recovery: started again " +
 				"from a current golden on its old checkout, its process memory, its old system disk and its " +
-				"suspensions given up",
+				"suspensions given up; acknowledge_loss is required of every client but billet's own",
 			Response: WorkspaceResponse{}, PathParameter: "id", Status: http.StatusAccepted,
-			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
+			Request: RecoverWorkspaceRequest{}, RequestOptional: true,
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
 				http.StatusTooManyRequests}},
 		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/agent/start", OperationID: "startWorkspaceAgent",
 			Summary: "Start the coding agent of one of the caller's running workspaces, or one shared with them as " +
@@ -520,6 +525,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/jobs/stats", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobStats(w, r, grant) }))
 	handle("GET /api/v1/jobs/counts", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCounts(w, r, grant) }))
 	handle("GET /api/v1/jobs/trends", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobTrends(w, r, grant) }))
+	handle("GET /api/v1/jobs/energy", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobEnergy(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}/usage", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobUsage(w, r, grant, r.PathValue("lease"))
 	}))
@@ -549,7 +555,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/fork", person(on(a.forkWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.suspendWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
-	handle("POST /api/v1/workspaces/{id}/recover", person(on(a.requestWorkspace(ops.Recover))))
+	handle("POST /api/v1/workspaces/{id}/recover", person(on(a.recoverWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
 	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))
 	handle("POST /api/v1/workspaces/{id}/tasks/{task}/confirm", person(on(a.confirmTask)))

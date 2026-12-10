@@ -22,4 +22,21 @@ type Config struct {
 	Hook LaunchHook
 	// Log receives fixed words only.
 	Log *slog.Logger
+	// Launches is the cgroup v2 subtree a Lambda MicroVM's agent delegated to the engine
+	// (guestcgroup.Delegate's answer, ADR-057): every process of the browser account starts
+	// into a leaf of it of its launch's own, and a launch is over only once that leaf reads
+	// unpopulated, is charged for no task once the engine reaped what the launch left it, and
+	// is removed. The engine must be a child subreaper (ServeOn makes it one), or no launch
+	// starts. Empty is a Firecracker guest's engine, which none of this changes.
+	Launches string
+	// BrowserDir is the browser account's own directory in a MicroVM, which its agent made the
+	// account's alone (0700): every launch's profile, home and display cookie are made there, by
+	// the helper, since the engine can neither enter it nor give a file away to the account. It
+	// holds launches and nothing else, and is emptied at every start but of a launch kept: never
+	// the account's home, nor a directory the agent or the image fills.
+	BrowserDir string
+	// Helper is the command the engine runs, as the browser account, for that file work, its
+	// operation and the launch's name appended: the engine's own binary's helper command
+	// (RunHelper). Both are set only with Launches.
+	Helper []string
 }

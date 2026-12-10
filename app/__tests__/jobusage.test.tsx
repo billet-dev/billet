@@ -29,6 +29,7 @@ const p = (offset_ms: number, cpu_us: number, over: Partial<UsagePoint> = {}): U
   disk_write_bytes: 0,
   net_rx_bytes: 0,
   net_tx_bytes: 0,
+  energy_uj: 0,
   gap: "",
   ...over,
 });
@@ -49,6 +50,22 @@ const aSeries = (over: Partial<UsageSeries> = {}): UsageSeries => ({
 });
 
 describe("a job's series, drawn", () => {
+  it("draws a job's energy as power and says its total, and says none was measured where it was not", async () => {
+    const energy = aSeries({
+      unmeasured: [],
+      samples: 3,
+      points: [p(0, 0, { energy_uj: 0 }), p(2000, 1_000_000, { energy_uj: 120_000_000 }), p(4000, 2_000_000, { energy_uj: 3_000_000_000 })],
+    });
+    await render(<SeriesView series={energy} vcpu={2} memoryBytes={4 << 30} />);
+    expect(screen.getByText("Energy")).toBeTruthy();
+    expect(screen.getByText("3.0 kJ in all")).toBeTruthy();
+    expect(screen.getByText(/power: peak 1440\.0 W, average 750\.0 W/)).toBeTruthy();
+
+    await render(<SeriesView series={aSeries()} vcpu={2} memoryBytes={4 << 30} />);
+    expect(screen.getAllByText("Not measured by its host.").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/in all$/)).toBeNull();
+  });
+
   it("is each interval's rate, an interval the host did not see carrying none", () => {
     const steps = rateSteps(aSeries().points!, "cpu_us", 1_000_000);
     expect(steps.map((s) => [s.from, s.to, s.seen])).toEqual([

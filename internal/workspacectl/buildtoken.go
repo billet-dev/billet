@@ -98,6 +98,18 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its declaration names "+
 				"build.registries, and its host's node process speaks wire %d, below the %d that reaches them",
 				target.Wire, nodeapi.VersionBuildRegistries))
+		case target.Wire < nodeapi.VersionBuildRefusal:
+			// A NODE BELOW IT READS THE BUILD'S LIST ALONE (#1454): neither its host's networks nor the
+			// deny list would be refused it.
+			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its host's node process "+
+				"speaks wire %d, below the %d that refuses a build its host's networks and the deny list",
+				target.Wire, nodeapi.VersionBuildRefusal))
+		case spec.Build.NamesLevel() && target.Wire < nodeapi.VersionBuildLevel:
+			// A NODE BELOW IT WOULD REFUSE THE DECLARATION UNREAD (#1454), its build's level a field it
+			// does not know.
+			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its declaration names "+
+				"build.level or build.package_managers, and its host's node process speaks wire %d, below the %d "+
+				"that reads them", target.Wire, nodeapi.VersionBuildLevel))
 		}
 	}
 
@@ -105,13 +117,20 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 	// compiles these rather than its own billet's (#1513); and only to a process at the wire
 	// that reads them, whichever process the command reaches.
 	app := applicationOf(g)
-	if len(spec.Build.Registries) > 0 {
+
+	// AND THE PACKAGE MANAGERS' HOSTS WHERE IT ADDS THEM (#1454), carried as the registries' are; a full
+	// build's reach is every public destination, which no list says.
+	if (len(spec.Build.Registries) > 0 || spec.Build.PackageManagers) &&
+		spec.Build.Level.Effective() != config.EgressFull {
 		app.BuildHosts = spec.Build.Hosts()
 	}
 
+	// AND WHAT THE OPERATOR DENIES, which its node refuses it beside its host's networks (#1454).
+	app.Deny = deniedOf(c.cfg)
+
 	_, _, err = c.StartAt(ctx, b, nodeapi.CommandGoldenBuild, nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Application: app,
-	}, app.Wire())
+	}, max(app.Wire(), nodeapi.VersionBuildRefusal))
 
 	return err
 }
@@ -134,8 +153,8 @@ func buildEgressWithin(cfg *config.WorkspacesConfig, g workspace.Golden) (golden
 		return goldenspec.Spec{}, err
 	}
 
-	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, configured,
-		len(deniedOf(cfg)) > 0); err != nil {
+	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, spec.Build.Level,
+		spec.Build.PackageManagers, configured); err != nil {
 		return goldenspec.Spec{}, fmt.Errorf("its build.egress is no longer within server.workspaces.network: %w", err)
 	}
 
@@ -145,7 +164,7 @@ func buildEgressWithin(cfg *config.WorkspacesConfig, g workspace.Golden) (golden
 
 	// AND THE NETWORKS EVERY WORKSPACE IS REFUSED, as its admission held it to them: a deny list
 	// that grew since then fails the build rather than launch it reaching what was denied.
-	if err := buildWithinRefusals(spec.Build.Egress, configured, deniedOf(cfg)); err != nil {
+	if err := buildWithinRefusals(spec.Build.Egress, deniedOf(cfg)); err != nil {
 		return goldenspec.Spec{}, fmt.Errorf("its build.egress is no longer within server.workspaces.network: %w", err)
 	}
 
@@ -271,6 +290,16 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 	}
 
 	hold := *res.Workspace.Hold
+
+	// WHAT ITS BUILD SAID IS MADE TEXT HERE TOO, by this process's own rule, before the answer is
+	// held to it: a character its node's toolchain did not know as one an output may not hold
+	// costs that character, never the whole answer and with it the build's end. Nothing decides
+	// from it, and only an unfit build says any.
+	hold.Output = nodeapi.OutputText([]byte(hold.Output))
+	if hold.State != nodeapi.HoldUnfit {
+		hold.Output = ""
+	}
+
 	if err := hold.Check(); err != nil {
 		return nodeapi.GoldenHold{}, fmt.Errorf("%s's answer of where builder %s's guest is: %w", b.Node, b.ID, err)
 	}
@@ -296,12 +325,59 @@ func (c *Controller) askHeld(ctx context.Context, g workspace.Golden, b workspac
 			"golden", g.ID, "builder", b.ID, "reason", hold.Reason)
 
 		// WHAT ITS RESOLVER REFUSED IT NAMES NO TOKEN of the build's, whatever poll carried it:
-		// the guest chose every name, and its resolver lower-cased each.
-		return nodeapi.GoldenHold{}, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
-			scrubbed(unfitDetail(hold, mintedBearers(st), unaccounted(hold, st)), deliveries))
+		// the guest chose every name, and its resolver lower-cased each. Nor does what its build
+		// said, which is kept beside the failure for its owner to read, or withheld whole.
+		bearers, unknown := mintedBearers(st), unaccounted(hold, st)
+
+		// THE WITHHOLDING IS ALWAYS SAID, its room kept from the detail's names, which are fitted
+		// whole and counted as ever: an owner shown neither the output nor why would read it as a
+		// build that said nothing.
+		output, withheld := keptOutput(hold.Output, bearers, unknown)
+
+		// WHAT ITS BUILD SAID LEADS, where it is kept (#1868): it says what failed, and the names its
+		// resolver refused are often its guest's own background lookups, which pointed away from it.
+		said := output != ""
+
+		detail := unfitDetail(hold, said, bearers, unknown, maxGoldenDetail)
+		if withheld {
+			detail = unfitDetail(hold, said, bearers, unknown, maxGoldenDetail-len(outputWithheld)) + outputWithheld
+		}
+
+		return nodeapi.GoldenHold{}, c.alloc.FailGoldenWithOutput(ctx, g.ID, workspace.GoldenBuilding,
+			scrubbed(detail, deliveries), scrubbed(output, deliveries))
 	}
 
 	return hold, nil
+}
+
+// nodeUnfitWords is what a golden's detail says of a build its node closed (#1487).
+var nodeUnfitWords = map[string]string{
+	nodeapi.UnfitEgressUnrestored: "its node closed its build's guest: something other than billet removed the " +
+		"build's network rules and they could not be put back, so it may have run open (#1450)",
+}
+
+// outputWithheld is what a golden's detail says of what its build said where it is withheld.
+const outputWithheld = "; what its build said is withheld, since it could carry a token"
+
+// keptOutput is what a golden keeps of what its unfit build said (nodeapi.GoldenHold.Output):
+// all of it, or nothing, withheld, where it could carry a token: one GitHub's tokens are shaped
+// as, a run of minScrubbed bytes of a bearer this process minted for the build, or any where the
+// build was handed a token this process did not mint (unaccounted), whose bearer nothing here
+// can match. Its caller scrubs every token the poll delivered from what is kept besides.
+//
+// A GUEST THAT ENCODED A TOKEN ON PURPOSE would pass this, as with the refused names: what keeps
+// a token from a build's guest is its removal before anything of the repository runs, and its
+// revocation, never this.
+func keptOutput(output string, bearers []string, unaccounted bool) (string, bool) {
+	if output == "" {
+		return "", false
+	}
+
+	if unaccounted || credentialLike(output, bearers, minScrubbed) {
+		return "", true
+	}
+
+	return output, false
 }
 
 // maxGoldenDetail is what a golden's detail keeps (alloc's boundDetail), which unfitDetail
@@ -327,8 +403,24 @@ const maxGoldenDetail = 512
 // Names that would take it past maxGoldenDetail are counted rather than named. A record that is
 // a lower bound says so; one that names nothing and is a lower bound says that only where a
 // refused name could explain the failure.
-func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool) string {
+//
+// WHERE ITS BUILD'S OUTPUT IS KEPT (said), the detail points at it first and names what the
+// resolver refused after it, as what may be its guest's own background lookups (#1868): never
+// the step that failed, which is the output's, and the guest's word, quoted nowhere in billet's.
+func unfitDetail(hold nodeapi.GoldenHold, said bool, bearers []string, unaccounted bool, budget int) string {
+	// A BUILD ITS NODE CLOSED IS SAID IN ITS NODE'S WORDS (#1487): its guest refused nothing, and
+	// its node read nothing of its guest for it.
+	if words, ok := nodeUnfitWords[hold.Reason]; ok {
+		return words
+	}
+
 	detail := "its guest refused at its hold: " + hold.Reason
+	refused := "its build's resolver refused "
+
+	if said {
+		detail += "; see what its build said, in billet workspaces goldens show"
+		refused = "its build's resolver also refused, perhaps in its guest's own background lookups, "
+	}
 
 	// THE GUEST'S NAMES TOGETHER, as a guest could split a token across them; billet's own
 	// registries' hosts are none of a guest's.
@@ -369,8 +461,8 @@ func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool) st
 				at = "at least "
 			}
 
-			return detail + fmt.Sprintf("; its build's resolver refused %s%d %s it does not quote, since %s could "+
-				"carry a token", at, withheld, plural(withheld, "name", "names"), plural(withheld, "it", "any"))
+			return detail + fmt.Sprintf("; %s%s%d %s it does not quote, since %s could carry a token", refused, at,
+				withheld, plural(withheld, "name", "names"), plural(withheld, "it", "any"))
 		case incomplete && explains:
 			return detail + "; what its build's resolver refused is not known whole"
 		default:
@@ -378,7 +470,7 @@ func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool) st
 		}
 	}
 
-	detail += "; its build's resolver refused "
+	detail += "; " + refused
 
 	for i, name := range names {
 		named := fmt.Sprintf("%q", name)
@@ -392,7 +484,7 @@ func unfitDetail(hold nodeapi.GoldenHold, bearers []string, unaccounted bool) st
 
 		// WHAT FOLLOWS THIS NAME IF IT IS THE LAST NAMED: each step keeps room for its own, so
 		// the count that stops it always fits.
-		if len(detail)+len(named)+len(unnamed(len(names)-i-1, withheld, incomplete)) > maxGoldenDetail {
+		if len(detail)+len(named)+len(unnamed(len(names)-i-1, withheld, incomplete)) > budget {
 			return detail + unnamed(len(names)-i, withheld, incomplete)
 		}
 

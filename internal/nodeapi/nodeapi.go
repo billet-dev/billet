@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 107
+	Version = 113
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1415,6 +1415,68 @@ const (
 	// process at it (nodeplane's floor, and the controller's own check). MinVersion does not
 	// move.
 	VersionDiscardKeepVolume = 107
+
+	// VersionVMMEnded is the version from which a find's answer says the instance it found has
+	// ended, its process proved exited by its backend (WorkspaceResult.Ended, #1798): a
+	// workspace's VMM that died with its jail left, which its controller records as needing
+	// recovery and stops, releasing it only on its teardown's proof.
+	//
+	// REPORTED, NOT REFUSED: a node says it only to a plane at it, since a plane below it would
+	// refuse the whole answer, and the plane reads it only from a process at it; below it a dead
+	// VMM is read as found, as before. MinVersion does not move.
+	VersionVMMEnded = 108
+
+	// VersionBuildOutput is the version from which golden_held's answer for an unfit build
+	// carries what its build said (GoldenHold.Output): the last MaxHoldOutput bytes of the
+	// build's own transcript, its warm-up's output among them, as its guest answered them, so
+	// an application's owner reads why their build failed.
+	//
+	// REPORTED, NEVER REFUSED: a node below it says no output, which is what a plane shows for
+	// a build that said none, and a node strips it for a plane below it, whose strict decoder
+	// would refuse the answer and so the golden's end. MinVersion does not move.
+	VersionBuildOutput = 109
+
+	// VersionCaptureUnwound is the version from which golden_capture's answer says a capture
+	// cannot be made of its build again (WorkspaceResult.CaptureUnwound, #1434): an earlier
+	// capture paused its guest and published nothing, so the guest answers no hold and holds what
+	// the pause froze. The plane fails the golden, and its builder is stopped on proof.
+	//
+	// REPORTED, NEVER REFUSED: a node below it says only an error, which a plane asks again as
+	// before, and a node strips it for a plane below it, whose strict decoder would refuse the
+	// answer. MinVersion does not move.
+	VersionCaptureUnwound = 110
+
+	// VersionBuildRefusal is the version from which a node refuses an application's golden build
+	// what it refuses a workspace, whatever its build.egress lists (#1454): the internal ranges,
+	// the networks its host is on, its own public addresses, and the operator's deny list, which
+	// golden_build carries (GoldenApplication.Deny).
+	//
+	// REFUSED, NEVER REPORTED: a node below it reads the build's list alone, its deny list a field
+	// it does not know, so the plane launches no application's build on one and fails the golden
+	// saying so. Only the launch is held to it: a build whose launch was answered goes on as it
+	// began, and one placed, or launched unanswered, when its plane moved to this wire is failed.
+	// The deny list's grammar (masked IPv4 networks, GoldenApplication.Check) is this wire's, so a
+	// deny list that names more takes a wire step of its own. MinVersion does not move.
+	VersionBuildRefusal = 111
+
+	// VersionBuildLevel is the version from which a node reads an application's golden build's
+	// own level and package managers' hosts (#1454): build.level none, limited or full and
+	// build.package_managers in its declaration, a full build compiled as every public destination
+	// its node refuses what a workspace is, and the package managers' hosts carried in BuildHosts.
+	//
+	// REFUSED, NEVER REPORTED: a node below it decodes the declaration strictly and refuses keys it
+	// does not know, so the plane places and launches a build naming either only on one at it, as
+	// it does one naming registries (GoldenApplication.Wire). MinVersion does not move.
+	VersionBuildLevel = 112
+
+	// VersionBuildInterrupted is the version from which golden_held may answer a build unfit for a
+	// reason its node decided (#1487): UnfitEgressUnrestored, its network rules removed and not put
+	// back, so its golden fails saying why rather than timing out.
+	//
+	// REPORTED, NEVER REFUSED: a node strips it for a plane below it, whose strict check refuses a
+	// reason it does not know, and answers that plane not yet held, so its build times out rather
+	// than be read further. MinVersion does not move.
+	VersionBuildInterrupted = 113
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end

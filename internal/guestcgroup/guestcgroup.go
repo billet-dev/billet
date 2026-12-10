@@ -1,0 +1,109 @@
+// Package guestcgroup is the cgroup v2 subtree a MicroVM's browser engine (ADR-057, #1031)
+// starts every process of the browser account into: the agent's delegation of it, as root, with
+// the limits that bound a launch, and the engine's leaf per launch, whose populated flag is the
+// proof that nothing of the launch runs, and whose cgroup.kill ends it whole.
+//
+// The layout under the cgroup v2 mount: <name>/engine, the engine's own leaf, which the agent
+// starts it into, and <name>/launches, whose limits are root's, holding a leaf per launch the
+// engine makes. The engine owns the subtree's cgroup.procs, so it may clone a child into a
+// launch's leaf (the common ancestor's cgroup.procs is what that needs), and the launches
+// directory, so it may make leaves there; it owns no limit and no subtree_control above a leaf.
+//
+// A LEAF: the standard library and x/sys/unix.
+package guestcgroup
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// The subtree's two children.
+const (
+	EngineLeaf = "engine"
+	Launches   = "launches"
+)
+
+// Limits bound every launch together: the processes and threads (pids.max; Chrome treats a
+// thread it could not create as fatal, so this is set from a measured peak), and the memory;
+// and the engine's headroom beside them, which the subtree's own limits add, so nothing the
+// engine starts outside a launch, nor the engine, runs unlimited. Memory is in bytes, a multiple
+// of the page size; the caller bounds it by what the guest holds, since a limit past its memory
+// is no limit.
+type Limits struct {
+	Pids              int
+	MemoryBytes       int64
+	EnginePids        int
+	EngineMemoryBytes int64
+}
+
+// ErrNotDelegable is a subtree the agent could not delegate as asked: no cgroup v2, a
+// controller it cannot enable, a subtree already there. The engine never runs the browser's
+// account without its limits, so this refuses the session.
+var ErrNotDelegable = errors.New("guestcgroup: the browser's cgroup subtree could not be delegated")
+
+// nameShape is a subtree's or a leaf's name: a fixed vocabulary, never a path.
+var nameShape = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+func validName(name string) error {
+	if !nameShape.MatchString(name) {
+		return fmt.Errorf("guestcgroup: %q is not a cgroup name", name)
+	}
+
+	return nil
+}
+
+// noSwap admits /proc/swaps only as its header alone: a host with no swap area. Anything else,
+// an area or a file that is not /proc/swaps' shape, refuses.
+func noSwap(procSwaps string) error {
+	lines := strings.Split(strings.TrimRight(procSwaps, "\n"), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "Filename") {
+		return fmt.Errorf("guestcgroup: no swap accounting, and /proc/swaps does not say the host has no swap: %d lines", len(lines))
+	}
+
+	return nil
+}
+
+// parsePids reads pids.current: one count in decimal digits as the kernel writes it (no sign, no
+// leading zero), with its newline, and nothing else.
+func parsePids(data string) (int, error) {
+	digits := strings.TrimSuffix(data, "\n")
+
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 0 || strconv.Itoa(n) != digits {
+		return 0, fmt.Errorf("guestcgroup: pids.current holds %q", data)
+	}
+
+	return n, nil
+}
+
+// parsePopulated reads cgroup.events: one "populated 0" or "populated 1" among its lines, each
+// "key value", and nothing else read as it.
+func parsePopulated(data string) (bool, error) {
+	var found, populated bool
+
+	for _, line := range strings.Split(strings.TrimRight(data, "\n"), "\n") {
+		key, value, ok := strings.Cut(line, " ")
+		if !ok {
+			return false, fmt.Errorf("guestcgroup: cgroup.events holds %q", line)
+		}
+
+		if key != "populated" {
+			continue
+		}
+
+		if found || (value != "0" && value != "1") {
+			return false, fmt.Errorf("guestcgroup: cgroup.events holds %q", line)
+		}
+
+		found, populated = true, value == "1"
+	}
+
+	if !found {
+		return false, errors.New("guestcgroup: cgroup.events names no populated")
+	}
+
+	return populated, nil
+}

@@ -618,12 +618,12 @@ func (r *resumeHarness) suspendAgainAs(instance string) {
 	r.mounts.dir = filepath.Join(root, scratchMount)
 	r.mounts.mu.Unlock()
 
-	r.p.vmmRoot = func(pid int) string {
+	r.p.vmmRoot = func(pid int, _ vmmIdentity) (string, func(), error) {
 		if pid == theVMMPID && r.mounts.isMounted() {
-			return root
+			return root, func() {}, nil
 		}
 
-		return nowhere
+		return nowhere, func() {}, nil
 	}
 
 	r.p.scratchMounted = func(at, target, device string) error {

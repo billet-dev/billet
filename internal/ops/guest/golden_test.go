@@ -140,11 +140,17 @@ func TestABuildsCheckoutIsMadeFollowingNoLink(t *testing.T) {
 
 // A BUILD NEVER LEAVES AN EARLIER RECORD FOR ITS HOLD (#518): run with nothing to build, as
 // the agent runs it when a key could not be read, it replaces any record already there with
-// its own, unfit for its build.
+// its own, unfit for its build, and keeps a transcript saying why, in place of an earlier one.
 func TestABuildReplacesAnEarlierRecord(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "golden-build.json")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "golden-build.json")
+	transcript := filepath.Join(dir, "golden-build.log")
+
+	if err := os.WriteFile(transcript, []byte("an earlier attempt's\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := guestgolden.WriteOutcome(path, guestgolden.Outcome{State: guestgolden.Built, Commit: builtCommit,
 		Digest: builtDigest}); err != nil {
@@ -154,13 +160,20 @@ func TestABuildReplacesAnEarlierRecord(t *testing.T) {
 	env := cli.Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Stdin: strings.NewReader("")}
 
 	if err := goldenBuild(t.Context(), env, []string{"--repository", "", "--commit", "", "--digest", "",
-		"--timeout", "", "--outcome", path}); err != nil {
+		"--timeout", "", "--outcome", path, "--transcript", transcript}); err != nil {
 		t.Fatalf("billet guest golden build: %v", err)
 	}
 
 	got, err := guestgolden.ReadOutcome(path)
 	if err != nil || got != (guestgolden.Outcome{State: guestgolden.Failed, Reason: guesthold.RefusedBuild}) {
 		t.Errorf("the record after a build with nothing to build is %+v, %v, want unfit for its build", got, err)
+	}
+
+	if said, err := os.ReadFile(transcript); err != nil ||
+		string(said) != "== the build's checkout could not be made\n== the build failed: build, at the step "+
+			"\"the build's checkout could not be made\"\n" {
+		t.Errorf("the transcript after a build with nothing to build is %q, %v, want why, in place of the earlier one",
+			said, err)
 	}
 }
 

@@ -216,11 +216,11 @@ func (s *sourceServer) answerOnce(path string, status int, body string) {
 	s.once[path] = onceAnswer{status: status, body: body}
 }
 
-// answerTimes makes PATH's next N answers STATUS with BODY.
-func (s *sourceServer) answerTimes(path string, status int, body string, n int) {
+// answerTimes makes PATH's next N answers STATUS, with no body.
+func (s *sourceServer) answerTimes(path string, status, n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.once[path] = onceAnswer{status: status, body: body, again: n - 1}
+	s.once[path] = onceAnswer{status: status, again: n - 1}
 }
 
 // answerOnceHeld makes PATH's next answer STATUS, declaring BODY's length and
@@ -426,8 +426,11 @@ func (fx *sourceFixture) runInto(t *testing.T, kernelVersion, out string, env ..
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", "fetch-image-sources.py", fx.manifest, kernelVersion, fx.config, out)
-	cmd.Env = append(append(os.Environ(), env...),
+	// THE FINAL PASS AT ONCE unless a test says otherwise: its own env comes after, and
+	// the last of a name is the one a process sees.
+	cmd.Env = append(append(append(os.Environ(), "BILLET_SOURCES_FINAL_WAIT=0"), env...),
 		"BILLET_SOURCES_LAUNCHPAD="+fx.srv.URL,
+		"BILLET_SOURCES_ARCHIVE="+fx.srv.URL,
 		"BILLET_SOURCES_PGDG="+fx.srv.URL,
 		"BILLET_SOURCES_ADOPTIUM="+fx.srv.URL,
 		"BILLET_SOURCES_KERNEL="+fx.srv.URL,
@@ -1174,7 +1177,7 @@ func TestTheDeadlineNamesASourceBetweenItsRetries(t *testing.T) {
 
 	fx := newSourceFixture(t)
 	path := "/ubuntu/+archive/primary/+sourcefiles/hello/2.10-3/hello_2.10.orig.tar.gz"
-	fx.srv.answerTimes(path, http.StatusInternalServerError, "", 2)
+	fx.srv.answerTimes(path, http.StatusInternalServerError, 2)
 	held := "/linux-6.1.155.tar.xz"
 	fx.srv.hold(held, 3)
 	_, output, ok := fx.runInto(t, "6.1.155", filepath.Join(t.TempDir(), "sources"),

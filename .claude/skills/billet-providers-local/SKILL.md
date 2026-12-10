@@ -66,6 +66,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A resume spends its generation only after every proof that can refuse it, and wakes its guest only once it holds what it held (#514, `resume.go`).**
 - **The claims lock is waited for within its caller's context, never past it (#1266).**
 - **A capture names its generation, and records it in the builder's jail, before it asks for it (#1267).**
+- **A capture asked again after it published answers what it published, asking its paused guest nothing (#1434).**
 - **A jail that would not go keeps its claims, and its removal takes what says whose it is last (#1284).**
 - **A VMM is stopped by its cgroup, which it cannot leave, and proved gone only by it (#1392).**
 - **A root disk is discarded only in the store its jail records it was made in (#1285).**

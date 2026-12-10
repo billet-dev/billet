@@ -76,6 +76,12 @@ type BarrierStore interface {
 	// RecordPoolClearance stores one fenced answer to a release's clearance, or ends
 	// its run.
 	RecordPoolClearance(ctx context.Context, obs alloc.PoolClearanceObservation) error
+	// CordonClearanceTargets lists the cordoned hosts a drain of one host waits on
+	// (#1673): each in contact and held by nothing in the ledger.
+	CordonClearanceTargets(ctx context.Context) ([]alloc.CordonClearanceTarget, error)
+	// RecordCordonClearance stores one fenced answer to a cordoned host's clearance, or
+	// ends its run.
+	RecordCordonClearance(ctx context.Context, obs alloc.CordonClearanceObservation) error
 }
 
 // WithBarrierStore lets this plane answer a compute barrier.
@@ -239,6 +245,21 @@ func (p *Plane) askFleet(ctx context.Context, barrierID string) {
 	}
 
 	wg.Wait()
+
+	// A MARK OUTLIVES NOTHING IT GUARDS: a host this round did not target is out of the fleet, and
+	// returns only by a registration, which ends its run.
+	asked := make(map[string]bool, len(targets))
+	for _, n := range targets {
+		asked[n.name] = true
+	}
+
+	p.barrierMu.Lock()
+	for name := range p.barrierEndFirst {
+		if !asked[name] {
+			delete(p.barrierEndFirst, name)
+		}
+	}
+	p.barrierMu.Unlock()
 }
 
 // barrierTargets lists the live hosts whose wire can answer an inventory.
@@ -290,19 +311,46 @@ func (p *Plane) askNode(ctx context.Context, n *node, barrierID string) {
 		return
 	}
 
+	// AN ANSWER THAT WAS NOT EMPTY WHOSE RECORD FAILED ENDS ITS RUN FIRST (#1830): the next answer,
+	// whatever it says, is recorded as not empty, so no later empty one extends the host's run past
+	// compute it listed. Kept until such an answer's record commits.
+	p.barrierMu.Lock()
+	endFirst := p.barrierEndFirst[n.name]
+	p.barrierMu.Unlock()
+
 	obs := alloc.BarrierObservation{
 		Node: n.name, BarrierID: barrierID, Fence: fence,
-		Empty: listed == listedNothing, Running: listed == listedCompute,
+		Empty: listed == listedNothing && !endFirst, Running: listed == listedCompute,
 	}
-	if err := p.barriers.RecordBarrierObservation(ctx, obs); err != nil && ctx.Err() == nil {
+
+	err := p.barriers.RecordBarrierObservation(ctx, obs)
+
+	if !obs.Empty {
+		p.barrierMu.Lock()
+
+		if p.barrierEndFirst == nil {
+			p.barrierEndFirst = map[string]bool{}
+		}
+
+		if err != nil {
+			p.barrierEndFirst[n.name] = true
+		} else {
+			delete(p.barrierEndFirst, n.name)
+		}
+
+		p.barrierMu.Unlock()
+	}
+
+	if err != nil && ctx.Err() == nil {
 		p.log.Warn("could not record what a host said it is running",
 			"node", n.name, "error", err)
 	}
 }
 
-// poolClearanceLoop asks the nodes pool releases wait on what they run (ADR-030), with
-// no seal, so a host leaving the pool proves itself idle while the deployment keeps
-// working. It returns once ctx is done and every ask it started has.
+// poolClearanceLoop asks the nodes pool releases wait on what they run (ADR-030), and
+// the hosts an operator cordoned (#1673), with no seal, so a host leaving the pool or
+// drained alone proves itself idle while the deployment keeps working. It returns once
+// ctx is done and every ask it started has.
 func (p *Plane) poolClearanceLoop(ctx context.Context) {
 	defer p.poolAsks.Wait()
 
@@ -321,7 +369,7 @@ func (p *Plane) poolClearanceLoop(ctx context.Context) {
 			}
 		}
 
-		p.schedulePoolAsks(ctx)
+		p.scheduleClearanceAsks(ctx)
 
 		wait = barrierIdle
 		if p.barrierPace > 0 {
@@ -330,35 +378,36 @@ func (p *Plane) poolClearanceLoop(ctx context.Context) {
 	}
 }
 
-// schedulePoolAsks starts an ask of each release's connected node that is due: not
-// asked within barrierRound, no ask of it still out, and fewer than barrierFanOut out in
-// all. Each runs on its own, so one node slow to answer holds up only its own release.
-func (p *Plane) schedulePoolAsks(ctx context.Context) {
-	targets, err := p.barriers.PoolClearanceTargets(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			p.log.Warn("could not read which pool releases wait on their nodes", "error", err)
-		}
+// clearanceAsk is one host a round may ask what it runs: under key, which its claim and its
+// last ask are counted by, for a pool release or a cordon.
+type clearanceAsk struct {
+	key  string
+	node string
+	ask  func(ctx context.Context, n *node)
+}
 
-		return
-	}
+// scheduleClearanceAsks starts the asks of one round, of pool releases' nodes and of
+// cordoned hosts, as one list: each due (not asked within barrierRound, no ask of it still
+// out) while fewer than barrierFanOut are out in all, THE LONGEST UNASKED FIRST, never
+// asked before all, so neither kind's slow hosts take every slot round after round while
+// the other's wait. Each runs on its own, so one host slow to answer holds up only its own
+// release or drain. What it knew of a key nothing waits on is forgotten only once both
+// lists were read.
+func (p *Plane) scheduleClearanceAsks(ctx context.Context) {
+	asks, read := p.clearanceAsks(ctx)
 
-	// THE LONGEST UNASKED FIRST, never asked before all: orders whose nodes keep failing
-	// slowly would otherwise take every slot round after round while another waited.
 	p.poolMu.Lock()
 	asked := maps.Clone(p.poolAskedAt)
 	p.poolMu.Unlock()
-	slices.SortStableFunc(targets, func(x, y alloc.PoolClearanceTarget) int {
-		return asked[x.Order].Compare(asked[y.Order])
-	})
+	slices.SortStableFunc(asks, func(x, y clearanceAsk) int { return asked[x.key].Compare(asked[y.key]) })
 
-	waiting := make(map[string]bool, len(targets))
+	waiting := make(map[string]bool, len(asks))
 
-	for _, target := range targets {
-		waiting[target.Order] = true
+	for _, a := range asks {
+		waiting[a.key] = true
 
-		n := p.poolClearanceNode(target.Node)
-		if n == nil || !p.claimPoolAsk(target.Order, time.Now()) {
+		n := p.poolClearanceNode(a.node)
+		if n == nil || !p.claimPoolAsk(a.key, time.Now()) {
 			continue
 		}
 
@@ -366,14 +415,122 @@ func (p *Plane) schedulePoolAsks(ctx context.Context) {
 
 		go func() {
 			defer p.poolAsks.Done()
-			defer p.finishPoolAsk(target.Order)
+			defer p.finishPoolAsk(a.key)
 
-			p.askPoolClearance(ctx, n, target)
+			a.ask(ctx, n)
 		}()
 	}
 
-	p.forgetPoolAsks(waiting)
+	if read {
+		p.forgetPoolAsks(waiting)
+	}
 }
+
+// clearanceAsks lists the hosts a round may ask, pool releases' and cordons', and whether
+// both lists were read.
+func (p *Plane) clearanceAsks(ctx context.Context) ([]clearanceAsk, bool) {
+	read := true
+
+	pool, err := p.barriers.PoolClearanceTargets(ctx)
+	if err != nil {
+		read = false
+
+		if ctx.Err() == nil {
+			p.log.Warn("could not read which pool releases wait on their nodes", "error", err)
+		}
+	}
+
+	cordons, err := p.barriers.CordonClearanceTargets(ctx)
+	if err != nil {
+		read = false
+
+		if ctx.Err() == nil {
+			p.log.Warn("could not read which cordoned hosts a drain waits on", "error", err)
+		}
+	}
+
+	asks := make([]clearanceAsk, 0, len(pool)+len(cordons))
+
+	for _, target := range pool {
+		asks = append(asks, clearanceAsk{key: target.Order, node: target.Node, ask: func(ctx context.Context, n *node) {
+			p.askPoolClearance(ctx, n, target)
+		}})
+	}
+
+	for _, target := range cordons {
+		asks = append(asks, clearanceAsk{key: cordonClearanceID(target.Node), node: target.Node,
+			ask: func(ctx context.Context, n *node) { p.askCordonClearance(ctx, n, target) }})
+	}
+
+	return asks, read
+}
+
+// askCordonClearance asks one cordoned host what it runs and records the answer.
+func (p *Plane) askCordonClearance(ctx context.Context, n *node, target alloc.CordonClearanceTarget) {
+	// THE TIME THE QUESTION IS PUT, before it is dispatched, is what the run is measured
+	// by, as a pool release's.
+	askedAt := time.Now()
+
+	fence, listed, asked := p.inventoryOf(ctx, n, cordonClearanceID(target.Node))
+	if !asked {
+		return
+	}
+
+	key := cordonClearanceID(target.Node)
+	obs := alloc.CordonClearanceObservation{
+		Node: target.Node, CordonedAt: target.CordonedAt, Fence: fence,
+		Empty: listed == listedNothing && !p.clearanceEndFirst(key), Running: listed == listedCompute,
+		AskedAt: askedAt,
+	}
+
+	err := p.barriers.RecordCordonClearance(ctx, obs)
+	p.clearanceRecorded(key, obs.Empty, err)
+
+	if err != nil && ctx.Err() == nil {
+		p.log.Warn("could not record what a cordoned host said it is running",
+			"node", target.Node, "error", err)
+	}
+}
+
+// clearanceEndFirst says whether key's last answer that was not empty went unrecorded, so its
+// next answer, whatever it says, ends the run that answer should have ended (#1828).
+func (p *Plane) clearanceEndFirst(key string) bool {
+	p.poolMu.Lock()
+	defer p.poolMu.Unlock()
+
+	return p.poolEndFirst[key]
+}
+
+// clearanceRecorded keeps what an answer's record means for key's next one (#1828): a record that
+// failed of an answer that was not empty (compute listed, no answer read, or one already ending a
+// run) marks the key, since the run it should have ended may still stand, and whether it committed
+// cannot be told; one that committed and was not empty lets the mark go, its run ended. An empty
+// answer's record, committed or not, changes nothing: it could only have extended a run no mark
+// stands against.
+func (p *Plane) clearanceRecorded(key string, empty bool, err error) {
+	if empty {
+		return
+	}
+
+	p.poolMu.Lock()
+	defer p.poolMu.Unlock()
+
+	if p.poolEndFirst == nil {
+		p.poolEndFirst = map[string]bool{}
+	}
+
+	if err != nil {
+		p.poolEndFirst[key] = true
+
+		return
+	}
+
+	delete(p.poolEndFirst, key)
+}
+
+// cordonClearanceID is what a cordoned host's inventory asks under, which the node echoes,
+// and the key its asks are counted under beside the pool's orders, which never begin so.
+func cordonClearanceID(node string) string { return "cordon-" + node }
 
 // claimPoolAsk takes the right to ask order's node now, or says it is not due.
 func (p *Plane) claimPoolAsk(order string, now time.Time) bool {
@@ -414,6 +571,13 @@ func (p *Plane) forgetPoolAsks(waiting map[string]bool) {
 			delete(p.poolAskedAt, order)
 		}
 	}
+
+	// A MARK OUTLIVES NOTHING IT GUARDS: a release or a cordon no longer waiting has no run.
+	for key := range p.poolEndFirst {
+		if !waiting[key] && !p.poolInFlight[key] {
+			delete(p.poolEndFirst, key)
+		}
+	}
 }
 
 // askPoolClearance asks one release's node what it runs and records the answer.
@@ -427,12 +591,18 @@ func (p *Plane) askPoolClearance(ctx context.Context, n *node, target alloc.Pool
 		return
 	}
 
+	// AN ANSWER LISTING COMPUTE WHOSE RECORD FAILED ENDS ITS RUN FIRST (#1828): the next answer,
+	// whatever it says, is recorded as not empty, so no later empty one extends a run past it.
 	obs := alloc.PoolClearanceObservation{
 		Order: target.Order, Node: target.Node, Fence: fence,
-		Empty: listed == listedNothing, Running: listed == listedCompute,
+		Empty: listed == listedNothing && !p.clearanceEndFirst(target.Order), Running: listed == listedCompute,
 		AskedAt: askedAt, Generation: target.Generation,
 	}
-	if err := p.barriers.RecordPoolClearance(ctx, obs); err != nil && ctx.Err() == nil {
+
+	err := p.barriers.RecordPoolClearance(ctx, obs)
+	p.clearanceRecorded(target.Order, obs.Empty, err)
+
+	if err != nil && ctx.Err() == nil {
 		p.log.Warn("could not record what a pool host leaving said it is running",
 			"order", target.Order, "node", target.Node, "error", err)
 	}

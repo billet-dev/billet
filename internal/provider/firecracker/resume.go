@@ -117,6 +117,15 @@ func (p *Provider) ResumeWorkspace(
 		return nil, err
 	}
 
+	// ITS SCRATCH'S ROOM HELD UNTIL IT RETURNS, beside every suspension's and resume's in flight (#1687),
+	// before it is claimed: one refused for room is asked again.
+	release, err := p.reserve("a resume", src.rec.Host.Memory, scratchSize(src.rec.Host.Memory), 0)
+	if err != nil {
+		return nil, fmt.Errorf("firecracker: %w: generation %s is not resumed on this host: %w",
+			provider.ErrWorkspaceNotReady, want.Generation, err)
+	}
+	defer release()
+
 	if err := p.writeGenerationClaim(want.Workspace, want.Generation,
 		generationClaim{Instance: spec.Name, Phase: claimClaimed}); err != nil {
 		return nil, err
@@ -546,7 +555,7 @@ func (p *Provider) finishResumedLocked(ctx context.Context, j jail, res *resourc
 	}
 
 	// THE SEALED FILES BEFORE THE RECORD THAT OWES THEM, so a removal that fails is asked again.
-	if err := p.removeSealedFiles(r.Workspace, r.Generation); err != nil {
+	if err := p.removeSealedFilesOf(*r); err != nil {
 		return err
 	}
 
@@ -777,7 +786,8 @@ func (p *Provider) RestoredReleased(ctx context.Context, instance string) (bool,
 func (p *Provider) resumeRoot(ctx context.Context, j jail, res *resources, suspensions WorkspaceSuspensions,
 	src *resumeSource,
 ) (string, error) {
-	res.ResumedFrom = &resumedRecord{Workspace: src.rec.Workspace, Generation: src.rec.Generation}
+	res.ResumedFrom = &resumedRecord{Workspace: src.rec.Workspace, Generation: src.rec.Generation,
+		Generations: p.generationsDir}
 	res.MountedHome = src.rec.MountedHome
 
 	if err := p.writeResources(j, *res); err != nil {
@@ -832,13 +842,18 @@ func (p *Provider) placeResume(ctx context.Context, j jail, res *resources, src 
 		return err
 	}
 
+	s = s.withIdentityOf(res.ResumeScratch)
 	res.ResumeScratch = &s
 
 	if err := p.writeResources(j, *res); err != nil {
 		return err
 	}
 
-	if err := p.makeScratch(ctx, s, scratchSize(src.rec.Host.Memory)); err != nil {
+	if err := p.makeScratch(ctx, s, scratchSize(src.rec.Host.Memory), func(made scratchRecord) error {
+		s, res.ResumeScratch = made, &made
+
+		return p.writeResources(j, *res)
+	}); err != nil {
 		return err
 	}
 

@@ -47,6 +47,11 @@ type suspendRecord struct {
 	// its VMM is paused (#514 (d)): gone whatever becomes of the suspension, so an abort answers
 	// them as its record would.
 	Ended *homeHolders `json:"ended,omitempty"`
+	// Unasked says its guest's barrier was never asked (#1687): recorded with the suspension, and
+	// let go of, durably, once its guest's service is reached and before its request is written,
+	// so an undo asks no guest to let go of a barrier it never held. A record without it, an
+	// earlier billet's, reads as asked.
+	Unasked bool `json:"unasked,omitempty"`
 }
 
 // check refuses a record a suspension would not write, or one of another workspace than res's.
@@ -72,6 +77,10 @@ func (s suspendRecord) check(res resources) error {
 type resumedRecord struct {
 	Workspace  string `json:"workspace"`
 	Generation string `json:"generation"`
+	// Generations is the generations directory its suspension was read from (#1687), so its
+	// sealed files are let go of only where they were, as a suspension's record says (#1285's
+	// reason). Empty, an earlier billet's, reads as this node's.
+	Generations string `json:"generations,omitempty"`
 	// Opened is its namespace's way out opened for what its resume hands its guest (its home is
 	// reached through it), recorded before it is, so every later application of its rules, a
 	// recovery's included, keeps it open. Its guest is held at its barrier until its wake, every
@@ -83,6 +92,22 @@ type resumedRecord struct {
 	Opened bool `json:"opened,omitempty"`
 	Waking bool `json:"waking,omitempty"`
 	Woken  bool `json:"woken,omitempty"`
+}
+
+// removeSealedFilesOf lets go of r's woken resume's sealed files only where its suspension was read
+// (#1687): under another generations directory than this node's, they are not here, and what this
+// node's says of them is nothing, so they are left where they are, said so, and nothing else waits on
+// them. Sealed, under a key the workspace's destroy shreds. Empty, an earlier billet's, is this node's.
+func (p *Provider) removeSealedFilesOf(r resumedRecord) error {
+	if r.Generations != "" && r.Generations != p.generationsDir {
+		p.log.Warn("a woken resume's sealed files were read under another generations directory than this node's, "+
+			"and are left there", "workspace", r.Workspace, "generation", r.Generation, "read_under",
+			bounded(r.Generations), "generations", p.generationsDir)
+
+		return nil
+	}
+
+	return p.removeSealedFiles(r.Workspace, r.Generation)
 }
 
 // check refuses a record a resume would not write, or one of another workspace than res's.
@@ -155,7 +180,7 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 		}
 
 		// AND ITS SEALED FILES, which its guest, woken, never needs again.
-		if err := p.removeSealedFiles(r.Workspace, r.Generation); err != nil {
+		if err := p.removeSealedFilesOf(*r); err != nil {
 			return err
 		}
 	}

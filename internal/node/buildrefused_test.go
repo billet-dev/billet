@@ -155,7 +155,7 @@ func TestABuildsPolicyReachesTheRegistriesHostsItsPlaneChecked(t *testing.T) {
 	// table names and adds one it does not.
 	checked := []string{"registry.npmjs.org", "registry-1.docker.io", "auth.docker.io", "mirror.example"}
 
-	policy, timeout, err := buildOf(provider.GoldenApplication{Declaration: named}, checked)
+	policy, timeout, err := buildOf(provider.GoldenApplication{Declaration: named}, checked, nil)
 	if err != nil || timeout != goldenspec.DefaultBuildTimeout || !policy.Listed() {
 		t.Fatalf("buildOf = %v, %v", timeout, err)
 	}
@@ -169,12 +169,12 @@ func TestABuildsPolicyReachesTheRegistriesHostsItsPlaneChecked(t *testing.T) {
 		}
 	}
 
-	if _, _, err := buildOf(provider.GoldenApplication{Declaration: named}, nil); err == nil ||
-		!strings.Contains(err.Error(), "sent none of their hosts it checked") {
+	if _, _, err := buildOf(provider.GoldenApplication{Declaration: named}, nil, nil); err == nil ||
+		!strings.Contains(err.Error(), "sent none of the hosts it checked") {
 		t.Errorf("registries named and no hosts sent: buildOf = %v, want it refused", err)
 	}
 
-	plain, _, err := buildOf(provider.GoldenApplication{Declaration: declaration(t, "")}, nil)
+	plain, _, err := buildOf(provider.GoldenApplication{Declaration: declaration(t, "")}, nil, nil)
 	if err != nil || !plain.AllowsName("registry.npmjs.org") || plain.AllowsName("registry-1.docker.io") {
 		t.Errorf("no registries: buildOf = %v, reaching Docker Hub %v", err, plain != nil && plain.AllowsName("registry-1.docker.io"))
 	}
@@ -233,7 +233,7 @@ func TestAGoldenBuildIsLaunchedOnTheReachItsCommandCarries(t *testing.T) {
 
 	res = r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, none, false)
 	if res.OK || res.Workspace == nil || !res.Workspace.NothingStarted || len(host.fakeProvider.launched) != 0 ||
-		!strings.Contains(res.Error, "sent none of their hosts it checked") {
+		!strings.Contains(res.Error, "sent none of the hosts it checked") {
 		t.Errorf("a build carrying no reach = %+v (%s), %d starts", res.Workspace, res.Error,
 			len(host.fakeProvider.launched))
 	}

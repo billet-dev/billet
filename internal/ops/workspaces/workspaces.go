@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/app"
@@ -173,6 +174,11 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 
 	if ws.Recovery != "" {
 		fmt.Fprintf(out, "  recovery:    %s\n", ws.Recovery)
+	}
+
+	if waiting, since := ws.WaitingStart(); waiting != "" {
+		fmt.Fprintf(out, "  waiting:     its host has not taken its resume since %s, and is asked again: %s\n", since,
+			waiting)
 	}
 
 	if ws.RecoveredAt != "" {
@@ -701,7 +707,47 @@ func showGolden(ctx context.Context, env cli.Env, args []string) error {
 
 	printGolden(env.Stdout, g)
 
+	// COULD-NOT-TELL IS SAID, NEVER NOTHING: a ledger older than the table, or one that could not
+	// be read, is a failed build that may have said something.
+	output, recordedAt, err := a.GoldenBuildOutput(ctx, id)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "  build output: could not be read: %v\n", err)
+
+		return nil
+	}
+
+	printBuildOutput(env.Stdout, output, recordedAt)
+
 	return nil
+}
+
+// printBuildOutput says what a golden's unfit build said, labelled as its guest's own report and
+// indented beneath the label, each line marked, so nothing of it reads as billet's: nothing for
+// a golden that kept none.
+func printBuildOutput(out io.Writer, output, recordedAt string) {
+	if output == "" {
+		return
+	}
+
+	output = strings.TrimRight(output, "\n")
+
+	fmt.Fprintf(out, "  build output: what its build said, its last %d lines, kept at %s; the guest's own "+
+		"report, not billet's:\n", strings.Count(output, "\n")+1, recordedAt)
+
+	for line := range strings.Lines(output) {
+		fmt.Fprintf(out, "    | %s\n", strings.Map(terminalSafe, strings.TrimRight(line, "\n")))
+	}
+}
+
+// terminalSafe is r, or U+FFFD for a control character but a tab or a format character (a
+// bidirectional override, a zero width): what a guest wrote never moves the terminal it is shown
+// on, nor reorders or hides what a line shows.
+func terminalSafe(r rune) rune {
+	if (r < 0x20 && r != '\t') || (r >= 0x7f && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
+		return '\uFFFD'
+	}
+
+	return r
 }
 
 func printGolden(out io.Writer, g workspace.Golden) {

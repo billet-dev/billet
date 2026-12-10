@@ -35,6 +35,8 @@ type objectStore struct {
 	staged   map[string]map[string][]byte
 	blobs    map[string]map[storecontract.BlobRef][]byte
 	uses     map[string][]storecontract.BlobRef
+	// quotas is every repository's quota a publication recorded, by its scope.
+	quotas map[string]int64
 	// useIDs is the id of each record, in the order they were written.
 	useIDs  []string
 	aborted []string
@@ -72,6 +74,18 @@ func newObjectStore() *objectStore {
 		archives: map[string]objectArchive{}, staged: map[string]map[string][]byte{},
 		blobs: map[string]map[storecontract.BlobRef][]byte{}, uses: map[string][]storecontract.BlobRef{},
 	}
+}
+
+func (s *objectStore) RecordRefQuota(_ context.Context, scope string, quota int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.quotas == nil {
+		s.quotas = map[string]int64{}
+	}
+	s.quotas[scope] = quota
+
+	return nil
 }
 
 func (s *objectStore) ArchiveExists(_ context.Context, key string) (bool, error) {

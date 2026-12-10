@@ -66,6 +66,8 @@ The list says where each job is (`state`: `waiting`, `running`, `finished` with 
 
 `GET /api/v1/jobs/trends` (#519) buckets the statistics' own read of a window (an hour of a day, six hours of a week, a day of thirty) by when each job started, after admitting each row exactly as the statistics do (`seenFacts`, the one filter both use), and says each bucket's jobs by GitHub's result and its wait and run at p50 and p90 by the rules the statistics count by. It reads nothing of its own: a window asked for by both is read once, a minute, for everyone.
 
+`GET /api/v1/jobs/energy` (#519, 2026-12-09) is the energy of the same read, admitted row by row by the same filter (`seenFacts`), bucketed as the trends are and grouped by tier, workflow, repository and host. Its sources are never summed: a CPU counter's share of a host, a meter's whole machine and a model's estimate measure different things, so each is answered apart, and a job none of them covers is counted as unmeasured rather than as energy none. A listed job (`GET /api/v1/jobs`) carries its own energy the same way, read by the list's one query, and a job's usage series carries its active energy at each sample.
+
 `GET /api/v1/jobs/<lease>/usage` (#519) answers one job's series as its host measured it, admitted on the job's repository before the series is read (`jobrecord.ReadSeries`), as its record is, and thinned by `jobrecord` to at most 720 points with every total kept (the series' own downsampling, `usage.Thin`), so the API serialises it and decides nothing from it. A running job has no series until its usage report reaches the ledger at its end; a live read from its node is #1765.
 
 ## Amendment, 2026-12-07: alerts

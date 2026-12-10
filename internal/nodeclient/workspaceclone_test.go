@@ -285,3 +285,60 @@ func TestAHomesHoldersAreNamedOnlyOnTheWireThatCarriesThem(t *testing.T) {
 		t.Errorf("at the holders' wire answered %+v, want the holders", at.Workspace)
 	}
 }
+
+// endedCompute answers every workspace command as a find of an instance proved ended.
+type endedCompute struct{ workspaceCompute }
+
+func (endedCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Found: true, Ended: true}}
+}
+
+// AN INSTANCE PROVED ENDED IS SAID SO ONLY ON THE WIRE THAT CARRIES IT (#1798): a plane below it would
+// refuse the whole answer, so it hears the instance found, as before.
+func TestAnEndedInstanceIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "f1", Kind: nodeapi.CommandWorkspaceFind,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), endedCompute{}, cmd, false, nodeapi.VersionVMMEnded-1)
+	if below.Workspace == nil || !below.Workspace.Found || below.Workspace.Ended {
+		t.Errorf("below the wire answered %+v, want found and not said ended", below.Workspace)
+	}
+
+	at := execute(t.Context(), endedCompute{}, cmd, false, nodeapi.VersionVMMEnded)
+	if at.Workspace == nil || !at.Workspace.Ended {
+		t.Errorf("at the wire answered %+v, want said ended", at.Workspace)
+	}
+}
+
+// endedAbortCompute answers every workspace command as a suspend aborted because its VMM ended.
+type endedAbortCompute struct{ workspaceCompute }
+
+func (endedAbortCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	return nodeapi.CommandResult{Error: "the VMM has ended", Workspace: &nodeapi.WorkspaceResult{Aborted: true,
+		Ended: true, AbortedFor: nodeapi.AbortedForAgent}}
+}
+
+// A SUSPEND ABORTED FOR ITS VMM'S END IS NO ABORT BELOW THE WIRE THAT SAYS SO (#1800): a plane below it
+// would read the abort as its VMM running on, so it hears could-not-tell, and asks again.
+func TestASuspendAbortedForItsVMMsEndIsNoAbortBelowItsWire(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "s1", Kind: nodeapi.CommandWorkspaceSuspend,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), endedAbortCompute{}, cmd, false, nodeapi.VersionVMMEnded-1)
+	if below.Workspace == nil || below.Workspace.Aborted || below.Workspace.Ended || below.Workspace.AbortedFor != "" {
+		t.Errorf("below the wire answered %+v, want neither aborted nor ended", below.Workspace)
+	}
+
+	at := execute(t.Context(), endedAbortCompute{}, cmd, false, nodeapi.VersionVMMEnded)
+	if at.Workspace == nil || !at.Workspace.Aborted || !at.Workspace.Ended {
+		t.Errorf("at the wire answered %+v, want aborted and said ended", at.Workspace)
+	}
+}

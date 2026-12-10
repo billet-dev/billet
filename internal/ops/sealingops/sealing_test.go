@@ -24,13 +24,26 @@ import (
 	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/sealing"
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 )
 
 const keysDeployment = "0123456789abcdef0123456789abcdef"
 
-// keyHostConfig writes a control-plane config over a fresh state directory that
-// already holds this deployment's identity, and answers its path and the directory.
+// keyHostConfig is keyHostConfigUnseeded over a state directory seeded with a migrated
+// ledger, so a command's open does not migrate every migration inside the production
+// startup budget.
 func keyHostConfig(t *testing.T, identity string) (string, string) {
+	t.Helper()
+
+	cfgPath, stateDir := keyHostConfigUnseeded(t, identity)
+	ledgertest.Seed(t, stateDir)
+
+	return cfgPath, stateDir
+}
+
+// keyHostConfigUnseeded writes a control-plane config over a fresh state directory that
+// already holds this deployment's identity, and answers its path and the directory.
+func keyHostConfigUnseeded(t *testing.T, identity string) (string, string) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -217,7 +230,7 @@ func TestALedgerWithoutItsKeysOpensNothingAndAnImportedArchiveOpensEverything(t 
 
 	// THE OTHER HOST: the same deployment, the ledger copied as a backup copies it,
 	// and no key file.
-	otherCfg, otherState := keyHostConfig(t, "")
+	otherCfg, otherState := keyHostConfigUnseeded(t, "")
 	snapshotLedger(t, cfgPath, state.LedgerPath(otherState))
 
 	if _, err := openStored(t, otherCfg, id); !errors.Is(err, sealing.ErrKeyAbsent) {

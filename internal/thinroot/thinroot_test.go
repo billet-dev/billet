@@ -503,8 +503,9 @@ func (h *fakeHost) openDiscard(path, want string) (thinpool.DiscardHandle, error
 		return nil, errors.New("thinpool: open " + path + ": no such file or directory")
 	}
 
-	if want != "252:0" {
-		return nil, errors.New("thinpool: " + path + " opened device 252:0, not " + want)
+	have := h.numberOf(name)
+	if want != have {
+		return nil, errors.New("thinpool: " + path + " opened device " + have + ", not " + want)
 	}
 
 	if h.open == nil {
@@ -519,6 +520,17 @@ func (h *fakeHost) openDiscard(path, want string) (thinpool.DiscardHandle, error
 	h.open[name] = strconv.Itoa(count + 1)
 
 	return &fakeDiscardHandle{h: h, name: name, path: path, want: want}, nil
+}
+
+// numberOf is the device number the fake host answers for the device name: 252:0 for every
+// device, but a volume's own where the host lists loops (runLoop), which tells volumes apart
+// by number. Called under h.mu.
+func (h *fakeHost) numberOf(name string) string {
+	if m, ok := h.minors[name]; ok && h.sys != "" {
+		return "252:" + strconv.Itoa(m)
+	}
+
+	return "252:0"
 }
 
 // fakeDiscardHandle is a device the fake host holds open for a discard.
@@ -570,8 +582,8 @@ func (h *fakeHost) discard(_ context.Context, path, want string, offset, length 
 		return errors.New("thinpool: open " + path + ": no such file or directory")
 	}
 
-	if want != "252:0" {
-		return errors.New("thinpool: " + path + " opened device 252:0, not " + want)
+	if have := h.numberOf(name); want != have {
+		return errors.New("thinpool: " + path + " opened device " + have + ", not " + want)
 	}
 
 	h.calls = append(h.calls, "blkdiscard "+path)
@@ -612,7 +624,7 @@ func (h *harness) newDisk() *Disk {
 	}
 
 	if h.host.sys != "" {
-		pool = pool.WithSysBlock(h.host.sys)
+		pool = pool.WithSysBlock(h.host.sys).WithLoopBacking(h.host.loopBacking).WithLoopDetach(h.host.loopDetach)
 	}
 
 	disk, err := New(slog.New(slog.DiscardHandler), h.store, pool.WithDiscardOpener(h.host.openDiscard), h.dir, testPrefix, 85)
@@ -3527,13 +3539,15 @@ func (h *fakeHost) runLoop(bin string, args []string) ([]byte, error, bool) {
 		// THE KERNEL REFUSES TO REMOVE A DEVICE HELD OPEN, as a loop over it holds it.
 		return nil, errors.New("device-mapper: remove ioctl on " + args[len(args)-1] +
 			" failed: Device or resource busy"), true
-	case bin == "dmsetup" && args[0] == "info" && args[len(args)-2] == "minor":
+	case bin == "dmsetup" && args[0] == "info" && args[len(args)-2] == "major,minor":
+		// A VOLUME'S NUMBER ONLY: the pool's own, which its attachment's proof asks, is the
+		// host's to answer.
 		m, ok := minor(args[len(args)-1])
 		if !ok {
-			return nil, errors.New("Device does not exist."), true
+			return nil, nil, false
 		}
 
-		return []byte(strconv.Itoa(m) + "\n"), nil, true
+		return []byte("252:" + strconv.Itoa(m) + "\n"), nil, true
 	case bin == "dmsetup" && args[0] == "info" && args[len(args)-2] == "open":
 		name := args[len(args)-1]
 		count := h.loopOpen[name]
@@ -3599,6 +3613,46 @@ func (h *fakeHost) loopMaps() {
 	}
 }
 
+// loopBacking is a loop's backing device number, as the kernel's status answers it: the
+// device-mapper device its backing_file names.
+func (h *fakeHost) loopBacking(loop string) (string, bool, error) {
+	b, err := os.ReadFile(filepath.Join(h.sys, loop, "loop", "backing_file"))
+	if err != nil {
+		return "", false, err
+	}
+
+	base := filepath.Base(strings.TrimSpace(string(b)))
+	if !strings.HasPrefix(base, "dm-") {
+		return "", false, nil
+	}
+
+	return "252:" + strings.TrimPrefix(base, "dm-"), true, nil
+}
+
+// loopDetach is the kernel's LOOP_CLR_FD on the descriptor a status was read from (#1837): it lets
+// go of loop only while it is backed by dev, deferred to its last close while something holds it,
+// as `losetup -d` is; recorded as `detach <loop>`.
+func (h *fakeHost) loopDetach(loop, dev string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.calls = append(h.calls, "detach "+loop)
+	h.loopMaps()
+
+	backing, bound, err := h.loopBacking(loop)
+	if err != nil || !bound || backing != dev {
+		return false, err
+	}
+
+	if h.loopHeld[loop] {
+		h.loopAutoclear[loop] = true
+
+		return true, nil
+	}
+
+	return true, h.tearDownLoop(loop)
+}
+
 // tearDownLoop takes loop and its hold on its volume. Called under h.mu.
 func (h *fakeHost) tearDownLoop(loop string) error {
 	backing, err := os.ReadFile(filepath.Join(h.sys, loop, "loop", "backing_file"))
@@ -3606,8 +3660,9 @@ func (h *fakeHost) tearDownLoop(loop string) error {
 		return err
 	}
 
+	// BY THE DEVICE IT NAMES, in either form the kernel prints for it.
 	for name, m := range h.minors {
-		if strings.TrimSpace(string(backing)) == "/dev/dm-"+strconv.Itoa(m) {
+		if filepath.Base(strings.TrimSpace(string(backing))) == "dm-"+strconv.Itoa(m) {
 			h.loopOpen[name]--
 		}
 	}

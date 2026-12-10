@@ -161,7 +161,7 @@ func TestClosingAControllerReleasesItsClaim(t *testing.T) {
 //
 // NOTHING IN BILLET DOES THIS, and the exported API allowed it.
 func TestAnUnlockedHandleCannotClaimTheController(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 
 	plane, err := Open(t.Context(), dir)
 	if err != nil {

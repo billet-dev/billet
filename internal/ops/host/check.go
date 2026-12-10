@@ -26,6 +26,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/github"
 	"github.com/junioryono/billet/internal/hostauthority"
+	"github.com/junioryono/billet/internal/retirement"
 	"github.com/junioryono/billet/internal/sealing"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/wirecert"
@@ -45,6 +46,9 @@ type checkOptions struct {
 	// showAddress prints a node's own public addresses (#1437), which every other line of the
 	// check counts and never names: on a node at home they are its owner's.
 	showAddress bool
+	// backupWait is how long, in all, the identity's lock is waited for while `billet
+	// local backup` holds it (#1776); zero waits for a backup no longer than for anyone.
+	backupWait time.Duration
 }
 
 // githubVerdict is what the App verification ESTABLISHED, carried as a value
@@ -119,6 +123,23 @@ type checkReport struct {
 // directory, so a first run sets the schema up; against a live plane it verifies
 // and refuses rather than upgrading a schema that plane is using.
 func Check(ctx context.Context, env cli.Env, args []string) error {
+	opts, configOnly, err := parseCheck(env, args)
+	if err != nil {
+		return err
+	}
+
+	if configOnly != nil {
+		return checkConfigOnly(env, opts.configPath, configOnly)
+	}
+
+	_, err = runCheck(ctx, env, opts)
+
+	return err
+}
+
+// parseCheck reads Check's flags. A --config-only run answers a non-nil list: the other
+// flags given beside it, which it refuses.
+func parseCheck(env cli.Env, args []string) (checkOptions, []string, error) {
 	fs := cli.NewFlagSet("billet check", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	authorize := fs.Bool("authorize", false,
@@ -134,33 +155,48 @@ func Check(ctx context.Context, env cli.Env, args []string) error {
 	showAddress := fs.Bool("show-address", false,
 		"also print the public addresses this node refuses to every workspace as its own "+
 			"(node.egress.own_address), which the check otherwise only counts")
+	backupWait := fs.Duration("backup-wait", retirement.BackupWait,
+		"how long to wait in all while `billet local backup` holds the authority lock")
 	configOnly := fs.Bool("config-only", false,
 		"load and validate the config file and nothing else: no ledger, no network, no "+
 			"probe of this host; what a converge asks of a rendering before it installs one")
 	if err := cli.Parse(fs, args); err != nil {
-		return err
+		return checkOptions{}, nil, err
 	}
 
-	if *configOnly {
-		var others []string
-
-		fs.Visit(func(f *flag.Flag) {
-			if f.Name != "config" && f.Name != "config-only" {
-				others = append(others, "--"+f.Name)
-			}
-		})
-
-		return checkConfigOnly(env, *cfgPath, others)
-	}
-
-	_, err := runCheck(ctx, env, checkOptions{
+	opts := checkOptions{
 		configPath:       *cfgPath,
 		authorize:        *authorize,
 		maintenanceProbe: *maintenanceProbe,
 		showAddress:      *showAddress,
+		backupWait:       *backupWait,
+	}
+
+	if !*configOnly {
+		return opts, nil, nil
+	}
+
+	others := []string{}
+
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name != "config" && f.Name != "config-only" {
+			others = append(others, "--"+f.Name)
+		}
 	})
 
-	return err
+	return opts, others, nil
+}
+
+// checkIntent is the check's identity open: created on a fresh host, the operator's
+// wait for any holder, and the daily backup waited out (#1776), which held the lock
+// across a converge's whole wait and failed its validation on 2026-12-10.
+func checkIntent(env cli.Env, opts checkOptions) hostauthority.Intent {
+	return hostauthority.Intent{
+		Create:     true,
+		Wait:       hostauthority.Wait,
+		BackupWait: opts.backupWait,
+		Waiting:    waitingOnBackup(env, "billet check", opts.backupWait),
+	}
 }
 
 // checkConfigOnly is `billet check --config-only`: the file loads and validates as
@@ -365,7 +401,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// THE EXCLUSION AROUND THE OPEN, which creates the ledger and the identity
 		// on a fresh host (`billet check` is the documented first step), released
 		// once the handle exists: what follows is a diagnostic over that handle.
-		acc, err := hostauthority.Open(ctx, cfg.Server.IdentityDir, hostauthority.Intent{Create: true, Wait: hostauthority.Wait})
+		acc, err := hostauthority.Open(ctx, cfg.Server.IdentityDir, checkIntent(env, opts))
 		if err != nil {
 			return report, err
 		}
@@ -672,7 +708,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// verdict so nothing after it hides either; said rather than failed in the upgrade's
 		// probe, which a rollout cannot satisfy.
 		if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
-			cacheFailure = errors.Join(cacheFailure, checkGuestDisks(env, thisGuestDisksHost(), opts.maintenanceProbe))
+			cacheFailure = errors.Join(cacheFailure, checkGuestDisks(ctx, env, thisGuestDisksHost(env), opts.maintenanceProbe))
 		}
 
 		if cfg.Node.Ceph != nil {

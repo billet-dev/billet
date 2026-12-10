@@ -68,7 +68,7 @@ func (l EgressLevel) Within(ceiling EgressLevel) bool {
 // when package_managers adds the package managers' hosts, saying how much room is left. Then
 // what CheckWorkspaceNetworkWithin refuses of its entries and ports. where names the block.
 func CheckWorkspaceEgress(where string, level EgressLevel, packages bool, allow []string, ports []uint16) []error {
-	if errs := checkEgressLevel(where, level, packages, allow); len(errs) > 0 {
+	if errs := checkEgressLevel(egressKeys(where), level, packages, allow); len(errs) > 0 {
 		return errs
 	}
 
@@ -94,28 +94,46 @@ func CheckWorkspaceEgress(where string, level EgressLevel, packages bool, allow 
 func CheckRecordedWorkspaceEgress(where string, level EgressLevel, packages bool, allow []string,
 	ports []uint16,
 ) []error {
-	if errs := checkEgressLevel(where, level, packages, allow); len(errs) > 0 {
+	if errs := checkEgressLevel(egressKeys(where), level, packages, allow); len(errs) > 0 {
 		return errs
 	}
 
 	return CheckWorkspaceNetworkWithin(where, allow, ports, MaxEgressEntries)
 }
 
-func checkEgressLevel(where string, level EgressLevel, packages bool, allow []string) []error {
+// CheckBuildLevel holds a golden's build's level to a level's rules (#1454), in its own keys
+// (build.level, build.egress, build.package_managers): one billet names, a list only at limited, and
+// the package managers' hosts only there. Its list is held to a node's bound elsewhere, rather than
+// a workspace's, since a build is given no coding agent's hosts.
+func CheckBuildLevel(level EgressLevel, packages bool, egress []string) []error {
+	return checkEgressLevel(levelKeys{level: "build.level", list: "build.egress", none: "no build.egress",
+		packages: "build.package_managers"}, level, packages, egress)
+}
+
+// levelKeys names where a level and what goes with it are written, for a refusal to name them.
+type levelKeys struct{ level, list, none, packages string }
+
+// egressKeys are a workspace network's, under where.
+func egressKeys(where string) levelKeys {
+	return levelKeys{level: where + ".egress.level", list: where + ".egress.allow", none: "no allow",
+		packages: where + ".egress.package_managers"}
+}
+
+func checkEgressLevel(keys levelKeys, level EgressLevel, packages bool, allow []string) []error {
 	var errs []error
 
 	switch {
 	case !level.Valid():
-		errs = append(errs, fmt.Errorf("%s.egress.level is %s, and is none, limited or full", where,
+		errs = append(errs, fmt.Errorf("%s is %s, and is none, limited or full", keys.level,
 			boundedQuote(string(level))))
 	case level.Effective() != EgressLimited && len(allow) > 0:
-		errs = append(errs, fmt.Errorf("%s.egress.allow lists %d entries, and level %s takes no list: use level "+
-			"limited for a list, or no allow", where, len(allow), level))
+		errs = append(errs, fmt.Errorf("%s lists %d entries, and level %s takes no list: use level limited for a "+
+			"list, or %s", keys.list, len(allow), level, keys.none))
 	}
 
 	if packages && level.Valid() && level.Effective() != EgressLimited {
-		errs = append(errs, fmt.Errorf("%s.egress.package_managers is level limited's, and level %s takes none: "+
-			"none reaches no package manager, and full reaches every one", where, level))
+		errs = append(errs, fmt.Errorf("%s is level limited's, and level %s takes none: none reaches no package "+
+			"manager, and full reaches every one", keys.packages, level))
 	}
 
 	return errs

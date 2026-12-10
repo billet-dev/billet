@@ -1688,6 +1688,11 @@ func (a *Allocator) BeginResume(ctx context.Context, id string, epoch int64) (wo
 			return err
 		}
 
+		// A NEW START WAITS ON NOTHING YET (#1687's follow-up): what an earlier one waited for is not its.
+		if _, err := q.ClearWorkspaceStartWaiting(ctx, ws.ID); err != nil {
+			return fmt.Errorf("alloc: clear workspace %s's waiting start: %w", ws.ID, err)
+		}
+
 		if ws.Epoch != epoch {
 			return fmt.Errorf("%w: workspace %s is at epoch %d, not %d", ErrFenced, ws.ID, ws.Epoch, epoch)
 		}
@@ -1797,6 +1802,35 @@ func (a *Allocator) BeginResume(ctx context.Context, id string, epoch int64) (wo
 	return compute, gen, err
 }
 
+// MarkWorkspaceVMMEnded records a workspace whose current VMM its host proved ended by itself
+// (#1798) as needing recovery: only one running, starting or resuming on that compute, fenced on
+// the epoch it was read at, the compute kept current and charged, since only its teardown's proof
+// releases it. A recovery it was starting is answered, so it is never asked again of itself. Any
+// other workspace, or one already moved on, is left as it is.
+func (a *Allocator) MarkWorkspaceVMMEnded(ctx context.Context, id string, epoch int64, computeID string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		ws, err := readWorkspaceTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		switch {
+		case ws.CurrentCompute != computeID:
+			return nil
+		case ws.State != workspace.StateRunning && ws.State != workspace.StateCreating &&
+			ws.State != workspace.StateResuming:
+			return nil
+		}
+
+		reason := fmt.Sprintf("its VMM %s ended by itself while it was %s, as its host proved", computeID, ws.State)
+
+		return a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: id, Epoch: epoch, To: workspace.StateNeedsRecovery,
+			Recovery: &reason, Answers: workspace.RequestRecover})
+	})
+}
+
 // RequestRecover records its owner's or an operator's recovery of a workspace that needs recovery
 // (#1688, ADR-017's fallback): carried out by BeginRecover once every VMM it had is proved gone and
 // its generations are discarded on their hosts.
@@ -1848,6 +1882,11 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 		ws, err := readWorkspaceTx(ctx, q, id)
 		if err != nil {
 			return err
+		}
+
+		// A NEW START WAITS ON NOTHING YET (#1687's follow-up): what an earlier one waited for is not its.
+		if _, err := q.ClearWorkspaceStartWaiting(ctx, ws.ID); err != nil {
+			return fmt.Errorf("alloc: clear workspace %s's waiting start: %w", ws.ID, err)
 		}
 
 		switch {
@@ -2023,6 +2062,11 @@ func (a *Allocator) FinishStart(ctx context.Context, id string, epoch int64, com
 			}); err != nil {
 				return fmt.Errorf("alloc: consume generation %s: %w", c.GenerationID, err)
 			}
+		}
+
+		// A START THAT RUNS WAITS NO MORE (#1687's follow-up).
+		if _, err := q.ClearWorkspaceStartWaiting(ctx, ws.ID); err != nil {
+			return fmt.Errorf("alloc: clear workspace %s's waiting start: %w", ws.ID, err)
 		}
 
 		// A START ANSWERS THE RESUME OR THE RECOVERY IT CARRIED OUT, whichever it was.
@@ -3067,6 +3111,8 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		HomeUnsettled:      r.HomeUnsettled,
 		HomePersistRefusal: workspace.HomePersistRefusal(r.HomePersistRefusal),
 		RecoveredAt:        r.RecoveredAt,
+		StartWaiting:       r.StartWaiting,
+		StartWaitingSince:  r.StartWaitingSince,
 	}
 }
 
@@ -3225,6 +3271,28 @@ func boolInt(b bool) int64 {
 	}
 
 	return 0
+}
+
+// NoteStartWaiting records why workspace id's resume on its current compute, computeID, keeps
+// being answered not attempted by its host, and since when (#1687's follow-up), bounded: an
+// observation of a workspace still resuming on that compute, which moves no epoch
+// and decides nothing. A workspace that has moved on records nothing; a host that gave no reason
+// is said so.
+func (a *Allocator) NoteStartWaiting(ctx context.Context, id, computeID, why string, since time.Time) error {
+	if why == "" {
+		why = "its host gave no reason"
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := state.WriteQueries(tx).SetWorkspaceStartWaiting(ctx, ledgerdb.SetWorkspaceStartWaitingParams{
+			ID: id, CurrentCompute: computeID, StartWaiting: boundDetail(why), StartWaitingSince: ts(since),
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: record workspace %s's waiting start: %w", id, err)
+		}
+
+		return nil
+	})
 }
 
 // boundDetail keeps a detail written to the ledger short, cut on a character's boundary so

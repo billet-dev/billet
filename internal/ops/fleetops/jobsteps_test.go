@@ -25,8 +25,21 @@ import (
 	"github.com/junioryono/billet/internal/usage"
 )
 
-// writeJobsConfig is writeCAConfig with an App key real enough to sign a JWT.
+// writeJobsConfig is writeCAConfig with an App key real enough to sign a JWT, over a state
+// directory seeded with a migrated ledger: a command's open of a fresh one migrates the
+// whole set inside the production startup budget, which a parallel run on a loaded runner
+// overran (run 48308410464, 2026-12-09).
 func writeJobsConfig(t *testing.T, stateDir string) string {
+	t.Helper()
+
+	seedLedger(t, stateDir)
+
+	return writeJobsConfigUnseeded(t, stateDir)
+}
+
+// writeJobsConfigUnseeded is writeJobsConfig over a state directory left as it is, for a
+// test of a host that never ran a ledger.
+func writeJobsConfigUnseeded(t *testing.T, stateDir string) string {
 	t.Helper()
 
 	dir := t.TempDir()

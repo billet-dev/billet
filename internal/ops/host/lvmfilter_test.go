@@ -13,9 +13,9 @@ import (
 	"github.com/junioryono/billet/internal/cli"
 )
 
-// ONLY THE ROLE'S FILTER, WITH NO DEVICES FILE, IS VOUCHED FOR: none is the warning,
-// and everything else, another filter or an answer that could not be had, is
-// could-not-tell.
+// ONLY THE ROLE'S FILTER, WITH NO DEVICES FILE, IS VOUCHED FOR: beside one, LVM ignores the
+// filter and the disks line judges what the file lists (#1760); none is the warning, and
+// everything else, another filter or an answer that could not be had, is could-not-tell.
 //
 // Not parallel: it replaces the package's lvmConfig.
 func TestBilletCheckSaysWhetherLVMScansTheMappedImages(t *testing.T) {
@@ -42,7 +42,8 @@ func TestBilletCheckSaysWhetherLVMScansTheMappedImages(t *testing.T) {
 	}{
 		{name: "the role's filter and no devices file", filter: roleFilter, files: noDevicesFile, want: vouched},
 		{name: "the role's filter beside a devices file", filter: roleFilter, files: answer{out: "use_devicesfile=1\n"},
-			want: "UNCHECKED: the host role's global_filter is set, but LVM uses a devices file"},
+			want: "LVM uses a devices file, which it reads in place of the host role's global_filter, scanning " +
+				"only the devices the file lists; on a Firecracker node the disks line judges"},
 		{name: "the role's filter, the devices file unreadable", filter: roleFilter,
 			files: answer{stderr: "  Failed to load config file /etc/lvm/lvm.conf\n", exit: 4},
 			want:  "could not be read: exit 4: Failed to load config file"},
@@ -89,8 +90,11 @@ func TestBilletCheckSaysWhetherLVMScansTheMappedImages(t *testing.T) {
 			if !strings.Contains(out.String(), tc.want) {
 				t.Errorf("said %q, want it to say %q", out.String(), tc.want)
 			}
-			if tc.want != vouched && strings.Contains(out.String(), vouched) {
+			if !strings.HasPrefix(tc.want, vouched) && strings.Contains(out.String(), vouched) {
 				t.Errorf("vouched for the filter on this answer: %q", out.String())
+			}
+			if tc.files == noDevicesFile && strings.Contains(out.String(), "the file lists") {
+				t.Errorf("spoke of a devices file where LVM uses none: %q", out.String())
 			}
 			if tc.name != "no filter" && strings.Contains(out.String(), "WARNING") {
 				t.Errorf("warned on an answer that is not the missing filter: %q", out.String())

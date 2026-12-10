@@ -126,9 +126,22 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		return err
 	}
 
+	// A CAPTURE THAT CAN NEVER BE MADE (#1434), only from a process whose pairing carries the word:
+	// an earlier capture paused the build's guest and published nothing, so no hold is ever
+	// answered and asking again changes nothing. The golden fails, and its builder is stopped on
+	// proof as any failed golden's is.
+	if res.Workspace != nil && res.Workspace.CaptureUnwound && target.Wire >= nodeapi.VersionCaptureUnwound {
+		c.log.Warn("a golden's capture paused its builder's guest and published nothing; the build fails",
+			"golden", g.ID, "builder", b.ID, "node", b.Node)
+
+		return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
+			"an earlier capture paused its builder's guest and published nothing, so it cannot be captured; "+
+				"build it again")
+	}
+
 	// EVIDENCE TRAVELS WITH A CAPTURE THAT PUBLISHED, durable or not yet: a restore
 	// can already find it, so the record is written either way.
-	if res.Workspace.Evidence == nil {
+	if res.Workspace == nil || res.Workspace.Evidence == nil {
 		return fmt.Errorf("capture of %s on %s: %s", b.ID, b.Node, res.Error)
 	}
 
@@ -644,7 +657,11 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 			return err
 		}
 
-		if err := c.alloc.AbortSuspendHeld(ctx, ws.ID, current.Epoch, gen.ID, true, res.Error,
+		// A SUSPEND REFUSED BECAUSE ITS VMM ENDED (#1798) leaves its workspace needing recovery, never
+		// running on nothing: its compute is then stopped on proof by the compute's own pass.
+		resumed := !res.Workspace.Ended || target.Wire < nodeapi.VersionVMMEnded
+
+		if err := c.alloc.AbortSuspendHeld(ctx, ws.ID, current.Epoch, gen.ID, resumed, res.Error,
 			holdersFrom(res.Workspace.Holders)); err != nil {
 			return err
 		}
@@ -860,15 +877,36 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	}
 
 	if cmp.Kind == workspace.KindGoldenBuild {
+		var ended bool
+
 		if cmp.Phase == workspace.PhaseRunning {
-			if gone, err := c.Presence(ctx, cmp); err != nil || gone {
+			gone, proved, err := c.Observe(ctx, cmp)
+			if err != nil || gone {
 				return err
 			}
+
+			ended = proved
 		}
 
 		g, err := c.alloc.Golden(ctx, cmp.GoldenID)
 		if err != nil {
 			return err
+		}
+
+		// A BUILDER PROVED ENDED WHILE ITS GOLDEN BUILDS (#1801) can never be captured, and nothing
+		// else times a build out: its golden fails, and the builder is stopped here, released only
+		// on its teardown's proof. A capture leaves its guest paused, which is not ended; a
+		// publishing golden stops its builder itself.
+		if ended && g.State == workspace.GoldenBuilding && g.BuilderCompute == cmp.ID {
+			c.log.Warn("a golden's builder VMM ended by itself before it was captured, as its host proved; the build "+
+				"fails and its builder is stopped", "golden", g.ID, "builder", cmp.ID, "node", cmp.Node)
+
+			if err := c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
+				"its builder's VMM ended by itself before it was captured, as its host proved"); err != nil {
+				return err
+			}
+
+			return c.Stop(ctx, cmp)
 		}
 
 		if g.State != workspace.GoldenBuilding && g.State != workspace.GoldenPublishing {
@@ -892,8 +930,15 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// a node registered here, as the removal does; a host that never comes back is ended by
 	// an operator's assertion, as any workspace's is.)
 	if cmp.Phase == workspace.PhaseRunning && ws.State != workspace.StateSuspending && !ws.GuardedRemoval() {
-		if gone, err := c.Presence(ctx, cmp); err != nil || gone {
+		gone, ended, err := c.Observe(ctx, cmp)
+		if err != nil || gone {
 			return err
+		}
+
+		// ONLY ITS WORKSPACE'S CURRENT VMM, AND NEVER WHILE IT IS BEING DESTROYED: any other is
+		// stopped below as it always was, and a destroy stops its own.
+		if ended && ws.CurrentCompute == cmp.ID && ws.State != workspace.StateDestroying && !ws.State.Terminal() {
+			return c.vmmEnded(ctx, ws, cmp)
 		}
 	} else {
 		c.ForgetAbsence(cmp.ID)
@@ -935,6 +980,13 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// held while its process cannot be told, never stopped through that process.
 	if ended, err := c.resumeOnlyWhereTold(ctx, ws, cmp); ended || err != nil {
 		return err
+	}
+
+	// A RESUME ITS HOST KEEPS NOT ATTEMPTING WAITS ITS TURN BEFORE ANYTHING IS PREPARED FOR IT
+	// (#1687's follow-up): its key, its token, its secrets and its home are each asked only for an
+	// ask that is sent.
+	if ws.State == workspace.StateResuming && c.StartHeld(cmp) {
+		return nil
 	}
 
 	network, refused, err := c.startNetwork(ctx, ws)
@@ -2051,4 +2103,23 @@ func (c *Controller) resumesConversation(ws workspace.Workspace) bool {
 // other recovery's agent starts on a new conversation of billet's choosing (alloc.BeginRecover).
 func (c *Controller) recoveryResumes(ws workspace.Workspace) bool {
 	return ws.ConversationHome != "" && ws.ConversationHome == configuredHome(homesOf(c.cfg)) && ws.HomeUnsettled == ""
+}
+
+// vmmEnded carries a workspace whose VMM its host proved ended by itself (#1798): a running,
+// starting or resuming workspace is recorded as needing recovery, its compute still charged; its
+// home is recorded unsettled, since nothing settled it; and its VMM is stopped, which releases it
+// only on its teardown's own proof. A pass that finds it so again only stops it again.
+func (c *Controller) vmmEnded(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute) error {
+	c.log.Warn("a workspace's VMM ended by itself, as its host proved; the workspace needs recovery, and the VMM "+
+		"is stopped", "workspace", ws.ID, "compute", cmp.ID, "node", cmp.Node)
+
+	if err := c.alloc.MarkWorkspaceVMMEnded(ctx, ws.ID, ws.Epoch, cmp.ID); err != nil {
+		return err
+	}
+
+	if err := c.endedUnsettled(ctx, cmp); err != nil {
+		return err
+	}
+
+	return c.Stop(ctx, cmp)
 }

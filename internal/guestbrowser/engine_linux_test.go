@@ -210,7 +210,7 @@ func TestAnEarlierEnginesLeftoversAreReclaimed(t *testing.T) {
 	e := NewEngine(Config{State: state})
 	e.stateOwner = uint32(os.Getuid())
 
-	if err := e.reclaim(); err != nil {
+	if err := e.reclaim(t.Context()); err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
 
@@ -513,7 +513,7 @@ func TestAProfileKeptAfterAFailedSaveIsPackedWhenAskedAgain(t *testing.T) {
 		t.Errorf("a stop of another launch: %v, want ErrNotRunning", err)
 	}
 
-	if err := e.sweep(); err != nil {
+	if err := e.sweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -899,7 +899,7 @@ func TestNothingOfTheAccountMayOutliveALaunch(t *testing.T) {
 	}
 
 	pb := &browser{uid: testAccount, gid: testAccount}
-	if err := e.prepare(pb, nil); !errors.Is(err, ErrInternal) {
+	if err := e.prepare(t.Context(), pb, nil); !errors.Is(err, ErrInternal) {
 		t.Errorf("a launch while the account may run: %v, want ErrInternal", err)
 	}
 

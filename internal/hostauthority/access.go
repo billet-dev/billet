@@ -59,6 +59,15 @@ type Intent struct {
 	Create        bool
 	Wait          time.Duration
 	LifecycleHeld bool
+	// BackupWait is how long, from the same start, the global lock is waited for while
+	// `billet local backup` alone holds it, and Waiting is told so once (#1776); a
+	// BackupWait no longer than Wait waits for a backup no longer than for anyone.
+	BackupWait time.Duration
+	Waiting    func(holder string)
+}
+
+func (i Intent) lockWait() wirecert.LockWait {
+	return wirecert.LockWait{Wait: i.Wait, BackupWait: i.BackupWait, Waiting: i.Waiting}
 }
 
 // Wait is the bound an operator command waits for a held lock before it says
@@ -141,7 +150,7 @@ func Open(ctx context.Context, dir string, intent Intent) (*Access, error) {
 		acc.account = &acct
 	}
 
-	ex, err := wirecert.ResolveExclusion(ctx, dir, intent.Wait)
+	ex, err := wirecert.ResolveExclusionFor(ctx, dir, intent.lockWait())
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +213,9 @@ func (a *Access) initialise(ctx context.Context, intent Intent) error {
 
 	if class.Mode != retirement.ModeFresh {
 		// An installer or another initialisation got there first; this caller
-		// proceeds on whatever the host now is, holding its init lock still.
+		// proceeds on whatever the host now is, holding its init lock still. The
+		// ordinary wait alone: a backup's longer one would hold the init and lifecycle
+		// locks with it.
 		ex, err := wirecert.ResolveExclusion(ctx, a.dir, intent.Wait)
 		if err != nil {
 			return errors.Join(err, a.Release())
@@ -308,7 +319,7 @@ func (a *Access) Account() *retirement.ServiceAccount { return a.account }
 // Release hands the identity artefacts back to the service account when root
 // created them on a prepared host, then drops every lock in the reverse of
 // the order they were taken. Errors are joined, never dropped: a lock that did
-// not release is the next command's "held by another billet".
+// not release is the next command's wait that ends "locked by" this one.
 //
 // THE ACCOUNT IS READ HERE, UNDER THE LOCKS STILL HELD, and not remembered from
 // the classification that opened the access: an installer may publish the

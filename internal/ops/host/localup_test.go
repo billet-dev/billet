@@ -15,6 +15,8 @@ import (
 	"github.com/junioryono/billet/internal/hostauthority"
 	"github.com/junioryono/billet/internal/initconfig"
 	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 )
 
 // fakeConverger records what `up` did to the host, in order.
@@ -1790,5 +1792,13 @@ func stageIdentityDir(t *testing.T, path string) {
 
 	if err := os.MkdirAll(cfg.Server.IdentityDir, 0o700); err != nil {
 		t.Fatalf("stage the identity directory: %v", err)
+	}
+
+	// A MIGRATED LEDGER IN IT, once, so `up`'s open migrates nothing inside the production
+	// startup budget.
+	if _, err := os.Stat(state.LedgerPath(cfg.Server.IdentityDir)); errors.Is(err, os.ErrNotExist) {
+		ledgertest.Seed(t, cfg.Server.IdentityDir)
+	} else if err != nil {
+		t.Fatalf("look for a ledger in %s: %v", cfg.Server.IdentityDir, err)
 	}
 }

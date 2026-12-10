@@ -113,6 +113,9 @@ type StackSteps struct {
 	Declaration func(goldenspec.Spec) error
 	// Record records the warm stack the golden carries.
 	Record func(StackRecord) error
+	// Diagnose writes what the stack holds to the build's transcript once a step after its
+	// start fails: the containers compose knows and what they last wrote. Nil writes nothing.
+	Diagnose func(ctx context.Context, compose goldenspec.Compose, checkout string)
 	// Poll is how often the build looks at its stack while it waits; zero is stackPoll.
 	Poll time.Duration
 	// Now is the clock a health check's freshness is read on; nil is time.Now.
@@ -168,6 +171,9 @@ func bringUp(ctx context.Context, spec goldenspec.Spec, checkout, commit string,
 		return guesthold.RefusedBuild
 	}
 
+	t := TranscriptOf(ctx)
+	t.Step("checking out the commit")
+
 	if err := s.Checkout(ctx, checkout, commit); err != nil {
 		return failed(ctx)
 	}
@@ -185,6 +191,8 @@ func bringUp(ctx context.Context, spec goldenspec.Spec, checkout, commit string,
 		return guesthold.RefusedBuild
 	}
 
+	t.Step("starting dockerd")
+
 	if err := d.Start(ctx); err != nil {
 		return failed(ctx)
 	}
@@ -199,83 +207,143 @@ func bringUp(ctx context.Context, spec goldenspec.Spec, checkout, commit string,
 	slices.Sort(named)
 
 	if !slices.Equal(slices.Compact(named), spec.ServiceNames()) {
+		t.Step("compose names the services %v, and the declaration classes %v", slices.Compact(named),
+			spec.ServiceNames())
+
 		return guesthold.RefusedUnclassified
 	}
 
+	t.Step("bringing the compose project up")
+
 	if err := d.Up(ctx); err != nil {
-		return failed(ctx)
+		return diagnosed(ctx, spec, checkout, s, failed(ctx))
 	}
 
-	if why := awaitHealthySince(ctx, spec, spec.ServiceNames(), time.Time{}, d, s); why != "" {
+	why, diagnose := warmUp(ctx, spec, checkout, d, s)
+	if !diagnose {
 		return why
+	}
+
+	return diagnosed(ctx, spec, checkout, s, why)
+}
+
+// diagnosed is why, having had the stack's state written to the build's transcript when it is
+// a failure.
+func diagnosed(ctx context.Context, spec goldenspec.Spec, checkout string, s StackSteps, why string) string {
+	if why != "" && s.Diagnose != nil {
+		// THE STEP IT FAILED AT, before the diagnosis begins its own: what the build's last line
+		// names, so it is in what the hold answers however much the stack's containers said.
+		TranscriptOf(ctx).MarkFailed()
+		s.Diagnose(ctx, spec.Compose, checkout)
+	}
+
+	return why
+}
+
+// warmUp is the rest of bringUp once the compose project is up: every service healthy, the
+// warm-up, the checkout services removed, the warm ones healthy without them, every container
+// judged, and the golden's records written. It answers the build's reason, and whether a failure
+// is to be diagnosed: a warm-up that failed is not, since its own output, already in the
+// transcript, is what its owner reads, and what compose's containers wrote after it would push
+// it out of what the hold answers.
+func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker, s StackSteps) (string, bool) {
+	t := TranscriptOf(ctx)
+	t.Step("waiting for every service to be healthy")
+
+	if why := awaitHealthySince(ctx, spec, spec.ServiceNames(), time.Time{}, d, s); why != "" {
+		return why, true
 	}
 
 	if len(spec.Build.WarmUp) > 0 {
+		t.Step("running the warm-up")
+
 		if err := s.WarmUp(ctx, spec.Build.WarmUp, checkout); err != nil {
-			return failed(ctx)
+			t.Step("the warm-up failed: %v", err)
+
+			return failed(ctx), false
 		}
+
+		t.Step("waiting for the warm services to be healthy after the warm-up")
 
 		// STILL HEALTHY AFTER IT: a warm-up that broke a warm service leaves no golden.
 		if why := awaitHealthySince(ctx, spec, spec.WarmServices(), time.Time{}, d, s); why != "" {
-			return why
+			return why, true
 		}
 	}
 
+	t.Step("removing the checkout services")
+
 	if why := removeCheckoutServices(ctx, spec, d, s); why != "" {
-		return why
+		return why, true
 	}
 
 	// ONCE THEY ARE GONE, never as their removal begins: a probe that passed while one still
 	// shut down proves nothing of the stack without it.
 	removed := s.now()
 
+	t.Step("waiting for the warm services to be healthy without them")
+
 	// AND THE WARM SERVICES HEALTHY STILL, without the checkout's, by a probe begun since they
 	// went: docker's own status says what its last probe found, which may predate them. What
 	// the golden carries is judged as it will be carried.
 	if why := awaitHealthySince(ctx, spec, spec.WarmServices(), removed, d, s); why != "" {
-		return why
+		return why, true
 	}
+
+	t.Step("judging every container dockerd holds")
 
 	// EVERY CONTAINER DOCKERD HOLDS, judged last, whoever made it: the warm-up may have run
 	// anything.
 	containers, err := d.Containers(ctx)
 	if err != nil {
-		return failed(ctx)
+		return failed(ctx), true
 	}
 
 	record, why := judge(spec, containers, removed)
 	if why != "" {
-		return why
+		t.Step("a container dockerd holds is %s for a golden", why)
+
+		return why, true
 	}
 
+	t.Step("emptying the checkout and recording the golden")
+
 	if err := s.Empty(checkout); err != nil {
-		return failed(ctx)
+		return failed(ctx), true
 	}
 
 	if err := s.Declaration(spec); err != nil {
-		return failed(ctx)
+		return failed(ctx), true
 	}
 
 	if err := s.Record(record); err != nil {
-		return failed(ctx)
+		return failed(ctx), true
 	}
 
 	// WITHIN ITS BOUND OR NOT AT ALL: a build that ran past its timeout is never built.
 	if ctx.Err() != nil {
-		return guesthold.RefusedTimedOut
+		return guesthold.RefusedTimedOut, true
 	}
 
-	return ""
+	return "", true
 }
 
 // bringUpCommands is bringUp for a declaration of commands alone: its warm-up, the checkout
 // emptied and the declaration recorded, within the build's bound, and no stack record.
 func bringUpCommands(ctx context.Context, spec goldenspec.Spec, checkout string, s StackSteps) string {
+	t := TranscriptOf(ctx)
+
 	if len(spec.Build.WarmUp) > 0 {
+		t.Step("running the warm-up")
+
 		if err := s.WarmUp(ctx, spec.Build.WarmUp, checkout); err != nil {
+			t.Step("the warm-up failed: %v", err)
+
 			return failed(ctx)
 		}
 	}
+
+	t.Step("emptying the checkout and recording the declaration")
 
 	if err := s.Empty(checkout); err != nil {
 		return failed(ctx)
@@ -308,11 +376,17 @@ func failed(ctx context.Context) string {
 func awaitHealthySince(ctx context.Context, spec goldenspec.Spec, names []string, since time.Time, d Docker,
 	s StackSteps,
 ) string {
+	var last []Container
+
 	for {
 		containers, err := d.Containers(ctx)
 		if err == nil {
+			last = containers
+
 			healthy, why := judgeHealth(ctx, spec, names, since, containers, s)
 			if why != "" {
+				describeServices(TranscriptOf(ctx), spec, names, last)
+
 				return why
 			}
 
@@ -326,10 +400,46 @@ func awaitHealthySince(ctx context.Context, spec goldenspec.Spec, names []string
 		select {
 		case <-ctx.Done():
 			pause.Stop()
+			describeServices(TranscriptOf(ctx), spec, names, last)
 
 			return guesthold.RefusedTimedOut
 		case <-pause.C:
 		}
+	}
+}
+
+// describeServices writes to t each service named, as docker last said it was: each of its
+// containers' state, exit code and health, or that it has none.
+func describeServices(t *Transcript, spec goldenspec.Spec, names []string, containers []Container) {
+	if t == nil {
+		return
+	}
+
+	t.Step("the services as docker last said they were")
+
+	for _, name := range names {
+		var own []string
+
+		for i := range containers {
+			c := &containers[i]
+			if c.Project != spec.Compose.Project || c.Service != name {
+				continue
+			}
+
+			health := c.Health
+			if health == "" {
+				health = "no healthcheck of its own"
+			}
+
+			own = append(own, fmt.Sprintf("%s (exit %d), %s", c.State, c.ExitCode, health))
+		}
+
+		if len(own) == 0 {
+			own = []string{"no container"}
+		}
+
+		_, _ = fmt.Fprintf(t, "   %s (health check: %s): %s\n", name, spec.Services[name].Health.Kind,
+			strings.Join(own, "; "))
 	}
 }
 

@@ -114,6 +114,15 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 
 	lease, _ := provider.LeaseOf(id)
 
+	// A CAPTURE ASKED AGAIN AFTER ITS ANSWER WAS LOST (#1434) answers what it published, or that it
+	// can never be made where it paused its guest and published nothing, before anything asks the
+	// guest: a capture leaves its guest paused, a paused guest answers no
+	// hold, and a retry that waited for one would wait out the hold's bound on every pass while
+	// its golden never published. Read under the lease's lock and let go of before any wait.
+	if ev, replayed, err := p.replayCapture(ctx, id, snapshot, scope, app, cleared, goldens); replayed || err != nil {
+		return ev, err
+	}
+
 	// THE HOLD IS WAITED FOR BEFORE THE LEASE IS LOCKED: a lease's lock is part of the
 	// node's lifecycle gate, which a List takes whole, and a guest still booting (or one
 	// whose image's agent never holds) would keep every launch and teardown on the node
@@ -162,6 +171,14 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 	res, err := resourcesOf(j)
 	if err != nil {
 		return provider.SnapshotEvidence{}, err
+	}
+
+	// NO GOLDEN OF A BUILD WHOSE RULES WERE REMOVED AND NOT PUT BACK (#1487): it may have run open,
+	// and nothing it made is one. Read from egress's own record of the guests owed an end, which a
+	// restarted node keeps, under the lease's lock; never captured, so its golden fails.
+	if p.egress != nil && slices.Contains(p.egress.Ending(), id) {
+		return provider.SnapshotEvidence{}, fmt.Errorf("firecracker: %w: %s's network rules were removed and could "+
+			"not be put back, so it may have run open", provider.ErrCaptureUnwound, id)
 	}
 
 	// AN APPLICATION'S BUILD ONLY BY A CAPTURE THAT NAMES IT AND CLEARS EVERY TOKEN ITS GUEST
@@ -305,7 +322,8 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 	// that carries one; with its name in the jail's record, the builder's teardown removes
 	// it by that name before the clone goes. One an earlier attempt recorded is settled
 	// first, so a retry never carries it into the golden.
-	generation, err := p.recordCaptureGeneration(ctx, goldens, j, res)
+	generation, err := p.recordCaptureGeneration(ctx, goldens, j, res,
+		captureRecord{Snapshot: snapshot, Scope: scope, Revision: revision})
 	if err != nil {
 		return provider.SnapshotEvidence{}, err
 	}
@@ -374,6 +392,8 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		// A SNAPSHOT ALREADY VISIBLE KEEPS ITS DISK: a restore of it clones that disk,
 		// so only a publication that never reached its name is withdrawn.
 		if errors.Is(err, errPublishedNotDurable) {
+			p.recordPublished(j, res, disk, digest)
+
 			ev := published.evidence(digest)
 			if recorded {
 				ev.Components = &components
@@ -393,6 +413,8 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 
 		return provider.SnapshotEvidence{}, err
 	}
+
+	p.recordPublished(j, res, disk, digest)
 
 	ev := published.evidence(digest)
 	if recorded {
@@ -446,10 +468,14 @@ const maxCaptureAttempts = 16
 // the capture, whose guest has not been paused. The caller holds the lease's lock.
 //
 // A REAL RETRY RARELY GETS HERE: a capture that failed after its pause leaves its guest
-// paused, and a paused guest does not answer its hold, which a capture asks first. The
-// settling is for one that does, and the teardown (removeCaptureGenerations) for the rest.
+// paused, which a capture asked again answers as one that can never be made (#1434), before
+// anything here. The settling is for an attempt that recorded its generation and never paused
+// its guest, and the teardown (removeCaptureGenerations) for the rest.
+//
+// WITH WHAT THE CAPTURE ASKED (#1434): its snapshot name, its scope and the revision its guest
+// said, in the same write, which is what a capture asked again replays a publication by.
 func (p *Provider) recordCaptureGeneration(ctx context.Context, goldens GoldenRootDisk, j jail,
-	claimed resources,
+	claimed resources, asked captureRecord,
 ) (string, error) {
 	res, err := claimedResources(j, claimed)
 	if err != nil {
@@ -477,6 +503,7 @@ func (p *Provider) recordCaptureGeneration(ctx context.Context, goldens GoldenRo
 	}
 
 	res.Captures = append(res.Captures, generation)
+	res.Capture = &asked
 
 	if err := p.writeResources(j, res); err != nil {
 		return "", fmt.Errorf("firecracker: capture %s: record the generation it creates: %w", j.id, err)

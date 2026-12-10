@@ -358,6 +358,7 @@ SELECT p.order_id, p.node_name, p.arch,
        CAST(COALESCE((SELECT n.drained FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS drained
   FROM pool_orders p
  WHERE p.state = 'placed' AND p.release_requested_at = '' AND p.node_name != '' AND p.join_hold = ''
+   AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.name = p.node_name AND n.cordoned_at != '')
    AND NOT EXISTS (SELECT 1 FROM leases l
                     WHERE COALESCE(l.node, l.target_node) = p.node_name AND l.phase NOT IN ('done','failed'))
    AND NOT EXISTS (SELECT 1 FROM workspace_computes w
@@ -679,6 +680,7 @@ SELECT p.order_id, p.node_name, p.arch,
   FROM pool_orders p
  WHERE p.order_id = $1 AND p.state = 'placed' AND p.release_requested_at = '' AND p.node_name != ''
    AND p.join_hold = ''
+   AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.name = p.node_name AND n.cordoned_at != '')
    AND NOT EXISTS (SELECT 1 FROM leases l
                     WHERE COALESCE(l.node, l.target_node) = p.node_name AND l.phase NOT IN ('done','failed'))
    AND NOT EXISTS (SELECT 1 FROM workspace_computes w

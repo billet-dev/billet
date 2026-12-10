@@ -231,6 +231,28 @@ type barrierStore struct {
 	poolObserved []alloc.PoolClearanceObservation
 	// poolRecorded, when a test sets it, receives each answer recorded (buffer it).
 	poolRecorded chan alloc.PoolClearanceObservation
+	// cordonTargets are the cordoned hosts a drain waits on, and cordonObserved what was
+	// recorded against them; cordonRecorded, when a test sets it, receives each (buffer it).
+	cordonTargets  []alloc.CordonClearanceTarget
+	cordonObserved []alloc.CordonClearanceObservation
+	cordonRecorded chan alloc.CordonClearanceObservation
+	// cordonErr, when set, is what CordonClearanceTargets answers.
+	cordonErr error
+	// recordFails, when above zero, fails that many records of an answer, a pool release's, a
+	// cordon's or the barrier's, each still recorded in poolObserved, cordonObserved or observed
+	// as asked, and counts down.
+	recordFails int
+}
+
+// failRecord answers whether this record fails, counting it down. The caller holds s.mu.
+func (s *barrierStore) failRecord() error {
+	if s.recordFails > 0 {
+		s.recordFails--
+
+		return errors.New("the ledger did not answer")
+	}
+
+	return nil
 }
 
 func newBarrierStore() *barrierStore {
@@ -338,7 +360,7 @@ func (s *barrierStore) RecordBarrierObservation(
 
 	s.observed = append(s.observed, obs)
 
-	return nil
+	return s.failRecord()
 }
 
 func (s *barrierStore) ResolveQuarantineFor(
@@ -369,7 +391,31 @@ func (s *barrierStore) RecordPoolClearance(_ context.Context, obs alloc.PoolClea
 		s.poolRecorded <- obs
 	}
 
-	return nil
+	return s.failRecord()
+}
+
+func (s *barrierStore) CordonClearanceTargets(context.Context) ([]alloc.CordonClearanceTarget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.cordonErr != nil {
+		return nil, s.cordonErr
+	}
+
+	return slices.Clone(s.cordonTargets), nil
+}
+
+func (s *barrierStore) RecordCordonClearance(_ context.Context, obs alloc.CordonClearanceObservation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.cordonObserved = append(s.cordonObserved, obs)
+
+	if s.cordonRecorded != nil {
+		s.cordonRecorded <- obs
+	}
+
+	return s.failRecord()
 }
 
 func (s *barrierStore) poolObservations() []alloc.PoolClearanceObservation {
@@ -1074,4 +1120,55 @@ func TestTheBarrierLoopWaitsOutALongPace(t *testing.T) {
 		cancel()
 		<-done
 	})
+}
+
+// AN ANSWER LISTING COMPUTE WHOSE RECORD FAILED IS NEVER RUN PAST (#1830): the host's next barrier
+// answer, though empty, is recorded as not empty, ending the run that answer should have ended,
+// and only the one after it extends a run again; an empty answer's failed record marks nothing.
+func TestAnUnrecordedBarrierAnswerListingComputeEndsItsRunFirst(t *testing.T) {
+	t.Parallel()
+
+	store := newBarrierStore()
+	p, _ := barrierPlane(t, store)
+
+	ask := func(instances []string) {
+		t.Helper()
+
+		done := askInBackground(t, p)
+		answerInventory(t, p, instances, true, "")
+		<-done
+	}
+
+	empties := func() []bool {
+		var out []bool
+		for _, o := range store.observations() {
+			out = append(out, o.Empty)
+		}
+
+		return out
+	}
+
+	store.mu.Lock()
+	store.recordFails = 1
+	store.mu.Unlock()
+
+	ask([]string{"l1"})
+	ask(nil)
+	ask(nil)
+
+	if got := empties(); !slices.Equal(got, []bool{false, false, true}) {
+		t.Errorf("the answers were recorded empty %v, want [false false true]: the answer after an unrecorded "+
+			"listing of compute ends its run before any extends it", got)
+	}
+
+	store.mu.Lock()
+	store.recordFails = 1
+	store.mu.Unlock()
+
+	ask(nil)
+	ask(nil)
+
+	if got := empties(); !slices.Equal(got, []bool{false, false, true, true, true}) {
+		t.Errorf("after an empty answer's failed record the answers were recorded empty %v, want both empty", got)
+	}
 }

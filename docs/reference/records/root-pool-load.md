@@ -87,7 +87,33 @@ Firecracker opens a root without direct I/O, so its writes reach the volume as t
 | random 4 KiB | volume | 8.0 | 5.22 | 28.0 s | 28.3 s | 208 / 224 MiB |
 | random 4 KiB | loop | 10.3 | 5.22 | 20.1 s | 45.0 s | 225 / 1 MiB |
 
-A job's volume writes what it maps, which is the sequential case; `node.firecracker.root_pool.direct_loops` hands each guest such a loop ([ADR-033](../decisions/adr-033-root-disks-on-a-local-thin-pool.md)'s amendment of 2026-12-08). What it does on the reference node, its factor, launch times, the host's memory and its CPU per job, is to be read in a canary before it is the default, once [#1719](https://github.com/billet-dev/billet/issues/1719) lets the setting be turned on. Two things to read apart in that canary: a root handed out as a loop is one the provider can tell its filesystem already fills (`ext4FillsDevice` asks only of a device directly under `/dev`), so such a launch skips a `resize2fs` the volume ran for nothing; and with loops each job's `io.stat` counts a root write at the loop, the volume, the pool and the drive until #1718's reader counts each stack once (measured on billet-testenv by #1718's own test, 2026-12-08).
+A job's volume writes what it maps, which is the sequential case; `node.firecracker.root_pool.direct_loops` hands each guest such a loop ([ADR-033](../decisions/adr-033-root-disks-on-a-local-thin-pool.md)'s amendment of 2026-12-08). What it does on the reference node, its factor, launch times, the host's memory and its CPU, was read in a canary on 2026-12-09, below. Two things to read apart in that canary: a root handed out as a loop is one the provider can tell its filesystem already fills (`ext4FillsDevice` asks only of a device directly under `/dev`), so such a launch skips a `resize2fs` the volume ran for nothing; and with loops each job's `io.stat` counts a root write at the loop, the volume, the pool and the drive until #1718's reader counts each stack once (measured on billet-testenv by #1718's own test, 2026-12-08).
+
+## 2026-12-09: the reference node on `direct_loops`
+
+Read on ubuntu-01 before and after `node.firecracker.root_pool.direct_loops: true` was converged there (billet v0.63.1; the node said its guest-disks rules are the ones it ships at 16:37:15 UTC), read-only, under the same load both times: a re-run of one application pull request's CI, with four job VMs or more. The node's udev check read 0 before and after, and with loops attached it judged each loop kept. Each window is 60 s; it counts only the volumes alive at both of its reads, in 512-byte sectors, from `/sys/class/block`; and peak Dirty and Writeback are `/proc/meminfo`'s, sampled every second (by a read-only script that diffs each live `billet-*` thin volume's `stat` and the pool data device's across the window, and counts the loops whose backing file is a `billet-*` volume; a stat it could not read is could-not-tell, never zero).
+
+| | Volumes wrote | Pool's data device wrote | Factor | Sectors a write | Loops | Peak Dirty / Writeback | Host CPU busy |
+|---|---|---|---|---|---|---|---|
+| before, 16:03 | 5,105,688 | 10,294,040 | 2.02 | 8.0 | 0 | 2,018 / 494 MiB | 4.4% |
+| before | 7,021,024 | 14,120,928 | 2.01 | 8.0 | 0 | 2,289 / 1,790 MiB | 3.7% |
+| before | 5,457,192 | 10,877,096 | 1.99 | 8.0 | 0 | 1,324 / 304 MiB | 3.3% |
+| after, 18:22 | 5,855,568 | 7,938,952 | 1.36 | 120.3 | 4 | 1,426 / 6.4 MiB | 2.8% |
+| after | 2,807,408 | 2,934,512 | 1.05 | 121.1 | 4 | 623 / 5.2 MiB | 2.9% |
+| after | 3,127,760 | 3,165,264 | 1.01 | 125.1 | 4 | 628 / 6.3 MiB | 2.7% |
+
+**The pool writes what its guests write.** The factor fell from 2.0 to 1.0 once the windows held no newly launched VM's first writes, and each write to a volume grew from 4 KiB to about 60 KiB, the loop's queue merging the writeback's pages, as billet-testenv measured on 2026-12-08 above. The first after-window's 1.36 is read as VMs launched just before it provisioning their blocks, not measured apart. The drive's writes for the same work are about halved.
+
+**Launches.** `scripts/rootpool-measure.sh -1h` (v0.63.0) the same afternoons:
+
+| | Launches in the hour | Took p50 / p90 | Clone p50 / p90 | Grow p50 / p90 | Boot p50 / p90 | IO pressure full avg60 |
+|---|---|---|---|---|---|---|
+| before | 7 | 1.180 / 2.276 s | 0.257 / 1.185 s | 0.503 / 0.692 s | 0.156 / 0.178 s | 0.09 |
+| after | 30 | 1.206 / 1.537 s | 0.256 / 0.479 s | 0.508 / 0.552 s | 0.167 / 0.183 s | 0.24 |
+
+The medians are unchanged, the tails shorter. The `resize2fs` a loop's launch skips (the provider can tell its filesystem already fills it) does not show in the grow stage's timing, which stayed 0.5 s, and was not read apart; nor was a job's `io.stat`, which counts a root write at each layer of the stack until #1718's reader counts it once.
+
+**The host's memory.** Peak Writeback fell from hundreds of MiB to about 6 MiB, since the loop's direct I/O leaves no page of a guest's write in the host's cache to write back. Peak Dirty stayed 0.6 to 1.4 GiB, so it is other writers' (the hosts' image stores, Ceph), not the guests'.
 
 ## 2026-12-08: what the host's udev made of what guests wrote
 

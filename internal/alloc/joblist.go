@@ -65,9 +65,12 @@ type JobSummary struct {
 	GitHubQueuedAt string
 	VCPU           int64
 	Memory         int64
-	Caches         CacheObservation
+	// InstanceType is the shape a bought lease ran on, empty for a host's.
+	InstanceType string
+	Caches       CacheObservation
 	// Usage is the host's report, nil when none was recorded. It carries the
-	// groups, the window, CPU and peak memory; nothing else is read.
+	// groups, the window, CPU, peak memory and energy with its source; nothing
+	// else is read.
 	Usage *JobUsage
 }
 
@@ -146,7 +149,7 @@ func jobSummaryOf(r *ledgerdb.ListJobSummariesRow) JobSummary {
 		HeadBranch: r.HeadBranch, Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, QueuedAt: r.QueuedAt, AssignedAt: r.AssignedAt,
 		StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, ResultAt: r.ResultAt, GitHubQueuedAt: r.GithubQueuedAt,
-		VCPU: r.Vcpu, Memory: r.Memory,
+		VCPU: r.Vcpu, Memory: r.Memory, InstanceType: r.InstanceType,
 		Caches: CacheObservation{
 			ImageCache: ImageCache(r.ImageCache), ActionsCache: ActionsCache(r.ActionsCache),
 			BuildCaches: BuildCaches{Sticky: BuildCache(r.StickyCache), Git: BuildCache(r.GitCache),
@@ -162,7 +165,8 @@ func jobSummaryOf(r *ledgerdb.ListJobSummariesRow) JobSummary {
 		unmeasured = strings.Split(r.Unmeasured, ",")
 	}
 	s.Usage = &JobUsage{Unmeasured: unmeasured, WindowMillis: r.WindowMs, CPUUserMicros: r.CpuUserUs,
-		CPUSystemMicros: r.CpuSystemUs, MemoryPeakBytes: r.MemoryPeakBytes}
+		CPUSystemMicros: r.CpuSystemUs, MemoryPeakBytes: r.MemoryPeakBytes,
+		EnergyActiveMicrojoules: r.EnergyActiveUj, EnergyIdleMicrojoules: r.EnergyIdleUj, EnergySource: r.EnergySource}
 
 	return s
 }

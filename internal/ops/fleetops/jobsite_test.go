@@ -682,7 +682,6 @@ func siteEnv() (cli.Env, *bytes.Buffer, *bytes.Buffer) {
 func TestJobsSiteThroughTheCommand(t *testing.T) {
 	stateDir := t.TempDir()
 	cfg := writeJobsConfig(t, stateDir)
-	seedLedger(t, stateDir)
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {
 		t.Fatalf("open the ledger: %v", err)
@@ -955,6 +954,8 @@ func siteGitHub(t *testing.T, jobs string) (*atomic.Int32, *atomic.Int32) {
 // shift, so two jobs name the same GitHub run.
 func copyJob(t *testing.T, stateDir, lease, copied string, shift time.Duration) {
 	t.Helper()
+
+	seedLedger(t, stateDir)
 
 	db, err := state.Open(t.Context(), stateDir)
 	if err != nil {

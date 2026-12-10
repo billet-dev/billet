@@ -62,7 +62,7 @@ func TestARealScratchIsMadeAndRemovedAsTheFakesSay(t *testing.T) {
 
 	const size = 64 << 20
 
-	if err := p.makeScratch(t.Context(), s, size); err != nil {
+	if err := p.makeScratch(t.Context(), s, size, keepScratch(&s)); err != nil {
 		t.Fatalf("makeScratch: %v", err)
 	}
 
@@ -171,7 +171,7 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 		}
 	})
 
-	if err := p.makeScratch(t.Context(), s, 64<<20); err != nil {
+	if err := p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 		t.Fatalf("makeScratch: %v", err)
 	}
 
@@ -220,7 +220,7 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := mountInVMM(other.Process.Pid, p.scratchDevice(s), link, 65534, 65534); !errors.Is(err, unix.ELOOP) {
+	if err := mountInVMM(other.Process.Pid, startedHere, p.scratchDevice(s), link, 65534, 65534); !errors.Is(err, unix.ELOOP) {
 		t.Errorf("mountInVMM at a link = %v, want ELOOP", err)
 	}
 
@@ -231,7 +231,23 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 
 	target := t.TempDir()
 
-	if err := mountInVMM(other.Process.Pid, p.scratchDevice(s), target, 65534, 65534); err != nil {
+	// A PID ITS PROOF REFUSES ONCE PINNED IS NEVER JOINED (#1687), and nothing is mounted.
+	refused := func(int) error { return errors.New("not the VMM asked of") }
+	if err := mountInVMM(other.Process.Pid, refused, p.scratchDevice(s), target, 65534, 65534); err == nil ||
+		!strings.Contains(err.Error(), "once pinned") {
+		t.Errorf("mountInVMM of a pid its proof refuses = %v, want refused once pinned", err)
+	}
+
+	if theirs, err := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", other.Process.Pid)); err != nil ||
+		strings.Contains(string(theirs), " "+target+" ") {
+		t.Errorf("a mount its proof refused reached its namespace (%v)", err)
+	}
+
+	if _, _, err := vmmRootOf(other.Process.Pid, refused); err == nil {
+		t.Error("the view of a pid its proof refuses was opened")
+	}
+
+	if err := mountInVMM(other.Process.Pid, startedHere, p.scratchDevice(s), target, 65534, 65534); err != nil {
 		t.Fatalf("mountInVMM: %v", err)
 	}
 
@@ -250,8 +266,18 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 			strings.Contains(string(theirs), " "+target+" "), strings.Contains(string(ours), " "+target+" "))
 	}
 
-	// PROVED THE SCRATCH AS THAT NAMESPACE SEES IT, and another directory proved not.
-	view := fmt.Sprintf("/proc/%d/root", other.Process.Pid)
+	// PROVED THE SCRATCH AS THAT NAMESPACE SEES IT, through the view its pidfd pinned (#1687), and
+	// another directory proved not.
+	view, done, err := vmmRootOf(other.Process.Pid, startedHere)
+	if err != nil {
+		t.Fatalf("vmmRootOf: %v", err)
+	}
+	defer done()
+
+	if !strings.HasPrefix(view, "/proc/self/fd/") {
+		t.Errorf("the view is %s, want a path through its own descriptor", view)
+	}
+
 	if err := scratchMountedIn(view, target, p.scratchDevice(s)); err != nil {
 		t.Errorf("scratchMountedIn of the mounted scratch: %v", err)
 	}
@@ -274,7 +300,7 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 	}
 
 	for i := range 2 {
-		if err := unmountInVMM(other.Process.Pid, target); err != nil {
+		if err := unmountInVMM(other.Process.Pid, startedHere, target); err != nil {
 			t.Errorf("unmountInVMM, asked %d times: %v", i+1, err)
 		}
 	}
@@ -330,7 +356,7 @@ func TestARealScratchHoldsItsGuestsCapture(t *testing.T) {
 				}
 			}()
 
-			if err := p.makeScratch(t.Context(), s, scratchSize(memory)); err != nil {
+			if err := p.makeScratch(t.Context(), s, scratchSize(memory), keepScratch(&s)); err != nil {
 				t.Fatalf("makeScratch for %d GiB: %v", memory>>30, err)
 			}
 
@@ -403,7 +429,7 @@ func TestARealScratchIsMountedInsideAPivotRootedNamespace(t *testing.T) {
 		}
 	})
 
-	if err := p.makeScratch(t.Context(), s, 64<<20); err != nil {
+	if err := p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 		t.Fatalf("makeScratch: %v", err)
 	}
 
@@ -462,8 +488,19 @@ func TestARealScratchIsMountedInsideAPivotRootedNamespace(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	if err := mountInVMM(jailed.Process.Pid, p.scratchDevice(s), "/"+scratchMount, 65534, 65534); err != nil {
+	if err := mountInVMM(jailed.Process.Pid, startedHere, p.scratchDevice(s), "/"+scratchMount, 65534, 65534); err != nil {
 		t.Fatalf("mountInVMM at the jail's /%s: %v", scratchMount, err)
+	}
+
+	// THROUGH THE VIEW ITS PIDFD PINNED (#1687), the pivoted root's.
+	pinned, done, err := vmmRootOf(jailed.Process.Pid, startedHere)
+	if err != nil {
+		t.Fatalf("vmmRootOf of the pivot-rooted process: %v", err)
+	}
+	defer done()
+
+	if err := scratchMountedIn(pinned, "/"+scratchMount, p.scratchDevice(s)); err != nil {
+		t.Errorf("the scratch, as the pivot-rooted process sees it through its pinned view: %v", err)
 	}
 
 	if err := scratchMountedIn(view, "/"+scratchMount, p.scratchDevice(s)); err != nil {
@@ -485,7 +522,7 @@ func TestARealScratchIsMountedInsideAPivotRootedNamespace(t *testing.T) {
 	}
 
 	for i := range 2 {
-		if err := unmountInVMM(jailed.Process.Pid, "/"+scratchMount); err != nil {
+		if err := unmountInVMM(jailed.Process.Pid, startedHere, "/"+scratchMount); err != nil {
 			t.Errorf("unmountInVMM, asked %d times: %v", i+1, err)
 		}
 	}
@@ -538,7 +575,7 @@ func TestARealScratchOfAResumeIsMountedBeforeTheJailer(t *testing.T) {
 		}
 	})
 
-	if err := p.makeScratch(t.Context(), s, 64<<20); err != nil {
+	if err := p.makeScratch(t.Context(), s, 64<<20, keepScratch(&s)); err != nil {
 		t.Fatalf("makeScratch: %v", err)
 	}
 
@@ -621,5 +658,29 @@ func TestARealScratchOfAResumeIsMountedBeforeTheJailer(t *testing.T) {
 
 	if exists, err := p.mappingExists(s.Mapper); err != nil || exists {
 		t.Errorf("the kernel's table after the removal names the mapping: %t, %v", exists, err)
+	}
+}
+
+// startedHere is the proof of a process the test started itself, which is the "VMM" it asks of.
+func startedHere(int) error { return nil }
+
+// A VIEW OF A PROCESS THAT HAS ENDED IS NEVER OPENED (#1687), nor its namespace joined: its pid may
+// already be another's.
+func TestARealEndedProcessIsNeverPinned(t *testing.T) {
+	if os.Getenv("BILLET_REAL_SCRATCH") != "1" {
+		t.Skip("set BILLET_REAL_SCRATCH=1, as root, to pin a real process")
+	}
+
+	ended := exec.CommandContext(t.Context(), "true")
+	if err := ended.Run(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := vmmRootOf(ended.Process.Pid, startedHere); err == nil {
+		t.Error("the view of a process that ended was opened")
+	}
+
+	if err := unmountInVMM(ended.Process.Pid, startedHere, "/billet-scratch"); err == nil {
+		t.Error("the namespace of a process that ended was joined")
 	}
 }

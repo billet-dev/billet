@@ -20,16 +20,7 @@ var errNoLVMConfig = errors.New("no lvmconfig on PATH or in /usr/sbin or /sbin")
 // error and its exit status. An lvmconfig that ran and exited non-zero is not an
 // error; one that could not be found or run is.
 var lvmConfig = func(ctx context.Context, args ...string) (string, string, int, error) {
-	path, err := exec.LookPath("lvmconfig")
-	if err != nil {
-		for _, candidate := range []string{"/usr/sbin/lvmconfig", "/sbin/lvmconfig"} {
-			if p, lookErr := exec.LookPath(candidate); lookErr == nil {
-				path, err = p, nil
-
-				break
-			}
-		}
-	}
+	path, err := lvmTool("lvmconfig")
 	if err != nil {
 		return "", "", 0, errNoLVMConfig
 	}
@@ -103,8 +94,10 @@ func reportLVMFilter(ctx context.Context, env cli.Env) {
 		return
 	}
 
-	// A DEVICES FILE'S ENTRIES BYPASS THE FILTER, so the filter is vouched for only
-	// once LVM says it uses none.
+	// WHERE LVM USES A DEVICES FILE IT IGNORES THE FILTER and scans only what the file lists
+	// (lvm2 2.03.16 and 2.03.31 say so on every command, 2026-12-09), so the filter is not
+	// what keeps it off the images then: the disks line judges what the file lists (#1760),
+	// and the host role refuses one naming an RBD or NBD device.
 	files, stderr, exit, err := lvmConfig(ctx, "--typeconfig", "full", "devices/use_devicesfile")
 
 	switch {
@@ -119,9 +112,9 @@ func reportLVMFilter(ctx context.Context, env cli.Env) {
 		fmt.Fprintf(env.Stdout, "lvm      the host role's global_filter keeps LVM's scans off the RBD and NBD "+
 			"devices this host maps\n")
 	case strings.TrimSpace(files) == "use_devicesfile=1":
-		fmt.Fprintf(env.Stdout, "lvm      UNCHECKED: the host role's global_filter is set, but LVM uses a devices "+
-			"file, and the filter does not govern the devices it names; the host role refuses one naming a "+
-			"mapped image, and `lvmdevices` lists it\n")
+		fmt.Fprintf(env.Stdout, "lvm      LVM uses a devices file, which it reads in place of the host role's "+
+			"global_filter, scanning only the devices the file lists; on a Firecracker node the disks line judges "+
+			"what it lists, and `lvm lvmdevices` shows it\n")
 	default:
 		fmt.Fprintf(env.Stdout, "lvm      UNCHECKED: the host role's global_filter is set, but lvmconfig answered "+
 			"%q for devices/use_devicesfile\n", strings.TrimSpace(files))

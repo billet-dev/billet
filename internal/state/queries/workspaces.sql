@@ -22,7 +22,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces WHERE id = @id;
 
 -- name: ListWorkspaces :many
@@ -34,7 +35,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces
  WHERE (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -50,7 +52,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0
    AND (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -66,7 +69,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id;
@@ -155,7 +159,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
+       start_waiting, start_waiting_since
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation AND conversation <> ''
    AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
@@ -192,6 +197,24 @@ UPDATE workspaces SET golden_id = @golden_id, recovered_at = @recovered_at, conv
 -- answers the suspension, whose own write moves the epoch.
 UPDATE workspaces SET suspend_holders = @suspend_holders, suspend_ended_holders = @suspend_ended_holders
  WHERE id = @id AND (suspend_holders <> @suspend_holders OR suspend_ended_holders <> @suspend_ended_holders);
+
+-- name: ClearWorkspaceStartWaiting :execrows
+-- A workspace's start waits on nothing: written in the transaction that begins a resume or a
+-- recovery, or that records its start running (#1687's follow-up).
+UPDATE workspaces SET start_waiting = '', start_waiting_since = ''
+ WHERE id = @id AND (start_waiting <> '' OR start_waiting_since <> '');
+
+-- name: SetWorkspaceStartWaiting :execrows
+-- Why a resume its host keeps not attempting waits, and since when, for the workspace's current
+-- compute while it resumes (#1687's follow-up). An observation, which decides no transition, so it
+-- does not move the epoch.
+-- A note already there keeps its time: a restarted controller or node begins its run again, and the
+-- resume has waited since the first.
+UPDATE workspaces SET start_waiting = @start_waiting,
+       start_waiting_since = CASE WHEN start_waiting_since = '' THEN @start_waiting_since
+                                  ELSE start_waiting_since END
+ WHERE id = @id AND current_compute = @current_compute AND state = 'resuming'
+   AND (start_waiting <> @start_waiting OR start_waiting_since = '');
 
 -- name: SetWorkspaceRemovalRefusal :execrows
 -- Why a guarded removal was refused when it was carried out (#1039), a closed reason
@@ -372,6 +395,23 @@ SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectur
        forks_workspaces, own_address
   FROM nodes
  WHERE live = 1 AND drained = 0
+ ORDER BY name;
+
+-- name: ListCordonedWorkspaceNodes :many
+-- The hosts out of placement for an operator's cordon alone (#1673): in contact, not
+-- decommissioned, and with no pool release asked for or sealed, so the cordon is the only
+-- reason `drained` is set. A suspend may still be asked of one, since it ends a compute the
+-- cordon is waiting on (its suspension stays, which only this host resumes, and the drain
+-- names); nothing that adds to it (a launch, a resume, a fork's view) reads this. A node process draining under the cordon is not told apart,
+-- and needs not be: a draining process refuses only what starts (internal/node).
+SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectures,
+       runs_workspaces, builds_goldens, golden_store, suspends_workspaces, runs_browsers,
+       forks_workspaces, own_address
+  FROM nodes n
+ WHERE live = 1 AND cordoned_at != '' AND decommissioned_at = ''
+   AND NOT EXISTS (SELECT 1 FROM pool_orders p
+                    WHERE (p.node_name = n.name OR 'pool-' || p.order_id = n.name)
+                      AND (p.release_requested_at != '' OR p.state IN ('sealed', 'released', 'gone')))
  ORDER BY name;
 
 -- name: RecordNodeWorkspaceCapability :exec

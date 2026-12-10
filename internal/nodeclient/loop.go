@@ -2564,6 +2564,17 @@ func execute(
 			if cmd.Kind == nodeapi.CommandGoldenBuild {
 				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
 			}
+		case cmd.Workspace.Application != nil && negotiated < nodeapi.VersionBuildLevel &&
+			cmd.Workspace.Application.NamesLevel():
+			// AN APPLICATION NAMING ITS BUILD'S OWN LEVEL ONLY ON THE WIRE THAT CARRIES IT (#1454): a
+			// plane below it never sends one, and one that does is not to be trusted with its reach.
+			res.Error = fmt.Sprintf("command %q carries an application naming build.level or "+
+				"build.package_managers, which needs protocol %d, and this registration negotiated %d", cmd.Kind,
+				nodeapi.VersionBuildLevel, negotiated)
+
+			if cmd.Kind == nodeapi.CommandGoldenBuild {
+				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
+			}
 		case cmd.Kind == nodeapi.CommandBrowserLaunch && negotiated < nodeapi.VersionBrowserSessions:
 			// A BROWSER SESSION ONLY ON THE WIRE THAT CARRIES IT (#1022): a plane below it
 			// never sends one, and its answer would carry what that plane cannot read.
@@ -2602,10 +2613,36 @@ func execute(
 				out.Workspace.AbortedFor = ""
 			}
 
+			// AN INSTANCE PROVED ENDED ONLY ON THE WIRE THAT CARRIES IT (#1798): a plane below it would
+			// refuse the whole answer, and reads the instance as found, as before. A suspend aborted for
+			// its VMM's end (#1800) is no abort there, which a plane below reads as its VMM running on: it
+			// is could-not-tell, and asked again, as it was before either.
+			if out.Workspace != nil && negotiated < nodeapi.VersionVMMEnded {
+				if out.Workspace.Ended && out.Workspace.Aborted {
+					out.Workspace.Aborted, out.Workspace.AbortedFor = false, ""
+				}
+
+				out.Workspace.Ended = false
+			}
+
 			// WHAT A BUILD'S RESOLVER REFUSED, ONLY ON THE WIRE THAT CARRIES IT (#1513): a plane
 			// below it would refuse the whole answer, and fails the build without the names.
 			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildRegistries {
 				out.Workspace.Hold.Refused, out.Workspace.Hold.RefusedIncomplete = nil, false
+			}
+
+			// WHAT AN UNFIT BUILD SAID, ONLY ON THE WIRE THAT CARRIES IT: a plane below it would
+			// refuse the whole answer, and fails the build without it.
+			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildOutput {
+				out.Workspace.Hold.Output = ""
+			}
+
+			// A BUILD ITS NODE CLOSED ONLY ON THE WIRE THAT SAYS SO (#1487): a plane below it refuses a
+			// reason it does not know, so it is answered not yet held, as before, and its build times out
+			// as it did; nothing of the guest's was read for it.
+			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildInterrupted &&
+				out.Workspace.Hold.State == nodeapi.HoldUnfit && nodeapi.NodeUnfit(out.Workspace.Hold.Reason) {
+				out.Workspace.Hold = &nodeapi.GoldenHold{State: nodeapi.HoldNotYet}
 			}
 
 			// WHAT BECAME OF A HOME'S SETTLEMENT ONLY ON THE WIRE THAT CARRIES IT (#1316): a plane
@@ -2655,6 +2692,12 @@ func execute(
 			// strictly, and would refuse the whole answer.
 			if out.Workspace != nil && negotiated < nodeapi.VersionGoldenRevision {
 				out.Workspace.GoldenRevision = 0
+			}
+
+			// A CAPTURE THAT CAN NEVER BE MADE, ONLY ON THE WIRE THAT CARRIES IT (#1434): a plane
+			// below it would refuse the whole answer, and reads the error alone, asking again.
+			if out.Workspace != nil && negotiated < nodeapi.VersionCaptureUnwound {
+				out.Workspace.CaptureUnwound = false
 			}
 
 			return out

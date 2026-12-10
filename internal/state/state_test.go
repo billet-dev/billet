@@ -11,7 +11,20 @@ import (
 	"time"
 )
 
+// open is a ledger migrated once per test binary and copied into a directory of its own (see
+// seededDir), for a test that is not about migrating one.
 func open(t *testing.T) *DB {
+	t.Helper()
+	db, err := Open(t.Context(), seededDir(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// openFresh is a ledger this open migrated from empty, for a test about migrating one.
+func openFresh(t *testing.T) *DB {
 	t.Helper()
 	db, err := Open(t.Context(), t.TempDir())
 	if err != nil {
@@ -22,7 +35,7 @@ func open(t *testing.T) *DB {
 }
 
 func TestOpenAppliesMigrations(t *testing.T) {
-	db := open(t)
+	db := openFresh(t)
 	ctx := t.Context()
 
 	// Assert the recorded versions are exactly the defined ones. Counting rows
@@ -240,7 +253,7 @@ func TestOpenAtStopsAtTheRequestedVersion(t *testing.T) {
 }
 
 func TestOpenIsIdempotent(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	first, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("first Open: %v", err)
@@ -330,7 +343,9 @@ func TestUnknownFutureMigrationIsRejected(t *testing.T) {
 // file, so a reader reports "wal" regardless of whether the writer's DSN
 // configured anything.
 func TestWriterDurabilityPragmas(t *testing.T) {
-	db := open(t)
+	// FRESH, for the same reason: a copied ledger's header would answer "wal" for the
+	// template's open, not this one's.
+	db := openFresh(t)
 	ctx := t.Context()
 
 	var journal string
@@ -395,7 +410,7 @@ func TestReaderRejectsWrites(t *testing.T) {
 // Two control planes against one ledger produce double-admitted jobs, and the
 // failure is quiet. The second process must not start.
 func TestSecondOpenIsRefused(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	first, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("first Open: %v", err)
@@ -415,7 +430,7 @@ func TestSecondOpenIsRefused(t *testing.T) {
 // Releasing the lock must make the directory usable again, or a clean restart
 // would need manual cleanup.
 func TestLockReleasedOnClose(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	first, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("first Open: %v", err)
@@ -704,7 +719,7 @@ func TestMigrationBackfillsASingleProvider(t *testing.T) {
 // rather than by the write that caused it. Three tables added during the trust
 // work were declared without it.
 func TestEveryTableIsStrict(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 
 	db, err := Open(t.Context(), dir)
 	if err != nil {
@@ -1139,6 +1154,13 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 	// data. The declarations themselves are checked structurally elsewhere.
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
 		for _, stmt := range []string{
+			`DROP TABLE golden_build_outputs`,
+			`ALTER TABLE nodes DROP COLUMN cordon_clear_observed_at`,
+			`ALTER TABLE nodes DROP COLUMN cordon_clear_since`,
+			`ALTER TABLE nodes DROP COLUMN cordon_clear_dispatch`,
+			`ALTER TABLE nodes DROP COLUMN cordon_clear_epoch`,
+			`ALTER TABLE nodes DROP COLUMN cordon_actor`,
+			`ALTER TABLE nodes DROP COLUMN cordoned_at`,
 			`ALTER TABLE nodes DROP COLUMN guest_disks`,
 			`ALTER TABLE workspace_task_requests DROP COLUMN decided_own_hand`,
 			`ALTER TABLE workspace_task_requests DROP COLUMN decided_by_client`,
@@ -1463,7 +1485,7 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 }
 
 func TestAPendingCompletionWrittenAtVersion22SurvivesVersion23(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	db, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -1532,7 +1554,7 @@ func requireIndex(t *testing.T, db *DB, name string) {
 }
 
 func TestAPendingCompletionWrittenAtVersion23SurvivesVersion24(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	db, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -1582,7 +1604,7 @@ func TestAPendingCompletionWrittenAtVersion23SurvivesVersion24(t *testing.T) {
 }
 
 func TestAPendingCompletionWrittenAtVersion24SurvivesVersion25(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	db, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -1625,7 +1647,7 @@ func TestAPendingCompletionWrittenAtVersion24SurvivesVersion25(t *testing.T) {
 }
 
 func TestAPendingCompletionWrittenAtVersion25SurvivesVersion26(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	db, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

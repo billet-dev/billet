@@ -33,6 +33,10 @@ type Policy struct {
 	// deny is the operator's own list of IPv4 networks no workspace reaches, whatever its
 	// level or its list (#1320, server.workspaces.network.egress.deny), nil for none.
 	deny []netip.Prefix
+	// refuses is a bridge guest refused what a workspace is, whatever its list (#1454): the
+	// internal ranges, the host's own networks, the node's own public addresses and deny. A
+	// workspace is always refused them, and needs no flag.
+	refuses bool
 }
 
 // MaxDeny bounds a workspace's deny list (config.MaxEgressDeny holds the same bound).
@@ -77,6 +81,30 @@ func (p *Policy) WithDeny(prefixes []netip.Prefix) (*Policy, error) {
 
 	return &q, nil
 }
+
+// Refusing is this listed policy refused what a workspace is, whatever its list, on a bridge
+// guest too (#1454): an application's golden build, whose guest is on its node's bridge and not
+// in a namespace of its own, since its forks are restored with its address. deny is the
+// operator's deny list, which may be empty: the internal ranges, the host's own networks and
+// the node's own public addresses are refused whatever it holds. A public policy may be refusing
+// (a build at level full), never a session's hosts.
+func (p *Policy) Refusing(deny []netip.Prefix) (*Policy, error) {
+	if p.IsHosts() {
+		return nil, errors.New("egress: a session's hosts are refused as a workspace's only on its own veth")
+	}
+
+	q, err := p.WithDeny(deny)
+	if err != nil {
+		return nil, err
+	}
+
+	q.refuses = true
+
+	return q, nil
+}
+
+// Refuses says the policy is refused what a workspace is on a bridge guest (Refusing).
+func (p *Policy) Refuses() bool { return p != nil && p.refuses }
 
 // denyCoversStorage refuses a deny list that shares an address with a storage network: the
 // storage network is reached on Ceph's ports before any refusal, so a deny list covering it
@@ -204,7 +232,7 @@ func (p *Policy) Hosts() []string {
 }
 
 // Same says p and q admit the same: both open, or both listed alike (public, a session's hosts
-// or a list) with the same entries, deny list and storage networks. Nil is never the same as
+// or a list) with the same entries, deny list, refusal and storage networks. Nil is never the same as
 // anything.
 func (p *Policy) Same(q *Policy) bool {
 	if p == nil || q == nil {
@@ -218,7 +246,7 @@ func (p *Policy) Same(q *Policy) bool {
 		return out
 	}
 
-	return p.listed == q.listed && p.public == q.public && p.hosts == q.hosts &&
+	return p.listed == q.listed && p.public == q.public && p.hosts == q.hosts && p.refuses == q.refuses &&
 		slices.Equal(sorted(p.allow), sorted(q.allow)) && slices.Equal(p.Deny(), q.Deny()) &&
 		slices.Equal(p.Storage(), q.Storage())
 }

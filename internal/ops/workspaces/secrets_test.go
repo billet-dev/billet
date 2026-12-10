@@ -21,6 +21,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/sealing"
 	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/workspacesecret"
 )
 
@@ -37,6 +38,10 @@ func secretsHost(t *testing.T) string {
 	if _, err := state.AdoptDeploymentID(stateDir, secretsDeployment); err != nil {
 		t.Fatalf("AdoptDeploymentID: %v", err)
 	}
+
+	// A MIGRATED LEDGER, so a command's open does not migrate every migration inside
+	// the production startup budget.
+	ledgertest.Seed(t, stateDir)
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

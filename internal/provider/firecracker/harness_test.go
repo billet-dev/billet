@@ -419,6 +419,9 @@ type fakeDisk struct {
 	forkViews  map[string]bool
 	viewCalls  []string
 	onSnapshot func()
+	// afterPublishRoot runs once a golden's system disk is published, holding mu, before the
+	// publication is answered: where a test makes what the capture does next fail.
+	afterPublishRoot func()
 	// onViewCall runs as each view call is recorded, and cloneViewErr fails a view's clone.
 	onViewCall   func(call string)
 	cloneViewErr error
@@ -839,6 +842,10 @@ func (d *fakeDisk) PublishRoot(_ context.Context, name, golden, generation strin
 	ref := golden + "@" + generation
 	d.published = append(d.published, name+" -> "+ref)
 
+	if d.afterPublishRoot != nil {
+		d.afterPublishRoot()
+	}
+
 	return ref, d.publishRefErr
 }
 
@@ -1207,6 +1214,9 @@ type fakeHold struct {
 	// the reason a build's guest refuses at its hold, answered in place of "held".
 	claim string
 	unfit string
+	// output is what an unfit build's guest says its build said when asked, through the hold's
+	// own answer; nil hangs up after its "unfit", as a guest older than the question does.
+	output []byte
 	// dropClaims is how many asks of the claim, from now, it hangs up on before a byte, as a
 	// connection cut there is; nextClaims answers the asks from now in turn, in place of
 	// claim, while any is left.
@@ -1218,6 +1228,10 @@ type fakeHold struct {
 	// says is the revision a guest answers when asked its revision at its hold (#1321); zero,
 	// it hangs up, as a guest whose billet predates the question does.
 	says int
+	// quietWhilePaused, set, says whether instance's guest is paused now, and a dial to a paused
+	// one waits until its caller gives up, as a real one does: its vCPUs run nothing, so its
+	// vsock accepts no connection (#1434). Unset, a paused guest answers as a running one.
+	quietWhilePaused func(instance string) bool
 }
 
 // restored is a snapshot loaded into instance's VMM: a guest at its hold again, held
@@ -1257,6 +1271,17 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 	// A DIAL THAT NEVER ANSWERS, until its caller gives up.
 	if blocked != nil {
 		blocked(instance)
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
+	f.mu.Lock()
+	quiet := f.quietWhilePaused
+	f.mu.Unlock()
+
+	if quiet != nil && quiet(instance) {
+		f.record("unanswered while paused " + instance)
 		<-ctx.Done()
 
 		return nil, ctx.Err()
@@ -1311,11 +1336,20 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 		}
 
 		f.mu.Lock()
-		unfit, claim := f.unfit, f.claim
+		unfit, claim, output := f.unfit, f.claim, f.output
 		f.mu.Unlock()
 
 		if unfit != "" {
 			f.record("unfit " + instance)
+
+			if output != nil {
+				fork := &guesthold.Fork{Unfit: func() string { return unfit }, Output: func() []byte { return output }}
+				if _, err := guesthold.Answer(guest, fork); err != nil {
+					f.record("unanswered " + instance)
+				}
+
+				return
+			}
 
 			if _, err := io.WriteString(guest, guesthold.Unfit+" "+unfit+"\n"); err != nil {
 				f.record("unanswered " + instance)

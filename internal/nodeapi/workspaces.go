@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/config"
@@ -1278,6 +1279,15 @@ type WorkspaceResult struct {
 	// executing.
 	Found   bool `json:"found,omitempty"`
 	Running bool `json:"running,omitempty"`
+	// Ended, from VersionVMMEnded, says the instance found has ended, its process proved exited
+	// by its backend (provider.Instance.Ended, #1798), or, beside Aborted, that the suspend was
+	// refused or undone because its VMM was proved ended (provider.ErrSuspendVMMEnded, #1800);
+	// false is not proof of anything.
+	Ended bool `json:"ended,omitempty"`
+	// CaptureUnwound, from VersionCaptureUnwound, says a capture was refused because an earlier
+	// capture of the build paused its guest and published nothing (provider.ErrCaptureUnwound,
+	// #1434): its guest answers no hold, so no capture of it is ever made, and the golden fails.
+	CaptureUnwound bool `json:"capture_unwound,omitempty"`
 	// Evidence is a capture's, and Generation a suspend's.
 	Evidence *SnapshotEvidence `json:"evidence,omitempty"`
 	// GoldenComponents, from VersionGoldenComponents, is a capture's: the image components
@@ -1434,25 +1444,47 @@ type GoldenApplication struct {
 	Repository   string `json:"repository"`
 	RepositoryID int64  `json:"repository_id"`
 	// BuildHosts, from VersionBuildRegistries and on a golden_build of a declaration naming
-	// build.registries alone, is everything the build reaches by its declaration as the control
-	// plane held it to its configured network when it launched it (#1513): its build.egress, then
-	// each registry's host no entry of it covers, each an exact name. Its node compiles this list
-	// rather than expand the registries by its own billet's, so a node from another release
-	// reaches nothing the plane did not check. Never empty where it is carried: a registry's
-	// hosts are listed or covered by an entry of build.egress.
+	// build.registries, or from VersionBuildLevel the package managers' hosts (#1454), and only
+	// below level full, is everything the build reaches by its declaration as the control plane
+	// held it to its configured network when it launched it (#1513): its build.egress, then each
+	// registry's host and then each of the package managers' no entry before it covers, each an
+	// exact name. Its node compiles this list rather than expand them by its own billet's, so a
+	// node from another release reaches nothing the plane did not check. Never empty where it is
+	// carried: their hosts are listed or covered by an entry of build.egress.
 	BuildHosts []string `json:"build_hosts,omitempty"`
+	// Deny, from VersionBuildRefusal, is the operator's deny list
+	// (server.workspaces.network.egress.deny), IPv4 networks its node refuses the build whatever
+	// its list, beside the internal ranges, its host's networks and its own public addresses,
+	// which it refuses whatever this holds (#1454). Empty for none.
+	Deny []string `json:"deny,omitempty"`
 }
 
-// Wire is the oldest wire a command carrying a is sent at: an application's build's, and for a
-// declaration naming build.registries the wire that reads them (#1513), which an older node
-// refuses unread. A declaration that does not read is held to the newer, since no reader of
-// either wire builds it.
+// Wire is the oldest wire a command carrying a is sent at: an application's build's, for a
+// declaration naming build.registries the wire that reads them (#1513), and for one naming
+// build.level or build.package_managers the wire that reads those (#1454), each of which an
+// older node refuses unread. A declaration that does not read is held to the newest, since no
+// reader of an older wire builds it.
 func (a GoldenApplication) Wire() int {
-	if _, err := goldenspec.Decode([]byte(a.Declaration)); err != nil || a.NamesRegistries() {
+	spec, err := goldenspec.Decode([]byte(a.Declaration))
+
+	switch {
+	case err != nil || spec.Build.NamesLevel():
+		// A BUILD'S OWN LEVEL OR ITS PACKAGE MANAGERS' HOSTS (#1454), and a declaration that does not
+		// read, which no reader of an older wire builds.
+		return VersionBuildLevel
+	case a.NamesRegistries():
 		return VersionBuildRegistries
 	}
 
 	return VersionApplicationStarts
+}
+
+// NamesLevel reports whether a's declaration, read, names its build's own level or the package
+// managers' hosts (#1454).
+func (a GoldenApplication) NamesLevel() bool {
+	spec, err := goldenspec.Decode([]byte(a.Declaration))
+
+	return err == nil && spec.Build.NamesLevel()
 }
 
 // NamesRegistries reports whether a reaches build.registries' hosts: its declaration, read,
@@ -1489,13 +1521,17 @@ func (a GoldenApplication) Check() error {
 		return fmt.Errorf("a golden's application: %w", err)
 	}
 
+	if err := checkBuildDeny(a.Deny); err != nil {
+		return err
+	}
+
 	if len(a.BuildHosts) == 0 {
 		return nil
 	}
 
-	if len(spec.Build.Registries) == 0 {
+	if len(spec.Build.Registries) == 0 && !spec.Build.PackageManagers {
 		return errors.New("a golden's application carries what its build reaches, and its declaration names no " +
-			"registry")
+			"registry and no package managers' hosts")
 	}
 
 	if len(a.BuildHosts) > config.MaxEgressEntries {
@@ -1503,8 +1539,8 @@ func (a GoldenApplication) Check() error {
 			config.MaxEgressEntries)
 	}
 
-	// ITS DECLARATION'S OWN LIST FIRST, AS WRITTEN; then registries' hosts, each one exact name
-	// and none twice. Nothing of a host is quoted: a refusal is logged.
+	// ITS DECLARATION'S OWN LIST FIRST, AS WRITTEN; then registries' hosts and the package managers',
+	// each one exact name and none twice. Nothing of a host is quoted: a refusal is logged.
 	n := len(spec.Build.Egress)
 	if len(a.BuildHosts) < n || !slices.Equal(a.BuildHosts[:n], spec.Build.Egress) {
 		return errors.New("a golden's application reaches what its declaration's build.egress does not begin")
@@ -1513,7 +1549,27 @@ func (a GoldenApplication) Check() error {
 	for i, h := range a.BuildHosts[n:] {
 		e, err := config.ParseEgressEntry(h)
 		if err != nil || e.Wildcard || e.Prefix.IsValid() || e.Name != h || slices.Contains(a.BuildHosts[:n+i], h) {
-			return errors.New("a golden's application reaches a registry's host that is no one exact name, or one twice")
+			return errors.New("a golden's application reaches a registry's or package manager's host that is no one " +
+				"exact name, or one twice")
+		}
+	}
+
+	return nil
+}
+
+// checkBuildDeny holds a build's deny list to what its node can refuse: masked IPv4 networks, none
+// twice, at most config.MaxEgressDeny. Nothing of an entry is quoted.
+func checkBuildDeny(deny []string) error {
+	if len(deny) > config.MaxEgressDeny {
+		return fmt.Errorf("a golden's application carries %d denied networks, past the %d a deny list may",
+			len(deny), config.MaxEgressDeny)
+	}
+
+	for i, raw := range deny {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil || !p.Addr().Is4() || p != p.Masked() || p.String() != raw || slices.Contains(deny[:i], raw) {
+			return errors.New("a golden's application carries a denied network that is no masked IPv4 network, " +
+				"or one twice")
 		}
 	}
 
@@ -1553,11 +1609,17 @@ const (
 	UnfitClaim = "claim"
 	// UnfitGuest is a guest the hold refused for a reason of its own (guesthold's).
 	UnfitGuest = "guest"
+	// UnfitEgressUnrestored is a build its node closed, its network rules removed by something else
+	// and not put back (#1450, #1487), from VersionBuildInterrupted: the node's word, not the guest's.
+	UnfitEgressUnrestored = "egress_unrestored"
 )
+
+// NodeUnfit reports whether reason is one its node decided, not its guest's (#1487).
+func NodeUnfit(reason string) bool { return reason == UnfitEgressUnrestored }
 
 var unfitReasons = map[string]bool{
 	UnfitBuild: true, UnfitUnclassified: true, UnfitUnhealthy: true, UnfitTimedOut: true, UnfitToken: true,
-	UnfitWarm: true, UnfitClaim: true, UnfitGuest: true,
+	UnfitWarm: true, UnfitClaim: true, UnfitGuest: true, UnfitEgressUnrestored: true,
 }
 
 // GoldenHold is what golden_held answers: where the build's guest is, and for an
@@ -1581,6 +1643,64 @@ type GoldenHold struct {
 	// or the record itself was.
 	Refused           []string `json:"refused,omitempty"`
 	RefusedIncomplete bool     `json:"refused_incomplete,omitempty"`
+	// Output, from VersionBuildOutput, is what an unfit build said as it ran, as its guest
+	// answered it at its hold: the last MaxHoldOutput bytes of its transcript, text held to
+	// ValidOutput, the guest's own word, which nothing decides from.
+	Output string `json:"output,omitempty"`
+}
+
+// MaxHoldOutput bounds what golden_held carries of an unfit build's output: what its guest may
+// answer (guesthold.MaxOutput), as text.
+const MaxHoldOutput = 8 << 10
+
+// ValidOutput reports whether s is text an unfit build's output may be: valid UTF-8 within
+// MaxHoldOutput bytes, holding no control character but a newline and a tab, so nothing a
+// guest wrote moves a terminal it is shown on.
+func ValidOutput(s string) bool {
+	if len(s) > MaxHoldOutput || !utf8.ValidString(s) {
+		return false
+	}
+
+	for _, r := range s {
+		if outputControl(r) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// outputControl reports whether r is a character an output may not hold: C0 but a newline and a
+// tab, DEL, C1, and the format characters (a bidirectional override, a zero width), which reorder
+// or hide what a line shows.
+func outputControl(r rune) bool {
+	return (r < 0x20 && r != '\n' && r != '\t') || (r >= 0x7f && r <= 0x9f) || unicode.Is(unicode.Cf, r)
+}
+
+// OutputText is raw, a guest's answer, as an unfit build's output may carry it: each byte that
+// is not valid UTF-8 and each control character ValidOutput refuses replaced by U+FFFD, and
+// then its last MaxHoldOutput bytes, cut at a character's start.
+func OutputText(raw []byte) string {
+	var b strings.Builder
+
+	for len(raw) > 0 {
+		r, size := utf8.DecodeRune(raw)
+		if outputControl(r) {
+			r = utf8.RuneError
+		}
+
+		b.WriteRune(r)
+		raw = raw[size:]
+	}
+
+	s := b.String()
+
+	for len(s) > MaxHoldOutput {
+		_, size := utf8.DecodeRuneInString(s)
+		s = s[size:]
+	}
+
+	return s
 }
 
 // MaxHoldRefused bounds the names golden_held says an unfit build's resolver refused: enough
@@ -1678,6 +1798,11 @@ func (h GoldenHold) Check() error {
 
 	if h.State != HoldUnfit && (len(h.Refused) > 0 || h.RefusedIncomplete) {
 		return errors.New("a golden build names what its resolver refused, and only an unfit one does")
+	}
+
+	// NOTHING OF IT IS QUOTED: the guest wrote it.
+	if h.Output != "" && (h.State != HoldUnfit || !ValidOutput(h.Output)) {
+		return errors.New("a golden build says what it said, and only an unfit one does, as text within its bound")
 	}
 
 	switch h.State {

@@ -777,6 +777,18 @@ linters:
           allow:
             - $gostd
 
+        # A loop device's backing read from the kernel, and a loop let go on the
+        # descriptor that read it (#1837, #1845): billet's one LOOP_GET_STATUS64
+        # and LOOP_CLR_FD, for every package that reads or lets go of a loop; a
+        # leaf, the standard library and x/sys only.
+        loopdev:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/loopdev/**"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+
         # What this host says it is (#1030): its EC2 type from its own DMI, read by the
         # node's contribution, `billet init` and `billet check`; a leaf, the standard
         # library only, and no network and no program, as its doc promises.
@@ -799,6 +811,7 @@ linters:
           allow:
             - $gostd
             - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/loopdev$
             - github.com/junioryono/billet/internal/regularfile$
 
         # A Firecracker node's root disks as thin volumes over Ceph origins (ADR-033):
@@ -1182,15 +1195,22 @@ linters:
               desc: "config is a leaf package — it must not import other billet packages."
 
         # usage reads counters under a root it is given and imports nothing of
-        # ours, so every parser runs against captured bytes and the node, not
-        # the sampler, decides what a measurement becomes on the wire.
+        # ours but loopdev, so every parser runs against captured bytes and the
+        # node, not the sampler, decides what a measurement becomes on the wire.
+        # loopdev reads a loop's backing by its device number rather than a path
+        # printed relative to whoever reads it (#1837), and is itself a leaf.
         usage:
-          list-mode: lax
+          list-mode: strict
           files:
             - "${config-path}/internal/usage/**"
-          deny:
-            - pkg: "github.com/junioryono/billet/internal"
-              desc: "usage is a leaf package — it must not import other billet packages."
+          allow:
+            - $gostd
+            - github.com/elastic/go-perf$
+            - golang.org/x/net/route$
+            - golang.org/x/sys/unix$
+            - github.com/ti-mo/conntrack$
+            - github.com/ti-mo/netfilter$
+            - github.com/junioryono/billet/internal/loopdev$
 
         # THE GUEST'S NUMBERS ARE SHOWN, NEVER DECIDED ON. internal/guestreport is
         # what the in-VM agent reports, and the job is root in its VM, so every
@@ -1533,9 +1553,10 @@ linters:
 
         # AN APPLICATION'S GOLDEN BUILD IN ITS GUEST (#518) is the guest's alone: the
         # standard library, the declaration's rules and its digest (goldenspec), the clone
-        # and the read of a commit (guestclone), the hold's closed reasons (guesthold), and
-        # durablefile's one ordering for the outcome it records. It opens no ledger and
-        # reaches nothing but through the steps it is handed.
+        # and the read of a commit (guestclone), the hold's closed reasons (guesthold),
+        # durablefile's one ordering for the outcome it records, and regularfile's one open of
+        # the transcript it keeps. It opens no ledger and reaches nothing but through the
+        # steps it is handed.
         guestgolden:
           list-mode: strict
           files:
@@ -1544,6 +1565,7 @@ linters:
           allow:
             - $gostd
             - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/regularfile$
             - github.com/junioryono/billet/internal/goldenspec$
             - github.com/junioryono/billet/internal/guestclone$
             - github.com/junioryono/billet/internal/guesthold$
@@ -1593,6 +1615,17 @@ linters:
             - golang.org/x/sys/unix$
             - github.com/junioryono/billet/internal/kmsg$
 
+        # A MICROVM'S BROWSER ACCOUNT RUNS ONLY IN THE CGROUP SUBTREE ITS AGENT DELEGATES (#1031): the
+        # agent's delegation and the engine's launch leaves, of the kernel's files alone.
+        guestcgroup:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/guestcgroup/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+
         # A NODE REACHES A MICROVM'S ENGINE OVER ONE BRIDGE (ADR-057, #1031), whose guest's
         # half and node's half are one package so they cannot disagree: the standard
         # library, the one WebSocket implementation and the relay's multiplexer.
@@ -1621,7 +1654,8 @@ linters:
         # IT (#1021), and the control plane checks a session's identity by its own
         # decoder (#1022), so it carries nothing of any of them: the standard library,
         # x/sys/unix for its vsock listener and the processes it waits on, and the two
-        # leaves that open a file without waiting on it and install one durably. Measured
+        # leaves that open a file without waiting on it and install one durably, and, for a
+        # MicroVM's launches (#1031), the leaf of the cgroup subtree they run in. Measured
         # at zero violations when it went in.
         guestbrowser:
           list-mode: strict
@@ -1632,6 +1666,7 @@ linters:
             - $gostd
             - golang.org/x/sys/unix$
             - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/guestcgroup$
             - github.com/junioryono/billet/internal/regularfile$
 
         # A CHUNK OF A JOB'S LOG IS READ BY THE AGENT, THE NODE, THE INDEX AND THE LOGS

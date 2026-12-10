@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -208,7 +210,14 @@ func lsRemote(t *testing.T, repository, branch string) string {
 
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("ask GitHub for %s@%s: %v", repository, branch, err)
+		// GIT'S OWN WORDS, which an exit status alone does not carry (a resolver, a
+		// certificate or a missing branch all exit 128).
+		var said []byte
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			said = bytes.TrimSpace(exit.Stderr)
+		}
+
+		t.Fatalf("ask GitHub for %s@%s: %v: %q", repository, branch, err, said)
 	}
 
 	commit, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\t")
