@@ -99,9 +99,39 @@ type realRunnerGoldenEnv struct {
 	evidence provider.SnapshotEvidence
 	record   compatibility
 	policy   *egress.Policy
+	// egressDir is where the egress host records each guest's attachment.
+	egressDir string
 }
 
 func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
+	t.Helper()
+
+	env, ok := realRunnerHost(t)
+	if !ok {
+		return realRunnerGoldenEnv{}, false
+	}
+
+	return realRunnerGoldenOn(t, env, false), true
+}
+
+// realRunnerGoldenServedElsewhere is realRunnerGolden with the node's guest service on another of
+// the host's bridges than the one its golden is built behind (every golden is built trusted, and
+// only trusted work is captured): a dummy device of the test's own stands for the untrusted bridge,
+// where node.cache.listen is, so a fork reaches its cache on an address that is not its gateway.
+func realRunnerGoldenServedElsewhere(t *testing.T) (realRunnerGoldenEnv, bool) {
+	t.Helper()
+
+	env, ok := realRunnerHost(t)
+	if !ok {
+		return realRunnerGoldenEnv{}, false
+	}
+
+	return realRunnerGoldenOn(t, env, true), true
+}
+
+// realRunnerHost is the sandbox a real runner's fork is made in, with the range its veths take
+// their addresses from (BILLET_TEST_WORKSPACE_NETWORK).
+func realRunnerHost(t *testing.T) (realHost, bool) {
 	t.Helper()
 
 	pool := os.Getenv("BILLET_TEST_WORKSPACE_NETWORK")
@@ -111,13 +141,30 @@ func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 
 	env, ok := requireRealHost(t)
 	if !ok {
-		return realRunnerGoldenEnv{}, false
+		return realHost{}, false
 	}
 
-	cfg := env.cfg
-	cfg.WorkspaceNetwork = pool
+	env.cfg.WorkspaceNetwork = pool
 
-	host := egress.NewHost(t.TempDir(), slog.Default())
+	return env, true
+}
+
+// realRunnerGoldenOn builds a golden, trusted, behind the sandbox's bridge in the sandbox env is,
+// the node's guest service on that bridge, or on a dummy device the provider is told is its
+// untrusted bridge where elsewhere says so.
+func realRunnerGoldenOn(t *testing.T, env realHost, elsewhere bool) realRunnerGoldenEnv {
+	t.Helper()
+
+	cfg := env.cfg
+	served := cfg.Bridge
+
+	if elsewhere {
+		other := dummyDevice(t, "bms", provider.InstanceName(env.lease), netip.MustParseAddr("198.18.78.1"))
+		cfg.UntrustedBridge, served = other.device, other.device
+	}
+
+	egressDir := t.TempDir()
+	host := egress.NewHost(egressDir, slog.Default())
 	t.Cleanup(host.Close)
 	host.Prepare(t.Context())
 
@@ -130,14 +177,20 @@ func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 		t.Fatalf("New: %v", err)
 	}
 
-	// THE NODE'S GUEST SERVICE, as node.cache.listen is: on the bridge's own address.
-	bridge, err := p.bridgeAddress(cfg.Bridge)
+	// THE NODE'S GUEST SERVICE, as node.cache.listen is: on a bridge's own address.
+	serving, err := p.bridgeAddress(served)
 	if err != nil {
-		t.Fatalf("the bridge's address: %v", err)
+		t.Fatalf("the service's bridge's address: %v", err)
 	}
 
-	service := serveSelftestGuestService(t, bridge.Addr())
+	service := serveSelftestGuestService(t, serving.Addr())
 	p.guestService = service.addr
+
+	// AND THE GOLDEN BEHIND THE TRUSTED BRIDGE, the sandbox's own.
+	bridge, err := p.bridgeAddress(cfg.Bridge)
+	if err != nil {
+		t.Fatalf("the golden's bridge's address: %v", err)
+	}
 
 	builder := provider.InstanceName(env.lease)
 	snapshot := "selftest-rf-" + env.lease[:12]
@@ -191,7 +244,7 @@ func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 	}
 
 	return realRunnerGoldenEnv{p: p, env: env, service: service, snapshot: snapshot, evidence: evidence,
-		record: record, policy: policy}, true
+		record: record, policy: policy, egressDir: egressDir}
 }
 
 // runnerForkSpec is a trusted runner's fork of the selftest golden, running command, with its
@@ -281,6 +334,8 @@ type selftestGuestService struct {
 
 	mu   sync.Mutex
 	seen map[string]string
+	// from is the address each fork's request came from.
+	from map[string]netip.Addr
 	// reports is each fork's report, the body it posted to /selftest/report/<name>.
 	reports map[string]string
 }
@@ -297,7 +352,7 @@ func serveSelftestGuestService(t *testing.T, addr netip.Addr) *selftestGuestServ
 	}
 
 	s := &selftestGuestService{addr: netip.MustParseAddrPort(ln.Addr().String()), seen: map[string]string{},
-		reports: map[string]string{}}
+		from: map[string]netip.Addr{}, reports: map[string]string{}}
 
 	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
@@ -328,8 +383,15 @@ func serveSelftestGuestService(t *testing.T, addr netip.Addr) *selftestGuestServ
 				return
 			}
 
+			// AN ADDRESS THAT DOES NOT READ IS RECORDED AS NONE, which no check of where it came from passes.
+			var from netip.Addr
+			if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+				from = peer.Addr()
+			}
+
 			s.mu.Lock()
 			s.seen[name] = token
+			s.from[name] = from
 			s.mu.Unlock()
 
 			_, _ = fmt.Fprintln(w, "seen")

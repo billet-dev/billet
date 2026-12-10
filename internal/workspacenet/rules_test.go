@@ -481,6 +481,92 @@ func TestOnlyAReleasedForkWithAServiceReachesItsForwarder(t *testing.T) {
 	}
 }
 
+// A FORK'S SERVICE NAMED ON ANOTHER ADDRESS OF THE HOST (the node's one service address, on the
+// trusted bridge, while an untrusted tier's golden is built behind the untrusted one) is sent to its
+// forwarder on the gateway, on the service's port alone, held or not, and admitted there only once
+// released; one named on the gateway is not redirected; and one that cannot be carried is refused.
+func TestAForksServiceOnAnotherAddressIsSentToItsForwarder(t *testing.T) {
+	t.Parallel()
+
+	b := aBinding()
+	guest := strconv.Quote(b.Guest)
+	gateway := b.Gateway.Addr().String()
+	redirect := "add rule " + namespaceTable + " prerouting iifname " + guest + " ip daddr 172.20.0.1 tcp dport 7718 " +
+		"dnat ip to " + gateway + ":7718\n"
+	admit := "add rule " + namespaceTable + " input iifname " + guest + " ip daddr " + gateway + " tcp dport 7718 " +
+		"ct state new accept\n"
+
+	for name, tc := range map[string]struct {
+		addr             netip.Addr
+		held             bool
+		redirect, admits int
+	}{
+		"released, on another address": {netip.MustParseAddr("172.20.0.1"), false, 1, 1},
+		"held, on another address":     {netip.MustParseAddr("172.20.0.1"), true, 1, 0},
+		"released, on the gateway":     {b.Gateway.Addr(), false, 0, 1},
+		"released, named nowhere":      {netip.Addr{}, false, 0, 1},
+	} {
+		b := aBinding()
+		b.Service, b.ServiceAddr, b.Held = 7718, tc.addr, tc.held
+
+		script, err := NamespaceScript(b)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if got := strings.Count(script, redirect); got != tc.redirect {
+			t.Errorf("%s: the script sends the service to its forwarder %d times, want %d:\n%s", name, got,
+				tc.redirect, script)
+		}
+
+		if got := strings.Count(script, admit); got != tc.admits {
+			t.Errorf("%s: the script admits the forwarder %d times, want %d:\n%s", name, got, tc.admits, script)
+		}
+
+		if got := strings.Count(script, "dnat ip to "+gateway); got != tc.redirect {
+			t.Errorf("%s: the script redirects %d times, want only the service's %d:\n%s", name, got, tc.redirect,
+				script)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		port uint16
+		addr netip.Addr
+		says string
+	}{
+		"no port":             {0, netip.MustParseAddr("172.20.0.1"), "with no port"},
+		"not IPv4":            {7718, netip.MustParseAddr("2001:db8::1"), "is not an IPv4 address"},
+		"on the guest's link": {7718, netip.MustParseAddr("172.31.0.9"), "on its own link"},
+	} {
+		b := aBinding()
+		b.Service, b.ServiceAddr = tc.port, tc.addr
+
+		if _, err := NamespaceScript(b); err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: the service was answered %v, want %q", name, err, tc.says)
+		}
+	}
+
+	// THE PROOF COUNTS THE REDIRECT: a listing without it does not hold the script.
+	b.Service, b.ServiceAddr = 7718, netip.MustParseAddr("172.20.0.1")
+
+	with, err := NamespaceScript(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var short []string
+
+	for line := range strings.SplitSeq(with, "\n") {
+		if !strings.Contains(line, "dnat ip to "+gateway+":7718") {
+			short = append(short, line)
+		}
+	}
+
+	if err := listedOf(strings.Join(short, "\n")).Holds(with); err == nil || !strings.Contains(err.Error(), "prerouting") {
+		t.Errorf("a listing without the service's redirect held its script: %v", err)
+	}
+}
+
 // A RELEASED RUNNER'S FORK REACHES EACH MIRROR'S FORWARDER ON ITS GATEWAY, on the mirror's own
 // port alone, and what it opens to a mirror on another of the host's addresses is sent there; a
 // held fork reaches none, though the redirect stands, and every mirror that could not be carried
