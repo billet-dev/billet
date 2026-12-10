@@ -1479,6 +1479,14 @@ func (a GoldenApplication) Wire() int {
 	return VersionApplicationStarts
 }
 
+// NamesLevel reports whether a's declaration, read, names its build's own level or the package
+// managers' hosts (#1454).
+func (a GoldenApplication) NamesLevel() bool {
+	spec, err := goldenspec.Decode([]byte(a.Declaration))
+
+	return err == nil && spec.Build.NamesLevel()
+}
+
 // NamesRegistries reports whether a reaches build.registries' hosts: its declaration, read,
 // names one, or it carries the reach a build naming one is launched with.
 func (a GoldenApplication) NamesRegistries() bool {
