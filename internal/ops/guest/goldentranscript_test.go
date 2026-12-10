@@ -125,7 +125,8 @@ func TestOnlyAFailedBuildKeepsItsTranscript(t *testing.T) {
 		raw, err := os.ReadFile(path)
 
 		switch {
-		case c.kept && (err != nil || !bytes.HasSuffix(raw, []byte("== the build failed: unhealthy\n"))):
+		case c.kept && (err != nil ||
+			!bytes.HasSuffix(raw, []byte("== the build failed: unhealthy, at the step \"bringing the compose project up\"\n"))):
 			t.Errorf("%s: the transcript kept is %q, %v, want it ending with why", name, raw, err)
 		case !c.kept && !errors.Is(err, os.ErrNotExist):
 			t.Errorf("%s: a build that built kept %q, %v, want nothing", name, raw, err)
