@@ -758,6 +758,8 @@ func printGolden(out io.Writer, g workspace.Golden) {
 		kind = "browser"
 	case workspace.GoldenBase:
 		kind = "the deployment's base, for every repository without a golden of its own"
+	case workspace.GoldenRunner:
+		kind = "a tier's runners', which start from it (start: snapshot)"
 	}
 
 	fmt.Fprintf(out, "Golden %s (%s)\n", g.ID, kind)
@@ -770,7 +772,7 @@ func printGolden(out io.Writer, g workspace.Golden) {
 	fmt.Fprintf(out, "  requested by: %s at %s\n", g.RequestedBy, g.CreatedAt)
 	fmt.Fprintf(out, "  published:    %s\n", dash(g.PublishedAt))
 
-	if g.Kind != workspace.GoldenBrowser {
+	if g.Kind != workspace.GoldenBrowser && g.Kind != workspace.GoldenRunner {
 		fmt.Fprintf(out, "  network:      %s\n", describeGoldenNetwork(g.Network))
 	}
 

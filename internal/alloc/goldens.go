@@ -59,6 +59,41 @@ type GoldenBuildRequest struct {
 	// Rebuild is the rebuild the application's declaration opted in to (#1588),
 	// goldenspec.Rebuild's canonical encoding; only with an application, and empty for none.
 	Rebuild string
+	// Tier is the tier a runner golden is its runners' (#939): required of a runner golden, whose
+	// image and shape must be the tier's and whose builder is placed only where the tier could run,
+	// and refused of every other kind.
+	Tier *config.Tier
+}
+
+// checkRunnerGolden refuses a runner golden that is not its tier's (#939): a tier that starts from a
+// snapshot, its image on Firecracker and its shape, no repository, application or network.
+func checkRunnerGolden(req GoldenBuildRequest) error {
+	t := req.Tier
+
+	switch {
+	case t == nil:
+		return fmt.Errorf("%w: a runner golden names its tier", ErrWorkspaceRefused)
+	case !t.Forks():
+		return fmt.Errorf("%w: tier %s starts its runners cold, so no golden is built for it", ErrWorkspaceRefused,
+			t.Label)
+	case req.Scope != "" || req.RepositoryID != 0:
+		return fmt.Errorf("%w: a runner golden names no repository", ErrWorkspaceRefused)
+	case req.Application != "" || req.ApplicationCommit != "" || req.ApplicationDigest != "" || req.Rebuild != "":
+		return fmt.Errorf("%w: a runner golden is built from no repository's declaration", ErrWorkspaceRefused)
+	case req.Network != nil:
+		return fmt.Errorf("%w: a runner golden declares no workspace's network", ErrWorkspaceRefused)
+	case req.Image != t.ImageFor(config.ProviderFirecracker):
+		return fmt.Errorf("%w: a runner golden of tier %s boots its image %q, not %q", ErrWorkspaceRefused, t.Label,
+			t.ImageFor(config.ProviderFirecracker), req.Image)
+	case req.VCPU != t.VCPU || req.Memory != t.Memory:
+		return fmt.Errorf("%w: a runner golden of tier %s has its shape, %d vCPU and %s", ErrWorkspaceRefused,
+			t.Label, t.VCPU, t.Memory)
+	case !config.BrowserImageScoped(workspace.RunnerScope(t.Label)):
+		// A SCOPE A NODE CAN RECORD, by the bound a browser golden's is held to.
+		return fmt.Errorf("%w: tier %s's label makes a scope no node can record", ErrWorkspaceRefused, t.Label)
+	}
+
+	return nil
 }
 
 // RequestGoldenBuild places and charges a golden-build compute and records the
@@ -117,6 +152,12 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a browser golden is built from no "+
 				"application", ErrWorkspaceRefused)
 		}
+	case workspace.GoldenRunner:
+		if err := checkRunnerGolden(req); err != nil {
+			return workspace.Golden{}, workspace.Compute{}, err
+		}
+
+		req.Scope = workspace.RunnerScope(req.Tier.Label)
 	case workspace.GoldenBase:
 		// A BASE GOLDEN IS NO REPOSITORY'S (#1588): its image alone, the toolchain and the
 		// coding agents, its scope its image's, which no repository's and no browser
@@ -147,6 +188,11 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 
 	if strings.TrimSpace(req.RequestedBy) == "" {
 		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden build names who asked for it",
+			ErrWorkspaceRefused)
+	}
+
+	if req.Tier != nil && req.Kind != workspace.GoldenRunner {
+		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: only a runner golden is its tier's",
 			ErrWorkspaceRefused)
 	}
 
@@ -197,8 +243,28 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 
 		var provider config.ProviderKind
 
+		// A RUNNER GOLDEN'S BUILDER ONLY WHERE ITS TIER COULD RUN (#939), by the rule a lease of it is
+		// placed by: a golden built where the tier never runs is a copy every fork fetches first.
+		var serves map[string]bool
+
+		if req.Kind == workspace.GoldenRunner {
+			eligible, err := a.eligibleNodes(ctx, tx, *req.Tier)
+			if err != nil {
+				return err
+			}
+
+			serves = make(map[string]bool, len(eligible))
+			for _, n := range eligible {
+				serves[n.name] = true
+			}
+		}
+
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, req.VCPU, req.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
+				if serves != nil && !serves[n.name] {
+					return false
+				}
+
 				// AN APPLICATION ONLY WHERE ONE IS BUILT (#518): a host below the wire would
 				// build the image alone. A BROWSER GOLDEN ONLY AT A SITE ITS SESSIONS RUN AT
 				// (server.browsers.sites): one built elsewhere is kept in a store no session there
@@ -222,6 +288,10 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 
 			if req.Kind == workspace.GoldenBrowser {
 				at += a.browserSiteWords()
+			}
+
+			if req.Kind == workspace.GoldenRunner {
+				at += fmt.Sprintf(" that tier %s could run on", req.Tier.Label)
 			}
 
 			at += a.ownAddressWords()
