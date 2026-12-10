@@ -759,6 +759,10 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		ev, err = capturer.Capture(ctx, name, cmd.Snapshot, cmd.Scope)
 	}
 
+	// A CAPTURE THAT CAN NEVER BE MADE (#1434), said as such so the plane fails the golden rather
+	// than ask again for ever.
+	out.CaptureUnwound = errors.Is(err, provider.ErrCaptureUnwound)
+
 	// PUBLISHED AND NOT YET DURABLE IS STILL PUBLISHED: a restore can already find
 	// it, so its evidence travels with the error and the plane records it.
 	if err == nil || errors.Is(err, provider.ErrGoldenNotDurable) {

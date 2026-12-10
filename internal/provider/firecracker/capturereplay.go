@@ -61,8 +61,32 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 				"which holds nothing per-lease, is captured", id)
 		}
 
-		if ev, found, err = p.publishedCapture(j, res, shape, snapshot, scope); err != nil || !found {
+		if ev, found, err = p.publishedCapture(j, res, shape, snapshot, scope); err != nil {
 			return err
+		}
+
+		// PAUSED BY ITS CAPTURE, AND NOTHING PUBLISHED (#1434): the capture failed after its pause,
+		// so its guest answers no hold and holds what the pause froze, and no capture of it is ever
+		// made. Said at once, as a capture that can never succeed, so the golden fails rather than
+		// wait out the hold's bound on every pass; and only for the capture the jail records asked
+		// (another name is not its), and never where the jail records that it published, whose
+		// publication gone is could-not-tell, never nothing published.
+		if !found {
+			unwound, err := p.pausedByCapture(ctx, j, res)
+			if err != nil || !unwound {
+				return err
+			}
+
+			switch {
+			case res.Capture.Snapshot != snapshot || res.Capture.Scope != scope:
+				return fmt.Errorf("firecracker: %s was paused by a capture of %s for scope %s, not this one",
+					id, bounded(res.Capture.Snapshot), bounded(res.Capture.Scope))
+			case res.Capture.Record != "":
+				return fmt.Errorf("firecracker: %s's capture published %s, which is no longer in the store; "+
+					"whether it can be captured again cannot be told", id, bounded(res.Capture.Snapshot))
+			}
+
+			return fmt.Errorf("firecracker: %w: %s; launch the build again", provider.ErrCaptureUnwound, id)
 		}
 
 		if err := admitCapture(id, res, app, cleared, p.buildNow()); err != nil {
@@ -111,17 +135,16 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 // hold as before.
 const pausedAskBound = 2 * time.Second
 
-// pausedPublished reports whether j's VMM is paused, by its own account, with what its jail
-// records a capture asking for published and binding to it (publishedCapture). A VMM that
-// does not answer, or one that runs, is false, and is asked at its hold as before. The
-// caller holds the lease's lock.
-func (p *Provider) pausedPublished(ctx context.Context, j jail, res resources) (bool, error) {
+// pausedByCapture reports whether j's VMM is paused, by its own account, with its jail recording a
+// capture: a golden build is paused by nothing but its capture, which leaves it so whatever
+// became of it. A VMM that does not answer, or one that runs, is false, and is asked at its hold
+// as before, which says what it can of a guest that cannot be reached. The caller holds the
+// lease's lock.
+func (p *Provider) pausedByCapture(ctx context.Context, j jail, res resources) (bool, error) {
 	if res.Capture == nil {
 		return false, nil
 	}
 
-	// A VMM THAT DOES NOT ANSWER, OR ONE THAT RUNS, is asked at its hold as before, which says
-	// what it can of a guest that cannot be reached.
 	info, infoErr := p.apiAs(j.socket(), res.UID).withTimeout(pausedAskBound).info(ctx)
 	paused := infoErr == nil && info.State == statePaused
 
@@ -133,14 +156,29 @@ func (p *Provider) pausedPublished(ctx context.Context, j jail, res resources) (
 		return false, fmt.Errorf("firecracker: the vmm answering for %s calls itself %s", j.id, bounded(info.ID))
 	}
 
+	return true, nil
+}
+
+// pausedCaptured reports whether j is a guest its capture paused, which a capture asked again
+// answers whatever it published (replayCapture): the published golden, or that none can ever be
+// made (provider.ErrCaptureUnwound). A publication under its capture's name that does not bind to
+// it is refused here as there. The caller holds the lease's lock.
+func (p *Provider) pausedCaptured(ctx context.Context, j jail, res resources) (bool, error) {
+	paused, err := p.pausedByCapture(ctx, j, res)
+	if err != nil || !paused {
+		return false, err
+	}
+
 	shape, err := shapeOf(j)
 	if err != nil {
 		return false, err
 	}
 
-	_, found, err := p.publishedCapture(j, res, shape, res.Capture.Snapshot, res.Capture.Scope)
+	if _, _, err := p.publishedCapture(j, res, shape, res.Capture.Snapshot, res.Capture.Scope); err != nil {
+		return false, err
+	}
 
-	return found, err
+	return true, nil
 }
 
 // recordPublished records in j's capture record the system disk and the record's digest its

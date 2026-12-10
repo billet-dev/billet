@@ -2675,6 +2675,12 @@ func execute(
 				out.Workspace.GoldenRevision = 0
 			}
 
+			// A CAPTURE THAT CAN NEVER BE MADE, ONLY ON THE WIRE THAT CARRIES IT (#1434): a plane
+			// below it would refuse the whole answer, and reads the error alone, asking again.
+			if out.Workspace != nil && negotiated < nodeapi.VersionCaptureUnwound {
+				out.Workspace.CaptureUnwound = false
+			}
+
 			return out
 		}
 

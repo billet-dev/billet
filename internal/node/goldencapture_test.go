@@ -2,6 +2,8 @@ package node
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -102,6 +104,36 @@ func TestACapturesAnswerSaysItsGoldensRevision(t *testing.T) {
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenCapture, cmd, false)
 		if !res.OK || res.Workspace == nil || res.Workspace.GoldenRevision != revision {
 			t.Errorf("%s: a capture answered %+v (%s), want revision %d", name, res.Workspace, res.Error, revision)
+		}
+	}
+}
+
+// A CAPTURE THAT CAN NEVER BE MADE IS SAID SO (#1434): a backend answering that an earlier
+// capture paused its guest and published nothing sets CaptureUnwound beside the refusal, and
+// carries no evidence; any other failure, and a capture that published, never says it.
+func TestACaptureThatCanNeverBeMadeIsSaidSo(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.WorkspaceCommand{Compute: strings.Repeat("b", workspace.IDLength), Provider: config.ProviderFirecracker,
+		Snapshot: "gold-1", Scope: "acme/web"}
+
+	for name, c := range map[string]struct {
+		err     error
+		unwound bool
+	}{
+		"unwound":   {err: fmt.Errorf("firecracker: %w: b", provider.ErrCaptureUnwound), unwound: true},
+		"another":   {err: errors.New("firecracker: the hold did not answer")},
+		"published": {},
+	} {
+		host := &capturingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{
+			kind: config.ProviderFirecracker, live: map[string]*provider.Instance{}}}, err: c.err}
+		a, node := newAllocatorWithHost(t)
+		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil)
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenCapture, cmd, false)
+		if res.Workspace == nil || res.Workspace.CaptureUnwound != c.unwound || res.OK != (c.err == nil) ||
+			(c.err != nil && res.Workspace.Evidence != nil) {
+			t.Errorf("%s: a capture answered %+v (%s), want unwound %v", name, res.Workspace, res.Error, c.unwound)
 		}
 	}
 }
