@@ -135,7 +135,9 @@ func (p *Provider) pausedByCapture(ctx context.Context, j jail, res resources) (
 	}
 
 	info, infoErr := p.apiAs(j.socket(), res.UID).withTimeout(pausedAskBound).info(ctx)
-	if infoErr != nil || info.State != statePaused {
+	paused := infoErr == nil && info.State == statePaused
+
+	if !paused {
 		return false, nil
 	}
 
