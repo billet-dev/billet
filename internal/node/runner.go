@@ -21,8 +21,10 @@ import (
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/junioryono/billet/internal/lease"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/workspace"
 )
 
 // JITSource mints single-use credentials for ephemeral pool registrations and
@@ -260,6 +262,11 @@ type Runner struct {
 	// again (#754), even when a later sweep no longer lists it and stoppedSince is
 	// forgotten. Under mu.
 	everStopped map[string]bool
+	// interrupted is each workspace compute's instance its provider asked to stop for a reason of the
+	// node's own (#1487): a golden build whose network rules were removed and could not be put back,
+	// or whose root pool filled, which its next golden_held answers unfit for. Keyed by instance,
+	// forgotten once its notices stop for interruptedForget. Under mu.
+	interrupted map[string]interruption
 	// sets caches tier to scale-set id. Looked up once per tier rather than per
 	// launch, because it does not change while the process runs and a lookup on
 	// the launch path is a round trip in front of every job.
@@ -1300,7 +1307,73 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 		return r.tendOne(ctx, entry)
 	}
 
+	// A WORKSPACE COMPUTE'S, NO JOB'S (#1487): a golden build's guest the provider closed is
+	// recorded, and its next poll answered unfit for it, so its golden fails saying why rather than
+	// timing out; the notice is acknowledged, and said once, not every time it comes again.
+	if unfit, ok := nodeUnfitReasons[notice.Reason]; ok && r.recordInterruption(notice.InstanceID, unfit) {
+		return nil
+	}
+
 	return fmt.Errorf("%w: %s", errInterruptionNotOwned, notice.InstanceID)
+}
+
+// interruption is a workspace compute's instance its provider asked to stop, and when it last did.
+type interruption struct {
+	unfit string
+	seen  time.Time
+}
+
+// interruptedForget is how long an interruption is kept after its notices stop: its provider
+// names it again every poolStopRepeat while the guest is listed, so one unseen this long is gone.
+const interruptedForget = 10 * time.Minute
+
+// nodeUnfitReasons maps the reasons a provider stops a guest for to what golden_held answers a
+// golden build interrupted for them (#1487).
+var nodeUnfitReasons = map[string]string{
+	lease.EgressUnrestoredReason: nodeapi.UnfitEgressUnrestored,
+	lease.RootPoolFullReason:     nodeapi.UnfitRootPoolFull,
+}
+
+// recordInterruption records that instance, a workspace compute's, was interrupted for unfit, and
+// reports whether it is a compute's; an instance named for anything else is not recorded. Said
+// once a compute, as its provider names it again every poolStopRepeat.
+func (r *Runner) recordInterruption(instance, unfit string) bool {
+	compute, ok := provider.LeaseOf(instance)
+	if !ok || workspace.CheckID(compute) != nil {
+		return false
+	}
+
+	now := r.now()
+
+	r.mu.Lock()
+	if r.interrupted == nil {
+		r.interrupted = map[string]interruption{}
+	}
+
+	for name, i := range r.interrupted {
+		if now.Sub(i.seen) > interruptedForget {
+			delete(r.interrupted, name)
+		}
+	}
+
+	_, known := r.interrupted[instance]
+	r.interrupted[instance] = interruption{unfit: unfit, seen: now}
+	r.mu.Unlock()
+
+	if !known {
+		r.log.Warn("a workspace compute's guest was closed by its node; a golden build's next poll is answered "+
+			"unfit for it", "instance", instance, "reason", unfit)
+	}
+
+	return true
+}
+
+// interruptedFor is what instance was interrupted for, or "" for nothing.
+func (r *Runner) interruptedFor(instance string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.interrupted[instance].unfit
 }
 
 // strayCleanup is the proof and provider evidence gathered while reconciling an

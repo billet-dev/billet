@@ -1609,11 +1609,22 @@ const (
 	UnfitClaim = "claim"
 	// UnfitGuest is a guest the hold refused for a reason of its own (guesthold's).
 	UnfitGuest = "guest"
+	// UnfitEgressUnrestored is a build its node closed, its network rules removed by something else
+	// and not put back (#1450, #1487), from VersionBuildInterrupted: the node's word, not the guest's.
+	UnfitEgressUnrestored = "egress_unrestored"
+	// UnfitRootPoolFull is a build its node closed when its root pool filled (#1487), from
+	// VersionBuildInterrupted: the node's word, not the guest's.
+	UnfitRootPoolFull = "root_pool_full"
 )
+
+// NodeUnfit reports whether reason is one its node decided, not its guest's (#1487).
+func NodeUnfit(reason string) bool {
+	return reason == UnfitEgressUnrestored || reason == UnfitRootPoolFull
+}
 
 var unfitReasons = map[string]bool{
 	UnfitBuild: true, UnfitUnclassified: true, UnfitUnhealthy: true, UnfitTimedOut: true, UnfitToken: true,
-	UnfitWarm: true, UnfitClaim: true, UnfitGuest: true,
+	UnfitWarm: true, UnfitClaim: true, UnfitGuest: true, UnfitEgressUnrestored: true, UnfitRootPoolFull: true,
 }
 
 // GoldenHold is what golden_held answers: where the build's guest is, and for an

@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 112
+	Version = 113
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1468,6 +1468,15 @@ const (
 	// does not know, so the plane places and launches a build naming either only on one at it, as
 	// it does one naming registries (GoldenApplication.Wire). MinVersion does not move.
 	VersionBuildLevel = 112
+
+	// VersionBuildInterrupted is the version from which golden_held may answer a build unfit for a
+	// reason its node decided (#1487): UnfitEgressUnrestored, its network rules removed and not put
+	// back, or UnfitRootPoolFull, so its golden fails saying why rather than timing out.
+	//
+	// REPORTED, NEVER REFUSED: a node strips them for a plane below it, whose strict check refuses a
+	// reason it does not know, and answers that plane not yet held, as before, so its build times out
+	// as it did. MinVersion does not move.
+	VersionBuildInterrupted = 113
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end

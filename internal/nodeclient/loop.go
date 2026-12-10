@@ -2637,6 +2637,14 @@ func execute(
 				out.Workspace.Hold.Output = ""
 			}
 
+			// A BUILD ITS NODE CLOSED ONLY ON THE WIRE THAT SAYS SO (#1487): a plane below it refuses a
+			// reason it does not know, so it is answered not yet held, as before, and its build times out
+			// as it did; nothing of the guest's was read for it.
+			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildInterrupted &&
+				out.Workspace.Hold.State == nodeapi.HoldUnfit && nodeapi.NodeUnfit(out.Workspace.Hold.Reason) {
+				out.Workspace.Hold = &nodeapi.GoldenHold{State: nodeapi.HoldNotYet}
+			}
+
 			// WHAT BECAME OF A HOME'S SETTLEMENT ONLY ON THE WIRE THAT CARRIES IT (#1316): a plane
 			// below it would refuse the whole answer, and records the stop as too old to settle.
 			if out.Workspace != nil && negotiated < nodeapi.VersionHomeSettle {
