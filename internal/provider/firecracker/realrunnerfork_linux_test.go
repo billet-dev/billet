@@ -111,14 +111,14 @@ func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 		return realRunnerGoldenEnv{}, false
 	}
 
-	return realRunnerGoldenOn(t, env, provider.TrustTrusted), true
+	return realRunnerGoldenOn(t, env, false), true
 }
 
-// realUntrustedRunnerGolden is realRunnerGolden for an untrusted tier. ITS GOLDEN IS BUILT BEHIND
-// THE UNTRUSTED BRIDGE, the sandbox's own, while the node's guest service listens on the trusted
-// bridge's address, as a node's one node.cache.listen does: a dummy device of the test's own stands
-// for the trusted bridge, so a fork reaches its cache on another of the host's bridges.
-func realUntrustedRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
+// realRunnerGoldenServedElsewhere is realRunnerGolden with the node's guest service on another of
+// the host's bridges than the one its golden is built behind (every golden is built trusted, and
+// only trusted work is captured): a dummy device of the test's own stands for the untrusted bridge,
+// where node.cache.listen is, so a fork reaches its cache on an address that is not its gateway.
+func realRunnerGoldenServedElsewhere(t *testing.T) (realRunnerGoldenEnv, bool) {
 	t.Helper()
 
 	env, ok := realRunnerHost(t)
@@ -126,7 +126,7 @@ func realUntrustedRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 		return realRunnerGoldenEnv{}, false
 	}
 
-	return realRunnerGoldenOn(t, env, provider.TrustUntrusted), true
+	return realRunnerGoldenOn(t, env, true), true
 }
 
 // realRunnerHost is the sandbox a real runner's fork is made in, with the range its veths take
@@ -149,15 +149,18 @@ func realRunnerHost(t *testing.T) (realHost, bool) {
 	return env, true
 }
 
-// realRunnerGoldenOn builds a golden of trust in the sandbox env is.
-func realRunnerGoldenOn(t *testing.T, env realHost, trust provider.TrustClass) realRunnerGoldenEnv {
+// realRunnerGoldenOn builds a golden, trusted, behind the sandbox's bridge in the sandbox env is,
+// the node's guest service on that bridge, or on a dummy device the provider is told is its
+// untrusted bridge where elsewhere says so.
+func realRunnerGoldenOn(t *testing.T, env realHost, elsewhere bool) realRunnerGoldenEnv {
 	t.Helper()
 
 	cfg := env.cfg
+	served := cfg.Bridge
 
-	if trust == provider.TrustUntrusted {
-		trusted := dummyDevice(t, "bms", provider.InstanceName(env.lease), netip.MustParseAddr("198.18.78.1"))
-		cfg.UntrustedBridge, cfg.Bridge = cfg.Bridge, trusted.device
+	if elsewhere {
+		other := dummyDevice(t, "bms", provider.InstanceName(env.lease), netip.MustParseAddr("198.18.78.1"))
+		cfg.UntrustedBridge, served = other.device, other.device
 	}
 
 	egressDir := t.TempDir()
@@ -174,17 +177,17 @@ func realRunnerGoldenOn(t *testing.T, env realHost, trust provider.TrustClass) r
 		t.Fatalf("New: %v", err)
 	}
 
-	// THE NODE'S GUEST SERVICE, as node.cache.listen is: on the trusted bridge's own address.
-	trusted, err := p.bridgeAddress(cfg.Bridge)
+	// THE NODE'S GUEST SERVICE, as node.cache.listen is: on a bridge's own address.
+	serving, err := p.bridgeAddress(served)
 	if err != nil {
-		t.Fatalf("the bridge's address: %v", err)
+		t.Fatalf("the service's bridge's address: %v", err)
 	}
 
-	service := serveSelftestGuestService(t, trusted.Addr())
+	service := serveSelftestGuestService(t, serving.Addr())
 	p.guestService = service.addr
 
-	// AND THE GOLDEN BEHIND ITS TRUST'S BRIDGE.
-	bridge, err := p.bridgeAddress(p.bridgeFor(trust))
+	// AND THE GOLDEN BEHIND THE TRUSTED BRIDGE, the sandbox's own.
+	bridge, err := p.bridgeAddress(cfg.Bridge)
 	if err != nil {
 		t.Fatalf("the golden's bridge's address: %v", err)
 	}
@@ -215,9 +218,9 @@ func realRunnerGoldenOn(t *testing.T, env realHost, trust provider.TrustClass) r
 
 	if _, err := p.Launch(t.Context(), provider.Spec{
 		Name: builder, Image: env.image, VCPU: 2, Memory: 1 * config.GiB,
-		Trust: trust, Workload: provider.WorkloadGoldenBuild,
+		Trust: provider.TrustTrusted, Workload: provider.WorkloadGoldenBuild,
 	}); err != nil {
-		t.Fatalf("Launch the %s builder: %v", trust, err)
+		t.Fatalf("Launch the builder: %v", err)
 	}
 
 	evidence, err := p.Capture(t.Context(), builder, snapshot, "runner:selftest")

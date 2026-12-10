@@ -208,18 +208,18 @@ func TestRealFirecrackerAnOpenTiersForkReachesWhatItsColdRunnerDoes(t *testing.T
 	}
 }
 
-// AN UNTRUSTED TIER'S RUNNER IS BUILT AND FORKED, AND REACHES ITS CACHE ON THE OTHER BRIDGE (#939,
-// step 1c). The golden is built behind the untrusted bridge, the sandbox's own; the node's guest
-// service listens on the trusted bridge's address (a dummy device standing for it), as a node's one
-// node.cache.listen does, so the fork's metadata names its cache on an address that is not its
-// gateway, which the namespace sends to the forwarder. The stand-in records the fork's request with
-// its own token; the record names the service's address; and a decoy on the same address at another
-// port, which the fork tries first, is never reached.
+// AN UNTRUSTED TIER'S RUNNER REACHES ITS CACHE ON THE OTHER BRIDGE (#939, step 1c). The golden is
+// built trusted behind the sandbox's bridge, as every golden is; the node's guest service listens on
+// the untrusted bridge's address (a dummy device standing for it), as a node's one node.cache.listen
+// may, so the fork's metadata names its cache on an address that is not its gateway, which the
+// namespace sends to the forwarder. The stand-in records the fork's request with its own token; the
+// record names the service's address; and a decoy on the same address at another port, which the
+// fork tries first, is never reached.
 //
 // It skips wherever realRunnerGolden does, and fails on a host whose Firecracker no measurement
 // admits an untrusted fork on (ADR-060).
 func TestRealFirecrackerAnUntrustedRunnersForkReachesItsCacheOnTheOtherBridge(t *testing.T) {
-	g, ok := realUntrustedRunnerGolden(t)
+	g, ok := realRunnerGoldenServedElsewhere(t)
 	if !ok {
 		return
 	}
