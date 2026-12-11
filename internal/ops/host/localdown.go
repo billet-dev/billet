@@ -436,8 +436,9 @@ func stopAndDisable(ctx context.Context, env cli.Env, c converger, cfg *config.C
 	// node.stop says handoff (#374): nothing starts again to adopt what a handoff
 	// would leave running. `local up` withdraws the request. Asked of every Linux
 	// node whatever the config on disk says, because the policy that decides is
-	// the running process's, which may have loaded another; not on a Mac, where
-	// handoff is refused and the launch agent could not write the request.
+	// the running process's, which may have loaded another; not on a Mac, whose
+	// node refuses handoff when it starts (#1880) and whose launch agent could not
+	// write the request.
 	if req.WantNode && cli.HostOS == "linux" {
 		if err := requestNodeDrain(nodeDrainRequestFile); err != nil {
 			return partialDown(ctx, env, c, cfg, req, stoppedUnits, disabledUnits, err)

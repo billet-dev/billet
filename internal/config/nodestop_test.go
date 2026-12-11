@@ -35,8 +35,7 @@ func TestANodeDrainsOnStopUnlessItSaysHandoff(t *testing.T) {
 
 // AND ONLY A NODE WHOSE COMPUTE OUTLIVES ITS SERVICE MAY HAND OVER: Firecracker's VMMs, and
 // an EC2 instance or a CodeBuild build, which are not on its host (#1880); a container or a
-// Tart VM ends with the service, and a Mac's launch agent could not even be asked to drain
-// instead.
+// Tart VM ends with the service. An EC2 node's configuration that hands over loads.
 func TestOnlyANodeWhoseComputeOutlivesItMayHandOver(t *testing.T) {
 	t.Parallel()
 
@@ -47,6 +46,17 @@ func TestOnlyANodeWhoseComputeOutlivesItMayHandOver(t *testing.T) {
 		if got := HandsOverCompute(provider); got != want {
 			t.Errorf("%s hands over compute: %v, want %v", provider, got, want)
 		}
+	}
+
+	ec2 := cloudConfig(t, "  state_dir: /var/lib/billet/node\n", "  state_dir: /var/lib/billet/node\n  stop: handoff\n")
+
+	cfg, err := Load(writeConfig(t, ec2))
+	if err != nil {
+		t.Fatalf("an EC2 node set to hand over was refused: %v", err)
+	}
+
+	if handOver, err := cfg.Node.HandsOverOnStop(); err != nil || !handOver {
+		t.Errorf("an EC2 node set to hand over hands over %v, %v", handOver, err)
 	}
 
 	docker := `

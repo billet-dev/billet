@@ -345,6 +345,19 @@ type NodeHost struct {
 	RegistrationRecordPath string
 }
 
+// refuseHandOverOn refuses node.stop: handoff on a node that does not run on Linux (#1880):
+// only there does `billet local down`, and every converge that must leave no guests, write
+// the drain request that makes a stop drain whatever node.stop says, so a Mac's would hand
+// over a host leaving service, with nothing to adopt what it left.
+func refuseHandOverOn(goos string, handOver bool) error {
+	if handOver && goos != "linux" {
+		return fmt.Errorf("node.stop: handoff needs a Linux node, whose stops for good ask for a drain; "+
+			"a %s node drains", goos)
+	}
+
+	return nil
+}
+
 // Run starts the guest cache, the job sampler and the runner, tells the
 // service manager this process is serving, and runs the node loop against the
 // control plane until ctx ends and the node has drained or handed over.
@@ -356,6 +369,10 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 
 	handOver, err := cfg.Node.HandsOverOnStop()
 	if err != nil {
+		return err
+	}
+
+	if err := refuseHandOverOn(runtime.GOOS, handOver); err != nil {
 		return err
 	}
 
