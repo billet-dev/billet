@@ -79,7 +79,9 @@ type importFake struct {
 	lockAddErr       error
 	lockAddAmbiguous bool
 	// lockRmErr is what `lock rm` answers, leaving the lock where it was.
-	lockRmErr   error
+	lockRmErr error
+	// deviceList is what `device list` answers, "" for no mapping at all.
+	deviceList  string
 	unmapErr    error
 	poolMissing bool
 
@@ -235,6 +237,10 @@ func (f *importFake) run(ctx context.Context, _ string, args []string) ([]byte, 
 	case "device map":
 		return []byte(f.device + "\n"), nil
 	case "device list":
+		if f.deviceList != "" {
+			return []byte(f.deviceList), nil
+		}
+
 		return []byte("[]"), nil
 	case "ls":
 		// The pool listing, which the importer uses to tell an absent IMAGE from an

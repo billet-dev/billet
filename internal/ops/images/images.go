@@ -827,6 +827,11 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 			return errors.New("billet images verify: this config names no ceph cluster")
 		}
 
+		// ITS PROMOTION'S PUBLISH LOCKS ARE RECORDED TOO, unless a pull of this process records
+		// them already (#1536).
+		releaseRecords := holdPublishLockRecords(env, publishLockRecordsDir(cfg))
+		defer releaseRecords()
+
 		reader, err := openComponentsReader(cfg)
 		if err != nil {
 			return err
