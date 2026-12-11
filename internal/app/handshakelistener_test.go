@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // testHandshakeTimeout is the bound these tests give a handshake.

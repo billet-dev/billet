@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // stickyAttach attaches the npm disk, its attach naming run in the header the sticky-disk

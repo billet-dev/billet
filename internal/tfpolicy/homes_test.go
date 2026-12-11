@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awspolicy"
-	"github.com/junioryono/billet/internal/efshome"
+	"github.com/billet-dev/billet/internal/awspolicy"
+	"github.com/billet-dev/billet/internal/efshome"
 )
 
 const homesPolicyDir = "../../terraform/modules/billet/modules/homes-efs/policy/"

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // THE CLI REFERENCE SAYS WHAT THE BINARY TAKES, BOTH WAYS. docs/reference/cli.md

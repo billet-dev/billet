@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A LAUNCH GIVEN UP ON AND REPORTED FAILED LATE ENDS ITS OWN LEASE'S OWNERSHIP, through

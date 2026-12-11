@@ -8,10 +8,10 @@ import (
 	"io/fs"
 	"path/filepath"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // jailNameFile is a Firecracker node's record, in node.state_dir, of the node name its

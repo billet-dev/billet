@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/provider"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // A WRITER LEASE WHOSE PUBLICATION FAILS IS GIVEN BACK. Left standing, it holds

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // THE CALLER'S ROUTES COME FROM INDEPENDENT HOSTS. A fixture is the command's

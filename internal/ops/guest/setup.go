@@ -8,11 +8,11 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/guestgolden"
-	"github.com/junioryono/billet/internal/guestsetup"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestgolden"
+	"github.com/billet-dev/billet/internal/guestsetup"
 )
 
 // setup is `billet guest setup`: a workspace restored from the deployment's base golden runs

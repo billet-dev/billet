@@ -17,9 +17,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/edge"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/edge"
 )
 
 // previewContractConfig is a control plane serving previews of domain behind an issuer

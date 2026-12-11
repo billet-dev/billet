@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A SHOW'S LAST CHECK JUDGES EACH DEADLINE BY THE CLOCK, the request's and the grant's,

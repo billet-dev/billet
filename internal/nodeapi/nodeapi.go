@@ -27,8 +27,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lease"
 )
 
 // Version is the newest wire this build speaks, and MinVersion the oldest.

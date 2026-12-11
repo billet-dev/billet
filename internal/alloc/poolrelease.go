@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/releaseproof"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/releaseproof"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // ErrPoolReleaseWaits is a release asked for that cannot be sealed yet: its host still

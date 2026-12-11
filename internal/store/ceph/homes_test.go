@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 const (

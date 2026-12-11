@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // TranscriptPath is where a failed build's guest keeps what its build said: root's alone,

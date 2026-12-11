@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // A GENERATION A SUSPENDED WORKSPACE IS CLONED FROM IS KEPT, AND ONE THAT CANNOT BE TOLD

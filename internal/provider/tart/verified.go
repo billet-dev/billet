@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // probeWindow bounds a guest's answers after its boot, against the longest legitimate

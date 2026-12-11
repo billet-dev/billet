@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // directorySlots bounds the operations a directory store has out at once. A DISK THAT

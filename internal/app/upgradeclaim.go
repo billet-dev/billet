@@ -3,8 +3,8 @@ package app
 import (
 	"runtime"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/upgradeclaim"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
 // nodeUpgradeRoot is the upgrade root a node reads its host's claim under: the

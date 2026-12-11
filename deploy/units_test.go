@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // plistValue reads the value a plist associates with a top-level key, by

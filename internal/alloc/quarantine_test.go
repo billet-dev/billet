@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // quarantineFleet is one machine with room for exactly one lease of `small`.

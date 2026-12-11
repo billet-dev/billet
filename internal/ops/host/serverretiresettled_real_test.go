@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // The real manager supplies activity, process, job, invocation and reload

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/jobrecord"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // measurementCharts is how many charts of the job's usage a page draws, the

@@ -5,7 +5,7 @@ package agentguest
 import (
 	"errors"
 
-	"github.com/junioryono/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentauth"
 )
 
 // ErrMounted is a target that already holds a CephFS mount.

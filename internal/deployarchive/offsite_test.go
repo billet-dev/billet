@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // memStore is an object store in a map, recording the ORDER things were written.

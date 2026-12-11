@@ -26,7 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/junioryono/billet/internal/node/reapi"
+	"github.com/billet-dev/billet/internal/node/reapi"
 )
 
 // dirVolume is a volume in a directory that verifies cas content the way the

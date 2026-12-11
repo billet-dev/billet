@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/joblog"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/joblog"
 )
 
 // The guest-facing routes of billet's in-VM agent, served beside the caches on the

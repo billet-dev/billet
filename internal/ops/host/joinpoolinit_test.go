@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A POOL HOST'S BOOT GENERATES A FIRECRACKER NODE'S CONFIG WITH ITS KERNEL AND CEPH

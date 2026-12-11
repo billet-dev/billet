@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // forceDestroy carries out an operator's explicit decision to destroy compute

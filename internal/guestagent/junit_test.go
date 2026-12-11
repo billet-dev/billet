@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/guestreport"
 )
 
 // unhurried is a clock the search's time budget never runs out on, for the

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // stalledBody is a block's body the guest is still sending: its first read

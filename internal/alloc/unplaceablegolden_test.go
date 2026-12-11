@@ -3,7 +3,7 @@ package alloc
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A GOLDEN NO HOST'S FINGERPRINT MATCHES IS NAMED (#1781): none while a host of its own fingerprint

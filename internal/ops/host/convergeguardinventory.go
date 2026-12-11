@@ -16,8 +16,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // `billet converge-guard inventory judge|record` holds a host to the newest inventory

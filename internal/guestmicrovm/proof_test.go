@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/kmsg"
 )
 
 const cpuIceLake = "Intel(R) Xeon(R) Processor"

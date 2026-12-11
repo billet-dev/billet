@@ -12,15 +12,15 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/browserctl"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/contextstore"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/browserctl"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/contextstore"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/sealing"
 )
 
 // A BROWSER CONTEXT'S PROFILES ON THE CONTROL PLANE (#1023): a saved pack read from its

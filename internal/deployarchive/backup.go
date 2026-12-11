@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/version"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/version"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // BackupRequest is everything Write needs that it must not go and find for

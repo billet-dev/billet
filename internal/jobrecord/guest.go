@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/humanize"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/humanize"
 )
 
 // GuestBanner is said wherever a number the job's guest reported is shown.

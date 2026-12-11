@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // mergeMetadata replaces one key under the guest's latest/meta-data/billet with

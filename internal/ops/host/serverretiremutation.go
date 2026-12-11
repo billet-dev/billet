@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/junioryono/billet/internal/hostauthority"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // retireMutationEvent observes command step boundaries and waits. Admission

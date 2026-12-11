@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/guestreport"
 )
 
 // Every mark a line makes is one the node accepts: the guest writes the log, and a

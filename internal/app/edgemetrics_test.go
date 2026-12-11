@@ -3,7 +3,7 @@ package app
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/metrics"
 )
 
 // EDGEMETRICS' ATTACH POINTS THE CONTROL PLANE'S COUNTER AT THE ENDPOINT (ADR-045).

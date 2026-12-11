@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/guestreport"
 )
 
 func TestTheEndpointAndTheTokenAreRefusedUnlessTheyAreWhatTheNodeGives(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // THE GO HELPER'S RUN IS GITHUB_RUN_ID AS THE NODE READS ITS HEADER (#1720): a positive

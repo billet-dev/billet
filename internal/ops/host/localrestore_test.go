@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/ops/setup"
+	"github.com/billet-dev/billet/internal/ops/setup"
 
-	"github.com/junioryono/billet/internal/deployarchive"
-	"github.com/junioryono/billet/internal/hostauthority"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // backupInto captures f and returns the archive directory.

@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/onepassword"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/onepassword"
 )
 
 // forkSafeWriteFile writes an executable a test is about to run, under

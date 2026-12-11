@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/appevent"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/appevent"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // keepAliveClock is a clock a keep-alive test moves.

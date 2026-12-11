@@ -10,9 +10,9 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awskms"
-	"github.com/junioryono/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awskms"
+	"github.com/billet-dev/billet/internal/sealing"
 )
 
 // kmsKeyService is the key-management service a sealing ring is given for the keys

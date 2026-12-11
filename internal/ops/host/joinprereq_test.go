@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // fakeSudo stands in for sudo, recording each command and acting it out on the

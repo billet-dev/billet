@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A SUSPEND ENDING THE HOLDERS OF ITS HOME IS HANDED ONLY TO A PROCESS AT ITS WIRE (#514 (d)): one a version

@@ -7,10 +7,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/workspace"
-	"github.com/junioryono/billet/internal/workspacectl"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // steeredGenerationKeys answers the fixed key, or a test's refusal for a suspend's ask

@@ -19,13 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/fakeactions"
-	billetgithub "github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/tokenbroker"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	billetgithub "github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/tokenbroker"
 )
 
 // servedBroker is app.ServeBroker running on a real port, holding the fake App's key.

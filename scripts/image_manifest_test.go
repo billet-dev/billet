@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/imagesource"
 )
 
 // TestTheManifestWriterAndTheGoReaderAgree is a round trip across the language

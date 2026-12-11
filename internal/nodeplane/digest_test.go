@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A DIGEST BILLET CANNOT READ BECOMES NOTHING, NEVER SOMETHING ELSE.

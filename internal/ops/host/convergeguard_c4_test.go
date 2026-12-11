@@ -19,7 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/hostupgrade"
 )
 
 // COMMIT 4a's GUARD FIXTURES (scratchpad/pr6b/fixtures-c4a.md, G1 to G4):

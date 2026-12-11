@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // NOTHING IS RUN UNTIL THE DRIVE IS NAMED TWICE AND THE NAMES AGREE: a missing flag,

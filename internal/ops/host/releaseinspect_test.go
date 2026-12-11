@@ -20,12 +20,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/hostupgrade"
-	"github.com/junioryono/billet/internal/provenance"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // The fixture stands a Linux host in: a procfs tree under procRoot, a fake

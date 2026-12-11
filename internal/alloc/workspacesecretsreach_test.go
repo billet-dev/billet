@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 func reachOf(t *testing.T, a *Allocator, id string) []int64 {

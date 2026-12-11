@@ -16,11 +16,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/jobrecord"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // The job page's template, style sheet and script, embedded so the page is one

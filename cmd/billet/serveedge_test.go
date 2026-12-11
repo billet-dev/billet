@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // freeLoopbackPort is a port nothing on loopback holds as the test starts.

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/ops/fleetops"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // A WORKSPACE TOO LONG FOR THE NODE IS REFUSED BY `up`, before anything exists.

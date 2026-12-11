@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestbrowser"
-	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/guesthold"
 )
 
 // aGuest is a fork's guest under a directory of its own, as the reference image holds

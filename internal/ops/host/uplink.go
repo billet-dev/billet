@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/uplink"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/uplink"
 )
 
 // Uplink keeps this host's own traffic from filling its site's shared internet

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/provider"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // readOnlyRecords makes the session records' directory refuse every write until the

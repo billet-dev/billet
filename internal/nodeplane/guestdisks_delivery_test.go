@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A PROCESS THAT RE-REGISTERS AFTER DISPATCH SAYING ITS GUEST-DISKS RULES DO NOT HOLD DOES NOT TAKE AN

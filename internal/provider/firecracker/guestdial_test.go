@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // ONLY A TIER THAT MAY BE ATTACHED TO HAS THE DEVICE AND THE WORD, so every other guest has nothing

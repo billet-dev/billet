@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestcheckout"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // fakeCheckoutGuest is a guest's checkout service a test scripts: the real protocol's

@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/guestreport"
 )
 
 // The final flush: from the request for it (SIGTERM or a connection to the

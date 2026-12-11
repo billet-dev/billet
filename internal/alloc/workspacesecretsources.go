@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // Workspace secrets' outside sources (#1008, ADR-043): a scope's token for a service

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // REFRESHES LEAVE A MIRROR IN FEW PACKS: the first refresh is followed by a

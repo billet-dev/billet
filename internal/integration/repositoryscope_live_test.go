@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/scaleset"
-	"github.com/junioryono/billet/internal/server"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/scaleset"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // WHAT THE ACTIONS SERVICE ANSWERS AT REPOSITORY SCOPE, MEASURED.

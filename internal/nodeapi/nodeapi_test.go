@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // EVERY PHASE HAS A WIRE SPELLING, and the check is exhaustive rather than a

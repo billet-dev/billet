@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/schedule"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // cliHand is billet's own command line, its person's own hand, as a schedule records the grant

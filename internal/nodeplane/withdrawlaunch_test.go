@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A LAUNCH NO NODE HAS TAKEN IS WITHDRAWN, AND ONE A NODE HAS IS NOT. The first never

@@ -17,7 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // Registry is one process's metrics: the Go runtime's and the process's own,

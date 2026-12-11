@@ -6,8 +6,8 @@ import (
 	"net"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/metrics"
 )
 
 // metricsCloseWait bounds how long a stopping process waits for scrapes in

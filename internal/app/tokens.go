@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/tokenbroker"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/tokenbroker"
 )
 
 // NewBrokerClient is this host's connection to the deployment's token broker: the key

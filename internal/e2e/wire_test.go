@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/fakeactions"
 )
 
 // A JOB RUNS ON A NODE REACHED OVER THE ACTUAL WIRE.

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A REAL CAPTURE ASKED AGAIN AFTER IT PUBLISHED (#1434), THROUGH THE REAL JAILER AND A REAL

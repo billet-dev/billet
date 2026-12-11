@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/fakeactions"
-	"github.com/junioryono/billet/internal/ops/fleetops"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // operatorConfig is the billet.yaml an operator on the stack's host reads its

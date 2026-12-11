@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A CAPTURE PUBLISHES COPIES, READ-ONLY, WITH THE HOST IT WAS TAKEN ON, and leaves the

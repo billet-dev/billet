@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // restoreMountLimit bounds asking about and remounting one recovered volume. A

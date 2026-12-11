@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeplane"
-	"github.com/junioryono/billet/internal/releasesource"
-	"github.com/junioryono/billet/internal/rollout"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // channelResolver is what the automatic starter asks for a target.

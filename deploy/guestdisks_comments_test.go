@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
+	"github.com/billet-dev/billet/deploy"
 )
 
 // A GUEST-DISKS RULE IS JUDGED BY ITS RULE LINES, NEVER ITS COMMENTS: an installed rule whose

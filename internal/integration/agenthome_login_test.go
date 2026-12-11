@@ -7,7 +7,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/junioryono/billet/internal/relayterm"
+	"github.com/billet-dev/billet/internal/relayterm"
 )
 
 // THE OWNER'S TERMINAL ON GUEST A, for signing in to the shared home (#1155): run as the

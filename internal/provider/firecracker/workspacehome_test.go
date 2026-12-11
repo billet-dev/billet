@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/guestsecrets"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // homeKey is a cephx key's shape, which a home's document carries and nothing else may.

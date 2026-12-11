@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // THE GENERATED QUERIES ARE BOUND HERE, AND EVERY LEDGER-WRITING PACKAGE BINDS

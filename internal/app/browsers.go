@@ -3,10 +3,10 @@ package app
 import (
 	"log/slog"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/browserctl"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/browserctl"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 // newBrowserController is the controller's browser session controller (#1022), over the

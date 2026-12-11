@@ -3,7 +3,7 @@ package nodeclient
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // WHAT A NODE PUBLISHES OF WORKSPACES ONLY GROWS (#1302): a reading that adds to it is

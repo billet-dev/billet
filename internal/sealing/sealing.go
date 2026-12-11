@@ -51,8 +51,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // KeyLen is every key's length: AES-256.

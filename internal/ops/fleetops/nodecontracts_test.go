@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/claimrecord"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodecontracts"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/claimrecord"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodecontracts"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // THE CONTROLLER THAT HOLDS THE CLAIM WRITES THE PROOF A SPLIT DEPLOYMENT'S REAP READS (#1710): every

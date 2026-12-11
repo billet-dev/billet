@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/provider"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 const heldVolume = "billet-cache/cache-v-1790000000-0123456789abcdef01234567"

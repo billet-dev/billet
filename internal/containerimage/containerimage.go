@@ -24,8 +24,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // FileName is the record's name under node.state_dir.

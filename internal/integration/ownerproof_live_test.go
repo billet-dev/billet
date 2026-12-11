@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/github"
+	"github.com/billet-dev/billet/internal/github"
 )
 
 // AN APPLICATION'S OWNER IS PROVED THROUGH A REPOSITORY TARGET'S NARROWED TOKEN

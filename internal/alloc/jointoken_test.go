@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 func tokenAllocator(t *testing.T, now func() time.Time) *Allocator {

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/sealing"
 )
 
 // fakeService is a key-management service that, like KMS, opens a wrapping only under

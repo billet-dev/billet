@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // barrierRound is how often an outstanding barrier asks the fleet again.

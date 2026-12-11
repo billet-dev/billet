@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // The two hosts every test in this file is about: the controller that claimed

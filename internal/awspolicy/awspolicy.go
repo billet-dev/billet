@@ -180,13 +180,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/archivestore"
-	"github.com/junioryono/billet/internal/awskms"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/contextstore"
-	"github.com/junioryono/billet/internal/provider/codebuild"
-	"github.com/junioryono/billet/internal/provider/ec2"
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/internal/archivestore"
+	"github.com/billet-dev/billet/internal/awskms"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/contextstore"
+	"github.com/billet-dev/billet/internal/provider/codebuild"
+	"github.com/billet-dev/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 // Policy is an AWS IAM policy document.

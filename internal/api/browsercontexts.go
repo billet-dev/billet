@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // AN APPLICATION'S BROWSER CONTEXTS (#1023): saved browser state, an application's own,

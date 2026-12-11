@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A RECOVERED WORKSPACE SAYS SO, AND ONE RECOVERED FROM THE BASE GOLDEN SAYS ITS SETUP WAS NOT RUN

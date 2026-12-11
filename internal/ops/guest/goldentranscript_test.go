@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestgolden"
-	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/guestgolden"
+	"github.com/billet-dev/billet/internal/guesthold"
 )
 
 // A BUILD'S WARM-UP SAYS WHAT IT WROTE: once its service is stopped, its journal's lines are read

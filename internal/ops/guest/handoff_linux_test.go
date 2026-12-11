@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/guesthold"
 )
 
 // releasedChildEnv makes TestHoldReleasedChild the child a hand-off starts, and names

@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/imagesource"
 )
 
 // A PULL'S OWN STAGING (#1577). A pull stages its download in a directory of its own,

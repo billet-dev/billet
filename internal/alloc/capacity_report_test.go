@@ -3,7 +3,7 @@ package alloc
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // LEASE OWNERSHIP AND PHASE ARE DIFFERENT FACTS. A pending capacity row, a

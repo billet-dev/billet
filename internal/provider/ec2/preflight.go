@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // The read-only describes `billet check --provider ec2` makes to prove a config

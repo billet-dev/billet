@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awss3"
-	"github.com/junioryono/billet/internal/config"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/awss3"
+	"github.com/billet-dev/billet/internal/config"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 func TestARefQuotaIsRecordedOnceAndReadBackByItsOwnName(t *testing.T) {

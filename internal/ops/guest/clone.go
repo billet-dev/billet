@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestclone"
 )
 
 // clone is `billet guest clone run|fork|serve`: a new workspace's clone of its repository

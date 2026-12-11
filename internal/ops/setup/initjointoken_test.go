@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/initconfig"
 )
 
 // THE ACCEPT TOKEN IS PRINTED ONLY BOUND TO A DEPLOYMENT, which `billet join`

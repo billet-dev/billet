@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 func retireNodeServiceSuperset() []retireServiceOperation {

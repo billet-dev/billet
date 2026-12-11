@@ -6,7 +6,7 @@ import (
 
 	gh "github.com/actions/scaleset"
 
-	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // Field mapping is where a silent error hides, so every field gets a DISTINCT

@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeending"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/thinroot"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/thinroot"
 )
 
 // AN ABANDON IS ASKED ONLY OF A NODE THAT IS STOPPED AND DRAINED AND WHOSE STATE

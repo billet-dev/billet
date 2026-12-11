@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // AN OPERATOR IS SHOWN WHAT BECAME OF A WORKSPACE'S CLONE (#1150), in the owner's words.

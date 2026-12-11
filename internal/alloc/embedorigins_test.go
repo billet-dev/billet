@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
+	"github.com/billet-dev/billet/internal/application"
 )
 
 // AN APPLICATION'S EMBED ORIGINS ARE REPLACED WHOLE AND RECORDED (#1026): the list is

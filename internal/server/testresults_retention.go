@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // endedHoldsKept is how long an ended hold's row stays: past any retry of the completion that

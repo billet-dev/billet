@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // Upgrade tells one node to replace its own billet, and reports whether the

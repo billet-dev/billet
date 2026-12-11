@@ -7,8 +7,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // THE EXCLUSION BEFORE THE FIRST IDENTITY ACCESS, PROVED WHERE A NON-ROOT TEST

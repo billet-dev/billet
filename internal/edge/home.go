@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // signOutFormField is the form field a page's sign-out button posts the session's CSRF token

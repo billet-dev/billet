@@ -6,8 +6,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // placer hands out machines for reservations, one at a time.

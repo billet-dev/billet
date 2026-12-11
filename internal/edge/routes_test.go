@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	webapp "github.com/junioryono/billet/app"
+	webapp "github.com/billet-dev/billet/app"
 )
 
 // routeSpan is one route as edge.md's tables name it: a method and a path, `<name>` for a

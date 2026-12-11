@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // The counts' bounds, the statistics' own: a window is shared by every caller for a

@@ -54,6 +54,8 @@ jobs:
           - { package: ./internal/guestbrowser, fuzz: FuzzReadReply }
           - { package: ./internal/workspacesecret, fuzz: FuzzAParsedPathNeverEscapesItsRoot }
           - { package: ./internal/sealing, fuzz: FuzzAnOpenedStreamIsWholeOrRefused }
+          - { package: ./internal/microvmegress, fuzz: FuzzParsePreamble }
+          - { package: ./internal/microvmegress, fuzz: FuzzAPreambleReadsBackItsCredential }
     steps:
       - uses: actions/checkout@v6
 

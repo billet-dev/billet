@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A NODE'S GUEST IMAGES ARE RECORDED AS ITS REGISTRATION SAID THEM ONLY AT THE WIRE THAT SAYS

@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/jobrecord"
 )
 
 // The bounds of one `billet tests stats`: the ledger is read a page of jobs at a time,

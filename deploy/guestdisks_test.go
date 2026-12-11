@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
+	"github.com/billet-dev/billet/deploy"
 )
 
 // THE ROLE RENDERS THE PACKAGE'S GUEST-DISKS RULES BYTE FOR BYTE (#1719), so a host converged by

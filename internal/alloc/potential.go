@@ -4,7 +4,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // PotentialCapacity reports what each tier could place after current work ends.

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 // fakeLVM answers lvmconfig and lvm as lvm2 2.03.31 did on 2026-12-09 for the questions billet

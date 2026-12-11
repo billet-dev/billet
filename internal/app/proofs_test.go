@@ -17,12 +17,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // appPath is this package's import path, which the type checker names it by.
-const appPath = "github.com/junioryono/billet/internal/app"
+const appPath = "github.com/billet-dev/billet/internal/app"
 
 // proofMakers names, for each value the control plane's order is built from,
 // the one function allowed to create it and the operation it must have
@@ -33,12 +33,12 @@ var proofMakers = map[string]struct{ maker, operation string }{
 	"Controller": {"(*" + appPath + ".ControlPlane).BecomeController", appPath + ".becomeController"},
 	"FleetForgotten": {
 		"(*" + appPath + ".Controller).ForgetFleet",
-		"(*github.com/junioryono/billet/internal/alloc.Allocator).ForgetEveryNode",
+		"(*github.com/billet-dev/billet/internal/alloc.Allocator).ForgetEveryNode",
 	},
 	"AdoptedAuthority":   {"(*" + appPath + ".Controller).AdoptAuthority", appPath + ".AdoptSharedAuthority"},
 	"AuthorityPublished": {"(*" + appPath + ".Controller).PublishAuthority", appPath + ".PublishSharedAuthority"},
 	"ServingWire":        {"(*" + appPath + ".Controller).ServeWire", appPath + ".ServeNodeWire"},
-	"Scheduler":          {"(*" + appPath + ".Controller).Schedule", "github.com/junioryono/billet/internal/server.New"},
+	"Scheduler":          {"(*" + appPath + ".Controller).Schedule", "github.com/billet-dev/billet/internal/server.New"},
 }
 
 // owners are the types that are no proof but whose value the proofs rely on,
@@ -62,7 +62,7 @@ func makerOf(name string) (string, bool) {
 // errorless are the operations that return no error to test: server.New, and
 // the publication, which is non-fatal by design.
 var errorless = map[string]bool{
-	"github.com/junioryono/billet/internal/server.New": true,
+	"github.com/billet-dev/billet/internal/server.New": true,
 	appPath + ".PublishSharedAuthority":                true,
 }
 

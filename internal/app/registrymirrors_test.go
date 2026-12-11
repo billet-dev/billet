@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // aCertificatePEM is one self-signed certificate, an authority or not.

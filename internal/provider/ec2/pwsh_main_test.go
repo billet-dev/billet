@@ -3,7 +3,7 @@ package ec2
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/pwshtest"
+	"github.com/billet-dev/billet/internal/pwshtest"
 )
 
 // TestMain gives every pwsh this package's tests start a cache of its own (see

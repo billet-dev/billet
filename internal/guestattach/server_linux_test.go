@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/relay"
 )
 
 // sessionEnds is longer than any bound of a session's own and of the shells below, so only a session

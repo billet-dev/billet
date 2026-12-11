@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/guestassets"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/internal/guestassets"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/scripts"
 )
 
 // EVERY CACHE THE NODE SERVES TO A GUEST, ON AN EC2 GUEST (ADR-024).

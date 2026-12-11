@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // RecordLeaseGitHubTarget records the GitHub owner a lease's runner is about to

@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/api/apischema"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apischema"
 )
 
 // root is the repository, from this directory.

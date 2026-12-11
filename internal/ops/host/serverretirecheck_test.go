@@ -13,8 +13,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 func settledNodeConfigFixture(t *testing.T) (*requestFixture, retirement.Journal) {

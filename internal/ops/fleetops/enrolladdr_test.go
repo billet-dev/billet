@@ -3,7 +3,7 @@ package fleetops
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // WHERE AN ENROLLING MACHINE ASKS, and the fallback that used to be the only

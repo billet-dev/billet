@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/agentguest"
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/agentguest"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // THE LIST IS ONE JSON ARRAY OF PATHS THE RULE TAKES, as the host writes it, and nothing else:

@@ -3,7 +3,7 @@ package cli
 import (
 	"errors"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // ExitError is a failure that names the status the process exits with.

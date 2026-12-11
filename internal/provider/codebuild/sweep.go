@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // THE CONTROL PLANE'S SWEEP OF STAGED REGISTRATIONS A DEAD NODE NEVER REAPED.

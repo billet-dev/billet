@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/drivewear"
-	"github.com/junioryono/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/drivewear"
+	"github.com/billet-dev/billet/internal/metrics"
 )
 
 // The node's drive families (#707).

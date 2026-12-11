@@ -9,9 +9,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/agentguest"
-	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentguest"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
 // homeLockFile is the lock of the owner's home, beside the barrier's journal: ONE OWNER OF

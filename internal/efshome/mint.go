@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // Assumer asks STS for a role's credential under a session policy. internal/awssts's

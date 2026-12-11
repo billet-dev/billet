@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // A CLONE IN THE TRASH CARRYING A CAPTURE GENERATION, ON A REAL CLUSTER (#1282), through the client

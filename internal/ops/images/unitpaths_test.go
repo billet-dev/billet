@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/containerimage"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/unitpath"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/containerimage"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/unitpath"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // THE DECLARED LOCKS ARE THE FILES THE COMMAND LOCKS (#174): each Take is the

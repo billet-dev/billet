@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/kmsg"
-	"github.com/junioryono/billet/internal/store/ceph"
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 const (

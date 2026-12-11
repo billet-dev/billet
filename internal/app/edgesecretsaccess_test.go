@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api"
 )
 
 // THE EDGE'S SECRETS PROVE THROUGH THE TARGET'S WORKSPACES APP, by GitHub's ids: a

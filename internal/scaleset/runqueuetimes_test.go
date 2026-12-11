@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	billetgithub "github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/server"
+	billetgithub "github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // queueTimesPolicy is a policy client whose queue-time read answers err.

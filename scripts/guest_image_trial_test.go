@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // trialFixture stands in for what a trial completion asks of the builder: mount,

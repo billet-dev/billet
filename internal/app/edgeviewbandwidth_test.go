@@ -4,8 +4,8 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/edge"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/edge"
 )
 
 // THE EDGE PACES EACH LIVE VIEW TO THE CONFIGURED BUDGET (#1026), or to the default

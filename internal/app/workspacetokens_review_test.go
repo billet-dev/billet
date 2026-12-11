@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/workspace"
-	"github.com/junioryono/billet/internal/workspacectl"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // errGitHubSilent is GitHub not answering, which says nothing of the owner.

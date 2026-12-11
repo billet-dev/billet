@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // The read-only lookups `billet check --provider codebuild` makes to prove a config

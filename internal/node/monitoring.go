@@ -19,14 +19,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/usage"
-	"github.com/junioryono/billet/internal/usage/flows"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/usage/flows"
 )
 
 // JobMonitor samples running jobs. *usage.Monitor is the real one.

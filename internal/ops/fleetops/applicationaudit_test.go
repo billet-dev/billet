@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // auditedRows writes records of the audit an hour back, as the ledger would have them: the

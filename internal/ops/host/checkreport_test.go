@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // checkConfigFixture writes a control-plane config and its App key, and returns

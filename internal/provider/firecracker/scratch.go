@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/loopdev"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A suspension's or a resume's encrypted scratch (#514): the one place a generation's state

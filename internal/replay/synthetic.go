@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Params shape a synthetic trace. Zero values take the defaults below.

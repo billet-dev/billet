@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A workspace's shares (#1322): who its owner lets reach it, and at what role. Every

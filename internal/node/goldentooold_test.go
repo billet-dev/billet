@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A START ITS PROVIDER REFUSED FOR A GOLDEN TOO OLD FOR ITS TASK SAYS SO (#1321), so the plane says

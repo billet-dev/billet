@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // renderLifecycle writes how a job's lease lived: when each part of its life

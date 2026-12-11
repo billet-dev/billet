@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awsidentity"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostsource"
-	"github.com/junioryono/billet/internal/joinconsole"
-	"github.com/junioryono/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/awsidentity"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostsource"
+	"github.com/billet-dev/billet/internal/joinconsole"
+	"github.com/billet-dev/billet/internal/provider/ec2"
 )
 
 var launched = time.Date(2026, 11, 6, 14, 26, 45, 0, time.UTC)

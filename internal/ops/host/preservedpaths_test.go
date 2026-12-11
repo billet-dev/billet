@@ -6,7 +6,7 @@ import (
 	"go/token"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/provenance"
 )
 
 // PRESERVING AND RESTORING READ ONE LIST, AND NOTHING ELSE MAY CARRY ITS OWN.

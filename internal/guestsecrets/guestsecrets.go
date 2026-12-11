@@ -31,7 +31,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // Port is the receiver's vsock port: below 1024, so a process in the guest without

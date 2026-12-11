@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A POOL HOST IS NOT A JOB'S INSTANCE, and it carries neither the owner tag nor a

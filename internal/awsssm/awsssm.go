@@ -26,8 +26,8 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awsjson"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsjson"
 )
 
 // The service's own names. targetPrefix is the API version; a request whose

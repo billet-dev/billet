@@ -26,7 +26,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // Access is what a command does at a path.

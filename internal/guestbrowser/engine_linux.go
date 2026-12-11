@@ -29,8 +29,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/guestcgroup"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/guestcgroup"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // The engine's bounds.

@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/releasesource"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // testPoolRelease is a plane built from a commit: its hosts are held to its version

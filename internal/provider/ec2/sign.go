@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 const (

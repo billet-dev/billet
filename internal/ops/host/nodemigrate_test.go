@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // THE ENDPOINT MIGRATION (fixtures-c4b.md, section A): the command decides

@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/lease"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A GOLDEN BUILD ITS NODE CLOSED IS ANSWERED UNFIT FOR IT (#1487): its provider's notice for the

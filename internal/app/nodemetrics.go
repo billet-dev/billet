@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/metrics"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // familyNodeRBDMappings is the node's kernel RBD mappings by what accounts for

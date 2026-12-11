@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/provider"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 type fakeActionsVolumeManager struct {

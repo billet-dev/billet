@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 func recordedWriter(t *testing.T, f *cacheFake, c *Client, key string) (cacheWriter, bool) {

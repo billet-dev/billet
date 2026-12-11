@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 type fakeSyncer struct {

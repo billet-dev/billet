@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // replayWait bounds a capture or a hold asked again over a guest its capture paused: far below

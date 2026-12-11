@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A lease's root record (#1494): what became of its root disk, kept beside its lifecycle

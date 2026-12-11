@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/awssig"
-	"github.com/junioryono/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/deploymentid"
 )
 
 // Assumer asks STS for a role's credential. internal/awssts's Client is one; the

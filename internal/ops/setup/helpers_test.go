@@ -7,8 +7,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // Helpers this package's tests share with cmd/billet's, copied rather than

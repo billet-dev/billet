@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/awsquota"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/awsquota"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // codeBuildServiceCode is what Service Quotas calls this service.

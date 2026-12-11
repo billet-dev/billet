@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // The record of what this node verified (ADR-021): one document under node.state_dir,

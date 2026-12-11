@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/tfclass"
+	"github.com/billet-dev/billet/internal/tfclass"
 )
 
 // tablePath is the committed table the module also renders as an output.

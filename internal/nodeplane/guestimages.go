@@ -3,8 +3,8 @@ package nodeplane
 import (
 	"slices"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // guestImagesAsked is the guest images a Firecracker node registering as req is asked

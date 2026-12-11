@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A RESTORE LOADS ONLY THE GOLDEN IT WAS TOLD TO EXPECT. Evidence that is missing, that

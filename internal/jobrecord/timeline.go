@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // Timeline is a lease's stored series on the host's clock, or why there is

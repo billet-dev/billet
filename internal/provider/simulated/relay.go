@@ -8,7 +8,7 @@ import (
 	"slices"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // What a guest serves, modelled in process for the harness (#511): nothing runs, so a

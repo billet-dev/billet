@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // loginTimeout bounds how long a sign-in waits for its person.

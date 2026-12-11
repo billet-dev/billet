@@ -28,11 +28,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/edge"
-	"github.com/junioryono/billet/internal/guestbrowser"
-	"github.com/junioryono/billet/internal/webauth"
-	"github.com/junioryono/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/edge"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/websocket"
 )
 
 // THE LIVE VIEW ON A PHONE, END TO END (#1026's done-when): a real Chrome under billet's

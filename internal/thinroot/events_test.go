@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/kmsg"
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // The lines dm-thin logs as it raises each event, as kernel 7.0 words them (#1493).

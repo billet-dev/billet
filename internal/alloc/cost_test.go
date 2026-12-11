@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 func TestRemoteCostNodesIncludesRegisteredCloudCapacityAfterLivenessLoss(t *testing.T) {

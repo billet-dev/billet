@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // A REPLACEMENT GETS EXACTLY THE MODE IT ASKED FOR, whatever was there before.

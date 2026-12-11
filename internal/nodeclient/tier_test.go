@@ -3,7 +3,7 @@ package nodeclient
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // The tier travels only on a wire that knows the field. The plane decodes

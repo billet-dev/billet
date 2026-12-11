@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // --plain BUILDS A REPOSITORY'S GOLDEN OF ITS IMAGE ALONE, reading no declaration (#518): so it

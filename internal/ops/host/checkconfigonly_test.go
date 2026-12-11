@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // configOnlyBody is a control plane's config whose state directory and App key

@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // The bounds of the one search for test results, at the final flush: how deep

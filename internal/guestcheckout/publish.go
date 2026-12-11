@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestclone"
 )
 
 // The publish requests (#1321), each one line, each answered a Publish and never a Report, so

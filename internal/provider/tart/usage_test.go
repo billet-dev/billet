@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 const usageVM = "billet-c8b3dc17240b3ccb03e16d03efa9f22d"

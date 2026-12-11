@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/hostauthority"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // `billet check` WAITS OUT THE DAILY BACKUP (#1776): the host role's validation runs it,

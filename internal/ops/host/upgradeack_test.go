@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/node"
+	"github.com/billet-dev/billet/internal/node"
 )
 
 func TestEarlyHostUpgradeRefusalsReachTheAcknowledgement(t *testing.T) {

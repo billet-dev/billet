@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestagent"
+	"github.com/billet-dev/billet/internal/guestagent"
 )
 
 // monitorMode is what the stand-in for `billet guest monitor` does once started.

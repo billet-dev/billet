@@ -3,10 +3,10 @@ package e2e
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/provider/simulated"
-	"github.com/junioryono/billet/internal/workspace"
-	"github.com/junioryono/billet/internal/workspacectl"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/provider/simulated"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // A CREATE'S CLONE, THROUGH THE WHOLE STACK (#1150): the plane carries its ref over the

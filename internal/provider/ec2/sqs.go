@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 const (

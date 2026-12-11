@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/internal/runnerimages"
 )
 
 func TestThePinnedFileNamesACommitAndADigest(t *testing.T) {

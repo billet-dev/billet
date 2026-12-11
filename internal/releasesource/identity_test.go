@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/imagesource"
 )
 
 // THE POLICY MUST NAME THE IDENTITY THE RELEASE WORKFLOW ACTUALLY SIGNS WITH.
