@@ -35,6 +35,9 @@ type JobUsageSeries struct {
 	// zero.
 	Unmeasured []string     `json:"unmeasured"`
 	Points     []UsagePoint `json:"points"`
+	// Live is true while the job runs and Points are what its node has measured of it so
+	// far, read from that node now (#1765): the final series comes with its usage report.
+	Live bool `json:"live"`
 }
 
 // UsagePoint is one kept sample. Gap names why the sampler did not see the
@@ -96,7 +99,7 @@ func (a *API) jobUsage(w http.ResponseWriter, r *http.Request, g *webauth.Grant,
 // seriesOf is a job's series as the API answers it, as jobrecord built it.
 func seriesOf(s jobrecord.Series) JobUsageSeries {
 	out := JobUsageSeries{Unavailable: s.Unavailable, Samples: s.Samples, IntervalMillis: s.IntervalMillis,
-		Unmeasured: append([]string{}, s.Unmeasured...), Points: []UsagePoint{}}
+		Unmeasured: append([]string{}, s.Unmeasured...), Points: []UsagePoint{}, Live: s.Live}
 	if !s.StartedAt.IsZero() {
 		out.StartedAt = s.StartedAt.UTC().Format(time.RFC3339Nano)
 	}

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { View } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
@@ -36,6 +36,7 @@ const p = (offset_ms: number, cpu_us: number, over: Partial<UsagePoint> = {}): U
 
 const aSeries = (over: Partial<UsageSeries> = {}): UsageSeries => ({
   unavailable: "",
+  live: false,
   started_at: "2026-12-08T09:00:00Z",
   interval_ms: 1000,
   samples: 4,
@@ -256,6 +257,13 @@ describe("a job's usage tab", () => {
 });
 
 describe("a job's usage tab, as its job ends", () => {
+  it("says a live series whose latest read failed is not updated, keeping the last answer", async () => {
+    await render(<SeriesView series={aSeries({ live: true })} vcpu={4} memoryBytes={1 << 30} ended={false} stale="the job's usage could not be read; try again" />);
+    expect(screen.getByText(/^live, not updated/)).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "About these charts" }));
+    expect(screen.getByText(/The last read failed \(the job's usage could not be read; try again\), so this is the last answer\./)).toBeTruthy();
+  });
+
   it("reads the series again when the job's report has arrived", async () => {
     let asked = 0;
     const fetchImpl = (async () => {
@@ -278,5 +286,44 @@ describe("a job's usage tab, as its job ends", () => {
     await rerender(view("2026-12-08T09:05:00Z"));
     await screen.findByText(/4 points/);
     expect(asked).toBe(2);
+  });
+
+  it("reads a running job's series again every five seconds, says it is live, and stops once the job has ended", async () => {
+    jest.useFakeTimers();
+    try {
+      let asked = 0;
+      const fetchImpl = (async () => {
+        asked++;
+
+        return new Response(JSON.stringify(aSeries({ live: true, samples: 3 + asked })), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+      const api = newApi("https://billet.example.com", fetchImpl);
+      const view = (ended: boolean) => <JobUsageView lease="0123456789abcdef0123456789abcdef" api={api} ask={(c) => answer(c)} vcpu={4} memoryBytes={1 << 30} reportedAt="" ended={ended} />;
+
+      const { rerender } = await render(view(false));
+      await screen.findByText(/^live, so far/);
+      await fireEvent.press(screen.getByLabelText("About these charts"));
+      expect(screen.getByText(/Still running: what the node running it has measured so far/)).toBeTruthy();
+      expect(asked).toBe(1);
+
+      await act(async () => {
+        jest.advanceTimersByTime(5_000);
+      });
+      expect(asked).toBe(2);
+      await screen.findByText(/^live, so far .* 5 points$/);
+
+      // ENDED, IT IS READ ONCE MORE, so no live answer is left standing, and then no more.
+      await rerender(view(true));
+      expect(asked).toBe(3);
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+      });
+      expect(asked).toBe(3);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

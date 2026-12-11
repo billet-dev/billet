@@ -98,9 +98,11 @@ func lockContendedf(format string, args ...any) error {
 // exists to handle, which is the worst possible time to discover it.
 func publishCookie(now time.Time) (string, error) {
 	host, err := os.Hostname()
-	if err != nil || strings.TrimSpace(host) == "" {
-		host = "unknown"
+	if err != nil {
+		host = ""
 	}
+
+	host = cookieHost(host)
 
 	var nonce [8]byte
 
@@ -110,6 +112,23 @@ func publishCookie(now time.Time) (string, error) {
 
 	return fmt.Sprintf("billet-import-%s-%d-%s-%d",
 		host, os.Getpid(), hex.EncodeToString(nonce[:]), now.UTC().Unix()), nil
+}
+
+// cookieHost is a hostname in the shape a record of its cookie is read in (IsPublishCookie): a
+// hostname is whatever its host says, and one character outside it would leave a killed
+// publisher's record unread.
+func cookieHost(host string) string {
+	if strings.TrimSpace(host) == "" {
+		return "unknown"
+	}
+
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+
+		return '_'
+	}, host)
 }
 
 // HeartbeatInterval is how often a holder proves it is still alive.
@@ -159,6 +178,10 @@ type PublishLock struct {
 	// removalSent says a release sent `lock rm` for this cookie, which may have
 	// landed though its answer was lost: only then is a later absence a release.
 	removalSent bool
+
+	// recorder is what recorded this lock outside the process (#1536), nil when nothing did;
+	// what it writes under the lock goes to the same record.
+	recorder *PublishLockRecorder
 }
 
 // heartbeatKey is where a holder's liveness counter lives.
@@ -241,7 +264,25 @@ func (c *Client) TakePublishLock(ctx context.Context, now time.Time) (*PublishLo
 		return nil, err
 	}
 
-	return c.takeLock(ctx, image, cookie, now, StaleLockAfter)
+	// RECORDED BEFORE IT IS ASKED FOR, so a kill between the two leaves a record of a lock that
+	// may have landed rather than a lock with none (#1536).
+	recorder := c.recordPublishLock(cookie)
+
+	uncertain := false
+	lock, err := c.takeLockAttempt(ctx, image, cookie, now, StaleLockAfter, &uncertain)
+
+	// NEVER TAKEN, PROVED: an add whose fate is unknown is abandoned, and its record kept,
+	// decided by the add's own answer rather than the abandoned map, which stops storing.
+	switch {
+	case lock != nil:
+		lock.recorder = recorder
+	case uncertain:
+		c.abandon(image, cookie)
+	default:
+		forgetRecord(recorder, cookie)
+	}
+
+	return lock, err
 }
 
 // takeLock claims an advisory lock on one dedicated image.
@@ -661,8 +702,9 @@ func (c *Client) heldLock(
 
 // Release gives the publish lock back.
 //
-// NOT AUTOMATIC, AND NOT A LEASE. Nothing reclaims this if the process dies; that
-// is what StaleLockAfter is for. Callers defer it.
+// NOT AUTOMATIC, AND NOT A LEASE. A process that dies holding it leaves it held: a later
+// process on its host that proves it gone removes it by its record (RemoveDeadPublishLock,
+// #1536), and otherwise StaleLockAfter bounds it. Callers defer it.
 func (l *PublishLock) Release(ctx context.Context) error {
 	if l == nil {
 		return nil
@@ -718,6 +760,8 @@ func (l *PublishLock) Release(ctx context.Context) error {
 
 			return fmt.Errorf("ceph: could not release %s: %w", l.image, err)
 		}
+
+		forgetRecord(l.recorder, l.cookie)
 
 		return nil
 	}
