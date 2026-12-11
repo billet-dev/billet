@@ -1327,6 +1327,33 @@ func (c *Client) CacheAllowed(
 	return response.Allowed, nil
 }
 
+// ErrPlaneTooOld is a question this node's plane is too old to be asked.
+var ErrPlaneTooOld = errors.New("nodeclient: the control plane is too old to be asked this")
+
+// ClosedPullRequests asks the plane which of a ref-scoped tier's repository's pull requests
+// GitHub lists as closed (#1733). A plane below VersionClosedPullRequests is never asked:
+// ErrPlaneTooOld, which retires nothing.
+func (c *Client) ClosedPullRequests(ctx context.Context, owner, repository string,
+) (nodeapi.ClosedPullRequestsResponse, error) {
+	switch v := c.WireVersion(); {
+	case v == 0:
+		return nodeapi.ClosedPullRequestsResponse{}, errUnregistered
+	case v < nodeapi.VersionClosedPullRequests:
+		return nodeapi.ClosedPullRequestsResponse{}, ErrPlaneTooOld
+	}
+
+	query := url.Values{nodeapi.ClosedPullRequestsOwnerParam: {owner},
+		nodeapi.ClosedPullRequestsRepositoryParam: {repository}}
+
+	var response nodeapi.ClosedPullRequestsResponse
+	if err := c.do(ctx, http.MethodGet, c.nodePath("/closed-pull-requests")+"?"+query.Encode(),
+		nil, &response); err != nil {
+		return nodeapi.ClosedPullRequestsResponse{}, err
+	}
+
+	return response, nil
+}
+
 // Report tells the control plane what happened to a command.
 func (c *Client) Report(ctx context.Context, res nodeapi.CommandResult) error {
 	return c.do(ctx, http.MethodPost, c.nodePath("/result"), res, nil)

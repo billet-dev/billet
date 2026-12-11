@@ -57,6 +57,7 @@ var wireTypes = map[string]any{
 	"LogReadResult":                 LogReadResult{},
 	"LogReadSpec":                   LogReadSpec{},
 	"CachePolicyResponse":           CachePolicyResponse{},
+	"ClosedPullRequestsResponse":    ClosedPullRequestsResponse{},
 	"CacheStoreRequest":             CacheStoreRequest{},
 	"MemoryGuard":                   MemoryGuard{},
 	"MemoryReportRequest":           MemoryReportRequest{},
