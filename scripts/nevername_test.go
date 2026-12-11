@@ -43,7 +43,7 @@ func TestTheReferenceDeploymentIsNeverNamed(t *testing.T) {
 		words = append(words, bytes.ToLower(word))
 	}
 
-	root := filepath.Join("..")
+	root := ".."
 	tracked := trackedFiles(t, root)
 
 	if len(tracked) < 1000 {
