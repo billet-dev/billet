@@ -254,26 +254,48 @@ func (f *failingListener) Accept() (net.Conn, error) {
 	}
 }
 
-// AN ACCEPT THAT FAILS IS TRIED AGAIN, as running out of descriptors passes: the relay carries
-// on, and what it had joined is left joined.
+// AN ACCEPT THAT FAILS IS TRIED AGAIN A SECOND LATER, as running out of descriptors passes: what
+// the relay had joined is left joined, a connection waiting meanwhile is joined once it tries
+// again, never at once, and the relay ends cleanly with its context.
 func TestAnAcceptThatFailsIsTriedAgain(t *testing.T) {
 	t.Parallel()
 
 	socket, _ := forwarder(t, true)
 	fail := make(chan struct{})
-	close(fail)
 
 	l := &failingListener{Listener: loopback(t), fail: fail}
-	addr, _, ended := relayOn(t, l, socket, 4)
+	addr, cancel, ended := relayOn(t, l, socket, 4)
+
+	held := dialRelay(t, addr)
+	if !echoed(held) {
+		t.Fatal("a joined connection did not echo")
+	}
+
+	// THE ACCEPT ALREADY WAITING takes the next connection; the one after it fails.
+	close(fail)
+
+	if !echoed(dialRelay(t, addr)) {
+		t.Fatal("the connection the waiting Accept took did not echo")
+	}
+
+	start := time.Now()
 
 	if !echoed(dialRelay(t, addr)) {
 		t.Fatal("the relay carried nothing after an Accept that failed")
 	}
 
-	select {
-	case err := <-ended:
-		t.Fatalf("the relay ended with %v after an Accept that failed", err)
-	default:
+	if took := time.Since(start); took < 500*time.Millisecond {
+		t.Errorf("a connection was joined %s after an Accept failed, without its wait", took)
+	}
+
+	if !echoed(held) {
+		t.Error("what the relay had joined was dropped when an Accept failed")
+	}
+
+	cancel()
+
+	if err := waitEnded(t, ended); err != nil {
+		t.Errorf("the relay ended with %v", err)
 	}
 }
 

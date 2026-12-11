@@ -103,13 +103,13 @@ func serveRelay(parent context.Context, l net.Listener, socket string, limit int
 	ctx, cancel := context.WithCancel(parent)
 
 	var (
-		mu       sync.Mutex
-		live     = map[net.Conn]struct{}{}
-		wg       sync.WaitGroup
-		slots    = make(chan struct{}, limit)
-		full     everyLog
-		unjoined everyLog
-		refused  everyLog
+		mu         sync.Mutex
+		live       = map[net.Conn]struct{}{}
+		wg         sync.WaitGroup
+		slots      = make(chan struct{}, limit)
+		full       everyLog
+		unjoined   everyLog
+		unaccepted everyLog
 	)
 
 	closeAll := func() {
@@ -169,7 +169,7 @@ func serveRelay(parent context.Context, l net.Listener, socket string, limit int
 				return err
 			}
 
-			refused.warn(log, "the relay could not accept a connection; trying again", "error", err)
+			unaccepted.warn(log, "the relay could not accept a connection; trying again", "error", err)
 			sleepCtx(ctx, time.Second)
 
 			continue
