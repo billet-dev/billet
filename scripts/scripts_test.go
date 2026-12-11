@@ -71,7 +71,7 @@ func TestProductionSurfacesUseTheTestedSecurityHelpers(t *testing.T) {
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
 		"run: scripts/plan-release.sh")
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
-		"ansible_collections/billet-dev/billet/galaxy.yml")
+		"ansible_collections/junioryono/billet/galaxy.yml")
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
 		"scripts/check-release-metadata.sh")
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
