@@ -23,6 +23,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/guestbrowser"
 	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/server"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -85,6 +86,10 @@ type Plane struct {
 
 	// claims is what the plane last wrote of each node's upgrade claim (#1256).
 	claims upgradeClaims
+
+	// closedPulls is each ref-scoped repository's closed pull requests as GitHub last listed
+	// them (#1733).
+	closedPulls *server.ClosedPulls
 	// owners records which incarnation was given the launch for each lease.
 	//
 	// A SUPERSEDED PROCESS MAY MAINTAIN WHAT IT HOLDS AND NOTHING ELSE. Routing by node
@@ -725,6 +730,7 @@ func New(log *slog.Logger, deployment string, leaseTTL time.Duration, opts ...Op
 		nodes:          map[string]*node{},
 		deployment:     deployment,
 		commandTimeout: defaultCommandTimeout,
+		closedPulls:    server.NewClosedPulls(nil),
 	}
 
 	for _, o := range opts {
@@ -1116,6 +1122,47 @@ func (p *Plane) tierFor(label string) (config.Tier, bool) {
 	t, ok := p.tiers[label]
 
 	return t, ok
+}
+
+// refScopedTierFor is a tier whose caches are scoped by a pull request's ref for the repository
+// owner/repository names (#1733), the first by label, with the repository as the tier spells it,
+// and false when none is: a node is answered about no other repository, and its own spelling is
+// never what GitHub is asked by, nor what the answer is remembered under.
+func (p *Plane) refScopedTierFor(owner, repository string) (config.Tier, config.CacheSpec, bool) {
+	for _, label := range slices.Sorted(maps.Keys(p.tiers)) {
+		spec := p.tiers[label].EffectiveCache()
+		if spec.Publish == config.CachePublishRefScoped && spec.Owner != "" &&
+			asciiFold(spec.Owner, owner) && asciiFold(spec.Repository, repository) {
+			return p.tiers[label], spec, true
+		}
+	}
+
+	return config.Tier{}, config.CacheSpec{}, false
+}
+
+// asciiFold is a and b equal but for the case of ASCII letters, which is all GitHub folds in a
+// name: strings.EqualFold also folds a Kelvin sign into k.
+func asciiFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range len(a) {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+
+		if x != y {
+			return false
+		}
+	}
+
+	return true
 }
 
 // WithSites declares the places this deployment has compute in and each site's
@@ -3078,7 +3125,7 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 		// no request, so nothing a request holds back holds it back, and it holds back
 		// nothing.
 		independent := pend.cmd.Kind == nodeapi.CommandReadLog || pend.cmd.Kind == nodeapi.CommandAttach ||
-			nodeapi.IsWorkspaceCommand(pend.cmd.Kind)
+			pend.cmd.Kind == nodeapi.CommandReadUsage || nodeapi.IsWorkspaceCommand(pend.cmd.Kind)
 
 		switch {
 		case independent:
@@ -3906,6 +3953,66 @@ func acceptsGuestOS(n *node, lease *alloc.Lease) bool {
 	}
 
 	return false
+}
+
+// ErrNodeTooOld is a node registered here at a wire below what a read needs: it is not
+// asked, and what it would have said is unknown, never none.
+var ErrNodeTooOld = errors.New("nodeplane: the node speaks a wire too old to be asked this")
+
+// ReadJobUsage asks the node running a job what it has measured of it so far (#1765). A
+// node that is not registered here is ErrNoNode and one below VersionLiveUsage
+// ErrNodeTooOld, each could-not-tell; a node that answers it is not measuring the job says
+// so in the result.
+func (p *Plane) ReadJobUsage(ctx context.Context, nodeName string, spec nodeapi.UsageReadSpec,
+) (nodeapi.UsageReadResult, error) {
+	p.mu.Lock()
+	n, known := p.nodes[nodeName]
+	wire := 0
+	if known {
+		wire = n.wireVersion
+	}
+	p.mu.Unlock()
+
+	if !known {
+		return nodeapi.UsageReadResult{}, fmt.Errorf("%w: node %s is not registered", ErrNoNode, nodeName)
+	}
+
+	if wire < nodeapi.VersionLiveUsage {
+		return nodeapi.UsageReadResult{}, fmt.Errorf("%w: node %s speaks wire %d, and a running job's usage "+
+			"needs %d", ErrNodeTooOld, nodeName, wire, nodeapi.VersionLiveUsage)
+	}
+
+	// A READ WHOSE CALLER HAS STOPPED WAITING IS NEVER QUEUED: it would hold a node's read slot
+	// for an answer nobody reads.
+	if err := ctx.Err(); err != nil {
+		return nodeapi.UsageReadResult{}, err
+	}
+
+	id, err := commandID()
+	if err != nil {
+		return nodeapi.UsageReadResult{}, err
+	}
+
+	res, err := p.dispatch(ctx, n, &pending{
+		cmd:     nodeapi.Command{ID: id, Kind: nodeapi.CommandReadUsage, UsageRead: &spec},
+		done:    make(chan nodeapi.CommandResult, 1),
+		minWire: nodeapi.VersionLiveUsage,
+	})
+	if err != nil {
+		return nodeapi.UsageReadResult{}, err
+	}
+
+	if !res.OK {
+		return nodeapi.UsageReadResult{}, fmt.Errorf("nodeplane: node %s could not read a job's usage: %s",
+			nodeName, res.Error)
+	}
+
+	if res.Usage == nil {
+		return nodeapi.UsageReadResult{}, fmt.Errorf("nodeplane: node %s answered a usage read with nothing",
+			nodeName)
+	}
+
+	return *res.Usage, nil
 }
 
 // WithLogIndexID names the index of job logs this control plane holds, which each

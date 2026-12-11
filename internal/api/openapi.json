@@ -1687,6 +1687,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "live": {
+            "description": "Live is true while the job runs and Points are what its node has measured of it so far, read from that node now (#1765): the final series comes with its usage report.",
+            "type": "boolean"
+          },
           "points": {
             "items": {
               "$ref": "#/components/schemas/api.UsagePoint"
@@ -1721,6 +1725,7 @@
         },
         "required": [
           "interval_ms",
+          "live",
           "points",
           "samples",
           "started_at",

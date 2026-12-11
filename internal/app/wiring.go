@@ -442,6 +442,17 @@ func (n NodeJIT) DefaultBranch(ctx context.Context, owner, repository string) (s
 	return n.Client.DefaultBranch(ctx, owner, repository)
 }
 
+// ClosedPullRequestsSince lists a repository's closed pull requests, for the node wire's
+// closed pull requests route (#1733).
+func (n NodeJIT) ClosedPullRequestsSince(ctx context.Context, owner, repository string, since time.Time,
+	pages int, proceed func() bool,
+) (server.ClosedPullRequests, error) {
+	return n.Client.ClosedPullRequestsSince(ctx, owner, repository, since, pages, proceed)
+}
+
+// RESTHeadroom is the target's installation's REST budget as its App client last saw it.
+func (n NodeJIT) RESTHeadroom() (int64, int64, time.Time, bool) { return n.Client.RESTHeadroom() }
+
 // JITConfig mints a registration for a remote node.
 func (n NodeJIT) JITConfig(
 	ctx context.Context, scaleSetID int, runnerName, workFolder string,

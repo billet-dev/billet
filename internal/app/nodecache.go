@@ -262,6 +262,13 @@ func startNodeCache(
 		return nil, nil, nil, err
 	}
 
+	// THE PLANE, which says which of a ref-scoped repository's pull requests closed (#1733); none
+	// where the node is given no client of it, which retires nothing.
+	var closedAsker closedPullsAsker
+	if asker, ok := cachePolicy.(closedPullsAsker); ok {
+		closedAsker = asker
+	}
+
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", cfg.Node.Cache.Listen)
 	if err != nil {
@@ -367,7 +374,8 @@ func startNodeCache(
 			}
 		}
 		evict := func() {
-			evictPass(evictCtx, storage, service.ReapGitMirrors, sweeping, service.Namespace(), slog.Default())
+			evictPass(evictCtx, storage, service.ReapGitMirrors, sweeping, service.Namespace(), closedAsker,
+				slog.Default())
 		}
 
 		// BEFORE THE FIRST PASS, which can run for a publication's whole window after a
@@ -655,7 +663,7 @@ type kernelMappingSweeper interface {
 // leaked mapping released here lets the same pass reclaim its volume once the
 // volume is old enough.
 func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(context.Context) error,
-	sweeping chan struct{}, namespace string, log *slog.Logger,
+	sweeping chan struct{}, namespace string, closed closedPullsAsker, log *slog.Logger,
 ) {
 	if sweeper, ok := storage.(kernelMappingSweeper); ok {
 		sweeping <- struct{}{}
@@ -698,7 +706,7 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 
 	// A REPOSITORY'S PULL REQUESTS' CACHES PAST ITS QUOTA ARE MARKED FIRST (#1720), so the
 	// full pass that follows removes them by the proofs it takes of everything it removes.
-	holdRefQuotas(ctx, storage, namespace, time.Now(), log)
+	holdRefQuotas(ctx, storage, namespace, time.Now(), closed, log)
 
 	// AND ON EBS-S3 THEIR GO CACHES, counted exactly, dropped by this pass itself (#1748).
 	holdObjectRefQuotas(ctx, storage, namespace, time.Now(), log)

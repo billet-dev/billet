@@ -80,6 +80,25 @@ func TestAJobsUsageIsItsHostsSeries(t *testing.T) {
 	if len(s.Unmeasured) != 1 || s.Unmeasured[0] != "energy" {
 		t.Errorf("unmeasured = %v", s.Unmeasured)
 	}
+	if s.Live {
+		t.Error("a recorded series is said to be live")
+	}
+}
+
+// A RUNNING JOB'S SERIES SO FAR IS SAID TO BE LIVE (#1765), so a reader knows it is not the
+// job's final record.
+func TestARunningJobsSeriesIsSaidToBeLive(t *testing.T) {
+	t.Parallel()
+
+	live := aSeries(4)
+	live.Live = true
+	jobs := &fakeJobs{series: map[string]jobrecord.Series{lease(1): live},
+		seriesRepo: map[string]string{lease(1): "acme/api"}}
+	s := usageAt(t, newAPI(t, jobs), grantFor(t, "acme/api"), usagePath(1))
+
+	if !s.Live || len(s.Points) != 4 {
+		t.Errorf("series = %+v, want its four points, live", s)
+	}
 }
 
 // A LONG SERIES IS THINNED TO A BOUND, every total kept and a gap among the points

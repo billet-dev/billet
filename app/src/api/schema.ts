@@ -1368,6 +1368,8 @@ export interface components {
              * @description IntervalMillis is how often the host sampled the job, and Samples how many samples the series holds before it was thinned to Points.
              */
             interval_ms: number;
+            /** @description Live is true while the job runs and Points are what its node has measured of it so far, read from that node now (#1765): the final series comes with its usage report. */
+            live: boolean;
             points: components["schemas"]["api.UsagePoint"][] | null;
             /** Format: int64 */
             samples: number;
