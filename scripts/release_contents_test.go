@@ -519,7 +519,7 @@ func TestTheReleaseReportShowsCIOnTheCandidate(t *testing.T) {
 
 			report, stderr, _, err := runContents(t, f.repo,
 				"TAG=v0.5.0", "PREVIOUS=v0.4.1", "CANDIDATE="+f.candidate,
-				"GITHUB_REPOSITORY=junioryono/billet", "BILLET_TEST_GH_MODE="+tc.mode,
+				"GITHUB_REPOSITORY=billet-dev/billet", "BILLET_TEST_GH_MODE="+tc.mode,
 				"PATH="+bin+":"+os.Getenv("PATH"))
 			if err != nil {
 				t.Fatalf("release-contents.sh failed on a CI lookup it only reports: %v\n%s", err, stderr)
@@ -548,7 +548,7 @@ func TestTheReleaseReportShowsCIOnTheCandidate(t *testing.T) {
 			// judge it: without -X GET the fields become a POST body and the real
 			// API refuses, and the filter is what turns runs into these rows.
 			want := "api\n--paginate\n-X\nGET\n" +
-				"repos/junioryono/billet/actions/workflows/ci.yml/runs\n" +
+				"repos/billet-dev/billet/actions/workflows/ci.yml/runs\n" +
 				"-f\nhead_sha=" + f.candidate + "\n-f\nper_page=100\n" +
 				"--jq\n.workflow_runs[] | [.event, .status, (.conclusion // \"none\"), .html_url] | @tsv\n"
 			if string(args) != want {

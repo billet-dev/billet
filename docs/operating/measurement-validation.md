@@ -56,7 +56,7 @@ name: known-answer
 on: workflow_dispatch
 jobs:
   known-answer:
-    uses: junioryono/billet/.github/workflows/known-answer.yml@<tag-or-commit>
+    uses: billet-dev/billet/.github/workflows/known-answer.yml@<tag-or-commit>
     with:
       runner_label: billet-8vcpu-ubuntu-2404
       billet_ref: <the same tag-or-commit>

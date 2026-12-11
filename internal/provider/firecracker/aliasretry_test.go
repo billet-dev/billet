@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/junioryono/billet/internal/config"
@@ -198,5 +201,57 @@ func TestARetryUndoesTheStoreAnEarlierTryRecorded(t *testing.T) {
 				t.Errorf("the retry answered %v after %v, %d tries, the jail recording %q", err, calls, disk.tries, jail)
 			}
 		})
+	}
+}
+
+// A LAUNCH WHOSE ALIAS TAKES THE NEXT GENERATION BOOTS THAT GENERATION'S KERNEL (#1501): the
+// generation the alias resolved to is removed before its clone, the next was verified against
+// another kernel, and the guest is given the kernel of the generation it was cloned from, never
+// the one first resolved.
+func TestALaunchWhoseAliasTakesTheNextGenerationBootsItsKernel(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	const first, next = "ubuntu-2404-x64@g20260815033431", "ubuntu-2404-x64@g20260814145813"
+
+	dir := t.TempDir()
+	for name, body := range map[string]string{"vmlinux-first": "the first's kernel", "vmlinux-next": "the next's kernel"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Chmod(filepath.Join(dir, name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.p.cfg.KernelDir = dir
+
+	h.disk.mu.Lock()
+	h.disk.resolved, h.disk.cloneGone, h.disk.resolvedAfter = first, 1, next
+	h.disk.kernels = map[string]string{first: "vmlinux-first", next: "vmlinux-next"}
+	h.disk.mu.Unlock()
+
+	h.onJailer = func(id string) { h.serveVMM(t, id) }
+
+	spec := aSpec()
+	spec.Image = "ubuntu-2404-x64@verified"
+
+	if _, err := h.p.Launch(t.Context(), spec); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	if got := h.disk.clonedFrom(); !strings.HasPrefix(got, next+" ") {
+		t.Fatalf("cloned from %q, want the next generation", got)
+	}
+
+	booted, err := os.ReadFile(h.p.jailFor(spec.Name).kernelPath())
+	if err != nil {
+		t.Fatalf("read the jail's kernel: %v", err)
+	}
+
+	if string(booted) != "the next's kernel" {
+		t.Errorf("the guest of %s was given %q, want the kernel its generation was verified against", next, booted)
 	}
 }
