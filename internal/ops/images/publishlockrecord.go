@@ -34,10 +34,11 @@ const (
 	publishLockRecordDir    = "publish-locks"
 	publishLockRecordSuffix = ".record"
 
-	// publishLockSweepLock is held for the whole of a sweep: only a sweep frees a dead cookie's
-	// lock, so between two sweeps the lock one read as held under it stays held until that
-	// sweep's own unmap and removal, and a head another process mapped since is never taken
-	// for the dead one's.
+	// publishLockSweepLock is held for the whole of a sweep, so no other sweep frees a dead
+	// cookie's lock between this one reading it held and its own unmap and removal. A publisher
+	// may still break the same lock once it is past ceph.StaleLockAfter with its heartbeat still;
+	// an unmap of a head it then maps is refused busy once it holds the device open, which keeps
+	// the lock.
 	publishLockSweepLock = "sweep.lock"
 
 	// youngRecordGrace is how long a record naming no head is kept though the cluster holds no
@@ -70,7 +71,8 @@ var recordHolds struct {
 
 // holdPublishLockRecords has every publish lock this process takes recorded under dir, beside a
 // lock it holds until the last of the process's holds is released; a hold while another is held
-// shares it. A directory that cannot be made or held is said and records nothing, which is how a
+// shares it. A hold must outlive every publish lock taken under it: once the last is released,
+// a lock still held reads as its process gone. A directory that cannot be made or held is said and records nothing, which is how a
 // pull ran before.
 func holdPublishLockRecords(env cli.Env, dir string) func() {
 	recordHolds.Lock()
@@ -151,14 +153,21 @@ func (w *recordWriter) record(cookie string) error {
 	rec := &publishLockRecord{Cookie: cookie}
 
 	if err := writePublishLockRecord(path, rec); err != nil {
+		// A RECORD IN PLACE THOUGH ITS WRITE FAILED (its directory's sync, after the rename) that
+		// cannot be removed is kept as the lock's: a record of the cookie naming none of the heads
+		// mapped under it would let a sweep remove the lock without unmapping them.
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			w.paths[cookie], w.records[cookie] = path, rec
+
+			return nil
+		}
+
 		// THE LOCK IS TAKEN UNRECORDED, as every lock was before records: said, since one this
 		// process leaves holds every publisher off for the stale bound.
 		if w.warn != nil {
 			fmt.Fprintf(w.warn, "warning: the publish lock this process takes is not recorded, so if it is "+
 				"killed holding it every publisher waits %s: %v\n", ceph.StaleLockAfter, err)
 		}
-
-		_ = os.Remove(path)
 
 		return err
 	}

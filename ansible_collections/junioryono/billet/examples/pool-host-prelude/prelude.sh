@@ -627,7 +627,8 @@ pull_unit_script() {
 # unit runs the script as a file, since systemd expands ${...} in a transient unit's arguments.
 start_pull_unit() {
 	printf '%q ' "${pull[@]}" >"$work/image-pull.cmd"
-	pull_unit_script >"$work/image-pull.sh"
+	pull_unit_script >"$work/image-pull.sh.new"
+	mv -f "$work/image-pull.sh.new" "$work/image-pull.sh"
 	systemctl reset-failed billet-pool-image-pull.service >/dev/null 2>&1 || true
 	systemd-run --unit billet-pool-image-pull --no-block --property=Type=oneshot \
 		/bin/bash "$work/image-pull.sh" >>"$work/image-unit.log" 2>&1

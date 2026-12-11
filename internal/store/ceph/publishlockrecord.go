@@ -29,7 +29,8 @@ var processPublishLocks atomic.Pointer[PublishLockRecorder]
 // with r, nil for none: the records are the process's, whose end is what a later process proves.
 func RecordProcessPublishLocks(r *PublishLockRecorder) { processPublishLocks.Store(r) }
 
-// RecordingProcessPublishLocks says this process records its publish locks already.
+// RecordingProcessPublishLocks says this process has a recorder for its publish locks: a test's
+// question, since a recorder is held by its caller's count.
 func RecordingProcessPublishLocks() bool { return processPublishLocks.Load() != nil }
 
 // RecordPublishLocks has every publish lock this client takes recorded by r; set before the
