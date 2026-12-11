@@ -1053,6 +1053,23 @@ func (p *Provider) start(
 			return nil, err
 		}
 
+		// A RUNNER'S FORK BOOTS THE GUEST ITS TIER'S COLD LAUNCH WOULD (#939): of an alias, only a
+		// golden of the generation the alias resolves to here now, so a newer verified image reaches
+		// forked runners once their golden is built again.
+		if forked && isAlias(spec.Image) {
+			current, err := p.launchDisk(rootUseOf(spec, false)).ResolveGeneration(ctx, spec.Image, GuestContract)
+			if err != nil {
+				return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
+					"%s resolves to: %w", spec.Name, snapshot, bounded(spec.Image), err)
+			}
+
+			if current != golden.Image {
+				return nil, fmt.Errorf("firecracker: %w: %s's golden %s was built from %s, and %s resolves to %s "+
+					"here", provider.ErrGoldenStale, spec.Name, snapshot, bounded(golden.Image), bounded(spec.Image),
+					bounded(current))
+			}
+		}
+
 		spec.Image = golden.Image
 	} else if resume != nil {
 		// A SUSPENSION'S OWN DISK AND KERNEL, AS ITS RECORD SAYS, proved before it was claimed.

@@ -101,6 +101,8 @@ var wireTypes = map[string]any{
 	"WorkspaceResult":               WorkspaceResult{},
 	"WorkspaceCapability":           WorkspaceCapability{},
 	"SnapshotEvidence":              SnapshotEvidence{},
+	"RunnerGolden":                  RunnerGolden{},
+	"StartReport":                   StartReport{},
 	"GenerationEvidence":            GenerationEvidence{},
 	"WorkspaceHolders":              WorkspaceHolders{},
 	"WorkspaceHolder":               WorkspaceHolder{},
@@ -1309,7 +1311,7 @@ func TestEveryTopLevelBodyHasADirection(t *testing.T) {
 
 	nested := []string{"Range", "TierSpec", "UpgradeSpec", "CacheAuthority", "Job", "LogLine", "LogLineRange",
 		"LogReadResult", "LogReadSpec", "AttachSpec", "WorkspaceCommand", "WorkspaceResult", "WorkspaceCapability",
-		"SnapshotEvidence", "GenerationEvidence", "GoldenDisk", "OpenWorkspaceCompute", "SSHAttachSpec", "MemoryGuard",
+		"SnapshotEvidence", "RunnerGolden", "StartReport", "GenerationEvidence", "GoldenDisk", "OpenWorkspaceCompute", "SSHAttachSpec", "MemoryGuard",
 		"WorkspaceNetwork", "WorkspaceDelivery", "PreviewURL", "BrowserStart", "BrowserStarted", "SecretSet",
 		"SecretEntry", "SecretSetIdentity", "BrowserProfile", "BrowserSaved", "ProfileTransfer", "HomeDelivery",
 		"HomeOwner", "EFSHomeDelivery", "CephHomeDelivery", "HomeBackend", "WorkspaceClone", "CloneOutcome", "HomeProbe",

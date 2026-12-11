@@ -200,6 +200,11 @@ var (
 	// builder's golden: it is never captured again, and the build is captured under a
 	// new lease. Asking again changes nothing.
 	ErrGoldenRetired = errors.New("the golden's name was retired by a reclaim")
+	// ErrGoldenStale is a runner's golden (#939) of an alias image (`<name>@verified`) built from
+	// a generation other than the one the alias resolves to on this host now, so a cold launch
+	// of the same tier would boot another guest than its fork. Refused before anything is made;
+	// building the tier's golden again changes it.
+	ErrGoldenStale = errors.New("the golden was built from a generation its image no longer resolves to here")
 
 	// ErrCaptureUnwound is a golden build an earlier capture paused and published nothing of
 	// (#1434): its guest answers no hold and holds what the pause froze, so no capture of it is

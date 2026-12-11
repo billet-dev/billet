@@ -36,7 +36,7 @@ func TestALaunchHoldsBeforeItRestoresAndRestoresBeforeTheProvider(t *testing.T) 
 	at := map[string]token.Pos{}
 	for _, d := range file.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "Launch" || fn.Recv == nil {
+		if !ok || fn.Name.Name != "launch" || fn.Recv == nil {
 			continue
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -51,13 +51,14 @@ func TestALaunchHoldsBeforeItRestoresAndRestoresBeforeTheProvider(t *testing.T) 
 		})
 	}
 
-	order := []string{"r.holdWhileLaunching", "r.power.RestoreBeforeLaunch", "r.provider.Launch"}
+	// THE PROVIDER IS ASKED IN r.start (#939), which restores a runner's fork or launches it cold.
+	order := []string{"r.holdWhileLaunching", "r.power.RestoreBeforeLaunch", "r.start"}
 	for i, name := range order {
 		if _, ok := at[name]; !ok {
-			t.Fatalf("Launch no longer calls %s", name)
+			t.Fatalf("launch no longer calls %s", name)
 		}
 		if i > 0 && at[order[i-1]] >= at[name] {
-			t.Errorf("Launch calls %s before %s", name, order[i-1])
+			t.Errorf("launch calls %s before %s", name, order[i-1])
 		}
 	}
 }
