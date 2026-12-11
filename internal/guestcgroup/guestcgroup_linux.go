@@ -18,6 +18,17 @@ import (
 // controllers are the ones a launch is limited by.
 const controllers = "+pids +memory"
 
+// Populated is whether the cgroup at dir holds a process, in it or below it, as its cgroup.events
+// says, read strictly: could-not-tell is an error, never an empty cgroup.
+func Populated(dir string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "cgroup.events"))
+	if err != nil {
+		return false, err
+	}
+
+	return parsePopulated(string(data))
+}
+
 // Delegate is the agent's, as root: it makes the subtree name under the cgroup v2 mount, with
 // pids and memory enabled down to every launch, the subtree's limits (the launches' and the
 // engine's headroom together) and the launches' own set and root's, each read back as written,

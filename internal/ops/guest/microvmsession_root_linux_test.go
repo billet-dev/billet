@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -44,6 +45,9 @@ type sessionStandIn struct {
 
 // testMachineID is the machine id the stand-in's session is started with.
 const testMachineID = "0123456789abcdef0123456789abcdef"
+
+// testLimits are the limits the stand-in's session delegates its subtree with.
+var testLimits = guestcgroup.Limits{Pids: 64, MemoryBytes: 256 << 20, EnginePids: 64, EngineMemoryBytes: 256 << 20}
 
 // runSessionStandIn is the stand-in: its own /proc, cgroup2 and accounts mounted privately, it
 // starts a session over a layout under Root, says where its bridge listens and how its start
@@ -92,30 +96,30 @@ func runSessionStandIn() int {
 
 	fmt.Println("bridge:", l.Addr().String())
 
-	s := &microvmSession{
-		layout: microvmLayout{
-			Sockets: filepath.Join(a.Root, "sockets"), State: filepath.Join(a.Root, "state"),
-			BrowserDir: filepath.Join(a.Root, "browser"), Policy: filepath.Join(a.Root, "policy"),
-			Egress: filepath.Join(a.Root, "egress"), MachineID: filepath.Join(a.Root, "machine-id"),
-			DmesgRestrict: filepath.Join(a.Root, "dmesg_restrict"), CgroupMount: cgroups, AgentLeaf: "billet-agent",
-			Subtree: "billet-browser",
-		},
-		bin:       a.Bin,
-		limits:    guestcgroup.Limits{Pids: 64, MemoryBytes: 256 << 20, EnginePids: 64, EngineMemoryBytes: 256 << 20},
-		bridge:    l,
-		engineLog: os.Stderr,
-		log:       slog.New(slog.NewTextHandler(os.Stderr, nil)),
+	s, err := newMicroVMSession(microvmLayout{
+		Sockets: filepath.Join(a.Root, "sockets"), State: filepath.Join(a.Root, "state"),
+		BrowserDir: filepath.Join(a.Root, "browser"), Policy: filepath.Join(a.Root, "policy"),
+		Egress: filepath.Join(a.Root, "egress"), MachineID: filepath.Join(a.Root, "machine-id"),
+		DmesgRestrict: filepath.Join(a.Root, "dmesg_restrict"), CgroupMount: cgroups, AgentLeaf: "billet-agent",
+		Subtree: "billet-browser",
+	}, a.Bin, testLimits, l, os.Stderr, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if err != nil {
+		fmt.Println("stand-in:", err)
+
+		return 2
 	}
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM)
 
-	err = s.Start(context.Background(), guestmicrovm.Started{Digest: a.Digest, MachineID: testMachineID})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err = s.Start(ctx, guestmicrovm.Started{Digest: a.Digest, MachineID: testMachineID})
+	cancel()
 	fmt.Println("start:", errText(err))
 
 	<-stop
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	fmt.Println("stop:", errText(s.Stop(ctx)))
@@ -135,7 +139,7 @@ func errText(err error) string {
 }
 
 // streamConn is a mux stream as the net.Conn a control call takes: its deadlines are the
-// stream's context's, so they are taken and ignored.
+// stream's context's, so they are taken and ignored, and each call is bounded by its own.
 type streamConn struct{ *mux.Stream }
 
 func (streamConn) LocalAddr() net.Addr              { return &net.UnixAddr{Net: "unix"} }
@@ -144,17 +148,53 @@ func (streamConn) SetDeadline(time.Time) error      { return nil }
 func (streamConn) SetReadDeadline(time.Time) error  { return nil }
 func (streamConn) SetWriteDeadline(time.Time) error { return nil }
 
-// A MICROVM'S SESSION, AS ITS AGENT RUNS IT, SERVES THE ENGINE THROUGH THE BRIDGE AND ENDS WHOLE:
-// as root, a stand-in agent that is PID 1 of its own pid namespace, in a cgroup namespace of its
-// own, starts a session: the fork's machine id written, the kernel's log restricted, the layout
-// made, the subtree vacated and delegated, the engine started in its own namespaces, and the
-// bridge open. A node's connection on the session's secret, through a TLS endpoint as Lambda's,
-// reaches the engine's control port; another secret is refused. A stop ends the engine and
-// removes its subtree, proved empty.
-func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("run as root, which makes the session's namespaces and delegates its subtree")
+// sessionRun is a stand-in's session a root test started: the layout's root, the cgroup its
+// namespace is rooted at, what the secret is, and what it said.
+type sessionRun struct {
+	t      *testing.T
+	root   string
+	ns     string
+	secret [microvmbridge.SecretSize]byte
+	cmd    *exec.Cmd
+	lines  chan string
+	said   map[string]string
+	stderr string
+}
+
+func (r *sessionRun) log() string {
+	b, _ := os.ReadFile(r.stderr) //nolint:errcheck // what could be read
+
+	return string(b)
+}
+
+// next is what the stand-in said for key, waiting for it.
+func (r *sessionRun) next(key string) string {
+	r.t.Helper()
+
+	for {
+		if v, ok := r.said[key]; ok {
+			return v
+		}
+
+		select {
+		case line, ok := <-r.lines:
+			if !ok {
+				r.t.Fatalf("the stand-in ended before it said %s:\n%v\n%s", key, r.said, r.log())
+			}
+
+			k, v, _ := strings.Cut(line, ": ")
+			r.said[k] = v
+		case <-time.After(60 * time.Second):
+			r.t.Fatalf("the stand-in never said %s:\n%v\n%s", key, r.said, r.log())
+		}
 	}
+}
+
+// startSessionStandIn starts the stand-in, as root, into a cgroup of the test's with a cgroup,
+// mount and pid namespace of its own, its session starting the engine from engine (this test
+// binary when empty).
+func startSessionStandIn(t *testing.T, engine string) *sessionRun {
+	t.Helper()
 
 	self, err := os.Executable()
 	if err != nil {
@@ -175,20 +215,22 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 		t.Fatal(err)
 	}
 
+	if engine == "" {
+		engine = bin
+	}
+
 	root := t.TempDir()
 	openTree(t, root)
 
-	for _, d := range []string{"cgroup"} {
-		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if err := os.WriteFile(filepath.Join(root, "dmesg_restrict"), []byte("0\n"), 0o644); err != nil { //nolint:gosec // G306: a stand-in for a sysctl
+	if err := os.Mkdir(filepath.Join(root, "cgroup"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	// THE CGROUP THE STAND-IN'S NAMESPACE IS ROOTED AT, removed with whatever it left.
+	if err := os.WriteFile(filepath.Join(root, "dmesg_restrict"), []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE CGROUP THE STAND-IN'S NAMESPACE IS ROOTED AT, removed whole with whatever it left.
 	var suffix [4]byte
 	_, _ = rand.Read(suffix[:])
 
@@ -200,15 +242,15 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 	t.Cleanup(func() {
 		_ = os.WriteFile(filepath.Join(ns, "cgroup.kill"), []byte("1"), 0) //nolint:errcheck // gone already
 
-		for _, d := range []string{"billet-browser/launches", "billet-browser/engine", "billet-browser", "billet-agent", ""} {
-			for range 50 {
-				if err := os.Remove(filepath.Join(ns, d)); err == nil || errors.Is(err, os.ErrNotExist) {
-					break
-				}
-
-				time.Sleep(100 * time.Millisecond)
+		for range 50 {
+			if err := removeCgroupTree(ns); err == nil || errors.Is(err, os.ErrNotExist) {
+				return
 			}
+
+			time.Sleep(100 * time.Millisecond)
 		}
+
+		t.Logf("the cgroup %s could not be removed", ns)
 	})
 
 	cg, err := os.Open(ns)
@@ -223,13 +265,13 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 		t.Fatal(err)
 	}
 
-	var secret [microvmbridge.SecretSize]byte
-	_, _ = rand.Read(secret[:])
+	r := &sessionRun{t: t, root: root, ns: ns, said: map[string]string{}, lines: make(chan string, 16)}
+	_, _ = rand.Read(r.secret[:])
 
-	digest := sha256.Sum256(secret[:])
+	digest := sha256.Sum256(r.secret[:])
 	passwd, group := testAccounts(t)
 
-	standIn, err := json.Marshal(sessionStandIn{Passwd: passwd, Group: group, Bin: bin, Root: root,
+	standIn, err := json.Marshal(sessionStandIn{Passwd: passwd, Group: group, Bin: engine, Root: root,
 		Digest: hex.EncodeToString(digest[:]), HostCgroupNS: host})
 	if err != nil {
 		t.Fatal(err)
@@ -242,11 +284,7 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 
 	defer func() { _ = stderr.Close() }()
 
-	logOf := func() string {
-		b, _ := os.ReadFile(stderr.Name()) //nolint:errcheck // what could be read
-
-		return string(b)
-	}
+	r.stderr = stderr.Name()
 
 	cmd := exec.CommandContext(t.Context(), bin)
 	cmd.Env = []string{asSessionEnv + "=" + string(standIn)}
@@ -263,56 +301,99 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 		t.Fatal(err)
 	}
 
+	r.cmd = cmd
+
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill() //nolint:errcheck // one that has ended has nothing to kill
-		_ = cmd.Wait()         //nolint:errcheck // its status is the test's below
+		_ = cmd.Wait()         //nolint:errcheck // its status is the test's
 	})
 
-	lines := make(chan string, 16)
-
 	go func() {
-		defer close(lines)
+		defer close(r.lines)
 
 		sc := bufio.NewScanner(out)
 		for sc.Scan() {
-			lines <- sc.Text()
+			r.lines <- sc.Text()
 		}
 	}()
 
-	said := map[string]string{}
+	return r
+}
 
-	next := func(key string) string {
-		t.Helper()
+// stop stops the stand-in's session and holds it to a stop that removed the subtree.
+func (r *sessionRun) stop() {
+	r.t.Helper()
 
-		for {
-			if v, ok := said[key]; ok {
-				return v
-			}
-
-			select {
-			case line, ok := <-lines:
-				if !ok {
-					t.Fatalf("the stand-in ended before it said %s:\n%v\n%s", key, said, logOf())
-				}
-
-				k, v, _ := strings.Cut(line, ": ")
-				said[k] = v
-			case <-time.After(60 * time.Second):
-				t.Fatalf("the stand-in never said %s:\n%v\n%s", key, said, logOf())
-			}
-		}
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		r.t.Fatal(err)
 	}
 
-	addr := next("bridge")
+	if got := r.next("stop"); got != "ok" {
+		r.t.Errorf("the session's stop: %s\n%s", got, r.log())
+	}
 
-	if got := next("start"); got != "ok" {
-		t.Fatalf("the session's start: %s\n%s", got, logOf())
+	if got := r.next("subtree gone"); got != "true" {
+		r.t.Errorf("the engine's subtree after the stop: gone %s", got)
+	}
+}
+
+// A MICROVM'S SESSION, AS ITS AGENT RUNS IT, SERVES THE ENGINE THROUGH THE BRIDGE AND ENDS WHOLE:
+// as root, a stand-in agent that is PID 1 of its own pid namespace, in a cgroup namespace of its
+// own, starts a session, which answers only once the engine serves: the fork's machine id
+// written, the kernel's log restricted, the subtree delegated with its limits, the engine in its
+// leaf and a network namespace of its own. A node's connection on the session's secret, through
+// a TLS endpoint as Lambda's, reaches each of the engine's ports and its control port answers;
+// another secret is refused. A stop ends the engine and removes its subtree, proved empty.
+func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which makes the session's namespaces and delegates its subtree")
+	}
+
+	r := startSessionStandIn(t, "")
+	addr := r.next("bridge")
+
+	if got := r.next("start"); got != "ok" {
+		t.Fatalf("the session's start: %s\n%s", got, r.log())
 	}
 
 	// WHAT THE START WROTE: the fork's machine id, and the kernel's log restricted.
 	for path, want := range map[string]string{"machine-id": testMachineID + "\n", "dmesg_restrict": "1\n"} {
-		if got, err := os.ReadFile(filepath.Join(root, path)); err != nil || string(got) != want {
+		if got, err := os.ReadFile(filepath.Join(r.root, path)); err != nil || string(got) != want {
 			t.Errorf("%s: %q, %v; want %q", path, got, err, want)
+		}
+	}
+
+	// THE ENGINE, AS THE HOST SEES IT: alone in its leaf of the subtree, in a network namespace of
+	// its own, the launches held to the session's limits.
+	subtree := filepath.Join(r.ns, "billet-browser")
+
+	procs := strings.Fields(readFileOrEmpty(filepath.Join(subtree, guestcgroup.EngineLeaf, "cgroup.procs")))
+	if len(procs) != 1 {
+		t.Fatalf("the engine's leaf holds %v, want the engine alone\n%s", procs, r.log())
+	}
+
+	pid, err := strconv.Atoi(procs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := strings.TrimSpace(readFileOrEmpty(fmt.Sprintf("/proc/%d/cgroup", pid))),
+		"0::"+strings.TrimPrefix(filepath.Join(subtree, guestcgroup.EngineLeaf), "/sys/fs/cgroup"); got != want {
+		t.Errorf("the engine's cgroup: %q, want %q", got, want)
+	}
+
+	theirs, terr := os.Readlink(fmt.Sprintf("/proc/%d/ns/net", pid))
+	ours, oerr := os.Readlink("/proc/self/ns/net")
+
+	if terr != nil || oerr != nil || theirs == ours {
+		t.Errorf("the engine's network namespace %q (%v) is the host's %q (%v)", theirs, terr, ours, oerr)
+	}
+
+	for file, want := range map[string]string{
+		"pids.max": strconv.Itoa(testLimits.Pids), "memory.max": strconv.FormatInt(testLimits.MemoryBytes, 10),
+	} {
+		if got := strings.TrimSpace(readFileOrEmpty(filepath.Join(subtree, guestcgroup.Launches, file))); got != want {
+			t.Errorf("the launches' %s: %q, want %q", file, got, want)
 		}
 	}
 
@@ -327,57 +408,82 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 
 	wss := "wss://" + strings.TrimPrefix(endpoint.URL, "https://") + microvmbridge.Path
 
-	var report guestbrowser.Report
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		session, err := microvmbridge.Dial(t.Context(), wss, nil, endpoint.Client(), microvmbridge.Interactive, secret,
-			microvmbridge.Options{})
-		if err == nil {
-			st, oerr := session.Open(t.Context(), []byte(microvmbridge.StreamControl))
-			if oerr == nil {
-				report, err = guestbrowser.Status(t.Context(), streamConn{st})
-				_ = st.Close()
-			} else {
-				err = oerr
-			}
-
-			_ = session.Close()
-
-			if err == nil {
-				break
-			}
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("the engine never answered through the bridge: %v\n%s", err, logOf())
-		}
-
-		time.Sleep(200 * time.Millisecond)
+	session, err := microvmbridge.Dial(ctx, wss, nil, endpoint.Client(), microvmbridge.Interactive, r.secret,
+		microvmbridge.Options{})
+	if err != nil {
+		t.Fatalf("the node's connection: %v\n%s", err, r.log())
 	}
 
-	if report.State != guestbrowser.StateIdle {
-		t.Errorf("the engine reports %+v through the bridge, want idle", report)
+	defer func() { _ = session.Close() }()
+
+	// EACH PORT THE INTERACTIVE CONNECTION CARRIES IS OPENED, and the control port answers.
+	cdp, err := session.Open(ctx, []byte(microvmbridge.StreamCDP))
+	if err != nil {
+		t.Errorf("the engine's CDP port through the bridge: %v", err)
+	} else {
+		_ = cdp.Close()
+	}
+
+	st, err := session.Open(ctx, []byte(microvmbridge.StreamControl))
+	if err != nil {
+		t.Fatalf("the engine's control port through the bridge: %v\n%s", err, r.log())
+	}
+
+	report, err := guestbrowser.Status(ctx, streamConn{st})
+	_ = st.Close()
+
+	if err != nil || report.State != guestbrowser.StateIdle {
+		t.Errorf("the engine through the bridge: %+v, %v; want idle", report, err)
+	}
+
+	bulk, err := microvmbridge.Dial(ctx, wss, nil, endpoint.Client(), microvmbridge.Bulk, r.secret, microvmbridge.Options{})
+	if err != nil {
+		t.Fatalf("the node's bulk connection: %v", err)
+	}
+
+	defer func() { _ = bulk.Close() }()
+
+	for _, s := range []microvmbridge.Stream{microvmbridge.StreamView, microvmbridge.StreamInput} {
+		if bs, err := bulk.Open(ctx, []byte(s)); err != nil {
+			t.Errorf("the engine's %s port through the bridge: %v", s, err)
+		} else {
+			_ = bs.Close()
+		}
 	}
 
 	// ANOTHER SECRET IS REFUSED.
 	var other [microvmbridge.SecretSize]byte
 	_, _ = rand.Read(other[:])
 
-	if _, err := microvmbridge.Dial(t.Context(), wss, nil, endpoint.Client(), microvmbridge.Interactive, other,
+	if _, err := microvmbridge.Dial(ctx, wss, nil, endpoint.Client(), microvmbridge.Interactive, other,
 		microvmbridge.Options{}); !errors.Is(err, microvmbridge.ErrRefused) {
 		t.Errorf("another secret: %v, want it refused", err)
 	}
 
-	// THE STOP, which ends the engine and removes its subtree, proved empty.
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
+	r.stop()
+}
+
+// A SESSION WHOSE ENGINE ENDS BEFORE IT SERVES FAILS ITS START, and its stop still removes the
+// subtree: a node is never told a session started that serves nothing.
+func TestAMicroVMSessionWhoseEngineEndsAtOnceFailsItsStart(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which makes the session's namespaces and delegates its subtree")
 	}
 
-	if got := next("stop"); got != "ok" {
-		t.Errorf("the session's stop: %s\n%s", got, logOf())
+	r := startSessionStandIn(t, "/bin/true")
+	began := time.Now()
+
+	if got := r.next("start"); !strings.Contains(got, "ended before it served") {
+		t.Errorf("a session whose engine ended at once: start %q, want it failed for that\n%s", got, r.log())
 	}
 
-	if got := next("subtree gone"); got != "true" {
-		t.Errorf("the engine's subtree after the stop: gone %s", got)
+	// AT ONCE, not past the start's bound: the end is seen between asks.
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("a session whose engine ended at once took %s to fail its start", took)
 	}
+
+	r.stop()
 }

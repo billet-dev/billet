@@ -3,12 +3,15 @@ package guest
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/guestcgroup"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
 )
 
@@ -68,10 +71,13 @@ func TestTheKernelsLogIsRestrictedAndReadBack(t *testing.T) {
 		t.Errorf("the setting reads %q, %v", got, err)
 	}
 
-	// A SETTING THAT READS BACK OTHERWISE, as a directory named for it does not read at all.
-	m.layout.DmesgRestrict = t.TempDir()
-	if err := m.restrictKernelLog(); err == nil {
-		t.Error("a setting that could not be written was taken as restricted")
+	// A SETTING THAT COULD NOT BE WRITTEN, a directory named for it, and one written that reads
+	// back otherwise, as /dev/null takes a write and reads nothing.
+	for _, bad := range []string{t.TempDir(), "/dev/null"} {
+		m.layout.DmesgRestrict = bad
+		if err := m.restrictKernelLog(); err == nil {
+			t.Errorf("%s was taken as restricted", bad)
+		}
 	}
 }
 
@@ -111,6 +117,30 @@ func TestASessionsDirectoryIsMadeAfresh(t *testing.T) {
 			t.Errorf("%q was made", bad)
 		}
 	}
+
+	// A LINK PLANTED AT THE PATH is removed, never followed: what it named is left whole, and
+	// the path is the directory made.
+	named := t.TempDir()
+	if err := os.WriteFile(filepath.Join(named, "kept"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	linked := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(named, linked); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := makeDirAfresh(linked, uid, gid, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Lstat(linked); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("the planted link's path: %v, %v; want the directory made", info, err)
+	}
+
+	if _, err := os.Stat(filepath.Join(named, "kept")); err != nil {
+		t.Errorf("what the planted link named was touched: %v", err)
+	}
 }
 
 // A SESSION STARTS ONCE, and its stop is safe whatever its start reached: before it, twice, and
@@ -141,5 +171,56 @@ func TestASessionStartsOnceAndStopsWhateverItReached(t *testing.T) {
 
 	if err := stopped.Start(context.Background(), guestmicrovm.Started{}); !errors.Is(err, errSessionUsed) {
 		t.Errorf("a start after a stop: %v, want errSessionUsed", err)
+	}
+}
+
+// A SESSION'S STOP LETS GO OF THE BRIDGE'S LISTENER whatever its start reached: one refused before
+// the bridge was opened leaves no port held. A session missing what it needs is never made.
+func TestASessionsStopLetsGoOfTheBridgesListener(t *testing.T) {
+	t.Parallel()
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = l.Close() })
+
+	m, err := newMicroVMSession(microvmLayout{}, "/bin/true", guestcgroup.Limits{}, l, os.Stderr, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.Start(context.Background(), guestmicrovm.Started{Digest: "not hex"}); err == nil {
+		t.Fatal("a start with no digest was taken")
+	}
+
+	if err := m.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the bridge's listener after the stop: %v, want it closed", err)
+	}
+
+	quiet := slog.New(slog.DiscardHandler)
+
+	for why, missing := range map[string]func() (*microvmSession, error){
+		"no binary": func() (*microvmSession, error) {
+			return newMicroVMSession(microvmLayout{}, "", guestcgroup.Limits{}, l, os.Stderr, quiet)
+		},
+		"no listener": func() (*microvmSession, error) {
+			return newMicroVMSession(microvmLayout{}, "/b", guestcgroup.Limits{}, nil, os.Stderr, quiet)
+		},
+		"no engine log": func() (*microvmSession, error) {
+			return newMicroVMSession(microvmLayout{}, "/b", guestcgroup.Limits{}, l, nil, quiet)
+		},
+		"no log": func() (*microvmSession, error) {
+			return newMicroVMSession(microvmLayout{}, "/b", guestcgroup.Limits{}, l, os.Stderr, nil)
+		},
+	} {
+		if _, err := missing(); err == nil {
+			t.Errorf("a session with %s was made", why)
+		}
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/billet-dev/billet/internal/guestbrowser"
 	"github.com/billet-dev/billet/internal/guestcgroup"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
 	"github.com/billet-dev/billet/internal/microvmbridge"
@@ -61,10 +62,16 @@ var defaultMicroVMLayout = microvmLayout{
 }
 
 // The session's bounds: how long the engine has to end on a stop before its whole subtree is
-// killed, and how long a killed subtree has to empty.
+// killed, how long a killed subtree has to empty (its own, whatever is left of a stop's context),
+// how long the bridge has to close, and how often a start asks whether the engine serves.
 const (
-	microvmEngineStop = 10 * time.Second
-	microvmEmptyBound = 10 * time.Second
+	microvmEngineStop  = 10 * time.Second
+	microvmEmptyBound  = 10 * time.Second
+	microvmBridgeClose = 5 * time.Second
+	microvmServePoll   = 50 * time.Millisecond
+	// microvmServeAsk bounds one ask of the control socket: its listener is the agent's, there
+	// before the engine, so a connection is taken before anything answers it.
+	microvmServeAsk = time.Second
 )
 
 // engineStreams are the engine's ports, by the name of the socket each listens on.
@@ -87,8 +94,9 @@ type microvmSession struct {
 	limits guestcgroup.Limits
 	// bridge is the listener the bridge serves on: the port the MicroVM's endpoint reaches.
 	bridge net.Listener
-	// engineLog is where the engine writes.
-	engineLog io.Writer
+	// engineLog is where the engine writes: a file, so a wait for the engine never waits on what
+	// its children hold of it.
+	engineLog *os.File
 	log       *slog.Logger
 
 	mu         sync.Mutex
@@ -104,6 +112,18 @@ type microvmSession struct {
 
 var errSessionUsed = errors.New("billet guest microvm: a session starts once")
 
+// newMicroVMSession is a session over layout, starting the engine from bin with limits, serving
+// its bridge on bridge, the engine writing to engineLog.
+func newMicroVMSession(layout microvmLayout, bin string, limits guestcgroup.Limits, bridge net.Listener,
+	engineLog *os.File, log *slog.Logger,
+) (*microvmSession, error) {
+	if bin == "" || bridge == nil || engineLog == nil || log == nil {
+		return nil, errors.New("billet guest microvm: a session needs its binary, its bridge's listener and its logs")
+	}
+
+	return &microvmSession{layout: layout, bin: bin, limits: limits, bridge: bridge, engineLog: engineLog, log: log}, nil
+}
+
 // Start starts the session for s, whose fork /run proved.
 func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) error {
 	m.mu.Lock()
@@ -117,11 +137,12 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 
 	var digest [32]byte
 
-	if raw, err := hex.DecodeString(s.Digest); err != nil || len(raw) != len(digest) {
+	raw, err := hex.DecodeString(s.Digest)
+	if err != nil || len(raw) != len(digest) {
 		return errors.New("billet guest microvm: the bridge's digest is not 32 bytes in hex")
-	} else {
-		copy(digest[:], raw)
 	}
+
+	copy(digest[:], raw)
 
 	if err := m.writeMachineID(s.MachineID); err != nil {
 		return err
@@ -167,13 +188,54 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 
 	m.subtree = subtree
 
-	if err := m.startEngine(ctx, engine, browser, listeners, "session "+s.Digest+"\n"); err != nil {
+	if err := m.startEngine(engine, browser, listeners, "session "+hex.EncodeToString(digest[:])+"\n"); err != nil {
+		return err
+	}
+
+	// ANSWERED ONLY ONCE THE ENGINE SERVES, so a node is never told a session started whose
+	// engine ended or never answered.
+	if err := m.awaitEngine(ctx); err != nil {
 		return err
 	}
 
 	m.openBridge(digest)
 
 	return nil
+}
+
+// awaitEngine waits, within ctx, for the engine to answer on its control socket that it serves,
+// idle: an engine that ended, or answered anything else, fails the start.
+func (m *microvmSession) awaitEngine(ctx context.Context) error {
+	control := filepath.Join(m.layout.Sockets, string(microvmbridge.StreamControl))
+
+	for {
+		ask, cancel := context.WithTimeout(ctx, microvmServeAsk)
+
+		conn, err := (&net.Dialer{}).DialContext(ask, "unix", control)
+		if err == nil {
+			report, serr := guestbrowser.Status(ask, conn)
+			_ = conn.Close()
+			cancel()
+
+			if serr == nil {
+				if report.State != guestbrowser.StateIdle {
+					return fmt.Errorf("billet guest microvm: the engine answered %s at its start, not idle", report.State)
+				}
+
+				return nil
+			}
+		} else {
+			cancel()
+		}
+
+		select {
+		case <-m.engineDone:
+			return errors.New("billet guest microvm: the engine ended before it served")
+		case <-ctx.Done():
+			return fmt.Errorf("billet guest microvm: the engine did not serve: %w", ctx.Err())
+		case <-time.After(microvmServePoll):
+		}
+	}
 }
 
 // lookupAccount is name's account and group.
@@ -202,12 +264,37 @@ func (m *microvmSession) writeMachineID(id string) error {
 
 	tmp := m.layout.MachineID + ".billet"
 
-	if err := os.WriteFile(tmp, []byte(id+"\n"), 0o444); err != nil { //nolint:gosec // G306: a machine id is every account's to read
-		return fmt.Errorf("billet guest microvm: write the machine id: %w", err)
+	// A FILE OF ITS OWN, made here, never one there before nor one a link names.
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("billet guest microvm: clear the machine id's staging: %w", err)
+	}
+
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o444)
+	if err != nil {
+		return fmt.Errorf("billet guest microvm: stage the machine id: %w", err)
+	}
+
+	_, werr := f.WriteString(id + "\n")
+	serr := f.Sync()
+
+	if cerr := f.Close(); werr != nil || serr != nil || cerr != nil {
+		return fmt.Errorf("billet guest microvm: write the machine id: %w", errors.Join(werr, serr, cerr))
 	}
 
 	if err := os.Rename(tmp, m.layout.MachineID); err != nil {
 		return fmt.Errorf("billet guest microvm: install the machine id: %w", err)
+	}
+
+	// INSTALLED AS WRITTEN: a regular file of this process's, every account's to read and none's to
+	// change.
+	info, err := os.Lstat(m.layout.MachineID)
+	if err != nil {
+		return fmt.Errorf("billet guest microvm: the installed machine id: %w", err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0o444 || st.Uid != uint32(os.Geteuid()) {
+		return errors.New("billet guest microvm: the installed machine id is not the file written")
 	}
 
 	return nil
@@ -268,7 +355,7 @@ func makeDirAfresh(path string, uid, gid uint32, mode os.FileMode) error {
 		return fmt.Errorf("billet guest microvm: make %s: %w", path, err)
 	}
 
-	if err := os.Chown(path, int(uid), int(gid)); err != nil || os.Chmod(path, mode) != nil {
+	if err := errors.Join(os.Chown(path, int(uid), int(gid)), os.Chmod(path, mode)); err != nil {
 		return fmt.Errorf("billet guest microvm: give %s to its owner: %w", path, err)
 	}
 
@@ -332,9 +419,7 @@ func closeFiles(fs []*os.File) {
 // startEngine starts the engine in its own user and network namespace, in its leaf, handed the
 // listeners and the start word word, and waits for it on the thread that started it, which its
 // death signal is bound to.
-func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestmicrovm.Account, listeners []*os.File,
-	word string,
-) error {
+func (m *microvmSession) startEngine(engine, browser guestmicrovm.Account, listeners []*os.File, word string) error {
 	attr, err := guestmicrovm.NamespacedNetworkAttr(engine, browser)
 	if err != nil {
 		return err
@@ -375,6 +460,7 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 	cmd.ExtraFiles = append(append([]*os.File{}, listeners...), wordR)
 	cmd.Stdout, cmd.Stderr = m.engineLog, m.engineLog
 	cmd.SysProcAttr = attr
+	cmd.WaitDelay = time.Second
 
 	started := make(chan error, 1)
 	done := make(chan struct{})
@@ -397,13 +483,11 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 		close(done)
 	}()
 
-	select {
-	case err := <-started:
-		if err != nil {
-			return fmt.Errorf("billet guest microvm: start the engine: %w", err)
-		}
-	case <-ctx.Done():
-		return ctx.Err()
+	// THE START'S OUTCOME, ALWAYS: a start is bounded, and an engine started is recorded before
+	// anything returns, so a stop ends whatever began, and nothing handed to it is closed under
+	// its fork.
+	if err := <-started; err != nil {
+		return fmt.Errorf("billet guest microvm: start the engine: %w", err)
 	}
 
 	m.engine, m.engineDone = cmd, done
@@ -439,7 +523,8 @@ func (m *microvmSession) openBridge(digest [32]byte) {
 }
 
 // Stop ends the session, whatever Start reached: the bridge closed, the engine asked to end and,
-// past its bound, its whole subtree killed; the subtree proved empty and removed.
+// past its bound, its whole subtree killed; the subtree proved empty and removed. It waits for a
+// Start under way, which the agent never runs beside it (it holds its own lock over both).
 func (m *microvmSession) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -453,9 +538,12 @@ func (m *microvmSession) Stop(ctx context.Context) error {
 	var errs []error
 
 	if m.server != nil {
-		errs = append(errs, m.server.Close())
-		errs = append(errs, m.b.Close(ctx))
+		bctx, cancel := context.WithTimeout(ctx, microvmBridgeClose)
+		errs = append(errs, m.server.Close(), m.b.Close(bctx))
+		cancel()
 		<-m.served
+	} else if m.bridge != nil {
+		errs = append(errs, m.bridge.Close())
 	}
 
 	if m.engine != nil {
@@ -470,15 +558,17 @@ func (m *microvmSession) Stop(ctx context.Context) error {
 		}
 	}
 
+	// THE SUBTREE'S END HAS A BOUND OF ITS OWN, whatever is left of ctx: a subtree left is a
+	// session's processes left.
 	if m.subtree != "" {
-		errs = append(errs, m.endSubtree(ctx))
+		errs = append(errs, m.endSubtree())
 	}
 
 	if m.engine != nil {
 		select {
 		case <-m.engineDone:
-		case <-ctx.Done():
-			errs = append(errs, fmt.Errorf("billet guest microvm: the engine had not ended: %w", ctx.Err()))
+		case <-time.After(microvmEmptyBound):
+			errs = append(errs, errors.New("billet guest microvm: the engine had not ended"))
 		}
 	}
 
@@ -486,11 +576,9 @@ func (m *microvmSession) Stop(ctx context.Context) error {
 }
 
 // endSubtree kills every process in the engine's subtree, waits for it to read empty, and removes
-// it, its launches' leaves first: only a subtree proved empty is removed.
-func (m *microvmSession) endSubtree(ctx context.Context) error {
+// it whole, every cgroup below before the one above it: only a subtree proved empty is removed.
+func (m *microvmSession) endSubtree() error {
 	kill := filepath.Join(m.subtree, "cgroup.kill")
-	events := filepath.Join(m.subtree, "cgroup.events")
-
 	deadline := time.Now().Add(microvmEmptyBound)
 
 	for {
@@ -498,40 +586,40 @@ func (m *microvmSession) endSubtree(ctx context.Context) error {
 			return fmt.Errorf("billet guest microvm: kill the engine's subtree: %w", err)
 		}
 
-		raw, err := os.ReadFile(events)
+		populated, err := guestcgroup.Populated(m.subtree)
 		if err != nil {
 			return fmt.Errorf("billet guest microvm: read the engine's subtree: %w", err)
 		}
 
-		if strings.Contains(string(raw), "populated 0\n") {
+		if !populated {
 			break
 		}
 
-		if time.Now().After(deadline) || ctx.Err() != nil {
+		if time.Now().After(deadline) {
 			return errors.New("billet guest microvm: the engine's subtree did not empty")
 		}
 
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	launches := filepath.Join(m.subtree, guestcgroup.Launches)
+	return removeCgroupTree(m.subtree)
+}
 
-	leaves, err := os.ReadDir(launches)
+// removeCgroupTree removes the cgroup at dir and every cgroup below it, the deepest first: a
+// cgroup's interface files go with it, and a directory below one is a cgroup.
+func removeCgroupTree(dir string) error {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("billet guest microvm: the launches: %w", err)
+		return fmt.Errorf("billet guest microvm: the cgroup %s: %w", dir, err)
 	}
 
 	var errs []error
 
-	for _, l := range leaves {
-		if l.IsDir() {
-			errs = append(errs, os.Remove(filepath.Join(launches, l.Name())))
+	for _, e := range entries {
+		if e.IsDir() {
+			errs = append(errs, removeCgroupTree(filepath.Join(dir, e.Name())))
 		}
 	}
 
-	for _, d := range []string{launches, filepath.Join(m.subtree, guestcgroup.EngineLeaf), m.subtree} {
-		errs = append(errs, os.Remove(d))
-	}
-
-	return errors.Join(errs...)
+	return errors.Join(append(errs, os.Remove(dir))...)
 }
