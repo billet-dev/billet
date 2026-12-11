@@ -1,10 +1,12 @@
 package firecracker
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -709,4 +711,58 @@ func carriesNothing(e provider.SnapshotEvidence) bool {
 // carries reports whether e names exactly names of components.
 func carries(e provider.SnapshotEvidence, names ...string) bool {
 	return e.Components != nil && slices.Equal(*e.Components, names)
+}
+
+// A RELEASED RESTORE SAYS HOW LONG EACH OF ITS PHASES TOOK (#939's barrier breakdown), on one line, as the
+// host timed them: the load, the barrier as the node sees it, recording it and filling its slots, and the
+// release, whose sum is the whole.
+func TestARestoreSaysHowLongEachPhaseTook(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	h := newHarness(t)
+	h.p.log = slog.New(slog.NewJSONHandler(&buf, nil))
+	publish(t, h, "gold-1", 0o444)
+
+	if _, _, err := h.restoreWith(t, "gold-1"); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	var said []map[string]any
+
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("a log line that is not JSON: %q", line)
+		}
+
+		if rec["msg"] == "restored a fork" {
+			said = append(said, rec)
+		}
+	}
+
+	if len(said) != 1 {
+		t.Fatalf("the restore said %d lines of its phases, want one: %s", len(said), buf.String())
+	}
+
+	var sum float64
+
+	for _, phase := range []string{"load_ms", "barrier_ms", "prepare_ms", "release_ms"} {
+		v, ok := said[0][phase].(float64)
+		if !ok || v < 0 {
+			t.Fatalf("the line says %s = %v, want a duration", phase, said[0][phase])
+		}
+
+		sum += v
+	}
+
+	total, ok := said[0]["total_ms"].(float64)
+	if !ok || sum > total || total-sum > 4 {
+		t.Fatalf("the phases add to %v ms against a total of %v, want the total, each rounded down", sum, said[0]["total_ms"])
+	}
+
+	if said[0]["instance"] != theInstance {
+		t.Fatalf("the line names %v, want %s", said[0]["instance"], theInstance)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -313,6 +314,12 @@ func (p *Provider) restoreInto(
 		return nil, err
 	}
 
+	// EACH PHASE TIMED ON THE HOST'S MONOTONIC CLOCK and said once the fork is released (#939): the
+	// load, the barrier as the node sees it (the hold's one exchange, the guest's steps inside it),
+	// recording it and filling its cache slots, and the release. Said only of a restore that released,
+	// so a line means a fork that ran.
+	begun := time.Now()
+
 	if err := restore(ctx, api, restoreSpec{
 		ID: spec.Name,
 		// PATHS INSIDE THE CHROOT, where placeSnapshot linked them.
@@ -333,6 +340,8 @@ func (p *Provider) restoreInto(
 		return nil, err
 	}
 
+	loaded := time.Now()
+
 	// UNIQUE BEFORE IT IS RELEASED (#938): every fork comes back holding the golden's
 	// identity and random state, and one never proved unique is never released, so it
 	// runs nothing, and the unwind ends it. Recorded before the release, so a fork found
@@ -347,6 +356,8 @@ func (p *Provider) restoreInto(
 
 		return nil, err
 	}
+
+	proved := time.Now()
 
 	// READ AGAIN rather than taken from res, under the lease's lock the start holds, so
 	// nothing recorded since the claim is written back over.
@@ -393,6 +404,8 @@ func (p *Provider) restoreInto(
 		}
 	}
 
+	prepared := time.Now()
+
 	// NOT RELEASED FOR A CALLER THAT GAVE UP while it was proved: once a release begins
 	// it is carried through on a context of its own (releaseHold), so this is the last
 	// point at which the restore's own ending decides.
@@ -405,6 +418,12 @@ func (p *Provider) restoreInto(
 	if err := p.releaseHold(ctx, spec.Name); err != nil {
 		return nil, err
 	}
+
+	released := time.Now()
+
+	p.log.Info("restored a fork", "instance", spec.Name, "load_ms", loaded.Sub(begun).Milliseconds(),
+		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", prepared.Sub(proved).Milliseconds(),
+		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds())
 
 	return &Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
 }
