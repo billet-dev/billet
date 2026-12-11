@@ -1862,3 +1862,54 @@ func TestImportGenerationWithdrawsAfterMetadataCancellation(t *testing.T) {
 		}
 	}
 }
+
+// A REAP THAT GIVES UP CONTRACTS RECORDS WHAT IT STOOD ON, UNDER THE LOCK, ONCE IT REMOVED SOMETHING
+// (#1710): on the image's metadata, before the lock goes; one that removed nothing records nothing.
+func TestAReapRecordsWhatItStoodOnOnceItRemovedSomething(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		reapRecords(t, held)
+	}
+}
+
+// reapRecords reaps a generation the image holds, or one it does not.
+func reapRecords(t *testing.T, held bool) {
+	t.Helper()
+
+	f := &importFake{}
+	if held {
+		f.snapshots = []string{"g20260814072427", "g20261204000000"}
+	}
+
+	plan := []Reapable{{Generation: Generation{Name: "g20260814072427"}}}
+
+	removed, err := importClient(t, f).Reap(t.Context(), "ubuntu-2404-x64", plan, Retention{Reason: `{"below":10}`})
+	if err != nil {
+		t.Fatalf("reap: %v", err)
+	}
+
+	if held && len(removed) == 0 {
+		t.Fatalf("a reap of a generation the image holds removed nothing; billet ran %v", f.calls)
+	}
+
+	recordAt, releaseAt := -1, -1
+
+	for i, call := range f.calls {
+		joined := strings.Join(call, " ")
+
+		if recordAt < 0 && strings.Contains(joined, "image-meta set") && strings.Contains(joined, ReapRecordKey) {
+			recordAt = i
+		}
+
+		if releaseAt < 0 && strings.Contains(joined, "lock rm billet-images/"+LockImageName) {
+			releaseAt = i
+		}
+	}
+
+	switch {
+	case len(removed) > 0 && (recordAt < 0 || releaseAt >= 0 && recordAt > releaseAt):
+		t.Errorf("a reap that removed %v recorded at %d and released at %d; want the record under the lock: %v",
+			removed, recordAt, releaseAt, f.calls)
+	case len(removed) == 0 && recordAt >= 0:
+		t.Errorf("a reap that removed nothing recorded why: %v", f.calls)
+	}
+}

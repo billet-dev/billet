@@ -84,7 +84,7 @@ func TestGivingUpOldContractsSaysWhatANodeLoses(t *testing.T) {
 
 		var out bytes.Buffer
 		err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, f.store, f.cfg, "ubuntu-2404-x64",
-			f.kernelDir, ceph.Retention{Keep: 3, ContractsBelow: 10}, 10, dryRun)
+			f.kernelDir, ceph.Retention{Keep: 3, ContractsBelow: 10}, 10, "", dryRun)
 		if err != nil {
 			t.Fatalf("dry run %t: %v", dryRun, err)
 		}
@@ -124,7 +124,7 @@ func TestGivingUpOldContractsSaysWhatANodeLoses(t *testing.T) {
 
 	var out bytes.Buffer
 	if err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, f.store, f.cfg, "ubuntu-2404-x64",
-		f.kernelDir, ceph.Retention{Keep: 0}, 0, true); err != nil {
+		f.kernelDir, ceph.Retention{Keep: 0}, 0, "", true); err != nil {
 		t.Fatalf("runImagesReap: %v", err)
 	}
 	if strings.Contains(out.String(), "guest contract") || strings.Contains(out.String(), "gives up") {
@@ -189,6 +189,8 @@ func TestTheReapsFlagsAreRefusedBeforeAnythingIsRead(t *testing.T) {
 		// THE OPERATOR'S WORD FOR THE SAME N, before anything is removed.
 		{cfgPath, "--contracts-below 9 --no-node-runs-below 8", "--no-node-runs-below 8 is not the --contracts-below 9"},
 		{cfgPath, "--no-node-runs-below 9", "--no-node-runs-below 9 says nothing without --contracts-below 9"},
+		// A PROOF IS THE CONTRACTS' REAP'S (#1710).
+		{cfgPath, "--proof /nonexistent/contracts.json", "--proof proves the nodes for --contracts-below"},
 	} {
 		var out bytes.Buffer
 		err := Run(t.Context(), cli.Env{Stdout: &out, Stderr: &out},
@@ -411,7 +413,7 @@ func TestTheReapAsksTheLedgerBeforeItRemovesAContract(t *testing.T) {
 
 		var out bytes.Buffer
 		err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, f.store, f.cfg, "ubuntu-2404-x64",
-			f.kernelDir, retention, word, false)
+			f.kernelDir, retention, word, "", false)
 
 		return f.store, out.String(), err
 	}

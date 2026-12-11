@@ -39,7 +39,14 @@ type Retention struct {
 	// billet downgraded to that contract has no image to boot. Only an operator's
 	// explicit `billet images reap --contracts-below` sets it.
 	ContractsBelow int
+	// Reason is what a reap that gives up contracts stood on (#1710): what proved the fleet,
+	// or that the operator's word covered it. Recorded on the image as ReapRecordKey once the
+	// reap removed something, so it outlives the journal.
+	Reason string
 }
+
+// ReapRecordKey is the image's metadata key a reap that gave up contracts records its reason under.
+const ReapRecordKey = "billet.reap.last"
 
 // contractBelow says a generation's recorded contract is below limit: one recorded
 // none is, and one that is not a number is not, so it is kept.
@@ -315,6 +322,16 @@ func (c *Client) Reap( //nolint:nonamedreturns // the deferred release reports t
 			VerifiedKey, RunnerVersionKey, KernelKey, GuestContractKey, ComponentsKey, ArchKey)
 
 		removed = append(removed, gen.Name)
+	}
+
+	// WHAT IT STOOD ON, ONCE IT REMOVED SOMETHING: under the lock, beside what it removed. A
+	// record that cannot be written is said, and the removal stands.
+	if len(removed) > 0 && retention.Reason != "" {
+		if _, err := c.rbdCmd(ctx, false, "image-meta", "set", c.cfg.ImagePool+"/"+name, ReapRecordKey,
+			retention.Reason); err != nil {
+			return removed, fmt.Errorf("ceph: removed %d generation(s) of %s and could not record why on the "+
+				"image: %w", len(removed), name, err)
+		}
 	}
 
 	return removed, nil

@@ -2,6 +2,7 @@ package images
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,9 +26,11 @@ import (
 	"github.com/junioryono/billet/internal/deploymentid"
 	"github.com/junioryono/billet/internal/humanize"
 	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/nodecontracts"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/firecracker"
 	"github.com/junioryono/billet/internal/provider/tart"
+	"github.com/junioryono/billet/internal/regularfile"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
@@ -1784,6 +1787,9 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 		"with --contracts-below N, N again: the operator's word, for the nodes whose guest contract the "+
 			"ledger cannot prove (one that has not said it, or no ledger this config opens), that none runs "+
 			"a billet whose contract is below N; never for a node that said one below N")
+	proof := fs.String("proof", "",
+		"with --contracts-below, on a host whose config opens no ledger: the file `billet nodes contracts --json` "+
+			"wrote on the control plane, at most 15 minutes old, which proves the nodes as the ledger would")
 
 	rest, err := cli.ParseWithName(fs, args)
 	if err != nil {
@@ -1796,7 +1802,7 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if err := checkReapFlags(fs, cfg, reapFlags{untracked: *untracked, contractsBelow: *contractsBelow,
-		noNodeRunsBelow: *noNodeRunsBelow, dryRun: *dryRun}); err != nil {
+		noNodeRunsBelow: *noNodeRunsBelow, dryRun: *dryRun, proof: *proof}); err != nil {
 		return err
 	}
 
@@ -1843,7 +1849,7 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return runImagesReap(ctx, env, store, cfg, image, dir, ceph.Retention{Keep: *keep, ContractsBelow: *contractsBelow},
-		*noNodeRunsBelow, *dryRun)
+		*noNodeRunsBelow, *proof, *dryRun)
 }
 
 // reapFlags are the flags checkReapFlags judges.
@@ -1851,6 +1857,8 @@ type reapFlags struct {
 	untracked                       bool
 	contractsBelow, noNodeRunsBelow int
 	dryRun                          bool
+	// proof is the file a split deployment's reap is proved from (#1710).
+	proof string
 }
 
 // checkReapFlags refuses, before anything is read, what the untracked and the
@@ -1867,6 +1875,11 @@ func checkReapFlags(fs *flag.FlagSet, cfg *config.Config, f reapFlags) error {
 	case f.noNodeRunsBelow != 0 && f.noNodeRunsBelow != contractsBelow:
 		return fmt.Errorf("billet images reap: --no-node-runs-below %d is not the --contracts-below %d it "+
 			"vouches for", f.noNodeRunsBelow, contractsBelow)
+	case f.proof != "" && contractsBelow == 0:
+		return errors.New("billet images reap: --proof proves the nodes for --contracts-below, and says nothing without it")
+	case f.proof != "" && cfg.Server != nil:
+		return errors.New("billet images reap: this config opens the ledger, which proves the nodes itself; --proof " +
+			"is for a host whose config opens none")
 	}
 
 	if !untracked && contractsBelow == 0 {
@@ -1953,6 +1966,7 @@ func runImagesReap(
 	image, kernelDir string,
 	keep ceph.Retention,
 	word int,
+	proof string,
 	dryRun bool,
 ) error {
 	// A DRY RUN TAKES NO LOCK. It deletes nothing, so there is nothing to exclude,
@@ -2050,11 +2064,20 @@ func runImagesReap(
 			"them, one not yet upgraded or one downgraded, will have no image to boot\n", strings.Join(contracts, ", "))
 
 		// PROVED FROM THE LEDGER BEFORE ANYTHING GOES (#1555), the same judgement for a dry
-		// run as for the removal.
+		// run as for the removal: the ledger this config opens, or the proof it wrote (#1710).
 		nodes, readErr := nodeContracts(ctx, cfg)
+		provedBy := "the ledger"
+
+		if proof != "" {
+			nodes, readErr = proofContracts(env, cfg, proof, time.Now())
+			provedBy = "a proof"
+		}
+
 		if err := judgeNodeContracts(env, nodes, readErr, keep.ContractsBelow, word, dryRun); err != nil {
 			return err
 		}
+
+		retention.Reason = reapReason(time.Now(), keep.ContractsBelow, provedBy, readErr, word == keep.ContractsBelow)
 	}
 
 	switch {
@@ -2473,6 +2496,62 @@ var nodeContracts = func(ctx context.Context, cfg *config.Config) ([]alloc.NodeG
 	}
 
 	return a.NodeGuestContracts(ctx)
+}
+
+// reapReason is what a reap that gives up the contracts below below records on its image (#1710):
+// when, the contract, what proved the fleet (the ledger or a proof, or nothing it could read), and
+// whether the operator's word was given for what it could not prove.
+func reapReason(at time.Time, below int, provedBy string, readErr error, word bool) string {
+	if readErr != nil {
+		provedBy = "nothing it could read"
+	}
+
+	record, err := json.Marshal(struct {
+		At       time.Time `json:"at"`
+		Below    int       `json:"below"`
+		ProvedBy string    `json:"proved_by"`
+		Word     bool      `json:"word"`
+	}{at.UTC(), below, provedBy, word})
+	if err != nil {
+		return ""
+	}
+
+	return string(record)
+}
+
+// proofContracts are the nodes a proof (`billet nodes contracts --json`) says, read from path and
+// held to this host's deployment and to now (#1710). Anything short of a proof is an error, which
+// the judgement reads as could-not-tell, needing the word.
+func proofContracts(env cli.Env, cfg *config.Config, path string, now time.Time) ([]alloc.NodeGuestContract, error) {
+	deployment, ok, err := app.PeekNodeDeploymentID(cfg)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("read this host's deployment, which a proof is held to: %w", err)
+	case !ok:
+		return nil, errors.New("this host has no deployment yet, so no proof can be held to it")
+	}
+
+	f, _, err := regularfile.Open(path, regularfile.Options{})
+	if err != nil {
+		return nil, fmt.Errorf("read the proof: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	doc, err := nodecontracts.Read(f, deployment, now)
+	if err != nil {
+		return nil, err
+	}
+
+	fmt.Fprintf(env.Stdout, "  the nodes as the ledger said them at %s, by the proof %s\n",
+		doc.Read.UTC().Format(time.RFC3339), path)
+
+	nodes := make([]alloc.NodeGuestContract, 0, len(doc.Nodes))
+	for _, n := range doc.Nodes {
+		nodes = append(nodes, alloc.NodeGuestContract{Name: n.Name, Provider: config.ProviderKind(n.Provider),
+			Contract: n.Contract, Live: n.Live, Decommissioned: n.Decommissioned, Released: n.Released})
+	}
+
+	return nodes, nil
 }
 
 // judgeNodeContracts says, for a reap that gives up every image of the guest contracts
