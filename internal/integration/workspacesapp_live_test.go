@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/guestsecrets"
 )
 
 // WHAT A WORKSPACE'S REPOSITORY TOKEN REACHES, AND WHO IS REFUSED ONE, MEASURED
@@ -460,7 +460,7 @@ func guestHelper(t *testing.T, tok github.RepositoryToken) string {
 
 	bin := filepath.Join(t.TempDir(), "billet")
 
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "github.com/junioryono/billet/cmd/billet")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "github.com/billet-dev/billet/cmd/billet")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build billet: %v\n%s", err, out)
 	}

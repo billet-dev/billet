@@ -19,12 +19,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/guestbrowser"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // aSession is the browser session a stream names.

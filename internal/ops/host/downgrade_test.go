@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostupgrade"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // A DOWNGRADE IS REFUSED UNLESS ASKED FOR BY NAME, AND ONLY A PROVED ONE.

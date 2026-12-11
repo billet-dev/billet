@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/junioryono/billet/internal/provenance"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // installedProvenanceDigest is provenance.Installed behind a seam, so a test can be a

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE INVENTORY WALK'S COST, MEASURED AGAINST A PROJECT WITH HISTORY. ADR-007 left one

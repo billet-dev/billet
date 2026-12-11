@@ -3,7 +3,7 @@ package alloc
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A TIER THAT CONFIGURES ITS CACHES IS NOT PLACED ON A HOST TOO OLD TO HONOUR

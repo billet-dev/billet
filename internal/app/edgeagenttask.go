@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 var _ api.AgentTasker = (*edgeWorkspaces)(nil)

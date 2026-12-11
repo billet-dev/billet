@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/initconfig"
 
 	"gopkg.in/yaml.v3"
 )

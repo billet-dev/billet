@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // A CONTROL PLANE REFUSED AFTER ITS OPEN MIGRATED SAYS WHAT THE OPEN MOVED. The

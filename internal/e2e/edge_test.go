@@ -27,11 +27,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/fakeactions"
-	"github.com/junioryono/billet/internal/ops/fleetops"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // signInGitHub is the sign-in App's side of GitHub: the token exchange and the

@@ -1,8 +1,8 @@
 package host
 
 import (
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/node"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/node"
 )
 
 // CheckNodeStateDir refuses a node.state_dir too long to hold the node's upgrade

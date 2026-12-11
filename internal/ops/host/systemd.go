@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // notifyReady tells systemd initialization completed when this process has a

@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestattach"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/relay"
-	"github.com/junioryono/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestattach"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/relay/mux"
 )
 
 // A RESTORED GUEST'S TERMINAL, REACHED THROUGH A RELAY STREAM, AND WHAT A SNAPSHOT DOES TO A

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentauth"
 )
 
 // The host and the account a repository token is presented to git as. An

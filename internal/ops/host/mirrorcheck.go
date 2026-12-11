@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // mirrorProbeLimit bounds asking one registry mirror whether it answers.

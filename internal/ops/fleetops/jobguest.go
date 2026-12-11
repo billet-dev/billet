@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/jobrecord"
 )
 
 // retiredGuest is v for a job with no guest report row whose detail was

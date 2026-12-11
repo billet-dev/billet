@@ -14,15 +14,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	storecontract "github.com/junioryono/billet/internal/store"
-	"github.com/junioryono/billet/internal/store/ceph"
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	storecontract "github.com/billet-dev/billet/internal/store"
+	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 const cacheEvictionAge = 7 * 24 * time.Hour

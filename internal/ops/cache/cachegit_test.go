@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // BILLET CACHE GIT FORGET NAMES ONE REPOSITORY and runs on a node, and says

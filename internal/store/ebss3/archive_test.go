@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/config"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // fakeBulk is S3 as far as whole objects go, sharing fakeObjects' deletes through

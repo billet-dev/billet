@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 const taskConversation = "550e8400-e29b-41d4-a716-446655440000"

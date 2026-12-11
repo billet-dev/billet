@@ -13,10 +13,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/runnerrelease"
 )
 
 // RunnerArchiveDir is where `billet images pull` keeps the actions/runner archives

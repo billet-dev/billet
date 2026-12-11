@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider/codebuild"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider/codebuild"
 )
 
 // THE FLEET'S CAPACITY IS JUDGED AGAINST THE DECLARED macOS LIMIT, AND ONLY UNDER

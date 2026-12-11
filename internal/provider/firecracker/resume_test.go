@@ -11,9 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestcheckout"
-	"github.com/junioryono/billet/internal/guestsecrets"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // theResumeLease is the compute a test's resume starts, and theResumed its instance.

@@ -3,11 +3,11 @@ package replay
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/importcheck"
+	"github.com/billet-dev/billet/internal/importcheck"
 )
 
 // importPath is this package, as an importer would spell it.
-const importPath = "github.com/junioryono/billet/internal/replay"
+const importPath = "github.com/billet-dev/billet/internal/replay"
 
 // NOTHING OUTSIDE A TEST IMPORTS THIS PACKAGE.
 //

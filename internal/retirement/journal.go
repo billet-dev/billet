@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // JournalSchema is the journal's shape number. A journal from another shape

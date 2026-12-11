@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/metrics"
-	"github.com/junioryono/billet/internal/thinpool"
-	"github.com/junioryono/billet/internal/thinroot"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/thinroot"
 )
 
 // The root pool's families (ADR-033).

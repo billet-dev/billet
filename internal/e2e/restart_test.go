@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/fakeactions"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A container survives a controller crash: against a REAL docker daemon on the

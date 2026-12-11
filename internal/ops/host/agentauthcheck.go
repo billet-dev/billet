@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/awssts"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awssts"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // whoamiFunc asks STS who the control plane's AWS credential is.

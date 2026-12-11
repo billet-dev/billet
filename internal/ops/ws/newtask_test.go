@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // `billet ws new` ASKS ITS TASK OF THE EDGE (#519), from --prompt or --prompt-file, in the mode

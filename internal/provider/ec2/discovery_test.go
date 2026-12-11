@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A DESCRIBE READS BACK WHAT THE SHAPE HOLDS, and follows pagination — the vcpu

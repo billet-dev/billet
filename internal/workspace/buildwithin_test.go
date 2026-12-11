@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A BUILD'S REGISTRIES ARE HELD TO THE CEILING AS ITS LISTED HOSTS ARE (#1513): a full ceiling

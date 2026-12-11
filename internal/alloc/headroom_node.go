@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // nodeRow is a registered host as the ledger holds it.

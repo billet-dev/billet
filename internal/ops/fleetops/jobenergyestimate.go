@@ -3,7 +3,7 @@ package fleetops
 import (
 	"fmt"
 
-	"github.com/junioryono/billet/internal/cloudenergy"
+	"github.com/billet-dev/billet/internal/cloudenergy"
 )
 
 // estimateText is how a report words an estimate: the figure, then how it was

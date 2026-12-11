@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestassets"
+	"github.com/billet-dev/billet/internal/guestassets"
 )
 
 // shimHarness stands the shim in front of a fake docker client on PATH, exactly

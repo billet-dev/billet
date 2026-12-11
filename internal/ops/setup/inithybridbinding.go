@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awssts"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/initconfig"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awssts"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/regularfile"
 
 	"golang.org/x/sys/unix"
 )

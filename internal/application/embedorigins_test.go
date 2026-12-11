@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/application"
+	"github.com/billet-dev/billet/internal/application"
 )
 
 // AN EMBED ORIGIN IS AN HTTPS ORIGIN WRITTEN EXACTLY (#1026): what is kept is what the

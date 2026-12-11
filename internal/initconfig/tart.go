@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // The guest images a generated tart config names.

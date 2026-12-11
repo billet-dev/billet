@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/schedule"
 )
 
 // THE LARGEST ID A REGISTRATION IS GIVEN IS ONE A SCHEDULE RECORDS (#1656): a name and four

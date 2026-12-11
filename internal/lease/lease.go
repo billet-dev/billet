@@ -12,7 +12,7 @@ package lease
 import (
 	"errors"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Phase is a lease's position in its lifecycle. The values are constrained by a

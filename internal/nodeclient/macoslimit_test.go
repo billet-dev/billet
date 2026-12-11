@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/macoslimit"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/macoslimit"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 // limitServer is a plane answering registrations with the node's limit, its answer

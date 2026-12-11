@@ -13,14 +13,14 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // The operations member is retained verbatim: whitespace, ordering and every

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // completerFixture is a tree the image's completer runs against with its paths

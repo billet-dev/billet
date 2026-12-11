@@ -15,14 +15,14 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/browserctl"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/contextstore"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/browserctl"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/contextstore"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // fakeNodeProfiles is a node's end of profile streams: it serves saved as a session's

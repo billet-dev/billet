@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // A CANDIDATE IS NAMED IN ITS SESSION'S RECORD BEFORE IT IS MADE, AND GIVEN BACK WHEN

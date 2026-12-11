@@ -5,10 +5,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/jobrecord"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // A READER WHO MAY NOT SEE A JOB LEARNS NOTHING OF IT, ITS FAILURES INCLUDED,

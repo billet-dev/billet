@@ -18,14 +18,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	"github.com/junioryono/billet/internal/workspace"
-	"github.com/junioryono/billet/internal/workspacectl"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // publicApplicationAccess is the suite's write access for a public repository that declares

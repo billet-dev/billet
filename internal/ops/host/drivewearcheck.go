@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/drivewear"
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/drivewear"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // driveWearDueAt is the wear at which `billet check` says a drive is due to be

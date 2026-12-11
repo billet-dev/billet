@@ -24,14 +24,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/fakeactions"
-	"github.com/junioryono/billet/internal/nodeclient"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // routerNames are the names one deployment's listeners answer to behind a router.

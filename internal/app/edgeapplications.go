@@ -6,10 +6,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/edge"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/edge"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // edgeApplications is the edge's store of applications' keys, and the API's

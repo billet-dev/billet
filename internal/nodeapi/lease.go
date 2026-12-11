@@ -1,8 +1,8 @@
 package nodeapi
 
 import (
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lease"
 )
 
 // The lease half of the wire.

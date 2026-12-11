@@ -27,12 +27,12 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/realsandbox"
-	"github.com/junioryono/billet/internal/relay/mux"
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // TWO WORKSPACES' NETWORKS, MADE BY THE PROVIDER'S OWN PATH ON A REAL KERNEL (#510).

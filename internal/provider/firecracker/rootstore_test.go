@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // noClaims fails t if any uid or tap claim is left.

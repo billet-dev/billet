@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // recordJobPhaseTx records, once, when a lease entered a phase the history

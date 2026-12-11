@@ -13,15 +13,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/ops/setup"
+	"github.com/billet-dev/billet/internal/ops/setup"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostauthority"
 
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/nodeending"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // THE TRANSITION AFTER INTENT is one loop: observe the host, ask the phase

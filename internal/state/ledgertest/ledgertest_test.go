@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/junioryono/billet/internal/importcheck"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/importcheck"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // peekAll reads the migration records of the ledger file in dir WITHOUT opening
@@ -197,8 +197,8 @@ func TestARelativeTemporaryDirectoryStillBuilds(t *testing.T) {
 func TestNothingOutsideATestImportsThisPackage(t *testing.T) {
 	t.Parallel()
 
-	importers := importcheck.ProductionImporters(t, "github.com/junioryono/billet/internal/state/ledgertest",
-		"github.com/junioryono/billet/internal/replay")
+	importers := importcheck.ProductionImporters(t, "github.com/billet-dev/billet/internal/state/ledgertest",
+		"github.com/billet-dev/billet/internal/replay")
 	if len(importers) > 0 {
 		t.Fatalf("the template ledger is imported by production code: %v", importers)
 	}

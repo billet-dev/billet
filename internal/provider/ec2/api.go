@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awscreds"
 )
 
 // apiVersion is the EC2 query API this client speaks. Pinned, because the

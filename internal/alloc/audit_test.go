@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
 )
 
 // auditOf is every record of app's audit, in their order.

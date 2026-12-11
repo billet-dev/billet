@@ -8,7 +8,7 @@ import (
 
 	gh "github.com/actions/scaleset"
 
-	"github.com/junioryono/billet/internal/server"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // SESSION ITSELF TURNS GITHUB'S REFUSAL INTO THE SENTINEL, and that is the link

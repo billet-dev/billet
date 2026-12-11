@@ -4,8 +4,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/metrics"
-	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 // The node wire's route times report through nodeplane.RouteObserver, which the plane

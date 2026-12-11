@@ -8,14 +8,14 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostauthority"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/tokenbroker"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/tokenbroker"
 )
 
 // Broker is `billet broker`: the process that holds App keys for deployments that

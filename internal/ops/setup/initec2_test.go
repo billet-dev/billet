@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A PRICE OVERRIDE FOR AN UNDECLARED SHAPE IS A TYPO, refused rather than

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // pricedCloudAllocator is an allocator over one EC2 host whose two shapes carry

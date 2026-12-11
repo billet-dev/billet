@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 const testPassword = "hunter2-the-dump-password"

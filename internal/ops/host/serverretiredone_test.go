@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // settleRetirement carries this fixture's host to a settled `done`: the

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // bridgeTable is `ifconfig bridge100 addr` on the reference Mac with a VM on

@@ -5,7 +5,7 @@ import (
 	"os/user"
 	"strconv"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 var retireLookupUser = user.Lookup

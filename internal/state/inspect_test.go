@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // AN INSPECTION VALIDATES EVERYTHING AN OPEN VALIDATES AND MUTATES NOTHING.

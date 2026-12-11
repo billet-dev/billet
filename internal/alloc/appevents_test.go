@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/appevent"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/sealing"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/appevent"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // told is what an application's log says, in order: each event's type and data as its

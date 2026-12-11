@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/rollout"
 )
 
 // `billet rollout retry` IS A ROUTED COMMAND THAT RETURNS A HOST TO THE ROLLOUT.

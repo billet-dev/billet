@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // THE PROBE IS GROWN AS THE FLEET GROWS A JOB'S DISK: to the largest a

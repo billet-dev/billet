@@ -11,14 +11,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/edge"
-	"github.com/junioryono/billet/internal/nodeplane"
-	"github.com/junioryono/billet/internal/server"
-	"github.com/junioryono/billet/internal/sshattach"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/edge"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/server"
+	"github.com/billet-dev/billet/internal/sshattach"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A TERMINAL IN A JOB'S VM FROM A BROWSER (#533, ADR-038): who may open one is the SSH

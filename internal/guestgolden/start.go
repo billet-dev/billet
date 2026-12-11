@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/goldenspec"
 )
 
 // SpecPath is where an application's build records the declaration its golden was built

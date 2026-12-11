@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // appKeyOnce generates one RSA key for the whole package. Generating 2048 bits

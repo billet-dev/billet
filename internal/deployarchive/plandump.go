@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // supersededDumpName is the base name a recovery's copy of the PostgreSQL

@@ -23,9 +23,9 @@ import (
 
 	"github.com/golang-jwt/jwt/v4"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
 )
 
 // The header and cookie an identity-aware proxy puts its token in, and the

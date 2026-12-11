@@ -31,7 +31,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // ClockSkew is how far before its issuance a certificate becomes valid.

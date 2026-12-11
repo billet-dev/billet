@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/sealing"
 )
 
 // A RETIREMENT CARRIES THE RETIRING HOST'S SEALING KEYS WITH ITS IDENTITY DIRECTORY

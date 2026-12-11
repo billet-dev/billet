@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/junioryono/billet/internal/claimrecord"
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/claimrecord"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 func envOf(vars map[string]string) cli.Env {

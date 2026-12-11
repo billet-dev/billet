@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // Egress is what the ledger holds of a job's network: a report, none, or a row

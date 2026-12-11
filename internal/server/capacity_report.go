@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // reportCapacity keeps observation writes in ownership order under mu. Reporting

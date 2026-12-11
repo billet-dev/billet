@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // AN OPERATOR IS SHOWN WHOM A WORKSPACE IS SHARED WITH, BY GITHUB'S ID, AND WHO GRANTED AND

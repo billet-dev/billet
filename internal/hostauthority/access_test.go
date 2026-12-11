@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // THE EXCLUSION BEFORE THE FIRST IDENTITY ACCESS, PROVED WHERE A NON-ROOT TEST

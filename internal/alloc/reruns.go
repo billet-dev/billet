@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // RerunCauses is the closed list of disruptions that may lead to a re-run: each

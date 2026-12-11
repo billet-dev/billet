@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/fakeactions"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A JOB THAT OUTLIVES EVERY DEFERRED OPERATION, AND NONE OF THEM ENDS IT.

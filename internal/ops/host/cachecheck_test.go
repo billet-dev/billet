@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A STORE WITH NO LISTENER IS A CACHE NOTHING CAN REACH, and it used to be

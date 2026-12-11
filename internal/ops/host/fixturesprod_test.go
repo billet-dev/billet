@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/rollout"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // THE STATUS AND INSPECT FIXTURES (fixtures-c4b.md, F1, F2): the two reports

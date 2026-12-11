@@ -3,7 +3,7 @@ package alloc
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A PROMISE BILLET CANNOT KEEP IS THE ONE THIS CHANGES.

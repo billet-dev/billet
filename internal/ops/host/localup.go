@@ -9,21 +9,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
 
-	"github.com/junioryono/billet/internal/app"
+	"github.com/billet-dev/billet/internal/app"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostauthority"
-	"github.com/junioryono/billet/internal/initconfig"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/lifeops/launchd"
-	opsimages "github.com/junioryono/billet/internal/ops/images"
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/lifeops/launchd"
+	opsimages "github.com/billet-dev/billet/internal/ops/images"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // rollbackGrace bounds the unwinding of a failed run. It is deliberately short:

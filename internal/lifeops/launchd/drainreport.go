@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 // DrainSignal is the drain request: a process that publishes a drain report

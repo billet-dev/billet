@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeclient"
 )
 
 // A PLANE BELOW VersionClosedPullRequests IS NEVER ASKED WHICH PULL REQUESTS CLOSED (#1733): it has

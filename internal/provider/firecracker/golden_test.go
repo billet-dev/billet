@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A SNAPSHOT ALREADY VISIBLE KEEPS ITS DISK. A sync that fails after the published

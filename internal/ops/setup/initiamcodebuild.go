@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
-	"github.com/junioryono/billet/internal/awspolicy"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awspolicy"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // printCodeBuildIAM renders the least-privilege policy for one of a codebuild

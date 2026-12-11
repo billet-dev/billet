@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/github"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
 )
 
 // OpenJobRecords builds what an operator command reads one job's GitHub record

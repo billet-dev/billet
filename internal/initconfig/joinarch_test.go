@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A GENERATED TIER NAMES ITS ARCHITECTURE, so placement keeps an -arm label on

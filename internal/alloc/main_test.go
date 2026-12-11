@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // TestMain drops the PostgreSQL template ledger this binary migrated, when a run

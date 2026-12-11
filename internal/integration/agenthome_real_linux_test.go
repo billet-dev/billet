@@ -27,16 +27,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestattach"
-	"github.com/junioryono/billet/internal/peercred"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	"github.com/junioryono/billet/internal/realsandbox"
-	"github.com/junioryono/billet/internal/relay"
-	"github.com/junioryono/billet/internal/relay/mux"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestattach"
+	"github.com/billet-dev/billet/internal/peercred"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // agentHomeCompute is the compute the harness's one key is made for: #513 gives every

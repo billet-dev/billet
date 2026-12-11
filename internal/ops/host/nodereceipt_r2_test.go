@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/rollout"
 )
 
 // The second review round's receipt and registration cases: the answers'

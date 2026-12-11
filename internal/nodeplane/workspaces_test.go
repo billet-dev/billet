@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // WHAT A NODE CAN DO WITH WORKSPACES COUNTS ONLY AT THE WIRE THAT CARRIES THEIR

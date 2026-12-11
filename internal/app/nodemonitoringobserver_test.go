@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider/simulated"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider/simulated"
 )
 
 // tickCounter is an observer that counts the sampler's ticks.

@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/unitpath"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/unitpath"
 )
 
 // EVERY SHIPPED UNIT UNDER A STRICT SANDBOX DECLARES WHAT ITS COMMAND NEEDS

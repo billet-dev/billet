@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A GUARDED REMOVAL (#1039) IS TAKEN ONLY BY A RUNNING WORKSPACE WITH NOTHING ELSE ASKED,

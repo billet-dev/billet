@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/appevent"
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/appevent"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // AN APPLICATION'S BROWSER CONTEXTS (#1023): its saved browser state, each save a

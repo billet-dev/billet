@@ -5,9 +5,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/browserctl"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/browserctl"
 )
 
 // edgeKeepAlives is where the API sets, reads and clears a context's keep-alive (#1032):

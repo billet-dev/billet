@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestbrowser"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // probeOf is a probe of launch's session.

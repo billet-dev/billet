@@ -18,12 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deploymentid"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	"github.com/junioryono/billet/internal/provider/simulated"
-	jobusage "github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/provider/simulated"
+	jobusage "github.com/billet-dev/billet/internal/usage"
 )
 
 // stagedCgroupHost is a cgroup-v2 hierarchy staged under a temp dir and the

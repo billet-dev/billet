@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // resultCanceled is GitHub's result for a job cancelled, as its completions

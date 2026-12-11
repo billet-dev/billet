@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // StorageUnmarkedComment names the guard's rule that drops a guest's unmarked

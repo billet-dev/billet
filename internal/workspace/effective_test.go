@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A GOLDEN THAT CARRIES A CODING AGENT ADDS ITS HOSTS TO ITS WORKSPACES' EGRESS (#1230), once

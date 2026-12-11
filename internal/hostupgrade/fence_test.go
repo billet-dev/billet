@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // fencingHost is a fakeHost whose fence is the real one.

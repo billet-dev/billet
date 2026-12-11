@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awsquota"
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsquota"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // creds is a static identity, so a signature is produced and the fake can see

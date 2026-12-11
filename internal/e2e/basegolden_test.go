@@ -8,13 +8,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestagentstate"
-	"github.com/junioryono/billet/internal/guestsetup"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/guestsetup"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // publishBase builds the deployment's base golden of workspaceImage and waits until it is

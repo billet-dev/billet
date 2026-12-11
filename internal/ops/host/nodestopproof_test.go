@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/nodeending"
 )
 
 // provedNodeEndings proves every stop and admits every start: TestMain's

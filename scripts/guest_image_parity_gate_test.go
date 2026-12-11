@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/internal/runnerimages"
 )
 
 // TestTheParityGateNamesWhatIsMissing drives the gate's comparison directly.

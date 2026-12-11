@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A GOLDEN RECORDS THE DEFAULT NETWORK ITS BUILD NAMED (#1013), which reads back as it was

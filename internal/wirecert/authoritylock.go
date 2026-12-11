@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // authorityLockFile is the lock's name inside the state directory.

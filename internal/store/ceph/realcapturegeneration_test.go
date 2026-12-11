@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // A CAPTURE'S GENERATION ON A REAL CLUSTER (#1267), through the client billet runs:

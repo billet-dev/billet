@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // registryMirrorsCALimit bounds the authority a node reads: it travels whole in

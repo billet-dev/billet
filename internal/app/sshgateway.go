@@ -16,16 +16,16 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/durablefile"
-	billetgithub "github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeplane"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/server"
-	"github.com/junioryono/billet/internal/sshattach"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
+	billetgithub "github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/server"
+	"github.com/billet-dev/billet/internal/sshattach"
 )
 
 // The SSH gateway (#744, ADR-038): the user who triggered a job on a tier that sets

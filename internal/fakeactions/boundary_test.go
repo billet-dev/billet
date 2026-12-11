@@ -3,11 +3,11 @@ package fakeactions
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/importcheck"
+	"github.com/billet-dev/billet/internal/importcheck"
 )
 
 // importPath is this package, as an importer would spell it.
-const importPath = "github.com/junioryono/billet/internal/fakeactions"
+const importPath = "github.com/billet-dev/billet/internal/fakeactions"
 
 // NOTHING OUTSIDE A TEST IMPORTS THIS PACKAGE.
 //
@@ -24,7 +24,7 @@ func TestNothingOutsideATestImportsThisPackage(t *testing.T) {
 	t.Parallel()
 
 	importers := importcheck.ProductionImporters(t, importPath,
-		"github.com/junioryono/billet/internal/replay")
+		"github.com/billet-dev/billet/internal/replay")
 	if len(importers) > 0 {
 		t.Fatalf("the fake Actions service is imported by production code: %v", importers)
 	}

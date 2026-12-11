@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // A RUNNING NODE WITHOUT A RECORD IS JUDGED BY WHAT ITS UNIT POSITIVELY SAYS

@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alerts"
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alerts"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // alertRecord answers GitHub's record of a run and its jobs from fields, counting

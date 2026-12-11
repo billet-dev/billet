@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // ErrForeignLedger means these rows belong to a different deployment than the

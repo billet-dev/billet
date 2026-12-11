@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alerts"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alerts"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // WHAT AN ALERT RULE NAMING A BRANCH OR A STEP READS FROM GITHUB.COM, read through

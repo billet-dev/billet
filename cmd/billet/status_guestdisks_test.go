@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // STATUS NAMES EACH HOST REFUSED UNTRUSTED WORK FOR ITS GUEST-DISKS RULES, WITH WHAT TO DO, AND EACH

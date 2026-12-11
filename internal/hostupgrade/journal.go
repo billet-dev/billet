@@ -24,7 +24,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // Step is how far one upgrade has got.

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/rollout"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // `rollout registration` (fixtures-c4b.md, section B): the controller's half

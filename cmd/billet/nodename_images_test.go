@@ -5,12 +5,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/ops/fleetops"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 
-	"github.com/junioryono/billet/internal/ops/images"
+	"github.com/billet-dev/billet/internal/ops/images"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 func TestCompatibilitySelectionUsesTheCertificateDerivedNodeName(t *testing.T) {

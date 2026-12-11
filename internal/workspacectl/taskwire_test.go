@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/schedule"
 )
 
 // A WORKSPACE WITH A TASK IS CREATED WITH IT AND PLACED ONLY WHERE ITS FIRST LAUNCH CAN CARRY IT

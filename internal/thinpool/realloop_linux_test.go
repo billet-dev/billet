@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/loopdev"
 )
 
 // A REAL LOOP ATTACHED IN A MOUNT NAMESPACE THAT HAS ENDED IS FOUND BY ITS BACKING DEVICE

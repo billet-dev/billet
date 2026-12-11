@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/goldenspec"
 )
 
 // A DIAGNOSED FAILURE NAMES THE STEP IT FAILED AT, NOT ITS DIAGNOSIS'S (#1866's follow-up): a

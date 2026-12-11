@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/psi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/psi"
 )
 
 // hostMeminfoPath is the kernel's memory accounting, which MemAvailable is read

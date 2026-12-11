@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/hostauthority"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // repairFixture is the endpoint fixture holding the skew #168 describes: an R

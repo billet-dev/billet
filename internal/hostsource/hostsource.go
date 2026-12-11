@@ -22,8 +22,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/releaseproof"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/releaseproof"
 )
 
 // ErrNoStock means the source said it has no host of that shape where it was asked.

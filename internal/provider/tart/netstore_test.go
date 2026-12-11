@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // AN ENTRY THAT CANNOT BE READ AS A VM, OR A STORE PAST THE BOUND, IS

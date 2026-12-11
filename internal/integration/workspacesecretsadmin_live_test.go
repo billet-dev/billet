@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/github"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
 )
 
 // WHAT PROVES SOMEONE AN ADMIN OF A SCOPE, THROUGH THE WORKSPACES APP'S OWN

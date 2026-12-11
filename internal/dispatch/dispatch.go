@@ -13,7 +13,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/junioryono/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/lease"
 )
 
 // Runner turns an assigned lease into running compute, and tears it down again.

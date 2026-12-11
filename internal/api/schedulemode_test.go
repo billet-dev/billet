@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/schedule"
 )
 
 // A SCHEDULE IS CREATED IN AUTO WHERE NO MODE IS NAMED, AND NEVER SAVED IN THE DEFAULT AGAIN (#1321):

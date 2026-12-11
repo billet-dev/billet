@@ -15,8 +15,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guestclone"
 )
 
 // buildPermissions is what a golden build's token is asked for (#518): the repository's

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/github"
+	"github.com/billet-dev/billet/internal/github"
 )
 
 // WHAT GITHUB ANSWERS BILLET'S OWN OPEN OF A SCHEDULED RUN'S PULL REQUEST, MEASURED (#1321,

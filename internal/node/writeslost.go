@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/provider"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/provider"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // errWritesLost is a publication refused because writes to its volume never

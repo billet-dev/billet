@@ -16,9 +16,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // vmService is the executable Virtualization.framework runs each VM in: an XPC

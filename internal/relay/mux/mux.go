@@ -31,7 +31,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/relay"
 )
 
 // The frame types. A frame is a nine-byte header (its type, its stream's id and its

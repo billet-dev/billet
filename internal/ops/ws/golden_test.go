@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A PERSON'S REQUESTS ARE PRINTED WITH EVERY WORD THEY OR THE CONTROL PLANE WROTE QUOTED OR PLAIN

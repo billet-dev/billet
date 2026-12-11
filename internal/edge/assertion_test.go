@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/oidc"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/oidc"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // The header and cookie the proxy in these tests puts its token in: Cloudflare

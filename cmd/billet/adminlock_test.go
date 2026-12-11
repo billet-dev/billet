@@ -7,14 +7,14 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/junioryono/billet/internal/ops/host"
+	"github.com/billet-dev/billet/internal/ops/host"
 
-	"github.com/junioryono/billet/internal/ops/fleetops"
-	opsworkspaces "github.com/junioryono/billet/internal/ops/workspaces"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
+	opsworkspaces "github.com/billet-dev/billet/internal/ops/workspaces"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // writeAdminConfig is writeCAConfig with a REAL App private key, which cmdCheck

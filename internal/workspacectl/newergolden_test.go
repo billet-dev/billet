@@ -3,7 +3,7 @@ package workspacectl
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A WORKSPACE RESTORED FROM AN OLDER GOLDEN IS TOLD OF ITS REPOSITORY'S NEWEST (#1588), and one

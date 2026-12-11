@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/junioryono/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/loopdev"
 )
 
 // A cgroup's io.stat charges a write once at every block device it passes through:

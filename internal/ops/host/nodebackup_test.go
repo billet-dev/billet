@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/archivestore"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deployarchive"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/archivestore"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 const testFSID = "56ce464e-972e-11f1-8000-7cc255e29d6d"

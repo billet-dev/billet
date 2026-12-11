@@ -8,10 +8,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/awsefs"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/efshome"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/awsefs"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/efshome"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // BILLET'S OWN CHECK ACCESS POINT (#1184): an empty 0700 directory at efshome.CheckRoot,

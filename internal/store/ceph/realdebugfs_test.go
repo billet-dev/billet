@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // realExt4 makes an ext4 filesystem image of dir with the host's mkfs.ext4, or

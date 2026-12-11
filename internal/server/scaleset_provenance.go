@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // scaleSetKey identifies one scale set within a target: its runner group plus

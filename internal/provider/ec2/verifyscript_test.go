@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestassets"
-	"github.com/junioryono/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/internal/guestassets"
+	"github.com/billet-dev/billet/internal/runnerimages"
 )
 
 // verifyProbeNonce is a well-formed nonce for a script under test.

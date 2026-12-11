@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // THE GUEST CONTRACT IS WRITTEN IN TWO PLACES AND NOTHING ELSE CHECKS THEY

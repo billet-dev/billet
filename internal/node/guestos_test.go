@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE BACKEND IS TOLD WHAT THE LEASE BOOTS, from the lease: the EC2 boot script is a

@@ -17,16 +17,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/endpoint"
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/rollout"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/endpoint"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // THE REQUEST (`--input -`): the input ingested whole, then under the

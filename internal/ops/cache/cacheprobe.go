@@ -3,7 +3,7 @@ package cache
 import (
 	"net/http"
 
-	"github.com/junioryono/billet/internal/awss3"
+	"github.com/billet-dev/billet/internal/awss3"
 )
 
 // ProbeVerdict is what `billet check` should say about the ebs-s3 bucket

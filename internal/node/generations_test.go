@@ -3,8 +3,8 @@ package node
 import (
 	"io"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // fakeGenerationSealers makes a sealer that seals nothing, for a test of what the node asks

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/jobtrace"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/jobtrace"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // exportReadLimit bounds one export's read of the history, as the reports'

@@ -34,9 +34,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awsjson"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsjson"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 const (

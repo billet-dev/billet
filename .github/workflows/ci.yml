@@ -324,7 +324,7 @@ jobs:
         # so a rename never drops it from both jobs.
         run: |
           set -o pipefail
-          replay=github.com/junioryono/billet/internal/replay
+          replay=github.com/billet-dev/billet/internal/replay
           all=$(go list ./...)
           # NOT grep -q, which can leave printf a SIGPIPE that pipefail would read as a miss.
           if ! printf '%s\n' "$all" | grep -Fx "$replay" >/dev/null; then
@@ -334,7 +334,7 @@ jobs:
           pkgs=$(printf '%s\n' "$all" | grep -Fvx "$replay")
           # THE SHARD'S PACKAGES, each named once; rest is every package no other
           # shard names, so a new package is tested there rather than nowhere.
-          b=github.com/junioryono/billet
+          b=github.com/billet-dev/billet
           state="$b/internal/state"
           opshost="$b/internal/ops/host"
           allocE2E="$b/internal/alloc $b/internal/e2e"
@@ -396,7 +396,7 @@ jobs:
                    | [.Elapsed, .Package, .Test] | @tsv' test-output.json \
               | sort -rn \
               | head -25 \
-              | awk -F'\t' '{ sub("github.com/junioryono/billet/", "", $2); printf "%8.2fs  %s  %s\n", $1, $2, $3 }'
+              | awk -F'\t' '{ sub("github.com/billet-dev/billet/", "", $2); printf "%8.2fs  %s  %s\n", $1, $2, $3 }'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

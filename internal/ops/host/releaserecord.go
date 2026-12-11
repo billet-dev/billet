@@ -13,10 +13,10 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/provenance"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/releasesource"
 )
 
 // readBounded reads a regular file, refusing one larger than the caller expects.

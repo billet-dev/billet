@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // useEndpointReceipt points this process's receipt at a directory the test

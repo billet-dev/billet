@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // newerWorkspaces is the backend with a reader of its repositories' newer goldens, which

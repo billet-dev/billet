@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/store/blockfs"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/store/blockfs"
 )
 
 // TestRealSelfAttach proves the self-attaching store on a real EC2 instance, as root,

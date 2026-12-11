@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A WORKSPACE'S ANSWER NAMES ITS PREVIEWS' URLS AS THE EDGE SERVES THEM (ADR-040, #519): the

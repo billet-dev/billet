@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestassets"
-	"github.com/junioryono/billet/internal/runnerrelease"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/guestassets"
+	"github.com/billet-dev/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // AMIContract is what a runner AMI must satisfy for this billet to use it, and

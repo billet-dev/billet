@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/nodeclient"
 )
 
 // noAnswerMarked is the node's view of nodeclient's mark on a silent ask.

@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/sealing"
-	"github.com/junioryono/billet/internal/workspacectl"
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/workspacectl"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // openSecretsBound bounds opening one workspace's set: every value under its scope's

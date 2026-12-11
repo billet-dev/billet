@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // ErrNotApproved means the control plane has the request and nobody has decided

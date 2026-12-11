@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	storecontract "github.com/junioryono/billet/internal/store"
-	"github.com/junioryono/billet/internal/store/blockfs"
+	"github.com/billet-dev/billet/internal/config"
+	storecontract "github.com/billet-dev/billet/internal/store"
+	"github.com/billet-dev/billet/internal/store/blockfs"
 )
 
 // Host is the EC2 instance a self-attaching store runs on, read from its own instance

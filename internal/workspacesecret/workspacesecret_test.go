@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 func TestAnEnvironmentNameIsRefusedOnlyWhenNoWorkspaceCouldNeedIt(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	webapp "github.com/junioryono/billet/app"
-	"github.com/junioryono/billet/internal/api"
+	webapp "github.com/billet-dev/billet/app"
+	"github.com/billet-dev/billet/internal/api"
 )
 
 // THE APP (#519) is served at the edge's origin behind sign-in: its page at each of its client

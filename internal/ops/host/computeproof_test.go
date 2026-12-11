@@ -6,13 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // barrierHost registers a host in the ledger and returns its allocator, so a

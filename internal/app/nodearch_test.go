@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A NODE REPORTS WHAT ITS PROVIDER LAUNCHES: the host's own for one that runs work

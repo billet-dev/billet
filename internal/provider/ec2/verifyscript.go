@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/guestassets"
-	"github.com/junioryono/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/internal/guestassets"
+	"github.com/billet-dev/billet/internal/runnerimages"
 )
 
 // The report's frame.

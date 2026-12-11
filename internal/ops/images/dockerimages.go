@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/containerimage"
-	"github.com/junioryono/billet/internal/imagesource"
-	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/containerimage"
+	"github.com/billet-dev/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
 )
 
 // defaultDockerKeep is how many images of each name a Docker node's refresh leaves: the

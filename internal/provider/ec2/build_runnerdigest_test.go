@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/runnerrelease"
 )
 
 // THE RUNNER IS CHECKED BEFORE IT IS UNPACKED, and the check is run, not read.

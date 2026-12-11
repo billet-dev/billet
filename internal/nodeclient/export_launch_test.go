@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // ExecutePolledForTest runs one command across the shutdown boundary with the

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guesthold"
 )
 
 // A TRANSCRIPT KEEPS ITS LAST MaxTranscript BYTES, and says where earlier ones were let go: what

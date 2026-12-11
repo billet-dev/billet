@@ -28,7 +28,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // errNoCredentials is what every source reports when it has nothing, so a caller

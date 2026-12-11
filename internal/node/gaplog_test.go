@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // A JOB'S GAPS ARE IN THE NODE'S LOG BY CAUSE, beside its lease, and a series

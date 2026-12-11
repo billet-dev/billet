@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awspolicy"
+	"github.com/billet-dev/billet/internal/awspolicy"
 )
 
 // `billet ami` DISPATCHES TO THE SUBCOMMAND THAT WAS TYPED.

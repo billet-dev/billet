@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cloudenergy"
-	"github.com/junioryono/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cloudenergy"
+	"github.com/billet-dev/billet/internal/jobrecord"
 )
 
 // ONLY A BOUGHT SHAPE THAT NO HOST MEASURED IS ESTIMATED, through the ledger: a

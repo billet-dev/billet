@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/egress"
 )
 
 // egressKernel stands in for nft under a real egress.Host, and calls onScript with each

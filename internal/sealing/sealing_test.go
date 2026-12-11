@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/sealing"
 )
 
 const deployment = "0123456789abcdef0123456789abcdef"

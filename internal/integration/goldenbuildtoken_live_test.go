@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/goldenspec"
 )
 
 // A GOLDEN BUILD'S TOKEN AND ITS READ OF A REPOSITORY'S DECLARATION, AGAINST GITHUB ITSELF

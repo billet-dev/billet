@@ -3,7 +3,7 @@ package mcp
 import (
 	"net/http"
 
-	"github.com/junioryono/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api"
 )
 
 // recoverArgs are recover_workspace's arguments: its acknowledgement is the API's

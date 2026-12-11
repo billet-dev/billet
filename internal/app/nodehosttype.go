@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hosttype"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hosttype"
 )
 
 // ProbedHostType is the probed nested EC2 type a Firecracker node's host is, as read

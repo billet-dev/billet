@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 // THE EBS-S3 STORE IS THE HOLDER the pass asserts, or the pass holds nothing on a real node.

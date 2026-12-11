@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // sessionReopenFirst and sessionReopenMax pace recoverSession. Vars so a test can

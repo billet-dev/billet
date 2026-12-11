@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // The bounds of following the runner's log: the bytes one poll reads, the longest

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestagentstate"
 )
 
 // HOW AN AGENT ENDED IS TOLD FROM ITS END ALONE (#1391): status 0 is its own choice (Claude

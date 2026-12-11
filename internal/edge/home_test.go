@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	webapp "github.com/junioryono/billet/app"
-	"github.com/junioryono/billet/internal/webauth"
+	webapp "github.com/billet-dev/billet/app"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // navigate marks a request as a browser's top-level navigation, as its fetch metadata does.

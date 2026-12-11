@@ -123,7 +123,7 @@ func moduleRoot(t *testing.T) string {
 	}
 
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil || !strings.HasPrefix(string(mod), "module github.com/junioryono/billet\n") {
+	if err != nil || !strings.HasPrefix(string(mod), "module github.com/billet-dev/billet\n") {
 		t.Fatalf("%s is not billet's module's root: %v", root, err)
 	}
 

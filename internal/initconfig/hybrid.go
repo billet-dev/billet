@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE HYBRID SHAPE, GENERATED AS ONE UNIT. The README leads with it -- a small

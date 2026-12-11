@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/replay"
+	"github.com/billet-dev/billet/internal/replay"
 )
 
 // THE EXPORTER IS EXECUTED, NOT PATTERN-MATCHED. It is the one way a real

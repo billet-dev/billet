@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeclient"
 )
 
 // A HANDOVER KEEPS WHAT IS KNOWN OF ITS JOBS, ONCE, AND ONLY ONCE IT HAS

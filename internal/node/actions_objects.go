@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // THE ACTIONS CACHE ON A STORE THAT KEEPS WHOLE OBJECTS (ADR-024). The three calls,

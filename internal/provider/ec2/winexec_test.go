@@ -17,8 +17,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/scripts"
 )
 
 // windowsStubs shadows what only Windows has, so a rendered script's own logic runs on

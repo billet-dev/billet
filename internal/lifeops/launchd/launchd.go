@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 // DefaultTimeout bounds one launchctl call. It is not a bound on a STOP: the

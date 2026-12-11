@@ -3,10 +3,10 @@ package node
 import (
 	"time"
 
-	"github.com/junioryono/billet/internal/lease"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // interruption is a workspace compute's instance its provider asked to stop, and when it last did.

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/fakeactions"
 )
 
 // owner is the session owner every replayed control plane names itself as.

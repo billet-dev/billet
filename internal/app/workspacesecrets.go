@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/sealing"
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // Workspace secrets (#1008) seal through internal/sealing (#1024): a value under its
