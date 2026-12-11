@@ -70,7 +70,7 @@ Between 08:30 and 09:00 UTC every CI job that reached the internet beyond GitHub
   - The node moved under 1 Mbit/s each way meanwhile, by its interface's counters.
   - These are floors: the measuring machine was on Wi-Fi.
   - They do not match the 60 up and 190 down the owner's wired gaming PC measured on 2026-12-07. They sit below the 500/500 the record gives this line on 2026-10-15, as floors can. Wi-Fi cannot explain the gap, since the PC is wired and the machine on Wi-Fi measured more. What can is not known: the PC's test server, the node and others sharing the line during it (on 12-07 the node sat at its 100 down and 40 up), or the PC's own link. A test on the PC at a quiet hour, against the same service, would tell.
-  - What changed: the ceilings go up in two steps, since the owner plays on this line. From the converge of 2026-12-11 they are 250 down and 200 up, from 100 and 40. They go to about 85% of what was measured, 340 down and 320 up, only if 48 hours after it show no new cuts and the owner reports no lag.
+  - What changed: the ceilings go up in two steps, since the owner plays on this line. The first is 250 down and 200 up, from 100 and 40, in the deployment's inventory once the owner confirms it. The second, to about 85% of what was measured (340 down and 320 up), comes only if 48 hours on the first show no new cuts and the owner reports no lag.
 
 ## What was not done, and what the operator can still do
 
