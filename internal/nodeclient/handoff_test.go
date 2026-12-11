@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeclient"
 )
 
 // A NODE SET TO HAND OVER STOPS AT ONCE AND LEAVES ITS COMPUTE RUNNING (#374).

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A WORKSPACE'S CHECKOUT SAYS WHAT BECAME OF ITS CLONE (#1150), so a wait for one is not

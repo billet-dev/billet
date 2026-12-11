@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awssig"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/provider/ec2"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // decommissionConfig writes a minimal ec2-node config pointed at `endpoint`, with a

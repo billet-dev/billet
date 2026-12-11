@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A CONTROLLER THAT REPLACED ANOTHER KNOWS NOTHING OF WHO HOLDS WHAT (#685), so a

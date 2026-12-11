@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // heartbeatLoop renews this listener's leases until the context ends.

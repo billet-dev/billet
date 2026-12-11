@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // stepDestinationsShown is how many of a step's destinations a report names by

@@ -26,11 +26,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/webauth"
-	"github.com/junioryono/billet/internal/websocket"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // fakeEdge is the control plane's edge as the command reaches it: its

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // KeptSet is the scale set kept assignments are keyed by: its target's GitHub path and

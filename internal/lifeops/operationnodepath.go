@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/junioryono/billet/deploy"
+	"github.com/billet-dev/billet/deploy"
 )
 
 // AdmitRetainedUnitPaths rereads the complete loaded property set at stopped

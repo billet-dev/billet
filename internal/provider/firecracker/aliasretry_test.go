@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // THE ALIAS SPELLING MUST MATCH THE STORE'S, and it cannot be imported.

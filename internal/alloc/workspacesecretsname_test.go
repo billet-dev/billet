@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // A REPOSITORY'S SECRET NAMES ITS REPOSITORY AS GITHUB WRITES IT, or is not declared:

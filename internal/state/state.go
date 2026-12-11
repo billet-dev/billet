@@ -52,7 +52,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // ErrConflict is returned when a compare-and-swap loses. Callers should re-read

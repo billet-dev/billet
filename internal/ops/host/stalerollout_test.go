@@ -3,9 +3,9 @@ package host
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/rollout"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // ledgerWithForwardRollout is ledgerWithRollout with the ordinary policy: the

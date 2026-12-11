@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/joinconsole"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/joinconsole"
 )
 
 // testJoinRelease is the release the join's fakes say this billet is.

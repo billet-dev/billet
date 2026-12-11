@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // THE DIRECTORIES COME BEFORE EVERY STEP THAT USES THEM (#181): the lifecycle

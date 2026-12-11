@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/goldenspec"
 )
 
 // A BUILD'S DENY LIST IS ONE ITS NODE CAN REFUSE (#1454): masked IPv4 networks, each spelled as

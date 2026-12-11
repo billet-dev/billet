@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // GenerationsDir is where a node whose state directory is stateDir keeps its suspended workspaces'

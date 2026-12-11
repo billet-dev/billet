@@ -18,9 +18,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // shareFixture is a config whose github block holds an App for acme/widgets,

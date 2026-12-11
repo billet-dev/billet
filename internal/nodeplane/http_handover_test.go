@@ -3,9 +3,9 @@ package nodeplane_test
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeclient"
-	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 // OVER THE REAL WIRE, A REGISTRATION TAKES OVER ONLY WHAT IT REPORTS HOLDING

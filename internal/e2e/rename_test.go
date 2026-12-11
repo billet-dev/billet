@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/fakeactions"
-	"github.com/junioryono/billet/internal/nodeclient"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/provider/simulated"
-	"github.com/junioryono/billet/internal/workspace"
-	"github.com/junioryono/billet/internal/workspacectl"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/simulated"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // renamedHost is the name the stack's host registers under after it ran as s.node.

@@ -17,8 +17,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // THE BARRIER'S PROOF. proveUnique answers whether the marker at path is a regular file

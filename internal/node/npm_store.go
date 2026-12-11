@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/durablefile"
 )
 
 const (

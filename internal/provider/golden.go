@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Workload is what a Spec asks a backend to run.

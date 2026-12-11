@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // oneSmallHost is a host with room for one 4 vCPU job under a ceiling that advertises

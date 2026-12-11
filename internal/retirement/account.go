@@ -12,7 +12,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // ServiceAccount is the account the host's services run as, as a privileged

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/guestsetup"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestsetup"
 )
 
 // setupGuest is a workspace's guest as its setup sees it: its clone's commit, its

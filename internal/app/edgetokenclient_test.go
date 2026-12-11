@@ -3,8 +3,8 @@ package app
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A TOKEN'S CLIENT REACHES THE EDGE AS THE LEDGER HOLDS IT (#1623): the edge decides whether a

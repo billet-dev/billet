@@ -9,8 +9,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // A STANDBY RECORDS ITSELF BEFORE IT WAITS, AND ITS CLAIM ONCE PROMOTED: becomeController's

@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/guestbrowser"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // theSession is a browser session's id, which its namespace is named for too.

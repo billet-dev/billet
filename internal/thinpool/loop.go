@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/loopdev"
 )
 
 // A DIRECT-I/O LOOP OVER A VOLUME (#1498). Firecracker opens a job's root without O_DIRECT,

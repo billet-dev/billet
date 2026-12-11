@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // A SUSPENSION ON A REAL CLUSTER (#514): a root disk cloned from a golden, mapped and written

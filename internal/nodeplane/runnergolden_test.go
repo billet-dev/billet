@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // launchedCommand launches a lease of tier on a plane with opts, to node n1 registered with provider

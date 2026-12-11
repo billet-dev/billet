@@ -22,10 +22,10 @@ import (
 
 	gh "github.com/actions/scaleset"
 
-	"github.com/junioryono/billet/internal/dispatch"
-	billetgithub "github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/server"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/dispatch"
+	billetgithub "github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/server"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // clientVersion is reported to GitHub as part of the client's system info, so a

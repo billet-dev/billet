@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // `billet ws agent task` GIVES ITS TASK WHOLE AND SAYS WHAT BECAME OF ITS START (#1623): the

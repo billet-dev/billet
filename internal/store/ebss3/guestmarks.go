@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
 )
 
 // GuestVolumesDir is where a self-attaching store marks each cache volume it attaches to

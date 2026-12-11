@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // A BILLET IMAGE KEEPS GITHUB'S MODES, WHICH NO ACCOUNT BUT ROOT'S CHROME MAY RUN UNDER.

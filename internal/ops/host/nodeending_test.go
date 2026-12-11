@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/nodeending"
 )
 
 // endingFixture is a node-only host: its configuration, its state directory

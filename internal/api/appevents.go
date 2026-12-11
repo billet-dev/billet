@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // AN APPLICATION'S EVENTS (#1028): what happened to its browser sessions and contexts, as a

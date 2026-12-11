@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Helpers this package's tests share with cmd/billet's, copied rather than

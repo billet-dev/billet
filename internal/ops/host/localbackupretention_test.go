@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/archivestore"
-	"github.com/junioryono/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/archivestore"
+	"github.com/billet-dev/billet/internal/deployarchive"
 )
 
 // useBackupDir stands a fresh directory in for the packaged backup directory.

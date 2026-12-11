@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/provider/ec2"
 )
 
 // Helpers this package's tests share with cmd/billet's, copied rather than

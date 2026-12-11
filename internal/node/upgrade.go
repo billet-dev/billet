@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // Upgrader starts the transactional updater that replaces this node's billet.

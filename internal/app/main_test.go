@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/junioryono/billet/internal/hosttype"
+	"github.com/billet-dev/billet/internal/hosttype"
 )
 
 // TestMain pins what this host says it is to a host off EC2, so a test that reaches a

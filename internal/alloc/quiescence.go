@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // Outstanding is one lease standing between a deployment and quiescence.

@@ -16,12 +16,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/endpoint"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/endpoint"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // What the endpoint commands share: the configuration as ONE OBSERVATION

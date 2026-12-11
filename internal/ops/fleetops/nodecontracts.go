@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/claimrecord"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodecontracts"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/claimrecord"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodecontracts"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // cmdNodesContracts says what the ledger records of every host's guest contract (#1710), and with

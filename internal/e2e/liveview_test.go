@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	sessions "github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestbrowser"
-	"github.com/junioryono/billet/internal/provider/simulated"
-	"github.com/junioryono/billet/internal/webauth"
-	"github.com/junioryono/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	sessions "github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/provider/simulated"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/websocket"
 )
 
 // viewEngine is a session's engine's input port as the test plays it: it sends a viewer

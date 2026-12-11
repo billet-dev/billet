@@ -20,8 +20,8 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // maxBody bounds a request's body: a tool call names a workspace and a few words.

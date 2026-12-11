@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/app"
+	"github.com/billet-dev/billet/internal/app"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // teardownTargets decides which scale sets `billet teardown` acts on, and says

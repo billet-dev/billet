@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A stream is one connection a node below VersionRelayChannel dials back on command, so a terminal

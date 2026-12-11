@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // THE OAUTH CALLBACK BROKER (ADR-040). An application in a workspace signs its person in

@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provenance"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	"github.com/junioryono/billet/internal/releasesource"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // recordFixture is a manifest, an archive it names, and a binary.

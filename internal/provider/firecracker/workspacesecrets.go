@@ -7,8 +7,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestsecrets"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A running workspace's secrets reach its guest here; this fails the build if it stops.

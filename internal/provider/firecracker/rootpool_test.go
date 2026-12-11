@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/lease"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A GUEST WHOSE ROOT DISK IS MARKED IS NAMED, WITH THE ROOT-POOL-FULL REASON; ONE

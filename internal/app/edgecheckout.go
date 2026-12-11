@@ -5,11 +5,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/guestcheckout"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeplane"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // checkoutReader asks a running workspace's guest, over its node's relay channel, what its

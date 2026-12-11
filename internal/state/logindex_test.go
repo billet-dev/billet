@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/joblog"
+	"github.com/billet-dev/billet/internal/joblog"
 )
 
 var logDay = time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)

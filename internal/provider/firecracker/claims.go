@@ -14,8 +14,8 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guesthold"
 )
 
 // A microVM needs things that are scarce on a host rather than derivable from its

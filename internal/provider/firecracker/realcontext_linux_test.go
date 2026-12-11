@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/guestbrowser"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // A SIGN-IN SAVED BY ONE BROWSER SESSION IS PRESENT IN THE NEXT, ON ANOTHER FORK (#1023).

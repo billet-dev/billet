@@ -15,9 +15,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // A suspended workspace's generation on its node (#514): under the node's generations

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // imageWithRoot answers DescribeImages with an image whose root declares a size,

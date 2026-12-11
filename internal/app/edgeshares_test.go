@@ -13,13 +13,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/edge"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/webauth"
-	"github.com/junioryono/billet/internal/workspace"
-	"github.com/junioryono/billet/internal/workspacectl"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/edge"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // hubotGrant is GitHub user 2002's session grant, which sees acme.

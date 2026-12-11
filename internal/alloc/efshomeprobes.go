@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // EFSHomeProbe is a node's last answer to whether its tunnel reaches the EFS homes

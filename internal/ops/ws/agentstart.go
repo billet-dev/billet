@@ -10,8 +10,8 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // `billet ws agent start` (#1462): its workspace's owner, or a collaborator, starts its coding

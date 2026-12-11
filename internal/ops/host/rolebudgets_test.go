@@ -10,8 +10,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 // THE ROLE'S OUTER BOUNDS MIRROR THE COMMANDS' PHASES. The host role wraps

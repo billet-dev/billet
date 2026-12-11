@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // hostProcessStart reads a pid's start time from the real /proc.

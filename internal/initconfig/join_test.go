@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A JOINED NODE CARRIES THE CEILING IT WAS MEASURED TO HAVE. The failure this

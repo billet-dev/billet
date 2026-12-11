@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // THE NPM CACHE'S OUTCOME IS KEPT ONLY FROM A WIRE THAT CARRIES IT

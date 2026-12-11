@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // UtilizationBucket is the default width Utilization averages over.

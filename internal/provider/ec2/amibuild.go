@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/scripts"
 )
 
 // Where the payload puts the build on the builder. build-ami.sh finds the tree at

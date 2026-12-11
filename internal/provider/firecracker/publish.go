@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // What a capture asks the VMM to write, inside its chroot.

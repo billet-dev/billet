@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // billetServiceUnits are the units needrestart could restart.

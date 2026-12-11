@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // cachePolicySource is the ledger's kill switch: every block, and one lookup asked of

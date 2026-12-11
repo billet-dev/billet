@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // THE TWO CODES ARE ASKED OF S3, BECAUSE NOTHING ELSE CAN ANSWER THEM.

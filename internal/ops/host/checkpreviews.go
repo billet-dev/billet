@@ -10,9 +10,9 @@ import (
 
 	"golang.org/x/net/publicsuffix"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // reportEdgePreviews says what a workspace's previews are served with (ADR-040): whether

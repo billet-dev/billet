@@ -21,8 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/oidc"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/oidc"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A WORKSPACE'S PREVIEWS (ADR-040). Each preview port of each workspace is an origin of

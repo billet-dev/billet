@@ -3,8 +3,8 @@ package app
 import (
 	"sync/atomic"
 
-	"github.com/junioryono/billet/internal/edge"
-	"github.com/junioryono/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/edge"
+	"github.com/billet-dev/billet/internal/metrics"
 )
 
 // The edge tells its breaches of the preview contract through edge.PreviewObserver, and

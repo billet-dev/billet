@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/scripts"
 )
 
 // EVERY REGION THE EC2 IMAGE IS CUT FROM IS STILL MARKED, and holds what it is cut for,

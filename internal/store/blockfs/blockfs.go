@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // MaxDiagnostic bounds how much of another program's output reaches a terminal or a log.

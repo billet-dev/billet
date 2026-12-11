@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // maxChartWindows is the most windows a chart is drawn from. A series with no

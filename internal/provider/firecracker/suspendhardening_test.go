@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestcheckout"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A SUSPENSION WHOSE GUEST'S SERVICE WAS NEVER REACHED IS UNDONE IN ONE ASK (#1687): its barrier was

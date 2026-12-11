@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A SHOW SAYS WHAT A WORKSPACE'S AGENT IS DOING AS ITS GUEST'S WORD, says why it is unknown

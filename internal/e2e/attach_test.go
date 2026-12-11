@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestattach"
-	"github.com/junioryono/billet/internal/ops/ws"
-	"github.com/junioryono/billet/internal/relay"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestattach"
+	"github.com/billet-dev/billet/internal/ops/ws"
+	"github.com/billet-dev/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // THE OWNER'S `billet ws attach` REACHES THEIR WORKSPACE'S TERMINAL THROUGH THE EDGE AND

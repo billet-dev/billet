@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // repairStandinEnv makes the test binary the witness's node: it publishes a

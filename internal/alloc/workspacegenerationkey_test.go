@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/sealing"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A DESTROYED WORKSPACE'S GENERATIONS NEVER OPEN AGAIN (#514): its generation key is

@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // A JOB'S ROOT IS DISCARDED WITHOUT WRITING BACK WHAT THE HOST CACHES FOR IT (#1554), through

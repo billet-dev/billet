@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A JOINED HOST STILL IMPORTING THE IMAGE ITS WORK BOOTS IS COMING, NOT SERVING (#1544): a

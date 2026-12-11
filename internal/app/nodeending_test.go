@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeending"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // readEndings reads the node's ending record, failing the test on any error.

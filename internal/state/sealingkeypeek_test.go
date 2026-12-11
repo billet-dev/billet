@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // unregisteredKey is an id a data key names and the registry does not.

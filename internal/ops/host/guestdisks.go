@@ -10,10 +10,10 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 // guestDisksHost is where the guest-disks check reads this host: its rule files, its

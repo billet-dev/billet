@@ -14,14 +14,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/server"
-	"github.com/junioryono/billet/internal/wirecert"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/server"
+	"github.com/billet-dev/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // JITSource mints runner registrations. Held by the control plane alone.

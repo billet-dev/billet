@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // fakeSystemdRun records the real dispatch argv and executes its command in a

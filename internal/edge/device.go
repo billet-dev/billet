@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // The device authorization grant (RFC 8628), for billet's command line alone:

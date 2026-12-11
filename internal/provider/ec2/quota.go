@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/awsquota"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/awsquota"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 const (

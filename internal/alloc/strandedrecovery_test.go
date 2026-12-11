@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // recoveryLedger is an allocator at a clock the test holds, whose tier billet-4vcpu

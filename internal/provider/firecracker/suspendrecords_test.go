@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 const theSuspension = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"

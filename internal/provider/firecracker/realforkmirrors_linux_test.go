@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // A RUNNER'S FORK REACHES ITS NODE'S REGISTRY MIRRORS, AND NO MORE OF THE HOST (#939, ADR-060's

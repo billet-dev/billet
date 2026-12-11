@@ -27,7 +27,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentauth"
 )
 
 // HomesRoot is the directory every owner's home is under, on the file system.

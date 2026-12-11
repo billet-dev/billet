@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/guestsecrets"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // Renewal reaches a running workspace's token here; this fails the build if it stops.

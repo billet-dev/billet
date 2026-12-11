@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A GOLDEN'S REVISION IS RECORDED OVER COULD-NOT-TELL ALONE, AND NEVER CHANGED (#1321): what its

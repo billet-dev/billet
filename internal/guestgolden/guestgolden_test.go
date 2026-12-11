@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guesthold"
 )
 
 const (

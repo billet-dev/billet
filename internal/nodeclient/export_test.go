@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // The record writer's two seams, for the fixtures in the external test

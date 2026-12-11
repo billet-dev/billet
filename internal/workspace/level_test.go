@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A WORKSPACE'S LEVEL IS WITHIN ITS CEILING'S OR REFUSED (#1320): a level past the ceiling's,

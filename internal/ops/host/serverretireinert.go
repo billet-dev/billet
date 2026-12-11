@@ -15,10 +15,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 const (

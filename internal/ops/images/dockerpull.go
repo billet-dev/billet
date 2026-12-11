@@ -18,13 +18,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/containerimage"
-	"github.com/junioryono/billet/internal/imagesource"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/containerimage"
+	"github.com/billet-dev/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // A DOCKER TIER RUNS BILLET'S PUBLISHED GUEST IMAGE AS A CONTAINER (ADR-037). The

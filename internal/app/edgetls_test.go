@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // certFiles writes a self-signed certificate for name, and its key readable by its owner

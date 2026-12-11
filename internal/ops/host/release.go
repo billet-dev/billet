@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // cmdRelease groups what a host can say about the release it is running.

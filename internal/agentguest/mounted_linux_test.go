@@ -5,7 +5,7 @@ package agentguest
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentauth"
 )
 
 // A CEPHFS HOME IS PROVED BY ITS MOUNT LINE ALONE AS MOUNT MAKES IT: CephFS at the target, at

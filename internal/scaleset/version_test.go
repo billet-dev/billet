@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // WHAT GITHUB IS TOLD IS THE REAL VERSION.

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/internal/runnerimages"
 )
 
 // THE COMPILER SECTIONS REACH APT, AND BOTH READERS AGREE ON WHAT THEY ARE.

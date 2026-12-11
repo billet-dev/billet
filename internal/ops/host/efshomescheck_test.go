@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awsefs"
-	"github.com/junioryono/billet/internal/awssig"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/efshome"
+	"github.com/billet-dev/billet/internal/awsefs"
+	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/efshome"
 )
 
 const (

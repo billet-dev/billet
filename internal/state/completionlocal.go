@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // WithExistingLocalState keeps an operator open from preparing or repairing the

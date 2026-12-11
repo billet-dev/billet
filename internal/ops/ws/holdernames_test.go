@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A GUEST'S HOLDER NAMES REACH A TERMINAL ESCAPED WHERE THEY CARRY A BIDIRECTIONAL CONTROL (#1686),

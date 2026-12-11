@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestcgroup"
+	"github.com/billet-dev/billet/internal/guestcgroup"
 )
 
 // A MICROVM'S ENGINE DOES THE BROWSER ACCOUNT'S FILE WORK BY ITS HELPER, ALONE AND PROVED: as

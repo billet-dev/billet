@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/hostsource"
-	"github.com/junioryono/billet/internal/joinconsole"
-	"github.com/junioryono/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/hostsource"
+	"github.com/billet-dev/billet/internal/joinconsole"
+	"github.com/billet-dev/billet/internal/provider/ec2"
 )
 
 var _ hostsource.Witness = (*Source)(nil)

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/scripts"
 )
 
 // amiBuildRoots are what scripts/amibuild.go embeds, as paths under scripts/.

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // HistoryJob is what one of GitHub's scale-set messages said about the job a

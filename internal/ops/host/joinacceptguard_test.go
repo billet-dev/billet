@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/initconfig"
 )
 
 // THE READ IS MADE UNDER THE LOCK: the stand-in edits the file as it is taken,

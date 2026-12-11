@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A BROWSER GOLDEN IS ASKED ONLY AS ONE (#1022): no repository, an image server.browsers

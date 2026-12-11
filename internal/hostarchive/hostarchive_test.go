@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/deployarchive"
 )
 
 // tree is a directory tree as a test compares it: each path's type, mode and content

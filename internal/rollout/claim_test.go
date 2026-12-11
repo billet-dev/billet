@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
-	"github.com/junioryono/billet/internal/upgradeclaim"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
 // cordoned is the claim a host keeps after a rollback that could not be proved:

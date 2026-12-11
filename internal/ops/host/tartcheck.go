@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
-	opsimages "github.com/junioryono/billet/internal/ops/images"
-	"github.com/junioryono/billet/internal/provider/tart"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	opsimages "github.com/billet-dev/billet/internal/ops/images"
+	"github.com/billet-dev/billet/internal/provider/tart"
 )
 
 // tartVerifiedBeforeEveryHost refuses a catalogue naming a Tart `@verified` while a

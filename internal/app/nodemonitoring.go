@@ -8,16 +8,16 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/metrics"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/nodeclient"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	jobusage "github.com/junioryono/billet/internal/usage"
-	"github.com/junioryono/billet/internal/usage/flows"
-	"github.com/junioryono/billet/internal/wallmeter"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	jobusage "github.com/billet-dev/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/usage/flows"
+	"github.com/billet-dev/billet/internal/wallmeter"
 )
 
 // FirecrackerOptions are the provider options node configuration implies

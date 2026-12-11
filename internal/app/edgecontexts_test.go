@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/browserctl"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/openapi"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browserctl"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/openapi"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // ledgerNow is the ledger's clock in the edge's context tests, far from the API's.

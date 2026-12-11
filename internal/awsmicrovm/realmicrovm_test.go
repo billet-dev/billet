@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awscreds"
 )
 
 // THE REFUSAL AND THE LISTING ARE ASKED OF LAMBDA, since a fake answers what its author

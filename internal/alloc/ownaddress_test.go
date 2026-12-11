@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // WHAT A REGISTRATION SAYS OF ITS OWN ADDRESS IS RECORDED ONLY AT THE WIRE THAT SAYS IT, FROM A

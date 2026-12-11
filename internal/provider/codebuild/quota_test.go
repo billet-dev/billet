@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awsquota"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awsquota"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // emptyQuotaEndpoint answers a listing with no quotas in it, which is what a

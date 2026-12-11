@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE PUBLISHED RATE IS ROUNDED INTO THE CONFIG'S PRECISION AS IT IS READ, not

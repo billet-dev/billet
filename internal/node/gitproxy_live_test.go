@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // The Git proxy against the real github.com (#609 step 4). Every claim ADR-018

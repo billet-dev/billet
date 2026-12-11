@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deploymentid"
-	"github.com/junioryono/billet/internal/provider/ec2"
-	"github.com/junioryono/billet/internal/runnerrelease"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // defaultRunnerVersion is the actions/runner release a build installs unless told

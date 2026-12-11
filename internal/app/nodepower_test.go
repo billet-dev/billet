@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/power"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/power"
 )
 
 // powerHost is one cpufreq policy under a temporary sysfs root, as the

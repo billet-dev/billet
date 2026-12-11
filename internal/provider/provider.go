@@ -26,8 +26,8 @@ import (
 	"io"
 	"strconv"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
 )
 
 // MaxVolumes is the maximum number of cache disks one job can attach.

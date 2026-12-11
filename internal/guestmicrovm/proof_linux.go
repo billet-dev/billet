@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/kmsg"
 )
 
 // sysgenidPath is Amazon's system generation ID device, which a Lambda MicroVM's guest

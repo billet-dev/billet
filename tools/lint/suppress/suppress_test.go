@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/junioryono/billet/tools/lint/suppress"
+	"github.com/billet-dev/billet/tools/lint/suppress"
 )
 
 // A BARE DIRECTIVE IS ITSELF A FINDING, and it is tested here rather than in the

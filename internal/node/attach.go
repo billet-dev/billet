@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/junioryono/billet/internal/guestattach"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guestattach"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // OpenGuestTerminal connects to the terminal server in a lease's guest. What comes back

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/imageaccept"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/imageaccept"
 )
 
 // AN AMI IS COMPLETED WITH WHAT THE DEPLOYMENT ACCEPTS, by the rule a guest

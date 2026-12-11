@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // AN ORIGIN ON A REAL CLUSTER: cloned once and mapped read-only, answered again

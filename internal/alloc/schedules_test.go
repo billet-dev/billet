@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/schedule"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // cliHand is billet's own command line, its person's own hand, as a schedule records the grant

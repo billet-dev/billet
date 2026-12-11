@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A BROWSER SESSION'S LIVE VIEW (#1022's backend; #1026 builds the page a person sees):

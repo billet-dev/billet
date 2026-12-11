@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // PoolClearance is how long a pool host stays powered after its release is

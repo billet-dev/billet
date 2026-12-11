@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // A DRAIN NAMES WHAT A LEASE IS DOING, NOT THE PHASE IT IS STUCK AT: a pool runner's

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/thinroot"
+	"github.com/billet-dev/billet/internal/thinroot"
 )
 
 // A POOL IS GONE BY ITS DEVICES' PROOF, OR BY ANOTHER POOL PROVED AT THEM (#1496): a drive

@@ -3,9 +3,9 @@ package app
 import (
 	"errors"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/sealing"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // SealingFileEvidence is what this host's key directory holds for one key the ledger

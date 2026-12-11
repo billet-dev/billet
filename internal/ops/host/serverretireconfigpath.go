@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 func proveRetireConfigLeaf(path string) *retireRefusal {

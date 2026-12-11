@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // cliClientID is billet's command line, as the edge's authorisation server knows it.

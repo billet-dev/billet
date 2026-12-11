@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE ACCEPTANCE LANE'S LIMIT ON A RENDERED PRELUDE LEAVES ROOM FOR THE REST OF THE BOOT:

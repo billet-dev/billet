@@ -14,7 +14,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/junioryono/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/releasesource"
 )
 
 func main() {

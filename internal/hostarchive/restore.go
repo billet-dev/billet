@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/durablefile"
 )
 
 // Action is what a restore does with one member.

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // ISSUING OVER AN EXISTING CLAIM SAYS SO.

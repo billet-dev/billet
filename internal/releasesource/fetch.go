@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/imagesource"
 )
 
 // Policy is what a source demands before a manifest may be trusted.

@@ -23,7 +23,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/junioryono/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/relay"
 )
 
 const testLease = "0123456789abcdef0123456789abcdef"

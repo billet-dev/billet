@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // ResultSucceeded is the ONE completion result billet recognises, and it is

@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/realsandbox"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/realsandbox"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // A CROSS-KEY CLONE ON A REAL CLUSTER (#1720), through the client billet runs: a base key

@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/hostupgrade"
 )
 
 // keepRecoveries is how many decided transactions' recovery directories the

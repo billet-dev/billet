@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/schedule"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A SCHEDULE IS RECORDED AS MADE AND CHANGED BY THE GRANT ITS CALLER PRESENTED (#1656): its client

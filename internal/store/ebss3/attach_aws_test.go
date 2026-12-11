@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // attachEC2 is an EC2 for the self-attaching calls: one volume per id, with its tags and

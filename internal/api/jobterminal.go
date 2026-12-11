@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/jobrecord"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A TERMINAL IN A JOB'S VM FROM A BROWSER (#533, ADR-038): the person who triggered the run

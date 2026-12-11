@@ -5,7 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // AN UNFIT BUILD THAT SAID SOMETHING IS POINTED AT WHAT IT SAID FIRST (#1868): its detail says to

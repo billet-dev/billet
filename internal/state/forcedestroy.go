@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // ErrForceDestroyOpen means another force-destroy request has not finished.

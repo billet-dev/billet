@@ -51,7 +51,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/junioryono/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestclone"
 )
 
 // Port is the guest's checkout service's vsock port: below 1024, so a process in the

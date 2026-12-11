@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A PLAIN BUILD IS ITS IMAGE ALONE, ON THE OPERATOR'S EXPLICIT WORD: a repository that declares

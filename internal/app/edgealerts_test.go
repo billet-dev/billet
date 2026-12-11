@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // THE EDGE'S ALERTS ARE THE RULES THE CONFIGURATION NAMES, each with the mute the ledger holds

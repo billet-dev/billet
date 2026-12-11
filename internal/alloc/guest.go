@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // RecordGuestReport keeps what the agent inside a lease's guest told the node,

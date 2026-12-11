@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // BILLET'S OWN rbd CALLS ARE READ, AND NOTHING ELSE IS: each shape ceph.Client gives

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // The request's input is ONE JSON document on stdin, ingested whole before

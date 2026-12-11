@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestassets"
+	"github.com/billet-dev/billet/internal/guestassets"
 )
 
 // nodeOrSkip is the runner's own node stood in for by the host's; the hook is

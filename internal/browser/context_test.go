@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/browser"
 )
 
 func TestAContextsStatusIsItsWriterFirstThenItsNewestSave(t *testing.T) {

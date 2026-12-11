@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // evictingClient is cacheClient with a runner of the test's own in front of the

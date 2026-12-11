@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/upgradeclaim"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
 // A CLAIM CROSSES THE WIRE WHOLE (#1256): every field the node read is one the

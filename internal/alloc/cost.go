@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // ErrRemoteCostUnavailable means legacy registration data cannot support a fleet

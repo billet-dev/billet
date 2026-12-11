@@ -6,8 +6,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // NodeMemoryGuard is what a node's memory guard holds its purchases to (#754), as

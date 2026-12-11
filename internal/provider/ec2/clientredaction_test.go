@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // THE STRUCT AROUND A CREDENTIAL IS A BOUNDARY TOO, and it is the one method-based

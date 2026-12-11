@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // A candidate recorded before candidates were checked as published, as a

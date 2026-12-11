@@ -3,7 +3,7 @@ package workspacectl
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A SCHEDULED RUN'S TASK GOES ONLY BESIDE A TOKEN, AND A LAUNCH ALREADY SENT IS NEVER STOPPED

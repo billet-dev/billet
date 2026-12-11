@@ -23,7 +23,7 @@ import (
 
 // Injected by the release build:
 //
-//	-X github.com/junioryono/billet/internal/version.version={{.Version}}
+//	-X github.com/billet-dev/billet/internal/version.version={{.Version}}
 //
 // GoReleaser's {{.Version}} is the tag WITHOUT its leading v, so what arrives
 // here for release v0.9.1 is "0.9.1"; resolve spells it as the tag. Left empty

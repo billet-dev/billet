@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/node"
+	"github.com/billet-dev/billet/internal/node"
 )
 
 // answerBudget is how long after it starts an updater a node waits on may take

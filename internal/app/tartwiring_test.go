@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider/tart"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider/tart"
 )
 
 // A NODE'S TART PROVIDER IS THE ONE THAT CAN RESOLVE `@verified`: built without

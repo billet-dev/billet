@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/guestbrowser"
 )
 
 // realHostsIdentity is the identity the lock-down's sessions learn from.

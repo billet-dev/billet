@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/awss3"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/awss3"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // A REPOSITORY'S PULL REQUESTS' GO CACHES HELD TO ITS QUOTA ON EBS-S3 (#1748). On Ceph every ref

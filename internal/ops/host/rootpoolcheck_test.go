@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 var pooledConfig = &config.Config{Node: &config.NodeConfig{Firecracker: &config.FirecrackerConfig{

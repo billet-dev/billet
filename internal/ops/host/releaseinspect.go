@@ -25,16 +25,16 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostupgrade"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/provenance"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/version"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/version"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // `billet release inspect` is the host's own account of what it runs, for a

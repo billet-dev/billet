@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Which host CPUs a microVM's vCPU threads may run on, when the node asks for a

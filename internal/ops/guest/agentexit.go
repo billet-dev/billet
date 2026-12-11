@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/guestagentstate"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // agentExit is how the agent's own command ended, as `billet guest agent exec`, which ran

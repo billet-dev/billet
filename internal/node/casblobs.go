@@ -18,9 +18,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/node/reapi"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/node/reapi"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // THE GO AND BAZEL CACHES ON A STORE THAT KEEPS WHOLE OBJECTS (ADR-024). A session's

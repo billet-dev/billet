@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // SHARE SENDS ONE GRANTEE AND A ROLE, AND SAYS WHAT A COLLABORATOR MAY DO ON THE OWNER'S

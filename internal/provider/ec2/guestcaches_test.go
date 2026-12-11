@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // THE LIBRARY IS THE FIRECRACKER AGENT'S TEXT, every region of it, and bash can parse

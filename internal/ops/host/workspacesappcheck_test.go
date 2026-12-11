@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
+	"github.com/billet-dev/billet/internal/app"
 )
 
 // withWorkspacesApp adds a workspaces App (id 777) to the fixture's github block,

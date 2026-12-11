@@ -3,7 +3,7 @@ package pgdump
 import (
 	"context"
 
-	"github.com/junioryono/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/deployarchive"
 )
 
 // Archive is a Client as internal/deployarchive's PostgresLedger: the database

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/jobtrace"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/jobtrace"
 )
 
 // THE EXPORT WRITES THE WINDOW'S TRACE AND THE FLEET IN THE REPLAY'S FORMAT,

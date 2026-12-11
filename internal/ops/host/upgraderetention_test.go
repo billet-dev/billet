@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/hostupgrade"
 )
 
 // useRecoveryRoot points upgradeRoot at a fresh directory and opens it the way

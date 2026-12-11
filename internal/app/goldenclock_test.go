@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/workspacectl"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // A TOKEN ANOTHER PROCESS MINTED IS CLEARED AS EXPIRED ONLY WHEN THE WALL CLOCK AND THE TIME

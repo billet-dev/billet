@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/guestsecrets"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A running workspace's nfs home is served here; this fails the build if it stops.

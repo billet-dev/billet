@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/metrics"
-	"github.com/junioryono/billet/internal/server"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/server"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // MetricsSource is what a role serves beside the runtime's metrics: gauges it

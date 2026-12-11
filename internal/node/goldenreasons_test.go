@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestgolden"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/guestgolden"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // EVERY REASON A GUEST'S BUILD FAILS FOR REACHES THE WIRE AS ITS OWN (#518): through the

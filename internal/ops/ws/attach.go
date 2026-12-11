@@ -12,11 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/relayterm"
-	"github.com/junioryono/billet/internal/websocket"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/relayterm"
+	"github.com/billet-dev/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // `billet ws attach`: a terminal in one of the person's running workspaces,

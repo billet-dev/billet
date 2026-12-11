@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/archivestore"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/hostarchive"
+	"github.com/billet-dev/billet/internal/archivestore"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/hostarchive"
 )
 
 // nodeRestoreParent is where a fetched archive is kept by default: beside the node's

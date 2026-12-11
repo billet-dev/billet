@@ -11,8 +11,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/deployarchive"
 )
 
 // keepLocalArchives is how many archives the packaged backup directory keeps

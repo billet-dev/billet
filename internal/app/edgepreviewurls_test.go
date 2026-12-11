@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE SERVED API NAMES A WORKSPACE'S PREVIEWS AS THE EDGE SERVES THEM (ADR-040, #519): the

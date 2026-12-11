@@ -7,12 +7,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // THE TAIL IS WHAT A RETIREMENT STILL OWES ONCE ITS JOURNAL READS `done`: the

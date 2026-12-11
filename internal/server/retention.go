@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 const (

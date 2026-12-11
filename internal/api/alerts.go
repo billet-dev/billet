@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // The alerts' bounds: how many notices one answer names, and how many times a person asks a

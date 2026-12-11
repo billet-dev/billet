@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // --accept-shared-kernel GENERATES UNTRUSTED DOCKER TIERS AND THE NODE'S

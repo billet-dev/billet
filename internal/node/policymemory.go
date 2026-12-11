@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // policyRememberedFor is how long the kill switch's last "allowed" for a cache

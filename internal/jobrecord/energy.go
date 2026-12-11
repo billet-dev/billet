@@ -3,8 +3,8 @@ package jobrecord
 import (
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cloudenergy"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cloudenergy"
 )
 
 // EnergyEstimate is a job's energy by cloudenergy's model, false for every job

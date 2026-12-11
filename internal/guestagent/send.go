@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/joblog"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/joblog"
 )
 
 // The guest-facing routes of the node's cache service, and what a batch is sent as.

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodecontracts"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodecontracts"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // A SPLIT DEPLOYMENT'S REAP IS PROVED FROM THE PROOF ITS CONTROLLER WROTE (#1710): a proof of this

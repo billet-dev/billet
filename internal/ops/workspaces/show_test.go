@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // AN OPERATOR IS SHOWN WHY A WORKSPACE HAS NO REPOSITORY TOKEN (#1001), in the words the

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // EVERY REAL TEST OF THE EGRESS HOST RUNS IN A SANDBOX OF ITS OWN (#1299): it drops and

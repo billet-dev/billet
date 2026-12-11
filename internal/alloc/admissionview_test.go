@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // admissionOf reads one tier's admission, failing the test rather than the

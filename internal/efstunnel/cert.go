@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // Service is the SigV4 service an IAM mount is signed for.

@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A BROWSER SESSION'S CDP OVER THE EDGE (#1022): an application's CDP client (Playwright's

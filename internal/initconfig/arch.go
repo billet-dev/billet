@@ -5,7 +5,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // renderArch writes a generated tier's architecture, which placement matches

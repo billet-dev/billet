@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/github"
+	"github.com/billet-dev/billet/internal/github"
 )
 
 const (

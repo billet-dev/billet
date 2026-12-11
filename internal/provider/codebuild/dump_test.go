@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // TestDumpBuildspec writes the real generated pre_build script to a file, so it can be

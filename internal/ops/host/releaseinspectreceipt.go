@@ -11,9 +11,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/endpoint"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/endpoint"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // THE ENDPOINT RECEIPT, as the inspector and the receipt command read it: the

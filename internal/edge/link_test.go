@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/oidc"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/oidc"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // accessIssuer is the proxy's issuer newProxyRig trusts.

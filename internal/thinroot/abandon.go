@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // ErrUndiscarded is an abandon refused because a root disk on the pool is not discarded:

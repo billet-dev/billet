@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/jobrecord"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // showWindow runs `billet jobs show --json --window` as the CLI does and

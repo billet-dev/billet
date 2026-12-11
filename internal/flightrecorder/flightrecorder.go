@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/durablefile"
 )
 
 // Reason names what a snapshot was taken for. The set is closed: a reason is

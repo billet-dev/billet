@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/guestreport"
 )
 
 // maxProcesses bounds the processes one walk reads, and maxProcessThreads one

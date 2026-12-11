@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A WINDOWS AMI ANSWERS TO ITS OWN CONTRACT: a current one is reported as that, and none

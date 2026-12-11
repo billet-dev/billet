@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/drivewear"
-	"github.com/junioryono/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/drivewear"
+	"github.com/billet-dev/billet/internal/metrics"
 )
 
 // snapshotValues is a snapshot as family{label} = value, failing the test on a sample

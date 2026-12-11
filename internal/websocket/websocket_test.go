@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/relay"
-	"github.com/junioryono/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/websocket"
 )
 
 // A MESSAGE HOLDS A WHOLE FRAME at either end: the largest relay frame and its header fit

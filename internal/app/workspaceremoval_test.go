@@ -3,8 +3,8 @@ package app
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A GUARDED REMOVAL (#1039) IS CARRIED OUT ONLY ON A SAVED CHECKOUT: the controller asks

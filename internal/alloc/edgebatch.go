@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // EdgeReadBatch is the most ids one batched read of the edge's grants or keys

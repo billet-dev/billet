@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	billetgithub "github.com/junioryono/billet/internal/github"
+	billetgithub "github.com/billet-dev/billet/internal/github"
 )
 
 // THE SSH GATEWAY'S READS (#744) go through the target's App client like every other read

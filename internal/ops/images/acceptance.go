@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/imageaccept"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/imageaccept"
 )
 
 // errAcceptanceUnknown is the refusal when a node holds no record of what its

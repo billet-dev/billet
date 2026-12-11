@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestassets"
+	"github.com/billet-dev/billet/internal/guestassets"
 )
 
 // THE GUEST WAITS A LITTLE LONGER THAN THE NODE WORKS, AND NO MORE. The agent

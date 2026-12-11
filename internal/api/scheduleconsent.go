@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/junioryono/billet/internal/schedule"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A schedule's consent (#1321, ADR-056): a mode that runs commands with nobody asked runs only on

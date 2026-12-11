@@ -20,8 +20,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // THE VIRTUALIZATION COST EXPERIMENT's other two thirds: the placement

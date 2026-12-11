@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // ONLY THE ROLE'S FILTER, WITH NO DEVICES FILE, IS VOUCHED FOR: beside one, LVM ignores the

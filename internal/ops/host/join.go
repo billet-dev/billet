@@ -3,7 +3,7 @@ package host
 import (
 	"context"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // Join is `billet join`: a node joining an existing deployment, and, as

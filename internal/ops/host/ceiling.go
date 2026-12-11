@@ -3,7 +3,7 @@ package host
 import (
 	"fmt"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // CeilingBelow is the sentence saying a deployment ceiling is below what the

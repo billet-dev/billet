@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // keysCreateChild names the configuration a re-executed test binary makes a key

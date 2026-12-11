@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // A LEASE IS NUMBERED ONCE, WHEN IT CLOSES, AND THE ROW KEEPS WHOSE IT WAS. A lease

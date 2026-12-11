@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A JOB'S OWN ROOT IS THE ONLY ONE A POOL MAY TAKE (#707): every launch whose disk is kept

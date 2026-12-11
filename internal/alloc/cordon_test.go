@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // AN OPERATOR'S CORDON TAKES A HOST OUT OF PLACEMENT AND KEEPS IT OUT THROUGH EVERY

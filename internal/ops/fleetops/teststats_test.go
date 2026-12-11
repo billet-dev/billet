@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/jobrecord"
 )
 
 func caseMillis(ms int64) *int64 { return &ms }

@@ -8,7 +8,7 @@ import (
 	"path"
 	"path/filepath"
 
-	"github.com/junioryono/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/deployarchive"
 )
 
 // Upload copies a verified archive to a store under prefix, every part before the

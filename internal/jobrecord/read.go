@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // Priors answers the runtime history a controller refreshing hourly would have

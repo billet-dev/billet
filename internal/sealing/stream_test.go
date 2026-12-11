@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/junioryono/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/sealing"
 )
 
 var streamPlace = sealing.ValuePlace{

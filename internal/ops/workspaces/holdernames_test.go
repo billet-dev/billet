@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A GUEST'S HOLDER NAMES REACH A TERMINAL ESCAPED WHERE THEY CARRY A BIDIRECTIONAL CONTROL (#1686),

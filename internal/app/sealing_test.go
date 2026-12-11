@@ -9,10 +9,10 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/sealing"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // A KEY ARCHIVE'S DESTINATION IS JUDGED AS THE FILESYSTEM RESOLVES IT: a second

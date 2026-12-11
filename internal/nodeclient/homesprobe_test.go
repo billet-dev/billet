@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A PROBE OF THE EFS HOMES IS TAKEN ONLY ON THE WIRE THAT CARRIES IT (#1184): from a pairing
