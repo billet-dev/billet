@@ -181,8 +181,21 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 		return c.launchApplicationBuild(ctx, g, b)
 	}
 
-	_, err := c.Launch(ctx, b, nodeapi.CommandGoldenBuild,
-		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory})
+	// A ROOT SIZE ONLY TO A HOST THAT BUILDS AT IT (#1895): an older one would build the image's own, and
+	// a build placed on a host whose process is now below it fails saying so, rather than wait for it.
+	var minWire int
+	if g.RootDisk > 0 {
+		minWire = nodeapi.VersionGoldenDisk
+
+		if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Wire < nodeapi.VersionGoldenDisk {
+			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("it is built at a root of "+
+				"%s, and its host's node process speaks wire %d, below the %d that builds at one", g.RootDisk,
+				target.Wire, nodeapi.VersionGoldenDisk))
+		}
+	}
+
+	_, _, err := c.StartAt(ctx, b, nodeapi.CommandGoldenBuild,
+		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk}, minWire)
 
 	return err
 }

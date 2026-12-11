@@ -227,3 +227,30 @@ func TestAStaleRefusalWithoutItsProofBootsNothingCold(t *testing.T) {
 		t.Fatalf("report %+v says how a runner started that did not", *report)
 	}
 }
+
+// A FORK RUNS ON ITS GOLDEN'S ROOT (#1895), built at its tier's disk, so its restore names none, which
+// a restore refuses; a cold boot of the same launch, after a fork never released, keeps the tier's disk.
+func TestAForkNamesNoDiskAndItsColdBootTheTiers(t *testing.T) {
+	p := &restoringProvider{
+		fakeProvider: &fakeProvider{kind: config.ProviderDocker},
+		restoreErr:   provider.ErrNeverReleased,
+	}
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+	tier := dockerSpec()
+	tier.Disk = 80 * config.GiB
+
+	if _, err := r.LaunchFrom(t.Context(), assignedLease(t, a), tier, Job{RequestID: 11, Event: "push"},
+		testRunnerGolden()); err != nil {
+		t.Fatalf("LaunchFrom: %v", err)
+	}
+
+	if len(p.restored) != 1 || p.restored[0].Disk != 0 {
+		t.Fatalf("restored %+v, want one restore naming no disk", p.restored)
+	}
+
+	if len(p.launched) != 1 || p.launched[0].Disk != tier.Disk {
+		t.Fatalf("booted %+v cold, want one at the tier's disk %s", p.launched, tier.Disk)
+	}
+}

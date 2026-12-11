@@ -49,8 +49,8 @@ func TestATierStartsFromASnapshotOnlyWhereItCanFork(t *testing.T) {
 		"snapshot beside attach": {workspaces: true, block: "    start: snapshot\n" + trusted + "    debug: {attach: true}\n",
 			refused: "start: snapshot cannot take debug.attach"},
 		"cold beside attach": {workspaces: true, block: "    start: cold\n" + trusted + "    debug: {attach: true}\n"},
-		"snapshot with a disk": {workspaces: true, block: "    start: snapshot\n    disk: 80GiB\n",
-			refused: "start: snapshot cannot take disk"},
+		// ITS GOLDEN IS BUILT AT ITS DISK (#1895), so a fork runs on its tier's.
+		"snapshot with a disk": {workspaces: true, block: "    start: snapshot\n    disk: 80GiB\n", forks: true},
 		"snapshot on another backend": {workspaces: true,
 			block:   "    start: snapshot\n    providers: [firecracker, ec2]\n",
 			refused: "start: snapshot needs a Linux Firecracker tier"},

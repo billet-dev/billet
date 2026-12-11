@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -936,5 +937,259 @@ func TestAStaleRunnerGoldenIsBuiltAgainOnceAndNoOftenerThanItsBound(t *testing.T
 
 	if got := building(t); len(got) != 1 {
 		t.Fatalf("a failed replacement, past its waits, was answered by %d builds, want one", len(got))
+	}
+}
+
+// sizedRunnerHarness is the runner harness with tier small naming a disk, its builder registered again
+// at the wire that builds at a disk and saying the guest-disks rules an untrusted tier needs, and one
+// pass made: tier small's golden is asked.
+func sizedRunnerHarness(t *testing.T) (*runnerHarness, config.Tier, workspace.Golden, int64) {
+	t.Helper()
+
+	h := newRunnerHarness(t)
+
+	sized := runnerTier("small", config.StartSnapshot)
+	sized.Disk = 80 * config.GiB
+
+	h.reconfigure(t, sized)
+
+	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+		RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore, GuestDisks: config.GuestDisksHolds,
+		WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	h.epochs[netHost] = epoch
+
+	h.pass(t)
+
+	small := h.runners(t, "runner:small")
+	if len(small) != 1 || small[0].RootDisk != sized.Disk {
+		t.Fatalf("the ledger holds %+v, want one golden of tier small at its disk %s", small, sized.Disk)
+	}
+
+	return h, sized, small[0], epoch
+}
+
+// A TIER THAT NAMES A DISK HAS ITS GOLDEN BUILT AT IT (#1895): the loop asks its build at the tier's
+// disk, and its builder is sent the disk only at the wire that builds at it.
+func TestATierThatNamesADiskHasItsGoldenBuiltAtIt(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h, sized, small, epoch := sizedRunnerHarness(t)
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{
+		netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: epoch, Wire: nodeapi.Version},
+	}}
+
+	c, err := New(h.a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := h.a.WorkspaceCompute(ctx, small.BuilderCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.launchBuild(ctx, small, b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	var sent []fingerprintAsk
+
+	wire.mu.Lock()
+	for i := range wire.asked {
+		if wire.asked[i].kind == nodeapi.CommandGoldenBuild {
+			sent = append(sent, wire.asked[i])
+		}
+	}
+	wire.mu.Unlock()
+
+	if len(sent) != 1 || sent[0].body.Disk != sized.Disk || sent[0].fence.MinWire != nodeapi.VersionGoldenDisk {
+		t.Fatalf("the build was sent %+v, want one at %s fenced to wire %d", sent, sized.Disk,
+			nodeapi.VersionGoldenDisk)
+	}
+}
+
+// A LAUNCH OF A TIER THAT NAMES A DISK NAMES ONLY A GOLDEN BUILT AT IT (#1895), never one of the image's
+// own size, which its fork would run on short.
+func TestALaunchNamesOnlyAGoldenOfItsTiersDisk(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h, sized, small, epoch := sizedRunnerHarness(t)
+
+	h.publish(t, small.ID)
+
+	published, err := h.a.Golden(ctx, small.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.RecordNodeFingerprint(ctx, netHost, epoch, published.FingerprintKey(), netFingerprint); err != nil {
+		t.Fatal(err)
+	}
+
+	golden := RunnerGoldenFor(h.a)
+
+	if g, err := golden(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g == nil || g.ID != small.ID {
+		t.Fatalf("a launch of tier small at its disk named %+v (%v), want %s", g, err, small.ID)
+	}
+
+	unsized := sized
+	unsized.Disk = 0
+
+	if g, err := golden(ctx, unsized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
+		t.Fatalf("a launch of the tier at the image's own size named %+v (%v), want none", g, err)
+	}
+}
+
+// A BUILD AT A ROOT SIZE PLACED ON A HOST WHOSE PROCESS IS NOW BELOW THE WIRE THAT BUILDS AT ONE FAILS,
+// SAYING SO (#1895), and nothing is sent it: an older node would build the image's own size.
+func TestABuildAtADiskOnAHostBelowItsWireFailsSayingSo(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h, _, small, epoch := sizedRunnerHarness(t)
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{
+		netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: epoch, Wire: nodeapi.VersionGoldenDisk - 1},
+	}}
+
+	c, err := New(h.a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := h.a.WorkspaceCompute(ctx, small.BuilderCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.launchBuild(ctx, small, b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	got, err := h.a.Golden(ctx, small.ID)
+	if err != nil || got.State != workspace.GoldenFailed || !strings.Contains(got.Detail, "wire") {
+		t.Fatalf("the golden is %s (%q, %v), want failed saying its host's wire", got.State, got.Detail, err)
+	}
+
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	if len(wire.asked) != 0 {
+		t.Fatalf("the host below the wire was sent %+v", wire.asked)
+	}
+}
+
+// A GOLDEN BUILT BEFORE ITS TIER NAMED A DISK IS NEVER NAMED FOR IT, AND IS REPLACED (#1895): the golden
+// of the image's own size, published while tier small named none, is no longer the tier's once it names
+// 80 GiB, though its host holds its copy under its fingerprint, and the next pass asks one at the disk.
+func TestAGoldenBuiltBeforeItsTierNamedADiskIsReplaced(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+
+	h.pass(t)
+
+	before := h.runners(t, "runner:small")
+	if len(before) != 1 || before[0].RootDisk != 0 {
+		t.Fatalf("the ledger holds %+v, want one golden of tier small at the image's own size", before)
+	}
+
+	h.publish(t, before[0].ID)
+
+	sized := runnerTier("small", config.StartSnapshot)
+	sized.Disk = 80 * config.GiB
+
+	h.advance(time.Minute)
+	h.reconfigure(t, sized)
+
+	epoch, err := h.a.RegisterNode(ctx, alloc.NodeRegistration{
+		Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+		RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore, GuestDisks: config.GuestDisksHolds,
+		WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	published, err := h.a.Golden(ctx, before[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.RecordNodeFingerprint(ctx, netHost, epoch, published.FingerprintKey(), netFingerprint); err != nil {
+		t.Fatal(err)
+	}
+
+	if g, err := RunnerGoldenFor(h.a)(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
+		t.Fatalf("a launch of the tier at its disk named %+v (%v), the golden of the image's own size", g, err)
+	}
+
+	h.pass(t)
+
+	var asked []workspace.Golden
+
+	for _, g := range h.runners(t, "runner:small") {
+		if g.State == workspace.GoldenBuilding {
+			asked = append(asked, g)
+		}
+	}
+
+	if len(asked) != 1 || asked[0].RootDisk != sized.Disk {
+		t.Fatalf("the pass asked %+v, want one golden of tier small at its disk %s", asked, sized.Disk)
+	}
+}
+
+// A BUILD OF A TIER NAMING NO DISK IS SENT AT NONE AND FENCED TO NO WIRE (#1895), so an unsized tier's
+// golden is still built on a host below the wire that builds at a disk.
+func TestABuildAtNoDiskIsFencedToNoWire(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+
+	h.pass(t)
+
+	small := h.runners(t, "runner:small")
+	if len(small) != 1 {
+		t.Fatalf("the ledger holds %+v, want one golden of tier small", small)
+	}
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{
+		netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: h.epochs[netHost], Wire: nodeapi.Version},
+	}}
+
+	c, err := New(h.a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := h.a.WorkspaceCompute(ctx, small[0].BuilderCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.launchBuild(ctx, small[0], b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	if len(wire.asked) != 1 || wire.asked[0].kind != nodeapi.CommandGoldenBuild || wire.asked[0].body.Disk != 0 ||
+		wire.asked[0].fence.MinWire != 0 {
+		t.Fatalf("the build was sent %+v, want one at no disk fenced to no wire", wire.asked)
 	}
 }

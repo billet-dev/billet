@@ -238,3 +238,30 @@ func TestAGoldenBuildIsLaunchedOnTheReachItsCommandCarries(t *testing.T) {
 			len(host.fakeProvider.launched))
 	}
 }
+
+// A GOLDEN BUILD NAMING ITS ROOT'S SIZE LAUNCHES ITS BUILDER AT IT (#1895), so the provider clones its
+// root at that capacity and grows its filesystem, and every fork runs on it; one naming none launches
+// at the image's own.
+func TestAGoldenBuildIsLaunchedAtTheDiskItNames(t *testing.T) {
+	t.Parallel()
+
+	for name, disk := range map[string]config.ByteSize{"a tier's disk": 80 * config.GiB, "none": 0} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := aBuild()
+			cmd.Disk = disk
+
+			r, host := buildRunner(t)
+
+			if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, cmd, false); !res.OK {
+				t.Fatalf("a build at %s = %+v (%s)", disk, res.Workspace, res.Error)
+			}
+
+			specs := host.fakeProvider.launched
+			if len(specs) != 1 || specs[0].Disk != disk {
+				t.Fatalf("the backend was given %+v, want one launch at %s", specs, disk)
+			}
+		})
+	}
+}

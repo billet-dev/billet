@@ -227,6 +227,10 @@ type WorkspaceCommand struct {
 	Image  string          `json:"image,omitempty"`
 	VCPU   int             `json:"vcpu,omitempty"`
 	Memory config.ByteSize `json:"memory,omitempty"`
+	// Disk, from VersionGoldenDisk, is a golden build's root size (#1895): its builder's root is
+	// cloned at it and its filesystem grown, which every restore of the golden then runs on.
+	// Zero is the image's own size.
+	Disk config.ByteSize `json:"disk,omitempty"`
 	// Snapshot and Golden name a golden and its evidence.
 	Snapshot string            `json:"snapshot,omitempty"`
 	Golden   *SnapshotEvidence `json:"golden,omitempty"`
