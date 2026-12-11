@@ -573,20 +573,23 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		}
 	}
 
-	sayKernelPairing(env.Stdout, kernel)
+	sayKernelPairing(env.Stdout, exact, kernel)
 
 	return nil
 }
 
-// sayKernelPairing says which kernel a generation just published boots with: the one it records
-// as its pair, which a launch takes in preference to the node's configuration (kernelForGeneration
-// in internal/provider/firecracker). node.firecracker.kernel_image is only the kernel a generation
-// that records none boots with, and the one the node's preflight requires to be readable (#1883).
-func sayKernelPairing(w io.Writer, kernel string) {
+// sayKernelPairing says which kernel the generation exact, just published, boots with: the one it
+// records as its pair, which a launch takes in preference to the node's configuration
+// (kernelForGeneration in internal/provider/firecracker), on each node once its own pull has
+// installed it. node.firecracker.kernel_image is only the kernel a generation that records none
+// boots with, and the one `billet check` requires to be readable (#1883).
+func sayKernelPairing(w io.Writer, exact, kernel string) {
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "It boots with the kernel it records as its pair, kept at:\n\n    %s\n\n", kernel)
-	fmt.Fprintln(w, "whatever node.firecracker.kernel_image names: that setting is only the kernel a")
-	fmt.Fprintln(w, "generation recording none boots with, and the node's start requires it to be readable.")
+	fmt.Fprintf(w, "%s boots with the kernel it records as its pair, kept on this host at:\n\n    %s\n\n",
+		exact, kernel)
+	fmt.Fprintln(w, "and on another node once its own pull installs it, whatever node.firecracker.kernel_image")
+	fmt.Fprintln(w, "names: that setting is only the kernel a generation recording none boots with, and the")
+	fmt.Fprintln(w, "kernel `billet check` requires to be readable.")
 }
 
 // refuseImageOfAnotherMachine refuses to pull image on this host unless every

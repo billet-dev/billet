@@ -14,14 +14,16 @@ func TestAPullSaysItsGenerationBootsWithTheKernelItRecords(t *testing.T) {
 
 	var out bytes.Buffer
 
-	sayKernelPairing(&out, "/var/lib/billet/kernels/vmlinux-6.1.155-abc")
+	sayKernelPairing(&out, "ubuntu-2404-x64@g20261211032600", "/var/lib/billet/kernels/vmlinux-6.1.155-abc")
 
 	said := out.String()
 
 	for _, want := range []string{
-		"It boots with the kernel it records as its pair, kept at:\n\n    /var/lib/billet/kernels/vmlinux-6.1.155-abc\n",
-		"whatever node.firecracker.kernel_image names",
-		"only the kernel a\ngeneration recording none boots with",
+		"ubuntu-2404-x64@g20261211032600 boots with the kernel it records as its pair, kept on this host at:\n\n" +
+			"    /var/lib/billet/kernels/vmlinux-6.1.155-abc\n",
+		"on another node once its own pull installs it, whatever node.firecracker.kernel_image",
+		"only the kernel a generation recording none boots with",
+		"`billet check` requires to be readable",
 	} {
 		if !strings.Contains(said, want) {
 			t.Errorf("a pull said:\n%s\nwithout %q", said, want)
