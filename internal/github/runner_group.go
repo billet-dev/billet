@@ -292,7 +292,14 @@ func exchangeBounded(ctx context.Context, client *http.Client, request time.Dura
 // 200 with GitHub's own error.
 func (c *runnerGroupPolicyClient) get(ctx context.Context, token, endpoint, operation string,
 ) ([]byte, error) {
-	status, header, body, err := c.exchange(withRESTOperation(ctx, operation), http.MethodGet, endpoint, token)
+	return c.getLimited(ctx, token, endpoint, operation, maxPolicyResponse)
+}
+
+// getLimited is get reading a body of up to limit bytes, past which it is no answer.
+func (c *runnerGroupPolicyClient) getLimited(ctx context.Context, token, endpoint, operation string, limit int,
+) ([]byte, error) {
+	status, header, body, err := exchangeBounded(withRESTOperation(ctx, operation), c.client, c.request,
+		http.MethodGet, endpoint, token, nil, "", nil, limit)
 	if !errors.Is(err, errNotSent) {
 		c.rest.answered(operation, status, header, time.Now())
 	}
