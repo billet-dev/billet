@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awsefs"
-	"github.com/junioryono/billet/internal/awssig"
-	"github.com/junioryono/billet/internal/awssts"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/efshome"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsefs"
+	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssts"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/efshome"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // TestLiveEFSHomes measures #1176 and #1177 against a real EFS file system: the control

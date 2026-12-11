@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // resizeOrder is the contending control plane, with the Server a resize asks.

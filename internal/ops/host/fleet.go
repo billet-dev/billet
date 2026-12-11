@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/releasesource"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // cmdFleet converges a fleet from an operator's machine with the same

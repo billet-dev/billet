@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/initconfig"
 )
 
 // codeBuildShapes is an ordered catalogue in the shape an operator declares one:

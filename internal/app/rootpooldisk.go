@@ -5,11 +5,11 @@ import (
 	"io"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	"github.com/junioryono/billet/internal/store/ceph"
-	"github.com/junioryono/billet/internal/thinroot"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/thinroot"
 )
 
 // poolRootDisk is a root pool node's disk (#707): a job's own root on the node's pool, and

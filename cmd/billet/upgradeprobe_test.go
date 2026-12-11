@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 func TestServerUpgradeProbeCannotAdvertiseEvenInDryRun(t *testing.T) {

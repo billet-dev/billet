@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // txLockName is the exclusion one upgrade TRANSACTION holds for its lifetime.

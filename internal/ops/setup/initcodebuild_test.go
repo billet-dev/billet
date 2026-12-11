@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // baseCodeBuildFlags is an invocation that should succeed, so a case can break

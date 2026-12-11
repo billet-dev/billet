@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/fakeactions"
-	billetgithub "github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/server"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	billetgithub "github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // stubTokens is a source a test drives: the token it hands out next, or a failure.

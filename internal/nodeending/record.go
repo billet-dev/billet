@@ -27,8 +27,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // Ending is how one node process ended.

@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	billetgithub "github.com/junioryono/billet/internal/github"
+	"github.com/billet-dev/billet/internal/config"
+	billetgithub "github.com/billet-dev/billet/internal/github"
 )
 
 // jobTargetsConfig serves two owners: acme by organization and one of

@@ -55,13 +55,13 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deploymentid"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/loopdev"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspace"
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // Instance is provider.Instance, aliased so this file does not repeat the package

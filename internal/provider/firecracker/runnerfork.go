@@ -18,8 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // A TIER'S RUNNER RESTORED FROM A GOLDEN (#939) is a fork like a workspace's, in a network

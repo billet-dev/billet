@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // EVERY PHASE PAST THE ARCHIVE IS RESUMED BY THE COMMAND ITSELF, not only by

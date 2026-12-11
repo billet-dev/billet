@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // GenerationKeys answers a workspace's generation key (#514): the data key a suspend seals

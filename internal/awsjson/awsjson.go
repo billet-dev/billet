@@ -36,9 +36,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awssig"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // ContentType is what AWS JSON 1.1 requires. It is SIGNED, so a mismatch between

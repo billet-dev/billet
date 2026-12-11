@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // The report's own arithmetic, driven directly: what the sweep does with a

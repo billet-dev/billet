@@ -11,11 +11,11 @@ import (
 	"text/tabwriter"
 	"unicode"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // rebuildView is one repository's rebuilds as an operator reads them (#1588): its newest

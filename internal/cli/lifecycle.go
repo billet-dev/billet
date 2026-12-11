@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"sync"
 
-	"github.com/junioryono/billet/internal/lifeops/launchd"
+	"github.com/billet-dev/billet/internal/lifeops/launchd"
 )
 
 // Lifecycle is the two ways an operator can hurry a shutdown along.

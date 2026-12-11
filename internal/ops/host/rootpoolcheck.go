@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/thinpool"
-	"github.com/junioryono/billet/internal/thinroot"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/thinroot"
 )
 
 // rootPoolOps is what the root pool's check asks of the host; a test stands answers

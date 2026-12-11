@@ -3,9 +3,9 @@ package host
 import (
 	"log/slog"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/lifeops/launchd"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/lifeops/launchd"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // publishDrainReport is the launchd package's writer behind a seam, so a test

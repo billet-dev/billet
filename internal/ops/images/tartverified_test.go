@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/provider/tart"
-	"github.com/junioryono/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/provider/tart"
+	"github.com/billet-dev/billet/internal/runnerrelease"
 )
 
 // fakeVerifier answers for the provider, recording what each command asked.

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 func placeableHosts(t *testing.T, a *Allocator) int {

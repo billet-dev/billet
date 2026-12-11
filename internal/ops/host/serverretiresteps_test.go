@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // The runtime recorder checks admission separately from the boundary. This guard

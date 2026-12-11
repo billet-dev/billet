@@ -1,6 +1,6 @@
 package workspace
 
-import "github.com/junioryono/billet/internal/config"
+import "github.com/billet-dev/billet/internal/config"
 
 // GoldenRequestState is where a request for a repository's first golden is (#1588). A closed
 // set.

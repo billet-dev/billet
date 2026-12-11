@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 const linkIssuer = "https://acme.cloudflareaccess.com"

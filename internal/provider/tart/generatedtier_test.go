@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/initconfig"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // EVERY TIER `billet init --provider tart` WRITES ACTUALLY LAUNCHES.

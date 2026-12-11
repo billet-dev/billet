@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 func poolAllocator(t *testing.T, now *time.Time) *Allocator {

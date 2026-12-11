@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // aProfile is a context's profile a start restores.

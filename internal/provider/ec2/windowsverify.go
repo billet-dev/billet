@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/runnerimages"
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/scripts"
 )
 
 // windowsVerifyWindow bounds a Windows verification, from launch to a complete report:

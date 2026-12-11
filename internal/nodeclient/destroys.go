@@ -3,7 +3,7 @@ package nodeclient
 import (
 	"sync"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // destroyQueue runs destroy commands beside the command loop, one at a time, in

@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // compatibilityFormat is the version of the compatibility record. A record of any

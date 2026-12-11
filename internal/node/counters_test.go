@@ -3,7 +3,7 @@ package node
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // WHAT THE SAMPLER COUNTED IS WHAT THE REPORT SAYS, event by event: a counted

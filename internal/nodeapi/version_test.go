@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestbrowser"
 )
 
 // THE HIGHEST VERSION BOTH BUILDS SPEAK, and nothing else.

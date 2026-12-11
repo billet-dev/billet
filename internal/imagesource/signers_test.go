@@ -36,9 +36,9 @@ func TestEachSignerIsAcceptedOnlyWithItsOwnRepository(t *testing.T) {
 	}
 
 	const (
-		oldSAN  = "https://github.com/junioryono/billet/.github/workflows/guest-image.yml@refs/heads/main"
+		oldSAN  = "https://github.com/billet-dev/billet/.github/workflows/guest-image.yml@refs/heads/main"
 		newSAN  = "https://github.com/billet-dev/billet/.github/workflows/guest-image.yml@refs/heads/main"
-		oldRepo = "https://github.com/junioryono/billet"
+		oldRepo = "https://github.com/billet-dev/billet"
 		newRepo = "https://github.com/billet-dev/billet"
 	)
 

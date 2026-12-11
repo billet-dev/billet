@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/lease"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // spaceWatcher is a root disk whose guests share a pool that can run out of space

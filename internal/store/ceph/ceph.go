@@ -28,8 +28,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/store/blockfs"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/store/blockfs"
 )
 
 // DefaultTimeout bounds one rbd invocation.

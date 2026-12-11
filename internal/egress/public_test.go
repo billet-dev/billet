@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // cidrElements is the prefixes a script adds to the guest's cidr set, failing when it adds none.

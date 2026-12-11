@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // errStopHere is the interruption a test stages.

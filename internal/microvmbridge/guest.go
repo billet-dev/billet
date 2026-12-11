@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/relay/mux"
-	"github.com/junioryono/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/websocket"
 )
 
 // Dialer reaches the engine's port a stream names. A *mux.Refusal is sent to the node as

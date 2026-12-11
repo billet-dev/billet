@@ -5,7 +5,7 @@ package guestmicrovm
 import (
 	"errors"
 
-	"github.com/junioryono/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/kmsg"
 )
 
 var errNotLinux = errors.New("guestmicrovm: a Lambda MicroVM's guest is Linux")

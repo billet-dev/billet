@@ -29,17 +29,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/endpoint"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provenance"
-	"github.com/junioryono/billet/internal/usage"
-	"github.com/junioryono/billet/internal/version"
-	"github.com/junioryono/billet/internal/wirecert"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/endpoint"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/version"
+	"github.com/billet-dev/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // ErrUnregistered means the control plane does not know this node.

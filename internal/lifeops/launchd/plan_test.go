@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 // THE SHIPPED AGENTS ARE READ BY THE PARSER THAT COMPARES THEM, which is what

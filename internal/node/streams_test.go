@@ -10,13 +10,13 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestattach"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/relay/mux"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestattach"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // reachingProvider reaches a guest's terminal and a workspace's ports, answering err when

@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"slices"
 
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // GuestInternalComment names the guard's rule that drops a bridge guest's every packet into

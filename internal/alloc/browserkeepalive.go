@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/appevent"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/appevent"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // A CONTEXT KEPT SIGNED IN (#1032): its schedule, its runs and what its probes found, each

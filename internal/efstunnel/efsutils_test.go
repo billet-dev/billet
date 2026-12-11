@@ -9,7 +9,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // BILLET'S CERTIFICATE CARRIES EFS-UTILS' EXTENSIONS BYTE FOR BYTE, given the same key,

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // The build images billet names for a generation, per environment.

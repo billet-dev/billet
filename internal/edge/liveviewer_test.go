@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/websocket"
-	liveview "github.com/junioryono/billet/sdk/live-view"
+	"github.com/billet-dev/billet/internal/websocket"
+	liveview "github.com/billet-dev/billet/sdk/live-view"
 )
 
 // viewerSID is a session id of a session's shape, which the page reads origins for.

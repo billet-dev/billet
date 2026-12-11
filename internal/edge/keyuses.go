@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // AN APPLICATION'S KEY'S USE, AUDITED (#1029): each request a key made of the API, by the

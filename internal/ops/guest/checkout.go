@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/agentguest"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentguest"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
 // defaultCheckoutLink is the link a workspace's agent points at its checkout once it is

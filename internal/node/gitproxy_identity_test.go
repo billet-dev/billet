@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A REPOSITORY GIVEN A NAME ANOTHER ONE HAD IS NEVER SERVED THE FIRST ONE'S

@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/jobrecord"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // energyWorkflows is how many workflows an energy answer names, the most energy first.

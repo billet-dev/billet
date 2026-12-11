@@ -11,8 +11,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/internal/hostupgrade"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // THE ROLE'S JOURNAL. The host role's binary transaction journals itself in a

@@ -33,8 +33,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostsource"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostsource"
 )
 
 // Name is this source's kind.

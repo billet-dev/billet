@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
+	"github.com/billet-dev/billet/deploy"
 )
 
 // THE UPGRADE UNIT IS THE ROOT EXECUTOR, AND ITS TIMER IS WHAT IS ENABLED.

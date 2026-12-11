@@ -11,10 +11,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/humanize"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/humanize"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // poolEvictor is what `billet cache evict` asks: the Ceph store, or a test's.

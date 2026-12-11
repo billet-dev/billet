@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A CONTENT-ADDRESSED PUBLICATION FOUND ABANDONED WITH ITS CANDIDATE STILL NAMED GIVES IT

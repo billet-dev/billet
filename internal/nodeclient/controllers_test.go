@@ -19,12 +19,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/endpoint"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeclient"
-	"github.com/junioryono/billet/internal/nodeending"
-	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/endpoint"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 // controller is one control plane a node may register with, served on a real

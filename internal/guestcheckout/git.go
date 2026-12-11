@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestclone"
 )
 
 // Git reports a checkout through git, run as the checkout's owner and never as the

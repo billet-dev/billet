@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A FORK WHOSE PROOF SAYS ITS GUEST TAKES NO TASK IS REFUSED ITS PROMPT BEFORE IT IS RELEASED

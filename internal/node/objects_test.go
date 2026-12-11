@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/node/reapi"
-	"github.com/junioryono/billet/internal/provider"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/node/reapi"
+	"github.com/billet-dev/billet/internal/provider"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // objectStore is a site store that keeps whole objects, over the volumes of

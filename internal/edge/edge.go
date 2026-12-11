@@ -27,11 +27,11 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/oidc"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/oidc"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // ErrNoSession is a token no standing row names: never handed out, or forgotten

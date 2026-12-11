@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // A DRY RUN TAKES NOTHING AND WRITES NOTHING, whatever it is asked: it never

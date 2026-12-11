@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // AN APPLICATION'S AUDIT, EXPORTED BY ITS OPERATOR (#1029): every record of a range of

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
+	"github.com/billet-dev/billet/deploy"
 )
 
 // needrestartTree plants files under a fresh root, each path relative to it.

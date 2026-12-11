@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeclient"
-	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 // A BROWSER SESSION'S SIGNED-IN PROBE RUNS BESIDE THE LOOP (#1032): it reads a page in a

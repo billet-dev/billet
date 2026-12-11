@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // REVOKING A NODE TAKES BACK WHAT IT IS ACTUALLY HOLDING, which after a renewal

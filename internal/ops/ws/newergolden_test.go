@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A NEWER GOLDEN IS SAID WITH WHAT A NEW WORKSPACE STARTS FROM (#1588): its id, its commit and

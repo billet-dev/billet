@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A WINDOWS TIER IS NOT PLACED ON A HOST TOO OLD TO BOOT ITS GUEST, so placement does

@@ -17,7 +17,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // State is where a workspace is in its life. The vocabulary is closed in Go, for

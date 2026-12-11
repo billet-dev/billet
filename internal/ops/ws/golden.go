@@ -9,9 +9,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // `billet ws golden request|requests|cancel` (#1588): a person asks for the first golden of a

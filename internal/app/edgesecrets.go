@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // secretProofs is what proves who may declare a workspace secret, through the

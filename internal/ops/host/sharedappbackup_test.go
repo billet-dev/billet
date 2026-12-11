@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deployarchive"
 )
 
 // ONE APP, ONE KEY IN THE BACKUP, however many repositories it serves: a target

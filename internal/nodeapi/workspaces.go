@@ -15,10 +15,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/lease"
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // The workspace and golden commands (VersionWorkspaces, ADR-017). Each names a

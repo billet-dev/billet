@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/relay/mux"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // A relay channel is one connection a node dials after it registers, on which the plane

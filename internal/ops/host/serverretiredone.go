@@ -6,11 +6,11 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // A `done` JOURNAL IS WHAT EVERY LATER CONVERGE OF A RETIRED HOST FINDS, and

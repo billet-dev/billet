@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
+	"github.com/billet-dev/billet/internal/app"
 )
 
 // privatePoolServer answers as an organization whose default group grants a

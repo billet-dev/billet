@@ -4,7 +4,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // workspaceCapability is what this process's registrations say it can do with workspaces:

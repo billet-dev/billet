@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // RoomRefusal is why the allocator would grant a tier nothing now, as each

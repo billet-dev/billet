@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A GOLDEN'S BUILD NAMES ITS DEFAULT NETWORK'S LEVEL (#1320): a level of limited named alone

@@ -5,7 +5,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // reserveFloors takes the room other tiers' floors still need off the machines,

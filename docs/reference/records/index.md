@@ -19,7 +19,6 @@ workspace-secrets
 workspace-checkout
 workspace-clone
 snapshot-start
-runner-snapshot-start
 shared-node-queue-wait
 ci-capacity
 job-logs
@@ -77,7 +76,6 @@ docker-toolset-image
 | [A new workspace's clone](workspace-clone.md) | a create's clone of its repository on a real Firecracker host: a branch cloned in the guest at the head GitHub names, and a missing ref refused for it while its workspace ran on |
 | [Workspace snapshots](workspace-snapshots.md) | what Firecracker did when one warm guest was snapshotted and restored many times: millisecond restores, per-fork memory, VMGenID driver binding, differing kernel random samples and duplicated userspace RNG state, MMDS and logging order, clone networking, vsock and the clock across a snapshot, and the memory file under the jailer |
 | [Starting a runner from a snapshot](snapshot-start.md) | real GitHub jobs run from guests booted cold and from forks of a golden captured with its runner waiting for a registration, on the reference node beside production on 2026-11-14: a restored guest having its runner's registration a median 0.76 s after billet was asked against 6.5 s cold, GitHub starting the job 5 s sooner, and the restored VMM holding 310 MiB PSS at that point against 651 MiB, 250 MiB of it file-backed |
-| [Starting a runner from a snapshot, through the barrier](runner-snapshot-start.md) | the same comparison on 2026-12-11 with the uniqueness barrier in front of every restore, on jobs that sleep, build and run the image's toolchains, at 2 vCPU and 4 vCPU: a fork reaching its runner's registration no sooner than a cold boot (5.2 s against 5.2 s at 2 vCPU, 6.1 s against 5.2 s at 4 vCPU, the restore's answer 4.0 to 4.4 s with the barrier in it), and its VMM holding about a third less memory at registration (466 MiB PSS against 652 MiB, 490 against 737) |
 | [Queue wait on a shared node](shared-node-queue-wait.md) | why an organization's jobs waited up to 55 minutes on 2026-10-16: a node full by memory at 120 of its 180 vCPU, a workload that tripled beside billet's own CI, the admission order and each tier's own backlog at GitHub, and what the cold lint runs and the uplink showed |
 | [CI capacity](ci-capacity.md) | what a pull request's CI reserves on the fleet it shares, what each host-lifecycle group uses measured from its own `/proc`, the move of every group to 2 vCPU and what it frees, and the options for a shorter Go verdict compared on those numbers (#237) |
 | [Job logs](job-logs.md) | what the runner writes for a job's log and when it goes, whether a line is masked before it is written, and what the index measured |

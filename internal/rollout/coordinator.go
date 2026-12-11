@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/junioryono/billet/internal/upgradeclaim"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // Host is what the coordinator knows about one machine in the fleet.

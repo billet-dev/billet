@@ -13,9 +13,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // schedule is `billet ws schedule` (#1321): a person's own schedules, each opening a workspace

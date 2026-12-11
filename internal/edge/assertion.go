@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/oidc"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/oidc"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // An identity-aware proxy in front of the edge (Cloudflare Access is the one

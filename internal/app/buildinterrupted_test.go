@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A BUILD ITS NODE CLOSED FAILS AT ONCE, IN ITS NODE'S WORDS (#1487): its hold answered unfit for a

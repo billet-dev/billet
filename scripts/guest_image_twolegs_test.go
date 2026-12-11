@@ -15,7 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/imagesource"
 )
 
 // twoSetManifest is a manifest of the assets with SUFFIX, of ARCH and CONTRACT, with

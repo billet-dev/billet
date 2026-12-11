@@ -3,7 +3,7 @@ package e2e
 import (
 	"runtime"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // harnessArchitectures is what app.NodeArchitectures reports for a node of this

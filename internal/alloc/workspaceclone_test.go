@@ -3,7 +3,7 @@ package alloc
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A CREATE'S CLONE IS RECORDED PENDING WITH ITS REF, AND A FORK'S IS NOT ASKED (#1150):

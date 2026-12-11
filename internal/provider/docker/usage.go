@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // cgroupMount is where a cgroup-v2 host mounts the unified hierarchy.

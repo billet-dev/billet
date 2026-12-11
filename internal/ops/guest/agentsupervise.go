@@ -16,11 +16,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/guestagentstate"
-	"github.com/junioryono/billet/internal/guestcheckout"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // THE AGENT'S SUPERVISOR (#1391). The coding agent runs in a tmux session whose server ends

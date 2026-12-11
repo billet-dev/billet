@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestagentstate"
 )
 
 const conversation = "0f6c2b8e-3a4d-4c1e-9b7a-2d5e8f1a6c3b"

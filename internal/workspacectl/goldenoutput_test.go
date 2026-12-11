@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A PERSON READS WHAT THEIR FAILED REQUEST'S BUILD SAID ONLY ONCE GITHUB PROVES AGAIN THEY MAY

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // CREATE AND CLONE RECORD THE NODE THAT MAPS A VOLUME BEFORE THEY MAP IT, so no

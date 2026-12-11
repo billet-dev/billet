@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // ErrChargedElsewhere means an inventory a node reported names an instance the ledger

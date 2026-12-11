@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/junioryono/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/relay"
 )
 
 // A COMMAND TYPED INTO A GUEST'S TERMINAL ENDS ONLY AT ITS OWN END MARKER, never at the

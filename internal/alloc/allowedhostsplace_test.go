@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // registerBrowserHostAt registers wsHost again at wire with vcpu, its fingerprint recorded again.

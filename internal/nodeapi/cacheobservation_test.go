@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE PLACEMENT AND CACHE FACTS RIDE THE LEASE ACROSS THE WIRE, in a launch

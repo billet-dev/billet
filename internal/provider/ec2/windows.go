@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // imagePlatformWindows is what DescribeImages says of a Windows AMI, and all it says:

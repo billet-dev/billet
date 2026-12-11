@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A TOKEN IS ITS PERSON'S OWN HAND ONLY AS BILLET'S COMMAND LINE'S (#1623), as the edge reads it

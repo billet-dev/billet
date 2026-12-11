@@ -7,7 +7,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // ReadRetiredServiceAccount is the privileged observer's descriptor-bound

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/ops/host"
+	"github.com/billet-dev/billet/internal/ops/host"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 func TestTheNodeUpgraderUsesTheConfiguredLedgerVariable(t *testing.T) {

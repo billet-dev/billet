@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awsjson"
-	"github.com/junioryono/billet/internal/awskms"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deployarchive"
-	"github.com/junioryono/billet/internal/ops/sealingops"
-	"github.com/junioryono/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsjson"
+	"github.com/billet-dev/billet/internal/awskms"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/ops/sealingops"
+	"github.com/billet-dev/billet/internal/sealing"
 )
 
 // TestLiveSealingKeyInKMS drives a sealing key held in AWS KMS through billet's own

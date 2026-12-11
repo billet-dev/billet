@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/runnerimages"
-	"github.com/junioryono/billet/internal/runnerrelease"
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/scripts"
 )
 
 // WindowsAMIContract is what a Windows runner AMI must satisfy for this billet to use

@@ -3,8 +3,8 @@ package app
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
 )
 
 // A FIRECRACKER NODE SAYS THE GUEST CONTRACT ITS BUILD BOOTS IMAGES BY, AND NO OTHER NODE SAYS ONE

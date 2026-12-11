@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/agentguest"
-	"github.com/junioryono/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentguest"
+	"github.com/billet-dev/billet/internal/guestsecrets"
 )
 
 // A HOME IS UNMOUNTED BY ITS COMMAND, AND MOUNTED BY NOTHING BUT THE RECEIVER: the

@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // Archive is a verified backup directory.

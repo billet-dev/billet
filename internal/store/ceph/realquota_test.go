@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // A REPOSITORY'S QUOTA ON A REAL CLUSTER (#1720), through the client billet runs, on its own

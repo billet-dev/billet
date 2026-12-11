@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // ONE NAME, ONE WINNER, EVEN WHEN EVERY LAUNCH ASKS AT ONCE.

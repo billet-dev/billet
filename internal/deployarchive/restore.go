@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // FenceReason is what a restore writes into the maintenance fence.

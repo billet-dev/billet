@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // fakePolicySource is a ledger's kill switch: its blocks, how many times each was

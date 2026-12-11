@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/imagesource"
 )
 
 // A PULL'S VERIFIED PARTS, KEPT FOR THE NEXT (#1866). A pull's own staging goes when it

@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/junioryono/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/loopdev"
 )
 
 // fileIdentity is the device and inode of the file info describes, as a loop over it holds them.

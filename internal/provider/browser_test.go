@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/egress"
 )
 
 // A BROWSER SESSION'S EGRESS IS A FULL WORKSPACE'S, AND NOTHING ELSE (#1469): every public

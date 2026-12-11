@@ -8,13 +8,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestagentstate"
-	"github.com/junioryono/billet/internal/guestattach"
-	"github.com/junioryono/billet/internal/guestbrowser"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/relay/mux"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/guestattach"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // OpenStream reaches what a relay stream's open names (#511): a job's terminal, a

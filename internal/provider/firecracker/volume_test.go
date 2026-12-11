@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 func TestACacheEnabledGuestBootsWithFiveReplaceableDriveSlots(t *testing.T) {

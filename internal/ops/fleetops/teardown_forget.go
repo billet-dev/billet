@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // forgetScaleSet drops billet's record of having created a scale set.

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
 )
 
 // stageCgroupHost writes a cgroup-v2 hierarchy whose root offers controllers

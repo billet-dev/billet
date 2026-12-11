@@ -4,9 +4,9 @@ import (
 	"context"
 	"slices"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A HOME'S PERSISTED DIRECTORIES (#1339): server.workspaces.homes.persist, carried with a

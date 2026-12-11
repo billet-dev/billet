@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // THE SWEEP RUNS BETWEEN FULL PASSES, every supersededSweepEvery, and the full pass

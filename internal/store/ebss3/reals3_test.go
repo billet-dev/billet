@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/config"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/config"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // TestRealArchiveStore proves the object half against real S3, with billet's own

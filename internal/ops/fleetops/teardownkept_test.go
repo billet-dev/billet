@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/fakeactions"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // keptTeardown runs a teardown with args against a scripted GitHub on whose word a scale

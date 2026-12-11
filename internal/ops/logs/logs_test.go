@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 func TestAQueryIsReadAsAPersonWritesIt(t *testing.T) {

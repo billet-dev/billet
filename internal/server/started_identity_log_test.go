@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // THE JOB'S OWN IDENTITY IS LOGGED WHEN A POOL MEMBER STARTS IT, because what

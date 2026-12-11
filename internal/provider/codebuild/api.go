@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	stdhttp "net/http"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awsjson"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsjson"
 )
 
 // targetPrefix is the API version this client speaks, carried in X-Amz-Target.

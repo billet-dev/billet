@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/psi"
+	"github.com/billet-dev/billet/internal/psi"
 )
 
 // The purge yields to the jobs on its host: before each deletion it reads how

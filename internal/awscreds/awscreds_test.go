@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 const testSecret = "wJalrXUtnFEMI-thisIsTheSecret"

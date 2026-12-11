@@ -13,10 +13,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostauthority"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 const retireReasonEffects = "service-operation-effects"

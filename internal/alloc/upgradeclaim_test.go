@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A HOST'S UPGRADE CLAIM IS KEPT UNDER THE REGISTRATION THAT REPORTED IT (#1256):

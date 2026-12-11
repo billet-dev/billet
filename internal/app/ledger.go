@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostauthority"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // LedgerMode is how a process opens the ledger, which is a property of what the

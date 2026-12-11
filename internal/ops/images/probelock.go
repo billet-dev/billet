@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/deploymentid"
 )
 
 // probeLock keeps two verifications on one machine from being the same microVM.

@@ -32,7 +32,7 @@ build() {
   mkdir -p "$dir"
   for v in "${versions[@]}"; do
     (cd "$repo_root" && go build -tags billetgatecrash \
-      -ldflags "-X github.com/junioryono/billet/internal/version.version=$v" \
+      -ldflags "-X github.com/billet-dev/billet/internal/version.version=$v" \
       -o "$dir/billet-$v" ./cmd/billet)
   done
 }

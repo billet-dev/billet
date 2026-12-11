@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // retireInvocationForConfig permits only the exact replacement recorded at the

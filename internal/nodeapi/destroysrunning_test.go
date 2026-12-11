@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A POLL NAMING AS MANY DESTROYS AS A NODE HOLDS FITS THE NODE WIRE'S HEADERS with

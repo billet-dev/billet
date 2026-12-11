@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A CGROUP IS THE CONTAINER'S ONLY WHEN IT NAMES THE CONTAINER, so a pid reused

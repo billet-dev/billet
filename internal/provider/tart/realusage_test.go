@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // A REAL VM IS FOUND BY ITS DISK AND READ BY ITS PROCESS. Run on a Mac with a

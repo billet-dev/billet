@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // ErrNodeNotCordonable means a host cannot be cordoned: never registered, or decommissioned.

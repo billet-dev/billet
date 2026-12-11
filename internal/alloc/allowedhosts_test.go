@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
 )
 
 // AN APPLICATION'S ALLOWED HOSTS ARE AN OPERATOR'S, REPLACED WHOLE AND RECORDED (#1031): kept in

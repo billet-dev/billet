@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/provider/codebuild"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/provider/codebuild"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // ControllerCredentialSweep is the control plane's sweep of staged CodeBuild

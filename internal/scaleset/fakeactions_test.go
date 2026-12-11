@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/junioryono/billet/internal/fakeactions"
-	billetgithub "github.com/junioryono/billet/internal/github"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	billetgithub "github.com/billet-dev/billet/internal/github"
 )
 
 // fakeActions is the shared fake service, wrapped so these tests can keep

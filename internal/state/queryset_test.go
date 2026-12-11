@@ -20,7 +20,7 @@ import (
 
 	"modernc.org/sqlite"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 const (

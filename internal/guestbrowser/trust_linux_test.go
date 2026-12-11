@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestmicrovm"
+	"github.com/billet-dev/billet/internal/guestmicrovm"
 )
 
 // A MICROVM'S ENGINE'S NAMESPACE IS JUDGED EXACTLY: each map is two lines, the engine's own id

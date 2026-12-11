@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	billetgithub "github.com/junioryono/billet/internal/github"
+	billetgithub "github.com/billet-dev/billet/internal/github"
 )
 
 // repositoryConfig points billet's client at the fake as a repository target.

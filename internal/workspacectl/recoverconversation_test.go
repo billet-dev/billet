@@ -3,8 +3,8 @@ package workspacectl
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A RECOVERY RESUMES THE CONVERSATION ITS OWNER'S HOME KEPT ONLY WHERE THE DEPLOYMENT STILL GIVES THAT

@@ -1,6 +1,6 @@
 package alloc
 
-import "github.com/junioryono/billet/internal/lease"
+import "github.com/billet-dev/billet/internal/lease"
 
 // The lease vocabulary lives in internal/lease, so the node wire and the node
 // runtime can name a lease without importing the ledger writer. These aliases

@@ -12,12 +12,12 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/provider/tart"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/provider/tart"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/runnerrelease"
 )
 
 // runnerArchiveURL is where actions/runner publishes a release's archive. A

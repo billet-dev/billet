@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/durablefile"
 )
 
 // registrationRecord is what the node publishes about its own registration:

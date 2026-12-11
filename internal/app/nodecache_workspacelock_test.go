@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // EVERY CEPH CLIENT A FIRECRACKER NODE BUILDS PURGES A TRASHED CHECKOUT ONLY UNDER THE

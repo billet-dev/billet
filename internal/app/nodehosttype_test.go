@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hosttype"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hosttype"
 )
 
 // withHostType makes this host read as answer for the length of a test. Not parallel:

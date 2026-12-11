@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/junioryono/billet/internal/ops/setup"
+	"github.com/billet-dev/billet/internal/ops/setup"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 
 	"gopkg.in/yaml.v3"
 )

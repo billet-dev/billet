@@ -173,7 +173,7 @@ func enterValues(fset *token.FileSet, file *ast.File, enters map[string]bool, al
 
 	for _, imp := range file.Imports {
 		path, err := strconv.Unquote(imp.Path.Value)
-		if err == nil && path == "github.com/junioryono/billet/internal/realsandbox" && imp.Name != nil &&
+		if err == nil && path == "github.com/billet-dev/billet/internal/realsandbox" && imp.Name != nil &&
 			imp.Name.Name != "realsandbox" {
 			say(imp, "imports realsandbox as "+imp.Name.Name+", whose Enter the walk does not know")
 		}

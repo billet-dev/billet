@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 // reports publishes pid's drain report the way the node does, through the

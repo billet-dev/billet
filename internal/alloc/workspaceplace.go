@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // WorkspacesWireVersion is the oldest wire a node runs workspaces and golden builds

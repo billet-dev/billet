@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // edgeAlerts is the API's alert rules (#537): the rules this configuration names, each with

@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/containerimage"
-	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/containerimage"
+	"github.com/billet-dev/billet/internal/durablefile"
 )
 
 const (

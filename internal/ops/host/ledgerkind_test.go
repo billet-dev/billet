@@ -3,8 +3,8 @@ package host
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostupgrade"
 )
 
 // THE JOURNAL'S SHAPE FOLLOWS THE LEDGER'S BACKEND. A PostgreSQL controller gets

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/provider/ec2"
 )
 
 func sids(p Policy) []string {

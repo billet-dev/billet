@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Network is what a workspace's guest may reach and what may reach it (ADR-017,

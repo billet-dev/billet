@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
+	"github.com/billet-dev/billet/internal/application"
 )
 
 // appQuotas and appCeilings are the quotas the tests register with and hold them

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/scripts"
 )
 
 const (

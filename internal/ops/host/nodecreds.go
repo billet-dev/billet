@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/junioryono/billet/internal/archivestore"
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/archivestore"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // nodeBackupEnvFile is the archive store's credential on a host with no instance role,

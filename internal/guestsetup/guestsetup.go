@@ -26,8 +26,8 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // StatusPath is where the guest records what became of its setup.

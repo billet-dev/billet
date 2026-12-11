@@ -4,9 +4,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/imagesource"
-	"github.com/junioryono/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/releasesource"
 )
 
 func TestReleasePolicyBindsTheRepositoryUnlessTheSignerIsOverridden(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awspolicy"
+	"github.com/billet-dev/billet/internal/awspolicy"
 )
 
 // The module commits TWO renderings and picks by whether the cache uses a

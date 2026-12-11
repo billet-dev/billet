@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // gitLog is the node's log, which its handlers and refreshes write at once.

@@ -13,7 +13,7 @@ import (
 
 	ws "github.com/coder/websocket"
 
-	"github.com/junioryono/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/websocket"
 )
 
 // A MESSAGE WRITTEN FROM A READER IS WHOLE OR NEVER FINISHED: one whose reader ends short

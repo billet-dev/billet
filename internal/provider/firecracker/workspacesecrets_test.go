@@ -11,9 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestsecrets"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 const deliveredValue = "VALUE-DELIVERED-DO-NOT-LEAK"

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A SETUP IS SAID IN BILLET'S WORDS AND LABELLED THE GUEST'S (#1588): every closed value in

@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/relay"
-	"github.com/junioryono/billet/internal/webauth"
-	"github.com/junioryono/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/websocket"
 )
 
 // newJobAttachRig is the edge serving a job's terminal over a fake source, and no workspace's.

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // WorkspaceIdle is the condition of a workspace nothing has been seen to use for

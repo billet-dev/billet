@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 var ruleNow = time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)

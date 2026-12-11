@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // A KEY WRITE HELD TO A CLAIM IS REFUSED UNLESS THE LEDGER HOLDS THAT CLAIM NOW (#1530),

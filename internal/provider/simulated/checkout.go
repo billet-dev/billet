@@ -7,8 +7,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestcheckout"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A workspace's checkout, as its guest reports it (#1039): the harness serves the guest's

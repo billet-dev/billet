@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/schedule"
 )
 
 // A SCHEDULE WHOSE NEXT RUN'S GOLDEN IS TOO OLD SAYS SO IN ITS LIST AND ITS VIEW (#1321), as its

@@ -244,14 +244,14 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/unix$
-            - github.com/junioryono/billet/internal/api/apiwire$
-            - github.com/junioryono/billet/internal/cli$
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
-            - github.com/junioryono/billet/internal/relayterm$
-            - github.com/junioryono/billet/internal/webauth$
-            - github.com/junioryono/billet/internal/websocket$
-            - github.com/junioryono/billet/internal/workspace$
+            - github.com/billet-dev/billet/internal/api/apiwire$
+            - github.com/billet-dev/billet/internal/cli$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/relayterm$
+            - github.com/billet-dev/billet/internal/webauth$
+            - github.com/billet-dev/billet/internal/websocket$
+            - github.com/billet-dev/billet/internal/workspace$
 
         # THE API'S BODIES BOTH ENDS READ ARE A LEAF, so the command line that reads
         # them links nothing of the server.
@@ -280,7 +280,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/term$
-            - github.com/junioryono/billet/internal/relay$
+            - github.com/billet-dev/billet/internal/relay$
 
         # NOTHING OUTSIDE ee/ IMPORTS IT. Everything else is Apache-2.0 and must
         # build without the enterprise code (ee/LICENSE): an enterprise feature is
@@ -292,7 +292,7 @@ linters:
             - "$all"
             - "!${config-path}/ee/**"
           deny:
-            - pkg: "github.com/junioryono/billet/ee"
+            - pkg: "github.com/billet-dev/billet/ee"
               desc: "ee/ is under the billet Enterprise License; nothing outside it may import it."
 
         # One hardware-counter reader, imported in one place. internal/usage
@@ -333,15 +333,15 @@ linters:
           files:
             - "${config-path}/internal/provider/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/server"
+            - pkg: "github.com/billet-dev/billet/internal/server"
               desc: "A provider is a lower layer than the scheduler; invert the dependency."
-            - pkg: "github.com/junioryono/billet/internal/node"
+            - pkg: "github.com/billet-dev/billet/internal/node"
               desc: "A provider must not import the node runtime that drives it."
-            - pkg: "github.com/junioryono/billet/cmd"
+            - pkg: "github.com/billet-dev/billet/cmd"
               desc: "Providers must not import cmd/."
-            - pkg: "github.com/junioryono/billet/internal/hostsource"
+            - pkg: "github.com/billet-dev/billet/internal/hostsource"
               desc: "A host source may use a provider's client; a provider never reaches up to a host source."
-            - pkg: "github.com/junioryono/billet/internal/thinroot"
+            - pkg: "github.com/billet-dev/billet/internal/thinroot"
               desc: "A provider is handed its root disk (firecracker.RootDisk); it never builds one."
 
         # A host source rents the machine a node runs on (ADR-030). It answers the
@@ -352,19 +352,19 @@ linters:
           files:
             - "${config-path}/internal/hostsource/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/server"
+            - pkg: "github.com/billet-dev/billet/internal/server"
               desc: "A host source is a lower layer than the scheduler."
-            - pkg: "github.com/junioryono/billet/internal/node"
+            - pkg: "github.com/billet-dev/billet/internal/node"
               desc: "A host source must not import the node runtime it hosts, nor (by prefix) either half of the node wire."
-            - pkg: "github.com/junioryono/billet/internal/state"
+            - pkg: "github.com/billet-dev/billet/internal/state"
               desc: "A host source writes no ledger; the pool reads what a release needs and passes a proof."
-            - pkg: "github.com/junioryono/billet/internal/alloc"
+            - pkg: "github.com/billet-dev/billet/internal/alloc"
               desc: "A host source writes no ledger; the pool reads what a release needs and passes a proof."
-            - pkg: "github.com/junioryono/billet/internal/rollout"
+            - pkg: "github.com/billet-dev/billet/internal/rollout"
               desc: "A host source writes no ledger; the pool reads what a release needs and passes a proof."
-            - pkg: "github.com/junioryono/billet/internal/pool"
+            - pkg: "github.com/billet-dev/billet/internal/pool"
               desc: "A host source answers the pool and nothing above it."
-            - pkg: "github.com/junioryono/billet/cmd"
+            - pkg: "github.com/billet-dev/billet/cmd"
               desc: "Host sources must not import cmd/."
 
         # The storage layer is a leaf too.
@@ -373,11 +373,11 @@ linters:
           files:
             - "${config-path}/internal/store/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/server"
+            - pkg: "github.com/billet-dev/billet/internal/server"
               desc: "The store is a lower layer than the scheduler."
-            - pkg: "github.com/junioryono/billet/internal/provider"
+            - pkg: "github.com/billet-dev/billet/internal/provider"
               desc: "Storage and compute are siblings; neither imports the other."
-            - pkg: "github.com/junioryono/billet/cmd"
+            - pkg: "github.com/billet-dev/billet/cmd"
               desc: "The store must not import cmd/."
 
         # lifeops drives a SERVICE MANAGER, not billet's internals. It is
@@ -405,15 +405,15 @@ linters:
           # a provider or the ledger, and a sibling backend does none of that.
           allow:
             - $gostd
-            - github.com/junioryono/billet/deploy$
-            - github.com/junioryono/billet/internal/config$
-            - github.com/junioryono/billet/internal/lifeops$
+            - github.com/billet-dev/billet/deploy$
+            - github.com/billet-dev/billet/internal/config$
+            - github.com/billet-dev/billet/internal/lifeops$
             # The one open that never blocks: the ownership repair opens the
             # files a privileged billet may have left behind, and a plain open
             # of a FIFO planted at one of their names would wait for a writer
             # with both authority locks held. regularfile is a leaf that imports
             # nothing of billet's above the standard library.
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/regularfile$
             # A service manager is asked about the host through syscalls the
             # standard library does not wrap: the launchd backend needs
             # unix.Access to answer "can this account write here" WITHOUT
@@ -432,7 +432,7 @@ linters:
             - "${config-path}/internal/lease/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/config$
+            - github.com/billet-dev/billet/internal/config$
 
         # A WORKSPACE'S WORDS ARE A LEAF, as a lease's are (ADR-017). The ledger
         # writer, the node wire's controller and the node runtime all name a
@@ -444,7 +444,7 @@ linters:
             - "${config-path}/internal/workspace/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/config$
+            - github.com/billet-dev/billet/internal/config$
 
         # AN APPLICATION'S WORDS ARE A LEAF (#1025). The ledger writer admits by its
         # quotas, the API answers its refusal and #1022's sessions count against it,
@@ -456,7 +456,7 @@ linters:
             - "${config-path}/internal/application/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/application$
+            - github.com/billet-dev/billet/internal/application$
           deny:
             - pkg: "net"
               desc: "internal/application is words a ledger writer imports, and reaches no network (#1025)."
@@ -472,7 +472,7 @@ linters:
             - "${config-path}/internal/schedule/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/schedule$
+            - github.com/billet-dev/billet/internal/schedule$
           deny:
             - pkg: "net"
               desc: "internal/schedule is words a ledger writer imports, and reaches no network (#1321)."
@@ -489,7 +489,7 @@ linters:
             - "${config-path}/internal/browser/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/browser$
+            - github.com/billet-dev/billet/internal/browser$
           deny:
             - pkg: "net"
               desc: "internal/browser is words a ledger writer imports, and reaches no network (#1022)."
@@ -507,7 +507,7 @@ linters:
             - "${config-path}/internal/appevent/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/appevent$
+            - github.com/billet-dev/billet/internal/appevent$
           deny:
             - pkg: "net"
               desc: "internal/appevent is words a ledger writer imports, and reaches no network (#1028)."
@@ -525,7 +525,7 @@ linters:
             - "${config-path}/internal/workspacesecret/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/workspacesecret$
+            - github.com/billet-dev/billet/internal/workspacesecret$
           deny:
             - pkg: "net"
               desc: "internal/workspacesecret is words and rules a ledger writer imports, and reaches no network (#1008)."
@@ -541,9 +541,9 @@ linters:
             - "${config-path}/internal/sealing/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
-            - github.com/junioryono/billet/internal/sealing$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/sealing$
           deny:
             - pkg: "net"
               desc: "internal/sealing reads and writes key files and reaches no network (#1024)."
@@ -566,9 +566,9 @@ linters:
             - "!${config-path}/internal/sealing/**"
             - "!$test"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/sealing$"
+            - pkg: "github.com/billet-dev/billet/internal/sealing$"
               desc: "internal/sealing holds the keys that seal what billet keeps at rest; only internal/app, the commands that keep them and the features #1024 names import it."
-            - pkg: "github.com/junioryono/billet/internal/sealing/"
+            - pkg: "github.com/billet-dev/billet/internal/sealing/"
               desc: "internal/sealing holds the keys that seal what billet keeps at rest; only internal/app, the commands that keep them and the features #1024 names import it, or anything beneath it."
 
         # A BROWSER CONTEXT'S STORE IS THE ASSEMBLY'S (#1023): internal/app builds it with
@@ -585,7 +585,7 @@ linters:
             - "!${config-path}/internal/contextstore/**"
             - "!$test"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/contextstore$"
+            - pkg: "github.com/billet-dev/billet/internal/contextstore$"
               desc: "internal/contextstore holds a browser context store's credential and keeps sealed versions; only internal/app builds it (#1023)."
 
         # 1PASSWORD'S CLI IS RUN BY ONE PACKAGE, AND THAT PACKAGE BY TWO (#1008): the
@@ -602,7 +602,7 @@ linters:
             - "!${config-path}/internal/onepassword/**"
             - "!$test"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/onepassword$"
+            - pkg: "github.com/billet-dev/billet/internal/onepassword$"
               desc: "internal/onepassword runs 1Password's CLI with a service account's token; only internal/app and `billet workspaces secrets` import it."
         onepassword:
           list-mode: strict
@@ -645,7 +645,7 @@ linters:
             - "${config-path}/internal/jobtrace/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/config$
+            - github.com/billet-dev/billet/internal/config$
 
         # THE DISPATCH VOCABULARY IMPORTS NO LEDGER AND NO ROLE. The scheduler and
         # the node runtime both name a Runner, a Job and a CacheAuthority through
@@ -657,7 +657,7 @@ linters:
             - "${config-path}/internal/dispatch/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/lease$
+            - github.com/billet-dev/billet/internal/lease$
 
         # THE SUPERVISOR IS A LEAF. The control plane's and the node's loops run
         # under it, so anything it imported every role would import. The standard
@@ -710,8 +710,8 @@ linters:
             - "${config-path}/internal/nodeending/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # THE CONTROLLER'S CLAIM RECORD IS A LEAF. The server writes it once it has
         # claimed and the sealing key commands read it (#1530), so it imports what it
@@ -722,9 +722,9 @@ linters:
             - "${config-path}/internal/claimrecord/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
-            - github.com/junioryono/billet/internal/usage$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/usage$
 
         # THE WALL METER IS A LEAF. The node reads it and nothing else does, and
         # it talks to a plug on the network, so it imports nothing of billet's:
@@ -752,8 +752,8 @@ linters:
             - "${config-path}/internal/imageaccept/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # A NODE'S THIN POOL FOR ROOT DISKS IS A LEAF (ADR-033). The Firecracker
         # provider and the node both drive it, and it reaches neither: the standard
@@ -810,9 +810,9 @@ linters:
             - "${config-path}/internal/thinpool/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/loopdev$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/loopdev$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # A Firecracker node's root disks as thin volumes over Ceph origins (ADR-033):
         # the thin pool and the Ceph store's origin calls, composed below the
@@ -823,16 +823,16 @@ linters:
             - "${config-path}/internal/thinroot/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/config$
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/kmsg$
-            - github.com/junioryono/billet/internal/psi$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/config$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/kmsg$
+            - github.com/billet-dev/billet/internal/psi$
+            - github.com/billet-dev/billet/internal/regularfile$
             # Its real tests' Ceph guard (#1701); realsandbox's own test refuses a
             # production importer.
-            - github.com/junioryono/billet/internal/realsandbox$
-            - github.com/junioryono/billet/internal/store/ceph$
-            - github.com/junioryono/billet/internal/thinpool$
+            - github.com/billet-dev/billet/internal/realsandbox$
+            - github.com/billet-dev/billet/internal/store/ceph$
+            - github.com/billet-dev/billet/internal/thinpool$
 
         # A Docker node's record of the containers it made from billet's guest image
         # (ADR-037): a leaf for the same reason. The image commands write it and the
@@ -843,8 +843,8 @@ linters:
             - "${config-path}/internal/containerimage/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # The node's record of its macOS limit: a leaf for the same reason (ADR-021).
         macoslimit:
@@ -853,8 +853,8 @@ linters:
             - "${config-path}/internal/macoslimit/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # THE WORDS A COMMAND DECLARES ITS HOST PATHS IN (#174), which every
         # command family and the host family's `local unit-paths` share: a leaf,
@@ -866,7 +866,7 @@ linters:
             - "${config-path}/internal/unitpath/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # THE HOST'S FIREWALL AND RESOLVER FOR A GUEST, below the provider that
         # attaches it and the node that reads it, and #510's workspaces beside them.
@@ -878,13 +878,13 @@ linters:
             - "!$test"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/config$
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/config$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
             - golang.org/x/net/dns/dnsmessage$
             - github.com/ti-mo/conntrack$
             - github.com/ti-mo/netfilter$
-            - github.com/junioryono/billet/internal/workspacenet$
+            - github.com/billet-dev/billet/internal/workspacenet$
 
         # A WORKSPACE'S NAMESPACE IS A LEAF (#510). It enters network namespaces as
         # root, serves the guest's DHCP and dials into it, and its rules decide what
@@ -898,7 +898,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/unix$
-            - github.com/junioryono/billet/internal/config$
+            - github.com/billet-dev/billet/internal/config$
 
         # THE RELAY CHANNEL'S MULTIPLEXER IS A LEAF (#511). Every terminal and
         # preview a person opens crosses it, and NEITHER END READS A STREAM, so
@@ -910,7 +910,7 @@ linters:
             - "${config-path}/internal/relay/mux/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/relay$
+            - github.com/billet-dev/billet/internal/relay$
 
         # THE IDLE POWER POLICY IS A LEAF. It writes a host's cpufreq ceiling as
         # root, so what it imports is what can reach that write: the standard
@@ -921,8 +921,8 @@ linters:
             - "${config-path}/internal/power/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # AN ALERT'S RULES, NOTICE AND SENDER ARE A LEAF. The sender holds a
         # destination's address, a credential, and makes requests to it, so what
@@ -935,7 +935,7 @@ linters:
             - "${config-path}/internal/alerts/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/config$
+            - github.com/billet-dev/billet/internal/config$
 
         # ONE SSH SERVER, IN ONE PACKAGE (#744, ADR-038). The gateway is a public
         # listener a stranger reaches before authenticating, so the code that parses
@@ -962,7 +962,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/crypto/ssh$
-            - github.com/junioryono/billet/internal/relay$
+            - github.com/billet-dev/billet/internal/relay$
 
         # THE ASSEMBLY IS IMPORTED BY WHAT INVOKES IT, AND NOTHING IT ASSEMBLES.
         # internal/app builds the control plane and the node from a config, so a
@@ -981,7 +981,7 @@ linters:
             - "!${config-path}/internal/integration/**"
             - "!${config-path}/internal/replay/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/app$"
+            - pkg: "github.com/billet-dev/billet/internal/app$"
               desc: "internal/app is the assembly; only cmd/billet, its command families under internal/ops and billet's harnesses invoke it (ADR-015)."
 
         # THE PROCESS HOLDING THE APP KEYS HOLDS NOTHING ELSE (#557), and that is worth
@@ -994,12 +994,12 @@ linters:
             - "${config-path}/internal/tokenbroker/**"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/config$
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/github$
-            - github.com/junioryono/billet/internal/regularfile$
-            - github.com/junioryono/billet/internal/wirecert$
-            - github.com/junioryono/billet/internal/tokenbroker$
+            - github.com/billet-dev/billet/internal/config$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/github$
+            - github.com/billet-dev/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/wirecert$
+            - github.com/billet-dev/billet/internal/tokenbroker$
         tokenbrokerconsumers:
           list-mode: lax
           files:
@@ -1010,7 +1010,7 @@ linters:
             - "!${config-path}/internal/e2e/**"
             - "!$test"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/tokenbroker$"
+            - pkg: "github.com/billet-dev/billet/internal/tokenbroker$"
               desc: "internal/tokenbroker is reached through internal/app, or through the one command that makes a client key."
 
         # A COMMAND FAMILY IS THE BINARY'S, and only the binary dispatches to it
@@ -1032,9 +1032,9 @@ linters:
             - "!${config-path}/internal/ops/host/**"
             - "!${config-path}/internal/e2e/*_test.go"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/ops$"
+            - pkg: "github.com/billet-dev/billet/internal/ops$"
               desc: "internal/ops/<family> is an operator command family; only cmd/billet dispatches to one (#356 Phase 4)."
-            - pkg: "github.com/junioryono/billet/internal/ops/"
+            - pkg: "github.com/billet-dev/billet/internal/ops/"
               desc: "internal/ops/<family> is an operator command family; only cmd/billet dispatches to one (#356 Phase 4)."
 
         # THE POSTGRESQL CLIENT PROGRAMS ARE RUN BY A COMMAND, never by a role.
@@ -1053,7 +1053,7 @@ linters:
             - "!${config-path}/internal/e2e/**"
             - "!${config-path}/internal/pgdump/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/pgdump$"
+            - pkg: "github.com/billet-dev/billet/internal/pgdump$"
               desc: "internal/pgdump runs the PostgreSQL client programs; only the commands that back up, restore and recover a deployment (and the end-to-end suite) use it."
 
         # THE COMMAND LINE IS THE TOP LAYER. internal/cli is the command tree, the
@@ -1072,7 +1072,7 @@ linters:
             - "!${config-path}/internal/ops/**"
             - "!${config-path}/internal/e2e/*_test.go"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/cli$"
+            - pkg: "github.com/billet-dev/billet/internal/cli$"
               desc: "internal/cli is the command line; only cmd/billet and its command families under internal/ops use it (#356 Phase 5)."
 
         # ONE REGISTRY (#356 Phase 6). The Prometheus client lives in
@@ -1107,17 +1107,17 @@ linters:
             - "${config-path}/internal/nodeclient/**"
             - "!$test"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/server$"
+            - pkg: "github.com/billet-dev/billet/internal/server$"
               desc: "The node runtime does not import the scheduler; name the dispatch vocabulary through internal/dispatch."
-            - pkg: "github.com/junioryono/billet/internal/server/"
+            - pkg: "github.com/billet-dev/billet/internal/server/"
               desc: "The node runtime does not import the scheduler; name the dispatch vocabulary through internal/dispatch."
-            - pkg: "github.com/junioryono/billet/internal/state$"
+            - pkg: "github.com/billet-dev/billet/internal/state$"
               desc: "The node runtime does not open the ledger; the plane owns it."
-            - pkg: "github.com/junioryono/billet/internal/state/"
+            - pkg: "github.com/billet-dev/billet/internal/state/"
               desc: "The node runtime does not open the ledger; the plane owns it."
-            - pkg: "github.com/junioryono/billet/internal/nodeplane$"
+            - pkg: "github.com/billet-dev/billet/internal/nodeplane$"
               desc: "The node runtime does not import the plane's half of the wire; it speaks to it through internal/nodeapi."
-            - pkg: "github.com/junioryono/billet/internal/nodeplane/"
+            - pkg: "github.com/billet-dev/billet/internal/nodeplane/"
               desc: "The node runtime does not import the plane's half of the wire; it speaks to it through internal/nodeapi."
 
         # THE NODE WIRE'S VOCABULARY IMPORTS NO LEDGER AND NO ROLE. Both roles
@@ -1133,14 +1133,14 @@ linters:
             - "!$test"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/config$
-            - github.com/junioryono/billet/internal/lease$
+            - github.com/billet-dev/billet/internal/config$
+            - github.com/billet-dev/billet/internal/lease$
             # A workspace's secrets are judged on the wire by the rules a declaration
             # and the guest judge them by (#1008): a leaf of the standard library.
-            - github.com/junioryono/billet/internal/workspacesecret$
+            - github.com/billet-dev/billet/internal/workspacesecret$
             # So is a golden's application (#518), by the rules its guest reads it by: a
             # leaf of the standard library, the YAML parser and config.
-            - github.com/junioryono/billet/internal/goldenspec$
+            - github.com/billet-dev/billet/internal/goldenspec$
 
         # GENERATED QUERIES ARE REACHED BY THE THREE PACKAGES THAT OPEN A
         # TRANSACTION, AND BY NOBODY ELSE. sqlc emits a *Queries carrying every
@@ -1173,7 +1173,7 @@ linters:
             - "!${config-path}/internal/alloc/**"
             - "!${config-path}/internal/rollout/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/state/ledgerdb"
+            - pkg: "github.com/billet-dev/billet/internal/state/ledgerdb"
               desc: "Generated queries are bound by internal/state's adapters; reach the ledger through internal/state, which takes the lock and owns the transaction."
 
         # And the generated package is a leaf: it must not reach back up.
@@ -1182,7 +1182,7 @@ linters:
           files:
             - "${config-path}/internal/state/ledgerdb/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal"
+            - pkg: "github.com/billet-dev/billet/internal"
               desc: "Generated code imports nothing of billet's; it is the bottom of the stack."
 
         # config is the leaf everything reads; it must import nothing of ours.
@@ -1191,7 +1191,7 @@ linters:
           files:
             - "${config-path}/internal/config/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal"
+            - pkg: "github.com/billet-dev/billet/internal"
               desc: "config is a leaf package — it must not import other billet packages."
 
         # usage reads counters under a root it is given and imports nothing of
@@ -1210,7 +1210,7 @@ linters:
             - golang.org/x/sys/unix$
             - github.com/ti-mo/conntrack$
             - github.com/ti-mo/netfilter$
-            - github.com/junioryono/billet/internal/loopdev$
+            - github.com/billet-dev/billet/internal/loopdev$
 
         # THE GUEST'S NUMBERS ARE SHOWN, NEVER DECIDED ON. internal/guestreport is
         # what the in-VM agent reports, and the job is root in its VM, so every
@@ -1238,7 +1238,7 @@ linters:
             - "!${config-path}/internal/ops/fleetops/**"
             - "!${config-path}/internal/jobrecord/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/guestreport$"
+            - pkg: "github.com/billet-dev/billet/internal/guestreport$"
               desc: "A guest report is the guest's own unverified view: only the agent, the node and the operator families that render it decode one; the ledger and the plane carry its bytes opaque."
 
         # ONE JOB'S RECORD IS READ, NEVER WRITTEN. internal/jobrecord builds what
@@ -1254,11 +1254,11 @@ linters:
             - "!$test"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/alloc$
-            - github.com/junioryono/billet/internal/cloudenergy$
-            - github.com/junioryono/billet/internal/guestreport$
-            - github.com/junioryono/billet/internal/humanize$
-            - github.com/junioryono/billet/internal/usage$
+            - github.com/billet-dev/billet/internal/alloc$
+            - github.com/billet-dev/billet/internal/cloudenergy$
+            - github.com/billet-dev/billet/internal/guestreport$
+            - github.com/billet-dev/billet/internal/humanize$
+            - github.com/billet-dev/billet/internal/usage$
 
         # AND ONLY WHAT SHOWS A JOB READS ONE. jobrecord hands out the guest's
         # decoded report, so a package that imported it would hold guest numbers
@@ -1275,7 +1275,7 @@ linters:
             - "!${config-path}/internal/api/**"
             - "!${config-path}/internal/app/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/jobrecord$"
+            - pkg: "github.com/billet-dev/billet/internal/jobrecord$"
               desc: "A job's record carries the guest's decoded report: only the command family that prints a job and the API that serves it read one (ADR-035)."
 
         # THE EDGE'S WORDS ARE A LEAF (ADR-035, ADR-036). Who a request is for, what
@@ -1317,16 +1317,16 @@ linters:
             - "!$test"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/alloc$
-            - github.com/junioryono/billet/internal/api/apiwire$
-            - github.com/junioryono/billet/internal/application$
-            - github.com/junioryono/billet/internal/browser$
-            - github.com/junioryono/billet/internal/guestclone$
-            - github.com/junioryono/billet/internal/jobrecord$
-            - github.com/junioryono/billet/internal/schedule$
-            - github.com/junioryono/billet/internal/webauth$
-            - github.com/junioryono/billet/internal/workspace$
-            - github.com/junioryono/billet/internal/workspacesecret$
+            - github.com/billet-dev/billet/internal/alloc$
+            - github.com/billet-dev/billet/internal/api/apiwire$
+            - github.com/billet-dev/billet/internal/application$
+            - github.com/billet-dev/billet/internal/browser$
+            - github.com/billet-dev/billet/internal/guestclone$
+            - github.com/billet-dev/billet/internal/jobrecord$
+            - github.com/billet-dev/billet/internal/schedule$
+            - github.com/billet-dev/billet/internal/webauth$
+            - github.com/billet-dev/billet/internal/workspace$
+            - github.com/billet-dev/billet/internal/workspacesecret$
 
         # MCP'S TOOLS ARE THE API'S OPERATIONS (#517). internal/mcp turns a tool call
         # into a call of the API's WorkspaceOps for the request's grant, through the
@@ -1339,8 +1339,8 @@ linters:
           allow:
             - $gostd
             - github.com/modelcontextprotocol/go-sdk/mcp$
-            - github.com/junioryono/billet/internal/api$
-            - github.com/junioryono/billet/internal/webauth$
+            - github.com/billet-dev/billet/internal/api$
+            - github.com/billet-dev/billet/internal/webauth$
 
         # THE EDGE IS HANDED WHAT IT REACHES. It authenticates through the sign-in
         # App's client and the issuers, keeps sessions through a store the assembly
@@ -1381,15 +1381,15 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sync/singleflight$
-            - github.com/junioryono/billet/internal/api$
-            - github.com/junioryono/billet/internal/application$
-            - github.com/junioryono/billet/sdk/live-view$
-            - github.com/junioryono/billet/app$
-            - github.com/junioryono/billet/internal/github$
-            - github.com/junioryono/billet/internal/oidc$
-            - github.com/junioryono/billet/internal/relay$
-            - github.com/junioryono/billet/internal/webauth$
-            - github.com/junioryono/billet/internal/websocket$
+            - github.com/billet-dev/billet/internal/api$
+            - github.com/billet-dev/billet/internal/application$
+            - github.com/billet-dev/billet/sdk/live-view$
+            - github.com/billet-dev/billet/app$
+            - github.com/billet-dev/billet/internal/github$
+            - github.com/billet-dev/billet/internal/oidc$
+            - github.com/billet-dev/billet/internal/relay$
+            - github.com/billet-dev/billet/internal/webauth$
+            - github.com/billet-dev/billet/internal/websocket$
 
         # THE SCHEMA'S GENERATOR IS THE BUILD'S AND THE TESTS'. internal/openapi reads
         # Go source with go/parser to describe the API, and nothing in the binary may
@@ -1403,9 +1403,9 @@ linters:
             - "!${config-path}/internal/api/apischema/**"
             - "!${config-path}/scripts/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/openapi$"
+            - pkg: "github.com/billet-dev/billet/internal/openapi$"
               desc: "The OpenAPI generator is the build's and the tests' (scripts/openapigen); the binary embeds what it wrote."
-            - pkg: "github.com/junioryono/billet/internal/api/apischema$"
+            - pkg: "github.com/billet-dev/billet/internal/api/apischema$"
               desc: "The OpenAPI generator is the build's and the tests' (scripts/openapigen); the binary embeds what it wrote."
 
         # THE BYTE FORMATTER IS A LEAF. The command line and the job record both
@@ -1430,8 +1430,8 @@ linters:
             - "!$test"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/awssig$
-            - github.com/junioryono/billet/internal/deploymentid$
+            - github.com/billet-dev/billet/internal/awssig$
+            - github.com/billet-dev/billet/internal/deploymentid$
         agentguestuse:
           list-mode: lax
           files:
@@ -1440,7 +1440,7 @@ linters:
             - "!${config-path}/internal/agentguest/**"
             - "!${config-path}/internal/ops/guest/**"
           deny:
-            - pkg: "github.com/junioryono/billet/internal/agentguest$"
+            - pkg: "github.com/billet-dev/billet/internal/agentguest$"
               desc: "The guest's half of a workspace agent's authentication runs in the guest: only `billet guest` (internal/ops/guest) imports it."
 
         # THE GUEST REPORT IS A LEAF. The agent in the guest, the node and the
@@ -1464,9 +1464,9 @@ linters:
             - "!$test"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/guestreport$
-            - github.com/junioryono/billet/internal/joblog$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/guestreport$
+            - github.com/billet-dev/billet/internal/joblog$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # THE HOLD A GOLDEN'S GUEST WAITS AT IS SPOKEN BY THE GUEST AND BY THE NODE'S
         # PROVIDER, so it carries nothing of either: the standard library, and x/sys/unix
@@ -1492,7 +1492,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/unix$
-            - github.com/junioryono/billet/internal/workspacesecret$
+            - github.com/billet-dev/billet/internal/workspacesecret$
 
         # WHAT A WORKSPACE'S CHECKOUT HOLDS IS SPOKEN BY THE GUEST'S SERVICE, BY THE NODE'S
         # PROVIDER AND BY THE CONTROL PLANE (#1039), so the exchange carries nothing of any
@@ -1508,7 +1508,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/unix$
-            - github.com/junioryono/billet/internal/guestclone$
+            - github.com/billet-dev/billet/internal/guestclone$
 
         # WHAT A WORKSPACE'S CODING AGENT IS DOING IS SPOKEN BY THE GUEST'S SERVICE, BY THE
         # NODE AND BY THE CONTROL PLANE (#1324), so the exchange carries nothing of any of
@@ -1522,7 +1522,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/unix$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # WHAT BECAME OF A WORKSPACE'S SETUP IS WRITTEN BY THE GUEST AND READ BY THE CONTROL
         # PLANE (#1588), so its record and its codec carry nothing of either: the standard
@@ -1535,8 +1535,8 @@ linters:
             - "!$test"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # A NEW WORKSPACE'S CLONE IS RUN BY THE GUEST AND ASKED ABOUT BY THE NODE'S PROVIDER
         # (#1150), and its grammar of a ref is held by the plane, the controller and the API
@@ -1564,12 +1564,12 @@ linters:
             - "!$test"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/regularfile$
-            - github.com/junioryono/billet/internal/goldenspec$
-            - github.com/junioryono/billet/internal/guestclone$
-            - github.com/junioryono/billet/internal/guesthold$
-            - github.com/junioryono/billet/internal/guestsetup$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/goldenspec$
+            - github.com/billet-dev/billet/internal/guestclone$
+            - github.com/billet-dev/billet/internal/guesthold$
+            - github.com/billet-dev/billet/internal/guestsetup$
 
         # AN APPLICATION'S GOLDEN AS ITS REPOSITORY DECLARES IT (#518) is words and rules the
         # plane, the node and the guest each hold a declaration to: the standard library, the
@@ -1582,7 +1582,7 @@ linters:
           allow:
             - $gostd
             - gopkg.in/yaml.v3$
-            - github.com/junioryono/billet/internal/config$
+            - github.com/billet-dev/billet/internal/config$
           deny:
             - pkg: "net"
               desc: "internal/goldenspec is words and rules a ledger writer imports, and reaches no network (#518)."
@@ -1600,8 +1600,8 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/unix$
-            - github.com/junioryono/billet/internal/guesthold$
-            - github.com/junioryono/billet/internal/kmsg$
+            - github.com/billet-dev/billet/internal/guesthold$
+            - github.com/billet-dev/billet/internal/kmsg$
 
         # A LAMBDA MICROVM'S AGENT PROVES ITS FORK INSIDE THE GUEST (ADR-057, #1583), from the
         # kernel's own state: the standard library, x/sys/unix for the guest's kernel, and kmsg.
@@ -1613,7 +1613,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/unix$
-            - github.com/junioryono/billet/internal/kmsg$
+            - github.com/billet-dev/billet/internal/kmsg$
 
         # A MICROVM'S BROWSER ACCOUNT RUNS ONLY IN THE CGROUP SUBTREE ITS AGENT DELEGATES (#1031): the
         # agent's delegation and the engine's launch leaves, of the kernel's files alone.
@@ -1636,8 +1636,8 @@ linters:
             - "!$test"
           allow:
             - $gostd
-            - github.com/junioryono/billet/internal/websocket$
-            - github.com/junioryono/billet/internal/relay/mux$
+            - github.com/billet-dev/billet/internal/websocket$
+            - github.com/billet-dev/billet/internal/relay/mux$
 
         # THE KERNEL'S LOG, READ AND PARSED ONCE (#1493): the barrier in a guest, a Lambda
         # MicroVM's proof of a fork and the node's root pool all read it, so it carries nothing of either: the standard
@@ -1665,9 +1665,9 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/unix$
-            - github.com/junioryono/billet/internal/durablefile$
-            - github.com/junioryono/billet/internal/guestcgroup$
-            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/guestcgroup$
+            - github.com/billet-dev/billet/internal/regularfile$
 
         # A CHUNK OF A JOB'S LOG IS READ BY THE AGENT, THE NODE, THE INDEX AND THE LOGS
         # COMMAND, and is the standard library's alone so none of them imports another
@@ -1724,37 +1724,37 @@ linters:
               desc: "A package that opens a write transaction must not make HTTP calls: DB.Tx holds SQLite's single writer slot, so a request inside one stalls every scheduling write."
             - pkg: "os/exec"
               desc: "A package that opens a write transaction must not run subprocesses: DB.Tx holds SQLite's single writer slot for as long as the command takes."
-            - pkg: "github.com/junioryono/billet/internal/provider"
+            - pkg: "github.com/billet-dev/billet/internal/provider"
               desc: "The ledger is a lower layer than compute; a provider call inside a transaction holds the single writer slot across a remote API."
-            - pkg: "github.com/junioryono/billet/internal/egress"
+            - pkg: "github.com/billet-dev/billet/internal/egress"
               desc: "The ledger is a lower layer than a guest's network policy, which runs nft and opens sockets; a call inside a transaction holds the writer slot for it."
-            - pkg: "github.com/junioryono/billet/internal/workspacenet"
+            - pkg: "github.com/billet-dev/billet/internal/workspacenet"
               desc: "The ledger is a lower layer than a workspace's namespace, which enters namespaces, serves DHCP and dials; a call inside a transaction holds the writer slot for it."
-            - pkg: "github.com/junioryono/billet/internal/hostsource"
+            - pkg: "github.com/billet-dev/billet/internal/hostsource"
               desc: "A host source calls a provider's API (ADR-030): the release proof is built inside the transaction, and the source is called after it commits."
-            - pkg: "github.com/junioryono/billet/internal/pool"
+            - pkg: "github.com/billet-dev/billet/internal/pool"
               desc: "The pool asks host sources over the network; a ledger writer calls it never, and it calls the ledger through alloc."
-            - pkg: "github.com/junioryono/billet/internal/store"
+            - pkg: "github.com/billet-dev/billet/internal/store"
               desc: "The ledger is a lower layer than site storage; an rbd call inside a transaction holds the single writer slot."
-            - pkg: "github.com/junioryono/billet/internal/thinroot"
+            - pkg: "github.com/billet-dev/billet/internal/thinroot"
               desc: "The ledger is a lower layer than a node's root disks; an rbd or dmsetup call inside a transaction holds the single writer slot."
-            - pkg: "github.com/junioryono/billet/internal/tokenbroker"
+            - pkg: "github.com/billet-dev/billet/internal/tokenbroker"
               desc: "The ledger is a lower layer than the token broker; a token asked for inside a transaction holds the writer slot across a network round trip."
-            - pkg: "github.com/junioryono/billet/internal/sealing"
+            - pkg: "github.com/billet-dev/billet/internal/sealing"
               desc: "The ledger never holds a sealing key: a writer is handed an alloc.Sealer, and the key files stay the identity directory's (#1024)."
-            - pkg: "github.com/junioryono/billet/internal/github"
+            - pkg: "github.com/billet-dev/billet/internal/github"
               desc: "The ledger is a lower layer than the GitHub client; a token mint inside a transaction holds the single writer slot across a network round trip."
-            - pkg: "github.com/junioryono/billet/internal/scaleset"
+            - pkg: "github.com/billet-dev/billet/internal/scaleset"
               desc: "The ledger is a lower layer than the scale-set client."
-            - pkg: "github.com/junioryono/billet/internal/nodeplane"
+            - pkg: "github.com/billet-dev/billet/internal/nodeplane"
               desc: "The ledger is a lower layer than the node wire; a dispatch inside a transaction holds the single writer slot across a node's response."
-            - pkg: "github.com/junioryono/billet/internal/nodeclient"
+            - pkg: "github.com/billet-dev/billet/internal/nodeclient"
               desc: "The ledger is a lower layer than the node wire client."
-            - pkg: "github.com/junioryono/billet/internal/node$"
+            - pkg: "github.com/billet-dev/billet/internal/node$"
               desc: "The ledger is a lower layer than the node runtime."
-            - pkg: "github.com/junioryono/billet/internal/server"
+            - pkg: "github.com/billet-dev/billet/internal/server"
               desc: "The ledger is a lower layer than the scheduler; invert the dependency."
-            - pkg: "github.com/junioryono/billet/cmd"
+            - pkg: "github.com/billet-dev/billet/cmd"
               desc: "The ledger must not import cmd/."
 
     # ===== forbidigo — identifier bans =====
@@ -2233,6 +2233,6 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/junioryono/billet
+        - github.com/billet-dev/billet
   exclusions:
     generated: lax

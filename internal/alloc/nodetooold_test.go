@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // ROOM ONLY ON HOSTS BELOW THE WIRE A WORKSPACE NEEDS IS SAID APART (#1321): upgrading them, not

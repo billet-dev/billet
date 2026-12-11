@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentauth"
 )
 
 // THE HOME IS MOUNTED SECURE, ITS OWN, BOUNDED AND RECOVERING: the kernel client is given

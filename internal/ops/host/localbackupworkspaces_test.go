@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/deployarchive"
 )
 
 // A BACKUP SAYS IT DOES NOT CARRY A WORKSPACES APP'S KEY (#991), and does not: a

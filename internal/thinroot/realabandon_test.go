@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // A REAL POOL WHOSE DRIVE GOES IS ABANDONED ONLY ONCE THE KERNEL SAYS IT IS GONE (#1579):

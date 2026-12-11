@@ -5,8 +5,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // maxGapsShown bounds the gaps the text report and the page list one by one;

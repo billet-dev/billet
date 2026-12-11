@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/notices"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/notices"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // THE BINARY CARRIES ITS NOTICES, which is how a copy of billet that left the

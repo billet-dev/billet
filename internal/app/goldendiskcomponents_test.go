@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // A GENERATION CARRIES WHAT BILLET INSTALLED INTO IT, NEVER WHAT ITS IMAGE LEFT OUT (#1230):

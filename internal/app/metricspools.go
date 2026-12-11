@@ -4,8 +4,8 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/junioryono/billet/internal/metrics"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // The ledger's connection pools, read from database/sql at every scrape.

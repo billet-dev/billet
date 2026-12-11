@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // refusedBridgeNets is the networks the bridge guest guestKey's chain refuses whatever its list: the rule

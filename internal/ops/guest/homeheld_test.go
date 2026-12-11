@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/agentguest"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestcheckout"
-	"github.com/junioryono/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentguest"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guestsecrets"
 )
 
 // THE HOME'S DOCUMENTS ARE KEPT WHOLE IN A DIRECTORY ITS OWNER ALONE ENTERS, reached through

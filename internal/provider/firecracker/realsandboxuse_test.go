@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // EVERY REAL TEST THAT MAKES A GUEST RUNS IN A SANDBOX OF ITS OWN (#1254, #1257): a real

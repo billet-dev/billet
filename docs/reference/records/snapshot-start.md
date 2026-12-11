@@ -1,7 +1,5 @@
 # Starting a runner from a snapshot
 
-[Starting a runner from a snapshot, through the barrier](runner-snapshot-start.md) measures this again on 2026-12-11 with the uniqueness barrier in front of every restore and on jobs that build; its restore is no longer faster to a job's start. What follows is the record of 2026-11-14, before the barrier.
-
 How much sooner a GitHub Actions job starts, and how much less memory its guest holds, when billet restores the runner's microVM from a snapshot rather than booting it cold. Measured on 2026-11-14 on the reference deployment's Firecracker node (`ubuntu-01`: EPYC 7763, 128 hardware threads, 499 GiB, Firecracker v1.16.1, guest kernel 6.1.155, golden `ubuntu-2404-x64@g20261109002634`), beside its production guests, with `TestRealSnapshotStartExperiment` (`internal/provider/firecracker`). Each job was real: a `queue` job of the `billet-testbed/jobs` repository, which sleeps for 30 seconds, run by a just-in-time runner registered on the `billet-testbed` organization.
 
 ## The question and what would answer it

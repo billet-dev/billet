@@ -3,7 +3,7 @@ package nodeclient
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A LAUNCH A DRAINING NODE REFUSES SAYS SO IN THE FIELD THE PLANE READS, and

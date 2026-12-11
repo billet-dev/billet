@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // stubGitHubUnverifiable points cmdCheck's App verification at a fake that

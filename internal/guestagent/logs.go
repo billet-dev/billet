@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/joblog"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/joblog"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // The runner's step logs, measured on a real job on 2026-11-04 (runner 2.337.0):

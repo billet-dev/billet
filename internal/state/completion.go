@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // PendingCompletion is a GitHub result and capacity obligation the control

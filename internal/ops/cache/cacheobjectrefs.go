@@ -8,11 +8,11 @@ import (
 	"slices"
 	"text/tabwriter"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/humanize"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/humanize"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 // objectRefReader is what the status reads of an ebs-s3 site's pull requests' caches (#1748): the

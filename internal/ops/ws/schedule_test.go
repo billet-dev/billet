@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A TIME OF DAY IS READ AS A PERSON WRITES IT, as the wire's HH:MM; anything else is refused.

@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // keepingProvider is a backend that serves what its workspaces' namespaces need, and

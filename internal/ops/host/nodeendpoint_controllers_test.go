@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A NODE THAT NAMES SEVERAL CONTROLLERS HAS NO ONE ENDPOINT, and the endpoint

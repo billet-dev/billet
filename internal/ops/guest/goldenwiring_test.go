@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guestgolden"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guestgolden"
 )
 
 // funcSource is the source of the function named name in file, as the file holds it.

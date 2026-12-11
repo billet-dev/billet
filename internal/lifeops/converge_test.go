@@ -16,8 +16,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 const probeConfig = "/etc/billet/billet.yaml"

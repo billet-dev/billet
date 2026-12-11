@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/fakeactions"
 )
 
 // GITHUB'S TIMES SURVIVE THE WIRE: the vendored client decodes them from the

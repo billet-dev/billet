@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // minPageReportingVersion is the first Firecracker whose balloon takes

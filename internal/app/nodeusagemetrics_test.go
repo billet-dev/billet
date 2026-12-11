@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE NODE'S SAMPLER REPORTS TO ITS METRICS ENDPOINT: serving the node's usage

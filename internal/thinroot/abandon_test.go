@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // abandonedNode is a state directory whose registry records two origins, a root disk on

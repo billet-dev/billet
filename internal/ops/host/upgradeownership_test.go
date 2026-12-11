@@ -6,7 +6,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // chownCall is one owner handed out by the transaction's copies.

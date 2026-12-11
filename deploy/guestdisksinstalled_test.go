@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
+	"github.com/billet-dev/billet/deploy"
 )
 
 // THE RULE UDEV READS IS JUDGED AGAINST THE SHIPPED ONE, WHOLE AND IN ORDER (#1719): the first

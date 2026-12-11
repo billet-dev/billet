@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/upgradeclaim"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
 // WHAT CLAIMS THE ROOT, BY ITS SHAPE (#1256): nothing; a transaction's link, read

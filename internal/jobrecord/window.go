@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // Window is the span of wall time `jobs show --window` asks about.

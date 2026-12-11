@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/internal/runnerimages"
 )
 
 // TestEveryAliasEntryIsAssertedByName is the check that stops the alias map from

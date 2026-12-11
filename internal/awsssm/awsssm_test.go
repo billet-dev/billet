@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 const (

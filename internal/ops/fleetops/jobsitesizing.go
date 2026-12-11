@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // siteSizingFile is the site's page of size suggestions, `billet jobs rightsize` over the

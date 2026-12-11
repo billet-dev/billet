@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // HeldStats is how many windows' reads the statistics hold.

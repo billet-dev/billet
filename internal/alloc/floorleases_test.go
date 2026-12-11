@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A PURCHASE COUNTS A FLOOR'S LEASES FROM WHAT IT ALREADY READ, and the count

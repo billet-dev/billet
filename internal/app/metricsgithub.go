@@ -4,9 +4,9 @@ import (
 	"context"
 	"strconv"
 
-	billetgithub "github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/metrics"
-	"github.com/junioryono/billet/internal/server"
+	billetgithub "github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // A target's client tells the request counter of each request through

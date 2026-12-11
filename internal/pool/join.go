@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/hostsource"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/hostsource"
 )
 
 // DefaultJudgeEvery is how often one order's source is asked about it. A host asks

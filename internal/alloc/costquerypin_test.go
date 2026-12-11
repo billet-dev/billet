@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE PROVIDER LIST IN THE COST QUERIES IS A LITERAL, AND THIS IS WHAT PINS IT.

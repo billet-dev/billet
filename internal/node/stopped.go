@@ -3,7 +3,7 @@ package node
 import (
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // noteStopped dates each running entry whose instance the provider lists as not

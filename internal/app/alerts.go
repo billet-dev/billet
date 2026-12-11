@@ -8,10 +8,10 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/junioryono/billet/internal/alerts"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/server"
+	"github.com/billet-dev/billet/internal/alerts"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // maxAlertURLBytes is the longest address file read: the file is an address, and one

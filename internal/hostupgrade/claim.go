@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/upgradeclaim"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
 // ReadClaim is what claims the upgrade root at root, for a node to report (#1256):

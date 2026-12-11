@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 // AN ATTACHED VOLUME WITHOUT A MARK FAILS THE CHECK ON EC2'S WORD, and an answer that

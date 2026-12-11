@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A RUN'S PULL REQUEST SAYS WHO OPENED IT, OR WHY BILLET DID NOT (#1321), in the owner's words

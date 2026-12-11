@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // A RETIREMENT PAST THE ARCHIVE IS RESUMED FROM THE JOURNAL ALONE, because the

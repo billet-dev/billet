@@ -35,7 +35,7 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // Path is where the record lives.
