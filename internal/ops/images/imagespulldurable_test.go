@@ -728,6 +728,18 @@ type recordingPublisher struct {
 	// test can see what the pull had done at that instant: whether it had staged
 	// anything is gone again by the time the pull returns.
 	onLearn, onCheck func()
+
+	// deadRemoved is each cookie RemoveDeadPublishLock was asked to remove, in order (#1536).
+	deadRemoved []string
+}
+
+func (p *recordingPublisher) RemoveDeadPublishLock(_ context.Context, cookie string, _ []string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.deadRemoved = append(p.deadRemoved, cookie)
+
+	return true, nil
 }
 
 type publishedGeneration struct {

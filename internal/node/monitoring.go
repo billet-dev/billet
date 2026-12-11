@@ -911,18 +911,7 @@ func jobUsageOf(sum usage.Summary) (alloc.JobUsage, *alloc.UsageSeries) {
 		MemorySomeMicros: s.MemorySome, MemoryFullMicros: s.MemoryFull,
 		IOSomeMicros: s.IOSome, IOFullMicros: s.IOFull,
 	}
-	for group, measured := range map[string]bool{
-		alloc.UsageCPU: sum.Measured.CPU, alloc.UsageMemory: sum.Measured.Memory,
-		alloc.UsageOOM: sum.Measured.OOM,
-		alloc.UsageIO:  sum.Measured.IO, alloc.UsageNet: sum.Measured.Net,
-		alloc.UsageThreads: sum.Measured.Threads, alloc.UsagePressure: sum.Measured.Pressure,
-		alloc.UsageEnergy: sum.Measured.Energy,
-	} {
-		if !measured {
-			u.Unmeasured = append(u.Unmeasured, group)
-		}
-	}
-	slices.Sort(u.Unmeasured)
+	u.Unmeasured = unmeasuredOf(sum.Measured)
 	if sum.Measured.Memory && sum.Measured.OOM {
 		u.OOMKills = s.OOMKills
 	}
@@ -961,6 +950,24 @@ func jobUsageOf(sum usage.Summary) (alloc.JobUsage, *alloc.UsageSeries) {
 	return u, &alloc.UsageSeries{Codec: usage.SeriesCodec, Data: data}
 }
 
+// unmeasuredOf names the groups the sampler could not read, in the usage
+// report's words, sorted; nil when it read every one.
+func unmeasuredOf(m usage.Measured) []string {
+	var out []string
+	for group, measured := range map[string]bool{
+		alloc.UsageCPU: m.CPU, alloc.UsageMemory: m.Memory, alloc.UsageOOM: m.OOM,
+		alloc.UsageIO: m.IO, alloc.UsageNet: m.Net, alloc.UsageThreads: m.Threads,
+		alloc.UsagePressure: m.Pressure, alloc.UsageEnergy: m.Energy,
+	} {
+		if !measured {
+			out = append(out, group)
+		}
+	}
+	slices.Sort(out)
+
+	return out
+}
+
 // jobCountersOf is the report's hardware counters: each event the sampler
 // counted, and none at all when it counted no event, since the ledger reads a
 // block of nothing as no block.
@@ -985,6 +992,38 @@ func jobCountersOf(c *usage.Counters) *alloc.JobCounters {
 	}
 
 	return &out
+}
+
+// liveMonitor is a JobMonitor that can say what it has measured so far of a job
+// it is still measuring (#1765).
+type liveMonitor interface {
+	Live(key string) (usage.Summary, bool)
+}
+
+// ReadJobUsage answers a command to read what this node has measured so far of a
+// running lease. A lease it is not measuring and a sampler that cannot say are
+// each Measuring false, never a job that used nothing; a read naming no lease and
+// a series that cannot be encoded are errors, could-not-tell.
+func (r *Runner) ReadJobUsage(_ context.Context, spec nodeapi.UsageReadSpec) (nodeapi.UsageReadResult, error) {
+	if spec.Lease == "" {
+		return nodeapi.UsageReadResult{}, errors.New("node: a usage read named no lease")
+	}
+	name := provider.InstanceName(spec.Lease)
+	live, ok := r.monitor.(liveMonitor)
+	if !ok {
+		return nodeapi.UsageReadResult{}, nil
+	}
+	sum, ok := live.Live(name)
+	if !ok || len(sum.Points) == 0 || sum.First.IsZero() {
+		return nodeapi.UsageReadResult{}, nil
+	}
+	data, _, err := usage.EncodeSeriesGaps(sum.Points, sum.First, nodeapi.MaxUsageReadBytes)
+	if err != nil {
+		return nodeapi.UsageReadResult{}, fmt.Errorf("node: encode a running job's series: %w", err)
+	}
+
+	return nodeapi.UsageReadResult{Measuring: true, IntervalMillis: max(sum.Interval.Milliseconds(), 1),
+		Samples: max(sum.Samples, 1), Unmeasured: unmeasuredOf(sum.Measured), Series: data}, nil
 }
 
 // ReadJobLog answers a command to read lines of a lease's kept log.

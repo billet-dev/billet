@@ -36,7 +36,7 @@ func TestCacheConformanceRendererMakesTheConsumerOwnEveryJob(t *testing.T) {
 
 	workflow := string(first)
 	withoutMode := strings.ReplaceAll(workflow, "${{ inputs.mode }}", "")
-	for _, forbidden := range []string{"workflow_call:", "${{ inputs.", "uses: junioryono/billet/.github/workflows/cache-conformance.yml"} {
+	for _, forbidden := range []string{"workflow_call:", "${{ inputs.", "uses: billet-dev/billet/.github/workflows/cache-conformance.yml"} {
 		if strings.Contains(withoutMode, forbidden) {
 			t.Errorf("generated workflow still contains %q", forbidden)
 		}
@@ -45,7 +45,7 @@ func TestCacheConformanceRendererMakesTheConsumerOwnEveryJob(t *testing.T) {
 		"runs-on: \"billet-4vcpu-cache\"",
 		"EXPECTED_RUNNER_VERSION: \"2.336.0\"",
 		"EXPECTED_GUEST_CONTRACT: \"10\"",
-		"repository: \"junioryono/billet\"",
+		"repository: \"billet-dev/billet\"",
 		"ref: \"" + testCacheConformanceCommit + "\"",
 		"Keep the jobs directly in this repository",
 		"if: inputs.mode == 'intercept'",
@@ -196,17 +196,17 @@ func TestCacheConformanceInstallFetchesPinsAndAtomicallyUpdates(t *testing.T) {
 	source := readCanonicalCacheConformance(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/junioryono/billet/git/ref/tags/v9.8.7":
+		case "/repos/billet-dev/billet/git/ref/tags/v9.8.7":
 			if _, err := io.WriteString(w, `{"object":{"type":"tag","sha":"`+testCacheConformanceTag+`"}}`); err != nil {
 				t.Errorf("write tag reference response: %v", err)
 			}
 			return
-		case "/repos/junioryono/billet/git/tags/" + testCacheConformanceTag:
+		case "/repos/billet-dev/billet/git/tags/" + testCacheConformanceTag:
 			if _, err := io.WriteString(w, `{"object":{"type":"commit","sha":"`+testCacheConformanceCommit+`"}}`); err != nil {
 				t.Errorf("write annotated tag response: %v", err)
 			}
 			return
-		case "/junioryono/billet/" + testCacheConformanceCommit + "/.github/workflows/cache-conformance.yml":
+		case "/billet-dev/billet/" + testCacheConformanceCommit + "/.github/workflows/cache-conformance.yml":
 			if _, err := w.Write(source); err != nil {
 				t.Errorf("write canonical workflow response: %v", err)
 			}
@@ -283,7 +283,7 @@ func TestCacheConformanceFetchIsBoundedAndFailClosed(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	_, err := fetchCacheConformance(t.Context(), server.Client(), server.URL,
-		"junioryono/billet", "v9.8.7")
+		"billet-dev/billet", "v9.8.7")
 	if err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Fatalf("oversized fetch error = %v", err)
 	}
@@ -300,7 +300,7 @@ func TestCacheConformanceCommitRefNeedsNoMovableNameLookup(t *testing.T) {
 
 	upper := strings.ToUpper(testCacheConformanceCommit)
 	got, err := resolveCacheConformanceRef(t.Context(), server.Client(), server.URL,
-		"junioryono/billet", upper)
+		"billet-dev/billet", upper)
 	if err != nil {
 		t.Fatalf("resolve full commit: %v", err)
 	}
@@ -402,7 +402,7 @@ func testCacheConformanceOptions(root string) cacheConformanceInstallOptions {
 	return cacheConformanceInstallOptions{
 		consumerRepository:    "acme/api",
 		runnerLabel:           "billet-4vcpu-cache",
-		billetRepository:      "junioryono/billet",
+		billetRepository:      "billet-dev/billet",
 		billetRef:             testCacheConformanceCommit,
 		expectedRunner:        "2.336.0",
 		expectedGuestContract: "10",

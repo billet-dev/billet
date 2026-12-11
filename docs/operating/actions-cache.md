@@ -143,7 +143,7 @@ The installed conformance workflow defaults to `mode: intercept`, which requires
 
 ## Conformance gate
 
-GitHub applies a restricted organization runner group only to jobs directly defined in a selected workflow. A caller whose only job invokes `junioryono/billet/.github/workflows/cache-conformance.yml` does not qualify: those jobs are defined in Billet's repository, and an organization runner group cannot authorize a workflow owned by another organization. Do not work around that boundary by disabling workflow restrictions.
+GitHub applies a restricted organization runner group only to jobs directly defined in a selected workflow. A caller whose only job invokes `billet-dev/billet/.github/workflows/cache-conformance.yml` does not qualify: those jobs are defined in Billet's repository, and an organization runner group cannot authorize a workflow owned by another organization. Do not work around that boundary by disabling workflow restrictions.
 
 Run the released Billet binary from the root of the private repository that will own the gate:
 

@@ -3125,7 +3125,7 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 		// no request, so nothing a request holds back holds it back, and it holds back
 		// nothing.
 		independent := pend.cmd.Kind == nodeapi.CommandReadLog || pend.cmd.Kind == nodeapi.CommandAttach ||
-			nodeapi.IsWorkspaceCommand(pend.cmd.Kind)
+			pend.cmd.Kind == nodeapi.CommandReadUsage || nodeapi.IsWorkspaceCommand(pend.cmd.Kind)
 
 		switch {
 		case independent:
@@ -3953,6 +3953,66 @@ func acceptsGuestOS(n *node, lease *alloc.Lease) bool {
 	}
 
 	return false
+}
+
+// ErrNodeTooOld is a node registered here at a wire below what a read needs: it is not
+// asked, and what it would have said is unknown, never none.
+var ErrNodeTooOld = errors.New("nodeplane: the node speaks a wire too old to be asked this")
+
+// ReadJobUsage asks the node running a job what it has measured of it so far (#1765). A
+// node that is not registered here is ErrNoNode and one below VersionLiveUsage
+// ErrNodeTooOld, each could-not-tell; a node that answers it is not measuring the job says
+// so in the result.
+func (p *Plane) ReadJobUsage(ctx context.Context, nodeName string, spec nodeapi.UsageReadSpec,
+) (nodeapi.UsageReadResult, error) {
+	p.mu.Lock()
+	n, known := p.nodes[nodeName]
+	wire := 0
+	if known {
+		wire = n.wireVersion
+	}
+	p.mu.Unlock()
+
+	if !known {
+		return nodeapi.UsageReadResult{}, fmt.Errorf("%w: node %s is not registered", ErrNoNode, nodeName)
+	}
+
+	if wire < nodeapi.VersionLiveUsage {
+		return nodeapi.UsageReadResult{}, fmt.Errorf("%w: node %s speaks wire %d, and a running job's usage "+
+			"needs %d", ErrNodeTooOld, nodeName, wire, nodeapi.VersionLiveUsage)
+	}
+
+	// A READ WHOSE CALLER HAS STOPPED WAITING IS NEVER QUEUED: it would hold a node's read slot
+	// for an answer nobody reads.
+	if err := ctx.Err(); err != nil {
+		return nodeapi.UsageReadResult{}, err
+	}
+
+	id, err := commandID()
+	if err != nil {
+		return nodeapi.UsageReadResult{}, err
+	}
+
+	res, err := p.dispatch(ctx, n, &pending{
+		cmd:     nodeapi.Command{ID: id, Kind: nodeapi.CommandReadUsage, UsageRead: &spec},
+		done:    make(chan nodeapi.CommandResult, 1),
+		minWire: nodeapi.VersionLiveUsage,
+	})
+	if err != nil {
+		return nodeapi.UsageReadResult{}, err
+	}
+
+	if !res.OK {
+		return nodeapi.UsageReadResult{}, fmt.Errorf("nodeplane: node %s could not read a job's usage: %s",
+			nodeName, res.Error)
+	}
+
+	if res.Usage == nil {
+		return nodeapi.UsageReadResult{}, fmt.Errorf("nodeplane: node %s answered a usage read with nothing",
+			nodeName)
+	}
+
+	return *res.Usage, nil
 }
 
 // WithLogIndexID names the index of job logs this control plane holds, which each

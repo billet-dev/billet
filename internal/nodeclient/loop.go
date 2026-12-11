@@ -29,6 +29,12 @@ const (
 	probesAtOnce   = 4
 )
 
+// UsageReader is a Compute that can say what it has measured so far of a running
+// job (#1765).
+type UsageReader interface {
+	ReadJobUsage(ctx context.Context, spec nodeapi.UsageReadSpec) (nodeapi.UsageReadResult, error)
+}
+
 // LogReader is a Compute that keeps its jobs' logs.
 type LogReader interface {
 	ReadJobLog(ctx context.Context, spec nodeapi.LogReadSpec) (nodeapi.LogReadResult, error)
@@ -2037,8 +2043,10 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// running, changes no compute or custody (the engine orders it against a stop
 		// itself), and runs to its whole bound on a page that never decides, which no launch,
 		// stop or save on this node should wait out.
+		// A READ OF A RUNNING JOB'S USAGE THE SAME (#1765): it copies what the sampler kept
+		// and touches no compute.
 		if cmd.Kind == nodeapi.CommandReadLog || cmd.Kind == nodeapi.CommandHomesProbe ||
-			cmd.Kind == nodeapi.CommandBrowserProbe {
+			cmd.Kind == nodeapi.CommandBrowserProbe || cmd.Kind == nodeapi.CommandReadUsage {
 			slots := reads
 			if cmd.Kind == nodeapi.CommandBrowserProbe {
 				slots = probes
@@ -2052,6 +2060,8 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 					busy = "this node is reading as many logs and probes as it may; ask again"
 				case nodeapi.CommandBrowserProbe:
 					busy = "this node is running as many browser probes as it may; ask again"
+				case nodeapi.CommandReadUsage:
+					busy = "this node is reading as many logs and usages as it may; ask again"
 				}
 
 				err := reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, nodeapi.CommandResult{
@@ -2884,6 +2894,28 @@ func execute(
 		}
 
 		res.Log = &log
+
+		return res
+
+	case nodeapi.CommandReadUsage:
+		// A NODE THAT MEASURES NOTHING ANSWERS THAT IT IS NOT MEASURING THE JOB, as a node
+		// that keeps no logs answers that it holds none.
+		res.OK = true
+		res.Usage = &nodeapi.UsageReadResult{}
+
+		reader, ok := compute.(UsageReader)
+		if !ok || cmd.UsageRead == nil {
+			return res
+		}
+
+		usage, err := reader.ReadJobUsage(ctx, *cmd.UsageRead)
+		if err != nil {
+			res.OK, res.Usage, res.Error = false, nil, err.Error()
+
+			return res
+		}
+
+		res.Usage = &usage
 
 		return res
 
