@@ -1507,11 +1507,9 @@ type StartReport struct {
 
 // Why a runner of a tier that starts from a snapshot booted cold.
 const (
-	// StartColdNeverReleased is a fork proved never released and gone, so its job started cold.
+	// StartColdNeverReleased is a fork proved never released and gone, or never made (a golden removed
+	// or unfit before its restore among them), so its job started cold.
 	StartColdNeverReleased = "never_released"
-	// StartColdRefused is a fork its node refused before anything was claimed (its golden, its
-	// network or its host not fit), so its job started cold.
-	StartColdRefused = "refused"
 	// StartColdNoRestorer is a node whose provider restores no fork.
 	StartColdNoRestorer = "no_restorer"
 )
