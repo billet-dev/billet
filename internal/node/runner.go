@@ -402,8 +402,10 @@ func (r *Runner) start(ctx context.Context, golden *nodeapi.RunnerGolden, report
 		return r.provider.Launch(ctx, spec)
 	}
 
+	// A FORK RUNS ON ITS GOLDEN'S ROOT, built at the tier's disk (#1895), which a restore is never
+	// asked to size: it refuses one that names a disk.
 	forked := spec
-	forked.Forked, forked.Workload = true, provider.WorkloadJob
+	forked.Forked, forked.Workload, forked.Disk = true, provider.WorkloadJob, 0
 
 	inst, err := restorer.Restore(ctx, forked, golden.Snapshot, providerSnapshotEvidence(golden.Evidence))
 

@@ -1,7 +1,11 @@
 package images
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+<<<<<<< HEAD
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
@@ -30,6 +35,22 @@ import (
 	"github.com/billet-dev/billet/internal/provider/tart"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
+=======
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/humanize"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodecontracts"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/provider/tart"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/store/ceph"
+>>>>>>> origin/main
 )
 
 // cmdImages works on the golden images microVM guests boot from.
@@ -1784,6 +1805,9 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 		"with --contracts-below N, N again: the operator's word, for the nodes whose guest contract the "+
 			"ledger cannot prove (one that has not said it, or no ledger this config opens), that none runs "+
 			"a billet whose contract is below N; never for a node that said one below N")
+	proof := fs.String("proof", "",
+		"with --contracts-below, on a host whose config opens no ledger: the file `billet nodes contracts --json` "+
+			"wrote on the control plane, at most 15 minutes old, which proves the nodes as the ledger would")
 
 	rest, err := cli.ParseWithName(fs, args)
 	if err != nil {
@@ -1796,7 +1820,7 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if err := checkReapFlags(fs, cfg, reapFlags{untracked: *untracked, contractsBelow: *contractsBelow,
-		noNodeRunsBelow: *noNodeRunsBelow, dryRun: *dryRun}); err != nil {
+		noNodeRunsBelow: *noNodeRunsBelow, dryRun: *dryRun, proof: *proof}); err != nil {
 		return err
 	}
 
@@ -1843,7 +1867,7 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return runImagesReap(ctx, env, store, cfg, image, dir, ceph.Retention{Keep: *keep, ContractsBelow: *contractsBelow},
-		*noNodeRunsBelow, *dryRun)
+		*noNodeRunsBelow, *proof, *dryRun)
 }
 
 // reapFlags are the flags checkReapFlags judges.
@@ -1851,6 +1875,8 @@ type reapFlags struct {
 	untracked                       bool
 	contractsBelow, noNodeRunsBelow int
 	dryRun                          bool
+	// proof is the file a split deployment's reap is proved from (#1710).
+	proof string
 }
 
 // checkReapFlags refuses, before anything is read, what the untracked and the
@@ -1867,6 +1893,11 @@ func checkReapFlags(fs *flag.FlagSet, cfg *config.Config, f reapFlags) error {
 	case f.noNodeRunsBelow != 0 && f.noNodeRunsBelow != contractsBelow:
 		return fmt.Errorf("billet images reap: --no-node-runs-below %d is not the --contracts-below %d it "+
 			"vouches for", f.noNodeRunsBelow, contractsBelow)
+	case f.proof != "" && contractsBelow == 0:
+		return errors.New("billet images reap: --proof proves the nodes for --contracts-below, and says nothing without it")
+	case f.proof != "" && cfg.Server != nil:
+		return errors.New("billet images reap: this config opens the ledger, which proves the nodes itself; --proof " +
+			"is for a host whose config opens none")
 	}
 
 	if !untracked && contractsBelow == 0 {
@@ -1953,6 +1984,7 @@ func runImagesReap(
 	image, kernelDir string,
 	keep ceph.Retention,
 	word int,
+	proof string,
 	dryRun bool,
 ) error {
 	// A DRY RUN TAKES NO LOCK. It deletes nothing, so there is nothing to exclude,
@@ -2050,11 +2082,28 @@ func runImagesReap(
 			"them, one not yet upgraded or one downgraded, will have no image to boot\n", strings.Join(contracts, ", "))
 
 		// PROVED FROM THE LEDGER BEFORE ANYTHING GOES (#1555), the same judgement for a dry
-		// run as for the removal.
+		// run as for the removal: the ledger this config opens, or the proof it wrote (#1710).
+		why := reapRecord{Below: keep.ContractsBelow, ProvedBy: "the ledger"}
+
 		nodes, readErr := nodeContracts(ctx, cfg)
-		if err := judgeNodeContracts(env, nodes, readErr, keep.ContractsBelow, word, dryRun); err != nil {
+		if proof != "" {
+			var read proofRead
+
+			nodes, read, readErr = proofContracts(env, cfg, proof, time.Now())
+			why.ProvedBy, why.Proof = "a proof", &read
+		}
+
+		covered, err := judgeNodeContracts(env, nodes, readErr, keep.ContractsBelow, word, dryRun)
+		if err != nil {
 			return err
 		}
+
+		if readErr != nil {
+			why.ProvedBy, why.Proof = "nothing it could read", nil
+		}
+
+		why.Covered = covered
+		retention.Reason = why.encode(time.Now())
 	}
 
 	switch {
@@ -2066,6 +2115,14 @@ func runImagesReap(
 		removed, reapErr := store.Reap(ctx, image, plan, retention)
 
 		fmt.Fprintf(env.Stdout, "\nremoved %d generation(s)\n", len(removed))
+
+		// A RECORD THAT COULD NOT BE WRITTEN IS SAID, and the removal stands (#1710): the reap goes
+		// on to its kernels as a whole one does.
+		if unrecorded := ceph.OnlyUnrecorded(reapErr); unrecorded != nil {
+			fmt.Fprintf(env.Stdout, "warning: %v\n", unrecorded)
+
+			reapErr = nil
+		}
 
 		if reapErr != nil {
 			return reapErr
@@ -2475,6 +2532,85 @@ var nodeContracts = func(ctx context.Context, cfg *config.Config) ([]alloc.NodeG
 	return a.NodeGuestContracts(ctx)
 }
 
+// reapRecord is what a reap that gives up the contracts below Below records on its image (#1710):
+// what proved the fleet (the ledger, a proof, or nothing it could read), the proof's read time and
+// digest where one did, and the hosts the operator's word covered, none where every node was
+// proved.
+type reapRecord struct {
+	At       time.Time  `json:"at"`
+	Below    int        `json:"below"`
+	ProvedBy string     `json:"proved_by"`
+	Proof    *proofRead `json:"proof,omitempty"`
+	Covered  []string   `json:"covered"`
+}
+
+// proofRead is which proof a reap read: when its ledger was read, and the digest of its bytes.
+type proofRead struct {
+	Read   time.Time `json:"read"`
+	SHA256 string    `json:"sha256"`
+}
+
+// encode is the record at at, as the image keeps it.
+func (r reapRecord) encode(at time.Time) string {
+	record := r
+	record.At = at.UTC()
+
+	if record.Covered == nil {
+		record.Covered = []string{}
+	}
+
+	out, err := json.Marshal(record)
+	if err != nil {
+		return ""
+	}
+
+	return string(out)
+}
+
+// proofContracts are the nodes a proof (`billet nodes contracts --json`) says, read from path and
+// held to this host's deployment and to now (#1710). Anything short of a proof is an error, which
+// the judgement reads as could-not-tell, needing the word.
+func proofContracts(env cli.Env, cfg *config.Config, path string, now time.Time,
+) ([]alloc.NodeGuestContract, proofRead, error) {
+	deployment, ok, err := app.PeekNodeDeploymentID(cfg)
+	switch {
+	case err != nil:
+		return nil, proofRead{}, fmt.Errorf("read this host's deployment, which a proof is held to: %w", err)
+	case !ok:
+		return nil, proofRead{}, errors.New("this host has no deployment yet, so no proof can be held to it")
+	}
+
+	f, _, err := regularfile.Open(path, regularfile.Options{})
+	if err != nil {
+		return nil, proofRead{}, fmt.Errorf("read the proof: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(f, nodecontracts.MaxBytes+1))
+	if err != nil {
+		return nil, proofRead{}, fmt.Errorf("read the proof: %w", err)
+	}
+
+	doc, err := nodecontracts.Read(bytes.NewReader(raw), deployment, now)
+	if err != nil {
+		return nil, proofRead{}, err
+	}
+
+	digest := sha256.Sum256(raw)
+	read := proofRead{Read: doc.Read.UTC(), SHA256: hex.EncodeToString(digest[:])}
+
+	fmt.Fprintf(env.Stdout, "  the nodes as the ledger said them at %s, by the proof %s\n",
+		doc.Read.UTC().Format(time.RFC3339), path)
+
+	nodes := make([]alloc.NodeGuestContract, 0, len(doc.Nodes))
+	for _, n := range doc.Nodes {
+		nodes = append(nodes, alloc.NodeGuestContract{Name: n.Name, Provider: config.ProviderKind(n.Provider),
+			Contract: n.Contract, Live: n.Live, Decommissioned: n.Decommissioned, Released: n.Released})
+	}
+
+	return nodes, read, nil
+}
+
 // judgeNodeContracts says, for a reap that gives up every image of the guest contracts
 // below below, what the ledger proves of each node, and refuses a removal it does not allow
 // (#1555):
@@ -2494,7 +2630,7 @@ var nodeContracts = func(ctx context.Context, cfg *config.Config) ([]alloc.NodeG
 // store: each is said and not asked.
 func judgeNodeContracts(
 	env cli.Env, nodes []alloc.NodeGuestContract, readErr error, below, word int, dryRun bool,
-) error {
+) ([]string, error) {
 	var unsure, harmed []string
 
 	if readErr != nil {
@@ -2567,10 +2703,10 @@ func judgeNodeContracts(
 		if dryRun {
 			fmt.Fprintf(env.Stdout, "a removal would be refused: %s\n", msg)
 
-			return nil
+			return nil, nil
 		}
 
-		return fmt.Errorf("billet images reap: %s", msg)
+		return nil, fmt.Errorf("billet images reap: %s", msg)
 	case len(unsure) > 0 && word == below:
 		line := fmt.Sprintf("covered by --no-node-runs-below %d, the operator's word and not a proof: %s", below,
 			strings.Join(unsure, ", "))
@@ -2595,15 +2731,16 @@ func judgeNodeContracts(
 		if dryRun {
 			fmt.Fprintf(env.Stdout, "a removal would be refused: %s\n", msg)
 
-			return nil
+			return nil, nil
 		}
 
-		return fmt.Errorf("billet images reap: %s", msg)
+		return nil, fmt.Errorf("billet images reap: %s", msg)
 	default:
 		fmt.Fprintf(env.Stdout, "every Firecracker node still in the fleet speaks guest contract %d or later\n", below)
 	}
 
-	return nil
+	// WHAT THE WORD COVERED, none where every node was proved.
+	return unsure, nil
 }
 
 // bootsNoStoreImage reports whether a node of kind boots no guest image of the Ceph store:

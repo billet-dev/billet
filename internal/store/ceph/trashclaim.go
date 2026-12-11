@@ -268,7 +268,6 @@ func (c *Client) settleCarriedGenerations(ctx context.Context, name, id string) 
 
 	// A CLAIM THAT MAY HAVE LANDED IS ONE TO FINISH, so the next pass looks for it whatever
 	// this one learns.
-	c.claimsUnsettled.Store(true)
 
 	// NO CLAIM STARTED ONCE THE PASS HAS ENDED.
 	if err := ctx.Err(); err != nil {
@@ -388,9 +387,9 @@ func (c *Client) finishTrashClaim(ctx context.Context, claim, id string) error {
 
 // markClaim proves a claim marked active: a mark it already carries, which a claim of it carried
 // into the trash and which has landed, or one write of a token of this attempt's own, read back if
-// it answered an error and proved only by that token. (An rbd killed at its bound answers no exit
-// status either, so a write that never started cannot be told from one that may still land, and
-// neither is sent again.)
+// it answered an error and proved only by that token. A write that never started (ErrNotStarted)
+// reached no cluster and is started again; one that started and answered an error may still land,
+// and is never sent again.
 //
 // NOTHING IS WRITTEN UNTIL THE MARK IS READ: a claim carrying one a read could not show would be
 // finished by recovery under it while this attempt's write is still on its way, and that write
@@ -419,7 +418,15 @@ func (c *Client) markClaim(ctx context.Context, handle string) error {
 
 	token := claimActivePrefix + ":" + rand.Text()
 
-	_, err = c.rbdCmd(ctx, false, noBlocklist("image-meta", "set", handle, claimActiveKey, token)...)
+	// SENT AGAIN ONLY WHEN IT NEVER STARTED (#1443): a write that reached no cluster cannot land
+	// late, where one killed at its bound may.
+	for range claimMarkWrites {
+		_, err = c.rbdCmd(ctx, false, noBlocklist("image-meta", "set", handle, claimActiveKey, token)...)
+		if !errors.Is(err, ErrNotStarted) {
+			break
+		}
+	}
+
 	if err == nil {
 		return nil
 	}
@@ -432,8 +439,12 @@ func (c *Client) markClaim(ctx context.Context, handle string) error {
 	return errors.Join(err, readErr)
 }
 
-// claimMarkReads is how many times a claim's mark is read before it is marked.
-const claimMarkReads = 3
+// claimMarkReads is how many times a claim's mark is read before it is marked, and
+// claimMarkWrites how many times its write is started when it never starts.
+const (
+	claimMarkReads  = 3
+	claimMarkWrites = 3
+)
 
 // returnToTrash takes a claim's active mark off and moves it to the trash under its claim's name.
 // THE MARK FIRST, so nothing a person restores from the trash carries it.
@@ -486,7 +497,9 @@ func (c *Client) claimMark(ctx context.Context, handle string) (string, error) {
 // or an answer that could not be read leaves them. A claim name is this client's own, so no other
 // client finishes it; one with no mark, or that is not its entry, is said once and left.
 func (c *Client) finishOwnTrashClaims(ctx context.Context) []error {
-	if c.claimer() == "" || !c.claimsUnsettled.Load() {
+	// EVERY PASS, NOT ONLY WHILE A CLAIM OF THIS CLIENT'S IS UNSETTLED (#1443): a person's restore
+	// of a claim this client returned is found on the pass after it, not at its next claim.
+	if c.claimer() == "" {
 		return nil
 	}
 
@@ -497,7 +510,6 @@ func (c *Client) finishOwnTrashClaims(ctx context.Context) []error {
 
 	var (
 		failures []error
-		left     bool
 		reported = map[string]bool{}
 	)
 
@@ -530,8 +542,6 @@ func (c *Client) finishOwnTrashClaims(ctx context.Context) []error {
 			continue
 		}
 
-		left = true
-
 		// SAID ONCE: a claim left for a person is asked about every pass, and reported only
 		// the first time.
 		if errors.Is(err, errClaimForAPerson) {
@@ -543,10 +553,6 @@ func (c *Client) finishOwnTrashClaims(ctx context.Context) []error {
 		}
 
 		failures = append(failures, err)
-	}
-
-	if !left {
-		c.claimsUnsettled.Store(false)
 	}
 
 	return failures

@@ -414,8 +414,10 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		return err
 	}
 
+	// AT ITS ROOT'S SIZE WHERE IT NAMES ONE (#1895): the builder's root cloned at it and its
+	// filesystem grown before the guest boots, so every fork of the golden runs on it.
 	spec := provider.Spec{
-		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory,
+		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory, Disk: cmd.Disk,
 		Trust: provider.TrustTrusted, Workload: provider.WorkloadGoldenBuild,
 	}
 

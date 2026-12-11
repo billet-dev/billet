@@ -52,12 +52,6 @@ func (t Tier) StartErrors(where string) []error {
 			"opened", where))
 	}
 
-	// A FORK'S ROOT IS ITS GOLDEN'S, sized when it was built: a restore cannot give it another.
-	if t.Disk > 0 {
-		errs = append(errs, fmt.Errorf("%s: start: snapshot cannot take disk: a runner's fork runs on its golden's "+
-			"root, which a restore cannot resize", where))
-	}
-
 	return errs
 }
 

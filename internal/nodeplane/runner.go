@@ -178,9 +178,16 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	// A RUNNER GOLDEN ONLY TO A FIRECRACKER HOST THAT KNOWS THE FIELD (#939): an older node would
 	// ignore it and boot cold, which is what naming none asks of it anyway. A read that failed boots the
 	// runner cold rather than failing a launch a cold boot serves.
+	// AND OF A TIER NAMING A DISK ONLY TO ONE THAT RESTORES IT AT NONE (#1895): an older node names the
+	// tier's disk on its fork, which its restore refuses, and boots it cold after a restore asked for nothing.
+	goldenWire := nodeapi.VersionRunnerGolden
+	if tier.Disk > 0 {
+		goldenWire = nodeapi.VersionGoldenDisk
+	}
+
 	var golden *nodeapi.RunnerGolden
 	if r.plane.runnerGolden != nil && tier.Forks() && selectedProvider == config.ProviderFirecracker &&
-		wire >= nodeapi.VersionRunnerGolden {
+		wire >= goldenWire {
 		golden, err = r.plane.runnerGolden(ctx, tier, n.name, lease.RequestedVCPU, lease.RequestedMemory)
 		if err != nil {
 			r.plane.log.Warn("could not read which runner golden a launch restores, so its runner boots cold",
@@ -245,6 +252,12 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 
 	if dockerVerified {
 		pend.minWire = max(pend.minWire, nodeapi.VersionDockerVerified)
+	}
+
+	// A GOLDEN OF A TIER NAMING A DISK, ONLY TO A PROCESS THAT RESTORES IT AT NONE (#1895), whichever
+	// process takes it: one registering again lower before delivery would refuse its restore.
+	if golden != nil && tier.Disk > 0 {
+		pend.minWire = max(pend.minWire, nodeapi.VersionGoldenDisk)
 	}
 
 	res, err := r.plane.dispatch(ctx, n, pend)

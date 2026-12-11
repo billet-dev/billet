@@ -146,15 +146,9 @@ type Client struct {
 	trashHeld   map[string]trashHold
 	// cacheRemovals counts the cache images this client removed with `rbd rm`, the
 	// event that can free a trash entry a child held.
-	cacheRemovals atomic.Uint64
-	// claimsUnsettled says a purge may have left one of this client's trash claims in the pool
-	// (trashclaim.go): true from the start, so a pass after a crash looks for one, and again
-	// whenever a claim is made, until a pass finds none. claimsReported are claims a pass found
-	// not their entry, said once and then left; claimOwner is what this client claims under, if
-	// it is not its map owner.
-	claimsUnsettled atomic.Bool
-	claimsReported  map[string]bool
-	claimOwner      string
+	cacheRemovals  atomic.Uint64
+	claimsReported map[string]bool
+	claimOwner     string
 	// rootPurges counts the root disks this client's purges deleted from the trash: a
 	// reclaimed golden's children are its forks' root disks, which leave that way.
 	rootPurges atomic.Uint64
@@ -417,8 +411,6 @@ func New(cfg config.CephConfig, opts ...Option) (*Client, error) {
 
 		*want.into = bin
 	}
-
-	c.claimsUnsettled.Store(true)
 
 	return c, nil
 }
@@ -1143,6 +1135,23 @@ func rbdCommand(ctx context.Context, bin string, args []string) *exec.Cmd {
 func execRunner(ctx context.Context, bin string, args []string) ([]byte, error) {
 	cmd := rbdCommand(ctx, bin, args)
 
+	out, err := runRBD(ctx, bin, cmd)
+
+	// NEVER STARTED, SO NOTHING WAS SENT (#1443): exec sets Process only once Start succeeds, so a
+	// command with none (a fork or exec that failed) reached no cluster, which a kill at its bound,
+	// with no exit status either, cannot say.
+	if err != nil && cmd.Process == nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
+
+	return out, err
+}
+
+// ErrNotStarted is an rbd that never started: nothing it would have sent reached the cluster.
+var ErrNotStarted = errors.New("ceph: rbd never started")
+
+// runRBD runs cmd, answering its standard output and what rbd said of its failure.
+func runRBD(ctx context.Context, bin string, cmd *exec.Cmd) ([]byte, error) {
 	// BOUNDED AS IT ARRIVES, not capped afterwards. A strings.Builder here would
 	// bound the TIME an invocation may take and not the MEMORY, so a wrong or broken
 	// executable could allocate for the whole timeout. Note that no test can observe

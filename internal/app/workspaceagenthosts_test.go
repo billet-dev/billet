@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
 	"slices"
 	"strings"
 	"testing"
@@ -24,9 +25,18 @@ func agentsCtl(t *testing.T, omit []config.ImageComponent) (*workspacectl.Contro
 ) {
 	t.Helper()
 
+	return agentsCtlAccepting(t, omit, config.ImageComponents())
+}
+
+// agentsCtlAccepting is agentsCtl in a deployment whose images.accept names accepted (#1446).
+func agentsCtlAccepting(t *testing.T, omit, accepted []config.ImageComponent) (*workspacectl.Controller,
+	*alloc.Allocator, *scriptedWire, *state.DB,
+) {
+	t.Helper()
+
 	ctl, a, wire, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"registry.npmjs.org"}},
-			OmitAgentHosts: omit}})
+			OmitAgentHosts: omit}}, workspacectl.WithAcceptedComponents(accepted))
 
 	return ctl, a, wire, db
 }
@@ -254,7 +264,7 @@ func TestAResumeTooLongForItsAgentsHostsWaitsUntilOneIsOmitted(t *testing.T) {
 	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"*.example.com"}}}}
 
-	ctl, a, wire, db, _ := controllerOnLedger(t, cfg)
+	ctl, a, wire, db, _ := controllerOnLedger(t, cfg, workspacectl.WithAcceptedComponents(config.ImageComponents()))
 	g := capturedGolden(t, ctl, a, wire, &claude, nodeapi.Version)
 	ws, _ := startedFrom(t, ctl, a, wire, g)
 
@@ -393,7 +403,7 @@ func TestALegacyListIsNeverANewWorkspaces(t *testing.T) {
 	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"*.example.com"}}}}
 
-	ctl, a, wire, db, _ := controllerOnLedger(t, cfg)
+	ctl, a, wire, db, _ := controllerOnLedger(t, cfg, workspacectl.WithAcceptedComponents(config.ImageComponents()))
 	g := capturedGolden(t, ctl, a, wire, &claude, nodeapi.Version)
 	source, _ := startedFrom(t, ctl, a, wire, g)
 
@@ -455,5 +465,70 @@ func TestALegacyListIsNeverANewWorkspaces(t *testing.T) {
 
 	if after, err := a.OpenWorkspaces(ctx); err != nil || len(after) != len(before) {
 		t.Errorf("refused creates and forks recorded %d workspaces, from %d (%v)", len(after), len(before), err)
+	}
+}
+
+// A GOLDEN'S AGENT THIS DEPLOYMENT DOES NOT ACCEPT ADDS NO HOSTS (#1446): no generation of a deployment
+// can hold a component outside its images.accept, so a capture naming one is not believed, and its
+// workspaces are launched without that agent's hosts, nor named for their node to prove; one it
+// accepts adds them as before.
+func TestAGoldensAgentThisDeploymentDoesNotAcceptAddsNoHosts(t *testing.T) {
+	t.Parallel()
+
+	both := []string{"claude-code", "codex"}
+
+	ctl, a, wire, _ := agentsCtlAccepting(t, nil, []config.ImageComponent{config.ComponentClaudeCode})
+
+	_, allow := startedFrom(t, ctl, a, wire, capturedGolden(t, ctl, a, wire, &both, nodeapi.Version))
+	if !slices.Contains(allow, "api.anthropic.com") || slices.Contains(allow, "api.openai.com") {
+		t.Errorf("a golden naming claude-code and codex, in a deployment accepting claude-code alone, was launched "+
+			"with %v; want claude-code's hosts and none of codex's", allow)
+	}
+
+	ctl, a, wire, _ = agentsCtlAccepting(t, nil, nil)
+
+	if _, allow := startedFrom(t, ctl, a, wire, capturedGolden(t, ctl, a, wire, &both, nodeapi.Version)); !slices.Equal(allow,
+		[]string{"registry.npmjs.org"}) {
+		t.Errorf("a deployment accepting nothing launched a golden's workspace with %v, want its own list alone", allow)
+	}
+}
+
+// BOTH OF THE APP'S WORKSPACE CONTROLLERS ARE GIVEN WHAT THIS DEPLOYMENT ACCEPTS (#1446): the
+// controller's and the edge's requests each pass workspacectl.WithAcceptedComponents of the config's
+// images.accept, so a golden's agents are bounded wherever a start or a request reads them.
+func TestBothWorkspaceControllersAreGivenTheDeploymentsAcceptance(t *testing.T) {
+	t.Parallel()
+
+	for file, fn := range map[string]string{"workspaces.go": "newWorkspaceController", "edgeworkspaces.go": "newEdgeWorkspaces"} {
+		passes := 0
+
+		ast.Inspect(nodeFunc(t, file, fn), func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) != 1 {
+				return true
+			}
+
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "WithAcceptedComponents" {
+				return true
+			}
+
+			arg, ok := call.Args[0].(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+
+			if accepted, ok := arg.Fun.(*ast.SelectorExpr); ok && accepted.Sel.Name == "Accepted" {
+				if images, ok := accepted.X.(*ast.SelectorExpr); ok && images.Sel.Name == "Images" && isIdent(images.X, "cfg") {
+					passes++
+				}
+			}
+
+			return true
+		})
+
+		if passes != 1 {
+			t.Errorf("%s passes workspacectl.WithAcceptedComponents(cfg.Images.Accepted()) %d times, want once", fn, passes)
+		}
 	}
 }

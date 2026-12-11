@@ -2,6 +2,7 @@ package alloc
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -100,20 +101,100 @@ func TestARunnerGoldenIsItsTiers(t *testing.T) {
 	}
 }
 
-// A TIER THAT COULD NEVER FORK HAS NO GOLDEN, whatever the configuration says of its start: the ledger
-// holds the tier to the rule config does, since an allocator may be given tiers that never came
-// through Load.
+// A TIER THAT COULD NEVER FORK HAS NO RUNNER GOLDEN (#939): one starting from a snapshot that config
+// refuses, here beside a terminal a fork could never open, is refused as such before anything is
+// recorded.
 func TestATierThatCouldNeverForkHasNoRunnerGolden(t *testing.T) {
+	t.Parallel()
+
+	attach := forkingTier("attach")
+	attach.Trust, attach.RunnerGroup = config.WorkloadTrusted, "trusted"
+	attach.Workflows = []string{"acme/api/.github/workflows/ci.yml@refs/heads/main"}
+	attach.Debug = &config.TierDebug{Attach: true}
+
+	a := newBareAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 * config.GiB}, []config.Tier{attach})
+
+	if _, _, err := a.RequestGoldenBuild(t.Context(), runnerGoldenRequest("attach")); !errors.Is(err,
+		ErrWorkspaceRefused) || !strings.Contains(err.Error(), "could never fork") {
+		t.Fatalf("a runner golden of a tier beside debug.attach: %v, want refused as one that could never fork", err)
+	}
+}
+
+// A RUNNER GOLDEN OF A TIER NAMING A DISK IS BUILT AT IT (#1895): recorded with its root's size, its
+// builder placed only on a host at the wire that builds at it, and a request at another size, a negative
+// one, or a disk on any other kind of golden refused before anything is recorded.
+func TestARunnerGoldenOfATierNamingADiskIsBuiltAtIt(t *testing.T) {
 	t.Parallel()
 
 	sized := forkingTier("sized")
 	sized.Disk = 80 * config.GiB
 
-	a := newBareAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 * config.GiB}, []config.Tier{sized})
+	newAt := func(wire int) *Allocator {
+		a := newBareAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 * config.GiB}, []config.Tier{sized})
 
-	if _, _, err := a.RequestGoldenBuild(t.Context(), runnerGoldenRequest("sized")); !errors.Is(err,
-		ErrWorkspaceRefused) || !strings.Contains(err.Error(), "could never fork") {
-		t.Fatalf("a runner golden of a tier naming a disk: %v, want refused as one that could never fork", err)
+		reg := testRegistration(wsHost, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = wire, wire
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+		// AN UNTRUSTED TIER'S HOST SAYS ITS GUEST-DISKS RULES HOLD, at a wire that carries them (#1761).
+		reg.GuestDisks = config.GuestDisksHolds
+
+		if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		return a
+	}
+
+	req := runnerGoldenRequest("sized")
+	req.Disk = sized.Disk
+
+	// A HOST BELOW THE WIRE THAT BUILDS AT A DISK IS NO BUILDER OF IT.
+	if _, _, err := newAt(DiskGoldenWireVersion-1).RequestGoldenBuild(t.Context(), req); !errors.Is(err,
+		ErrNoCapacity) || !strings.Contains(err.Error(), fmt.Sprintf("at wire %d or newer", DiskGoldenWireVersion)) {
+		t.Fatalf("a disk's build on a host below wire %d: %v, want no host for it", DiskGoldenWireVersion, err)
+	}
+
+	a := newAt(DiskGoldenWireVersion)
+
+	for name, mutate := range map[string]func(*GoldenBuildRequest){
+		"another size": func(r *GoldenBuildRequest) { r.Disk = 40 * config.GiB },
+		"none":         func(r *GoldenBuildRequest) { r.Disk = 0 },
+	} {
+		bad := req
+		mutate(&bad)
+
+		if _, _, err := a.RequestGoldenBuild(t.Context(), bad); !errors.Is(err, ErrWorkspaceRefused) ||
+			!strings.Contains(err.Error(), "is built at its disk") {
+			t.Errorf("a runner golden of tier sized at %s: %v, want refused as not its tier's disk", name, err)
+		}
+	}
+
+	g, _, err := a.RequestGoldenBuild(t.Context(), req)
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild at the tier's disk: %v", err)
+	}
+
+	if g.RootDisk != sized.Disk {
+		t.Fatalf("the golden answered a root of %s, want %s", g.RootDisk, sized.Disk)
+	}
+
+	read, err := a.Golden(t.Context(), g.ID)
+	if err != nil || read.RootDisk != sized.Disk {
+		t.Fatalf("the ledger holds a root of %s (%v), want %s", read.RootDisk, err, sized.Disk)
+	}
+
+	base := GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "ubuntu-2404-x64", VCPU: 2,
+		Memory: 4 * config.GiB, Disk: 80 * config.GiB, RequestedBy: "test"}
+	if _, _, err := a.RequestGoldenBuild(t.Context(), base); !errors.Is(err, ErrWorkspaceRefused) ||
+		!strings.Contains(err.Error(), "only a runner golden is built at a root size") {
+		t.Fatalf("a base golden at a disk of its own: %v, want refused as no runner golden", err)
+	}
+
+	base.Disk = -1
+	if _, _, err := a.RequestGoldenBuild(t.Context(), base); !errors.Is(err, ErrWorkspaceRefused) ||
+		!strings.Contains(err.Error(), "root size cannot be") {
+		t.Fatalf("a golden at a negative root size: %v, want refused as one", err)
 	}
 }
 

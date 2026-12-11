@@ -70,6 +70,8 @@ func newWorkspaceController(cfg *config.Config, a *alloc.Allocator, plane *nodep
 		opts = append(opts, workspacectl.WithPreviewOrigins(cfg.Server.Edge.PreviewOrigin))
 	}
 
+	// WHAT THIS DEPLOYMENT ACCEPTS BOUNDS WHAT A GOLDEN'S AGENTS ADD (#1446).
+	opts = append(opts, workspacectl.WithAcceptedComponents(cfg.Images.Accepted()))
 	opts = append(opts, steering...)
 
 	return workspacectl.New(a, plane, block, deployment, slog.Default(), opts...)

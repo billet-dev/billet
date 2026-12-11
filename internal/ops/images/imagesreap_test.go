@@ -228,7 +228,7 @@ func newReapFixture(t *testing.T, onDisk ...string) *reapFixture {
 func (f *reapFixture) run(t *testing.T, dryRun bool) error {
 	t.Helper()
 
-	return runImagesReap(t.Context(), processEnv(), f.store, f.cfg, "ubuntu-2404-x64", f.kernelDir, ceph.Retention{Keep: 3}, 0, dryRun)
+	return runImagesReap(t.Context(), processEnv(), f.store, f.cfg, "ubuntu-2404-x64", f.kernelDir, ceph.Retention{Keep: 3}, 0, "", dryRun)
 }
 
 // A REAP HOLDS THE KERNEL DIRECTORY WHILE IT DECIDES AND WHILE IT DELETES.
@@ -390,7 +390,7 @@ func TestAReapWaitsForAPullRatherThanDeletingTheKernelItIsAboutToPublish(t *test
 	go func() {
 		defer running.Done()
 
-		done <- runImagesReap(ctx, processEnv(), store, cfg, "ubuntu-2404-x64", kernelDir, ceph.Retention{Keep: 3}, 0, false)
+		done <- runImagesReap(ctx, processEnv(), store, cfg, "ubuntu-2404-x64", kernelDir, ceph.Retention{Keep: 3}, 0, "", false)
 	}()
 
 	// AND THE GOROUTINE IS STOPPED BEFORE THE CLEANUPS THAT WOULD RACE IT. Every

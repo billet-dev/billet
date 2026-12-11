@@ -1862,3 +1862,75 @@ func TestImportGenerationWithdrawsAfterMetadataCancellation(t *testing.T) {
 		}
 	}
 }
+
+// A REAP THAT GIVES UP CONTRACTS RECORDS WHAT IT STOOD ON, UNDER THE LOCK, ONCE IT REMOVED SOMETHING
+// (#1710): on the image's metadata, before the lock goes; one that removed nothing records nothing.
+func TestAReapRecordsWhatItStoodOnOnceItRemovedSomething(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		reapRecords(t, held)
+	}
+}
+
+// reapRecords reaps a generation the image holds, or one it does not.
+func reapRecords(t *testing.T, held bool) {
+	t.Helper()
+
+	f := &importFake{}
+	if held {
+		f.snapshots = []string{"g20260814072427", "g20261204000000"}
+	}
+
+	plan := []Reapable{{Generation: Generation{Name: "g20260814072427"}}}
+
+	removed, err := importClient(t, f).Reap(t.Context(), "ubuntu-2404-x64", plan, Retention{Reason: `{"below":10}`})
+	if err != nil {
+		t.Fatalf("reap: %v", err)
+	}
+
+	if held && len(removed) == 0 {
+		t.Fatalf("a reap of a generation the image holds removed nothing; billet ran %v", f.calls)
+	}
+
+	recordAt, releaseAt := -1, -1
+
+	for i, call := range f.calls {
+		joined := strings.Join(call, " ")
+
+		if recordAt < 0 && strings.Contains(joined, "image-meta set") && strings.Contains(joined, ReapRecordKey) {
+			recordAt = i
+		}
+
+		if releaseAt < 0 && strings.Contains(joined, "lock rm billet-images/"+LockImageName) {
+			releaseAt = i
+		}
+	}
+
+	switch {
+	case releaseAt < 0:
+		t.Errorf("the reap's release of the publish lock was not found: %v", f.calls)
+	case len(removed) > 0 && (recordAt < 0 || recordAt > releaseAt):
+		t.Errorf("a reap that removed %v recorded at %d and released at %d; want the record under the lock: %v",
+			removed, recordAt, releaseAt, f.calls)
+	case len(removed) > 0 && !f.ranWith("image-meta", "set", "billet-images/ubuntu-2404-x64", ReapRecordKey, `{"below":10}`):
+		t.Errorf("the record was not the reason, on the image itself: %v", f.calls)
+	case len(removed) == 0 && recordAt >= 0:
+		t.Errorf("a reap that removed nothing recorded why: %v", f.calls)
+	}
+}
+
+// A RECORD THAT CANNOT BE WRITTEN IS ErrReapUnrecorded, AND THE REMOVAL STANDS (#1710): what was
+// removed is answered, and OnlyUnrecorded says the record alone failed.
+func TestAReapWhoseRecordFailsStillAnswersWhatItRemoved(t *testing.T) {
+	f := &importFake{failMetaSetKey: ReapRecordKey, snapshots: []string{"g20260814072427", "g20261204000000"}}
+
+	plan := []Reapable{{Generation: Generation{Name: "g20260814072427"}}}
+
+	removed, err := importClient(t, f).Reap(t.Context(), "ubuntu-2404-x64", plan, Retention{Reason: `{"below":10}`})
+	if len(removed) != 1 || !errors.Is(err, ErrReapUnrecorded) || OnlyUnrecorded(err) == nil {
+		t.Errorf("a reap whose record failed = %v, %v; want what it removed and the record's failure alone", removed, err)
+	}
+
+	if OnlyUnrecorded(errors.Join(err, errors.New("a snap rm failed"))) != nil {
+		t.Error("a record's failure beside another was taken for the record's alone")
+	}
+}

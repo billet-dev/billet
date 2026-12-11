@@ -96,6 +96,13 @@ func (p *Plane) WorkspaceCommand(
 		return nodeapi.CommandResult{}, "", fmt.Errorf("nodeplane: %s is not a workspace command", kind)
 	}
 
+	// A ROOT'S SIZE RIDES ONLY ON A GOLDEN BUILD OF NO APPLICATION (#1895): a runner golden's, which
+	// is built at its tier's disk; nothing else is started at a size the command says.
+	if body.Disk < 0 || body.Disk > 0 && (kind != nodeapi.CommandGoldenBuild || body.Application != nil) {
+		return nodeapi.CommandResult{}, "", fmt.Errorf("nodeplane: a %s command names a root of %s, which only a "+
+			"runner golden's build is given", kind, body.Disk)
+	}
+
 	// A DELIVERY OF A KIND NOTHING DEFINES, OR ONE TO A COMMAND THAT DELIVERS NOTHING, is
 	// refused before anything is queued, as the node refuses it when it is taken: each
 	// kind's issue (#513, #1001, #1008) defines its own, delivered only to a fork recorded
@@ -360,6 +367,12 @@ func (p *Plane) WorkspaceCommand(
 	// an older one refuses its declaration unread, whichever caller forgot to say so.
 	if body.Application != nil {
 		pend.minWire = max(pend.minWire, body.Application.Wire())
+	}
+
+	// AND A BUILD NAMING ITS ROOT'S SIZE ONLY TO A PROCESS THAT BUILDS AT IT (VersionGoldenDisk, #1895):
+	// an older one would build the image's own, whichever caller forgot to say so.
+	if body.Disk > 0 {
+		pend.minWire = max(pend.minWire, nodeapi.VersionGoldenDisk)
 	}
 
 	// AND AN APPLICATION'S BUILD ONLY TO A PROCESS THAT REFUSES IT WHAT A WORKSPACE IS

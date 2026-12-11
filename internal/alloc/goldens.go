@@ -41,7 +41,10 @@ type GoldenBuildRequest struct {
 	Image        string
 	VCPU         int
 	// Memory is the guest's memory; a restore runs at exactly this shape.
-	Memory      config.ByteSize
+	Memory config.ByteSize
+	// Disk is a runner golden's root size (#1895): its builder is launched at it, so every fork
+	// runs on its tier's disk. Zero is the image's own size; only a runner golden names one.
+	Disk        config.ByteSize
 	RequestedBy string
 	// Network is the default network of every workspace created from a repository's
 	// golden without naming its own (#1013): recorded with the golden and never changed,
@@ -95,6 +98,10 @@ func (a *Allocator) checkRunnerGolden(req GoldenBuildRequest) (config.Tier, erro
 	case req.VCPU != t.VCPU || req.Memory != t.Memory:
 		return config.Tier{}, fmt.Errorf("%w: a runner golden of tier %s has its shape, %d vCPU and %s",
 			ErrWorkspaceRefused, t.Label, t.VCPU, t.Memory)
+	case req.Disk != t.Disk:
+		// ITS ROOT IS ITS TIER'S DISK (#1895), which every fork runs on: a restore cannot resize it.
+		return config.Tier{}, fmt.Errorf("%w: a runner golden of tier %s is built at its disk, %s, not %s",
+			ErrWorkspaceRefused, t.Label, t.Disk, req.Disk)
 	}
 
 	return t, nil
@@ -223,6 +230,18 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 		minWire = max(minWire, LevelGoldenWireVersion)
 	}
 
+	// A RUNNER GOLDEN'S ROOT SIZE, ON A HOST THAT BUILDS AT IT (#1895), and no other kind's.
+	switch {
+	case req.Disk < 0:
+		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden's root size cannot be %s",
+			ErrWorkspaceRefused, req.Disk)
+	case req.Disk > 0 && req.Kind != workspace.GoldenRunner:
+		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: only a runner golden is built at a root "+
+			"size of its own", ErrWorkspaceRefused)
+	case req.Disk > 0:
+		minWire = max(minWire, DiskGoldenWireVersion)
+	}
+
 	var network string
 
 	if req.Network != nil {
@@ -342,7 +361,7 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			Provider: provider, BuilderCompute: computeID, Node: node, StoreID: chosen.store,
 			Snapshot: goldenID, State: workspace.GoldenBuilding, RequestedBy: req.RequestedBy, CreatedAt: now,
 			Network: network, Application: req.Application, ApplicationCommit: req.ApplicationCommit,
-			ApplicationDigest: req.ApplicationDigest, Rebuild: req.Rebuild,
+			ApplicationDigest: req.ApplicationDigest, Rebuild: req.Rebuild, RootDisk: req.Disk,
 		}
 
 		if err := q.InsertGolden(ctx, ledgerdb.InsertGoldenParams{
@@ -351,7 +370,7 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			Node: node, StoreID: golden.StoreID, Snapshot: golden.Snapshot, RequestedBy: golden.RequestedBy,
 			CreatedAt: now, RepositoryID: golden.RepositoryID, Kind: string(golden.Kind), Network: golden.Network,
 			Application: golden.Application, ApplicationCommit: golden.ApplicationCommit,
-			ApplicationDigest: golden.ApplicationDigest, Rebuild: golden.Rebuild,
+			ApplicationDigest: golden.ApplicationDigest, Rebuild: golden.Rebuild, RootBytes: int64(golden.RootDisk),
 		}); err != nil {
 			return fmt.Errorf("alloc: record golden of %s: %w", req.Scope, err)
 		}
@@ -1047,6 +1066,7 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		RetiredAt: r.RetiredAt, RemovedAt: r.RemovedAt, Detail: r.Detail, Network: r.Network,
 		Application: r.Application, ApplicationCommit: r.ApplicationCommit, ApplicationDigest: r.ApplicationDigest,
 		Rebuild: r.Rebuild, Components: components, BarrierRevision: int(r.BarrierRevision),
+		RootDisk: config.ByteSize(r.RootBytes),
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,
 			Fingerprint: r.Fingerprint, Record: r.RecordDigest, State: r.StateDigest, Memory: r.MemoryDigest,
