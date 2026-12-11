@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // nodeOnStateDir is a node with no lock_dir of its own, so its deployment lock goes

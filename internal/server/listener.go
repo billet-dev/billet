@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // Session is the part of a GitHub scale-set message session billet uses.

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // TestAPlanIsNotActedOnAfterTheTargetChanges is the regression for the sharpest

@@ -20,10 +20,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/relay/mux"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // nodeSide is a node's end of a relay channel: it accepts every stream with an echo, and

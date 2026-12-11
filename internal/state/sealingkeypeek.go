@@ -8,8 +8,8 @@ import (
 	"io"
 	"slices"
 
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // SealingKeyRecord is what the ledger's registry of sealing keys says of one

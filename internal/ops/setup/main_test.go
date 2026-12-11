@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/junioryono/billet/internal/hosttype"
+	"github.com/billet-dev/billet/internal/hosttype"
 )
 
 // TestMain runs every git this package's tests start, the command's own included, on

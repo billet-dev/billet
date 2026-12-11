@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // CredentialKind is which of the two model credentials a guest is given.

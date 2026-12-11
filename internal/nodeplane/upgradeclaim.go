@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/upgradeclaim"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
 // upgradeClaims is the claim the plane last wrote to the ledger for each node,

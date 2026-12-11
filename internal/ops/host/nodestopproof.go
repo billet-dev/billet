@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/nodeending"
 )
 
 // stopNodeProved stops the node unit and proves the stop by the stopped

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // `billet ws agent task confirm|discard <workspace> <task>` (#1623): a workspace's owner confirms,

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 
 	"gopkg.in/yaml.v3"
 )

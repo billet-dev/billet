@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 const (

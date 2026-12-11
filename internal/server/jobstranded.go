@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // RunQueue reads whether a run is over and what its latest attempt's jobs of one name

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // A RUN NEEDS A POSITIVE WAIT, refused before anything starts: its compute barrier takes

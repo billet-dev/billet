@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/guesthold"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A GOLDEN BUILD IS TOLD ONLY TO HOLD, AND IS GIVEN THE DEVICE ITS HOLD IS ASKED OVER:

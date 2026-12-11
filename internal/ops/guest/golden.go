@@ -17,12 +17,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/guestgolden"
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/guestsecrets"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestgolden"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // golden is `billet guest golden build`.

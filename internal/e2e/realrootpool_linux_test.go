@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deploymentid"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	"github.com/junioryono/billet/internal/realsandbox"
-	"github.com/junioryono/billet/internal/store/ceph"
-	"github.com/junioryono/billet/internal/thinpool"
-	"github.com/junioryono/billet/internal/thinroot"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/thinroot"
 )
 
 // hostRun runs a host command in the host's network and mount namespaces, as the

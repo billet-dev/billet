@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // runtimeUnitDirectory is where the witness installs its disposable unit.

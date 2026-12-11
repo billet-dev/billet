@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/schedule"
 )
 
 // fakeSchedules is the schedules backend, in memory: octocat (1001) holds one, hubot (2002)

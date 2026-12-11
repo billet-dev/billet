@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // WHAT A HOST SAID ABOUT ITS BUILD SURVIVES TO THE REPORT THAT ACTS ON IT.

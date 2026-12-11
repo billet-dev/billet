@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/imagesource"
 )
 
 // A PULL'S STAGING IS SWEPT ONLY ONCE NO PULL HOLDS IT (#1577): a pull running holds its

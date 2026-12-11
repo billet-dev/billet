@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/guestreport"
 )
 
 // stamp is the Unix second of a Worker log time on 2026-10-10.

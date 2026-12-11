@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/provenance"
 )
 
 func TestCheckSaysWhetherAManifestProvesTheInstalledRelease(t *testing.T) {

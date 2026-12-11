@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A BUILD WHOSE RULES WERE REMOVED AND NOT PUT BACK IS NEVER CAPTURED (#1487): with egress's own

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // HoldLateFactor is how many times its kind's median a job runs before a hold on its host

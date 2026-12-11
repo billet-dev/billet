@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
 // working runs an attempt whose session is up and whose hooks last recorded event.

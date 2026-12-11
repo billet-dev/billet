@@ -5,9 +5,9 @@ import (
 	"io"
 	"strings"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/jobrecord"
 )
 
 // noEgressReport is what a job with no egress report says in place of one.

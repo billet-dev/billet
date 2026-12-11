@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/junioryono/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/relay"
 )
 
 // ErrNoStatus is a session whose stream ended before the guest's shell said how it

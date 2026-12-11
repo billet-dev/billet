@@ -6,9 +6,9 @@ import (
 	"go/types"
 	"testing"
 
-	"github.com/junioryono/billet/internal/ops/images"
+	"github.com/billet-dev/billet/internal/ops/images"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // THE RUNNER CHECK ANSWERS WITH THE STATUSES IT DOCUMENTS: 2 when a rebuild is

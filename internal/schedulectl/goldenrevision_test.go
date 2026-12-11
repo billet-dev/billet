@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/schedule"
 )
 
 // A RUN WHOSE GOLDEN IS RECORDED TOO OLD FOR A SCHEDULED RUN ENDS golden_too_old BEFORE ANYTHING IS

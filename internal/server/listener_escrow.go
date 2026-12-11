@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // promise is escrow held for a request GitHub has been told billet will run, and

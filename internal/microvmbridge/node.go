@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/relay/mux"
-	"github.com/junioryono/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/websocket"
 )
 
 // Dial is the node's half: one connection of class to the bridge at url (wss://, the

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // The retirement row's states. ONE VOCABULARY, reaching every statement as a

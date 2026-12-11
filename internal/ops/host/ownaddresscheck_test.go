@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/egress"
 )
 
 // stagedOwn is a node's own addresses as a test says them.

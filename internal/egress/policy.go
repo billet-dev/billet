@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Policy is what one guest may do: open, only watched, or listed; and a listed one may be

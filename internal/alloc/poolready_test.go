@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A POOL HOST STILL IMPORTING ITS IMAGE IS NO READY HOST, COUNTED IN THE LEDGER'S OWN READ

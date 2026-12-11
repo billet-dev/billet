@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/alerts"
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/appevent"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/alerts"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/appevent"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/sealing"
 )
 
 // AN APPLICATION'S WEBHOOK (#1028): where its events are sent, which its operator sets,

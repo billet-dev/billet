@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awssts"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awssts"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 func bedrockConfig() *config.Config {

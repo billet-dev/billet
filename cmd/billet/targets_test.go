@@ -14,19 +14,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/ops/host"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/ops/host"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 
-	"github.com/junioryono/billet/internal/ops/setup"
+	"github.com/billet-dev/billet/internal/ops/setup"
 
-	"github.com/junioryono/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
 
-	"github.com/junioryono/billet/internal/app"
+	"github.com/billet-dev/billet/internal/app"
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // writeTargetConfig writes a control-plane config whose github block is the

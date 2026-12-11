@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
-	"github.com/junioryono/billet/internal/upgradeclaim"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
 // ErrOpen means a rollout is already running.

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // CredentialSweepRecord is what one pass of the control plane's sweep over one

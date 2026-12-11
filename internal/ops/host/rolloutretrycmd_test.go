@@ -3,9 +3,9 @@ package host
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/rollout"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // blockedRollout stages the state an operator meets: one host the coordinator

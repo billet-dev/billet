@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/initconfig"
-	"github.com/junioryono/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/provider/ec2"
 )
 
 // ec2InitFlags is the ec2-only flag set `billet init --provider ec2` reads.

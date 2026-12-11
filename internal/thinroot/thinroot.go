@@ -19,13 +19,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/kmsg"
-	"github.com/junioryono/billet/internal/psi"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/store/ceph"
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/psi"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // Store is what a Disk asks of the site's Ceph store: the generation questions every

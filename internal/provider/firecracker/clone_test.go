@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // aCloneSpec is a create's launch asking its guest to clone the workspace's repository, beside

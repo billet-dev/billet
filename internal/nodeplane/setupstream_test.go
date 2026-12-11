@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A WORKSPACE'S SETUP IS ASKED ONLY OF A PROCESS THAT ASKS IT (#1588): its stream's floor is

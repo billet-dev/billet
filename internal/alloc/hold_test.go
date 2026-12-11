@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // holdFleet is two hosts of 16 vCPU and 64 GiB, a 16 vCPU tier that fits only on an

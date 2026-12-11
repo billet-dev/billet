@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/schedule"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // connectorHand is a connector's token, not its person's own hand.

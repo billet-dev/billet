@@ -14,12 +14,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/schedule"
-	"github.com/junioryono/billet/internal/webauth"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A person's own workspaces (ADR-017, #517): what `billet ws`, an MCP client and

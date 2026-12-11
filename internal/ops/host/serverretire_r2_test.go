@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/retirement"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // A DOCUMENT PAST THE BOUND IS DRAINED, THEN REFUSED: the collector writes

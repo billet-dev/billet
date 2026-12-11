@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // pollOne takes one command, failing the test if none comes within the poll window.

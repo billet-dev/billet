@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
 // silent is a reload's start that records nothing, and garbled one whose end cannot be read.

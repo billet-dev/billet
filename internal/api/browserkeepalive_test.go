@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // fakeKeepAlives holds the keep-alive of application 7's context 30.

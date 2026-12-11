@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awsjson"
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awsjson"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // theSecret and theToken are what staticCreds carries, restated here so this test's

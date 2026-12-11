@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/initconfig"
 )
 
 // cmdInitHomes prints server.workspaces.homes for where owners' credential homes live

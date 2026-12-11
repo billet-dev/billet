@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/loopdev"
 )
 
 // blockDevice lays a whole block device out as sysfs does: its directory with its

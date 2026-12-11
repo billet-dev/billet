@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/kmsg"
 )
 
 // fromRandom is crypto/rand's reader, which on Linux is getrandom: the kernel's RNG,

@@ -28,11 +28,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/realsandbox"
-	"github.com/junioryono/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/relay"
 )
 
 // wireGuardGo is the client this test runs in its guests and as their peer: WireGuard-go at

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/runnerrelease"
 )
 
 // ONLY THE PINNED RELEASE HAS A DIGEST BILLET KNOWS, so another release builds

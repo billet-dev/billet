@@ -15,7 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/joblog"
+	"github.com/billet-dev/billet/internal/joblog"
 )
 
 const (

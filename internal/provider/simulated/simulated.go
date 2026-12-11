@@ -33,11 +33,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/guestsecrets"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // runnerWord is the closed vocabulary a spec's command must use. The command is

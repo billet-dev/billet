@@ -3,8 +3,8 @@ package app
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/browserctl"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/browserctl"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A HOST IS ASKED AS MANY SESSIONS' STARTS AT ONCE AS ITS NODE RUNS (#1132): the controller's

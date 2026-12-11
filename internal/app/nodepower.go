@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/metrics"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/power"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/power"
 )
 
 // sysfsRoot is where a node reads and writes cpufreq.

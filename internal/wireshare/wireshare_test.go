@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 const (

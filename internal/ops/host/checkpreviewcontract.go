@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // strippedFamily is the counter the edge reports a breach of the preview contract on.

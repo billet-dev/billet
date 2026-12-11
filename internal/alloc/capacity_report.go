@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // ListenerCapacity is a dated observation, never permission to spend or release.

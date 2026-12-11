@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // A POOLED RUNNER'S HISTORY ROW NAMES THE JOB GITHUB GAVE IT, and the

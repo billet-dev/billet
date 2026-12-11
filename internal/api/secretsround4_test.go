@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // A LISTING NAMES A REPOSITORY'S SECRETS BY THE NAME IT RESOLVED AND PROVED, never the

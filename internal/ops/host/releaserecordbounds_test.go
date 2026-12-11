@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provenance"
-	"github.com/junioryono/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/releasesource"
 )
 
 // A BINARY TOO LARGE TO BE A MEMBER IS REFUSED BEFORE IT IS HASHED.

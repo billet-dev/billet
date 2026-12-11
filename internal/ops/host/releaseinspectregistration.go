@@ -14,14 +14,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deploymentid"
-	"github.com/junioryono/billet/internal/endpoint"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/endpoint"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // The node's registration record, as the inspector reads it: USABLE EVIDENCE

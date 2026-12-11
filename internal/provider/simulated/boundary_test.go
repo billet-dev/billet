@@ -3,11 +3,11 @@ package simulated
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/importcheck"
+	"github.com/billet-dev/billet/internal/importcheck"
 )
 
 // importPath is this package, as an importer would spell it.
-const importPath = "github.com/junioryono/billet/internal/provider/simulated"
+const importPath = "github.com/billet-dev/billet/internal/provider/simulated"
 
 // NOTHING OUTSIDE A TEST IMPORTS THIS PACKAGE.
 //
@@ -29,7 +29,7 @@ func TestNothingOutsideATestImportsThisPackage(t *testing.T) {
 	t.Parallel()
 
 	importers := importcheck.ProductionImporters(t, importPath,
-		"github.com/junioryono/billet/internal/replay")
+		"github.com/billet-dev/billet/internal/replay")
 	if len(importers) > 0 {
 		t.Fatalf("the simulated backend is imported by production code, which could reach a "+
 			"backend that fabricates completions: %v", importers)

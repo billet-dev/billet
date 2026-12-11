@@ -5,7 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/junioryono/billet/tools/lint/analyzer/forksafe"
+	"github.com/billet-dev/billet/tools/lint/analyzer/forksafe"
 )
 
 // AN ANALYZER THAT STOPS DETECTING ANYTHING STILL REPORTS ZERO, which reads

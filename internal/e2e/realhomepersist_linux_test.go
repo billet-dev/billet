@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/agentauth"
 )
 
 // THE REAL TESTS' PERSISTED DIRECTORY (#1339): AWS CLI v2's SSO cache, whose path no setting

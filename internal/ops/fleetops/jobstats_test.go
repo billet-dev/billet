@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/cloudenergy"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestreport"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cloudenergy"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // reportNow is when the reports over a fixed ledger are read.

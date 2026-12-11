@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 // GUEST DISKS FROM AN OLDER PAIRING NEVER REACH THE LEDGER (#1761), driven through registration so a

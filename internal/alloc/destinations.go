@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // otherOrdinal is the ordinal of the row holding the traffic beyond a job's

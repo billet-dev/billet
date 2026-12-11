@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/junioryono/billet/internal/application"
+	"github.com/billet-dev/billet/internal/application"
 )
 
 // EVERY REQUEST CARRIES WHERE IT CAME FROM, as this edge saw it, for the audit (#1029):

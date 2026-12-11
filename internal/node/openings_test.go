@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/usage/flows"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/usage/flows"
 )
 
 // THE OPENINGS ARE NUMBERED AS THE REPORT'S DESTINATIONS ARE: a destination the

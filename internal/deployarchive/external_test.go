@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // externalBackupTo captures d as an IDENTITY-ONLY archive, the way the command

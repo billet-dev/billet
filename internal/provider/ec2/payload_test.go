@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // STAGING RUNS THROUGH A PROVIDER, NOT THROUGH A STRUCT LITERAL.

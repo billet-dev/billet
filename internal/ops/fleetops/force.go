@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"text/tabwriter"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // errForceRefused is "I showed you what this would destroy and you did not

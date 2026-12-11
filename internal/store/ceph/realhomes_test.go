@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // GUEST ROOT IN ONE OWNER'S HOME CANNOT READ ANOTHER'S, THROUGH THE FILESYSTEM OR

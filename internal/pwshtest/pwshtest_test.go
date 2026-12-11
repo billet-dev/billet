@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/importcheck"
+	"github.com/billet-dev/billet/internal/importcheck"
 )
 
 func TestNothingOutsideATestImportsThisPackage(t *testing.T) {
 	t.Parallel()
 
-	if importers := importcheck.ProductionImporters(t, "github.com/junioryono/billet/internal/pwshtest"); len(importers) > 0 {
+	if importers := importcheck.ProductionImporters(t, "github.com/billet-dev/billet/internal/pwshtest"); len(importers) > 0 {
 		t.Fatalf("the PowerShell test wrapper is imported by production code: %v", importers)
 	}
 }

@@ -10,7 +10,7 @@ import (
 
 	"github.com/hashicorp/go-retryablehttp"
 
-	billetgithub "github.com/junioryono/billet/internal/github"
+	billetgithub "github.com/billet-dev/billet/internal/github"
 )
 
 // HOW A TOKEN REACHES A CLIENT THAT ONLY TAKES A FIXED ONE. The vendored client

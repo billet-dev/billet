@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awsjson"
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awsjson"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 const (

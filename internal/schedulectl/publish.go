@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/schedule"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // Publishes read and push a running workspace's branch through its guest (#1321): how billet

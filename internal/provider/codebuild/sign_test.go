@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 // The request every vector below signs. Held as constants so the test and the

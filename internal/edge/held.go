@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // inflight is the grants of bearer-authenticated requests still being served, by

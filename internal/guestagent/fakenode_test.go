@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/guestreport"
 )
 
 const testToken = "guest-bearer-0123456789abcdef"

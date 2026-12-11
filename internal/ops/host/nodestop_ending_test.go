@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/nodeending"
 )
 
 // recordKilled records the stopped invocation in the node's ending record and

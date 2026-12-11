@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // What a jail records of a suspension of its VMM, or of the resume that made it (#514), each

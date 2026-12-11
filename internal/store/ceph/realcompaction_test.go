@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // A COMPACTION HOLDS WHAT ITS SOURCE HOLDS, AND IT IS THE ONE COMMAND THAT DOES. A

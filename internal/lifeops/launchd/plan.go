@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/lifeops"
 
 	"golang.org/x/sys/unix"
 )

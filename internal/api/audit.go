@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // AN APPLICATION'S AUDIT (#1029): what was done with its keys, its browser sessions, its

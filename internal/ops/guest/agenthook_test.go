@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/guestagentstate"
 )
 
 // A HOOK'S SESSION IS READ STRICTLY, AND NOTHING ELSE OF IT DECIDES: a session named twice, or

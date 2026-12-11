@@ -3,7 +3,7 @@ package nodeplane
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A BODY IS ONE JSON VALUE AND NOTHING AFTER IT. The decoder stops at the end

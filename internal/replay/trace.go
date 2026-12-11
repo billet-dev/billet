@@ -3,7 +3,7 @@ package replay
 import (
 	"io"
 
-	"github.com/junioryono/billet/internal/jobtrace"
+	"github.com/billet-dev/billet/internal/jobtrace"
 )
 
 // The trace format is internal/jobtrace's, the one `billet jobs export`

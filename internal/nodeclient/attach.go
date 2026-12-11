@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/relay"
 )
 
 // attachOpenTimeout bounds reaching a guest and dialling the stream back. A session itself

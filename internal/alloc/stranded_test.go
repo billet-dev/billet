@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A LAUNCH THAT STARTED NOTHING IS LISTED WITH WHAT ITS JOB IS READ BY, until its job

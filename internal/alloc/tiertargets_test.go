@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // AN UNEXPANDED MULTI-TARGET DECLARATION IS REFUSED BY NAME: New cannot prove

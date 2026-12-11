@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/scaleset"
-	"github.com/junioryono/billet/internal/server"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/scaleset"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // WHAT GITHUB.COM DOES WITH AN ASSIGNMENT, MEASURED (#140).

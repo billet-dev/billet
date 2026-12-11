@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/junioryono/billet/internal/api/apischema"
+	"github.com/billet-dev/billet/internal/api/apischema"
 )
 
 func main() {

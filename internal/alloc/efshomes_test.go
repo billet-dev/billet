@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 func homesAllocator(t *testing.T) *Allocator {

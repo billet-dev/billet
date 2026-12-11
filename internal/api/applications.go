@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // CodeQuotaExceeded is a request an application's quota refused (#1025): the

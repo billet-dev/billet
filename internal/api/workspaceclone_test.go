@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A CREATE'S REF REACHES THE BACKEND, A REF GIT WOULD REFUSE OR READ AS A FLAG IS REFUSED

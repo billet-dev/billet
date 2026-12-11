@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // usageCompute answers a usage read as it is told to, and records the lease asked.

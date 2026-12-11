@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestagent"
-	"github.com/junioryono/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestagent"
+	"github.com/billet-dev/billet/internal/guestreport"
 )
 
 const childEnv = "BILLET_GUEST_MONITOR_CHILD"

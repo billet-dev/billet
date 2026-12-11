@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A HOST WHOSE PROCESS IS DRAINING STOPS BEING PLACED ON AND STAYS LIVE, and is

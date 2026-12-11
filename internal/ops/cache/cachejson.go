@@ -10,10 +10,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // poolStatusReader is what `billet cache status --json` asks: the Ceph store, or a test's.

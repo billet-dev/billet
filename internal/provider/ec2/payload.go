@@ -17,12 +17,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/awsjson"
-	"github.com/junioryono/billet/internal/awssig"
-	"github.com/junioryono/billet/internal/guestassets"
-	"github.com/junioryono/billet/internal/notices"
-	"github.com/junioryono/billet/internal/runnerimages"
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/internal/awsjson"
+	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/guestassets"
+	"github.com/billet-dev/billet/internal/notices"
+	"github.com/billet-dev/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/scripts"
 )
 
 // THE BUILD IS FAR PAST EC2's USER DATA, and this is where it travels.

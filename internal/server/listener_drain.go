@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // handsOff reports whether a stop arriving now is a handoff: the option is set,

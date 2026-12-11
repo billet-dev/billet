@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/endpoint"
-	"github.com/junioryono/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/endpoint"
+	"github.com/billet-dev/billet/internal/rollout"
 )
 
 // A NODE THAT NAMES SEVERAL CONTROLLERS, through the endpoint commands (#684).

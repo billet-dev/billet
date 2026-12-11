@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // A CREDENTIAL TYPED WHERE AN ID OR AN ARGUMENT BELONGS NEVER COMES BACK: an id no

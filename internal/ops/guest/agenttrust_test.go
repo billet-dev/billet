@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 const trustedCheckout = "/work/acme/test"

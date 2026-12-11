@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // requestingBackend is the tools' backend with a request side that records what it was asked.

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // Cloudflare Access in front of an edge stops every request before billet sees it,

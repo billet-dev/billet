@@ -10,10 +10,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/humanize"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/humanize"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // keyGenerationsShown is how many keys the status names, most generations first.

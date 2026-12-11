@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/importcheck"
+	"github.com/billet-dev/billet/internal/importcheck"
 )
 
 // A STRETCHED BUDGET IS THE OPEN'S BUDGET. With startupTimeout too short for any
@@ -334,7 +334,7 @@ func (db *DB) ClaimController() { promoted, err := db.migrate(ctx, openMode{}) }
 func guardedSources(t *testing.T) map[string][]byte {
 	t.Helper()
 
-	files := importcheck.ProductionImporters(t, "github.com/junioryono/billet/internal/state")
+	files := importcheck.ProductionImporters(t, "github.com/billet-dev/billet/internal/state")
 
 	own, err := filepath.Glob("*.go")
 	if err != nil {
@@ -379,7 +379,7 @@ func WithStartupBudget(d time.Duration) OpenOption { return nil }
 `)
 	caller := []byte(`package ledgertest
 
-import "github.com/junioryono/billet/internal/state"
+import "github.com/billet-dev/billet/internal/state"
 
 func build() { state.Open(nil, "", state.WithStartupBudget(templateBudget)) }
 `)
@@ -387,19 +387,19 @@ func build() { state.Open(nil, "", state.WithStartupBudget(templateBudget)) }
 	for name, extra := range map[string]string{
 		"a wrapper of the same name": `package elsewhere
 
-import "github.com/junioryono/billet/internal/state"
+import "github.com/billet-dev/billet/internal/state"
 
 func WithStartupBudget(d time.Duration) state.OpenOption { return state.WithStartupBudget(d) }
 `,
 		"a dot import": `package elsewhere
 
-import . "github.com/junioryono/billet/internal/state"
+import . "github.com/billet-dev/billet/internal/state"
 
 func open() { Open(nil, "", WithStartupBudget(time.Hour)) }
 `,
 		"a method value": `package elsewhere
 
-import "github.com/junioryono/billet/internal/state"
+import "github.com/billet-dev/billet/internal/state"
 
 var stretch = state.WithStartupBudget
 `,
@@ -432,9 +432,9 @@ var stretch = state.WithStartupBudget
 	// any other value, or the call outside build, leaves it on the production
 	// budget.
 	for name, src := range map[string]string{
-		"another value": "package ledgertest\n\nimport \"github.com/junioryono/billet/internal/state\"\n\n" +
+		"another value": "package ledgertest\n\nimport \"github.com/billet-dev/billet/internal/state\"\n\n" +
 			"func build() { state.Open(nil, \"\", state.WithStartupBudget(0)) }\n",
-		"another function": "package ledgertest\n\nimport \"github.com/junioryono/billet/internal/state\"\n\n" +
+		"another function": "package ledgertest\n\nimport \"github.com/billet-dev/billet/internal/state\"\n\n" +
 			"func seed() { state.Open(nil, \"\", state.WithStartupBudget(templateBudget)) }\n",
 	} {
 		if _, inOpen := startupBudgetUses(t, map[string][]byte{budgetCaller: []byte(src)}); inOpen {

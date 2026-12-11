@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"time"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // Phase is a retirement journal's phase, in order. The status file publishes

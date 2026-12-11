@@ -12,14 +12,14 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/ops/setup"
-	"github.com/junioryono/billet/internal/provider/ec2"
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/ops/setup"
+	"github.com/billet-dev/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 // The teardown of a pool's acceptance run (#829): a control plane with no node of its

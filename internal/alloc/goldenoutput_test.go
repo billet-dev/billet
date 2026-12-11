@@ -5,7 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // WHAT AN UNFIT BUILD SAID IS KEPT BESIDE ITS FAILURE, IN ITS TRANSACTION, the first kept: the

@@ -7,7 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A HOMES BLOCK IS PRINTED ONLY WHEN BILLET WOULD LOAD IT: each backend with its own block

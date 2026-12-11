@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guestsetup"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guestsetup"
 )
 
 // THE SERVICE'S SETUP ANSWER IS THE GUEST'S RECORD (#1588): none written is a setup never

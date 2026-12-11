@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // guestDisksFiles are both shipped rules, each searched at one path of dir.

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 func markExists(t *testing.T, s *Store, volume string) bool {

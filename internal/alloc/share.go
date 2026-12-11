@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // unboundedVCPU and unboundedMemory are the room a dimension no share bounds.

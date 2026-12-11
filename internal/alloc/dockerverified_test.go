@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A DOCKER TIER NAMING `@verified` IS NOT PLACED ON A DOCKER HOST TOO OLD TO READ IT

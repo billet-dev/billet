@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 func TestNodeConfigInputStrictlyBindsRenderingAndOperationDocument(t *testing.T) {

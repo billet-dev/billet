@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/schedule"
 )
 
 // A RUN'S RESPONSE SAYS HOW ITS AGENT WAS STARTED AGAIN (#1464, #1462): the restarts its guest's

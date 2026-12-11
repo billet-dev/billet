@@ -8,8 +8,8 @@ package apischema
 import (
 	"path/filepath"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/openapi"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/openapi"
 )
 
 // Committed is where the document is committed, relative to the repository.
@@ -18,11 +18,11 @@ const Committed = "internal/api/openapi.json"
 // sources are the packages whose types the answers carry, relative to the
 // repository: their doc comments are the document's descriptions.
 var sources = map[string]string{
-	"github.com/junioryono/billet/internal/api":         "internal/api",
-	"github.com/junioryono/billet/internal/api/apiwire": "internal/api/apiwire",
-	"github.com/junioryono/billet/internal/jobrecord":   "internal/jobrecord",
-	"github.com/junioryono/billet/internal/lease":       "internal/lease",
-	"github.com/junioryono/billet/internal/guestreport": "internal/guestreport",
+	"github.com/billet-dev/billet/internal/api":         "internal/api",
+	"github.com/billet-dev/billet/internal/api/apiwire": "internal/api/apiwire",
+	"github.com/billet-dev/billet/internal/jobrecord":   "internal/jobrecord",
+	"github.com/billet-dev/billet/internal/lease":       "internal/lease",
+	"github.com/billet-dev/billet/internal/guestreport": "internal/guestreport",
 }
 
 // Generate is the document, reading the doc comments from the repository at

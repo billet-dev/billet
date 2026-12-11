@@ -8,10 +8,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/guestagentstate"
-	"github.com/junioryono/billet/internal/guestcheckout"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // e2eStarter is a guest's agent as an owner's start reaches it: it refuses why when that is set,

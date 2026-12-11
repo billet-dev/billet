@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/power"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/power"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // THE LAUNCH'S HOLD COMES BEFORE ITS RESTORE, and its restore before the

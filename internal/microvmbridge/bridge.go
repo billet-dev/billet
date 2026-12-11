@@ -14,7 +14,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/junioryono/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/relay/mux"
 )
 
 // Path is the one path the bridge answers, and Subprotocol the one subprotocol it speaks.

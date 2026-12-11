@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A REAL FINALIZATION'S RECEIPT SAYS WHETHER ITS PUBLICATION IS SETTLED, so the session's

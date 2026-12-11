@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // hostedLabel is what a GitHub-hosted label asks for. Version is the operating

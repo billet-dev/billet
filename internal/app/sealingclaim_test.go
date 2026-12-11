@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // A KEY'S MINT AND ROTATION CARRY THEIR FENCE TO THE LEDGER'S WRITE (#1530): held to a

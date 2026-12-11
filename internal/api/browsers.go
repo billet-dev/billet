@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // AN APPLICATION'S BROWSER SESSIONS (#1022): a session started for an application's

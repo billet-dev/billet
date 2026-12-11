@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/goldenspec"
 )
 
 // DOCKERD KEEPS ITS CONTAINERS ACROSS ITS RESTART, AND KEEPS WHAT THE IMAGE CONFIGURED (#518):

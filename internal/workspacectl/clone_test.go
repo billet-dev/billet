@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // THE GUEST'S REASONS ARE THE LEDGER'S, word for word (#1150): workspace spells them again

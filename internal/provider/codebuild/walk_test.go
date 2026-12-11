@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // AN ID THE PROJECT LISTED AND THE BATCH CANNOT DESCRIBE FAILS THE WHOLE INVENTORY.

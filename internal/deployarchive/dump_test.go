@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // fakeLedger stands in for the database a dump is restored into. It serves a

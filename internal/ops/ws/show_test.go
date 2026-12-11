@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // A WORKSPACE WITH NO REPOSITORY TOKEN SAYS WHY (#1001), so a person whose push fails

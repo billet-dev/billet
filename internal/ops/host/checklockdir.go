@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 // checkUnitProperties asks systemd about a unit through the inspector, bounded

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // FORGETTING A REPOSITORY STOPS EVERY MIRROR OF IT BEING SERVED AT ONCE, in

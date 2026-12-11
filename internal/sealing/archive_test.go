@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/sealing"
 )
 
 // twoKeys is a key directory holding two keys, one of them retired, and the wants an

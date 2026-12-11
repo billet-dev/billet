@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
 // defaultHeldHome is where the receiver keeps the documents of the owner's home it mounted

@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // ErrReleaseBehind means this binary is older than the release that last served

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // EVERY STOP AND START RUNS UNDER THE UNIT'S OWN BOUND: lifeops gives a stop

@@ -9,12 +9,12 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/releasesource"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // HOST-UPGRADE UNDER A GUARD: every entry classifies the claim immediately after

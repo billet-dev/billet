@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 const (

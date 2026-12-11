@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestclone"
 )
 
 // BranchState is what GitHub says of a branch of a repository (#1321): whether the

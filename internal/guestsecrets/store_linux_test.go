@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // testStore is a store in a directory of the test's own, its values the test's own

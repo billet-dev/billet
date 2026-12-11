@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	sessions "github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider/simulated"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	sessions "github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider/simulated"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // AN APPLICATION'S ALLOWED HOSTS GO THROUGH THE ASSEMBLED EDGE AS THEY ARE MEANT TO (#1031): a

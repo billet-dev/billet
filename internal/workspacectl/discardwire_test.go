@@ -6,7 +6,7 @@ import (
 	"go/token"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A DISCARD NAMING GENERATIONS GOES ONLY TO A NODE AT THE WIRE THAT REMOVES THEM (#514), and one

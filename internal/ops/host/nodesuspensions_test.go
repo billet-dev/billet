@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
 )
 
 const (

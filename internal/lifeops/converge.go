@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // DefaultStabilityWait is how long a service must keep the process it started

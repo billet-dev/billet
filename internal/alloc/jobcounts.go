@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // JobStateCount is how many jobs of one repository and tier were assigned in a window

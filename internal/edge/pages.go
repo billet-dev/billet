@@ -5,7 +5,7 @@ import (
 	"html/template"
 	"net/http"
 
-	"github.com/junioryono/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api"
 )
 
 // The few pages the authorisation server shows a person: what a client asks, a

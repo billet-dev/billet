@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/goldenspec"
 )
 
 // commandsDeclaration is a declaration of commands alone (#1588).

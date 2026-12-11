@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/runnerrelease"
 )
 
 // THE EXIT CODE IS WHAT A MONITOR READS, so it is what gets asserted — one code per

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // THE POLICY LINE SAYS WHAT A codebuild NODE CAN RUN, NOT WHAT A tart NODE CAN.

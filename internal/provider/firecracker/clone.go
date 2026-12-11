@@ -8,9 +8,9 @@ import (
 	"net"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A new workspace's clone of its repository (#1150): the host asks for it with one

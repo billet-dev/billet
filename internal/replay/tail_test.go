@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE TAIL IS NEAREST RANK, in integers: p99.99 of ten thousand and one waits

@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // reapKernelDir removes kernel files in dir that no surviving generation needs.

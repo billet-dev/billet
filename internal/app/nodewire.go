@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeplane"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // NodeWire is the assembled node wire: what the listener serves and the handler

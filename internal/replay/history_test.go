@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/jobtrace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/jobtrace"
 )
 
 // A REPLAYED DEPLOYMENT EXPORTS BACK ITS OWN TRACE AND FLEET, under either

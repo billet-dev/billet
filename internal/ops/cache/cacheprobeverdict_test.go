@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awss3"
+	"github.com/billet-dev/billet/internal/awss3"
 )
 
 // THE VERDICT COMES FROM THE ANSWER S3 SENT, NOT FROM THE WORDS OF A MESSAGE.

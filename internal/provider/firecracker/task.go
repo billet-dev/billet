@@ -3,8 +3,8 @@ package firecracker
 import (
 	"fmt"
 
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // errTaskUnsupported is a fork asked a scheduled run's prompt whose proof says its guest

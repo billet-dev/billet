@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/ops/host"
+	"github.com/billet-dev/billet/internal/ops/host"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/lifeops/launchd"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/lifeops/launchd"
 )
 
 // THE DRAIN REQUEST IS THE FIRST LEVEL, HOWEVER OFTEN IT ARRIVES. A stop sends it

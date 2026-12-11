@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // aWorkspace is a running workspace VMM on host, restored from a golden its own provider

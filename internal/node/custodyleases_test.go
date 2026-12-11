@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // WHAT A SUPERSEDED PROCESS SAYS IT HOLDS IS EVERYTHING IT HOLDS COMPUTE FOR, each once:

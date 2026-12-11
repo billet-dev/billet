@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A REGISTRATION BILLET REFUSES FOR WHAT IT SAYS IS A CONTRADICTION, NEVER AN OUTAGE (#1727): the

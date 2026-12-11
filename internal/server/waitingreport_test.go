@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // WHAT A TIER IS WAITING FOR OUTLIVES THE PROCESS THAT KNOWS IT.

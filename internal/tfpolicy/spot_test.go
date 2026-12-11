@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/provider/ec2"
 )
 
 // The terraform module grants the spot interruption actions from the committed

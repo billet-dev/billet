@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // ErrNoApplicationKey is a key no row names: never made, or forgotten past

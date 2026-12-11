@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/schedule"
 )
 
 // THE EDGE CARRIES A CREATE'S TASK TO THE LEDGER (#519): on a deployment whose only host is at

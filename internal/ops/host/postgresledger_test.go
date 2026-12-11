@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A DATA SOURCE NAMING SEVERAL SERVERS IS REFUSED WHEN A RESTORE, A RECOVERY OR

@@ -35,8 +35,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/kmsg"
 )
 
 const (

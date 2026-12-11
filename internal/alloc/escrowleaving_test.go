@@ -3,7 +3,7 @@ package alloc
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A PURCHASE OUT OF TURN TAKES NOTHING A WAITER AHEAD NEEDS (#346). The fair

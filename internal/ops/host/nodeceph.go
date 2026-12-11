@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // nodeDirs are where a node host keeps what its archive holds. A test points them into

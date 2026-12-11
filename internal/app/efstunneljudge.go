@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // EFSProbeStale is how old a node's last answer to a probe of its EFS tunnel may be: three

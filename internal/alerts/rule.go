@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Condition is one thing a rule can be about. The words are what the ledger's marks

@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/importcheck"
+	"github.com/billet-dev/billet/internal/importcheck"
 )
 
 // NOTHING OUTSIDE A TEST IMPORTS THIS PACKAGE: it makes namespaces, links and tables on
@@ -17,7 +17,7 @@ import (
 func TestNothingOutsideATestImportsThisPackage(t *testing.T) {
 	t.Parallel()
 
-	if importers := importcheck.ProductionImporters(t, "github.com/junioryono/billet/internal/realsandbox"); len(importers) > 0 {
+	if importers := importcheck.ProductionImporters(t, "github.com/billet-dev/billet/internal/realsandbox"); len(importers) > 0 {
 		t.Fatalf("the real tests' sandbox is imported by production code: %v", importers)
 	}
 }
@@ -101,7 +101,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/realsandbox"
 	"example.test/hooks"
 )
 
@@ -474,7 +474,7 @@ func TestRealMethodBefore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	aliased := "package x\n\nimport rs `github.com/junioryono/billet/internal/realsandbox`\n\nvar _ = rs.Sandbox{}\n"
+	aliased := "package x\n\nimport rs `github.com/billet-dev/billet/internal/realsandbox`\n\nvar _ = rs.Sandbox{}\n"
 	if err := os.WriteFile(dir+"/y_test.go", []byte(aliased), 0o600); err != nil {
 		t.Fatal(err)
 	}

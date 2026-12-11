@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/awsefs"
+	"github.com/billet-dev/billet/internal/awsefs"
 )
 
 // Homes describes the EFS file system a control plane keeps workspace owners' credential

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A NODE SAYS IT PROVISIONS HOMES ONLY WHERE IT BUILT THEIR BACKEND, AND ONLY WHERE IT RUNS

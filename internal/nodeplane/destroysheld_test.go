@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A DESTROY THE NODE SAYS IT HOLDS IS NOT GIVEN BACK, and the command behind it is

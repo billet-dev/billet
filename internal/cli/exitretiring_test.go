@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // A HOST WHOSE AUTHORITY A RETIREMENT CLOSED EXITS 6, wherever the refusal was

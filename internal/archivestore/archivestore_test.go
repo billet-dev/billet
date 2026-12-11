@@ -14,8 +14,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/awssig"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // fakeS3 records what billet actually put on the wire.

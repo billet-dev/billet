@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A CONTEXT'S KEEP-ALIVE (#1032): on a schedule the control plane starts a short session

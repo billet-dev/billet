@@ -8,9 +8,9 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/store/ceph"
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // abandonStore is the site's store as an abandon asks it: what prefix it listed.

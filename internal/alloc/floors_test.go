@@ -3,7 +3,7 @@ package alloc
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A FLOOR IS A PROMISE, AND PLACEMENT CAN BREAK IT WITHOUT ANYTHING MISBEHAVING.

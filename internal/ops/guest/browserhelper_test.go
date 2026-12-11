@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // THE HELPER COMMAND DOES ITS OPERATION AND SAYS A PACK'S REFUSAL BY ITS STATUS: `billet guest

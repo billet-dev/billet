@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestcheckout"
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A RUN'S PUBLISH ASKS THE ONE REQUEST ITS OPEN NAMES (#1321), a head read or a push, the push

@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/application"
-	liveview "github.com/junioryono/billet/sdk/live-view"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/application"
+	liveview "github.com/billet-dev/billet/sdk/live-view"
 )
 
 // THE LIVE VIEW'S PAGE (#1026, ADR-050): GET /browser/sessions/{id}/live, the page an

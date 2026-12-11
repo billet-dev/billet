@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A FLEET PENDING DELETION SERVES BUILDS, AND BILLET USED TO REFUSE IT WHILE PRINTING

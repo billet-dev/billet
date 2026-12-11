@@ -19,7 +19,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/junioryono/billet/internal/tfclass"
+	"github.com/billet-dev/billet/internal/tfclass"
 )
 
 // exitBlocked is "this plan needs a drain first", as distinct from exit 1, which

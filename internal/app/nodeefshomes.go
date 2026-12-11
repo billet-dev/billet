@@ -9,12 +9,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/awssig"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/efstunnel"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/efstunnel"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // efsHomes attaches a workspace owner's EFS home on a node (#1178): a tunnel per compute

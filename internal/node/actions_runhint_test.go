@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // hintedPlane is a control plane that proves a job early from the run its token

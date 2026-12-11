@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/provider/firecracker"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // FirecrackerRootDisk is a site's Ceph client as a Firecracker node's root disk: the

@@ -34,7 +34,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/junioryono/billet/internal/relay"
+	"github.com/billet-dev/billet/internal/relay"
 )
 
 // ErrRefused is an Authority's answer that this lease may not be attached to by anyone it

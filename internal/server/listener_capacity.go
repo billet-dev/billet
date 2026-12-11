@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // capacity is every lease this listener owns or has adopted, idle or not. Each

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // THE FALLBACK GAUGES ARE THE RECORD: how many root disks were made in the store since

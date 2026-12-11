@@ -3,7 +3,7 @@ package mcp
 import (
 	"net/http"
 
-	"github.com/junioryono/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api"
 )
 
 // refuseTaskBypass is a task MCP is asked to record in bypassPermissions (#1623), which, as a

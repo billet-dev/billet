@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // WHAT A REGISTRATION SAYS OF ITS GUEST IMAGES IS RECORDED ONLY FROM A FIRECRACKER NODE AT THE

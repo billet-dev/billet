@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // A SECOND EGRESS HOST IN A NAMESPACE ANOTHER OWNS TOUCHES NOTHING, AND SAYS WHO OWNS IT

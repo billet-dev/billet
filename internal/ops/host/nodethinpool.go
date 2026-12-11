@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeending"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/thinpool"
-	"github.com/junioryono/billet/internal/thinroot"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/thinroot"
 )
 
 // NodeThinPool is `billet node thin-pool`: making the drive a node's root disks go on

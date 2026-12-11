@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // writeJobsConfig is writeCAConfig with an App key real enough to sign a JWT, over a state

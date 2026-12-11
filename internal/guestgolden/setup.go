@@ -5,9 +5,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/guestsetup"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestsetup"
 )
 
 // SetupSteps is what running a workspace's repository's setup does in its guest (#1588),

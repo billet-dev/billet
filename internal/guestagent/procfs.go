@@ -12,7 +12,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/guestreport"
+	"github.com/billet-dev/billet/internal/guestreport"
 )
 
 // userHZ is the unit of every CPU figure /proc reports: Linux's USER_HZ, which is

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // guestDisksHost registers fc1, a Firecracker host at wire, saying said of its guest-disks rules.

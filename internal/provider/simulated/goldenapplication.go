@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // An application's golden build, modelled (#518): a build's guest takes the token it is

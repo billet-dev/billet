@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
 )
 
 // foreignGuest is a guest of another process's whose rules the tables hold on bt-0.

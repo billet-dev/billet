@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // A LAUNCH THAT STARTED NOTHING KEEPS THE JOB IT WAS BOUGHT FOR ON ITS ROW: the

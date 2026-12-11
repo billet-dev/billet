@@ -16,10 +16,10 @@ package main
 import (
 	"golang.org/x/tools/go/analysis/multichecker"
 
-	"github.com/junioryono/billet/tools/lint/analyzer/defaulthttp"
-	"github.com/junioryono/billet/tools/lint/analyzer/forksafe"
-	"github.com/junioryono/billet/tools/lint/analyzer/parallelshared"
-	"github.com/junioryono/billet/tools/lint/analyzer/rawsql"
+	"github.com/billet-dev/billet/tools/lint/analyzer/defaulthttp"
+	"github.com/billet-dev/billet/tools/lint/analyzer/forksafe"
+	"github.com/billet-dev/billet/tools/lint/analyzer/parallelshared"
+	"github.com/billet-dev/billet/tools/lint/analyzer/rawsql"
 )
 
 func main() {

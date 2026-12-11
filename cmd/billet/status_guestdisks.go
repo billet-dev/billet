@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // printGuestDisks says which Firecracker hosts take no untrusted work for their guest-disks

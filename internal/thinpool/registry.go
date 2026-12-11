@@ -10,8 +10,8 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // registryFile is the registry's name under its directory, and discardedFile the

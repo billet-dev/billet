@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // viewRig is an allocator on a clock the test moves, with a started session of an
