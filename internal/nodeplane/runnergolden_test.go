@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -256,5 +257,41 @@ func TestARunnerGoldenOfATierNamingADiskIsNamedOnlyToAHostThatRestoresIt(t *test
 	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114,
 		WithRunnerGoldens(reader)); cmd.Golden == nil {
 		t.Error("a host at wire 114 was named no golden for a tier naming none")
+	}
+}
+
+// A ROOT'S SIZE RIDES ONLY ON A RUNNER GOLDEN'S BUILD (#1895): the plane refuses a command of any other
+// kind naming one, a golden build of an application naming one, and a negative one, before anything is
+// queued.
+func TestARootSizeRidesOnlyOnARunnerGoldensBuild(t *testing.T) {
+	t.Parallel()
+
+	p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithRegistrar(&recordingRegistrar{}),
+		WithCommandTimeout(5*time.Second))
+
+	node := releasedNode()
+	node.Provider = config.ProviderFirecracker
+	node.Version, node.MinVersion = nodeapi.Version, nodeapi.MinVersion
+
+	if _, err := p.Register(t.Context(), node); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		kind nodeapi.CommandKind
+		body nodeapi.WorkspaceCommand
+	}{
+		"a workspace's launch": {nodeapi.CommandWorkspaceLaunch,
+			nodeapi.WorkspaceCommand{Compute: "c1", Image: "img", VCPU: 2, Memory: 4 * config.GiB, Disk: 80 * config.GiB}},
+		"an application's build": {nodeapi.CommandGoldenBuild,
+			nodeapi.WorkspaceCommand{Compute: "c1", Image: "img", VCPU: 2, Memory: 4 * config.GiB, Disk: 80 * config.GiB,
+				Application: anApplication(t)}},
+		"a negative root": {nodeapi.CommandGoldenBuild,
+			nodeapi.WorkspaceCommand{Compute: "c1", Image: "img", VCPU: 2, Memory: 4 * config.GiB, Disk: -1}},
+	} {
+		_, _, err := p.WorkspaceCommand(t.Context(), node.Node, tc.kind, tc.body, WorkspaceDispatch{})
+		if err == nil || !strings.Contains(err.Error(), "only a runner golden's build is given") {
+			t.Errorf("%s naming a root: %v, want refused", name, err)
+		}
 	}
 }
