@@ -289,8 +289,8 @@ func (c *Client) settleCarriedGenerations(ctx context.Context, name, id string) 
 	pair := context.WithoutCancel(ctx)
 
 	// ITS INTENT FIRST (#1443): a claim whose intent could not be written is not taken, and one
-	// whose restore is killed partway is resolved by it.
-	intent := claimIntent{Claim: claim, Original: original}
+	// whose restore is killed partway is resolved by it, from the name the trash listed it under.
+	intent := claimIntent{Claim: claim, Original: original, From: name}
 
 	intent.Step = stepRestoring
 	if err := c.recordClaimIntent(pair, id, intent); err != nil {
@@ -498,7 +498,9 @@ func (c *Client) returnToTrash(ctx context.Context, handle, id string) error {
 }
 
 // moveClaimBack moves an unmarked claim back to the trash, its intent recorded first, and forgets
-// the intent once the trash is proved to list the id under the claim's name.
+// the intent on the move's success, its proof: an intent kept past it would take a person's later
+// restore of the claim for a move cut short. One that cannot be forgotten is recorded returned,
+// which recovery never moves again.
 func (c *Client) moveClaimBack(ctx context.Context, handle, id string, intent claimIntent) error {
 	intent.Step = stepReturning
 	if err := c.recordClaimIntent(ctx, id, intent); err != nil {
@@ -509,23 +511,18 @@ func (c *Client) moveClaimBack(ctx context.Context, handle, id string, intent cl
 		return fmt.Errorf("ceph: move the claim %s back to the trash, which its intent resolves: %w", handle, err)
 	}
 
-	return c.forgetReturnedClaim(ctx, id, intent.Claim)
-}
-
-// forgetReturnedClaim forgets the intent for id once the trash lists id under claim; a listing that
-// cannot be read, or that does not show it, keeps it for recovery.
-func (c *Client) forgetReturnedClaim(ctx context.Context, id, claim string) error {
-	entries, err := c.trashEntries(ctx)
-	if err != nil {
-		return err
+	forgetErr := c.forgetClaimIntent(ctx, id)
+	if forgetErr == nil {
+		return nil
 	}
 
-	if !slices.Contains(entries, cacheTrashImage{ID: id, Name: claim}) {
-		return fmt.Errorf("ceph: the trash does not yet list %s under the claim %s; its intent is kept", bounded(id),
-			bounded(claim))
+	// SETTLED ONCE IT IS RECORDED RETURNED: the purge's delete by its id forgets it.
+	intent.Step = stepReturned
+	if err := c.recordClaimIntent(ctx, id, intent); err != nil {
+		return errors.Join(forgetErr, err)
 	}
 
-	return c.forgetClaimIntent(ctx, id)
+	return nil
 }
 
 // claimMarked reads whether a claim carries its active mark, from its metadata's whole listing.
@@ -604,7 +601,7 @@ func (c *Client) finishOwnTrashClaims(ctx context.Context) []error {
 	held := map[string]bool{}
 
 	for _, key := range unparsed {
-		_, id, _ := strings.Cut(strings.TrimPrefix(key, claimIntentPrefix), ".")
+		id := intentKeyID(key)
 		held[id] = true
 		reported["intent:"+key] = true
 
@@ -739,15 +736,17 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 			}
 
 			return c.finishTrashClaim(ctx, intent.Claim, id)
-		case trashed == intent.Original:
+		case trashed == intent.From:
 			// NOT LANDED, OR KILLED WHILE CEPH MARKED IT RESTORING: restored again by its id, to its
-			// recorded name; another restore taking it first is no claim of this client's.
+			// recorded name, from the name it was claimed under.
 			err := c.rbdCmdWithin(ctx, PurgeTimeout, "trash", "restore", "-p", c.cfg.CachePool, "--image-id", id,
 				"--image", intent.Claim)
 
 			switch {
 			case exitedWith(err, enoent):
-				return c.forgetClaimIntent(ctx, id)
+				// ANOTHER RESTORE TOOK IT, OR THE KILLED ONE LANDED SINCE THE LISTING: the pool says
+				// which, by the claim's name and its id.
+				return c.restoredMeanwhile(ctx, handle, id, intent)
 			case err != nil:
 				return fmt.Errorf("ceph: restore again the claim %s its intent names: %w", handle, err)
 			}
@@ -811,6 +810,12 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 		case trashed == intent.Claim:
 			return c.forgetClaimIntent(ctx, id)
 		}
+	case stepReturned:
+		// MOVED, ON ITS MOVE'S SUCCESS: back in the pool, it is a person's restore; in the trash or
+		// gone from both (the purge deleted it), its intent is spent.
+		if !inPool {
+			return c.forgetClaimIntent(ctx, id)
+		}
 	case stepReturning:
 		switch {
 		case inPool:
@@ -830,6 +835,37 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 
 	return fmt.Errorf("ceph: the claim %s, recorded %s, is not where its intent expects it (in the pool: %t, in the "+
 		"trash as %q), so it is %w", handle, intent.Step, inPool, bounded(trashed), errClaimForAPerson)
+}
+
+// restoredMeanwhile settles a restoring intent whose restore again answered ENOENT: the claim in the
+// pool under its name with the intent's id is the killed restore landed, and is marked and finished;
+// nothing there is another restore's, and the intent is spent. A listing that cannot be read is
+// could-not-tell.
+func (c *Client) restoredMeanwhile(ctx context.Context, handle, id string, intent claimIntent) error {
+	names, err := c.cacheImages(ctx)
+	if err != nil {
+		return err
+	}
+
+	if !slices.Contains(names, intent.Claim) {
+		return c.forgetClaimIntent(ctx, id)
+	}
+
+	imageID, err := c.claimImageID(ctx, handle)
+	if err != nil {
+		return err
+	}
+
+	if imageID != id {
+		return fmt.Errorf("ceph: the claim %s its intent names is not the trash entry %s, so it is %w", handle,
+			bounded(id), errClaimForAPerson)
+	}
+
+	if err := c.markClaim(ctx, handle, id, intent); err != nil {
+		return err
+	}
+
+	return c.finishTrashClaim(ctx, intent.Claim, id)
 }
 
 // finishMarkedClaim finishes one of this client's claims in the pool, only while it is marked.

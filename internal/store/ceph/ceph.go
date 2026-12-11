@@ -154,6 +154,8 @@ type Client struct {
 	intentsHeld heldIntents
 	// intentsImageMade says this client's last intent write found its intents image.
 	intentsImageMade atomic.Bool
+	// intentKeys is what this client knows of its claims' intent keys.
+	intentKeys intentKeys
 	// rootPurges counts the root disks this client's purges deleted from the trash: a
 	// reclaimed golden's children are its forks' root disks, which leave that way.
 	rootPurges atomic.Uint64

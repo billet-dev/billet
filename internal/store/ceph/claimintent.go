@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +28,10 @@ import (
 // claimIntentsImage is the cache pool's image whose metadata holds every client's claim intents.
 const claimIntentsImage = ".trash-claims"
 
-// claimIntentPrefix begins every intent's key: then a client's 16-hex tag, a dot and the trash id.
+// claimIntentPrefix begins every intent's key: then a client's 16-hex tag, a dot, the trash id, a
+// dot and the write's sequence, 20 digits. EACH WRITE A KEY OF ITS OWN, never one written over: a
+// write killed at its bound may be applied later, and one that landed late under the same key would
+// replace a newer step; recovery acts on an id's highest sequence.
 const claimIntentPrefix = "billet.claim."
 
 // The steps a claim's intent names, each recorded before it is taken.
@@ -35,15 +41,86 @@ const (
 	stepMarked    = "marked"
 	stepUnmarking = "unmarking"
 	stepReturning = "returning"
+	// stepReturned is recorded only when the move back answered success and its intent could not
+	// then be forgotten: one found in the pool again is a person's restore.
+	stepReturned = "returned"
 )
 
 // claimIntent is one claim's recorded intent.
 type claimIntent struct {
-	Claim    string    `json:"claim"`
-	Original string    `json:"original"`
-	Step     string    `json:"step"`
-	Token    string    `json:"token,omitempty"`
-	At       time.Time `json:"at"`
+	Claim    string `json:"claim"`
+	Original string `json:"original"`
+	// From is the name the trash listed the entry under when it was claimed: its original name, or
+	// a claim's that went back to the trash. A restoring intent restores again only from it.
+	From  string    `json:"from,omitempty"`
+	Step  string    `json:"step"`
+	Token string    `json:"token,omitempty"`
+	At    time.Time `json:"at"`
+}
+
+// intentKeys is what this client knows of its intents' keys: each trash id's keys, and the highest
+// sequence it has read or written for it, below which it never writes again.
+type intentKeys struct {
+	mu   sync.Mutex
+	keys map[string]map[string]bool
+	seq  map[string]uint64
+}
+
+// next is the sequence of the next write for id, after every one known, and remembers its key.
+func (k *intentKeys) next(id string, now time.Time, key func(uint64) string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.keys == nil {
+		k.keys, k.seq = map[string]map[string]bool{}, map[string]uint64{}
+	}
+
+	seq := max(uint64(max(now.UnixNano(), 0)), k.seq[id]+1)
+	k.seq[id] = seq
+
+	if k.keys[id] == nil {
+		k.keys[id] = map[string]bool{}
+	}
+
+	k.keys[id][key(seq)] = true
+
+	return key(seq)
+}
+
+// saw records the keys of id a read found, and their highest sequence.
+func (k *intentKeys) saw(id string, keys []string, seq uint64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.keys == nil {
+		k.keys, k.seq = map[string]map[string]bool{}, map[string]uint64{}
+	}
+
+	if k.keys[id] == nil {
+		k.keys[id] = map[string]bool{}
+	}
+
+	for _, key := range keys {
+		k.keys[id][key] = true
+	}
+
+	k.seq[id] = max(k.seq[id], seq)
+}
+
+// known is every key of id this client knows.
+func (k *intentKeys) known(id string) []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	return slices.Sorted(maps.Keys(k.keys[id]))
+}
+
+// gone forgets key of id, once it is proved removed.
+func (k *intentKeys) gone(id, key string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	delete(k.keys[id], key)
 }
 
 // claimMarkLateGrace is how long after a mark's intent was recorded recovery waits before it writes
@@ -79,11 +156,27 @@ var errIntentsMissing = errors.New("ceph: the cache pool holds no trash-claim in
 
 func (c *Client) claimIntentsHandle() string { return c.cfg.CachePool + "/" + claimIntentsImage }
 
-// claimIntentKey is this client's intent key for the trash entry id.
-func (c *Client) claimIntentKey(id string) string {
-	tag := strings.TrimSuffix(strings.TrimPrefix(c.trashClaimTag(), trashClaimPrefix), "-")
+// claimIntentsOwn begins every intent key of this client's.
+func (c *Client) claimIntentsOwn() string {
+	return claimIntentPrefix + strings.TrimSuffix(strings.TrimPrefix(c.trashClaimTag(), trashClaimPrefix), "-") + "."
+}
 
-	return claimIntentPrefix + tag + "." + id
+// claimIntentKey is this client's intent key for the trash entry id at sequence seq.
+func (c *Client) claimIntentKey(id string, seq uint64) string {
+	return fmt.Sprintf("%s%s.%020d", c.claimIntentsOwn(), id, seq)
+}
+
+// parseIntentKey reads the trash id and the sequence of an intent key's part after its owner's
+// prefix.
+func parseIntentKey(rest string) (string, uint64, bool) {
+	id, digits, ok := strings.Cut(rest, ".")
+	if !ok || len(digits) != 20 || checkTrashEntryID(id) != nil {
+		return id, 0, false
+	}
+
+	seq, err := strconv.ParseUint(digits, 10, 64)
+
+	return id, seq, err == nil
 }
 
 // recordClaimIntent writes the intent for the trash entry id, the image made first if it is not
@@ -107,8 +200,10 @@ func (c *Client) recordClaimIntent(ctx context.Context, id string, intent claimI
 		}
 	}
 
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "set", c.claimIntentsHandle(),
-		c.claimIntentKey(id), string(value))...); err != nil {
+	key := c.intentKeys.next(id, c.now(), func(seq uint64) string { return c.claimIntentKey(id, seq) })
+
+	if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "set", c.claimIntentsHandle(), key,
+		string(value))...); err != nil {
 		c.intentsImageMade.Store(false)
 
 		return fmt.Errorf("ceph: record the intent of the claim of %s: %w", bounded(id), err)
@@ -119,11 +214,17 @@ func (c *Client) recordClaimIntent(ctx context.Context, id string, intent claimI
 	return nil
 }
 
-// forgetClaimIntent removes the intent for the trash entry id; one already gone is gone.
+// forgetClaimIntent removes every key of the trash entry id's intent this client knows; one already
+// gone is gone. A key written late, after this, is read by a later pass as a stale intent, which is
+// resolved or held by where its claim is.
 func (c *Client) forgetClaimIntent(ctx context.Context, id string) error {
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "remove", c.claimIntentsHandle(),
-		c.claimIntentKey(id))...); err != nil && !exitedWith(err, enoent) {
-		return fmt.Errorf("ceph: forget the intent of the claim of %s: %w", bounded(id), err)
+	for _, key := range c.intentKeys.known(id) {
+		if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "remove", c.claimIntentsHandle(),
+			key)...); err != nil && !exitedWith(err, enoent) {
+			return fmt.Errorf("ceph: forget the intent of the claim of %s: %w", bounded(id), err)
+		}
+
+		c.intentKeys.gone(id, key)
 	}
 
 	return nil
@@ -133,8 +234,10 @@ func (c *Client) forgetClaimIntent(ctx context.Context, id string) error {
 // parse as one (a value that is not a record, or a claim name that is not its id's). The image
 // not there is errIntentsMissing; an answer that cannot be read whole is an error.
 func (c *Client) readClaimIntents(ctx context.Context) (map[string]claimIntent, []string, error) {
+	// MISSING ONLY BY ITS EXIT STATUS: rbd's prose can name ENOENT for a keyring it searched
+	// before an answer that failed otherwise.
 	out, err := c.rbdCmd(ctx, true, "image-meta", "list", c.claimIntentsHandle())
-	if err != nil && (exitedWith(err, enoent) || isNoSuchFile(err)) {
+	if exitedWith(err, enoent) {
 		return nil, nil, errIntentsMissing
 	}
 
@@ -150,26 +253,55 @@ func (c *Client) readClaimIntents(ctx context.Context) (map[string]claimIntent, 
 		}
 	}
 
-	own := strings.TrimSuffix(c.claimIntentKey("x"), "x")
-	intents := map[string]claimIntent{}
+	type read struct {
+		keys   []string
+		top    uint64
+		intent claimIntent
+		bad    bool
+	}
+
+	byID := map[string]*read{}
 
 	var unparsed []string
 
-	for key, value := range meta {
-		id, ok := strings.CutPrefix(key, own)
+	for _, key := range slices.Sorted(maps.Keys(meta)) {
+		rest, ok := strings.CutPrefix(key, c.claimIntentsOwn())
 		if !ok {
 			continue
 		}
 
+		id, seq, ok := parseIntentKey(rest)
+
+		r := byID[id]
+		if r == nil {
+			r = &read{}
+			byID[id] = r
+		}
+
+		r.keys = append(r.keys, key)
+
 		var in claimIntent
-		if checkTrashEntryID(id) != nil || json.Unmarshal([]byte(value), &in) != nil ||
-			in.Claim != c.trashClaimName(id, in.Original) || !knownClaimStep(in.Step) {
+		if !ok || json.Unmarshal([]byte(meta[key]), &in) != nil || !c.intentParses(id, in) {
 			unparsed = append(unparsed, key)
+			r.bad = true
 
 			continue
 		}
 
-		intents[id] = in
+		if seq >= r.top {
+			r.top, r.intent = seq, in
+		}
+	}
+
+	intents := map[string]claimIntent{}
+
+	for id, r := range byID {
+		c.intentKeys.saw(id, r.keys, r.top)
+
+		// ANY KEY OF AN ID THAT DOES NOT PARSE HOLDS THE ID WHOLE.
+		if !r.bad {
+			intents[id] = r.intent
+		}
 	}
 
 	return intents, unparsed, nil
@@ -193,12 +325,30 @@ func (c *Client) claimImageID(ctx context.Context, handle string) (string, error
 	return image.ID, nil
 }
 
-// knownClaimStep says step is one a claim's intent names.
-func knownClaimStep(step string) bool {
-	switch step {
-	case stepRestoring, stepMarking, stepMarked, stepUnmarking, stepReturning:
+// intentParses says in is an intent of this client's for the trash entry id: its claim the name it
+// gives that id, a step it names, and a restoring intent's trash name one that settles as its
+// original.
+func (c *Client) intentParses(id string, in claimIntent) bool {
+	if checkTrashEntryID(id) != nil || in.Claim != c.trashClaimName(id, in.Original) {
+		return false
+	}
+
+	switch in.Step {
+	case stepRestoring:
+		from, ok := settleableName(in.From)
+
+		return ok && from == in.Original
+	case stepMarking, stepMarked, stepUnmarking, stepReturning, stepReturned:
 		return true
 	default:
 		return false
 	}
+}
+
+// intentKeyID is the trash id an intent key names, read without judging it.
+func intentKeyID(key string) string {
+	_, rest, _ := strings.Cut(strings.TrimPrefix(key, claimIntentPrefix), ".")
+	id, _, _ := strings.Cut(rest, ".")
+
+	return id
 }

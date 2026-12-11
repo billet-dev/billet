@@ -1886,6 +1886,10 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 				// A BUILDER'S CLONE CARRYING ITS CAPTURE GENERATIONS is settled and deleted, not
 				// held as one a child reads (#1282, trashclaim.go). One that cannot be settled is
 				// reported and held, as one a child holds is.
+				// A CLAIM OF THIS CLIENT'S, LISTED UNDER ITS NAME OR SETTLED NOW, whose intent its
+				// delete by the id spends (#1443).
+				_, _, claimed := c.ownTrashClaim(d.name)
+
 				if _, settleable := settleableName(d.name); isImageNotEmpty(err) && settleable {
 					id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/")
 
@@ -1904,11 +1908,23 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 					}
 
 					if settled {
+						claimed = true
 						err = c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("trash", "rm", d.handle)...)
 					}
 				}
 
+				// A CLAIM OF THIS CLIENT'S DELETED BY ITS ID, ITS PROOF: an intent that outlived
+				// its move is spent (#1443).
+				var forgetErr error
+				if err == nil && claimed {
+					forgetErr = c.forgetClaimIntent(ctx, strings.TrimPrefix(d.handle, c.cfg.CachePool+"/"))
+				}
+
 				mu.Lock()
+				if forgetErr != nil {
+					failures = append(failures, forgetErr)
+				}
+
 				switch {
 				case err == nil:
 					purged++

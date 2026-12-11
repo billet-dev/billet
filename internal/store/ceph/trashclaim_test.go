@@ -25,6 +25,14 @@ type claimFake struct {
 	children map[string]int               // id@snapshot -> children
 	// taken are trash ids another restore takes first.
 	taken map[string]bool
+	// landsLost are trash ids whose restore lands and answers ENOENT, as an earlier restore killed
+	// partway that landed just before it.
+	landsLost map[string]bool
+	// intentWriteFailures and intentRemoveFailures answer that many writes, and removes, of the
+	// trash-claim intents image's metadata with an error that did not land.
+	intentWriteFailures, intentRemoveFailures int
+	// intentWritesOK lets that many intent writes through before intentWriteFailures begin.
+	intentWritesOK int
 	// infoID overrides the id `rbd info` answers for a name.
 	infoID map[string]string
 	// trashedChildren are children in the trash, which `children` lists only with --all.
@@ -141,6 +149,14 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 			// A MARK'S INJECTED FAILURES ARE THE MARK'S, never an intent's write.
 			mark := args[len(args)-2] == claimActiveKey
 
+			if id == f.pool[claimIntentsImage] && f.intentWritesOK > 0 {
+				f.intentWritesOK--
+			} else if id == f.pool[claimIntentsImage] && f.intentWriteFailures > 0 {
+				f.intentWriteFailures--
+
+				return nil, exitError(110, "rbd: setting metadata failed: (110) Connection timed out")
+			}
+
 			if mark && f.markNotStarted > 0 {
 				f.markNotStarted--
 
@@ -167,12 +183,20 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 
 			return nil, nil
 		case "remove":
+			if id == f.pool[claimIntentsImage] && f.intentRemoveFailures > 0 {
+				f.intentRemoveFailures--
+
+				return nil, exitError(110, "rbd: removing metadata failed: (110) Connection timed out")
+			}
+
 			delete(f.meta[id], args[len(args)-1])
 
 			return nil, nil
 		case "list":
+			// A KEYRING ROUTINELY UNFOUND FIRST, so prose naming ENOENT is no proof of a missing image.
 			if id == f.pool[claimIntentsImage] && f.intentsUnread {
-				return nil, exitError(110, "rbd: failed to list metadata: (110) Connection timed out")
+				return nil, exitError(110, "auth: unable to find a keyring on /etc/ceph/keyring: (2) No such file "+
+					"or directory\nrbd: failed to list metadata: (110) Connection timed out")
 			}
 
 			if id != f.pool[claimIntentsImage] && f.metaListFailures > 0 {
@@ -273,6 +297,10 @@ func (f *claimFake) trashVerb(args []string) ([]byte, error) {
 
 		delete(f.trash, id)
 		f.pool[name] = id
+
+		if f.landsLost[id] {
+			return nil, exitError(2, "rbd: error: image does not exist in trash")
+		}
 
 		return nil, nil
 	case "mv":
@@ -1143,7 +1171,7 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 		delete(f.pool, claim)
 		f.trash[claimID] = claimBuilder
 		f.calls = nil
-		delete(f.meta[f.pool[claimIntentsImage]], c.claimIntentKey(claimID))
+		f.meta[f.pool[claimIntentsImage]] = nil
 
 		// THE HOUR'S HOLD ON A REFUSED SETTLEMENT let go, so the second attempt is made now.
 		c.trashHeldMu.Lock()
