@@ -1,6 +1,6 @@
 module github.com/junioryono/billet/tools/lint
 
-go 1.26.11
+go 1.26.12
 
 require golang.org/x/tools v0.49.0
 
