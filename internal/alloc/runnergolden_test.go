@@ -158,15 +158,15 @@ func TestARunnerGoldenOfATierNamingADiskIsBuiltAtIt(t *testing.T) {
 	a := newAt(DiskGoldenWireVersion)
 
 	for name, mutate := range map[string]func(*GoldenBuildRequest){
-		"another size":   func(r *GoldenBuildRequest) { r.Disk = 40 * config.GiB },
-		"none":           func(r *GoldenBuildRequest) { r.Disk = 0 },
-		"a negative one": func(r *GoldenBuildRequest) { r.Disk = -1 },
+		"another size": func(r *GoldenBuildRequest) { r.Disk = 40 * config.GiB },
+		"none":         func(r *GoldenBuildRequest) { r.Disk = 0 },
 	} {
 		bad := req
 		mutate(&bad)
 
-		if _, _, err := a.RequestGoldenBuild(t.Context(), bad); !errors.Is(err, ErrWorkspaceRefused) {
-			t.Errorf("a runner golden of tier sized at %s: %v, want refused", name, err)
+		if _, _, err := a.RequestGoldenBuild(t.Context(), bad); !errors.Is(err, ErrWorkspaceRefused) ||
+			!strings.Contains(err.Error(), "is built at its disk") {
+			t.Errorf("a runner golden of tier sized at %s: %v, want refused as not its tier's disk", name, err)
 		}
 	}
 
@@ -186,8 +186,15 @@ func TestARunnerGoldenOfATierNamingADiskIsBuiltAtIt(t *testing.T) {
 
 	base := GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "ubuntu-2404-x64", VCPU: 2,
 		Memory: 4 * config.GiB, Disk: 80 * config.GiB, RequestedBy: "test"}
-	if _, _, err := a.RequestGoldenBuild(t.Context(), base); !errors.Is(err, ErrWorkspaceRefused) {
-		t.Fatalf("a base golden at a disk of its own: %v, want refused", err)
+	if _, _, err := a.RequestGoldenBuild(t.Context(), base); !errors.Is(err, ErrWorkspaceRefused) ||
+		!strings.Contains(err.Error(), "only a runner golden is built at a root size") {
+		t.Fatalf("a base golden at a disk of its own: %v, want refused as no runner golden", err)
+	}
+
+	base.Disk = -1
+	if _, _, err := a.RequestGoldenBuild(t.Context(), base); !errors.Is(err, ErrWorkspaceRefused) ||
+		!strings.Contains(err.Error(), "root size cannot be") {
+		t.Fatalf("a golden at a negative root size: %v, want refused as one", err)
 	}
 }
 
