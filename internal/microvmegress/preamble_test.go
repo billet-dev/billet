@@ -135,3 +135,26 @@ func FuzzParsePreamble(f *testing.F) {
 		}
 	})
 }
+
+// EVERY CREDENTIAL'S PREAMBLE READS BACK AS IT, whatever its bytes.
+func FuzzAPreambleReadsBackItsCredential(f *testing.F) {
+	f.Add(make([]byte, CredentialSize))
+	f.Add(bytes.Repeat([]byte{0xff}, CredentialSize))
+	f.Add(bytes.Repeat([]byte{0xa7}, CredentialSize))
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		c, err := CredentialFromBytes(b)
+		if err != nil {
+			return
+		}
+
+		p, err := AppendPreamble(nil, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := ParsePreamble(p); err != nil || !got.Equal(c) {
+			t.Fatalf("a preamble for %x read back as another: %v", b, err)
+		}
+	})
+}

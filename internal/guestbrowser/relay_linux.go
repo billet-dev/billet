@@ -92,8 +92,9 @@ func dialClass(err error) string {
 
 // serveRelay accepts Chrome's proxy's connections on l and joins each, byte for byte, to a new
 // connection to the agent's forwarder at socket, at most limit at once (one past them is closed
-// at once). The engine reads nothing of either: the forwarder parses and holds what it carries,
-// and bounds how long a connection may sit idle (ADR-057); the relay's slots are its own
+// at once). The engine reads nothing of either, and neither does the forwarder, which opens each
+// to the gateway named by the session's credential and bounds how long it may sit idle; the
+// gateway parses every request (ADR-057, microvmegress). The relay's slots are its own
 // session's, which only that session can fill. A connection the forwarder does not take is
 // closed. An Accept that fails is tried again a second later, as the engine's other listeners'
 // are, since running out of descriptors passes. It ends when ctx does, answering nil, or when its

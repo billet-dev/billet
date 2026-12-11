@@ -30,8 +30,11 @@ var ErrCredential = errors.New("microvmegress: not a session's proxy credential"
 // IT REDACTS ITSELF ON EVERY RENDERING, on a value receiver, and its bytes are two pointers deep,
 // since fmt follows one pointer to a struct, a slice or an array with its methods turned off for
 // a verb that does not fit it, never a second (as workspacesecret.Value's are). Reveal is the one
-// way to its bytes.
-type Credential struct{ p **[CredentialSize]byte }
+// way to its bytes, and Equal the one comparison: == would compare where two copies are held.
+type Credential struct {
+	_ [0]func()
+	p **[CredentialSize]byte
+}
 
 // NewCredential makes a credential from the kernel's random source.
 func NewCredential() (Credential, error) {

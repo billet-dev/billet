@@ -12,8 +12,11 @@ import (
 	"time"
 )
 
-// Dialer opens a connection to the deployment's gateway. How (TLS or not, which address) is the
-// provider's; the forwarder writes the preamble on what it answers and carries the rest.
+// Dialer opens a connection to the deployment's gateway. How (TLS to the gateway's own identity,
+// at which address) is the provider's; the forwarder writes the preamble on what it answers and
+// carries the rest. It answers within ctx, with a connection or an error, never neither, and a
+// connection whose handshake, if it has one, is done or bounded by the deadline the forwarder
+// sets before its preamble.
 type Dialer func(ctx context.Context) (net.Conn, error)
 
 // The forwarder's bounds: the connections it carries at once (the engine's relay holds as many),
@@ -36,8 +39,10 @@ type bounds struct {
 // the gateway that dial opens, after the preamble that names the session by cred, at most 256 at
 // once (one past them closed at once). It reads nothing of what it carries: the gateway parses
 // every request and decides where each goes (ADR-057). A connection that carries nothing either
-// way for fifteen minutes is ended, as is one the gateway does not take with its preamble within
-// ten seconds. An Accept that fails is tried again a second later. It ends when ctx does,
+// way for fifteen minutes is ended, as is one whose dial and preamble take more than ten seconds
+// (a preamble's write said taken is the kernel's or TLS's word, not the gateway's). A failure of
+// either of its two connections, a reset among them, closes both; what reaches the engine's side
+// is its connection's end. An Accept that fails is tried again a second later. It ends when ctx does,
 // answering nil, or when l is closed under it, answering that; either way l and every connection
 // it carries are closed before it returns.
 func Serve(ctx context.Context, l net.Listener, dial Dialer, cred Credential, log *slog.Logger) error {
@@ -160,8 +165,13 @@ func forwardOne(ctx context.Context, in net.Conn, dial Dialer, preamble []byte, 
 	out, err := dial(dialCtx)
 	cancel()
 
-	if err != nil {
+	switch {
+	case err != nil:
 		lost(dialClass(err))
+
+		return
+	case out == nil:
+		lost("other")
 
 		return
 	}
@@ -174,8 +184,9 @@ func forwardOne(ctx context.Context, in net.Conn, dial Dialer, preamble []byte, 
 
 	defer untrack(out)
 
-	// THE PREAMBLE FIRST AND WHOLE, within the dial's bound, before a byte of the browser's.
-	if err := out.SetWriteDeadline(time.Now().Add(b.dial)); err != nil {
+	// THE PREAMBLE FIRST AND WHOLE, within the dial's bound, before a byte of the browser's: a
+	// read's deadline too, since a TLS connection's first write reads its handshake.
+	if err := out.SetDeadline(time.Now().Add(b.dial)); err != nil {
 		lost("other")
 
 		return
@@ -187,9 +198,9 @@ func forwardOne(ctx context.Context, in net.Conn, dial Dialer, preamble []byte, 
 		return
 	}
 
-	var last atomic.Int64
-
-	last.Store(time.Now().UnixNano())
+	// THE CLOCK IS MONOTONIC: a step of the wall clock, as the guest's at its /run, neither ends
+	// a quiet connection nor holds one past its bound.
+	act := activity{base: time.Now()}
 
 	done := make(chan struct{}, 2)
 
@@ -198,7 +209,7 @@ func forwardOne(ctx context.Context, in net.Conn, dial Dialer, preamble []byte, 
 
 		// AN END THAT FAILED, a reset or the idle bound among them, ends both: only a clean end is
 		// carried as one.
-		if err := copyIdle(dst, src, &last, b.idle); err != nil {
+		if err := copyIdle(dst, src, &act, b.idle); err != nil {
 			_ = in.Close()
 			_ = out.Close()
 
@@ -218,15 +229,26 @@ func forwardOne(ctx context.Context, in net.Conn, dial Dialer, preamble []byte, 
 	<-done
 }
 
+// activity is when either direction of a connection last carried a byte, as a monotonic duration
+// since base.
+type activity struct {
+	base time.Time
+	last atomic.Int64
+}
+
+func (a *activity) touch() { a.last.Store(int64(time.Since(a.base))) }
+
+func (a *activity) since() time.Duration { return time.Since(a.base) - time.Duration(a.last.Load()) }
+
 // copyIdle copies src to dst until src ends, answering nil, or until a read or a write fails,
-// answering that. A read waits at most idle past the last byte either direction carried (last,
+// answering that. A read waits at most idle past the last byte either direction carried (act,
 // shared by both), so a connection busy one way is never ended for the other's silence; a write
 // waits at most idle for dst to take it.
-func copyIdle(dst, src net.Conn, last *atomic.Int64, idle time.Duration) error {
+func copyIdle(dst, src net.Conn, act *activity, idle time.Duration) error {
 	buf := make([]byte, 32<<10)
 
 	for {
-		since := time.Since(time.Unix(0, last.Load()))
+		since := act.since()
 		if since >= idle {
 			return os.ErrDeadlineExceeded
 		}
@@ -237,7 +259,7 @@ func copyIdle(dst, src net.Conn, last *atomic.Int64, idle time.Duration) error {
 
 		n, err := src.Read(buf)
 		if n > 0 {
-			last.Store(time.Now().UnixNano())
+			act.touch()
 
 			if err := dst.SetWriteDeadline(time.Now().Add(idle)); err != nil {
 				return err
@@ -269,7 +291,7 @@ func dialClass(err error) string {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "timeout"
 	case isOp && op.Op == "dial":
-		return "refused"
+		return "unreachable"
 	default:
 		return "other"
 	}

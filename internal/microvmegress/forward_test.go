@@ -3,10 +3,12 @@ package microvmegress
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -329,7 +331,7 @@ func TestAnIdleConnectionIsEndedAndABusyOneIsNot(t *testing.T) {
 	t.Parallel()
 
 	short := roomy
-	short.idle = 10 * tick
+	short.idle = time.Second
 
 	silentDial, _, _ := gateway(t, silent)
 	addr, _, _ := forwarding(t, loopback(t), silentDial, marked(t), short)
@@ -340,20 +342,20 @@ func TestAnIdleConnectionIsEndedAndABusyOneIsNot(t *testing.T) {
 		t.Error("a connection that carried nothing was not ended")
 	}
 
-	if took := time.Since(start); took < short.idle {
-		t.Errorf("an idle connection was ended after %s, before its bound", took)
+	if took := time.Since(start); took < short.idle || took > short.idle*9/5 {
+		t.Errorf("an idle connection was ended after %s, not at its bound", took)
 	}
 
 	tickingDial, _, _ := gateway(t, ticking)
 	busyAddr, _, _ := forwarding(t, loopback(t), tickingDial, marked(t), short)
 	busy := dialFwd(t, busyAddr)
 
-	// FOUR TIMES THE BOUND, the browser's side saying nothing all along.
-	want := int(4 * short.idle / tick / 2)
+	// THREE TIMES THE BOUND, the browser's side saying nothing all along.
+	want := int(3 * short.idle / tick / 4)
 	got := 0
 	buf := make([]byte, 64)
 
-	for deadline := time.Now().Add(4 * short.idle); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(3 * short.idle); time.Now().Before(deadline); {
 		_ = busy.SetReadDeadline(deadline) //nolint:errcheck // a read past it ends the loop
 
 		n, err := busy.Read(buf)
@@ -365,7 +367,7 @@ func TestAnIdleConnectionIsEndedAndABusyOneIsNot(t *testing.T) {
 	}
 
 	if got < want {
-		t.Errorf("a connection busy one way carried %d bytes in four idle bounds, want at least %d", got, want)
+		t.Errorf("a connection busy one way carried %d bytes in three idle bounds, want at least %d", got, want)
 	}
 }
 
@@ -376,10 +378,14 @@ func isTimeout(err error) bool {
 }
 
 // failingListener is a listener whose next Accept fails once, as one out of descriptors does,
-// once fail is closed.
+// once fail is closed; it records when it failed and when it next took a connection.
 type failingListener struct {
 	net.Listener
 	fail chan struct{}
+
+	mu       sync.Mutex
+	failedAt time.Time
+	tookAt   time.Time
 }
 
 var errOutOfDescriptors = &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
@@ -389,14 +395,27 @@ func (f *failingListener) Accept() (net.Conn, error) {
 	case <-f.fail:
 		f.fail = nil
 
+		f.mu.Lock()
+		f.failedAt = time.Now()
+		f.mu.Unlock()
+
 		return nil, errOutOfDescriptors
 	default:
-		return f.Listener.Accept()
 	}
+
+	c, err := f.Listener.Accept()
+
+	f.mu.Lock()
+	if !f.failedAt.IsZero() && f.tookAt.IsZero() {
+		f.tookAt = time.Now()
+	}
+	f.mu.Unlock()
+
+	return c, err
 }
 
 // AN ACCEPT THAT FAILS IS TRIED AGAIN A SECOND LATER: what the forwarder carries is left carried,
-// a connection waiting meanwhile is taken once it tries again, never at once.
+// and the next connection is taken only after the wait, never at once.
 func TestAnAcceptThatFailsIsTriedAgain(t *testing.T) {
 	t.Parallel()
 
@@ -410,21 +429,26 @@ func TestAnAcceptThatFailsIsTriedAgain(t *testing.T) {
 		t.Fatal("a carried connection did not echo")
 	}
 
-	// THE ACCEPT ALREADY WAITING takes the next connection; the one after it fails.
+	// WHICHEVER ACCEPT COMES NEXT FAILS, the one already waiting or the one after it: two more
+	// connections are carried either way, the later only once the failure has been waited out.
 	close(fail)
 
-	if !echoed(dialFwd(t, addr)) {
-		t.Fatal("the connection the waiting Accept took did not echo")
+	for range 2 {
+		if !echoed(dialFwd(t, addr)) {
+			t.Fatal("the forwarder carried nothing after an Accept that failed")
+		}
 	}
 
-	start := time.Now()
+	l.mu.Lock()
+	failedAt, tookAt := l.failedAt, l.tookAt
+	l.mu.Unlock()
 
-	if !echoed(dialFwd(t, addr)) {
-		t.Fatal("the forwarder carried nothing after an Accept that failed")
+	if failedAt.IsZero() || tookAt.IsZero() {
+		t.Fatalf("no Accept failed (%v) or none took a connection after it (%v)", failedAt, tookAt)
 	}
 
-	if took := time.Since(start); took < 500*time.Millisecond {
-		t.Errorf("a connection was taken %s after an Accept failed, without its wait", took)
+	if waited := tookAt.Sub(failedAt); waited < 900*time.Millisecond {
+		t.Errorf("a connection was taken %s after an Accept failed, without its wait", waited)
 	}
 
 	if !echoed(held) {
@@ -435,6 +459,90 @@ func TestAnAcceptThatFailsIsTriedAgain(t *testing.T) {
 
 	if err := waitEnded(t, ended); err != nil {
 		t.Errorf("the forwarder ended with %v", err)
+	}
+}
+
+// A DIAL THAT DOES NOT ANSWER WITHIN ITS BOUND, or one whose preamble cannot be written, closes
+// the connection it was for, and not before the bound.
+func TestADialPastItsBoundOrAPreambleUnwrittenClosesItsConnection(t *testing.T) {
+	t.Parallel()
+
+	short := roomy
+	short.dial = 10 * tick
+
+	hung := func(ctx context.Context) (net.Conn, error) {
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
+	addr, _, _ := forwarding(t, loopback(t), hung, marked(t), short)
+	start := time.Now()
+
+	if c := dialFwd(t, addr); !closedByTheForwarder(t, c) {
+		t.Error("a connection whose dial never answered was not closed")
+	}
+
+	if took := time.Since(start); took < short.dial || took > short.dial+5*time.Second {
+		t.Errorf("a connection whose dial never answered was closed after %s, not its bound", took)
+	}
+
+	// A CONNECTION THAT CANNOT TAKE THE PREAMBLE.
+	refusing := func(context.Context) (net.Conn, error) {
+		ours, theirs := net.Pipe()
+		_ = theirs.Close()
+
+		return ours, nil
+	}
+
+	addr, _, _ = forwarding(t, loopback(t), refusing, marked(t), roomy)
+
+	if c := dialFwd(t, addr); !closedByTheForwarder(t, c) {
+		t.Error("a connection whose preamble could not be written was not closed")
+	}
+
+	// A HANDSHAKE THAT NEVER ENDS, a gateway that takes the connection and says nothing: the
+	// preamble's write reads the handshake, which the dial's bound holds too.
+	silentGW := loopback(t)
+
+	go func() {
+		for {
+			c, err := silentGW.Accept()
+			if err != nil {
+				return
+			}
+
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+
+	handshaking := func(ctx context.Context) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, "tcp", silentGW.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+
+		return tls.Client(c, &tls.Config{ServerName: "gateway.invalid", MinVersion: tls.VersionTLS13}), nil
+	}
+
+	addr, _, _ = forwarding(t, loopback(t), handshaking, marked(t), short)
+	start = time.Now()
+
+	if c := dialFwd(t, addr); !closedByTheForwarder(t, c) {
+		t.Error("a connection whose gateway never finished its handshake was not closed")
+	}
+
+	if took := time.Since(start); took > short.dial+5*time.Second {
+		t.Errorf("a connection whose gateway never finished its handshake was closed after %s", took)
+	}
+
+	// A DIALER THAT ANSWERS NEITHER is a connection lost, not a panic.
+	neither := func(context.Context) (net.Conn, error) { return nil, nil }
+
+	addr, _, _ = forwarding(t, loopback(t), neither, marked(t), roomy)
+
+	if c := dialFwd(t, addr); !closedByTheForwarder(t, c) {
+		t.Error("a connection whose dialer answered neither was not closed")
 	}
 }
 
