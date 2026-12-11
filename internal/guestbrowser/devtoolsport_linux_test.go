@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const (
@@ -149,7 +150,7 @@ func TestAMicroVMsDevToolsPortIsProvedItsPipesChromes(t *testing.T) {
 			t.Errorf("%s: an unproved listener's %d %q was taken", why, b.port, b.path)
 		}
 
-		if !<-closed {
+		if !closedWithin(t, closed) {
 			t.Errorf("%s: the target made was not the one closed", why)
 		}
 	}
@@ -170,7 +171,7 @@ func TestAPipesTargetOfAnotherShapeIsNoProof(t *testing.T) {
 		t.Errorf("a target of another shape: %v, want errPortUnproved", err)
 	}
 
-	<-closed
+	closedWithin(t, closed)
 
 	if n := asked.Load(); n != 0 {
 		t.Errorf("the listener was asked %d times", n)
@@ -206,15 +207,120 @@ func TestAPortNothingAnswersAtIsAskedAgainWithinItsBound(t *testing.T) {
 		t.Errorf("a port nothing answers at: %v, want errNotListening past its bound", err)
 	}
 
-	<-closed
+	closedWithin(t, closed)
+}
+
+// closedWithin waits for the pipe's close of the target made, and says whether it was that one;
+// a close that never comes fails the test rather than holding it.
+func closedWithin(t *testing.T, closed <-chan bool) bool {
+	t.Helper()
+
+	select {
+	case ok := <-closed:
+		return ok
+	case <-time.After(15 * time.Second):
+		t.Error("the target made was never closed")
+
+		return false
+	}
+}
+
+// A LISTENER THAT COMES LATE IS PROVED ONCE IT ANSWERS, as Chrome's does after its pipe; one
+// that answers as Chrome never would is refused at once, never asked again.
+func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
+	t.Parallel()
+
+	// LATE: nothing at the port when the proof begins, Chrome's listener a moment after.
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("a TCP listener's address is %T", l.Addr())
+	}
+
+	_ = l.Close()
+
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+
+		late, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr.String())
+		if err != nil {
+			return
+		}
+
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/json/list":
+				_, _ = fmt.Fprintf(w, `[{"id":%q}]`, pipeTarget)
+			case "/json/version":
+				_, _ = fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://127.0.0.1/devtools/browser/%s"}`, browserUUID)
+			}
+		}))
+		srv.Listener = late
+		srv.Start()
+		t.Cleanup(srv.Close)
+	}()
+
+	f := newFakeChrome(t)
+	closed := answerPipe(t, f, pipeTarget)
+	b := &browser{cdp: f.conn}
+
+	if err := NewEngine(Config{Launches: t.TempDir(), DevToolsPort: addr.Port}).provePort(t.Context(), b); err != nil ||
+		b.path != "/devtools/browser/"+browserUUID {
+		t.Errorf("a listener that came late: %v, %q", err, b.path)
+	}
+
+	closedWithin(t, closed)
+
+	// GARBLED: something answers there that is no HTTP server at all.
+	garbled, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = garbled.Close() })
+
+	go func() {
+		for {
+			c, err := garbled.Accept()
+			if err != nil {
+				return
+			}
+
+			_, _ = c.Write([]byte("not http\r\n\r\n")) //nolint:errcheck // a client gone has nothing to read
+			_ = c.Close()
+		}
+	}()
+
+	gaddr, ok := garbled.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("a TCP listener's address is %T", garbled.Addr())
+	}
+
+	f2 := newFakeChrome(t)
+	closed2 := answerPipe(t, f2, pipeTarget)
+
+	start := time.Now()
+	if err := NewEngine(Config{Launches: t.TempDir(), DevToolsPort: gaddr.Port}).provePort(t.Context(), &browser{cdp: f2.conn}); !errors.Is(err, errPortUnproved) {
+		t.Errorf("a garbled listener: %v, want errPortUnproved", err)
+	}
+
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("a garbled listener was asked again for %s", took)
+	}
+
+	closedWithin(t, closed2)
 }
 
 // A MICROVM LAUNCH ON NO FIXED PORT BELOW THE EPHEMERAL RANGE STARTS NOTHING.
 func TestAMicroVMLaunchOnNoFixedPortStartsNothing(t *testing.T) {
 	t.Parallel()
 
-	for port, want := range map[int]bool{0: false, -1: false, 1: true, 9222: true, ephemeralPorts - 1: true,
-		ephemeralPorts: false, 60000: false} {
+	for port, want := range map[int]bool{0: false, -1: false, 1: false, privilegedPorts - 1: false, privilegedPorts: true,
+		9222: true, ephemeralPorts - 1: true, ephemeralPorts: false, 60000: false} {
 		if got := fixedPort(port); got != want {
 			t.Errorf("port %d fixed: %v, want %v", port, got, want)
 		}

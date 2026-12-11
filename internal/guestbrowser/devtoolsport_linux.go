@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -20,8 +21,13 @@ import (
 // 32768 60999, measured 2026-12-08): a fixed port below it is never one a connection is given.
 const ephemeralPorts = 32768
 
-// fixedPort says port is one a MicroVM's DevTools may listen on: a port, below the ephemeral range.
-func fixedPort(port int) bool { return port >= 1 && port < ephemeralPorts }
+// privilegedPorts is where the ports an account binds without a capability begin: Chrome, as the
+// browser account, holds none.
+const privilegedPorts = 1024
+
+// fixedPort says port is one a MicroVM's DevTools may listen on: one the browser account may bind,
+// below the ephemeral range.
+func fixedPort(port int) bool { return port >= privilegedPorts && port < ephemeralPorts }
 
 // maxDevToolsAnswer bounds an answer read from Chrome's DevTools listener.
 const maxDevToolsAnswer = 1 << 20
@@ -33,7 +39,8 @@ var targetID = regexp.MustCompile(`^[0-9A-F]{32}$`)
 // did not list the target the engine made over its pipe, or answered what is not Chrome's.
 var errPortUnproved = errors.New("guestbrowser: the DevTools listener is not proved the pipe's Chrome's")
 
-// errNotListening is a DevTools port nothing answers at yet.
+// errNotListening is a DevTools port nothing answers at yet: a connection refused, and nothing
+// else.
 var errNotListening = errors.New("guestbrowser: nothing answers at the DevTools port yet")
 
 // provePort proves the DevTools listener at the engine's fixed port is its pipe's own Chrome
@@ -140,8 +147,13 @@ func askDevTools(ctx context.Context, port int, path string, v any) error {
 	}
 
 	resp, err := devtoolsClient.Do(req)
-	if err != nil {
+
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
 		return fmt.Errorf("%w: %w", errNotListening, err)
+	case err != nil:
+		// SOMETHING ANSWERS THERE, and not as Chrome would: refused at once, never asked again.
+		return fmt.Errorf("%w: %w", errPortUnproved, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()

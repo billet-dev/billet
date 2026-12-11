@@ -99,7 +99,13 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := forkSafeWriteFile(chrome, []byte("#!/bin/sh\n"+leaves+"exit 0\n"), 0o755); err != nil {
+	// THE BROWSER SAYS WHAT IT WAS STARTED WITH, where its account may write.
+	said := filepath.Join(t.TempDir(), "args")
+	if err := os.Chmod(filepath.Dir(said), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := forkSafeWriteFile(chrome, []byte("#!/bin/sh\necho \"$@\" > "+said+"\n"+leaves+"exit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -157,6 +163,11 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 
 	if _, err := e.launch(t.Context(), b, Addition{}); !errors.Is(err, ErrStartFailed) {
 		t.Fatalf("a launch whose browser exited at once: %v, want ErrStartFailed", err)
+	}
+
+	// ITS DEVTOOLS ON THE ENGINE'S FIXED PORT.
+	if args, err := os.ReadFile(said); err != nil || !strings.Contains(string(args), "--remote-debugging-port=9222") {
+		t.Errorf("the browser was started with %q, %v; want the fixed port", args, err)
 	}
 
 	// THE LEAF HOLDS WHAT THE LAUNCH LEFT, and nothing of it is outside: the launches count
