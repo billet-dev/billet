@@ -39,4 +39,17 @@ type Config struct {
 	// operation and the launch's name appended: the engine's own binary's helper command
 	// (RunHelper). Both are set only with Launches.
 	Helper []string
+	// DevToolsPort is the port Chrome listens for DevTools on in a MicroVM, fixed and below the
+	// ephemeral range, on the loopback of the engine's own network namespace (ADR-057): the
+	// engine reads no DevToolsActivePort there, which is the browser account's, and proves the
+	// listener is its pipe's Chrome by a target it makes. Set only with Launches; elsewhere
+	// Chrome chooses (port 0) and says which.
+	DevToolsPort int
+	// EgressPort is the port, on the loopback of the engine's own network namespace, Chrome's
+	// proxy names in a MicroVM (ADR-057), and EgressSocket the agent's forwarder's Unix socket,
+	// which the engine joins each connection there to, byte for byte, reading nothing of it: the
+	// namespace has no other way out. Both are set only with Launches; the port is a fixed one,
+	// not DevTools', and the socket an absolute, clean path.
+	EgressPort   int
+	EgressSocket string
 }

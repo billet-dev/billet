@@ -452,12 +452,13 @@ func (id Identity) emulated() *emulation {
 }
 
 // chromeArgs is the launch's argv after the binary: the engine's own switches, then the
-// identity's. It never disables the sandbox, and never sets the user agent.
-func (id Identity) chromeArgs(profile string) []string {
+// identity's. It never disables the sandbox, and never sets the user agent. port is DevTools'
+// port, 0 for one Chrome chooses.
+func (id Identity) chromeArgs(profile string, port int) []string {
 	args := []string{
 		"--user-data-dir=" + profile,
 		"--remote-debugging-pipe",
-		"--remote-debugging-port=0",
+		"--remote-debugging-port=" + strconv.Itoa(port),
 		"--remote-debugging-address=127.0.0.1",
 		"--password-store=basic",
 		"--use-angle=swiftshader",

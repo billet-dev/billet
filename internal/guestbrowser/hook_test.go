@@ -20,24 +20,28 @@ func TestAHookMayNotNameWhatTheEngineReserves(t *testing.T) {
 	}
 
 	cases := map[string]Addition{
-		"the sandbox off":          {Args: []string{"--no-sandbox"}},
-		"a reserved switch's case": {Args: []string{"--No-Sandbox"}},
-		"another profile":          {Args: []string{"--user-data-dir=/tmp/x"}},
-		"another password store":   {Args: []string{"--password-store=gnome-libsecret"}},
-		"CDP opened to origins":    {Args: []string{"--remote-allow-origins=*"}},
-		"CDP on another address":   {Args: []string{"--remote-debugging-address=0.0.0.0"}},
-		"a URL to open":            {Args: []string{"https://example.com"}},
-		"an empty switch":          {Args: []string{"--"}},
-		"a switch with a NUL":      {Args: []string{"--x=\x00"}},
-		"the zone":                 {Env: []string{"TZ=UTC"}},
-		"a preloaded library":      {Env: []string{"LD_PRELOAD=/x.so"}},
-		"a locale variable":        {Env: []string{"LC_ALL=C"}},
-		"a font configuration":     {Env: []string{"FONTCONFIG_FILE=/tmp/fonts.conf"}},
-		"where fonts are found":    {Env: []string{"XDG_DATA_DIRS=/tmp/share"}},
-		"not KEY=VALUE":            {Env: []string{"STEALTH"}},
-		"an empty script":          {DocumentScripts: []string{""}},
-		"a script past the bound":  {DocumentScripts: []string{strings.Repeat("x", maxAdditionScript+1)}},
-		"too many switches":        {Args: strings.Split(strings.Repeat("--a,", maxAdditionArgs+1), ",")[:maxAdditionArgs+1]},
+		"the sandbox off":           {Args: []string{"--no-sandbox"}},
+		"a reserved switch's case":  {Args: []string{"--No-Sandbox"}},
+		"another profile":           {Args: []string{"--user-data-dir=/tmp/x"}},
+		"another password store":    {Args: []string{"--password-store=gnome-libsecret"}},
+		"CDP opened to origins":     {Args: []string{"--remote-allow-origins=*"}},
+		"CDP on another address":    {Args: []string{"--remote-debugging-address=0.0.0.0"}},
+		"another proxy":             {Args: []string{"--proxy-server=http://203.0.113.9:3128"}},
+		"no proxy":                  {Args: []string{"--no-proxy-server"}},
+		"a proxy script":            {Args: []string{"--proxy-pac-url=http://203.0.113.9/p.pac"}},
+		"a name resolved elsewhere": {Args: []string{"--host-resolver-rules=MAP * 203.0.113.9"}},
+		"a URL to open":             {Args: []string{"https://example.com"}},
+		"an empty switch":           {Args: []string{"--"}},
+		"a switch with a NUL":       {Args: []string{"--x=\x00"}},
+		"the zone":                  {Env: []string{"TZ=UTC"}},
+		"a preloaded library":       {Env: []string{"LD_PRELOAD=/x.so"}},
+		"a locale variable":         {Env: []string{"LC_ALL=C"}},
+		"a font configuration":      {Env: []string{"FONTCONFIG_FILE=/tmp/fonts.conf"}},
+		"where fonts are found":     {Env: []string{"XDG_DATA_DIRS=/tmp/share"}},
+		"not KEY=VALUE":             {Env: []string{"STEALTH"}},
+		"an empty script":           {DocumentScripts: []string{""}},
+		"a script past the bound":   {DocumentScripts: []string{strings.Repeat("x", maxAdditionScript+1)}},
+		"too many switches":         {Args: strings.Split(strings.Repeat("--a,", maxAdditionArgs+1), ",")[:maxAdditionArgs+1]},
 	}
 
 	for name, a := range cases {
@@ -56,7 +60,7 @@ func TestEveryEngineSwitchIsReserved(t *testing.T) {
 	t.Parallel()
 
 	for _, id := range []Identity{validIdentity(), headless(compactIdentity())} {
-		for _, arg := range id.chromeArgs("/p") {
+		for _, arg := range id.chromeArgs("/p", 0) {
 			if err := checkAddition(Addition{Args: []string{arg}}); err == nil {
 				t.Errorf("a hook may pass the engine's own %s", arg)
 			}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -99,7 +100,14 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := forkSafeWriteFile(chrome, []byte("#!/bin/sh\n"+leaves+"exit 0\n"), 0o755); err != nil {
+	// THE BROWSER SAYS WHAT IT WAS STARTED WITH, one argument a line, where its account may write
+	// (the test's temporary root was opened to it above).
+	said := filepath.Join(t.TempDir(), "args")
+	if err := os.Chmod(filepath.Dir(said), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := forkSafeWriteFile(chrome, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+said+"'\n"+leaves+"exit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -112,7 +120,7 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	browserDir, helper := helperAndBrowserDir(t)
 
 	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir, BrowserDir: browserDir,
-		Helper: helper})
+		Helper: helper, DevToolsPort: 9222, EgressPort: 9223})
 	e.browser = ids{testAccount, testAccount}
 	e.accountEnded = func(uint32) error { return nil }
 
@@ -157,6 +165,12 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 
 	if _, err := e.launch(t.Context(), b, Addition{}); !errors.Is(err, ErrStartFailed) {
 		t.Fatalf("a launch whose browser exited at once: %v, want ErrStartFailed", err)
+	}
+
+	// ITS DEVTOOLS ON THE ENGINE'S FIXED PORT.
+	if args, err := os.ReadFile(said); err != nil || !slices.Contains(strings.Split(string(args), "\n"), "--remote-debugging-port=9222") ||
+		!slices.Contains(strings.Split(string(args), "\n"), "--proxy-server=http://127.0.0.1:9223") {
+		t.Errorf("the browser was started with %q, %v; want the fixed port and the relay as its proxy", args, err)
 	}
 
 	// THE LEAF HOLDS WHAT THE LAUNCH LEFT, and nothing of it is outside: the launches count
