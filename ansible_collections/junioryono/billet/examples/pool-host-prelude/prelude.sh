@@ -590,15 +590,37 @@ fi
 # leaves one that is running alone, and starts another in place of one that failed or
 # finished, once the staging has room for it.
 printf '%q ' "${pull[@]}" >"$work/image-pull.cmd"
+
+# pull_attempts runs the pull in $work/image-pull.cmd up to ten times, and after each one
+# that failed says in its log how it ended: an attempt cut off at its bound, or killed
+# after it, writes nothing of its own, and a log of only the pull's output then cannot
+# say why the next began (#1536).
+pull_attempts() {
+	local n status why
+	for n in $(seq 1 10); do
+		eval "timeout --kill-after=300 21600 $(cat "$work/image-pull.cmd")" >>"$work/image-pull.log" 2>&1
+		status=$?
+		[ "$status" -eq 0 ] && return 0
+		case $status in
+		124) why="cut off at its six-hour bound" ;;
+		137) why="killed, after its bound or by a signal" ;;
+		*) why="the pull said why above" ;;
+		esac
+		echo "prelude: image pull attempt $n of 10 ended with status $status: $why" >>"$work/image-pull.log"
+		sleep "${pull_retry_pause:-60}"
+	done
+	return 1
+}
 case $(systemctl show -p ActiveState --value billet-pool-image-pull.service) in
 active | activating | reloading) ;;
 *)
 	room
 	systemctl reset-failed billet-pool-image-pull.service >/dev/null 2>&1 || true
 	systemd-run --unit billet-pool-image-pull --no-block --property=Type=oneshot /bin/bash -c \
-		"until [ -s /var/lib/billet/node/image-acceptance.json ]; do sleep 10; done
-		for _ in \$(seq 1 10); do timeout --kill-after=300 21600 $(cat "$work/image-pull.cmd") >>$work/image-pull.log 2>&1 && exit 0; sleep 60; done
-		exit 1" >>"$work/image-unit.log" 2>&1
+		"$(declare -f pull_attempts)
+		work=$(printf '%q' "$work")
+		until [ -s /var/lib/billet/node/image-acceptance.json ]; do sleep 10; done
+		pull_attempts" >>"$work/image-unit.log" 2>&1
 	;;
 esac
 # THE NODE'S WARNINGS AND ERRORS ON THE SERIAL CONSOLE, which EC2 keeps for a while after
