@@ -75,3 +75,25 @@ func TestAnENOENTIsReportedWhenTheTrashCannotBeListedAgain(t *testing.T) {
 		t.Errorf("listed the trash %d times, want the pass's listing and one more", f.trashLists)
 	}
 }
+
+// AN ENTRY ANOTHER NODE'S CLAIM TOOK IS NEITHER GONE NOR A FAILURE (#1443): the trash no longer
+// lists it because another purge restored it under its claim's name, which its claimer settles, so
+// this purge counts it as no deletion of its own.
+func TestAnEntryAnotherNodesClaimTookIsNotCountedGone(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := cacheClient(t, f)
+
+	other := cacheClient(t, f, WithClaimOwner("deployment-a/node-2"))
+
+	f.trash["id-claimed"] = claimBuilder
+	f.trash["id-kept"] = "billet-kept"
+	f.trashTakenFirst = map[string]bool{"billet-cache/id-claimed": true}
+	f.images["billet-cache/"+other.trashClaimName("id-claimed", claimBuilder)] = true
+
+	n, err := c.PurgeTrash(t.Context())
+	if err != nil || n != 1 {
+		t.Errorf("PurgeTrash = %d, %v; want the kept entry purged and the claimed one counted as no deletion", n, err)
+	}
+}
