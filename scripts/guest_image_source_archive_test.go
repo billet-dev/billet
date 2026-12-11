@@ -46,6 +46,9 @@ type sourceServer struct {
 	late map[string]time.Duration
 	// slow sends a path's body in two halves, a pause between them.
 	slow map[string]time.Duration
+	// drip sends a path's body a byte at a time, the interval between each, to every
+	// request: a transfer that keeps going, slowly.
+	drip map[string]time.Duration
 }
 
 type onceAnswer struct {
@@ -60,7 +63,7 @@ type onceAnswer struct {
 func newSourceServer(t *testing.T) *sourceServer {
 	t.Helper()
 
-	s := &sourceServer{files: map[string]string{}, held: map[string]int{}, silent: map[string]int{}, cut: map[string][2]int{}, broken: map[string]int{}, once: map[string]onceAnswer{}, late: map[string]time.Duration{}, slow: map[string]time.Duration{}}
+	s := &sourceServer{files: map[string]string{}, held: map[string]int{}, silent: map[string]int{}, cut: map[string][2]int{}, broken: map[string]int{}, once: map[string]onceAnswer{}, late: map[string]time.Duration{}, slow: map[string]time.Duration{}, drip: map[string]time.Duration{}}
 	// RELEASED BEFORE THE SERVER CLOSES, which waits for every handler.
 	release := make(chan struct{})
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +83,7 @@ func newSourceServer(t *testing.T) *sourceServer {
 		wait := s.late[r.URL.Path]
 		delete(s.late, r.URL.Path)
 		pause := s.slow[r.URL.Path]
+		every := s.drip[r.URL.Path]
 		broken := s.broken[r.URL.Path] > 0
 		if broken {
 			s.broken[r.URL.Path]--
@@ -179,6 +183,22 @@ func newSourceServer(t *testing.T) *sourceServer {
 
 			return
 		}
+		if every > 0 {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			for i := range len(body) {
+				fmt.Fprint(w, body[i:i+1])
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					return
+				}
+				select {
+				case <-time.After(every):
+				case <-r.Context().Done():
+					return
+				}
+			}
+
+			return
+		}
 		fmt.Fprint(w, body)
 	}))
 	t.Cleanup(s.Close)
@@ -250,6 +270,13 @@ func (s *sourceServer) trickle(path string, pause time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.slow[path] = pause
+}
+
+// dripping makes PATH's body come a byte at a time, EVERY between each, to every request.
+func (s *sourceServer) dripping(path string, every time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.drip[path] = every
 }
 
 // delay makes PATH's next answer come after WAIT.
@@ -1146,7 +1173,8 @@ func TestTheFetchRefusesAClockThatCannotRun(t *testing.T) {
 
 	fx := newSourceFixture(t)
 	for _, setting := range []string{"BILLET_SOURCES_PROGRESS=0", "BILLET_SOURCES_PROGRESS=-1", "BILLET_SOURCES_DEADLINE=0",
-		"BILLET_SOURCES_GRACE=-1", "BILLET_SOURCES_TIMEOUT=0", "BILLET_SOURCES_DEADLINE=soon", "BILLET_SOURCES_GRACE=inf"} {
+		"BILLET_SOURCES_GRACE=-1", "BILLET_SOURCES_TIMEOUT=0", "BILLET_SOURCES_DEADLINE=soon", "BILLET_SOURCES_GRACE=inf",
+		"BILLET_SOURCES_SLOW_BUDGET=0", "BILLET_SOURCES_SLOW_GRACE=-1", "BILLET_SOURCES_SLOW_BUDGET=inf"} {
 		said, err := os.CreateTemp(t.TempDir(), "said")
 		if err != nil {
 			t.Fatal(err)
@@ -1158,7 +1186,7 @@ func TestTheFetchRefusesAClockThatCannotRun(t *testing.T) {
 			t.Errorf("%s: the fetch ended %v, want status 2", setting, err)
 		}
 		if output, err := os.ReadFile(said.Name()); err != nil ||
-			!strings.Contains(string(output), "the deadline, the timeout and the progress interval must be positive numbers") {
+			!strings.Contains(string(output), "the deadline, the timeout, the progress interval and the slow budget must be positive numbers") {
 			t.Errorf("%s: the fetch said %q (%v), not why", setting, output, err)
 		}
 		if _, err := os.Stat(out); !os.IsNotExist(err) {
