@@ -201,6 +201,42 @@ func TestEvaluationsAreHeldToWhatThePageAnswered(t *testing.T) {
 	})
 }
 
+// A SERVER SERVED BESIDE THE FOUR ENDS THEM ALL WHEN IT FAILS: the four are ended, the engine
+// once, and its error is the one answered.
+func TestAServerBesideTheFourEndsThemWhenItFails(t *testing.T) {
+	t.Parallel()
+
+	ls := Listeners{Control: listen(t), CDP: listen(t), View: listen(t), Input: listen(t)}
+	ends := make(chan struct{}, 2)
+	failed := errors.New("the relay failed")
+	served := make(chan error, 1)
+
+	go func() {
+		served <- serveAll(t.Context(), &fakeBrowsers{}, func() (endpoint, bool) { return endpoint{}, false },
+			func() *hub { return nil }, ls, quiet(), func(context.Context) { ends <- struct{}{} },
+			func(context.Context) error { return failed })
+	}()
+
+	select {
+	case err := <-served:
+		if !errors.Is(err, failed) {
+			t.Errorf("serveAll = %v, want the relay's failure", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a failed server beside the four did not end them")
+	}
+
+	if len(ends) != 1 {
+		t.Errorf("the engine was ended %d times, want once", len(ends))
+	}
+
+	for name, l := range map[string]net.Listener{"control": ls.Control, "cdp": ls.CDP, "view": ls.View, "input": ls.Input} {
+		if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("the %s listener: %v, want it closed", name, err)
+		}
+	}
+}
+
 // THE FOUR PORTS ARE WIRED AS THEY SAY: control answers on the control listener, and on
 // the view listener nothing is typed while on the input listener it is. All four end
 // with their context, and then the engine is ended.

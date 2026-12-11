@@ -957,6 +957,23 @@ func (e *Engine) startDisplay(ctx context.Context, b *browser, cred *syscall.Cre
 
 // startChrome starts Chrome as the account, in the launch's own home, with its CDP pipe
 // on fds 3 and 4.
+// launchArgs is what Chrome is started with: its identity's switches, in a MicroVM the relay as
+// its proxy, then the hook's, then its first page.
+func (e *Engine) launchArgs(b *browser, add Addition) []string {
+	args := b.id.chromeArgs(b.profile, e.cfg.DevToolsPort)
+
+	// IN A MICROVM CHROME'S ONE WAY OUT is the engine's relay: its proxy names it; the loopback
+	// stays direct, as Chrome keeps it by default (a loopback page loaded under a proxy nothing
+	// served, measured 2026-12-09).
+	if e.cfg.Launches != "" {
+		args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(e.cfg.EgressPort))
+	}
+
+	args = append(args, add.Args...)
+
+	return append(args, "about:blank")
+}
+
 func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred *syscall.Credential, display,
 	xauth string,
 ) error {
@@ -973,17 +990,7 @@ func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred
 		return err
 	}
 
-	args := b.id.chromeArgs(b.profile, e.cfg.DevToolsPort)
-
-	// IN A MICROVM CHROME'S ONE WAY OUT is the engine's relay: its proxy names it; the loopback
-	// stays direct, as Chrome keeps it by default (a loopback page loaded under a proxy nothing
-	// served, measured 2026-12-09).
-	if e.cfg.Launches != "" {
-		args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(e.cfg.EgressPort))
-	}
-
-	args = append(args, add.Args...)
-	args = append(args, "about:blank")
+	args := e.launchArgs(b, add)
 
 	// ITS LIFE IS THE LAUNCH'S, not the request's that started it: a stop ends it.
 	//nolint:gosec // G204: the configured Chrome, with the engine's own arguments and the hook's checked ones

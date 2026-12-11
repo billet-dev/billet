@@ -10,14 +10,16 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
 
-// relayFixture is a relay serving on a loopback listener of its own, joined to a forwarder at a
-// Unix socket that echoes what it is sent, upper-cased never: back exactly; it answers the
-// relay's address, the forwarder's listener, a cancel and the relay's answer when it ends.
-func relayFixture(t *testing.T, limit int) (string, net.Listener, context.CancelFunc, <-chan error) {
+// forwarder is a stand-in for the agent's forwarder at a Unix socket of its own: streaming, it
+// echoes what it reads as it reads it; otherwise it answers what it read only once its client
+// has hung up its side, so only a half close it was carried gets an answer.
+func forwarder(t *testing.T, streaming bool) (string, net.Listener) {
 	t.Helper()
 
 	socket := filepath.Join(t.TempDir(), "forwarder.sock")
@@ -39,15 +41,26 @@ func relayFixture(t *testing.T, limit int) (string, net.Listener, context.Cancel
 			go func() {
 				defer func() { _ = c.Close() }()
 
-				_, _ = io.Copy(c, c) //nolint:errcheck // the echo ends with its client
+				if streaming {
+					_, _ = io.Copy(c, c) //nolint:errcheck // the echo ends with its client
+
+					return
+				}
+
+				if got, err := io.ReadAll(c); err == nil {
+					_, _ = c.Write(got) //nolint:errcheck // the test reads what arrived
+				}
 			}()
 		}
 	}()
 
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	return socket, fwd
+}
+
+// relayOn serves a relay on a loopback listener of its own, joined to socket; it answers the
+// relay's address, a cancel and the relay's answer when it ends.
+func relayOn(t *testing.T, l net.Listener, socket string, limit int) (string, context.CancelFunc, <-chan error) {
+	t.Helper()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -56,7 +69,20 @@ func relayFixture(t *testing.T, limit int) (string, net.Listener, context.Cancel
 
 	go func() { ended <- serveRelay(ctx, l, socket, limit, slog.New(slog.DiscardHandler)) }()
 
-	return l.Addr().String(), fwd, cancel, ended
+	return l.Addr().String(), cancel, ended
+}
+
+func loopback(t *testing.T) net.Listener {
+	t.Helper()
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = l.Close() })
+
+	return l
 }
 
 func dialRelay(t *testing.T, addr string) *net.TCPConn {
@@ -77,13 +103,53 @@ func dialRelay(t *testing.T, addr string) *net.TCPConn {
 	return tc
 }
 
-// THE RELAY JOINS CHROME'S CONNECTION TO THE FORWARDER, BYTE FOR BYTE: what is sent comes back
-// through the forwarder exactly, a half close is carried so the far side's answer still arrives,
-// and the relay's end closes every connection it joined.
+// echoed is whether one byte sent on c comes back within a bound.
+func echoed(c net.Conn) bool {
+	if _, err := c.Write([]byte("x")); err != nil {
+		return false
+	}
+
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck // a read past it answers false
+
+	one := make([]byte, 1)
+	_, err := io.ReadFull(c, one)
+
+	return err == nil && one[0] == 'x'
+}
+
+// closedByTheRelay is whether c's next read says its far end closed it: an end, or a reset of
+// what it was sent and never read.
+func closedByTheRelay(t *testing.T, c net.Conn) bool {
+	t.Helper()
+
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck // a read past it answers false
+
+	_, err := c.Read(make([]byte, 1))
+
+	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+}
+
+func waitEnded(t *testing.T, ended <-chan error) error {
+	t.Helper()
+
+	select {
+	case err := <-ended:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("the relay did not end")
+
+		return nil
+	}
+}
+
+// THE RELAY JOINS CHROME'S CONNECTION TO THE FORWARDER, BYTE FOR BYTE: what is sent arrives
+// exactly, a half close is carried so the far side's answer, written only after it, still
+// arrives, and the relay's end closes every connection it joined.
 func TestTheRelayJoinsAConnectionToTheForwarderByteForByte(t *testing.T) {
 	t.Parallel()
 
-	addr, _, cancel, ended := relayFixture(t, 4)
+	socket, _ := forwarder(t, false)
+	addr, _, _ := relayOn(t, loopback(t), socket, 4)
 	c := dialRelay(t, addr)
 
 	sent := []byte("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n\x00\xff")
@@ -95,88 +161,156 @@ func TestTheRelayJoinsAConnectionToTheForwarderByteForByte(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := io.ReadAll(c)
-	if err != nil || !bytes.Equal(got, sent) {
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck // a read past it fails below
+
+	if got, err := io.ReadAll(c); err != nil || !bytes.Equal(got, sent) {
 		t.Errorf("through the relay: %q, %v; want %q", got, err, sent)
 	}
 
 	// ITS END CLOSES WHAT IT JOINED.
-	held := dialRelay(t, addr)
-	if _, err := held.Write([]byte("x")); err != nil {
-		t.Fatal(err)
-	}
+	streamSocket, _ := forwarder(t, true)
+	addr, cancel, ended := relayOn(t, loopback(t), streamSocket, 4)
 
-	one := make([]byte, 1)
-	if _, err := io.ReadFull(held, one); err != nil {
-		t.Fatal(err)
+	held := dialRelay(t, addr)
+	if !echoed(held) {
+		t.Fatal("a joined connection did not echo")
 	}
 
 	cancel()
 
-	select {
-	case err := <-ended:
-		if err != nil {
-			t.Errorf("the relay ended with %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the relay did not end")
+	if err := waitEnded(t, ended); err != nil {
+		t.Errorf("the relay ended with %v", err)
 	}
 
-	_ = held.SetReadDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck // a read past it fails the test either way
-
-	if _, err := held.Read(one); !errors.Is(err, io.EOF) && !isReset(err) {
-		t.Errorf("a joined connection after the relay ended: %v, want it closed", err)
+	if !closedByTheRelay(t, held) {
+		t.Error("a joined connection was left open when the relay ended")
 	}
 }
 
-func isReset(err error) bool {
-	var op *net.OpError
-
-	return errors.As(err, &op) && !op.Timeout()
-}
-
-// A CONNECTION THE FORWARDER DOES NOT TAKE IS CLOSED, and one past the relay's limit is closed at
-// once, the relay carrying on.
-func TestTheRelayClosesWhatItCannotCarry(t *testing.T) {
+// ONE PAST THE RELAY'S LIMIT IS CLOSED AT ONCE, and the relay carries on: once a connection it
+// carried ends, a new one is joined again.
+func TestTheRelayClosesWhatIsPastItsLimitAndCarriesOn(t *testing.T) {
 	t.Parallel()
 
-	addr, fwd, _, _ := relayFixture(t, 1)
+	socket, _ := forwarder(t, true)
+	addr, _, _ := relayOn(t, loopback(t), socket, 1)
 
 	held := dialRelay(t, addr)
-	if _, err := held.Write([]byte("x")); err != nil {
-		t.Fatal(err)
+	if !echoed(held) {
+		t.Fatal("the first connection did not echo")
 	}
 
-	one := make([]byte, 1)
-	if _, err := io.ReadFull(held, one); err != nil {
-		t.Fatal(err)
-	}
-
-	// PAST THE LIMIT, closed at once.
-	past := dialRelay(t, addr)
-	_ = past.SetReadDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck // a read past it fails the test either way
-
-	if _, err := past.Read(one); !errors.Is(err, io.EOF) && !isReset(err) {
-		t.Errorf("a connection past the limit: %v, want it closed", err)
+	if past := dialRelay(t, addr); !closedByTheRelay(t, past) {
+		t.Error("a connection past the limit was not closed")
 	}
 
 	_ = held.Close()
 
-	// THE FORWARDER GONE: a connection it cannot take is closed.
+	// ITS SLOT IS GIVEN BACK once the join's two directions end, a moment after the close.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if echoed(dialRelay(t, addr)) {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the relay carried nothing once its one connection ended")
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A CONNECTION THE FORWARDER DOES NOT TAKE IS CLOSED, the relay well within its limit.
+func TestTheRelayClosesWhatTheForwarderDoesNotTake(t *testing.T) {
+	t.Parallel()
+
+	socket, fwd := forwarder(t, true)
 	_ = fwd.Close()
 
-	time.Sleep(100 * time.Millisecond)
+	addr, _, _ := relayOn(t, loopback(t), socket, 4)
 
-	orphan := dialRelay(t, addr)
-	_ = orphan.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck // a read past it fails the test either way
+	if orphan := dialRelay(t, addr); !closedByTheRelay(t, orphan) {
+		t.Error("a connection the forwarder cannot take was not closed")
+	}
+}
 
-	if _, err := orphan.Read(one); !errors.Is(err, io.EOF) && !isReset(err) {
-		t.Errorf("a connection the forwarder cannot take: %v, want it closed", err)
+// failingListener is a listener whose Accept fails, as one out of descriptors does, once it is
+// told to.
+type failingListener struct {
+	net.Listener
+	fail chan struct{}
+}
+
+var errAcceptFailed = errors.New("accept: too many open files")
+
+func (f *failingListener) Accept() (net.Conn, error) {
+	type accepted struct {
+		c   net.Conn
+		err error
+	}
+
+	got := make(chan accepted, 1)
+
+	go func() {
+		c, err := f.Listener.Accept()
+		got <- accepted{c, err}
+	}()
+
+	select {
+	case a := <-got:
+		return a.c, a.err
+	case <-f.fail:
+		return nil, errAcceptFailed
+	}
+}
+
+// AN ACCEPT THAT FAILS ENDS THE RELAY AT ONCE, answering why, every connection it joined closed:
+// a relay that stops accepting serves nothing.
+func TestAnAcceptThatFailsEndsTheRelayAndWhatItJoined(t *testing.T) {
+	t.Parallel()
+
+	socket, _ := forwarder(t, true)
+	l := &failingListener{Listener: loopback(t), fail: make(chan struct{})}
+	addr, _, ended := relayOn(t, l, socket, 4)
+
+	held := dialRelay(t, addr)
+	if !echoed(held) {
+		t.Fatal("a joined connection did not echo")
+	}
+
+	close(l.fail)
+
+	if err := waitEnded(t, ended); !errors.Is(err, errAcceptFailed) {
+		t.Errorf("the relay ended with %v, want the Accept's failure", err)
+	}
+
+	if !closedByTheRelay(t, held) {
+		t.Error("a joined connection was left open when the relay failed")
+	}
+}
+
+// A MICROVM'S CHROME IS STARTED WITH THE RELAY AS ITS PROXY, and a Firecracker guest's with none.
+func TestOnlyAMicroVMsChromeIsStartedWithTheRelayAsItsProxy(t *testing.T) {
+	t.Parallel()
+
+	b := &browser{id: Identity{}, profile: "/p"}
+	relay := "--proxy-server=http://127.0.0.1:9223"
+
+	micro := NewEngine(Config{Launches: "/l", DevToolsPort: 9222, EgressPort: 9223}).launchArgs(b, Addition{Args: []string{"--x"}})
+	if !slices.Contains(micro, relay) || micro[len(micro)-1] != "about:blank" || micro[len(micro)-2] != "--x" {
+		t.Errorf("a MicroVM's Chrome is started with %q", micro)
+	}
+
+	for _, arg := range NewEngine(Config{EgressPort: 9223}).launchArgs(b, Addition{}) {
+		if len(arg) >= len("--proxy-server") && arg[:len("--proxy-server")] == "--proxy-server" {
+			t.Errorf("a Firecracker guest's Chrome is started with %q", arg)
+		}
 	}
 }
 
 // A MICROVM'S ENGINE SERVES NO RELAY IT COULD NOT: a port that is not a fixed one, the DevTools
-// port, or no forwarder's socket is refused before anything is listened on.
+// port, or a forwarder's socket by no absolute, clean path is refused before anything is
+// listened on.
 func TestAMicroVMEngineServesNoRelayItCouldNot(t *testing.T) {
 	t.Parallel()
 
@@ -186,6 +320,8 @@ func TestAMicroVMEngineServesNoRelayItCouldNot(t *testing.T) {
 		"an ephemeral port":     {DevToolsPort: 9222, EgressPort: ephemeralPorts, EgressSocket: "/run/x.sock"},
 		"the DevTools port":     {DevToolsPort: 9222, EgressPort: 9222, EgressSocket: "/run/x.sock"},
 		"no forwarder's socket": {DevToolsPort: 9222, EgressPort: 9223},
+		"a relative socket":     {DevToolsPort: 9222, EgressPort: 9223, EgressSocket: "run/x.sock"},
+		"an unclean socket":     {DevToolsPort: 9222, EgressPort: 9223, EgressSocket: "/run/../x.sock"},
 	} {
 		if err := NewEngine(c).relayConfig(); !errors.Is(err, errRelayConfig) {
 			t.Errorf("%s: %v, want errRelayConfig", why, err)
@@ -205,13 +341,7 @@ func TestAMicroVMEngineWithARelayItCouldNotServeServesNothing(t *testing.T) {
 	var ls [4]net.Listener
 
 	for i := range ls {
-		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		ls[i] = l
-		t.Cleanup(func() { _ = l.Close() })
+		ls[i] = loopback(t)
 	}
 
 	e := NewEngine(Config{User: "nobody", State: t.TempDir(), Launches: t.TempDir(), DevToolsPort: 9222, EgressPort: 9222,
@@ -230,5 +360,74 @@ func TestAMicroVMEngineWithARelayItCouldNotServeServesNothing(t *testing.T) {
 		if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
 			t.Errorf("listener %d: %v, want it closed", i, err)
 		}
+	}
+}
+
+// A RESET ENDS THE JOIN, never carried as a clean end: a forwarder that says nothing back would
+// hold the relay's slot for as long as it stayed silent.
+func TestAResetEndsTheJoinWhateverTheForwarderSays(t *testing.T) {
+	t.Parallel()
+
+	socket := filepath.Join(t.TempDir(), "forwarder.sock")
+
+	fwd, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = fwd.Close() })
+
+	joined := make(chan struct{})
+
+	go func() {
+		for first := true; ; first = false {
+			c, err := fwd.Accept()
+			if err != nil {
+				return
+			}
+
+			go func(silent bool) {
+				defer func() { _ = c.Close() }()
+
+				if !silent {
+					_, _ = io.Copy(c, c) //nolint:errcheck // the echo ends with its client
+
+					return
+				}
+
+				// SILENT: it takes what it is sent and says nothing until the test ends.
+				close(joined)
+				_, _ = io.Copy(io.Discard, c) //nolint:errcheck // it reads to whatever end it is given
+				<-t.Context().Done()
+			}(first)
+		}
+	}()
+
+	addr, _, _ := relayOn(t, loopback(t), socket, 1)
+
+	reset := dialRelay(t, addr)
+
+	select {
+	case <-joined:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the relay never joined the first connection")
+	}
+
+	if err := reset.SetLinger(0); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = reset.Close()
+
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if echoed(dialRelay(t, addr)) {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("a reset connection's slot was held by its silent forwarder")
+		}
+
+		time.Sleep(20 * time.Millisecond)
 	}
 }
