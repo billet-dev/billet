@@ -47,16 +47,13 @@ func cmdTestsStats(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet tests stats", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	repo := fs.String("repo", "", "report one repository, as owner/name; absent, every repository")
-	sinceText := fs.String("since", "14d", "report the jobs recorded this far back, such as 14d or 36h")
+	sinceSpan := cli.Span(fs, "since", 14*24*time.Hour, "report the jobs recorded this far back")
 	limit := fs.Int("limit", 20, "how many tests each ranking shows")
 	asJSON := fs.Bool("json", false, "print the report as one JSON object")
 	if err := cli.ParseWithArgs(fs, args, 0); err != nil {
 		return err
 	}
-	since, err := cli.ParseSpan(*sinceText)
-	if err != nil {
-		return fmt.Errorf("billet tests stats: --since: %w", err)
-	}
+	since := *sinceSpan
 	if *limit < 1 {
 		return fmt.Errorf("billet tests stats: --limit must be positive, got %d", *limit)
 	}

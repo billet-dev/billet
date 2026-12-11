@@ -60,7 +60,7 @@ type filters struct {
 func cmdSearch(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet logs search", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
-	since := fs.String("since", "7d", "search the jobs this far back, such as 7d or 36h")
+	since := cli.Span(fs, "since", 7*24*time.Hour, "search the jobs this far back")
 	limit := fs.Int("limit", defaultHits, "how many matching lines to print")
 	histogram := fs.String("histogram", "", "count the matches by hour or day, rather than print them")
 	asJSON := fs.Bool("json", false, "print the result as one JSON object")
@@ -86,10 +86,7 @@ func cmdSearch(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("usage: billet logs search '<query>' [--since 7d] [filters] [--histogram hour|day] [--json]")
 	}
 
-	span, err := cli.ParseSpan(*since)
-	if err != nil {
-		return fmt.Errorf("billet logs search: --since: %w", err)
-	}
+	span := *since
 
 	if *histogram != "" && *histogram != "hour" && *histogram != "day" {
 		return fmt.Errorf("billet logs search: --histogram takes hour or day, not %q", *histogram)

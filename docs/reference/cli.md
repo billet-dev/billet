@@ -2,6 +2,8 @@
 
 `billet <command> [flags]`. Every command that reads a deployment's configuration takes `--config <path>` (the exceptions are `version`, `release record`, and the `acceptance` subcommands other than `up`, which work from their workspace); the default is the per-user config path (`billet check -h` prints it), never the working directory, and the `local` commands default to the packaged service config (`/etc/billet/billet.yaml` on Linux, `/usr/local/etc/billet/billet.yaml` on macOS). Most failures exit 1. Where a command uses 2 or 3 as an answer rather than an error, so a monitor can tell a task from an outage, the entry below says so.
 
+A `--since` that is a span of time back from now takes whole days or a Go duration, `7d` or `36h`, on every command ([#1885](https://github.com/billet-dev/billet/issues/1885)).
+
 ## Roles
 
 ### `billet server`

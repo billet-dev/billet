@@ -377,7 +377,7 @@ func TestJobsRuntimesGradesEachTiersPredictions(t *testing.T) {
 		want string
 	}{
 		{[]string{"--tier", "billet-typo"}, `--tier "billet-typo" is not a tier`},
-		{[]string{"--since", "0s"}, "--since must be positive"},
+		{[]string{"--since", "0s"}, `invalid value "0s" for flag -since: "0s" is not positive`},
 	} {
 		err := Jobs(t.Context(), env, append([]string{"runtimes", "--config", cfg}, c.args...))
 		if err == nil || !strings.Contains(err.Error(), c.want) {

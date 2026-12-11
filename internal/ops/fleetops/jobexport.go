@@ -27,7 +27,7 @@ import (
 func cmdJobsExport(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet jobs export", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
-	since := fs.Duration("since", 7*24*time.Hour, "export the jobs assigned this far back")
+	since := cli.Span(fs, "since", 7*24*time.Hour, "export the jobs assigned this far back")
 	untilFlag := fs.String("until", "", "export the jobs assigned before this instant, in RFC 3339 (default now)")
 	names := fs.Bool("names", false, "keep owners, repositories, workflow files and job names rather than "+
 		"numbered stand-ins")
@@ -38,10 +38,7 @@ func cmdJobsExport(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	switch {
-	case *since <= 0:
-		return fmt.Errorf("billet jobs export: --since must be positive, got %s", *since)
-	case *out == "":
+	if *out == "" {
 		return errors.New("billet jobs export: --out names the directory to write the trace and the fleet into")
 	}
 

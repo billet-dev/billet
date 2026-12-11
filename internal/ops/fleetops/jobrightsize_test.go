@@ -531,7 +531,7 @@ func TestJobsRightsizeThroughTheCommand(t *testing.T) {
 	}
 
 	err := Jobs(t.Context(), processEnv(), []string{"rightsize", "--config", cfg, "--since", "soon"})
-	if err == nil || !strings.Contains(err.Error(), `"soon" is neither whole days`) {
+	if err == nil || !strings.Contains(err.Error(), `"soon" is not a span of time such as 14d or 36h`) {
 		t.Errorf("--since soon = %v, want it refused", err)
 	}
 }

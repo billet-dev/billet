@@ -44,47 +44,11 @@ const (
 // defaultReportWindow is how far back the two reports over many jobs read.
 const defaultReportWindow = 7 * 24 * time.Hour
 
-// maxReportDays bounds a window in days, where one more digit would overflow a
-// duration and read as a window that ends before it begins.
-const maxReportDays = 36500
-
-// addSinceFlag defines --since, which takes days as well as a Go duration, since
-// a week is the window these reports are read over and `168h` is nobody's word
-// for it.
+// addSinceFlag defines --since as a span (cli.Span), which takes days as well as a Go
+// duration, since a week is the window these reports are read over and `168h` is
+// nobody's word for it; *since is its default.
 func addSinceFlag(fs *flag.FlagSet, since *time.Duration) {
-	fs.Func("since", "report the jobs that started this far back, as 7d or 36h (default 7d)",
-		func(s string) error {
-			d, err := parseReportWindow(s)
-			if err != nil {
-				return err
-			}
-			*since = d
-
-			return nil
-		})
-}
-
-// parseReportWindow reads a window as whole days or a Go duration. Anything not
-// positive is refused rather than read as an empty report.
-func parseReportWindow(s string) (time.Duration, error) {
-	if days, ok := strings.CutSuffix(s, "d"); ok {
-		n, err := strconv.Atoi(days)
-		if err != nil || n <= 0 || n > maxReportDays {
-			return 0, fmt.Errorf("%q is not between 1d and %dd", s, maxReportDays)
-		}
-
-		return time.Duration(n) * 24 * time.Hour, nil
-	}
-
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return 0, fmt.Errorf("%q is neither whole days, like 7d, nor a duration, like 36h", s)
-	}
-	if d <= 0 {
-		return 0, fmt.Errorf("%q is not positive", s)
-	}
-
-	return d, nil
+	cli.SpanVar(fs, since, "since", "report the jobs that started this far back, as 7d or 36h")
 }
 
 // cmdJobsStats reports what jobs did over a window, per group, against the window
