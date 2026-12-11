@@ -102,6 +102,16 @@ func publishCookie(now time.Time) (string, error) {
 		host = "unknown"
 	}
 
+	// THE SHAPE A RECORD OF IT IS READ IN (IsPublishCookie): a hostname is whatever its host
+	// says, and one character outside it would leave a killed publisher's record unread.
+	host = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+
+		return '_'
+	}, host)
+
 	var nonce [8]byte
 
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -247,10 +257,15 @@ func (c *Client) TakePublishLock(ctx context.Context, now time.Time) (*PublishLo
 		return nil, err
 	}
 
-	lock, err := c.takeLock(ctx, image, cookie, now, StaleLockAfter)
+	uncertain := false
+	lock, err := c.takeLockAttempt(ctx, image, cookie, now, StaleLockAfter, &uncertain)
 
-	// NEVER TAKEN, PROVED: an add whose fate is unknown is abandoned, and its record kept.
-	if lock == nil && !c.wasAbandoned(image, cookie) {
+	// NEVER TAKEN, PROVED: an add whose fate is unknown is abandoned, and its record kept,
+	// decided by the add's own answer rather than the abandoned map, which stops storing.
+	switch {
+	case lock == nil && uncertain:
+		c.abandon(image, cookie)
+	case lock == nil:
 		c.forgetPublishLock(cookie)
 	}
 
@@ -674,8 +689,9 @@ func (c *Client) heldLock(
 
 // Release gives the publish lock back.
 //
-// NOT AUTOMATIC, AND NOT A LEASE. Nothing reclaims this if the process dies; that
-// is what StaleLockAfter is for. Callers defer it.
+// NOT AUTOMATIC, AND NOT A LEASE. A process that dies holding it leaves it held: a later
+// process on its host that proves it gone removes it by its record (RemoveDeadPublishLock,
+// #1536), and otherwise StaleLockAfter bounds it. Callers defer it.
 func (l *PublishLock) Release(ctx context.Context) error {
 	if l == nil {
 		return nil

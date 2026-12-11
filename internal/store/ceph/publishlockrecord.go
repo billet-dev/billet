@@ -5,22 +5,44 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
+	"sync/atomic"
 )
 
 // PublishLockRecorder is where a publisher keeps, outside this process, the cookie it takes
-// the publish lock under (#1536): Record before the lock is asked for, so a kill between the
-// two leaves a record of a lock that may have landed, never a lock with no record; Forget once
-// the lock is proved released, or proved never taken. A later process that proves the
-// recording one gone removes the lock by its cookie (RemoveDeadPublishLock), rather than every
-// publisher refusing for StaleLockAfter.
+// the publish lock under and the heads it maps for writing under it (#1536): Record before the
+// lock is asked for, so a kill between the two leaves a record of a lock that may have landed,
+// never a lock with no record; Wrote before a head is mapped; Forget once the lock is proved
+// released, or proved never taken. A later process that proves the recording one gone removes
+// the lock by its cookie (RemoveDeadPublishLock), once the heads it wrote are proved unmapped
+// here, rather than every publisher refusing for StaleLockAfter.
 type PublishLockRecorder struct {
 	Record func(cookie string) error
+	Wrote  func(cookie, image string) error
 	Forget func(cookie string)
 }
+
+// processPublishLocks is the recorder of every client of this process that has none of its own.
+var processPublishLocks atomic.Pointer[PublishLockRecorder]
+
+// RecordProcessPublishLocks has every client of this process record the publish locks it takes
+// with r, nil for none: the records are the process's, whose end is what a later process proves.
+func RecordProcessPublishLocks(r *PublishLockRecorder) { processPublishLocks.Store(r) }
+
+// RecordingProcessPublishLocks says this process records its publish locks already.
+func RecordingProcessPublishLocks() bool { return processPublishLocks.Load() != nil }
 
 // RecordPublishLocks has every publish lock this client takes recorded by r; set before the
 // client publishes.
 func (c *Client) RecordPublishLocks(r PublishLockRecorder) { c.publishLocks = &r }
+
+func (c *Client) publishLockRecorder() *PublishLockRecorder {
+	if c.publishLocks != nil {
+		return c.publishLocks
+	}
+
+	return processPublishLocks.Load()
+}
 
 // publishCookiePattern is the shape of a cookie TakePublishLock makes, its nonce what makes it
 // nobody else's: only such a cookie may be removed by its record.
@@ -30,9 +52,12 @@ var publishCookiePattern = regexp.MustCompile(`^billet-import-[A-Za-z0-9._-]+-\d
 func IsPublishCookie(cookie string) bool { return publishCookiePattern.MatchString(cookie) }
 
 // RemoveDeadPublishLock removes the publish lock if Ceph holds it under cookie, whose holder
-// the caller has proved gone, answering whether it removed one; a lock held under any other
-// cookie is never touched, nor one when the lock cannot be read.
-func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie string) (bool, error) {
+// the caller has proved gone, answering whether it removed one. Each head the holder recorded
+// writing (wrote) that is still mapped on this host is unmapped first, since a dead import's
+// writes queued in the kernel land whenever the cluster answers, and an unmap that succeeds is
+// what proves them landed; one that does not keeps the lock. A lock held under any other cookie
+// is never touched, nor one when the lock cannot be read.
+func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie string, wrote []string) (bool, error) {
 	if !IsPublishCookie(cookie) {
 		return false, fmt.Errorf("ceph: %q is not a publish lock's cookie", cookie)
 	}
@@ -53,34 +78,86 @@ func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie string) (bool
 		return false, fmt.Errorf("ceph: %s did not list the lockers of %s as json", c.bin, image)
 	}
 
-	for _, entry := range held {
-		if entry.ID != cookie {
+	i := slices.IndexFunc(held, func(e lockEntry) bool { return e.ID == cookie })
+	if i < 0 {
+		return false, nil
+	}
+
+	if err := c.unmapDeadHeads(ctx, wrote); err != nil {
+		return false, err
+	}
+
+	if _, err := c.rbdCmd(ctx, false, noBlocklist("lock", "rm", image, held[i].ID, held[i].Locker)...); err != nil {
+		if exitedWith(err, 2) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("ceph: could not remove %s's lock held by a publisher proved gone: %w", image, err)
+	}
+
+	// ITS COUNTER GOES TOO, best effort: one left behind is read by nobody once its lock is
+	// gone.
+	_, _ = c.rbdCmd(ctx, false, "image-meta", "remove", image, heartbeatKey(cookie))
+
+	return true, nil
+}
+
+// unmapDeadHeads unmaps every head of the image pool named in wrote that this host maps,
+// answering an error unless each is proved unmapped.
+func (c *Client) unmapDeadHeads(ctx context.Context, wrote []string) error {
+	if len(wrote) == 0 {
+		return nil
+	}
+
+	out, err := c.rbdCmd(ctx, true, "device", "list")
+	if err != nil {
+		return fmt.Errorf("ceph: could not tell whether a dead publisher's head is still mapped: %w", err)
+	}
+
+	var devices []mappedDevice
+	if err := json.Unmarshal(trimSpace(out), &devices); err != nil || devices == nil {
+		return fmt.Errorf("ceph: %s did not answer with a json device list; is it the rbd command?", c.bin)
+	}
+
+	for _, d := range devices {
+		if d.Pool != c.cfg.ImagePool || d.Snap != "-" || d.Namespace != "" || d.Device == "" ||
+			!slices.Contains(wrote, d.Name) {
 			continue
 		}
 
-		if _, err := c.rbdCmd(ctx, false, noBlocklist("lock", "rm", image, entry.ID, entry.Locker)...); err != nil &&
-			!exitedWith(err, 2) {
-			return false, fmt.Errorf("ceph: could not remove %s's lock held by a publisher proved gone: %w", image, err)
+		if err := c.unmapDevice(ctx, d.Device, d.Name); err != nil {
+			return fmt.Errorf("ceph: a dead publisher's head %s is still mapped at %s and could not be unmapped, "+
+				"so its writes may still land; its lock is kept: %w", d.Name, d.Device, err)
 		}
-
-		// ITS COUNTER GOES TOO, best effort: one left behind is read by nobody once its lock is
-		// gone.
-		_, _ = c.rbdCmd(ctx, false, "image-meta", "remove", image, heartbeatKey(cookie))
-
-		return true, nil
 	}
 
-	return false, nil
+	return nil
 }
 
 // recordPublishLock records cookie before the lock is asked for.
 func (c *Client) recordPublishLock(cookie string) error {
-	if c.publishLocks == nil || c.publishLocks.Record == nil {
+	r := c.publishLockRecorder()
+	if r == nil || r.Record == nil {
 		return nil
 	}
 
-	if err := c.publishLocks.Record(cookie); err != nil {
+	if err := r.Record(cookie); err != nil {
 		return fmt.Errorf("ceph: record the publish lock this publisher is about to take: %w", err)
+	}
+
+	return nil
+}
+
+// recordPublishWrite records, before image's head is mapped for writing, that cookie's holder
+// writes it.
+func (c *Client) recordPublishWrite(cookie, image string) error {
+	r := c.publishLockRecorder()
+	if r == nil || r.Wrote == nil {
+		return nil
+	}
+
+	if err := r.Wrote(cookie, image); err != nil {
+		return fmt.Errorf("ceph: record the head this publisher is about to write: %w", err)
 	}
 
 	return nil
@@ -88,7 +165,7 @@ func (c *Client) recordPublishLock(cookie string) error {
 
 // forgetPublishLock forgets cookie's record once its lock is released or was never taken.
 func (c *Client) forgetPublishLock(cookie string) {
-	if c.publishLocks != nil && c.publishLocks.Forget != nil {
-		c.publishLocks.Forget(cookie)
+	if r := c.publishLockRecorder(); r != nil && r.Forget != nil {
+		r.Forget(cookie)
 	}
 }

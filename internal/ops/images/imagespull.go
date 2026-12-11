@@ -71,6 +71,8 @@ type generationPublisher interface {
 		now time.Time,
 	) (string, error)
 	SweepGenerationMaps(ctx context.Context) error
+	// RemoveDeadPublishLock removes a publish lock a process proved gone left held (#1536).
+	RemoveDeadPublishLock(ctx context.Context, cookie string, wrote []string) (bool, error)
 	LearnArchitectures(ctx context.Context, image string) ([]ceph.ArchLearned, error)
 	CheckImportArch(ctx context.Context, image, machine string) error
 }
@@ -280,6 +282,13 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		return err
 	}
 
+	// EVERY PUBLISH LOCK THIS PROCESS TAKES IS RECORDED, from its first (the architectures'
+	// below), and one a killed process left is removed by its record before this one asks for
+	// it, rather than every publisher refusing for six hours (#1536).
+	releaseRecords := holdPublishLockRecords(env, publishLockRecordsDir(cfg))
+	defer releaseRecords()
+	sweepDeadPublishLocks(ctx, env, publishLockRecordsDir(cfg), store)
+
 	// BEFORE ANYTHING IS DOWNLOADED: an import the image's generations refuse is
 	// known now, and a refresh that would meet it every day costs a gigabytes-long
 	// download each time otherwise. The import judges again under the publish lock.
@@ -326,12 +335,6 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	if err != nil {
 		return err
 	}
-
-	// EVERY PUBLISH LOCK THIS PULL TAKES IS RECORDED BESIDE ITS STAGING, and a killed pull's is
-	// removed by its record before this one asks for the lock, rather than refusing it for six
-	// hours (#1536).
-	recordPublishLocksBeside(store, dir)
-	sweepDeadPublishLocks(ctx, env, filepath.Dir(dir), store)
 
 	// KEPT AFTER A COMPLETION WHOSE MICROVM WAS NOT PROVED GONE, because the file
 	// it was given is still attached to it and may still be being written.

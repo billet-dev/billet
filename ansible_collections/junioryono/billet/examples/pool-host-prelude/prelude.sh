@@ -589,8 +589,6 @@ fi
 # cleanup's. A run again
 # leaves one that is running alone, and starts another in place of one that failed or
 # finished, once the staging has room for it.
-printf '%q ' "${pull[@]}" >"$work/image-pull.cmd"
-
 # pull_attempts runs the pull in $work/image-pull.cmd up to ten times, and after each one
 # that failed says in its log how it ended: an attempt cut off at its bound, or killed
 # after it, writes nothing of its own, and a log of only the pull's output then cannot
@@ -604,6 +602,8 @@ pull_attempts() {
 		case $status in
 		124) why="cut off at its six-hour bound" ;;
 		137) why="killed, after its bound or by a signal" ;;
+		143) why="stopped by a signal" ;;
+		125) why="timeout could not run the pull" ;;
 		*) why="the pull said why above" ;;
 		esac
 		echo "prelude: image pull attempt $n of 10 ended with status $status: $why" >>"$work/image-pull.log"
@@ -611,16 +611,25 @@ pull_attempts() {
 	done
 	return 1
 }
+
+# image_acceptance is the node's record of what its deployment accepts, which the pull waits for.
+image_acceptance=/var/lib/billet/node/image-acceptance.json
+
+# pull_unit_script is what the image pull's unit runs: its attempts, once the acceptance record is
+# there, each word of it quoted as it is written here.
+pull_unit_script() {
+	printf '%s\nwork=%q\nuntil [ -s %q ]; do sleep 10; done\npull_attempts\n' \
+		"$(declare -f pull_attempts)" "$work" "$image_acceptance"
+}
 case $(systemctl show -p ActiveState --value billet-pool-image-pull.service) in
 active | activating | reloading) ;;
 *)
 	room
+	# WRITTEN ONLY FOR A UNIT STARTING, never under one running, whose next attempt reads it.
+	printf '%q ' "${pull[@]}" >"$work/image-pull.cmd"
 	systemctl reset-failed billet-pool-image-pull.service >/dev/null 2>&1 || true
 	systemd-run --unit billet-pool-image-pull --no-block --property=Type=oneshot /bin/bash -c \
-		"$(declare -f pull_attempts)
-		work=$(printf '%q' "$work")
-		until [ -s /var/lib/billet/node/image-acceptance.json ]; do sleep 10; done
-		pull_attempts" >>"$work/image-unit.log" 2>&1
+		"$(pull_unit_script)" >>"$work/image-unit.log" 2>&1
 	;;
 esac
 # THE NODE'S WARNINGS AND ERRORS ON THE SERIAL CONSOLE, which EC2 keeps for a while after

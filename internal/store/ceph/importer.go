@@ -244,6 +244,12 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 		return "", err
 	}
 
+	// RECORDED BEFORE IT IS MAPPED (#1536): a later process that proves this one gone unmaps
+	// the head first, so what a killed import queued lands before anyone else writes it.
+	if err := c.recordPublishWrite(lock.cookie, image); err != nil {
+		return "", err
+	}
+
 	device, err := c.mapImage(ctx, image)
 	if err != nil {
 		return "", err

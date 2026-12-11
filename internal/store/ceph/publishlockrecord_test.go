@@ -3,6 +3,7 @@ package ceph
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,11 @@ func (r *recorded) recorder() PublishLockRecorder {
 			if r.failOn {
 				return errors.New("the record could not be written")
 			}
+
+			return nil
+		},
+		Wrote: func(cookie, image string) error {
+			r.events = append(r.events, "wrote "+cookie+" "+image)
 
 			return nil
 		},
@@ -119,7 +125,7 @@ func TestADeadPublishersLockIsRemovedByItsCookieAlone(t *testing.T) {
 	f := &importFake{lockHeld: dead}
 	c := importClient(t, f)
 
-	removed, err := c.RemoveDeadPublishLock(t.Context(), dead)
+	removed, err := c.RemoveDeadPublishLock(t.Context(), dead, nil)
 	if err != nil || !removed {
 		t.Fatalf("RemoveDeadPublishLock = %v, %v; want the dead publisher's lock removed", removed, err)
 	}
@@ -136,7 +142,7 @@ func TestADeadPublishersLockIsRemovedByItsCookieAlone(t *testing.T) {
 	live := &importFake{lockHeld: "billet-import-livehost-42-fedcba9876543210-1796000001"}
 	c = importClient(t, live)
 
-	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead); err != nil || removed {
+	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, nil); err != nil || removed {
 		t.Errorf("RemoveDeadPublishLock of a lock held under another cookie = %v, %v; want nothing removed",
 			removed, err)
 	}
@@ -149,11 +155,100 @@ func TestADeadPublishersLockIsRemovedByItsCookieAlone(t *testing.T) {
 	script := &importFake{lockHeld: "billet-build-deadhost-9"}
 	c = importClient(t, script)
 
-	if _, err := c.RemoveDeadPublishLock(t.Context(), "billet-build-deadhost-9"); err == nil {
+	if _, err := c.RemoveDeadPublishLock(t.Context(), "billet-build-deadhost-9", nil); err == nil {
 		t.Error("a cookie that is no publisher's was taken for one")
 	}
 
 	if script.ranWith("lock") {
 		t.Errorf("the cluster was asked for a cookie that is no publisher's; billet ran %v", script.calls)
+	}
+}
+
+// A DEAD PUBLISHER'S HEAD IS UNMAPPED BEFORE ITS LOCK IS REMOVED (#1536): what a killed import
+// queued in the kernel lands whenever the cluster answers, so the head it recorded writing that
+// this host still maps is unmapped first, and an unmap that does not succeed keeps the lock; a
+// mapping the record does not name, a snapshot's or another pool's, is never touched.
+func TestADeadPublishersHeadIsUnmappedBeforeItsLockIsRemoved(t *testing.T) {
+	t.Parallel()
+
+	const dead = "billet-import-deadhost-41-0123456789abcdef-1796000000"
+
+	mapped := `[{"id":"3","pool":"billet-images","name":"ubuntu-2404-x64","snap":"-","device":"/dev/rbd3"},` +
+		`{"id":"4","pool":"billet-images","name":"origin-ubuntu-2404-x64","snap":"-","device":"/dev/rbd4"},` +
+		`{"id":"5","pool":"billet-images","name":"ubuntu-2404-x64","snap":"g20261201000000","device":"/dev/rbd5"},` +
+		`{"id":"6","pool":"billet-cache","name":"ubuntu-2404-x64","snap":"-","device":"/dev/rbd6"}]`
+
+	f := &importFake{lockHeld: dead, deviceList: mapped}
+	c := importClient(t, f)
+
+	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, []string{"ubuntu-2404-x64"}); err != nil || !removed {
+		t.Fatalf("RemoveDeadPublishLock = %v, %v; want its head unmapped and its lock removed", removed, err)
+	}
+
+	unmapAt, rmAt := -1, -1
+	for i, call := range f.calls {
+		joined := strings.Join(call, " ")
+
+		switch {
+		case strings.Contains(joined, "device unmap /dev/rbd3"):
+			unmapAt = i
+		case strings.Contains(joined, " lock rm "):
+			rmAt = i
+		case strings.Contains(joined, "device unmap"):
+			t.Errorf("unmapped a mapping the record does not name: %v", call)
+		}
+	}
+
+	if unmapAt < 0 || rmAt < 0 || unmapAt > rmAt {
+		t.Errorf("unmapped at %d and removed the lock at %d; want the head unmapped first. billet ran %v",
+			unmapAt, rmAt, f.calls)
+	}
+
+	// AN UNMAP THAT FAILS KEEPS THE LOCK.
+	stuck := &importFake{lockHeld: dead, deviceList: mapped, unmapErr: errors.New("rbd: unmap failed: (5) Input/output error")}
+	c = importClient(t, stuck)
+
+	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, []string{"ubuntu-2404-x64"}); err == nil || removed {
+		t.Fatalf("RemoveDeadPublishLock over a head that would not unmap = %v, %v; want the lock kept", removed, err)
+	}
+
+	if stuck.ranWith("lock", "rm") || stuck.lockHeld != dead {
+		t.Errorf("a lock whose holder's head would not unmap was removed; billet ran %v", stuck.calls)
+	}
+}
+
+// AN IMPORT SAYS WHICH HEAD IT WRITES BEFORE IT MAPS IT (#1536), under the cookie it holds.
+func TestAnImportRecordsTheHeadItWritesBeforeItMapsIt(t *testing.T) {
+	t.Parallel()
+
+	raw, device := stageRaw(t, "a filesystem, in spirit")
+	f := &importFake{device: device}
+	c := importClient(t, f)
+
+	mappedAtWrote := true
+
+	var r recorded
+
+	rec := r.recorder()
+	inner := rec.Wrote
+	rec.Wrote = func(cookie, image string) error {
+		mappedAtWrote = f.ranWith("device", "map")
+
+		return inner(cookie, image)
+	}
+	c.RecordPublishLocks(rec)
+
+	if _, err := c.ImportGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64", "2.336.0", "", "7", importAt); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	if len(r.events) != 3 || !strings.HasPrefix(r.events[0], "record ") ||
+		r.events[1] != "wrote "+strings.TrimPrefix(r.events[0], "record ")+" ubuntu-2404-x64" ||
+		r.events[2] != "forget "+strings.TrimPrefix(r.events[0], "record ") {
+		t.Fatalf("the import recorded %q, want its lock, its head and then its release", r.events)
+	}
+
+	if mappedAtWrote {
+		t.Error("the head was mapped before the import recorded writing it")
 	}
 }

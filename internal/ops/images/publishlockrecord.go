@@ -2,110 +2,208 @@ package images
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/regularfile"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
-// A KILLED PULL'S PUBLISH LOCK (#1536). A pull killed while it imports leaves the cluster's
-// publish lock held under its cookie, and every publisher refuses for ceph.StaleLockAfter (six
-// hours). So a pull records the cookie it takes the lock under beside its staging directory,
-// and a later pull that proves that pull gone (its lock beside the directory free or removed)
-// removes the publish lock by that cookie, and only if the cluster still holds it under it.
-const pullPublishLockSuffix = ".publish-lock"
+// A KILLED PUBLISHER'S PUBLISH LOCK (#1536). A process killed while it holds the cluster's
+// publish lock leaves it held under its cookie, and every publisher then refuses for
+// ceph.StaleLockAfter (six hours). So each process that publishes records, under the node's
+// state directory (which outlives a unit's private /tmp and a sideload's staging), the cookie it
+// takes the lock under and the heads it maps for writing, beside a lock file it holds for as
+// long as it runs; a later process that proves it gone (that lock free or removed) unmaps those
+// heads and removes the publish lock by that cookie, and only if the cluster still holds it
+// under it.
+const (
+	publishLockRecordDir    = "publish-locks"
+	publishLockRecordSuffix = ".record"
 
-// maxPublishLockRecord bounds a record read: a cookie is far shorter.
-const maxPublishLockRecord = 512
+	// maxPublishLockRecord bounds a record read: a cookie and a few image names are far
+	// shorter.
+	maxPublishLockRecord = 4 << 10
+)
 
-// publishLockRemover is a store that records a pull's publish locks and removes one whose
-// pull is proved gone: the Ceph store.
-type publishLockRemover interface {
-	RecordPublishLocks(r ceph.PublishLockRecorder)
-	RemoveDeadPublishLock(ctx context.Context, cookie string) (bool, error)
+// publishLockRecord is one lock a process took, as it recorded it.
+type publishLockRecord struct {
+	Cookie string   `json:"cookie"`
+	Wrote  []string `json:"wrote,omitempty"`
 }
 
-// recordPublishLocksBeside has store record each publish lock it takes beside the pull's staging
-// directory dir, and forget it once the lock is released; a store that takes none is left alone.
-func recordPublishLocksBeside(store any, dir string) {
-	remover, ok := store.(publishLockRemover)
-	if !ok {
-		return
+// publishLockRecordsDir is where a node's publishers keep their records.
+func publishLockRecordsDir(cfg *config.Config) string {
+	return filepath.Join(cfg.Node.StateDir, publishLockRecordDir)
+}
+
+// holdPublishLockRecords has every publish lock this process takes recorded under dir, beside a
+// lock it holds until release, unless another call of this process already does. A directory
+// that cannot be made or held is said and records nothing, which is how a pull ran before.
+func holdPublishLockRecords(env cli.Env, dir string) func() {
+	if ceph.RecordingProcessPublishLocks() {
+		return func() {}
 	}
 
-	record := dir + pullPublishLockSuffix
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fmt.Fprintf(env.Stdout, "warning: the publish locks this process takes are not recorded, so one it "+
+			"leaves if it is killed holds every publisher off for %s: %v\n", ceph.StaleLockAfter, err)
 
-	remover.RecordPublishLocks(ceph.PublishLockRecorder{
-		Record: func(cookie string) error {
-			_, err := durablefile.Installer{}.Install(filepath.Dir(record), filepath.Base(record), 0o600,
-				func(w io.Writer) error {
-					_, err := io.WriteString(w, cookie)
+		return func() {}
+	}
 
-					return err
-				})
+	held, err := holdPullLock(dir)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "warning: the publish locks this process takes are not recorded, so one it "+
+			"leaves if it is killed holds every publisher off for %s: %v\n", ceph.StaleLockAfter, err)
 
-			return err
-		},
-		Forget: func(cookie string) {
-			if recorded, err := readPublishLockRecord(record); err == nil && recorded == cookie {
-				_ = os.Remove(record)
-			}
-		},
-	})
+		return func() {}
+	}
+
+	r := &recordWriter{base: strings.TrimSuffix(held.Name(), pullHeldSuffix), paths: map[string]string{},
+		records: map[string]*publishLockRecord{}}
+
+	ceph.RecordProcessPublishLocks(&ceph.PublishLockRecorder{Record: r.record, Wrote: r.wrote, Forget: r.forget})
+
+	return func() {
+		ceph.RecordProcessPublishLocks(nil)
+		_ = os.Remove(held.Name())
+		_ = held.Close()
+	}
 }
 
-// readPublishLockRecord reads a record, following no link, refusing one that is not a
-// publisher's cookie.
-func readPublishLockRecord(path string) (string, error) {
+// recordWriter writes one process's records, one file a lock.
+type recordWriter struct {
+	mu      sync.Mutex
+	base    string
+	seq     int
+	paths   map[string]string
+	records map[string]*publishLockRecord
+}
+
+func (w *recordWriter) record(cookie string) error {
+	if !ceph.IsPublishCookie(cookie) {
+		return fmt.Errorf("%q is not a publish lock's cookie", cookie)
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.seq++
+	path := w.base + "." + strconv.Itoa(w.seq) + publishLockRecordSuffix
+	rec := &publishLockRecord{Cookie: cookie}
+
+	if err := writePublishLockRecord(path, rec); err != nil {
+		return err
+	}
+
+	w.paths[cookie], w.records[cookie] = path, rec
+
+	return nil
+}
+
+func (w *recordWriter) wrote(cookie, image string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	rec, ok := w.records[cookie]
+	if !ok {
+		return errors.New("a head was written under a publish lock this process did not record")
+	}
+
+	rec.Wrote = append(rec.Wrote, image)
+
+	return writePublishLockRecord(w.paths[cookie], rec)
+}
+
+func (w *recordWriter) forget(cookie string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if path, ok := w.paths[cookie]; ok {
+		_ = os.Remove(path)
+		delete(w.paths, cookie)
+		delete(w.records, cookie)
+	}
+}
+
+func writePublishLockRecord(path string, rec *publishLockRecord) error {
+	body, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+
+	_, err = durablefile.Installer{}.Install(filepath.Dir(path), filepath.Base(path), 0o600, func(w io.Writer) error {
+		_, err := w.Write(body)
+
+		return err
+	})
+
+	return err
+}
+
+// readPublishLockRecord reads a record, following no link, refusing one whose cookie is not a
+// publisher's or that names a head no import could map.
+func readPublishLockRecord(path string) (publishLockRecord, error) {
 	f, _, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
 	if err != nil {
-		return "", err
+		return publishLockRecord{}, err
 	}
 	defer func() { _ = f.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(f, maxPublishLockRecord+1))
 	if err != nil {
-		return "", err
+		return publishLockRecord{}, err
 	}
 
-	cookie := strings.TrimSpace(string(raw))
-	if len(raw) > maxPublishLockRecord || !ceph.IsPublishCookie(cookie) {
-		return "", errors.New("not a publish lock's cookie")
+	var rec publishLockRecord
+	if len(raw) > maxPublishLockRecord || json.Unmarshal(raw, &rec) != nil || !ceph.IsPublishCookie(rec.Cookie) {
+		return publishLockRecord{}, errors.New("not a publish lock's record")
 	}
 
-	return cookie, nil
+	for _, image := range rec.Wrote {
+		if image == "" || strings.ContainsAny(image, "/@ ") {
+			return publishLockRecord{}, errors.New("a publish lock's record names no image a head could be")
+		}
+	}
+
+	return rec, nil
 }
 
-// sweepDeadPublishLocks removes, through store, the publish lock each record in staging names
-// whose pull is proved gone, and the record once the cluster holds no lock under it. A record
-// whose pull may still run, or whose lock could not be read or removed, is kept, said, and asked
-// again by the next pull.
-func sweepDeadPublishLocks(ctx context.Context, env cli.Env, staging string, store any) {
-	remover, ok := store.(publishLockRemover)
-	if !ok {
-		return
-	}
+// publishLockRemover removes a publish lock whose process is proved gone: the Ceph store.
+type publishLockRemover interface {
+	RemoveDeadPublishLock(ctx context.Context, cookie string, wrote []string) (bool, error)
+}
 
-	records, err := filepath.Glob(filepath.Join(staging, pullDirPattern+pullPublishLockSuffix))
+// sweepDeadPublishLocks removes, through store, the publish lock each record in dir names whose
+// process is proved gone, and the record once the cluster holds no lock under it. A record whose
+// process may still run, or whose heads or lock could not be proved unmapped or removed, is kept,
+// said, and asked again by the next process.
+func sweepDeadPublishLocks(ctx context.Context, env cli.Env, dir string, store publishLockRemover) {
+	records, err := filepath.Glob(filepath.Join(dir, pullDirPattern+publishLockRecordSuffix))
 	if err != nil {
 		return
 	}
 
 	for _, record := range records {
-		if !pullGone(strings.TrimSuffix(record, pullPublishLockSuffix) + pullHeldSuffix) {
+		base, _, _ := strings.Cut(filepath.Base(record), ".")
+		if !pullGone(filepath.Join(dir, base+pullHeldSuffix)) {
 			continue
 		}
 
-		cookie, err := readPublishLockRecord(record)
+		rec, err := readPublishLockRecord(record)
 		if err != nil {
 			fmt.Fprintf(env.Stdout, "warning: leaving %s, which could not be read as a publish lock's "+
 				"record: %v\n", record, err)
@@ -113,24 +211,34 @@ func sweepDeadPublishLocks(ctx context.Context, env cli.Env, staging string, sto
 			continue
 		}
 
-		removed, err := remover.RemoveDeadPublishLock(ctx, cookie)
+		removed, err := store.RemoveDeadPublishLock(ctx, rec.Cookie, rec.Wrote)
 		if err != nil {
-			fmt.Fprintf(env.Stdout, "warning: the publish lock a pull that ended without releasing it took "+
+			fmt.Fprintf(env.Stdout, "warning: the publish lock a process that ended without releasing it took "+
 				"is kept for now, and asked again by the next pull: %v\n", err)
 
 			continue
 		}
 
 		if removed {
-			fmt.Fprintf(env.Stdout, "removed the publish lock %s, which a pull that ended without "+
-				"releasing it held\n", cookie)
+			fmt.Fprintf(env.Stdout, "removed the publish lock %s, which a process that ended without "+
+				"releasing it held\n", rec.Cookie)
 		}
 
 		_ = os.Remove(record)
 	}
+
+	// A PROCESS'S LOCK, ONCE IT HAS ENDED, goes too: one held is left, and its records with it.
+	helds, err := filepath.Glob(filepath.Join(dir, pullDirPattern+pullHeldSuffix))
+	if err != nil {
+		return
+	}
+
+	for _, held := range helds {
+		removeOrphanLock(held)
+	}
 }
 
-// pullGone reports whether the pull whose lock is held is proved gone: its lock removed, or
+// pullGone reports whether the process whose lock is held is proved gone: its lock removed, or
 // free to take. A lock that cannot be opened for another reason may still be held.
 func pullGone(held string) bool {
 	f, err := os.OpenFile(held, os.O_RDWR|unix.O_NOFOLLOW, 0)
@@ -143,8 +251,8 @@ func pullGone(held string) bool {
 	}
 	defer func() { _ = f.Close() }()
 
-	// TAKEN AND GIVEN BACK AT ONCE: a free lock is a pull that ended, since a running one holds
-	// its lock for as long as it runs.
+	// TAKEN AND GIVEN BACK AT ONCE: a free lock is a process that ended, since a running one
+	// holds its lock for as long as it runs.
 	if unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		return false
 	}
