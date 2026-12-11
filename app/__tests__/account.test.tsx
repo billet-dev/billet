@@ -9,6 +9,7 @@ function session(over: Partial<Session> = {}): Session {
     issuer: "github",
     kind: "github",
     linked: false,
+    fleet: false,
     scope: { owners: ["acme"], repositories: ["globex/api"] },
     session_id: "s-1",
     subject: "octocat",

@@ -434,6 +434,11 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		apiOpts = append(apiOpts, opt)
 	}
 
+	// THE FLEET TO THE PEOPLE server.edge.fleet NAMES (#519 phase 5), and to nobody elsewhere.
+	if opt, ok := fleetOption(cfg, a); ok {
+		apiOpts = append(apiOpts, opt)
+	}
+
 	jobs := &edgeJobs{a: a, priors: newPriorsCache(a)}
 	// A RUNNING JOB'S USAGE SO FAR WHERE THE NODE WIRE IS SERVED (#1765): only the plane can ask
 	// the node measuring it. A nil plane is no reader, never a typed nil one.

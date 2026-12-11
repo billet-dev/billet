@@ -326,6 +326,12 @@ server:
   #     defaults: {contexts: 1000, concurrent_sessions: 5, sessions_per_minute: 30}
   #     ceilings: {contexts: 100000, concurrent_sessions: 1000, sessions_per_minute: 600}
   #     audit_retention: 2160h
+  #   # Who sees the deployment's fleet in the app (#519): every host, what the
+  #   # ledger charges it, and each tier's queue. viewers are GitHub's numeric user
+  #   # ids, never logins (`gh api users/<login> --jq .id`). Absent, nobody does.
+  #   # Needs github above.
+  #   fleet:
+  #     viewers: [583231]
 
   # WORKSPACES (ADR-017): long-lived VMs restored from a golden snapshot, one per
   # task, which only an explicit request suspends or destroys. Absent, this control

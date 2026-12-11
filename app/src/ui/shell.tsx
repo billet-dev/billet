@@ -36,6 +36,13 @@ export const groups: { title: string; items: Item[] }[] = [
   },
 ];
 
+// fleetGroup is the deployment's fleet, shown only to a person its session says sees it
+// (server.edge.fleet.viewers): the API refuses it to anyone else whatever the sidebar shows.
+export const fleetGroup: { title: string; items: Item[] } = {
+  title: "Fleet",
+  items: [{ href: "/fleet", label: "Capacity", current: under("/fleet") }],
+};
+
 const account: Item = { href: "/account", label: "Account", current: under("/account") };
 
 // Wordmark is billet's name beside its mark: a bar of metal seen end on and along.
@@ -74,11 +81,11 @@ function NavLink({ item, path, onNavigate }: { item: Item; path: string; onNavig
   );
 }
 
-// Nav is the sidebar's links for path, each group under its title.
-export function Nav({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
+// Nav is the sidebar's links for path, each group under its title, the fleet's only where fleet.
+export function Nav({ path, onNavigate, fleet = false }: { path: string; onNavigate?: () => void; fleet?: boolean }) {
   return (
     <View role="navigation" aria-label="billet" style={styles.nav}>
-      {groups.map((g) => (
+      {(fleet ? [...groups, fleetGroup] : groups).map((g) => (
         <View key={g.title} style={styles.group}>
           <Text style={styles.groupTitle}>{g.title}</Text>
           {g.items.map((i) => (
@@ -138,11 +145,11 @@ function Foot({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
 }
 
 // Shell is the frame around every screen, on the window's width.
-export function Shell({ path, children }: { path: string; children: ReactNode }) {
+export function Shell({ path, fleet = false, children }: { path: string; fleet?: boolean; children: ReactNode }) {
   const { width } = useWindowDimensions();
 
   return (
-    <Frame path={path} wide={width >= wideFrom}>
+    <Frame path={path} wide={width >= wideFrom} fleet={fleet}>
       {children}
     </Frame>
   );
@@ -152,7 +159,7 @@ export function Shell({ path, children }: { path: string; children: ReactNode })
 // THE SCREEN KEEPS ONE PLACE IN BOTH, by its key, so a window crossing wideFrom (a resize, a
 // zoom, a tablet turned) never mounts it again and loses what it held: a form half typed, an open
 // terminal.
-export function Frame({ path, wide, children }: { path: string; wide: boolean; children: ReactNode }) {
+export function Frame({ path, wide, fleet = false, children }: { path: string; wide: boolean; fleet?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false);
 
   // THE MENU CLOSES ON ANY MOVE, its own links', a link in a screen's or the browser's back.
@@ -163,7 +170,7 @@ export function Frame({ path, wide, children }: { path: string; wide: boolean; c
       {wide ? (
         <View key="side" style={styles.side}>
           <Wordmark />
-          <Nav path={path} />
+          <Nav path={path} fleet={fleet} />
           <Foot path={path} />
         </View>
       ) : (
@@ -182,7 +189,7 @@ export function Frame({ path, wide, children }: { path: string; wide: boolean; c
       )}
       {!wide && open ? (
         <View key="drawer" nativeID="billet-menu" style={styles.drawer}>
-          <Nav path={path} onNavigate={() => setOpen(false)} />
+          <Nav path={path} fleet={fleet} onNavigate={() => setOpen(false)} />
           <Foot path={path} onNavigate={() => setOpen(false)} />
         </View>
       ) : null}

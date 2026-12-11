@@ -2,6 +2,7 @@ package config
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -571,5 +572,78 @@ func TestApplicationsAuditRetentionIsBounded(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("audit_retention %q: err = %v; want one saying %q", written, err, want)
 		}
+	}
+}
+
+// THE FLEET IS SHOWN TO THE PEOPLE NAMED BY GITHUB'S ID, AND ONLY WITH GITHUB SIGN-IN (#519
+// phase 5): each id positive and named once, at least one, and nobody who is not named.
+func TestEdgeFleetViewersAreGitHubIDsAndNeedGitHubSignIn(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := Load(writeConfig(t, edgeYAML(goodEdge)))
+	if err != nil || cfg.Server.Edge.Fleet != nil || cfg.Server.Edge.FleetViewer(583231) {
+		t.Fatalf("an edge that names no fleet: %+v, %v", cfg.Server.Edge.Fleet, err)
+	}
+
+	cfg, err = Load(writeConfig(t, edgeYAML(goodEdge+"fleet:\n  viewers: [583231, 9919]\n")))
+	if err != nil {
+		t.Fatalf("two viewers: %v", err)
+	}
+	for id, want := range map[int64]bool{583231: true, 9919: true, 1: false, 0: false, -583231: false} {
+		if got := cfg.Server.Edge.FleetViewer(id); got != want {
+			t.Errorf("FleetViewer(%d) = %v, want %v", id, got, want)
+		}
+	}
+
+	// THE LARGEST id an int64 holds is one.
+	if cfg, err := Load(writeConfig(t, edgeYAML(goodEdge+"fleet:\n  viewers: [9223372036854775807]\n"))); err != nil ||
+		!cfg.Server.Edge.FleetViewer(9223372036854775807) {
+		t.Errorf("the largest id: %v", err)
+	}
+
+	many := "fleet:\n  viewers: ["
+	for i := 1; i <= MaxFleetViewers+1; i++ {
+		if i > 1 {
+			many += ", "
+		}
+		many += strconv.Itoa(i)
+	}
+	many += "]\n"
+
+	for _, tc := range []struct{ name, block, want string }{
+		{"past the bound", many, "names 1001 people; at most 1000"},
+		{"nobody", "fleet:\n  viewers: []\n", "names nobody"},
+		{"no list", "fleet: {}\n", "names nobody"},
+		{"zero", "fleet:\n  viewers: [0]\n", "\"0\" is not a GitHub user id"},
+		{"negative", "fleet:\n  viewers: [-4]\n", "\"-4\" is not a GitHub user id"},
+		{"twice", "fleet:\n  viewers: [7, 7]\n", "names 7 twice"},
+		{"a login", "fleet:\n  viewers: [octocat]\n", "\"octocat\" is not a GitHub user id"},
+		// EACH OF THESE WOULD NAME ANOTHER PERSON IF IT WERE READ AS A NUMBER: the decoder truncates
+		// a fraction and reads a leading zero as octal.
+		{"a fraction", "fleet:\n  viewers: [583231.9]\n", "\"583231.9\" is not a GitHub user id"},
+		{"a leading zero", "fleet:\n  viewers: [010]\n", "\"010\" is not a GitHub user id"},
+		{"hexadecimal", "fleet:\n  viewers: [0x10]\n", "\"0x10\" is not a GitHub user id"},
+		{"quoted", "fleet:\n  viewers: [\"583231\"]\n", "\"583231\" is not a GitHub user id"},
+		{"a plus sign", "fleet:\n  viewers: [+583231]\n", "\"+583231\" is not a GitHub user id"},
+		{"null", "fleet:\n  viewers: [null]\n", "is not a GitHub user id"},
+		{"null among ids", "fleet:\n  viewers: [583231, null]\n", "\"null\" is not a GitHub user id"},
+		{"not a list", "fleet:\n  viewers: 583231\n", "a list of GitHub user ids is written"},
+		{"past int64", "fleet:\n  viewers: [9999999999999999999]\n", "past the largest GitHub user id"},
+		{"too long", "fleet:\n  viewers: [99999999999999999999]\n", "is not a GitHub user id"},
+	} {
+		_, err := Load(writeConfig(t, edgeYAML(goodEdge+tc.block)))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v; want one saying %q", tc.name, err, tc.want)
+		}
+	}
+
+	signIn := "github:\n  client_id: Iv23liExample\n  client_secret_file: /etc/billet/signin-client-secret\n"
+	issuerOnly := strings.Replace(goodEdge, signIn, "", 1)
+	if issuerOnly == goodEdge {
+		t.Fatal("the good block has changed, so this edit tests nothing")
+	}
+	if _, err := Load(writeConfig(t, edgeYAML(issuerOnly+"fleet:\n  viewers: [7]\n"))); err == nil ||
+		!strings.Contains(err.Error(), "server.edge.fleet needs server.edge.github") {
+		t.Errorf("a fleet without GitHub sign-in: %v", err)
 	}
 }
