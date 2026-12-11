@@ -441,8 +441,10 @@ type fakeDisk struct {
 	// none, which is the ordinary case for an image built by hand.
 	kernel    string
 	kernelErr error
-	// kernelAsked is every generation whose kernel was looked up.
+	// kernelAsked is every generation whose kernel was looked up, and kernels the kernel each
+	// image@generation records where it records one of its own, before kernel (#1501).
 	kernelAsked []string
+	kernels     map[string]string
 
 	// cloneGone makes the next N clones fail as though the generation had been
 	// removed, which is the race the launch re-resolves around.
@@ -1068,6 +1070,10 @@ func (d *fakeDisk) KernelFor(_ context.Context, image, generation string) (strin
 
 	if d.kernelErr != nil {
 		return "", false, d.kernelErr
+	}
+
+	if k, ok := d.kernels[image+"@"+generation]; ok {
+		return k, true, nil
 	}
 
 	if d.kernel == "" {

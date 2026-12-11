@@ -1379,7 +1379,19 @@ func (p *Provider) start(
 			return record(first)
 		}
 
+		resolvedFor := spec.Image
+
 		device, err = p.cloneResolved(ctx, disk, requested, &spec, record, unrecord)
+
+		// THE KERNEL OF THE GENERATION CLONED, NOT THE ONE FIRST RESOLVED (#1501): an alias whose
+		// generation was removed before its clone takes the next, which may have been verified
+		// against another kernel, and booting the first's would be a pairing nothing verified.
+		// One that cannot be resolved fails the launch with the clone, unwound below.
+		if err == nil && spec.Image != resolvedFor {
+			if kernel, err = p.kernelForOn(ctx, disk, spec.Image); err != nil {
+				err = fmt.Errorf("resolve the kernel of %s, the generation its alias took next: %w", spec.Image, err)
+			}
+		}
 	}
 
 	if err != nil {
