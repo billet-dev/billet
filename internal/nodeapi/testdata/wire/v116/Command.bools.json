@@ -159,6 +159,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -176,7 +179,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -541,6 +543,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -558,7 +563,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -924,6 +928,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -941,7 +948,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -1306,6 +1312,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -1323,7 +1332,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -1688,6 +1696,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -1705,7 +1716,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -2070,6 +2080,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -2087,7 +2100,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -2452,6 +2464,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -2469,7 +2484,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -2835,6 +2849,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -2852,7 +2869,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -3217,6 +3233,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -3234,7 +3253,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -3599,6 +3617,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -3616,7 +3637,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -3981,6 +4001,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -3998,7 +4021,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -4363,6 +4385,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -4380,7 +4405,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -4745,6 +4769,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -4762,7 +4789,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -5128,6 +5154,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -5145,7 +5174,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -5511,6 +5539,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -5528,7 +5559,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -5894,6 +5924,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -5911,7 +5944,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -6276,6 +6308,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -6293,7 +6328,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -6659,6 +6693,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -6676,7 +6713,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -7041,6 +7077,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -7058,7 +7097,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -7424,6 +7462,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -7441,7 +7482,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -7807,6 +7847,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -7824,7 +7867,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -8190,6 +8232,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -8207,7 +8252,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -8573,6 +8617,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -8590,7 +8637,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -8956,6 +9002,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -8973,7 +9022,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -9339,6 +9387,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -9356,7 +9407,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",
@@ -9722,6 +9772,9 @@
       ],
       "max_bytes": 1378189617
     },
+    "usage_read": {
+      "lease": "Command.usage_read.lease"
+    },
     "attach": {
       "lease": "Command.attach.lease",
       "stream": "Command.attach.stream",
@@ -9739,7 +9792,6 @@
       "image": "Command.workspace.image",
       "vcpu": 1961472263,
       "memory": 354658087,
-      "disk": 2085621086,
       "snapshot": "Command.workspace.snapshot",
       "golden": {
         "deployment": "Command.workspace.golden.deployment",

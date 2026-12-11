@@ -20,8 +20,6 @@ WorkspaceCommand.vcpu tag omitempty
 WorkspaceCommand.vcpu int
 WorkspaceCommand.memory tag omitempty
 WorkspaceCommand.memory int64
-WorkspaceCommand.disk tag omitempty
-WorkspaceCommand.disk int64
 WorkspaceCommand.snapshot tag omitempty
 WorkspaceCommand.snapshot string
 WorkspaceCommand.golden tag omitempty

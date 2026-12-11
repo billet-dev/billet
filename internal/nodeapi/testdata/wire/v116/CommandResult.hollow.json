@@ -5,6 +5,9 @@
   "log": {
     "held": false
   },
+  "usage": {
+    "measuring": false
+  },
   "workspace": {
     "hold": {
       "state": ""

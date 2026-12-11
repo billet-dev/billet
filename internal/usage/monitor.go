@@ -991,6 +991,25 @@ func (m *Monitor) Final(key string) (Summary, bool) {
 	return m.summaryOf(j, m.opts.Now()), true
 }
 
+// Live is what is known of a job so far, for a reader while it runs (#1765): the
+// points the sampler kept and what it could measure, read under the lock and
+// copied, with nothing read from the job and nothing kept changed. False for a
+// job it is not measuring, or has not yet sampled.
+func (m *Monitor) Live(key string) (Summary, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j, ok := m.jobs[key]
+	if !ok || j.pending && !j.carried || len(j.points) == 0 {
+		return Summary{}, false
+	}
+	sum := m.summaryOf(j, m.opts.Now())
+	// summaryOf ends the series with a point at now for a Final; a live read was
+	// taken by no sample, so it ends at the last point kept.
+	sum.Points = sum.Points[:len(sum.Points)-1]
+
+	return sum, true
+}
+
 func (m *Monitor) final(key string) (Summary, bool) {
 	m.mu.Lock()
 	j, ok := m.jobs[key]
@@ -1051,7 +1070,9 @@ func (m *Monitor) summaryOf(j *job, now time.Time) Summary {
 	if m.shares() && !j.byProcess {
 		unseen = GapFinalEnergy
 	}
-	points := append(append([]Point(nil), j.points...), j.nextPoint(now, unseen, m.opts.Interval))
+	points := make([]Point, len(j.points), len(j.points)+1)
+	copy(points, j.points)
+	points = append(points, j.nextPoint(now, unseen, m.opts.Interval))
 	sum := Summary{
 		First: j.first, Samples: j.samples, Interval: m.opts.Interval, Window: now.Sub(j.first),
 		Latest: j.latest, MemoryPeak: j.peakMemory,

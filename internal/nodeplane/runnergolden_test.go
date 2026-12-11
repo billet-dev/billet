@@ -246,12 +246,12 @@ func TestARunnerGoldenOfATierNamingADiskIsNamedOnlyToAHostThatRestoresIt(t *test
 	sized := forkingTier()
 	sized.Disk = 80 * config.GiB
 
-	if cmd := launchedCommand(t, sized, config.ProviderFirecracker, 115, WithRunnerGoldens(reader)); cmd.Golden != nil {
-		t.Errorf("a host at wire 115 was named %+v for a tier naming a disk", cmd.Golden)
+	if cmd := launchedCommand(t, sized, config.ProviderFirecracker, 116, WithRunnerGoldens(reader)); cmd.Golden != nil {
+		t.Errorf("a host at wire 116 was named %+v for a tier naming a disk", cmd.Golden)
 	}
 
-	if cmd := launchedCommand(t, sized, config.ProviderFirecracker, 116, WithRunnerGoldens(reader)); cmd.Golden == nil {
-		t.Error("a host at wire 116 was named no golden for a tier naming a disk")
+	if cmd := launchedCommand(t, sized, config.ProviderFirecracker, 117, WithRunnerGoldens(reader)); cmd.Golden == nil {
+		t.Error("a host at wire 117 was named no golden for a tier naming a disk")
 	}
 
 	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114,

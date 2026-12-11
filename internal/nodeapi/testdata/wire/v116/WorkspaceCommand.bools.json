@@ -11,7 +11,6 @@
     "image": "WorkspaceCommand.image",
     "vcpu": 612099140,
     "memory": 1424594549,
-    "disk": 1735520788,
     "snapshot": "WorkspaceCommand.snapshot",
     "golden": {
       "deployment": "WorkspaceCommand.golden.deployment",
@@ -229,7 +228,6 @@
     "image": "WorkspaceCommand.image",
     "vcpu": 612099140,
     "memory": 1424594549,
-    "disk": 1735520788,
     "snapshot": "WorkspaceCommand.snapshot",
     "golden": {
       "deployment": "WorkspaceCommand.golden.deployment",
@@ -447,7 +445,6 @@
     "image": "WorkspaceCommand.image",
     "vcpu": 612099140,
     "memory": 1424594549,
-    "disk": 1735520788,
     "snapshot": "WorkspaceCommand.snapshot",
     "golden": {
       "deployment": "WorkspaceCommand.golden.deployment",
@@ -665,7 +662,6 @@
     "image": "WorkspaceCommand.image",
     "vcpu": 612099140,
     "memory": 1424594549,
-    "disk": 1735520788,
     "snapshot": "WorkspaceCommand.snapshot",
     "golden": {
       "deployment": "WorkspaceCommand.golden.deployment",
@@ -883,7 +879,6 @@
     "image": "WorkspaceCommand.image",
     "vcpu": 612099140,
     "memory": 1424594549,
-    "disk": 1735520788,
     "snapshot": "WorkspaceCommand.snapshot",
     "golden": {
       "deployment": "WorkspaceCommand.golden.deployment",
@@ -1101,7 +1096,6 @@
     "image": "WorkspaceCommand.image",
     "vcpu": 612099140,
     "memory": 1424594549,
-    "disk": 1735520788,
     "snapshot": "WorkspaceCommand.snapshot",
     "golden": {
       "deployment": "WorkspaceCommand.golden.deployment",
@@ -1319,7 +1313,6 @@
     "image": "WorkspaceCommand.image",
     "vcpu": 612099140,
     "memory": 1424594549,
-    "disk": 1735520788,
     "snapshot": "WorkspaceCommand.snapshot",
     "golden": {
       "deployment": "WorkspaceCommand.golden.deployment",
@@ -1537,7 +1530,6 @@
     "image": "WorkspaceCommand.image",
     "vcpu": 612099140,
     "memory": 1424594549,
-    "disk": 1735520788,
     "snapshot": "WorkspaceCommand.snapshot",
     "golden": {
       "deployment": "WorkspaceCommand.golden.deployment",

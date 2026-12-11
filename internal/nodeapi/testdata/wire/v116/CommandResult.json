@@ -25,6 +25,15 @@
       }
     ]
   },
+  "usage": {
+    "measuring": true,
+    "interval_ms": 735100860,
+    "samples": 1202958053,
+    "unmeasured": [
+      "CommandResult.usage.unmeasured[0]"
+    ],
+    "series": "Q29tbWFuZFJlc3VsdC51c2FnZS5zZXJpZXM="
+  },
   "workspace": {
     "hold": {
       "state": "CommandResult.workspace.hold.state",

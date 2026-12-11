@@ -32,6 +32,18 @@ CommandResult.log.lines[].line int64
 CommandResult.log.lines[].at_ms tag omitempty
 CommandResult.log.lines[].at_ms int64
 CommandResult.log.lines[].text string
+CommandResult.usage tag omitempty
+CommandResult.usage pointer
+CommandResult.usage.measuring bool
+CommandResult.usage.interval_ms tag omitempty
+CommandResult.usage.interval_ms int64
+CommandResult.usage.samples tag omitempty
+CommandResult.usage.samples int64
+CommandResult.usage.unmeasured tag omitempty
+CommandResult.usage.unmeasured slice
+CommandResult.usage.unmeasured[] string
+CommandResult.usage.series tag omitempty
+CommandResult.usage.series bytes
 CommandResult.workspace tag omitempty
 CommandResult.workspace pointer
 CommandResult.workspace.hold tag omitempty

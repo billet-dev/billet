@@ -177,6 +177,9 @@ Command.log_read.ranges slice
 Command.log_read.ranges[].first int64
 Command.log_read.ranges[].last int64
 Command.log_read.max_bytes int
+Command.usage_read tag omitempty
+Command.usage_read pointer
+Command.usage_read.lease string
 Command.attach tag omitempty
 Command.attach pointer
 Command.attach.lease string
@@ -206,8 +209,6 @@ Command.workspace.vcpu tag omitempty
 Command.workspace.vcpu int
 Command.workspace.memory tag omitempty
 Command.workspace.memory int64
-Command.workspace.disk tag omitempty
-Command.workspace.disk int64
 Command.workspace.snapshot tag omitempty
 Command.workspace.snapshot string
 Command.workspace.golden tag omitempty
