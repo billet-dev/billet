@@ -186,7 +186,8 @@ type Plane struct {
 
 	// runnerGolden is the runner golden a launch of a tier that starts from a snapshot names (#939),
 	// none booting its runner cold.
-	runnerGolden func(ctx context.Context, t config.Tier, node string) (*nodeapi.RunnerGolden, error)
+	runnerGolden func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
+		*nodeapi.RunnerGolden, error)
 	// homes is the deployment's credential homes backend (WithHomes), "" for none.
 	homes string
 	// requireOwnAddress holds a workspace's start, a browser session's and a golden build's to a
@@ -1064,8 +1065,8 @@ func WithImageAcceptance(accepted []config.ImageComponent) Option {
 // WithRunnerGoldens gives the plane what a launch of a tier that starts from a snapshot names as
 // its runner's golden on a host (#939, workspacectl.RunnerGoldenFor); without it every runner boots
 // cold.
-func WithRunnerGoldens(golden func(ctx context.Context, t config.Tier, node string) (*nodeapi.RunnerGolden,
-	error),
+func WithRunnerGoldens(golden func(ctx context.Context, t config.Tier, node string, vcpu int,
+	memory config.ByteSize) (*nodeapi.RunnerGolden, error),
 ) Option {
 	return func(p *Plane) { p.runnerGolden = golden }
 }

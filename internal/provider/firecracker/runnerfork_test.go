@@ -2071,3 +2071,44 @@ func TestARunnersForkBesideAVsockListenerIsNeverReleased(t *testing.T) {
 		t.Errorf("Restore = %v, want it said never released, its fork gone", err)
 	}
 }
+
+// A RUNNER'S FORK OF A GOLDEN THIS HOST CANNOT RESTORE IS REFUSED NEVER RELEASED (#939), so its job
+// boots cold: a golden removed after its launch named it, or one that is not the golden its evidence
+// names, makes nothing, and says which.
+func TestARunnersForkOfAGoldenItCannotRestoreIsNeverReleased(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		snapshot string
+		evidence func(provider.SnapshotEvidence) provider.SnapshotEvidence
+		is       error
+	}{
+		"absent": {
+			snapshot: "gold-2",
+			evidence: func(e provider.SnapshotEvidence) provider.SnapshotEvidence { return e },
+			is:       provider.ErrGoldenAbsent,
+		},
+		"not the golden its evidence names": {
+			snapshot: "gold-1",
+			evidence: func(e provider.SnapshotEvidence) provider.SnapshotEvidence {
+				e.Fingerprint = "sha256:another"
+
+				return e
+			},
+			is: provider.ErrGoldenNotExpected,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _, _ := workspaceHarness(t)
+			want := publishRunnerGolden(t, h)
+			h.p.guestService = echoService(t)
+
+			_, err := h.p.Restore(t.Context(), aRunnerForkSpec(t, h.p.guestService), tc.snapshot, tc.evidence(want))
+			if !errors.Is(err, provider.ErrNeverReleased) || !errors.Is(err, tc.is) {
+				t.Fatalf("Restore = %v, want never released and %v", err, tc.is)
+			}
+		})
+	}
+}

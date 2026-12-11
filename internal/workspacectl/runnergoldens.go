@@ -354,16 +354,23 @@ func runnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
 }
 
 // RunnerGoldenFor is what a launch of a tier's runner on a host names as its golden (#939): the newest
-// published runner golden of the tier's own, where the ledger records the host holding a present copy
-// of it. None, for a tier that starts cold or where the host holds no copy, boots the runner cold; a
-// read that failed is returned, and its launch boots cold too, since a cold start is always safe.
-func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier, node string) (
-	*nodeapi.RunnerGolden, error,
-) {
-	return func(ctx context.Context, t config.Tier, node string) (*nodeapi.RunnerGolden, error) {
+// published runner golden of the tier's own, of the shape the launch's lease escrowed (the shape its
+// node starts, which a tier edited since may not be), where the ledger records the host holding a
+// present copy of it. None, for a tier that starts cold or where the host holds no copy, boots the
+// runner cold; a read that failed is returned, and its launch boots cold too, since a cold start is
+// always safe.
+func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier, node string, vcpu int,
+	memory config.ByteSize) (*nodeapi.RunnerGolden, error) {
+	return func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
+		*nodeapi.RunnerGolden, error,
+	) {
 		if !t.Forks() {
 			return nil, nil
 		}
+
+		// THE LEASE'S SHAPE, which the node restores the golden at and the golden must have been
+		// captured at.
+		t.VCPU, t.Memory = vcpu, memory
 
 		published, err := a.PublishedGoldens(ctx)
 		if err != nil {

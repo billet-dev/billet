@@ -181,7 +181,7 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	var golden *nodeapi.RunnerGolden
 	if r.plane.runnerGolden != nil && tier.Forks() && selectedProvider == config.ProviderFirecracker &&
 		wire >= nodeapi.VersionRunnerGolden {
-		golden, err = r.plane.runnerGolden(ctx, tier, n.name)
+		golden, err = r.plane.runnerGolden(ctx, tier, n.name, lease.RequestedVCPU, lease.RequestedMemory)
 		if err != nil {
 			r.plane.log.Warn("could not read which runner golden a launch restores, so its runner boots cold",
 				"tier", tier.Label, "node", n.name, "lease", lease.ID, "error", err)

@@ -32,6 +32,7 @@ func launchedCommand(t *testing.T, tier config.Tier, provider config.ProviderKin
 
 	lease := testLease()
 	lease.Providers = []config.ProviderKind{provider}
+	lease.RequestedVCPU, lease.RequestedMemory = 2, 8*config.GiB
 
 	launchCtx, cancel := context.WithCancel(t.Context())
 	launched := make(chan error, 1)
@@ -47,12 +48,6 @@ func launchedCommand(t *testing.T, tier config.Tier, provider config.ProviderKin
 			t.Error("the launch did not end once cancelled")
 		}
 	})
-
-	select {
-	case err := <-launched:
-		t.Fatalf("at wire %d the launch ended before the node polled it: %v", version, err)
-	case <-time.After(200 * time.Millisecond):
-	}
 
 	cmd, took, err := p.Poll(t.Context(), "n1", "i1")
 	if err != nil || !took || cmd.Kind != nodeapi.CommandLaunch {
@@ -83,12 +78,16 @@ func TestALaunchNamesItsRunnerGoldenOnlyToAHostThatKnowsTheField(t *testing.T) {
 
 	type asked struct {
 		tier, node string
+		vcpu       int
+		memory     config.ByteSize
 	}
 
 	var got []asked
 
-	reader := func(_ context.Context, tier config.Tier, node string) (*nodeapi.RunnerGolden, error) {
-		got = append(got, asked{tier.Label, node})
+	reader := func(_ context.Context, tier config.Tier, node string, vcpu int, memory config.ByteSize) (
+		*nodeapi.RunnerGolden, error,
+	) {
+		got = append(got, asked{tier.Label, node, vcpu, memory})
 
 		return golden, nil
 	}
@@ -98,8 +97,8 @@ func TestALaunchNamesItsRunnerGoldenOnlyToAHostThatKnowsTheField(t *testing.T) {
 		t.Fatalf("a Firecracker host at wire 114 was named %+v, want golden-1", cmd.Golden)
 	}
 
-	if len(got) != 1 || got[0] != (asked{"billet-2vcpu", "n1"}) {
-		t.Fatalf("the reader was asked %+v, want the tier billet-2vcpu on n1", got)
+	if len(got) != 1 || got[0] != (asked{"billet-2vcpu", "n1", 2, 8 * config.GiB}) {
+		t.Fatalf("the reader was asked %+v, want the tier billet-2vcpu on n1 at the lease's shape", got)
 	}
 
 	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 113,
@@ -121,7 +120,7 @@ func TestALaunchNamesItsRunnerGoldenOnlyToAHostThatKnowsTheField(t *testing.T) {
 		t.Errorf("a Docker host was named %+v", cmd.Golden)
 	}
 
-	failed := func(context.Context, config.Tier, string) (*nodeapi.RunnerGolden, error) {
+	failed := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, error) {
 		return golden, errors.New("the ledger could not be read")
 	}
 

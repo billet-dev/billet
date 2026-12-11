@@ -610,7 +610,7 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 	named := func(tier config.Tier, node string) *nodeapi.RunnerGolden {
 		t.Helper()
 
-		g, err := golden(t.Context(), tier, node)
+		g, err := golden(t.Context(), tier, node, tier.VCPU, tier.Memory)
 		if err != nil {
 			t.Fatalf("RunnerGoldenFor(%s, %s): %v", tier.Label, node, err)
 		}
@@ -661,10 +661,17 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 		t.Fatalf("a tier that starts cold was named %+v", g)
 	}
 
-	bigger := tier
-	bigger.VCPU = 4
+	// THE LEASE'S SHAPE DECIDES, never the tier's as edited since: a lease escrowed at another shape is
+	// named none, and one escrowed at the golden's is named it whatever the tier says now.
+	if g, err := golden(t.Context(), tier, netHost, 4, tier.Memory); err != nil || g != nil {
+		t.Fatalf("a lease of another shape was named %+v (%v)", g, err)
+	}
 
-	if g := named(bigger, netHost); g != nil {
-		t.Fatalf("a tier whose shape changed was named the old shape's golden %+v", g)
+	edited := tier
+	edited.VCPU = 4
+
+	if g, err := golden(t.Context(), edited, netHost, 2, tier.Memory); err != nil || g == nil ||
+		g.ID != small[0].ID {
+		t.Fatalf("a lease escrowed at the golden's shape, of a tier edited since, was named %+v (%v)", g, err)
 	}
 }
