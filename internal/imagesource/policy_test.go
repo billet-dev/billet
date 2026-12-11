@@ -69,7 +69,7 @@ func TestPolicyForTheDefaultSourceRequiresBilletsOwnIdentity(t *testing.T) {
 	// carried, taken from the certificate of the first published release, is
 	// billet's previous signer, paired with its own repository.
 	if len(p.Also) != 1 || !regexp.MustCompile(p.Also[0].Identity).MatchString(
-		"https://github.com/billet-dev/billet/.github/workflows/guest-image.yml@refs/heads/main") ||
+		"https://github.com/junioryono/billet/.github/workflows/guest-image.yml@refs/heads/main") ||
 		p.Also[0].SourceRepositoryURI != "https://github.com/"+PreviousRepo {
 		t.Errorf("the default policy does not keep the previous home's signer: %+v", p.Also)
 	}

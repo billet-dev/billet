@@ -465,8 +465,8 @@ func TestTheBashHookRefusesTheFullGatesAndLetsTargetedChecksThrough(t *testing.T
 	t.Parallel()
 
 	root := claudeHookRepo(t, bothRefs)
-	hookWrite(t, root, "go.mod", "module github.com/billet-dev/billet\n\ngo 1.26\n")
-	hookWrite(t, root, "tools/lint/go.mod", "module github.com/billet-dev/billet/tools/lint\n\ngo 1.26\n")
+	hookWrite(t, root, "go.mod", "module github.com/junioryono/billet\n\ngo 1.26\n")
+	hookWrite(t, root, "tools/lint/go.mod", "module github.com/junioryono/billet/tools/lint\n\ngo 1.26\n")
 	// A REAL GATE SCRIPT AND A SYMLINK TO ITS DIRECTORY, so a path through the
 	// link is judged by the file it resolves to.
 	hookWrite(t, root, "scripts/gates/test.sh", "#!/bin/sh\n")
@@ -613,7 +613,7 @@ func TestTheBashHookRefusesTheFullGatesAndLetsTargetedChecksThrough(t *testing.T
 		{"go test -count=1 -race ./...", tree},
 		{"GOMAXPROCS=4 go test -p 2 ./...", tree},
 		{"go test all", tree},
-		{"go test github.com/billet-dev/billet/...", tree},
+		{"go test github.com/junioryono/billet/...", tree},
 		{"cd tools/lint && cd ../.. && go test ./...", tree},
 		{"go -C . test ./...", tree},
 		{"go test -race ./internal/alloc ./internal/state", race},

@@ -90,17 +90,17 @@ func TestTheReleasePolicyAcceptsThePreviousHomesReleaseWorkflow(t *testing.T) {
 
 	previous := regexp.MustCompile(policy.Also[0].Identity)
 	for _, san := range []string{
-		"https://github.com/billet-dev/billet/.github/workflows/release.yml@refs/heads/main",
-		"https://github.com/billet-dev/billet/.github/workflows/release.yml@refs/tags/v0.51.0",
+		"https://github.com/junioryono/billet/.github/workflows/release.yml@refs/heads/main",
+		"https://github.com/junioryono/billet/.github/workflows/release.yml@refs/tags/v0.51.0",
 	} {
 		if !previous.MatchString(san) {
 			t.Errorf("the previous home's identity refuses %q", san)
 		}
 	}
 	for _, san := range []string{
-		"https://github.com/billet-dev/billet/.github/workflows/release.yml@refs/pull/12/head",
-		"https://github.com/billet-dev/billet/.github/workflows/ci.yml@refs/heads/main",
-		"https://github.com/billet-dev/billet-evil/.github/workflows/release.yml@refs/heads/main",
+		"https://github.com/junioryono/billet/.github/workflows/release.yml@refs/pull/12/head",
+		"https://github.com/junioryono/billet/.github/workflows/ci.yml@refs/heads/main",
+		"https://github.com/junioryono/billet-evil/.github/workflows/release.yml@refs/heads/main",
 		"https://github.com/billet-dev/billet/.github/workflows/release.yml@refs/heads/main",
 	} {
 		if previous.MatchString(san) {
