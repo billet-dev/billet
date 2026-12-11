@@ -677,7 +677,7 @@ func TestJobsStatsThroughTheCommand(t *testing.T) {
 		{[]string{"--by", "owner"}, `--by takes one of repository, workflow, job, tier, node, not "owner"`},
 		{[]string{"--repo", "api"}, `--repo takes owner/name, not "api"`},
 		{[]string{"--json", "--html"}, "--json and --html each print the whole report"},
-		{[]string{"--since", "0d"}, `"0d" is not between 1d and`},
+		{[]string{"--since", "0d"}, `"0d" is not a positive span a duration can hold`},
 	} {
 		err := Jobs(t.Context(), processEnv(), append([]string{"stats", "--config", cfg}, tc.args...))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

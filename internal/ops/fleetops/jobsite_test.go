@@ -719,7 +719,7 @@ func TestJobsSiteThroughTheCommand(t *testing.T) {
 		{[]string{"--out", full}, "is not empty; give a new or empty directory"},
 		{[]string{"--out", file}, "exists and is not a directory"},
 		{[]string{"--out", filepath.Join(dir, "x"), "--repo", "api"}, `--repo takes owner/name, not "api"`},
-		{[]string{"--out", filepath.Join(dir, "x"), "--since", "0d"}, `"0d" is not between 1d and`},
+		{[]string{"--out", filepath.Join(dir, "x"), "--since", "0d"}, `"0d" is not a positive span a duration can hold`},
 		{[]string{"--out", filepath.Join(dir, "x"), "--lease", "../x"}, `"../x" is not a lease id`},
 		{append([]string{"--out", filepath.Join(dir, "x")}, many...), "--lease names 501 jobs, and a site lists at most 500"},
 	} {
