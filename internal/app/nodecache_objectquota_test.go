@@ -255,7 +255,7 @@ func TestTheEvictionPassHoldsAnObjectStoresQuotas(t *testing.T) {
 	}}
 
 	evictPass(t.Context(), store, func(context.Context) error { return nil }, make(chan struct{}), quotaNamespace,
-		slog.New(slog.DiscardHandler))
+		nil, slog.New(slog.DiscardHandler))
 
 	if want := []string{"drop", "evict"}; !slices.Equal(store.calls, want) {
 		t.Fatalf("the pass ran %v; want %v", store.calls, want)

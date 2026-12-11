@@ -199,13 +199,19 @@ func policyDialer(b policyBounds) *net.Dialer {
 }
 
 // exchange sends one request under the per-request bound and returns the
-// status, the headers and the whole body. A transport failure comes back as the
+// status, the headers and the whole body, read up to limit bytes when one is given
+// and maxPolicyResponse otherwise. A transport failure comes back as the
 // client's *url.Error, with no status, and a body not read whole as errNoAnswer,
 // both undecided; the status and headers of an answer whose body broke off are
 // still returned, because they state the budget the request drew on.
-func (c *runnerGroupPolicyClient) exchange(ctx context.Context, method, endpoint, bearer string,
+func (c *runnerGroupPolicyClient) exchange(ctx context.Context, method, endpoint, bearer string, limit ...int,
 ) (int, http.Header, []byte, error) {
-	return exchange(ctx, c.client, c.request, method, endpoint, bearer, nil)
+	bound := maxPolicyResponse
+	if len(limit) > 0 {
+		bound = limit[0]
+	}
+
+	return exchangeBounded(ctx, c.client, c.request, method, endpoint, bearer, nil, "", nil, bound)
 }
 
 // exchange is one request on client under request's bound, with a JSON body when
@@ -292,7 +298,13 @@ func exchangeBounded(ctx context.Context, client *http.Client, request time.Dura
 // 200 with GitHub's own error.
 func (c *runnerGroupPolicyClient) get(ctx context.Context, token, endpoint, operation string,
 ) ([]byte, error) {
-	status, header, body, err := c.exchange(withRESTOperation(ctx, operation), http.MethodGet, endpoint, token)
+	return c.getLimited(ctx, token, endpoint, operation, maxPolicyResponse)
+}
+
+// getLimited is get reading a body of up to limit bytes, past which it is no answer.
+func (c *runnerGroupPolicyClient) getLimited(ctx context.Context, token, endpoint, operation string, limit int,
+) ([]byte, error) {
+	status, header, body, err := c.exchange(withRESTOperation(ctx, operation), http.MethodGet, endpoint, token, limit)
 	if !errors.Is(err, errNotSent) {
 		c.rest.answered(operation, status, header, time.Now())
 	}

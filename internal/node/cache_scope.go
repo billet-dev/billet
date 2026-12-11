@@ -132,6 +132,33 @@ func CacheKeyIsRef(namespace, key string) bool {
 	return len(parts) == 6 && (parts[4] == string(stickyRefKind) || parts[4] == string(goRefKind))
 }
 
+// CacheKeyPullRequest is the scope a pull request's ref-scoped key under namespace is in (the
+// prefix RefQuotaScope makes) and the digest of the ref it was published under, which
+// PullRequestDigest makes of a pull request's number (#1733); false for any other key.
+func CacheKeyPullRequest(namespace, key string) (string, string, bool) {
+	if !CacheKeyIsRef(namespace, key) {
+		return "", "", false
+	}
+
+	// TRUST, OWNER, REPOSITORY, ARCHITECTURE, KIND, AND THE DIGEST FIRST IN WHAT FOLLOWS.
+	parts := strings.SplitN(strings.TrimPrefix(key, namespace+scopedNamespaceSuffix+"/"), "/", 6)
+	digest, _, _ := strings.Cut(parts[5], "/")
+
+	if len(digest) != sha256.Size*2 || strings.Trim(digest, "0123456789abcdef") != "" {
+		return "", "", false
+	}
+
+	return RefQuotaScope(namespace, parts[0], parts[1], parts[2]), digest, true
+}
+
+// PullRequestDigest is the digest a pull request's ref-scoped keys carry: its merge ref's, the
+// one ref such a cache publishes under (#1720).
+func PullRequestDigest(number int64) string {
+	digest := sha256.Sum256([]byte("refs/pull/" + strconv.FormatInt(number, 10) + "/merge"))
+
+	return hex.EncodeToString(digest[:])
+}
+
 // defaultBranchScope reports whether a cache configuration scopes its caches by
 // the job's proven ref rather than a static workflow.
 func defaultBranchScope(spec *config.CacheSpec) bool {
