@@ -64,6 +64,14 @@ Between 08:30 and 09:00 UTC every CI job that reached the internet beyond GitHub
   - The loss rule left could-not-tell in 58 reports, each of them from the busy hours of 12-10, and said `line` in each; it said could-not-tell in the other 649.
   - With the line at both ceilings at every percentile, the ceilings and not the line are what hold the node back; raising them is for the site's owner to measure first.
 
+- **The line measured, and the ceilings raised in two steps (2026-12-11).** At the owner's request, the line was measured from 20:09 to 20:12 UTC from a machine on the same site, on Wi-Fi, with the same public address as the node. It was not measured from the node, whose own shaping holds it at its ceilings, and turning the shaper off would leave its CI traffic unshaped:
+  - Down: 398.7 Mbit/s over 25 seconds, as six parallel downloads from archive.ubuntu.com. Three gave 254.6, so the test and not the line set that figure.
+  - Up: 374.1 and 375.0 Mbit/s, over 26 seconds each, as four parallel uploads to Cloudflare's speed endpoint.
+  - The node moved under 1 Mbit/s each way meanwhile, by its interface's counters.
+  - These are floors: the measuring machine was on Wi-Fi.
+  - They do not match the 60 up and 190 down the owner's wired gaming PC measured on 2026-12-07. They sit below the 500/500 the record gives this line on 2026-10-15, as floors can. Wi-Fi cannot explain the gap, since the PC is wired and the machine on Wi-Fi measured more. What can is not known: the PC's test server, the node and others sharing the line during it (on 12-07 the node sat at its 100 down and 40 up), or the PC's own link. A test on the PC at a quiet hour, against the same service, would tell.
+  - What changed: the ceilings go up in two steps, since the owner plays on this line. From the converge of 2026-12-11 they are 250 down and 200 up, from 100 and 40. They go to about 85% of what was measured, 340 down and 320 up, only if 48 hours after it show no new cuts and the owner reports no lag.
+
 ## What was not done, and what the operator can still do
 
 - The gateway's session count was not read (its access code is printed on the device). If it approaches its cap during a full CI run, the fixes are on the operator's side: a firmware that raises the cap, or the node behind a router of its own whose connection table is sized for it, with the gateway in passthrough (which does not by itself stop the gateway tracking every session).
