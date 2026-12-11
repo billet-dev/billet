@@ -683,6 +683,10 @@ func checkLVMDevices(ctx context.Context, env cli.Env, h lvmHost) error {
 			"adds it, as the host role's converge does", path, pvNames(missing)))
 	}
 
+	// SAID WHATEVER ELSE FAILS, and failing nothing: an entry with no device is a drive that
+	// left (one cephadm replaced keeps its old entry), which no boot needs.
+	h.noteGoneEntries(ctx, env, setting.file())
+
 	if failure := errors.Join(errs...); failure != nil {
 		return failure
 	}
@@ -691,4 +695,44 @@ func checkLVMDevices(ctx context.Context, env cli.Env, h lvmHost) error {
 		path, len(pvs.host))
 
 	return nil
+}
+
+// noteGoneEntries says which entries of LVM's devices file name lead to no device. LVM lists
+// such an entry as `Device none IDTYPE=… IDNAME=… DEVNAME=… PVID=…` on its standard output and
+// exits 0, and its pvs lists nothing of it (lvm2 2.03.16 and 2.03.31, a detached loop device,
+// 2026-12-11). It is removed by its PVID, having no device to name.
+func (h lvmHost) noteGoneEntries(ctx context.Context, env cli.Env, name string) {
+	out, err := h.run(ctx, "lvmdevices", "--devicesfile", name)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "disks    could not tell whether every entry of LVM's devices file %s has a "+
+			"device: %v\n", name, err)
+
+		return
+	}
+
+	var gone, pvids []string
+
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "Device" || fields[1] != "none" {
+			continue
+		}
+
+		gone = append(gone, strings.Join(fields[2:], " "))
+
+		for _, field := range fields[2:] {
+			if pvid, ok := strings.CutPrefix(field, "PVID="); ok {
+				pvids = append(pvids, pvid)
+			}
+		}
+	}
+
+	if len(gone) == 0 {
+		return
+	}
+
+	fmt.Fprintf(env.Stdout, "disks    note: LVM's devices file %s lists %d entries whose device is not here "+
+		"(%s): a drive replaced or taken out; if it is not coming back, remove each with `lvm lvmdevices "+
+		"--devicesfile %s --delpvid <PVID>` (%s)\n", name, len(gone), strings.Join(gone, "; "), name,
+		strings.Join(pvids, ", "))
 }

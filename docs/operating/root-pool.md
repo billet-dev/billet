@@ -57,6 +57,8 @@ On a Ceph host the file must list every OSD's PV, or the OSD does not activate a
 
 A converge interrupted between the write and the reconcile leaves a PV made in between unlisted until the next converge, and `billet check` fails on it: converge again before rebooting.
 
+A drive that leaves (one cephadm replaced, or one taken out) keeps its entry in the file, which LVM lists as `Device none` and no boot needs. `billet check` names each such entry and its PVID in a note and fails nothing; if the drive is not coming back, remove it with `lvm lvmdevices --devicesfile billet.devices --delpvid <PVID>`.
+
 To turn it off, converge with `billet_lvm_devices_file: false`: the two settings come out and `billet.devices` stays, unread. If the file was retired by hand (an `lvm` command run with `use_devicesfile=0`), LVM reads every device and `billet check` fails naming the retired file; a converge then takes the two settings out and stops, and the converge after it builds the file afresh.
 
 ## Rolling it out with the host role

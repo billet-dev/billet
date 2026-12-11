@@ -43,6 +43,8 @@ type fakeLVM struct {
 	dropAdds bool
 	// failAdds answers lvmdevices --adddev with exit 5 and lists nothing.
 	failAdds bool
+	// failList answers a listing lvmdevices with exit 5.
+	failList bool
 	// afterScan runs once a scan naming --devices has read them, as a job starting then would.
 	afterScan func()
 	// configAnswer, when set, is lvmconfig's whole answer: its output, its stderr, its exit.
@@ -207,6 +209,9 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 		}
 
 		i := slices.Index(args, "--adddev")
+		if i < 0 && len(args) == 3 && args[1] == "--devicesfile" {
+			return f.list(name)
+		}
 		if i < 0 {
 			f.t.Errorf("lvm asked %v", args)
 
@@ -238,6 +243,34 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 	f.t.Errorf("lvm asked %v", args)
 
 	return "", "", 1, nil
+}
+
+// list answers a listing lvmdevices of the file name as lvm2 does (2.03.16 and 2.03.31,
+// 2026-12-11): a line on standard output for each entry, `Device none` for one whose device is
+// not here, which a test plants as an entry no PV is.
+func (f *fakeLVM) list(name string) (string, string, int, error) {
+	if f.failList {
+		return "", "  Failed to read devices file.\n", 5, nil
+	}
+
+	var out strings.Builder
+
+	for _, entry := range f.files[name] {
+		pv := slices.IndexFunc(append(slices.Clone(f.pvs), f.filtered...), func(pv lvmPV) bool {
+			return pv.name == entry || pv.uuid == entry
+		})
+		if pv < 0 {
+			fmt.Fprintf(&out, "  Device none IDTYPE=sys_wwid IDNAME=%s DEVNAME=/dev/gone PVID=%s\n", entry, entry)
+
+			continue
+		}
+
+		found := append(slices.Clone(f.pvs), f.filtered...)[pv]
+		fmt.Fprintf(&out, "  Device %s IDTYPE=devname IDNAME=%s DEVNAME=%s PVID=%s\n", found.name, found.name,
+			found.name, found.uuid)
+	}
+
+	return out.String(), "", 0, nil
 }
 
 // onDevices is each PV on one of devices, as --devices names them; a guest's PV on one is a
@@ -801,14 +834,29 @@ func TestBilletCheckJudgesLVMsDevicesFile(t *testing.T) {
 		listed    func(pvs cephHostPVs) []string
 		remove    bool
 		failPVs   int
+		failList  bool
 		config    *[3]string
 		operators bool
 		say       string
-		fail      string
+		// unsaid is what the check must not say.
+		unsaid string
+		fail   string
 	}{
 		"no devices file": {say: "note: LVM uses no devices file, so this host's LVM, asked directly, still reads"},
 		"the host's PVs alone": {use: true, listed: func(p cephHostPVs) []string { return []string{p.osd0.uuid, p.osd1.uuid} },
-			say: "lists this host's 2 PVs and none on guests' disks"},
+			say: "lists this host's 2 PVs and none on guests' disks", unsaid: "whose device is not here"},
+		// A DRIVE THAT LEFT (one cephadm replaced keeps its entry) is said, and fails nothing,
+		// beside the host's PVs or beside an OSD missing, which still fails.
+		"a drive gone": {use: true,
+			listed: func(p cephHostPVs) []string { return []string{p.osd0.uuid, p.osd1.uuid, "old-drive-pvid"} },
+			say: "lists 1 entries whose device is not here (IDTYPE=sys_wwid IDNAME=old-drive-pvid DEVNAME=/dev/gone " +
+				"PVID=old-drive-pvid): a drive replaced or taken out; if it is not coming back, remove each with " +
+				"`lvm lvmdevices --devicesfile billet.devices --delpvid <PVID>` (old-drive-pvid)"},
+		"a drive gone beside an OSD missing": {use: true,
+			listed: func(p cephHostPVs) []string { return []string{p.osd0.uuid, "old-drive-pvid"} },
+			say:    "lists 1 entries whose device is not here", fail: "/dev/nvme3n1 (osd1-uuid), on this host's own devices"},
+		"the listing failing": {use: true, listed: func(p cephHostPVs) []string { return []string{p.osd0.uuid, p.osd1.uuid} },
+			failList: true, say: "could not tell whether every entry of LVM's devices file billet.devices has a device"},
 		"an OSD missing": {use: true, listed: func(p cephHostPVs) []string { return []string{p.osd0.uuid} },
 			fail: "/dev/nvme3n1 (osd1-uuid), on this host's own devices, so LVM will not activate it"},
 		"a guest's PV listed": {use: true,
@@ -836,7 +884,7 @@ func TestBilletCheckJudgesLVMsDevicesFile(t *testing.T) {
 
 			f, d := newFakeLVM(t), newLVMDisks(t)
 			pvs := plantCephHost(f, d)
-			f.use, f.failPVs, f.configAnswer = tc.use, tc.failPVs, tc.config
+			f.use, f.failPVs, f.failList, f.configAnswer = tc.use, tc.failPVs, tc.failList, tc.config
 			if tc.use {
 				f.name = billetDevicesFile
 				if tc.operators {
@@ -860,6 +908,8 @@ func TestBilletCheckJudgesLVMsDevicesFile(t *testing.T) {
 				t.Fatalf("failed: %v", err)
 			case tc.say != "" && !strings.Contains(out.String(), tc.say):
 				t.Fatalf("said %q, want %q", out.String(), tc.say)
+			case tc.unsaid != "" && strings.Contains(out.String(), tc.unsaid):
+				t.Fatalf("said %q, which must not say %q", out.String(), tc.unsaid)
 			case tc.config != nil && strings.Contains(out.String(), "LVM uses no devices file"):
 				t.Fatalf("read an answer it could not read as no devices file: %q", out.String())
 			}
