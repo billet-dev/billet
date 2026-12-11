@@ -788,6 +788,14 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 	// and what a stop ends is what runs.
 	cred := &syscall.Credential{Uid: b.uid, Gid: b.gid, Groups: []uint32{}}
 
+	// A MICROVM'S DEVTOOLS PORT IS FIXED, below the ephemeral range, so no connection the guest
+	// makes is ever given it first.
+	if e.cfg.Launches != "" && !fixedPort(e.cfg.DevToolsPort) {
+		e.cfg.Log.Warn("a MicroVM's DevTools port is not a fixed one below the ephemeral range")
+
+		return Started{}, ErrStartFailed
+	}
+
 	if err := e.makeLeaf(b); err != nil {
 		e.cfg.Log.Warn("could not make the launch's cgroup", "error", ioClass(err))
 
@@ -851,7 +859,7 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 		return Started{}, ErrStartFailed
 	}
 
-	if err := e.readPortFile(vctx, b); err != nil {
+	if err := e.devtoolsEndpoint(vctx, b); err != nil {
 		e.cfg.Log.Warn("the browser did not say where DevTools is", "error", ioClass(err))
 
 		return Started{}, ErrStartFailed
@@ -965,7 +973,7 @@ func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred
 		return err
 	}
 
-	args := append(b.id.chromeArgs(b.profile), add.Args...)
+	args := append(b.id.chromeArgs(b.profile, e.cfg.DevToolsPort), add.Args...)
 	args = append(args, "about:blank")
 
 	// ITS LIFE IS THE LAUNCH'S, not the request's that started it: a stop ends it.
@@ -1163,6 +1171,16 @@ func identityPair(m string, a, b, overflow uint32) bool {
 	}
 
 	return slices.Contains(seen, uint64(a)) && slices.Contains(seen, uint64(b))
+}
+
+// devtoolsEndpoint finds where Chrome's DevTools listens: in a MicroVM, its fixed port, proved its
+// pipe's Chrome's (provePort); elsewhere, as Chrome writes it in its DevToolsActivePort.
+func (e *Engine) devtoolsEndpoint(ctx context.Context, b *browser) error {
+	if e.cfg.Launches != "" {
+		return e.provePort(ctx, b)
+	}
+
+	return e.readPortFile(ctx, b)
 }
 
 // makeLeaf makes b's leaf of the delegated subtree, in a MicroVM; elsewhere it makes nothing.
