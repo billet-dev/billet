@@ -434,7 +434,14 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		apiOpts = append(apiOpts, opt)
 	}
 
-	served, err := api.New(&edgeJobs{a: a, priors: newPriorsCache(a)}, workspaces, newEdgeSecrets(cfg, a), apps,
+	jobs := &edgeJobs{a: a, priors: newPriorsCache(a)}
+	// A RUNNING JOB'S USAGE SO FAR WHERE THE NODE WIRE IS SERVED (#1765): only the plane can ask
+	// the node measuring it. A nil plane is no reader, never a typed nil one.
+	if plane != nil {
+		jobs.usage = plane
+	}
+
+	served, err := api.New(jobs, workspaces, newEdgeSecrets(cfg, a), apps,
 		time.Now, apiOpts...)
 	if err != nil {
 		return edge.Options{}, nil, nil, err
@@ -689,6 +696,9 @@ func (s edgeSessions) Standing(ctx context.Context, now time.Time, afterID strin
 type edgeJobs struct {
 	a      *alloc.Allocator
 	priors *priorsCache
+	// usage asks a running job's node what it has measured so far; nil where this control
+	// plane serves no node wire.
+	usage jobUsagePlane
 }
 
 func (j *edgeJobs) List(ctx context.Context, f alloc.JobFilter, after alloc.JobCursor, limit int,
@@ -704,7 +714,12 @@ func (j *edgeJobs) Counts(ctx context.Context, from, until time.Time) ([]alloc.J
 
 // Series is one job's series, admitted on its repository before the rest is read.
 func (j *edgeJobs) Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error) {
-	return jobrecord.ReadSeries(ctx, j.a, lease, admit)
+	s, err := jobrecord.ReadSeries(ctx, j.a, lease, admit)
+	if err != nil || j.usage == nil || s.Unavailable != jobrecord.NoUsageReport {
+		return s, err
+	}
+
+	return liveSeries(ctx, j.a, j.usage, lease, s), nil
 }
 
 // Facts is every job that started in a window, for the statistics.

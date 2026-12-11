@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 114
+	Version = 115
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1486,6 +1486,17 @@ const (
 	// the plane names none to it; and an older plane's strict decoder refuses a result with a start
 	// report, so a node sends none below it. MinVersion does not move.
 	VersionRunnerGolden = 114
+
+	// VersionLiveUsage is the version from which the plane can ask a node for what it has
+	// measured so far of a job still running (#1765, CommandReadUsage), which the node answers
+	// from its sampler without reading the job again or changing what it keeps.
+	//
+	// A DIAGNOSTIC, reported rather than refused. CHECKED WHERE IT IS SENT: the plane sends no
+	// CommandReadUsage below it, which an older node would answer as an unknown command after a
+	// wait, and says the node is too old to be asked. Its usage report at the job's end is
+	// unchanged either way, so what an older pairing loses is the view while it runs.
+	// MinVersion does not move.
+	VersionLiveUsage = 115
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
@@ -1662,6 +1673,11 @@ const (
 	// CommandAttach asks a node to reach a lease's guest and dial a stream back to the plane
 	// (VersionJobAttach). Run beside the node's loop, like a log read.
 	CommandAttach CommandKind = "attach"
+
+	// CommandReadUsage asks a node for what it has measured so far of a running lease
+	// (VersionLiveUsage). Run beside the node's loop, like a log read, and answered busy when
+	// the node has its limit of reads running.
+	CommandReadUsage CommandKind = "read_usage"
 )
 
 // RegisterRequest is a node introducing itself.
@@ -1946,6 +1962,9 @@ type Command struct {
 	// LogRead is what CommandReadLog asks for.
 	LogRead *LogReadSpec `json:"log_read,omitempty"`
 
+	// UsageRead is what CommandReadUsage asks for (VersionLiveUsage).
+	UsageRead *UsageReadSpec `json:"usage_read,omitempty"`
+
 	// Attach is what CommandAttach asks for.
 	Attach *AttachSpec `json:"attach,omitempty"`
 
@@ -2010,6 +2029,32 @@ type LogReadResult struct {
 	Cut        bool      `json:"cut,omitempty"`
 	Unreadable int       `json:"unreadable,omitempty"`
 	Lines      []LogLine `json:"lines,omitempty"`
+}
+
+// MaxUsageReadBytes bounds a CommandReadUsage answer's encoded series. A node thins a
+// longer one to fit, which keeps every total, since each column but memory is cumulative.
+const MaxUsageReadBytes = 128 << 10
+
+// UsageReadSpec names the running lease whose usage so far the plane asks for.
+type UsageReadSpec struct {
+	Lease string `json:"lease"`
+}
+
+// UsageReadResult is a node's answer to CommandReadUsage. Measuring false is a node that is
+// not measuring the lease now (its job never ran here, has ended, or the node keeps no
+// sampler), which is never a job that used nothing, and everything else is empty then.
+type UsageReadResult struct {
+	Measuring bool `json:"measuring"`
+	// IntervalMillis is how often the node samples, and Samples how many samples it took
+	// before the series was thinned to fit.
+	IntervalMillis int64 `json:"interval_ms,omitempty"`
+	Samples        int64 `json:"samples,omitempty"`
+	// Unmeasured names the groups the node could not read so far, in the usage report's
+	// words (cpu, memory, io, net, energy and others), sorted.
+	Unmeasured []string `json:"unmeasured,omitempty"`
+	// Series is the samples so far in the usage report's clocked encoding with each unseen
+	// interval's cause (lease.UsageSeriesCodecGaps), at most MaxUsageReadBytes.
+	Series []byte `json:"series,omitempty"`
 }
 
 // UpgradeSpec is one instruction to replace a node's own billet.
@@ -2371,6 +2416,9 @@ type CommandResult struct {
 
 	// Log is CommandReadLog's answer.
 	Log *LogReadResult `json:"log,omitempty"`
+
+	// Usage is CommandReadUsage's answer (VersionLiveUsage).
+	Usage *UsageReadResult `json:"usage,omitempty"`
 
 	// Workspace is a workspace or golden command's answer (VersionWorkspaces).
 	Workspace *WorkspaceResult `json:"workspace,omitempty"`

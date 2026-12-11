@@ -56,6 +56,8 @@ var wireTypes = map[string]any{
 	"LogLineRange":                  LogLineRange{},
 	"LogReadResult":                 LogReadResult{},
 	"LogReadSpec":                   LogReadSpec{},
+	"UsageReadResult":               UsageReadResult{},
+	"UsageReadSpec":                 UsageReadSpec{},
 	"CachePolicyResponse":           CachePolicyResponse{},
 	"CacheStoreRequest":             CacheStoreRequest{},
 	"MemoryGuard":                   MemoryGuard{},
@@ -1310,7 +1312,7 @@ func TestEveryTopLevelBodyHasADirection(t *testing.T) {
 	t.Parallel()
 
 	nested := []string{"Range", "TierSpec", "UpgradeSpec", "CacheAuthority", "Job", "LogLine", "LogLineRange",
-		"LogReadResult", "LogReadSpec", "AttachSpec", "WorkspaceCommand", "WorkspaceResult", "WorkspaceCapability",
+		"LogReadResult", "LogReadSpec", "UsageReadResult", "UsageReadSpec", "AttachSpec", "WorkspaceCommand", "WorkspaceResult", "WorkspaceCapability",
 		"SnapshotEvidence", "RunnerGolden", "StartReport", "GenerationEvidence", "GoldenDisk", "OpenWorkspaceCompute", "SSHAttachSpec", "MemoryGuard",
 		"WorkspaceNetwork", "WorkspaceDelivery", "PreviewURL", "BrowserStart", "BrowserStarted", "SecretSet",
 		"SecretEntry", "SecretSetIdentity", "BrowserProfile", "BrowserSaved", "ProfileTransfer", "HomeDelivery",

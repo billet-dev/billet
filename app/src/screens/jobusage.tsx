@@ -22,6 +22,7 @@ import {
 import { bytesWords, durationWords, grouped, joulesWords, when } from "../jobs/words";
 import { Body, colors, Hint, Loading, Refused } from "../ui/kit";
 import { useLoad } from "../ui/load";
+import { usePoll } from "../ui/poll";
 import { radius, space, type } from "../ui/theme";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
@@ -31,9 +32,11 @@ const w = 600;
 const h = 72;
 
 // JobUsageView reads the job's series once its tab is first shown, and again when the record its
-// page reads again says a usage report has arrived (reportedAt), since a series reaches the
-// control plane with that report, at the job's end. ended says the job has ended, so a series not
-// there yet is said as one that comes when it ends only while it has not.
+// page reads again says a usage report has arrived (reportedAt), since the final series reaches
+// the control plane with that report, at the job's end. Until then it reads again every five
+// seconds, and the answer is what the node running the job has measured so far (live), or why
+// that could not be told (#1765). ended says the job has ended, so a series not there yet is said
+// as one that comes when it ends only while it has not.
 export function JobUsageView({
   lease,
   api,
@@ -51,7 +54,8 @@ export function JobUsageView({
   reportedAt: string;
   ended: boolean;
 }) {
-  const [series, reload] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}/usage", { params: { path: { lease } } })), [lease, reportedAt]);
+  const [series, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}/usage", { params: { path: { lease } } })), [lease, reportedAt]);
+  usePoll(!ended && reportedAt === "" && series.state === "ok", refresh);
 
   switch (series.state) {
     case "loading":
@@ -88,10 +92,10 @@ export function SeriesView({ series, vcpu, memoryBytes, ended = true }: { series
     <View style={styles.charts}>
       <View style={styles.summary}>
         <Text style={styles.summaryText}>
-          {[`every ${spanWords(series.interval_ms, durationWords)}`, spanWords(span, durationWords), `${grouped(series.samples)} points`].join("  ·  ")}
+          {[...(series.live ? ["live, so far"] : []), `every ${spanWords(series.interval_ms, durationWords)}`, spanWords(span, durationWords), `${grouped(series.samples)} points`].join("  ·  ")}
         </Text>
         <Hint about="these charts">
-          {`Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${grouped(series.samples)} points kept${thinned ? `, drawn as ${grouped(points.length)}, each about ${stretch} with every total kept` : ""}.${unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}`}
+          {`${series.live ? "Still running: what the node running it has measured so far, read again every five seconds; the final series comes with its usage report. " : ""}Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${grouped(series.samples)} points kept${thinned ? `, drawn as ${grouped(points.length)}, each about ${stretch} with every total kept` : ""}.${unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}`}
         </Hint>
       </View>
 
