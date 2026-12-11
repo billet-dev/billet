@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guestgolden"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guestgolden"
 )
 
 // realCompose is a project of images the shared host already holds, pulled never: a warm

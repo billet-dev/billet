@@ -9,7 +9,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // JoinResult is a generation turned into a node that joins a control plane

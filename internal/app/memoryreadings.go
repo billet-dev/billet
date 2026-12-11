@@ -3,8 +3,8 @@ package app
 import (
 	"sync/atomic"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 // planeMemoryReadings is where the allocator asks a guarded host's newest memory

@@ -20,11 +20,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestassets"
-	"github.com/junioryono/billet/internal/notices"
-	"github.com/junioryono/billet/internal/runnerimages"
-	"github.com/junioryono/billet/scripts"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestassets"
+	"github.com/billet-dev/billet/internal/notices"
+	"github.com/billet-dev/billet/internal/runnerimages"
+	"github.com/billet-dev/billet/scripts"
 )
 
 // sha256Hex is the lowercase hex digest of b.

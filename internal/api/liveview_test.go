@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // liveViews is a fakeBrowsers' live views: what was minted, what revoked, and every

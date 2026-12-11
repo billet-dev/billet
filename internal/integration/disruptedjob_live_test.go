@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/server"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // BILLET'S OWN CLIENT READS GITHUB'S REAL RECORD, AND HEARS ITS REAL REFUSAL (#541).

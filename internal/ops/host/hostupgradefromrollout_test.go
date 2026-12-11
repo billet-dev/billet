@@ -10,14 +10,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostupgrade"
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/provenance"
-	"github.com/junioryono/billet/internal/rollout"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/rollout"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // ledgerWithRollout opens a throwaway control-plane ledger and records one

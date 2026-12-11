@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // setRecordingJIT mints locally and records the scale set each proof was asked

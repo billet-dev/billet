@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // IdentifyDirectJob returns a durable negative scheduler id for one GitHub job id.

@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 // billetDevicesFile is the LVM devices file billet keeps (#1760), in the devices directory

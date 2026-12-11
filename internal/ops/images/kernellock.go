@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
 	"golang.org/x/sys/unix"
 )

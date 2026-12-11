@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // releaseSettled reports whether a release attempt ended the lease's claim on

@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestcgroup"
+	"github.com/billet-dev/billet/internal/guestcgroup"
 )
 
 // helperBound bounds one helper's run, a pack of MaxPack's size among them.

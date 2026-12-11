@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // NEAREST RANK IS THE SMALLEST RANK WHOSE SHARE REACHES THE PERCENTILE, and

@@ -3,7 +3,7 @@ package nodeapi
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestclone"
 )
 
 // A FORK'S REFUSAL IS ONE WORD OF A CLOSED SET (#1150): every reason a fork's guest refuses

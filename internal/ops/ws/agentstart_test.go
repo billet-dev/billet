@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // `billet ws agent start` ASKS ITS WORKSPACE'S START, A RESTART ONLY WHEN TOLD, AND SAYS WHAT BECAME

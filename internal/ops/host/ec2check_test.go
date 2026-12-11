@@ -13,12 +13,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/ops/fleetops"
-	"github.com/junioryono/billet/internal/provider/ec2"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/provider/ec2"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // fakeEC2 answers the read-only describes the cloud preflight makes, so its live

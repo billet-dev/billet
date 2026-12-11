@@ -10,10 +10,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostsource"
-	"github.com/junioryono/billet/internal/releaseproof"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostsource"
+	"github.com/billet-dev/billet/internal/releaseproof"
 )
 
 // fakeLedger keeps orders the way migration 75 does: one-way moves from one state, and

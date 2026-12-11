@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/webauth"
-	"github.com/junioryono/billet/internal/websocket"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/websocket"
 )
 
 // A BROWSER SESSION'S LIVE VIEW (#1022; #1026 builds what a person sees it through):

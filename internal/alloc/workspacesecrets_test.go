@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/sealing"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
-	"github.com/junioryono/billet/internal/workspace"
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // secretPlace is what a declaration's value is sealed for, built from the leaf's one

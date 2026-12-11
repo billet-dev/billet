@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // ErrEdgeTokenNotFound says no grant was minted for a token, a rotation replaced

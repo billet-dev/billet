@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostsource"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostsource"
 )
 
 // sizedChoice is a choice whose host offers 16 vCPU and 64 GiB, so four 4-vCPU jobs.

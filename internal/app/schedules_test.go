@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/schedulectl"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/schedulectl"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // THE SCHEDULE CONTROLLER IS GIVEN WHAT THE GUEST ANSWERED, ITS SESSION AMONG IT (#1391): an

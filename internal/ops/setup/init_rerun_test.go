@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/initconfig"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // ownHome redirects the user config dir into the test's tree, so generated

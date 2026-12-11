@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // detailRow is one job of a detail fixture: when it started, and which of its two

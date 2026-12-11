@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/appevent"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/appevent"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // fakeEvents is one application's stream, rendered as the ledger renders it, and what

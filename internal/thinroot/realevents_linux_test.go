@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // AN EPISODE ON A REAL POOL THAT ITS STATUS NO LONGER SHOWS MARKS ITS GUESTS (#1493), on a

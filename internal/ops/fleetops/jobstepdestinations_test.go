@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/github"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/github"
 )
 
 // t0 is a step's start on a whole second, as GitHub gives it.

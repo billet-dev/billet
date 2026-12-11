@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Helpers cmd/billet's tests share with internal/ops/host's, copied rather

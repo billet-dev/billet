@@ -3,7 +3,7 @@ package blockfs
 import (
 	"fmt"
 
-	"github.com/junioryono/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/loopdev"
 )
 
 // loopBacking asks the kernel for a loop device's backing (LOOP_GET_STATUS64's lo_rdevice, the

@@ -16,15 +16,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/dispatch"
-	"github.com/junioryono/billet/internal/guestattach"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/guestattach"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // A registered host in these tests is deliberately larger than any budget they

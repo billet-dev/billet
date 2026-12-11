@@ -3,8 +3,8 @@ package node
 import (
 	"errors"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // GenerationSealers makes the sealer a suspend writes a workspace's generation through, or

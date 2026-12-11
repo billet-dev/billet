@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // decisionName is the durable high-water mark of fleet decisions this machine has

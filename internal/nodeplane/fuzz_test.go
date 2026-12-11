@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // planeRequests are the bodies the plane decodes strictly, by route, with the

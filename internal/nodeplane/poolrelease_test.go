@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // releasedPoolRegistrar refuses every registration as the ledger refuses one under a pool

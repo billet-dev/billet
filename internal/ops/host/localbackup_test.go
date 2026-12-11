@@ -16,11 +16,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/deployarchive"
-	"github.com/junioryono/billet/internal/hostauthority"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // backupFixture is a config, a state directory with a real authority, and an App

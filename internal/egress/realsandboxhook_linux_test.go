@@ -5,8 +5,8 @@ package egress_test
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 func init() {

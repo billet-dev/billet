@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 var _ storecontract.GenerationChecker = (*Client)(nil)

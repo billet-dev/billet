@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A browser session (#1022), modelled as a workspace is: nothing runs, so its guest's

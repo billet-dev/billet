@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/jobrecord"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeplane"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // fakeUsagePlane is the nodes as the edge's usage reader asks them, saying what it was asked.

@@ -89,7 +89,7 @@
    reference/decisions/index
    reference/records/index
    GitHub <https://github.com/billet-dev/billet>
-   API Docs <https://pkg.go.dev/github.com/junioryono/billet>
+   API Docs <https://pkg.go.dev/github.com/billet-dev/billet>
    Changelog <https://github.com/billet-dev/billet/releases>
 
 billet

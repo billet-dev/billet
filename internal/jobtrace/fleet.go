@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // Fleet is the deployment a trace ran on: the hosts that served it, the tiers

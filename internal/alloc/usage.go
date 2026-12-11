@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // RecordLeaseUsage keeps what the host measured a lease's job do.

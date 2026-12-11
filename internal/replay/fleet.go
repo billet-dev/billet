@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/jobtrace"
-	"github.com/junioryono/billet/internal/provider/simulated"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/jobtrace"
+	"github.com/billet-dev/billet/internal/provider/simulated"
 )
 
 // The one organization, runner group and workflow allowlist every replayed tier

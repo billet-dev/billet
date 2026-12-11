@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // A person an issuer signed in may prove their GitHub account once, through the

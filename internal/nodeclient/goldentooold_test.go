@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // tooOldCompute answers every workspace command refused, its fork's guest too old for the task.

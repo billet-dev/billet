@@ -443,7 +443,7 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 	}
 
 	for _, line := range []string{
-		"replay=github.com/junioryono/billet/internal/replay",
+		"replay=github.com/billet-dev/billet/internal/replay",
 		"all=$(go list ./...)",
 		`if ! printf '%s\n' "$all" | grep -Fx "$replay" >/dev/null; then`,
 		`pkgs=$(printf '%s\n' "$all" | grep -Fvx "$replay")`,

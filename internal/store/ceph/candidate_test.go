@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 const sourceUUID = "dcab7af5-4ae7-4cc1-8ddb-1db18956c389"

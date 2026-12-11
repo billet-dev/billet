@@ -5,10 +5,10 @@ import (
 	"errors"
 	"log/slog"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/store/ceph"
-	"github.com/junioryono/billet/internal/thinpool"
-	"github.com/junioryono/billet/internal/thinroot"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/thinroot"
 )
 
 // AbandonRootPool ends the root pool node.firecracker.root_pool names, whose drive is

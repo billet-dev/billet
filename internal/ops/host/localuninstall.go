@@ -6,11 +6,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/junioryono/billet/internal/app"
+	"github.com/billet-dev/billet/internal/app"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/lifeops/launchd"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/lifeops/launchd"
 )
 
 // uninstallOptions is what runLocalUninstall acts on.

@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/guestsecrets"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // WorkloadWorkspace is a workspace's VMM (ADR-017): restored from a golden or from

@@ -16,12 +16,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/usage/flows"
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/usage/flows"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // A WORKSPACE IS A FORK IN A NETWORK NAMESPACE OF ITS OWN (ADR-017, #510).

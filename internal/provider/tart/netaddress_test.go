@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // AN ADDRESS ANOTHER VM IN THE STORE IS CONFIGURED WITH IS NO VM'S DEVICE: a clone

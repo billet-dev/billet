@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/archivestore"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deployarchive"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/archivestore"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // fakeArchiveStore is a bucket in a map. The S3 mechanics have their own tests

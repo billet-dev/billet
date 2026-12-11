@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/awss3"
-	"github.com/junioryono/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/awss3"
+	"github.com/billet-dev/billet/internal/awssig"
 )
 
 const (

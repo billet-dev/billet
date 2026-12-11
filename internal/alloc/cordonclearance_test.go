@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // cordonAnswer records one answer epyc-1 gave its cordon's clearance, asked now, under the

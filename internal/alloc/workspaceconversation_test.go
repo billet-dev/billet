@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // EVERY WORKSPACE'S AGENT STARTS ON A CONVERSATION OF BILLET'S (#1037): a new one, its

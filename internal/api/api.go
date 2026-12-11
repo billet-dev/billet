@@ -21,11 +21,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/jobrecord"
-	"github.com/junioryono/billet/internal/webauth"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // Schema is the API's OpenAPI document, as scripts/openapigen writes it.
@@ -149,6 +149,10 @@ func baseRoutes() []Route {
 			Summary: "The deployment's alert rules and the newest notices about jobs the caller may see; " +
 				"read-only", Response: AlertsResponse{},
 			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/fleet", OperationID: "getFleet",
+			Summary: "The deployment's hosts, what the ledger charges each, and each tier's queue; only to the " +
+				"people server.edge.fleet.viewers names", Response: Fleet{},
+			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}", OperationID: "getJob", Summary: "One job's record",
 			Response: jobrecord.Record{}, PathParameter: "lease", Withheld: jobrecord.WithheldFromReaders,
 			Refusals: []int{http.StatusNotFound}},
@@ -392,6 +396,8 @@ type API struct {
 	terminalAsks perPerson
 	// alerts is the deployment's alert rules (#537), nil where it names none.
 	alerts *alertsReader
+	// fleet is the deployment's fleet and who sees it (#519 phase 5), nil where nobody does.
+	fleet *fleetAccess
 }
 
 // Option configures the API.
@@ -540,6 +546,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 		a.jobTerminal(w, r, grant, r.PathValue("lease"))
 	}))
 	handle("GET /api/v1/alerts", jobs(func(w http.ResponseWriter, r *http.Request) { a.alertsRead(w, r, grant) }))
+	handle("GET /api/v1/fleet", jobs(func(w http.ResponseWriter, r *http.Request) { a.fleetRead(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.job(w, r, grant, r.PathValue("lease"))
 	}))
@@ -621,6 +628,8 @@ type SessionResponse struct {
 	Linked bool `json:"linked"`
 	// Scope is what they may see now, which a recheck can narrow.
 	Scope ScopeResponse `json:"scope"`
+	// Fleet says they see the deployment's fleet (server.edge.fleet.viewers).
+	Fleet bool `json:"fleet"`
 }
 
 // ScopeResponse is the organisations seen whole and the single repositories
@@ -636,7 +645,7 @@ func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {
 
 	out := SessionResponse{Kind: string(p.Kind), Issuer: p.Issuer, Subject: p.Subject,
 		DisplayName: p.DisplayName, SessionID: p.SessionID, ExpiresAt: g.ExpiresAt.UTC().Format(time.RFC3339),
-		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories()}}
+		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories()}, Fleet: a.seesFleet(g)}
 	if id, ok := p.GitHubID(); ok {
 		out.GitHubID = id
 		out.GitHubLogin, _ = p.GitHubLogin()

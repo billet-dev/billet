@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/app"
+	"github.com/billet-dev/billet/internal/app"
 
-	"github.com/junioryono/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/fakeactions"
 )
 
 // `billet teardown --all` walks every target with that target's own

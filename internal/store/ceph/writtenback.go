@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	storecontract "github.com/junioryono/billet/internal/store"
-	"github.com/junioryono/billet/internal/store/blockfs"
+	storecontract "github.com/billet-dev/billet/internal/store"
+	"github.com/billet-dev/billet/internal/store/blockfs"
 )
 
 // verifyWrittenBack is the filesystem verifier a client uses unless a test gives

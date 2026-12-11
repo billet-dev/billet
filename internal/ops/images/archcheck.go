@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // archChecker is what billet check asks the cluster about the architectures the

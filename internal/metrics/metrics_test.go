@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 func serve(t *testing.T, role string, pprofOn bool) *Server {

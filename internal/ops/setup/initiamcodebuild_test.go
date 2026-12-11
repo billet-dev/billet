@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // --kms-key-arn REACHES THE CODEBUILD POLICY, and it used not to.

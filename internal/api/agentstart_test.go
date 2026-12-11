@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/webauth"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // startingWorkspaces is the backend with an owner's start of an agent, which records whom it

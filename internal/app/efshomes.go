@@ -11,16 +11,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awsefs"
-	"github.com/junioryono/billet/internal/awssts"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/efshome"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/workspace"
-	"github.com/junioryono/billet/internal/workspacectl"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsefs"
+	"github.com/billet-dev/billet/internal/awssts"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/efshome"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // efsAPI is what the EFS homes ask EFS: internal/awsefs's Client, or a test's.

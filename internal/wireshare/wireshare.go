@@ -38,7 +38,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // ErrNoAuthority means the store holds nothing for this deployment.

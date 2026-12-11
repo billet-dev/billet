@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // EVERY READ-ONLY OPERATION MUST STAY OFF THE WRITER SLOT.

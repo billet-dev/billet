@@ -7,15 +7,15 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/junioryono/billet/internal/ops/images"
+	"github.com/billet-dev/billet/internal/ops/images"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostupgrade"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/lifeops/launchd"
-	"github.com/junioryono/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/lifeops/launchd"
+	"github.com/billet-dev/billet/internal/provenance"
 )
 
 // agentManager is what the launchd host asks of launchd.

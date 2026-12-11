@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
+	"github.com/billet-dev/billet/deploy"
 )
 
 // AN AGENT A RELEASE CHANGED ONLY IN ITS COMMENTS IS BILLET'S OWN. #720 reworded the

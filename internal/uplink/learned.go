@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/durablefile"
 )
 
 // learned is the rates a run of the shaper last set and the lines it found,

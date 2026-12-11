@@ -11,14 +11,14 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/initconfig"
-	"github.com/junioryono/billet/internal/ops/fleetops"
-	"github.com/junioryono/billet/internal/ops/setup"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/ops/setup"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // maxProposalText bounds what `join accept` reads from a file or stdin.

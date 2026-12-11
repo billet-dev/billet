@@ -5,14 +5,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // publish writes a snapshot as billet publishes one, and returns its directory.
@@ -709,4 +711,85 @@ func carriesNothing(e provider.SnapshotEvidence) bool {
 // carries reports whether e names exactly names of components.
 func carries(e provider.SnapshotEvidence, names ...string) bool {
 	return e.Components != nil && slices.Equal(*e.Components, names)
+}
+
+// A RELEASED RESTORE SAYS HOW LONG EACH OF ITS PHASES TOOK (#939's barrier breakdown), on one line, as the
+// host timed them: the load, the barrier as the node sees it, recording it and filling its slots, and the
+// release, whose sum is the whole. The guest's proof and its release are each held for a known time, so a
+// phase timed over another's span is told apart.
+func TestARestoreSaysHowLongEachPhaseTook(t *testing.T) {
+	t.Parallel()
+
+	const proving, releasing = 60 * time.Millisecond, 40 * time.Millisecond
+
+	var buf lockedBuffer
+
+	h := newHarness(t)
+	h.p.log = slog.New(slog.NewJSONHandler(&buf, nil))
+	publish(t, h, "gold-1", 0o444)
+
+	h.hold.mu.Lock()
+	h.hold.whileProving = func(string) { time.Sleep(proving) }
+	h.hold.slowReleased = releasing
+	h.hold.mu.Unlock()
+
+	if _, _, err := h.restoreWith(t, "gold-1"); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	var said []map[string]any
+
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("a log line that is not JSON: %q", line)
+		}
+
+		if rec["msg"] == "restored a fork" {
+			said = append(said, rec)
+		}
+	}
+
+	if len(said) != 1 {
+		t.Fatalf("the restore said %d lines of its phases, want one: %s", len(said), buf.String())
+	}
+
+	var sum float64
+
+	for _, phase := range []string{"load_ms", "barrier_ms", "prepare_ms", "release_ms"} {
+		v, ok := said[0][phase].(float64)
+		if !ok || v < 0 {
+			t.Fatalf("the line says %s = %v, want a duration", phase, said[0][phase])
+		}
+
+		sum += v
+	}
+
+	// EACH PHASE IN ITS OWN SPAN: the proof's hold counts in the barrier alone, the release's in the release.
+	phase := func(name string) float64 {
+		t.Helper()
+
+		v, ok := said[0][name].(float64)
+		if !ok {
+			t.Fatalf("the line says %s = %v, want a duration", name, said[0][name])
+		}
+
+		return v
+	}
+
+	if phase("barrier_ms") < float64(proving.Milliseconds()) || phase("release_ms") < float64(releasing.Milliseconds()) ||
+		phase("load_ms") >= float64(proving.Milliseconds()) || phase("prepare_ms") >= float64(releasing.Milliseconds()) {
+		t.Fatalf("the phases %v: want the proof's %s in the barrier and the release's %s in the release alone",
+			said[0], proving, releasing)
+	}
+
+	// EACH ROUNDED DOWN ON ITS OWN, from the same readings: the four lost fractions are less than 4 ms together.
+	total, ok := said[0]["total_ms"].(float64)
+	if !ok || sum > total || total-sum > 3 {
+		t.Fatalf("the phases add to %v ms against a total of %v, want the total, each rounded down", sum, said[0]["total_ms"])
+	}
+
+	if said[0]["instance"] != theInstance {
+		t.Fatalf("the line names %v, want %s", said[0]["instance"], theInstance)
+	}
 }

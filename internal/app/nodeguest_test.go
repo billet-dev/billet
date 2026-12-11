@@ -3,9 +3,9 @@ package app
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // THE NODE'S GUEST CACHE SERVICE TAKES ITS GUESTS' REPORTS EXACTLY WHEN

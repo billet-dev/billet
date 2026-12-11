@@ -3,7 +3,7 @@ package ws
 import (
 	"strconv"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
 
 // describeAgent is a workspace's agent's state as `billet ws show` says it (#1324): the

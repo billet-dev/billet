@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 func requiredRetireEnvironmentFiles(ctx context.Context) ([]string, error) {

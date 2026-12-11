@@ -5,10 +5,10 @@ import (
 	"errors"
 	"log/slog"
 
-	"github.com/junioryono/billet/internal/awscreds"
-	"github.com/junioryono/billet/internal/awsssm"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/wireshare"
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsssm"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/wireshare"
 )
 
 // authorityParameter is the leaf the node-wire authority lives under.

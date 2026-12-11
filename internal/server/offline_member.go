@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // RunnerState is what GitHub says about one registration right now.

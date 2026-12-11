@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // fakeCDP is a source whose one running session is "s1" of the tests' application, its

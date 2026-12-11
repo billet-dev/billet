@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/edge"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/edge"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // THE EDGE'S STORE OVER THE LEDGER SAYS WHAT THE EDGE ANSWERS BY: an account

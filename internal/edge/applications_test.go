@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // memKeys is an application key store in memory, which can be made to fail.

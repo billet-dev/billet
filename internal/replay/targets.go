@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // TargetCharge is what one target's jobs held over an interval. A lease bought

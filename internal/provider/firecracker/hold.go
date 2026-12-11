@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/guesthold"
 )
 
 // How long a node waits for a golden's guest at its hold.

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 func TestPoolRunnerBindsTheActualJobWithoutChangingItsComputeLease(t *testing.T) {

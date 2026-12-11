@@ -160,7 +160,7 @@ func TestCIScopeReplayRuleCoversTheReplayClosure(t *testing.T) {
 		t.Fatalf("go list the replay closure: %v", err)
 	}
 
-	const module = "github.com/junioryono/billet/"
+	const module = "github.com/billet-dev/billet/"
 	seen := 0
 	for _, pkg := range strings.Fields(string(out)) {
 		// Every package of billet's, not only internal/: deploy is in the

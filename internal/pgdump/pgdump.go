@@ -33,7 +33,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // Dumped is what a dump carries, read in the snapshot the dump was taken in.

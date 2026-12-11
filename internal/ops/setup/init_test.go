@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hosttype"
-	"github.com/junioryono/billet/internal/initconfig"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hosttype"
+	"github.com/billet-dev/billet/internal/initconfig"
 
 	"gopkg.in/yaml.v3"
 )

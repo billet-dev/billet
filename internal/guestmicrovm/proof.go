@@ -32,7 +32,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/kmsg"
 )
 
 // The refusals of a proof. Each is a refusal: no session starts on it.

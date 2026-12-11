@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/lease"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A LISTED CI JOB WHOSE RULES SOMETHING ELSE REMOVED, AND WHOSE NODE CANNOT PUT THEM BACK, IS CLOSED AND

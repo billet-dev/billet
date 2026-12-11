@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api"
 )
 
 // TWO TARGETS SERVING ONE REPOSITORY IS COULD-NOT-TELL, never a repository nothing

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // `billet cache status --since` TAKES DAYS AS WELL AS A DURATION (#1885), as every --since that is

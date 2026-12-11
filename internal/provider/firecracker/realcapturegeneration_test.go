@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A REAL CAPTURE WHOSE SNAPSHOT LOST ITS ANSWER, AND THE BUILDER'S TEARDOWN AFTER IT

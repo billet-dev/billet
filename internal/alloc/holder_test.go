@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE HOLDER IS THE PROCESS THAT WAS GIVEN THE WORK, NAMED BY ITS INCARNATION,

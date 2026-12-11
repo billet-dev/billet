@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostupgrade"
 )
 
 // A LIVE UPDATER IS NOT AN ABANDONED ONE, AND THE CLAIM CANNOT TELL THEM APART.

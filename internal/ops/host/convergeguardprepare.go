@@ -21,8 +21,8 @@ import (
 	"golang.org/x/mod/semver"
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // `billet converge-guard prepare` is the host role's preparation, as ONE

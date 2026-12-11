@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // resizeFleet is a cloud tier on an EC2 node that buys 4 or 8 vCPU, and an

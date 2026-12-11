@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // testRegistration is a host big enough that it is never the thing under test.

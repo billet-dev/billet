@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/deploymentid"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // jail is one microVM's chroot, as the jailer lays it out.

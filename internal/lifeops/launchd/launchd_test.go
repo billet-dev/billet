@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 // reply is one answer from a staged launchctl.

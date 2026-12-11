@@ -15,12 +15,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/lifeops"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/retirement"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/retirement"
 )
 
 // `billet node repair-unit` gives a node unit rendered before the registration

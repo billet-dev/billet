@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
 )
 
 // BILLET CHECK SAYS WHETHER A SUSPENDED WORKSPACE'S SCRATCH CAN BE MADE HERE, AND WHAT IS MISSING

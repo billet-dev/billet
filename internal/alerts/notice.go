@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // NoticeVersion is what a webhook's receiver reads the rest of a notice by.

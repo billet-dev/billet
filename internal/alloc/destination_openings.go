@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // The fixed-width record a job's openings are packed into (migration 83): a

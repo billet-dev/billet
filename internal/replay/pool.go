@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/hostsource"
-	"github.com/junioryono/billet/internal/pool"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostsource"
+	"github.com/billet-dev/billet/internal/pool"
 )
 
 // PoolFleet is a pool of rented hosts beside the fleet's fixed ones (ADR-030): the real

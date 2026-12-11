@@ -1,4 +1,4 @@
-module github.com/junioryono/billet
+module github.com/billet-dev/billet
 
 go 1.26.12
 

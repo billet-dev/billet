@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/realsandbox"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // THE SHARED TEST CEPH CLUSTER'S SCRIPTS PARSE (#1701), each executable but the names they

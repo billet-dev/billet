@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/usage"
-	"github.com/junioryono/billet/internal/usage/flows"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/usage/flows"
 )
 
 // recordingFlows is a FlowWatcher that records what it was asked, and when.

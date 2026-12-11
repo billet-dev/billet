@@ -16,8 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestagentstate"
-	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
 // supervised is a supervisor over a served agent, its request a person's workspace's begin (a

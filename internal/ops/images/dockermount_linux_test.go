@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/containerimage"
+	"github.com/billet-dev/billet/internal/containerimage"
 )
 
 // realPullMount mounts a fresh ext4 image read-only at <staging>/<dir>/rootfs, from a

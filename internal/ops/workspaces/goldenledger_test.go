@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // goldenHost writes a control-plane config that runs workspaces over a fresh state

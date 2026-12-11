@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/lifeops"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 // startPoll is how often billet asks whether launchd has given a service a

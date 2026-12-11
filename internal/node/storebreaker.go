@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/lease"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/lease"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 const (

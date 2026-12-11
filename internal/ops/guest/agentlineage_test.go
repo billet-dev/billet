@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/guestagentstate"
 )
 
 // beginAs begins an attempt for sv as a start does, its lineage named first: an owner's under a

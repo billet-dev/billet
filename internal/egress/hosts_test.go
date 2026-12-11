@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/guestbrowser"
 )
 
 func mustHosts(t *testing.T, hosts ...string) *Policy {

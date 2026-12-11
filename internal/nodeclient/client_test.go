@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/nodeclient"
 )
 
 // THE CONFIG WRITES host:port, AND A REQUEST NEEDS A URL.

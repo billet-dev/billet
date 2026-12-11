@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/guestsecrets"
 )
 
 const pushToken = "ghs_PUSH-TOKEN-DO-NOT-LEAK"

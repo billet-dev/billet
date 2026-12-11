@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // ErrNoToken is a token no grant names: never minted, replaced by a rotation, or

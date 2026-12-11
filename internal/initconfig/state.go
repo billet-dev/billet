@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // StateParams selects where a generated control plane keeps its LEDGER.

@@ -15,28 +15,28 @@ import (
 	"os"
 	"runtime/debug"
 
-	"github.com/junioryono/billet/internal/ops/host"
+	"github.com/billet-dev/billet/internal/ops/host"
 
-	"github.com/junioryono/billet/internal/ops/setup"
-	opsworkspaces "github.com/junioryono/billet/internal/ops/workspaces"
-	"github.com/junioryono/billet/internal/ops/ws"
+	"github.com/billet-dev/billet/internal/ops/setup"
+	opsworkspaces "github.com/billet-dev/billet/internal/ops/workspaces"
+	"github.com/billet-dev/billet/internal/ops/ws"
 
-	"github.com/junioryono/billet/internal/ops/sealingops"
+	"github.com/billet-dev/billet/internal/ops/sealingops"
 
-	"github.com/junioryono/billet/internal/ops/fleetops"
+	"github.com/billet-dev/billet/internal/ops/fleetops"
 
-	opsimages "github.com/junioryono/billet/internal/ops/images"
-	"github.com/junioryono/billet/internal/ops/logs"
+	opsimages "github.com/billet-dev/billet/internal/ops/images"
+	"github.com/billet-dev/billet/internal/ops/logs"
 
-	"github.com/junioryono/billet/internal/ops/cache"
+	"github.com/billet-dev/billet/internal/ops/cache"
 
-	"github.com/junioryono/billet/internal/ops/guest"
+	"github.com/billet-dev/billet/internal/ops/guest"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/notices"
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/notices"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // commands takes the lifecycle so the two long-running roles can close over it.

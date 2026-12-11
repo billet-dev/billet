@@ -11,9 +11,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/goldenspec"
-	"github.com/junioryono/billet/internal/guestgolden"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/guestgolden"
 )
 
 // goldenStart is `billet guest golden start`, which a workspace restored from an

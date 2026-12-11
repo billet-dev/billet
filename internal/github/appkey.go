@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"runtime"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // AppKey is the App's private key in PEM, the credential that can mint a token

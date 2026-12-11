@@ -3,7 +3,7 @@ package initconfig
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A NODE WRITTEN BEFORE INIT NAMED ARCHITECTURES JOINS A CONTROL PLANE THAT

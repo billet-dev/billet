@@ -1,4 +1,4 @@
-module github.com/junioryono/billet/tools/lint
+module github.com/billet-dev/billet/tools/lint
 
 go 1.26.12
 

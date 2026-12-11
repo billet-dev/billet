@@ -24,7 +24,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
+	"github.com/billet-dev/billet/deploy"
 )
 
 // DefaultTimeout bounds one systemctl call. Generous: these are local queries,

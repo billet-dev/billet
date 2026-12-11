@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 func TestResultsProxyAuthenticatesByTheBoundGuestSession(t *testing.T) {

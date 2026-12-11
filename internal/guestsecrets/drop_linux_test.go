@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspacesecret"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // A DROPPED STORE HOLDS NOTHING, AND ITS TOKEN WAS OVERWRITTEN BEFORE IT WAS REMOVED (#518):

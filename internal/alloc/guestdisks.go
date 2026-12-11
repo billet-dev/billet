@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // GuestDisksHost is a live Firecracker host placement either refuses an untrusted tier's

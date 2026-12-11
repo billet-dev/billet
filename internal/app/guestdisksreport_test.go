@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A NODE SAYS AT EACH REGISTRATION WHAT IT FOUND OF ITS GUEST-DISKS RULES (#1761): holds for the

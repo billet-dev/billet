@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A LEASE'S OWNER IS WRITTEN ONCE, BY ITS HOLDER: the same owner again is a

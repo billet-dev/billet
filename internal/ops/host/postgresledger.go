@@ -1,10 +1,10 @@
 package host
 
 import (
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/deployarchive"
-	"github.com/junioryono/billet/internal/pgdump"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/pgdump"
 )
 
 // postgresClient renders this host's ledger connection for the PostgreSQL

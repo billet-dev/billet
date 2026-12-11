@@ -3,7 +3,7 @@ package cli
 import (
 	"time"
 
-	"github.com/junioryono/billet/internal/humanize"
+	"github.com/billet-dev/billet/internal/humanize"
 )
 
 // ShortDuration renders a duration the way an operator typed it, so a report

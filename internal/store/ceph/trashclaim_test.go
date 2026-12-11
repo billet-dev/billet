@@ -41,6 +41,8 @@ type claimFake struct {
 	markLostAnswers int
 	// markFailures makes that many `image-meta set` calls answer an error without landing.
 	markFailures int
+	// markNotStarted makes that many `image-meta set` calls answer that rbd never started (#1443).
+	markNotStarted int
 	// markKilled answers a mark that fails, or lands and loses its answer, as execRunner does an rbd
 	// killed at its bound: no exit status, the deadline.
 	markKilled bool
@@ -120,6 +122,12 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 				}
 
 				return exitError(110, "rbd: setting metadata failed: (110) Connection timed out")
+			}
+
+			if f.markNotStarted > 0 {
+				f.markNotStarted--
+
+				return nil, fmt.Errorf("%w: fork/exec rbd: resource temporarily unavailable", ErrNotStarted)
 			}
 
 			if f.markFailures > 0 {
@@ -1404,5 +1412,54 @@ func TestTheTrashHoldsByItsEntrysListing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A MARK WHOSE WRITE NEVER STARTED IS WRITTEN AGAIN (#1443): nothing reached the cluster, so nothing
+// can land late, and the claim is settled; one that started and failed is never sent again, which
+// the test above holds.
+func TestAClaimsMarkThatNeverStartedIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFake()
+	f.trash[claimID] = claimBuilder
+	f.snaps[claimID] = map[string]string{claimGen: "user"}
+	f.markNotStarted = claimMarkWrites - 1
+
+	n, err := claimClient(t, f, claimOwner).PurgeTrash(t.Context())
+	if err != nil || n != 1 || len(f.pool) != 0 || len(f.trash) != 0 {
+		t.Fatalf("PurgeTrash whose mark's first writes never started = %d, %v, pool %v, trash %v; want it settled",
+			n, err, f.pool, f.trash)
+	}
+
+	sets := 0
+	for _, call := range f.calls {
+		if slices.Contains(call, "image-meta") && slices.Contains(call, "set") {
+			sets++
+		}
+	}
+
+	if sets != claimMarkWrites {
+		t.Errorf("the mark was started %d times, want %d", sets, claimMarkWrites)
+	}
+}
+
+// A PERSON'S RESTORE OF A RETURNED CLAIM IS FOUND ON THE NEXT PASS (#1443), though every claim of the
+// client's was settled before it: recovery lists the pool every pass, not only while a claim is
+// unsettled, and says the claim, unmarked in the pool, for a person.
+func TestARestoreOfAReturnedClaimIsFoundOnTheNextPass(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFake()
+	c := claimClient(t, f, claimOwner)
+
+	if _, err := c.PurgeTrash(t.Context()); err != nil {
+		t.Fatalf("the first pass, with nothing to claim: %v", err)
+	}
+
+	f.pool[c.trashClaimName(claimID, claimBuilder)] = claimID
+
+	if _, err := c.PurgeTrash(t.Context()); !errors.Is(err, errClaimForAPerson) {
+		t.Errorf("the pass after a person's restore = %v, want the unmarked claim said for a person", err)
 	}
 }

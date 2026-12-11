@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 const rotDeployment = "0123456789abcdef0123456789abcdef"

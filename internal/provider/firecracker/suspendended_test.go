@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A SUSPENSION OF A VMM PROVED ENDED IS REFUSED BEFORE ANYTHING IS TOUCHED, SAYING SO (#1798): its guest

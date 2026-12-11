@@ -14,8 +14,8 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // ExclusionDir is where a node takes the exclusion on its network namespace's egress

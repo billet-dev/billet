@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awscreds"
 )
 
 // THE PRESIGNED URL IS ASKED OF AWS, BECAUSE NOTHING ELSE CAN ANSWER IT.

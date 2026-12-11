@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // ErrEFSHomeUIDsExhausted is a range with no uid left to give an owner. A uid is never

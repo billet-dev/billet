@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/containerimage"
-	"github.com/junioryono/billet/internal/imageaccept"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/containerimage"
+	"github.com/billet-dev/billet/internal/imageaccept"
 )
 
 // adjacent reports whether args holds key immediately followed by value.

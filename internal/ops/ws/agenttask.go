@@ -8,8 +8,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/junioryono/billet/internal/api/apiwire"
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // `billet ws agent task` (#1623): a workspace's owner gives its running agent a task, asked as its

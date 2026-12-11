@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A REPORT FROM A PAIRING THAT NEGOTIATED BELOW THE UNANSWERED COUNTS' VERSION

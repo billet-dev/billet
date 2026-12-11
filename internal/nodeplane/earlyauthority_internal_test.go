@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // A RUN THAT DOES NOT YET NAME THE LEASE'S RUNNER IS READ A FEW SECONDS APART, AND A

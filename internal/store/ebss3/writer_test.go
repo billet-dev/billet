@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // A RELEASED WRITER FREES THE KEY WITHOUT MOVING THE FENCE. A settlement that

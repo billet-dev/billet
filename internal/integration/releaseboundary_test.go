@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/releasesource"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/releasesource"
 )
 
 // THE LEAF PACKAGE'S CHANNEL NAMES ARE THE REAL ONES.

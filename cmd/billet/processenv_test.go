@@ -4,7 +4,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // testStdin is the stdin processEnv hands a command, when a test feeds one.

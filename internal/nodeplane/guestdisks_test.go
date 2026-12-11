@@ -3,8 +3,8 @@ package nodeplane
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // GUEST DISKS ARE TAKEN ONLY FROM A PAIRING AT VersionGuestDisks, AND ONLY A STATE (#1761): below it

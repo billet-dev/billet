@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // UNDER PRESSURE THE GENERATIONS UNUSED LONGEST GO, WHATEVER THEIR RETENTION, AND

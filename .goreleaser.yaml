@@ -45,9 +45,9 @@ builds:
       # in ways that would silently produce "(devel)" in a published artifact;
       # internal/version keeps the stamping as a fallback for ordinary builds.
       - -s -w
-      - -X github.com/junioryono/billet/internal/version.version={{.Version}}
-      - -X github.com/junioryono/billet/internal/version.commit={{.FullCommit}}
-      - -X github.com/junioryono/billet/internal/version.date={{.Date}}
+      - -X github.com/billet-dev/billet/internal/version.version={{.Version}}
+      - -X github.com/billet-dev/billet/internal/version.commit={{.FullCommit}}
+      - -X github.com/billet-dev/billet/internal/version.date={{.Date}}
 
 archives:
   - id: billet

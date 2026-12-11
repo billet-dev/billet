@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // RunRunners reads which runner each job of a run is on, by the runner's name,

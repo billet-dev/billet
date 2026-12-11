@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // A COMMAND LINE THAT NAMES NO ONE JOB IS REFUSED BEFORE ANYTHING IS OPENED.

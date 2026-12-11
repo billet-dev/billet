@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/github"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
 )
 
 // WHAT A GOLDEN'S REBUILD READS OF A DEFAULT BRANCH, AGAINST GITHUB ITSELF (#1588). Opt-in, on

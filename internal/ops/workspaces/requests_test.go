@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // AN OPERATOR SEES EACH REQUEST WITH WHO ASKED BY GITHUB'S ID (#1588), the requester's note and a

@@ -30,9 +30,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/agentauth"
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestsecrets"
 )
 
 // helperEnv, set, makes this test binary `billet guest` itself: git runs it as its

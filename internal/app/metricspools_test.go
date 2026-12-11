@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/metrics"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // THE LEDGER'S POOLS SAY WHO WAITED FOR A CONNECTION, from a real ledger: with every

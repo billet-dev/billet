@@ -3,9 +3,9 @@ package node
 import (
 	"testing"
 
-	"github.com/junioryono/billet/internal/guesthold"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A BUILD UNFIT AT ITS HOLD SAYS WHAT ITS BUILD SAID, made text the wire carries: what its guest

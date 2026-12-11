@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // UsageRow is what the ledger holds about one finished lease for a usage export.

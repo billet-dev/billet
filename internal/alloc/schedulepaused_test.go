@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/schedule"
 )
 
 // A SCHEDULE ASKED PAUSED IS RECORDED PAUSED, IN THE TRANSACTION THAT RECORDS IT, AND FIRES NOTHING

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // servedEntries is what nft lists of table holding b's rules served whole, each rule its own entry, with

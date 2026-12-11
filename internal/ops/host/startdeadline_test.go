@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/deploy"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/deploy"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // A SERVER'S START IS WAITED FOR AS LONG AS SYSTEMD WAITS FOR IT. The server

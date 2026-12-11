@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/node"
-	"github.com/junioryono/billet/internal/store/ebss3"
+	"github.com/billet-dev/billet/internal/node"
+	"github.com/billet-dev/billet/internal/store/ebss3"
 )
 
 // objectRefQuotaHolder is a store whose pull requests' Go caches are objects, counted exactly and

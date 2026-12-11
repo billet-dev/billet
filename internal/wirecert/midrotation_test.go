@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // A ROTATION IS A SEQUENCE OF FILESYSTEM OPERATIONS, AND A CONTROL PLANE CAN

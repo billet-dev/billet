@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
 // EVERY REAL FIRECRACKER TEST OF THE STACK RUNS IN A SANDBOX OF ITS OWN (#1254, #1257),

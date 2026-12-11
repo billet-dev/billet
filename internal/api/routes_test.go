@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api"
 )
 
 // THE API'S DOCUMENT NAMES EVERY ROUTE IT SERVES, AND NOTHING ELSE (#1580): the edge's route

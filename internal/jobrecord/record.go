@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // Record is one job's record, for a program. An empty string is a field the

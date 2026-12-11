@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/junioryono/billet/internal/version"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // Target is one immutable release, resolved outside this package.

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // A CROSS-KEY CLONE READS ONE KEY AND PUBLISHES UNDER ANOTHER (#1720): its volume is made

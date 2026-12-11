@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/fakeactions"
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/scaleset"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/fakeactions"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/scaleset"
 )
 
 // ONE APP, TWO REPOSITORIES, AND EACH TOKEN REACHES ONLY ITS OWN. Built the way

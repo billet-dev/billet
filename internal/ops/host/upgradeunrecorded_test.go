@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/hostupgrade"
 )
 
 // unwritableJournalHost fails the transaction's first step and, at that moment,

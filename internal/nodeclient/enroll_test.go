@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // AN ORDINARY ENROLLMENT CARRIES NO IDENTITY AT ALL, not even as empty keys, because a

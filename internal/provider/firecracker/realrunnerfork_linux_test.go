@@ -17,15 +17,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/egress"
-	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspacenet"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // RUNNERS' FORKS OF ONE GOLDEN, EACH IN A NETWORK NAMESPACE OF ITS OWN, REACHING THE NODE'S
@@ -114,6 +115,24 @@ func realRunnerGolden(t *testing.T) (realRunnerGoldenEnv, bool) {
 	return realRunnerGoldenOn(t, env, false), true
 }
 
+// realGoldenDisk is the disk realRunnerGoldenAtADisk builds its golden at: larger than the test image's
+// own, so a fork on it proves the build grew it.
+const realGoldenDisk = 120 * config.GiB
+
+// realRunnerGoldenAtADisk is realRunnerGolden with its golden's builder launched at realGoldenDisk (#1895):
+// its root cloned at that capacity and its filesystem grown before the guest boots, which every fork
+// runs on.
+func realRunnerGoldenAtADisk(t *testing.T) (realRunnerGoldenEnv, bool) {
+	t.Helper()
+
+	env, ok := realRunnerHost(t)
+	if !ok {
+		return realRunnerGoldenEnv{}, false
+	}
+
+	return realRunnerGoldenBuilt(t, env, false, realGoldenDisk), true
+}
+
 // realRunnerGoldenServedElsewhere is realRunnerGolden with the node's guest service on another of
 // the host's bridges than the one its golden is built behind (every golden is built trusted, and
 // only trusted work is captured): a dummy device of the test's own stands for the untrusted bridge,
@@ -153,6 +172,13 @@ func realRunnerHost(t *testing.T) (realHost, bool) {
 // the node's guest service on that bridge, or on a dummy device the provider is told is its
 // untrusted bridge where elsewhere says so.
 func realRunnerGoldenOn(t *testing.T, env realHost, elsewhere bool) realRunnerGoldenEnv {
+	t.Helper()
+
+	return realRunnerGoldenBuilt(t, env, elsewhere, 0)
+}
+
+// realRunnerGoldenBuilt is realRunnerGoldenOn with its builder launched at disk, zero the image's own size.
+func realRunnerGoldenBuilt(t *testing.T, env realHost, elsewhere bool, disk config.ByteSize) realRunnerGoldenEnv {
 	t.Helper()
 
 	cfg := env.cfg
@@ -217,7 +243,7 @@ func realRunnerGoldenOn(t *testing.T, env realHost, elsewhere bool) realRunnerGo
 	})
 
 	if _, err := p.Launch(t.Context(), provider.Spec{
-		Name: builder, Image: env.image, VCPU: 2, Memory: 1 * config.GiB,
+		Name: builder, Image: env.image, VCPU: 2, Memory: 1 * config.GiB, Disk: disk,
 		Trust: provider.TrustTrusted, Workload: provider.WorkloadGoldenBuild,
 	}); err != nil {
 		t.Fatalf("Launch the builder: %v", err)
@@ -638,4 +664,80 @@ for _ in $(seq 1 60); do
 	sleep 1
 done
 exit 1`, base64.StdEncoding.EncodeToString([]byte(probe)), name)
+}
+
+// A RUNNER'S FORK OF A GOLDEN BUILT AT A DISK RUNS ON THAT DISK (#1895), on the real jailer and Ceph: the
+// golden's builder is launched at a disk larger than its image, so its root is cloned at that capacity
+// and its filesystem grown before its guest boots; the capture snapshots that root, and a fork's clone of
+// it carries the grown filesystem, which the fork reports from inside its guest. The test image is
+// built at 80 GiB (build-guest-image.sh's SIZE_MB), so a golden left at the image's size would report
+// about 65% of the disk and fail.
+//
+// It skips wherever requireRealHost does, and without BILLET_TEST_WORKSPACE_NETWORK, and runs in the
+// sandbox requireRealHost gives it (#1254).
+func TestRealFirecrackerARunnersForkOfAGoldenBuiltAtADiskRunsOnIt(t *testing.T) {
+	const disk = realGoldenDisk
+
+	g, ok := realRunnerGoldenAtADisk(t)
+	if !ok {
+		return
+	}
+
+	name := provider.InstanceName(freshLease(t))
+	token := selftestToken(t)
+
+	t.Cleanup(func() { destroyWithin(t, g.p, name, "cleanup the fork") })
+
+	// THE FORK REPORTS ITS ROOT'S FILESYSTEM, as df sees it from inside its guest, then waits.
+	report := fmt.Sprintf(`for _ in $(seq 1 180); do
+	if df -B1 --output=size,avail / | tail -1 | curl -fsS --max-time 5 -X POST --data-binary @- \
+		-H "Authorization: Bearer $BILLET_CACHE_TOKEN" "$BILLET_CACHE_ENDPOINT/selftest/report/%s" >/dev/null; then
+		exec sleep 3600
+	fi
+	sleep 1
+done
+exit 1`, name)
+
+	endpoint := fmt.Sprintf("http://%s", g.service.addr)
+
+	if _, err := g.p.Restore(t.Context(), runnerForkSpec(g.env, name, report, endpoint, token, g.policy), g.snapshot,
+		g.evidence); err != nil {
+		t.Fatalf("Restore the fork: %v", err)
+	}
+
+	var said string
+
+	deadline := time.Now().Add(3 * time.Minute)
+	for time.Now().Before(deadline) {
+		g.service.mu.Lock()
+		said = g.service.reports[name]
+		g.service.mu.Unlock()
+
+		if said != "" {
+			break
+		}
+
+		time.Sleep(time.Second)
+	}
+
+	if said == "" {
+		t.Fatal("the fork reported nothing of its root within three minutes")
+	}
+
+	fields := strings.Fields(said)
+	if len(fields) != 2 {
+		t.Fatalf("the fork reported %q, want its root's size and what is free", said)
+	}
+
+	size, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil {
+		t.Fatalf("the fork's root size %q: %v", fields[0], err)
+	}
+
+	// THE FILESYSTEM'S OWN OVERHEAD keeps it a little under the device; it is the disk's, not the image's.
+	if size < int64(disk)*95/100 || size > int64(disk) {
+		t.Fatalf("the fork's root filesystem is %d bytes, want the golden's disk %d, less ext4's overhead", size, int64(disk))
+	}
+
+	t.Logf("the fork's root filesystem: %s bytes, %s free, of a %s disk", fields[0], fields[1], disk)
 }

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/loopdev"
 )
 
 // scratchHost is the commands a scratch is made with, answered and recorded: what each was

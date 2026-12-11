@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // CephVars names the environment a family of real tests reads the Ceph cluster and pools

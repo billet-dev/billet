@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/kmsg"
-	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/kmsg"
+	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/thinpool"
 )
 
 // eventsFile is the record, under the state directory, of the root pool's events this

@@ -8,8 +8,8 @@ import (
 	"encoding/pem"
 	"testing"
 
-	"github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/ops/setup"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/ops/setup"
 )
 
 // Helpers cmd/billet's tests share with internal/ops/setup's, copied rather

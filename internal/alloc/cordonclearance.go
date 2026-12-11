@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // CordonProofSpan is how long a cordoned host must say it runs nothing, without a break,

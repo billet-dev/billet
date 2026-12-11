@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api"
 )
 
 // A WORKSPACE SECRET'S VALUE IS THE ONE BODY READ PAST THE EDGE'S DEFAULT, up to the

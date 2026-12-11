@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/application"
-	"github.com/junioryono/billet/internal/browser"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/sealing"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 const (

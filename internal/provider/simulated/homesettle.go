@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A workspace's owner's home, settled by its guest before its VMM is stopped (#1316): the

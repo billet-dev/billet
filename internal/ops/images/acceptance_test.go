@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/durablefile"
-	"github.com/junioryono/billet/internal/imageaccept"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/imageaccept"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 const acceptanceDeployment = "0123456789abcdef0123456789abcdef"

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A `<name>@verified` RUNS THE IMAGE THIS NODE MADE, BY ID, AND NEVER PULLS: the

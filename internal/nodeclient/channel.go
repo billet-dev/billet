@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/relay/mux"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/relay/mux"
 )
 
 // How a node keeps its relay channel (#511): dialled again at once after a drop, then

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // errNoLVMConfig says lvmconfig was not found where this process looked. It is not

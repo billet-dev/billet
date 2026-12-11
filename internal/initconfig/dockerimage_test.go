@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // BILLET'S IMAGE ON DOCKER IS UBUNTU 24.04 (ADR-037), so its label says so as a hosted

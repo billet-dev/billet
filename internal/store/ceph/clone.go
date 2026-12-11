@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	storecontract "github.com/junioryono/billet/internal/store"
+	"github.com/billet-dev/billet/internal/config"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // ErrNoSuchImage is returned when a golden image or its snapshot is not there.

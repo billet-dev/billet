@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/runnerrelease"
 )
 
 // runnerDir is where the buildspec leaves the Actions runner, and it is what

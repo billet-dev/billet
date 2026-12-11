@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/imagesource"
-	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/provider/firecracker"
 )
 
 // someParts is n assets whose bytes are their index's, with their digests and sizes.

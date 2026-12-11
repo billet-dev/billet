@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/junioryono/billet/internal/schedule"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgerdb"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A TASK AN MCP CLIENT ASKED, WAITING FOR ITS WORKSPACE'S OWNER (#1623, migration 130). It is

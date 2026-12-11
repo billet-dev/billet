@@ -23,7 +23,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/junioryono/billet/internal/imagesource"
+	"github.com/billet-dev/billet/internal/imagesource"
 )
 
 func main() {

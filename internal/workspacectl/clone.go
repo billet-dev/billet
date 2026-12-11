@@ -7,10 +7,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/nodeapi"
-	"github.com/junioryono/billet/internal/nodeplane"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/guestclone"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A NEW WORKSPACE'S CHECKOUT IS A CLONE OF ITS REPOSITORY (#1150). Its first VMM's

@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	storecontract "github.com/junioryono/billet/internal/store"
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // syncFilesystem syncfs's the filesystem mounted at target: store.ErrWritesLost

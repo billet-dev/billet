@@ -1082,6 +1082,155 @@
         ],
         "type": "object"
       },
+      "api.Fleet": {
+        "additionalProperties": false,
+        "description": "Fleet is the deployment's fleet as its viewers see it.",
+        "properties": {
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/api.FleetHost"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "max_memory_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_vcpu": {
+            "description": "MaxVCPU and MaxMemoryBytes are the deployment's ceiling, which caps what every host together may be charged.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "read_at": {
+            "description": "ReadAt is when the ledger was read, RFC 3339.",
+            "type": "string"
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/components/schemas/api.FleetTier"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "hosts",
+          "max_memory_bytes",
+          "max_vcpu",
+          "read_at",
+          "tiers"
+        ],
+        "type": "object"
+      },
+      "api.FleetHost": {
+        "additionalProperties": false,
+        "description": "FleetHost is one host the fleet still expects to answer (#519 phase 5): what it contributes and what is charged to it now, as the ledger holds them, never a reading of its load.",
+        "properties": {
+          "charged_memory_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "charged_vcpu": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "computes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cordoned_at": {
+            "description": "CordonedAt is when an operator cordoned it, RFC 3339, empty when none did.",
+            "type": "string"
+          },
+          "job_leases": {
+            "description": "JobLeases is how many of a tier's leases it holds, and Computes how many workspace computes (a workspace's VM, a golden's build, a browser session).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "memory_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "site": {
+            "type": "string"
+          },
+          "state": {
+            "description": "State is serving (in contact and taking work), draining (in contact, cordoned by an operator, finishing what it holds) or offline (not in contact, so what it holds is what the ledger last charged it, not what it is running).",
+            "type": "string"
+          },
+          "vcpu": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "charged_memory_bytes",
+          "charged_vcpu",
+          "computes",
+          "cordoned_at",
+          "job_leases",
+          "memory_bytes",
+          "name",
+          "provider",
+          "site",
+          "state",
+          "vcpu"
+        ],
+        "type": "object"
+      },
+      "api.FleetTier": {
+        "additionalProperties": false,
+        "description": "FleetTier is one tier's queue as its listener last published it: work GitHub assigned that could not be bought room for.",
+        "properties": {
+          "host_shortage": {
+            "description": "HostShortage says what it waits for is a host, not a limit an operator set.",
+            "type": "boolean"
+          },
+          "observed_at": {
+            "description": "ObservedAt is when its listener last published its queue, RFC 3339, empty when it never has; Unread says the last it published could not be read. Either is could-not-tell, and Waiting is zero for that reason, never because nothing waits.",
+            "type": "string"
+          },
+          "refusal": {
+            "description": "Refusal is the allocator's reason for its last refused purchase, empty when it named none.",
+            "type": "string"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "boolean"
+          },
+          "waiting": {
+            "description": "Waiting is how many of its jobs wait for room, and WaitingSince when the first began to, RFC 3339, empty when none waits.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "waiting_since": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_shortage",
+          "observed_at",
+          "refusal",
+          "tier",
+          "unread",
+          "waiting",
+          "waiting_since"
+        ],
+        "type": "object"
+      },
       "api.JobCounts": {
         "additionalProperties": false,
         "description": "JobCounts is how many of the jobs the caller may see were assigned in a window, by their state and GitHub's result. A job is counted once, in the state the list says it is in; nothing of a job the caller may not see is counted.",
@@ -2315,6 +2464,10 @@
             "description": "ExpiresAt is when the authentication ends, RFC 3339.",
             "type": "string"
           },
+          "fleet": {
+            "description": "Fleet says they see the deployment's fleet (server.edge.fleet.viewers).",
+            "type": "boolean"
+          },
           "github_id": {
             "format": "int64",
             "type": "integer"
@@ -2354,6 +2507,7 @@
         "required": [
           "display_name",
           "expires_at",
+          "fleet",
           "issuer",
           "kind",
           "linked",
@@ -8243,6 +8397,74 @@
           }
         ],
         "summary": "The application's events after a place in its stream, in order: what its webhook is sent"
+      }
+    },
+    "/api/v1/fleet": {
+      "get": {
+        "operationId": "getFleet",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.Fleet"
+                }
+              }
+            },
+            "description": "The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names"
       }
     },
     "/api/v1/golden-requests": {

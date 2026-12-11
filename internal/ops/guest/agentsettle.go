@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/guestagentstate"
-	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
 // THE SETTLE'S SIDE OF THE AGENT (#1316, #1463). A settle before the VM's stop ends the agent's

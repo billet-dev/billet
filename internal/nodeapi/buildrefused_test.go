@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/goldenspec"
 )
 
 // WHAT AN UNFIT BUILD'S RESOLVER REFUSED IS AN UNFIT HOLD'S ALONE, BOUNDED, AND NAMES (#1513):

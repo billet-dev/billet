@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/hostauthority"
 
-	"github.com/junioryono/billet/internal/app"
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/wireshare"
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/wireshare"
 )
 
 // authorityLockAccess is the identity access the authority lock takes, in the

@@ -21,9 +21,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/junioryono/billet/internal/guestbrowser"
-	"github.com/junioryono/billet/internal/guestcgroup"
-	"github.com/junioryono/billet/internal/guestmicrovm"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/guestcgroup"
+	"github.com/billet-dev/billet/internal/guestmicrovm"
 )
 
 // The accounts a root test starts a MicroVM's engine as: the engine's and the browser's, as the

@@ -17,9 +17,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 
-	"github.com/junioryono/billet/internal/gocacheprog"
+	"github.com/billet-dev/billet/internal/gocacheprog"
 )
 
 // The guest's view of the node cache. The runner's environment carries both;

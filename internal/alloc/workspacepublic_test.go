@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // EVERY WORKSPACE, WHATEVER ITS LEVEL, IS HELD TO A HOST AT WorkspaceWireVersion AT EVERY STEP

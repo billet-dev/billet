@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	billetgithub "github.com/junioryono/billet/internal/github"
-	"github.com/junioryono/billet/internal/server"
+	billetgithub "github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // rerunsPolicy is a policy client whose re-run calls answer from fields.

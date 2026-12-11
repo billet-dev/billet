@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // BootstrapRequest is what a privileged installer knows when it prepares a host.

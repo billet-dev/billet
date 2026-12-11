@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // trendBuckets is how long each of a window's buckets is: an hour of a day, six hours of a

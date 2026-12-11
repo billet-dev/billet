@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE EARLIEST START IS THE EARLIEST ANY JOB'S HISTORY RECORDS, a job that never started

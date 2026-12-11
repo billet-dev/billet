@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/nodeending"
+	"github.com/billet-dev/billet/internal/nodeending"
 )
 
 // THE ROLE READS `billet node ending` THROUGH FIXTURES THE COMMAND WROTE: each

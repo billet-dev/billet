@@ -13,9 +13,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	storecontract "github.com/junioryono/billet/internal/store"
-	"github.com/junioryono/billet/internal/store/blockfs"
+	"github.com/billet-dev/billet/internal/config"
+	storecontract "github.com/billet-dev/billet/internal/store"
+	"github.com/billet-dev/billet/internal/store/blockfs"
 )
 
 const testInstance = "i-0123456789abcdef0"

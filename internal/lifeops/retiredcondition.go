@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // OperationUnitDirectories shares the installation-path seam with retirement.

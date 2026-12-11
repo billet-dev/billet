@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A WORKSPACE IS ATTACHED ONLY ONCE ITS HOST'S NETWORKS ARE KNOWN (#1320): routes that cannot be

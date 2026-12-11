@@ -76,7 +76,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/junioryono/billet/tools/lint/suppress"
+	"github.com/billet-dev/billet/tools/lint/suppress"
 )
 
 const analyzerName = "rawsql"

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A PARAMETER IS NEVER ADDRESSED FOR A BUILD BILLET CANNOT NAME.

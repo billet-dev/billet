@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A NODE'S PROBE IS KEPT WHOLE AND READ BACK AS IT WAS, a newer one replacing it; one

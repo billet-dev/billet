@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
-	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/state/ledgertest"
-	"github.com/junioryono/billet/internal/usage"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // WHAT `billet jobs rightsize --json` WRITES IS WHAT `billet migrate workflows

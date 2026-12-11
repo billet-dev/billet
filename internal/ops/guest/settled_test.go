@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/junioryono/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/cli"
 )
 
 // THE AGENT'S START REFUSES WHILE ITS HOME IS SETTLED FOR A STOP, and only until the

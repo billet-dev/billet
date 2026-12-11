@@ -15,8 +15,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/runnerrelease"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/runnerrelease"
 )
 
 // buildspecDoc is the shape billet emits, parsed back with a real YAML parser.

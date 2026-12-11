@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // LeaseClosure is what the ledger knows about whether one lease is over.
