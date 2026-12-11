@@ -71,7 +71,7 @@ func TestProductionSurfacesUseTheTestedSecurityHelpers(t *testing.T) {
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
 		"run: scripts/plan-release.sh")
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
-		"ansible_collections/junioryono/billet/galaxy.yml")
+		"ansible_collections/billet-dev/billet/galaxy.yml")
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
 		"scripts/check-release-metadata.sh")
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
@@ -415,7 +415,7 @@ exit 0
 			cmd.Env = append(os.Environ(),
 				"PATH="+tools+":"+os.Getenv("PATH"),
 				"BILLET_TEST_CALLS="+calls,
-				"GITHUB_REPOSITORY=junioryono/billet",
+				"GITHUB_REPOSITORY=billet-dev/billet",
 				"SOURCE_SHA="+strings.Repeat("a", 40),
 				"TAG=guest-20260821-000000",
 			)
@@ -564,7 +564,7 @@ exit 97
 				"BILLET_TEST_CALLS="+calls,
 				"BILLET_TEST_MODE="+tc.mode,
 				"BILLET_TEST_IMMUTABLE="+tc.immutable,
-				"GITHUB_REPOSITORY=junioryono/billet",
+				"GITHUB_REPOSITORY=billet-dev/billet",
 				"SOURCE_SHA="+strings.Repeat("a", 40),
 				"TAG="+tc.tag,
 			)
@@ -896,7 +896,7 @@ esac
 				"BILLET_TEST_MODE="+tc.mode,
 				fmt.Sprintf("BILLET_TEST_FAILURES=%d", tc.failures),
 				"BILLET_TEST_IMMUTABLE="+tc.immutable,
-				"GITHUB_REPOSITORY=junioryono/billet",
+				"GITHUB_REPOSITORY=billet-dev/billet",
 				"RELEASE_TAG=v0.2.0",
 				fmt.Sprintf("RELEASE_VERIFY_ATTEMPTS=%d", tc.attempts),
 				"RELEASE_VERIFY_INTERVAL_SECONDS=0",
@@ -923,7 +923,7 @@ esac
 			if strings.Contains(string(output)+callsText, "sentinel-secret-that-must-not-leak") {
 				t.Fatal("GH_TOKEN leaked into output or command arguments")
 			}
-			verifyCall := "gh release verify v0.2.0 --repo junioryono/billet --format json\n"
+			verifyCall := "gh release verify v0.2.0 --repo billet-dev/billet --format json\n"
 			verifyCalls := 0
 			for _, line := range strings.Split(callsText, "\n") {
 				if line+"\n" == verifyCall {
@@ -934,7 +934,7 @@ esac
 				t.Fatalf("verification calls = %d; want %d\n%s", verifyCalls, tc.wantVerify, callsText)
 			}
 			if tc.wantAPICalls > 0 {
-				wantAPI := "gh api --paginate --slurp repos/junioryono/billet/attestations/sha1:256ab3dd4414643c5acc57055f7a81cff99bc4d1?predicate_type=release&per_page=100\n"
+				wantAPI := "gh api --paginate --slurp repos/billet-dev/billet/attestations/sha1:256ab3dd4414643c5acc57055f7a81cff99bc4d1?predicate_type=release&per_page=100\n"
 				if !strings.Contains(callsText, wantAPI) {
 					t.Fatalf("missing exact attestation API call\n%s", callsText)
 				}
@@ -973,7 +973,7 @@ esac
 	cmd.Dir = repository
 	cmd.Env = append(os.Environ(),
 		"PATH="+tools+":"+os.Getenv("PATH"),
-		"GITHUB_REPOSITORY=junioryono/billet",
+		"GITHUB_REPOSITORY=billet-dev/billet",
 		"RELEASE_TAG=v0.2.0",
 		"RELEASE_VERIFY_ATTEMPTS=1",
 		"RELEASE_VERIFY_INTERVAL_SECONDS=0",
@@ -1019,7 +1019,7 @@ esac
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(os.Environ(),
 		"PATH="+tools+":"+os.Getenv("PATH"),
-		"GITHUB_REPOSITORY=junioryono/billet",
+		"GITHUB_REPOSITORY=billet-dev/billet",
 		"RELEASE_TAG=v0.2.0",
 		"RELEASE_VERIFY_ATTEMPTS=4",
 		"RELEASE_VERIFY_INTERVAL_SECONDS=0",

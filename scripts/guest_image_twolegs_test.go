@@ -560,7 +560,7 @@ func runCarry(t *testing.T, fx carryFixture) (string, bool, string) {
 	// EVERY CALL IS ONE THE SCRIPT IS EXPECTED TO MAKE, of the release the pointer names; a
 	// download honours its patterns, and a pattern matching nothing is silent, as gh's is.
 	gh := "#!/bin/bash\nprintf '%s\\n' \"$*\" >>\"$FAKE/gh-calls\"\n" +
-		"case \"$*\" in *'--repo junioryono/billet'*) ;; *) echo 'unexpected repository' >&2; exit 99 ;; esac\n" +
+		"case \"$*\" in *'--repo billet-dev/billet'*) ;; *) echo 'unexpected repository' >&2; exit 99 ;; esac\n" +
 		"case \"$1 $2 $3\" in\n" +
 		"'release view guest-20261026-000000')\n" +
 		fmt.Sprintf("  immutable=%t\n", !fx.draft) +
@@ -586,7 +586,7 @@ func runCarry(t *testing.T, fx carryFixture) (string, bool, string) {
 
 	cmd := exec.CommandContext(t.Context(), "bash", "carry-guest-set.sh", out)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE="+dir,
-		"GH_TOKEN=token-for-test", "GITHUB_REPOSITORY=junioryono/billet",
+		"GH_TOKEN=token-for-test", "GITHUB_REPOSITORY=billet-dev/billet",
 		fmt.Sprintf("CARRY_EXPIRED_CHANNEL=%t", fx.carryExpired))
 
 	said, err := cmd.CombinedOutput()

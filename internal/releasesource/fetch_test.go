@@ -88,7 +88,7 @@ func newReleaseServer(t *testing.T) (*releaseServer, *Client) {
 
 	c := &Client{
 		HTTP: srv.Client(),
-		Repo: "junioryono/billet",
+		Repo: "billet-dev/billet",
 		Now:  func() time.Time { return channelNow },
 		// NO SIGNATURE ARITHMETIC HERE. These tests are about the refusals AROUND
 		// the signature — the digest, the tag, the size — and a stub verifier is
