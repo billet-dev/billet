@@ -2,7 +2,6 @@ package ceph
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 )
@@ -18,7 +17,7 @@ func TestAnRBDThatNeverStartedSaysSo(t *testing.T) {
 	}
 
 	failing := filepath.Join(t.TempDir(), "rbd")
-	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho 'rbd: no' >&2\nexit 2\n"), 0o755); err != nil {
+	if err := forkSafeWriteFile(failing, []byte("#!/bin/sh\necho 'rbd: no' >&2\nexit 2\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
