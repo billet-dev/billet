@@ -30,9 +30,6 @@ func cmdCacheStatus(ctx context.Context, env cli.Env, args []string) error {
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
-	if *since <= 0 {
-		return fmt.Errorf("--since must be positive, got %s", *since)
-	}
 	if *asJSON && *why != "" {
 		return errors.New("--why is not described in --json; ask for one or the other")
 	}

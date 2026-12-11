@@ -38,10 +38,7 @@ func cmdJobsExport(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	switch {
-	case *since <= 0:
-		return fmt.Errorf("billet jobs export: --since must be positive, got %s", *since)
-	case *out == "":
+	if *out == "" {
 		return errors.New("billet jobs export: --out names the directory to write the trace and the fleet into")
 	}
 

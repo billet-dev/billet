@@ -36,10 +36,6 @@ func cmdLeasesFailures(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	if *since <= 0 {
-		return fmt.Errorf("--since must be positive, got %s", *since)
-	}
-
 	if *limit <= 0 {
 		return fmt.Errorf("--limit must be positive, got %d", *limit)
 	}

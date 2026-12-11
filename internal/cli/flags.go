@@ -87,7 +87,7 @@ func Span(fs *flag.FlagSet, name string, def time.Duration, usage string) *time.
 // SpanVar defines a span flag kept at p, whose value when the flag is defined is its
 // default.
 func SpanVar(fs *flag.FlagSet, p *time.Duration, name, usage string) {
-	fs.Var((*spanValue)(p), name, usage)
+	fs.Var((*spanValue)(p), name, usage+", a `span` of whole days such as 7d or a duration such as 36h")
 }
 
 // spanValue is a span flag's value, written back as an operator would write it.

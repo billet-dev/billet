@@ -32,10 +32,6 @@ func cmdJobsRuntimes(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	if *since <= 0 {
-		return fmt.Errorf("billet jobs runtimes: --since must be positive, got %s", *since)
-	}
-
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		return err
