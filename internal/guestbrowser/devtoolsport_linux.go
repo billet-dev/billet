@@ -21,8 +21,9 @@ import (
 // 32768 60999, measured 2026-12-08): a fixed port below it is never one a connection is given.
 const ephemeralPorts = 32768
 
-// privilegedPorts is where the ports an account binds without a capability begin: Chrome, as the
-// browser account, holds none.
+// privilegedPorts is where the ports an account binds without a capability begin by default
+// (ip_unprivileged_port_start; not yet read on the MicroVM's image): Chrome, as the browser
+// account, holds none.
 const privilegedPorts = 1024
 
 // fixedPort says port is one a MicroVM's DevTools may listen on: one the browser account may bind,
@@ -93,6 +94,11 @@ func (e *Engine) provePort(ctx context.Context, b *browser) error {
 			return fmt.Errorf("%w: %w", err, ctx.Err())
 		case <-wait.C:
 		}
+
+		// PAST ITS BOUND, never asked again: a poll and the bound can fire together.
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return fmt.Errorf("%w: %w", err, context.DeadlineExceeded)
+		}
 	}
 }
 
@@ -138,8 +144,9 @@ func devtoolsPath(ctx context.Context, port int, target string) (string, error) 
 	return u.Path, nil
 }
 
-// askDevTools reads what the listener at port answers at path into v: nothing answering is
-// errNotListening; an answer that is not one JSON value of its bound is errPortUnproved.
+// askDevTools reads what the listener at port answers at path into v: a connection refused is
+// errNotListening, asked again; any other failure to ask, and an answer that is not one JSON value
+// of its bound with status 200, is errPortUnproved, refused at once.
 func askDevTools(ctx context.Context, port int, path string, v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, http.NoBody)
 	if err != nil {
@@ -152,7 +159,7 @@ func askDevTools(ctx context.Context, port int, path string, v any) error {
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return fmt.Errorf("%w: %w", errNotListening, err)
 	case err != nil:
-		// SOMETHING ANSWERS THERE, and not as Chrome would: refused at once, never asked again.
+		// ANYTHING BUT A REFUSAL is no port to ask again, whatever it was.
 		return fmt.Errorf("%w: %w", errPortUnproved, err)
 	}
 

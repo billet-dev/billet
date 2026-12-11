@@ -243,11 +243,21 @@ func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
 
 	_ = l.Close()
 
-	go func() {
-		time.Sleep(300 * time.Millisecond)
+	f := newFakeChrome(t)
+	closed := answerPipe(t, f, pipeTarget)
+	b := &browser{cdp: f.conn}
 
-		late, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr.String())
+	const late = 300 * time.Millisecond
+
+	listening := make(chan error, 1)
+
+	go func() {
+		time.Sleep(late)
+
+		lateL, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr.String())
 		if err != nil {
+			listening <- err
+
 			return
 		}
 
@@ -259,18 +269,28 @@ func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://127.0.0.1/devtools/browser/%s"}`, browserUUID)
 			}
 		}))
-		srv.Listener = late
+		srv.Listener = lateL
 		srv.Start()
-		t.Cleanup(srv.Close)
+
+		listening <- nil
+
+		<-t.Context().Done()
+		srv.Close()
 	}()
 
-	f := newFakeChrome(t)
-	closed := answerPipe(t, f, pipeTarget)
-	b := &browser{cdp: f.conn}
+	start := time.Now()
+	err = NewEngine(Config{Launches: t.TempDir(), DevToolsPort: addr.Port}).provePort(t.Context(), b)
 
-	if err := NewEngine(Config{Launches: t.TempDir(), DevToolsPort: addr.Port}).provePort(t.Context(), b); err != nil ||
-		b.path != "/devtools/browser/"+browserUUID {
-		t.Errorf("a listener that came late: %v, %q", err, b.path)
+	if lerr := <-listening; lerr != nil {
+		t.Fatalf("the late listener could not bind its port: %v", lerr)
+	}
+
+	if err != nil || b.port != addr.Port || b.path != "/devtools/browser/"+browserUUID {
+		t.Errorf("a listener that came late: %v, %d %q", err, b.port, b.path)
+	}
+
+	if took := time.Since(start); took < late-50*time.Millisecond {
+		t.Errorf("the proof answered in %s, before the listener came", took)
 	}
 
 	closedWithin(t, closed)
@@ -303,7 +323,7 @@ func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
 	f2 := newFakeChrome(t)
 	closed2 := answerPipe(t, f2, pipeTarget)
 
-	start := time.Now()
+	start = time.Now()
 	if err := NewEngine(Config{Launches: t.TempDir(), DevToolsPort: gaddr.Port}).provePort(t.Context(), &browser{cdp: f2.conn}); !errors.Is(err, errPortUnproved) {
 		t.Errorf("a garbled listener: %v, want errPortUnproved", err)
 	}
