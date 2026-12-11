@@ -36,8 +36,9 @@ func preludeFunction(t *testing.T, name string) string {
 
 // AN ATTEMPT THAT FAILED SAYS HOW IT ENDED IN THE PULL'S LOG (#1536): cut off at its bound, killed
 // after it, stopped, or with the pull's own error above; the attempts stop at the first that
-// succeeds, and after ten that failed the unit fails. Run as the unit runs: the script the prelude's
-// pull_unit_script writes, in a bash -c of its own, its command's words read as they were quoted.
+// succeeds, and after ten that failed the unit fails. Run as the unit runs: the prelude's own start,
+// its systemd-run a stub that runs what it is handed with no shell between, the script it wrote, and
+// the pull's words read as they were quoted.
 func TestThePreludesPullAttemptsSayHowEachEnded(t *testing.T) {
 	t.Parallel()
 
@@ -92,13 +93,23 @@ func TestThePreludesPullAttemptsSayHowEachEnded(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			cmdFile := "billet images pull --config /etc/billet/my\\ config.yaml "
-			if err := os.WriteFile(filepath.Join(work, "image-pull.cmd"), []byte(cmdFile), 0o600); err != nil {
+			// SYSTEMD-RUN RUNS THE COMMAND IT IS HANDED, past its own options, as the unit does, and
+			// fails what a shell would have to read.
+			stub := "#!/bin/bash\nwhile [ \"${1#--}\" != \"$1\" ]; do\n\tcase $1 in --unit) shift ;; esac\n\tshift\ndone\n" +
+				"[ \"$#\" -eq 2 ] && [ \"$1\" = /bin/bash ] || { echo \"systemd-run handed $*\"; exit 99; }\nexec \"$@\"\n"
+			if err := forkSafeWriteFile(filepath.Join(bin, "systemd-run"), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := forkSafeWriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 
 			script := preludeFunction(t, "pull_attempts") + preludeFunction(t, "pull_unit_script") +
-				"work=\"$WORK\"\nimage_acceptance=\"$ACCEPTANCE\"\nexec bash -c \"$(pull_unit_script)\"\n"
+				preludeFunction(t, "start_pull_unit") +
+				"work=\"$WORK\"\nimage_acceptance=\"$ACCEPTANCE\"\n" +
+				"pull=(billet images pull --config \"/etc/billet/my config.yaml\")\nstart_pull_unit\n" +
+				"exit $?\n"
 
 			cmd := exec.Command("bash", "-c", script)
 			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "pull_retry_pause=0", "WORK=" + work,
@@ -117,6 +128,10 @@ func TestThePreludesPullAttemptsSayHowEachEnded(t *testing.T) {
 
 			if rc != c.rc {
 				t.Fatalf("the unit exited %d, want %d:\n%s", rc, c.rc, out)
+			}
+
+			if unit, _ := os.ReadFile(filepath.Join(work, "image-unit.log")); strings.Contains(string(unit), "systemd-run handed") {
+				t.Fatalf("the unit was not started on its script alone: %s", unit)
 			}
 
 			log, err := os.ReadFile(filepath.Join(work, "image-pull.log"))

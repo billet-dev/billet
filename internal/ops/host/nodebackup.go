@@ -66,6 +66,9 @@ var (
 		"cas-volumes":           "the build caches' mount points",
 		"joblogs":               "jobs' step logs, kept for the node's own retention",
 		"runner-archives":       "runner archives, which are fetched again",
+		// THIS HOST'S PROCESSES' RECORDS ALONE (#1536): restored elsewhere, a record whose lock
+		// file is missing reads as its process gone, and a live import's lock would be removed.
+		"publish-locks": "the publish locks this host's running processes took",
 	}
 )
 

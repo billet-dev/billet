@@ -621,15 +621,22 @@ pull_unit_script() {
 	printf '%s\nwork=%q\nuntil [ -s %q ]; do sleep 10; done\npull_attempts\n' \
 		"$(declare -f pull_attempts)" "$work" "$image_acceptance"
 }
+
+# start_pull_unit starts the image pull's unit on the pull in "${pull[@]}". Its command and script
+# are written only for a unit starting, never under one running, whose next attempt reads them; the
+# unit runs the script as a file, since systemd expands ${...} in a transient unit's arguments.
+start_pull_unit() {
+	printf '%q ' "${pull[@]}" >"$work/image-pull.cmd"
+	pull_unit_script >"$work/image-pull.sh"
+	systemctl reset-failed billet-pool-image-pull.service >/dev/null 2>&1 || true
+	systemd-run --unit billet-pool-image-pull --no-block --property=Type=oneshot \
+		/bin/bash "$work/image-pull.sh" >>"$work/image-unit.log" 2>&1
+}
 case $(systemctl show -p ActiveState --value billet-pool-image-pull.service) in
 active | activating | reloading) ;;
 *)
 	room
-	# WRITTEN ONLY FOR A UNIT STARTING, never under one running, whose next attempt reads it.
-	printf '%q ' "${pull[@]}" >"$work/image-pull.cmd"
-	systemctl reset-failed billet-pool-image-pull.service >/dev/null 2>&1 || true
-	systemd-run --unit billet-pool-image-pull --no-block --property=Type=oneshot /bin/bash -c \
-		"$(pull_unit_script)" >>"$work/image-unit.log" 2>&1
+	start_pull_unit
 	;;
 esac
 # THE NODE'S WARNINGS AND ERRORS ON THE SERIAL CONSOLE, which EC2 keeps for a while after

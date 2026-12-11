@@ -2,6 +2,7 @@ package ceph
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -11,11 +12,19 @@ import (
 type recorded struct {
 	events []string
 	failOn bool
+	// failWrote fails every Wrote.
+	failWrote bool
+	// before, when set, runs at each Record before it is kept.
+	before func()
 }
 
 func (r *recorded) recorder() PublishLockRecorder {
 	return PublishLockRecorder{
 		Record: func(cookie string) error {
+			if r.before != nil {
+				r.before()
+			}
+
 			r.events = append(r.events, "record "+cookie)
 			if r.failOn {
 				return errors.New("the record could not be written")
@@ -25,6 +34,9 @@ func (r *recorded) recorder() PublishLockRecorder {
 		},
 		Wrote: func(cookie, image string) error {
 			r.events = append(r.events, "wrote "+cookie+" "+image)
+			if r.failWrote {
+				return errors.New("the record could not be written")
+			}
 
 			return nil
 		},
@@ -34,14 +46,18 @@ func (r *recorded) recorder() PublishLockRecorder {
 
 // A PUBLISH LOCK IS RECORDED BEFORE IT IS ASKED FOR AND FORGOTTEN ONCE RELEASED (#1536), so a
 // kill between the two leaves a record of a lock that may have landed; one refused is forgotten,
-// one whose add's fate is unknown is kept, and a record that cannot be written takes no lock.
+// one whose add's fate is unknown is kept, and a record that cannot be written takes the lock
+// unrecorded, as every lock was taken before records.
 func TestAPublishLockIsRecordedBeforeItIsAskedForAndForgottenOnceReleased(t *testing.T) {
 	t.Parallel()
 
 	f := &importFake{}
 	c := importClient(t, f)
 
-	var r recorded
+	addedBeforeRecord := false
+
+	r := recorded{}
+	r.before = func() { addedBeforeRecord = f.ranWith("lock", "add") }
 	c.RecordPublishLocks(r.recorder())
 
 	lock, err := c.TakePublishLock(t.Context(), importAt)
@@ -56,8 +72,8 @@ func TestAPublishLockIsRecordedBeforeItIsAskedForAndForgottenOnceReleased(t *tes
 	}
 
 	// THE RECORD FIRST: the cluster saw the add only after it.
-	if !f.ranWith("lock", "add") {
-		t.Fatalf("the lock was never asked for; billet ran %v", f.calls)
+	if addedBeforeRecord || !f.ranWith("lock", "add") {
+		t.Fatalf("the lock was asked for before it was recorded, or never; billet ran %v", f.calls)
 	}
 
 	if err := lock.Release(t.Context()); err != nil {
@@ -90,27 +106,74 @@ func TestAPublishLockIsRecordedBeforeItIsAskedForAndForgottenOnceReleased(t *tes
 	var unknown recorded
 	c.RecordPublishLocks(unknown.recorder())
 
+	// THE ABANDONED MAP FULL, so only the add's own answer can keep the record.
+	for i := range abandonedLimit {
+		c.abandon("billet-images/"+LockImageName, fmt.Sprintf("billet-import-filler-%d-0123456789abcdef-1", i))
+	}
+
 	if lock, err := c.TakePublishLock(t.Context(), importAt); err == nil || lock != nil {
 		t.Fatalf("an add whose answer was lost took the lock: %v", err)
 	}
 
-	if len(unknown.events) != 1 || !c.wasAbandoned("billet-images/"+LockImageName, unknown.events[0][len("record "):]) {
-		t.Errorf("a lock whose add's fate is unknown was recorded as %q, want recorded, kept and abandoned",
-			unknown.events)
+	if len(unknown.events) != 1 {
+		t.Errorf("a lock whose add's fate is unknown was recorded as %q, want recorded and kept", unknown.events)
 	}
 
-	// A RECORD THAT CANNOT BE WRITTEN TAKES NO LOCK.
+	// A RECORD THAT CANNOT BE WRITTEN TAKES THE LOCK UNRECORDED, and nothing written under it is
+	// asked of a recorder that holds no record of it.
 	unwritten := &importFake{}
 	c = importClient(t, unwritten)
 
-	c.RecordPublishLocks((&recorded{failOn: true}).recorder())
+	failing := &recorded{failOn: true}
+	c.RecordPublishLocks(failing.recorder())
 
-	if _, err := c.TakePublishLock(t.Context(), importAt); err == nil {
-		t.Fatal("a lock was taken whose record could not be written")
+	taken, err := c.TakePublishLock(t.Context(), importAt)
+	if err != nil {
+		t.Fatalf("a lock whose record could not be written was refused: %v", err)
 	}
 
-	if unwritten.ranWith("lock", "add") {
-		t.Errorf("the lock was asked for though its record could not be written; billet ran %v", unwritten.calls)
+	if err := taken.recordWrite("ubuntu-2404-x64"); err != nil {
+		t.Fatalf("a write under an unrecorded lock was refused: %v", err)
+	}
+
+	if err := taken.Release(t.Context()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	if len(failing.events) != 1 {
+		t.Errorf("an unrecorded lock was told to its recorder as %q, want its failed record alone", failing.events)
+	}
+}
+
+// A HEAD WHOSE WRITE CANNOT BE RECORDED IS NEVER MAPPED (#1536): a record naming no head would let a
+// later process remove the lock without unmapping it.
+func TestAHeadWhoseWriteCannotBeRecordedIsNeverMapped(t *testing.T) {
+	t.Parallel()
+
+	raw, device := stageRaw(t, "a filesystem, in spirit")
+	f := &importFake{device: device}
+	c := importClient(t, f)
+
+	c.RecordPublishLocks((&recorded{failWrote: true}).recorder())
+
+	if _, err := c.ImportGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64", "2.336.0", "", "7", importAt); err == nil {
+		t.Fatal("an import whose head's write could not be recorded went on")
+	}
+
+	if f.ranWith("device", "map") {
+		t.Errorf("the head was mapped though its write could not be recorded; billet ran %v", f.calls)
+	}
+}
+
+// A COOKIE'S HOSTNAME IS IN THE SHAPE ITS RECORD IS READ IN (#1536), whatever the host says.
+func TestACookiesHostnameIsInTheShapeItsRecordIsReadIn(t *testing.T) {
+	t.Parallel()
+
+	for _, host := range []string{"node-1.example", "a host:with odd/bytes", "", "ü"} {
+		cookie := "billet-import-" + cookieHost(host) + "-41-0123456789abcdef-1796000000"
+		if !IsPublishCookie(cookie) {
+			t.Errorf("a host named %q makes the cookie %q, which no record of it reads", host, cookie)
+		}
 	}
 }
 
@@ -138,17 +201,21 @@ func TestADeadPublishersLockIsRemovedByItsCookieAlone(t *testing.T) {
 		t.Errorf("the lock is still held as %q", f.lockHeld)
 	}
 
-	// ANOTHER COOKIE'S LOCK IS NEVER TOUCHED.
-	live := &importFake{lockHeld: "billet-import-livehost-42-fedcba9876543210-1796000001"}
+	// ANOTHER COOKIE'S LOCK IS NEVER TOUCHED, nor the head its holder maps, though the dead one
+	// recorded writing it.
+	live := &importFake{
+		lockHeld:   "billet-import-livehost-42-fedcba9876543210-1796000001",
+		deviceList: `[{"id":"3","pool":"billet-images","name":"ubuntu-2404-x64","snap":"-","device":"/dev/rbd3"}]`,
+	}
 	c = importClient(t, live)
 
-	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, nil); err != nil || removed {
+	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, []string{"ubuntu-2404-x64"}); err != nil || removed {
 		t.Errorf("RemoveDeadPublishLock of a lock held under another cookie = %v, %v; want nothing removed",
 			removed, err)
 	}
 
-	if live.ranWith("lock", "rm") {
-		t.Errorf("a lock held under another cookie was removed; billet ran %v", live.calls)
+	if live.ranWith("lock", "rm") || live.ranWith("device", "unmap") {
+		t.Errorf("a lock held under another cookie, or its holder's head, was touched; billet ran %v", live.calls)
 	}
 
 	// NOT A PUBLISHER'S COOKIE: refused before the cluster is asked.

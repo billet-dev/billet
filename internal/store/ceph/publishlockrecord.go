@@ -134,38 +134,42 @@ func (c *Client) unmapDeadHeads(ctx context.Context, wrote []string) error {
 	return nil
 }
 
-// recordPublishLock records cookie before the lock is asked for.
-func (c *Client) recordPublishLock(cookie string) error {
+// recordPublishLock records cookie before the lock is asked for, answering the recorder that
+// holds it, nil for none. A record that cannot be written is the recorder's to say, and the
+// lock is taken unrecorded, as every lock was before records: with no record, nothing removes it
+// early, and only the stale bound recovers it.
+func (c *Client) recordPublishLock(cookie string) *PublishLockRecorder {
 	r := c.publishLockRecorder()
 	if r == nil || r.Record == nil {
 		return nil
 	}
 
 	if err := r.Record(cookie); err != nil {
-		return fmt.Errorf("ceph: record the publish lock this publisher is about to take: %w", err)
-	}
-
-	return nil
-}
-
-// recordPublishWrite records, before image's head is mapped for writing, that cookie's holder
-// writes it.
-func (c *Client) recordPublishWrite(cookie, image string) error {
-	r := c.publishLockRecorder()
-	if r == nil || r.Wrote == nil {
 		return nil
 	}
 
-	if err := r.Wrote(cookie, image); err != nil {
+	return r
+}
+
+// recordWrite records, before image's head is mapped for writing, that the lock's holder writes
+// it, with the recorder its lock was recorded by: a record that names no head it mapped would
+// let a later process remove its lock without unmapping it, so a write that cannot be recorded
+// refuses the import.
+func (l *PublishLock) recordWrite(image string) error {
+	if l.recorder == nil || l.recorder.Wrote == nil {
+		return nil
+	}
+
+	if err := l.recorder.Wrote(l.cookie, image); err != nil {
 		return fmt.Errorf("ceph: record the head this publisher is about to write: %w", err)
 	}
 
 	return nil
 }
 
-// forgetPublishLock forgets cookie's record once its lock is released or was never taken.
-func (c *Client) forgetPublishLock(cookie string) {
-	if r := c.publishLockRecorder(); r != nil && r.Forget != nil {
+// forgetRecord forgets the lock's record once it is released, or was proved never taken.
+func forgetRecord(r *PublishLockRecorder, cookie string) {
+	if r != nil && r.Forget != nil {
 		r.Forget(cookie)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -33,6 +34,17 @@ const (
 	publishLockRecordDir    = "publish-locks"
 	publishLockRecordSuffix = ".record"
 
+	// publishLockSweepLock is held for the whole of a sweep: only a sweep frees a dead cookie's
+	// lock, so between two sweeps the lock one read as held under it stays held until that
+	// sweep's own unmap and removal, and a head another process mapped since is never taken
+	// for the dead one's.
+	publishLockSweepLock = "sweep.lock"
+
+	// youngRecordGrace is how long a record naming no head is kept though the cluster holds no
+	// lock under it: its add's answer may have been lost, and an add the cluster has not yet
+	// carried out lands later than it was asked (a bound well past rbd's own).
+	youngRecordGrace = time.Hour
+
 	// maxPublishLockRecord bounds a record read: a cookie and a few image names are far
 	// shorter.
 	maxPublishLockRecord = 4 << 10
@@ -49,14 +61,45 @@ func publishLockRecordsDir(cfg *config.Config) string {
 	return filepath.Join(cfg.Node.StateDir, publishLockRecordDir)
 }
 
+// recordHolds counts this process's holds of its records, which are given back with the last.
+var recordHolds struct {
+	sync.Mutex
+	n       int
+	release func()
+}
+
 // holdPublishLockRecords has every publish lock this process takes recorded under dir, beside a
-// lock it holds until release, unless another call of this process already does. A directory
-// that cannot be made or held is said and records nothing, which is how a pull ran before.
+// lock it holds until the last of the process's holds is released; a hold while another is held
+// shares it. A directory that cannot be made or held is said and records nothing, which is how a
+// pull ran before.
 func holdPublishLockRecords(env cli.Env, dir string) func() {
-	if ceph.RecordingProcessPublishLocks() {
-		return func() {}
+	recordHolds.Lock()
+	defer recordHolds.Unlock()
+
+	if recordHolds.n == 0 {
+		recordHolds.release = startPublishLockRecords(env, dir)
 	}
 
+	recordHolds.n++
+
+	var once sync.Once
+
+	return func() {
+		once.Do(func() {
+			recordHolds.Lock()
+			defer recordHolds.Unlock()
+
+			if recordHolds.n--; recordHolds.n == 0 {
+				recordHolds.release()
+				recordHolds.release = nil
+			}
+		})
+	}
+}
+
+// startPublishLockRecords installs the process's recorder under dir, answering how to give it
+// back.
+func startPublishLockRecords(env cli.Env, dir string) func() {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		fmt.Fprintf(env.Stdout, "warning: the publish locks this process takes are not recorded, so one it "+
 			"leaves if it is killed holds every publisher off for %s: %v\n", ceph.StaleLockAfter, err)
@@ -72,8 +115,8 @@ func holdPublishLockRecords(env cli.Env, dir string) func() {
 		return func() {}
 	}
 
-	r := &recordWriter{base: strings.TrimSuffix(held.Name(), pullHeldSuffix), paths: map[string]string{},
-		records: map[string]*publishLockRecord{}}
+	r := &recordWriter{base: strings.TrimSuffix(held.Name(), pullHeldSuffix), warn: env.Stdout,
+		paths: map[string]string{}, records: map[string]*publishLockRecord{}}
 
 	ceph.RecordProcessPublishLocks(&ceph.PublishLockRecorder{Record: r.record, Wrote: r.wrote, Forget: r.forget})
 
@@ -86,8 +129,10 @@ func holdPublishLockRecords(env cli.Env, dir string) func() {
 
 // recordWriter writes one process's records, one file a lock.
 type recordWriter struct {
-	mu      sync.Mutex
-	base    string
+	mu   sync.Mutex
+	base string
+	// warn is where a record that could not be written is said.
+	warn    io.Writer
 	seq     int
 	paths   map[string]string
 	records map[string]*publishLockRecord
@@ -106,6 +151,15 @@ func (w *recordWriter) record(cookie string) error {
 	rec := &publishLockRecord{Cookie: cookie}
 
 	if err := writePublishLockRecord(path, rec); err != nil {
+		// THE LOCK IS TAKEN UNRECORDED, as every lock was before records: said, since one this
+		// process leaves holds every publisher off for the stale bound.
+		if w.warn != nil {
+			fmt.Fprintf(w.warn, "warning: the publish lock this process takes is not recorded, so if it is "+
+				"killed holding it every publisher waits %s: %v\n", ceph.StaleLockAfter, err)
+		}
+
+		_ = os.Remove(path)
+
 		return err
 	}
 
@@ -192,6 +246,24 @@ type publishLockRemover interface {
 // process may still run, or whose heads or lock could not be proved unmapped or removed, is kept,
 // said, and asked again by the next process.
 func sweepDeadPublishLocks(ctx context.Context, env cli.Env, dir string, store publishLockRemover) {
+	sweep, err := os.OpenFile(filepath.Join(dir, publishLockSweepLock), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(env.Stdout, "warning: no publish lock a killed process left is removed by this pull, "+
+				"whose sweep could not be held: %v\n", err)
+		}
+
+		return
+	}
+	defer func() { _ = sweep.Close() }()
+
+	if err := flockWithin(ctx, sweep); err != nil {
+		fmt.Fprintf(env.Stdout, "warning: no publish lock a killed process left is removed by this pull, "+
+			"whose sweep could not be held: %v\n", err)
+
+		return
+	}
+
 	records, err := filepath.Glob(filepath.Join(dir, pullDirPattern+publishLockRecordSuffix))
 	if err != nil {
 		return
@@ -224,6 +296,12 @@ func sweepDeadPublishLocks(ctx context.Context, env cli.Env, dir string, store p
 				"releasing it held\n", rec.Cookie)
 		}
 
+		// A RECORD NAMING NO HEAD IS KEPT A WHILE, though no lock is held under it: its add may
+		// yet land.
+		if !removed && len(rec.Wrote) == 0 && recordYoung(record) {
+			continue
+		}
+
 		_ = os.Remove(record)
 	}
 
@@ -235,6 +313,37 @@ func sweepDeadPublishLocks(ctx context.Context, env cli.Env, dir string, store p
 
 	for _, held := range helds {
 		removeOrphanLock(held)
+	}
+}
+
+// recordYoung says the record was written within youngRecordGrace, or that its age could not be
+// told.
+func recordYoung(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return true
+	}
+
+	return time.Since(info.ModTime()) < youngRecordGrace
+}
+
+// flockWithin takes f's lock exclusively, waiting no longer than ctx.
+func flockWithin(ctx context.Context, f *os.File) error {
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 }
 
