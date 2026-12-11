@@ -114,6 +114,19 @@ const (
 	RoleWorkspaces
 )
 
+// pullRequestsPermission is what a deployment's runner App may hold to learn that a pull
+// request closed, which retires its ref-scoped caches (#1733): never required, since a
+// deployment whose App does not hold it keeps those caches to their age and quota, and only
+// ever read.
+const pullRequestsPermission = "pull_requests"
+
+// pullRequestsReadLevel is the one level of it billet holds.
+const pullRequestsReadLevel = "read"
+
+// membersPermission is the organization's members, which a workspaces App may hold at read
+// without being refused: never required, and never more than read.
+const membersPermission = "members"
+
 // actionsPermission is the name of the one permission ActionsAccess decides.
 const actionsPermission = "actions"
 
