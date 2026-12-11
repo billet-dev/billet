@@ -982,8 +982,9 @@ func stopGracefully(
 	// A HANDOFF ENDS HERE, exactly as a second signal ends the wait below: the
 	// compute keeps running, its leases stay charged, the host leaves placement,
 	// and the next node process adopts what it finds (Recover runs at every
-	// registration). The VMMs live in cgroups of their own, outside the unit's,
-	// so stopping the service does not stop them.
+	// registration). A Firecracker VMM lives in a cgroup of its own, outside the
+	// unit's, and an EC2 instance or a CodeBuild build is not on the host at all
+	// (#1880), so stopping the service stops none of them.
 	//
 	// ONLY ONCE THE WITHDRAWAL HAS LANDED. The next process takes over what this
 	// one owned only from a process the plane recorded as withdrawn; without that

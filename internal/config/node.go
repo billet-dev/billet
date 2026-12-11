@@ -872,13 +872,15 @@ func (c *Config) validateNode() []error {
 
 	if handOver, err := c.Node.HandsOverOnStop(); err != nil {
 		errs = append(errs, err)
-	} else if handOver && c.Node.Provider != ProviderFirecracker {
-		// ONLY WHERE THE GUESTS OUTLIVE THE SERVICE, AND ARE ADOPTED. A
-		// Firecracker VMM runs in a cgroup of its own and the next node process
-		// adopts it; no other backend has been shown to do both (#374).
-		errs = append(errs, fmt.Errorf("node.stop: handoff needs node.provider: firecracker, "+
-			"whose guests outlive the node's service and are adopted by its next process; "+
-			"%s nodes drain", c.Node.Provider))
+	} else if handOver && !HandsOverCompute(c.Node.Provider) {
+		// ONLY WHERE THE GUESTS OUTLIVE THE SERVICE, AND ARE ADOPTED. A Firecracker
+		// VMM runs in a cgroup of its own and the next node process adopts it
+		// (#374); an EC2 instance or a CodeBuild build is not on the host at all, and
+		// the next process adopts it by the provider's list as it does after a crash
+		// (#1880). A container or a Tart VM ends with the service.
+		errs = append(errs, fmt.Errorf("node.stop: handoff needs node.provider: firecracker, ec2 or "+
+			"codebuild, whose compute outlives the node's service and is adopted by its next "+
+			"process; %s nodes drain", c.Node.Provider))
 	}
 
 	if _, err := c.Node.MaxCustodyDuration(); err != nil {
