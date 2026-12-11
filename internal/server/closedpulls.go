@@ -68,6 +68,10 @@ type ClosedPulls struct {
 type closedPullsEntry struct {
 	answer ClosedPullRequests
 	err    error
+	// read and readErr are what the last read answered, which those waiting on it are given
+	// whether or not it is remembered.
+	read    ClosedPullRequests
+	readErr error
 	// until is when the entry is read again.
 	until time.Time
 	// reading is closed when the read in flight ends; nil when none is.
@@ -87,53 +91,71 @@ func NewClosedPulls(now func() time.Time) *ClosedPulls {
 // it is fresh, or read through evidence, whose installation's budget headroom tells, a read at a
 // time a repository. A read that stopped at the reserve names what it read, not whole; one that
 // read nothing is ErrPullRequestsReserved, and remembered for nothing.
+//
+// THE READ IS NO ONE ASKER'S: it runs on a bounded context of its own, so a node that stops
+// waiting ends nothing another waits on, and every asker waiting when it ends is answered it.
 func (c *ClosedPulls) Closed(ctx context.Context, evidence PullRequestEvidence, headroom RESTHeadroom,
 	owner, repository string,
 ) (ClosedPullRequests, error) {
 	key := strings.ToLower(owner + "/" + repository)
 
-	for {
-		c.mu.Lock()
+	c.mu.Lock()
 
-		e, ok := c.entries[key]
-		if !ok {
-			e = &closedPullsEntry{}
-			c.entries[key] = e
-		}
+	e, ok := c.entries[key]
+	if !ok {
+		e = &closedPullsEntry{}
+		c.entries[key] = e
+	}
 
-		now := c.now()
+	now := c.now()
 
-		switch {
-		case e.reading != nil:
-			wait := e.reading
-			c.mu.Unlock()
-
-			select {
-			case <-wait:
-				continue
-			case <-ctx.Done():
-				return ClosedPullRequests{}, ctx.Err()
-			}
-		case now.Before(e.until):
-			answer, err := e.answer, e.err
-			c.mu.Unlock()
-
-			return answer, err
-		}
-
-		e.reading = make(chan struct{})
-		c.mu.Unlock()
-
-		answer, wait, err := c.read(ctx, evidence, headroom, owner, repository, now)
-
-		c.mu.Lock()
-		e.answer, e.err, e.until = answer, err, now.Add(wait)
-		close(e.reading)
-		e.reading = nil
+	if e.reading == nil && now.Before(e.until) {
+		answer, err := e.answer, e.err
 		c.mu.Unlock()
 
 		return answer, err
 	}
+
+	if e.reading == nil {
+		e.reading = make(chan struct{})
+
+		go c.readInto(context.WithoutCancel(ctx), e, evidence, headroom, owner, repository, now)
+	}
+
+	done := e.reading
+	c.mu.Unlock()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ClosedPullRequests{}, ctx.Err()
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return e.read, e.readErr
+}
+
+// closedPullsReadBound bounds one read of a repository's list, all its pages.
+const closedPullsReadBound = 2 * time.Minute
+
+// readInto reads the repository's list into e, and answers everyone waiting on it.
+func (c *ClosedPulls) readInto(ctx context.Context, e *closedPullsEntry, evidence PullRequestEvidence,
+	headroom RESTHeadroom, owner, repository string, now time.Time,
+) {
+	ctx, cancel := context.WithTimeout(ctx, closedPullsReadBound)
+	defer cancel()
+
+	answer, wait, err := c.read(ctx, evidence, headroom, owner, repository, now)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	e.read, e.readErr = answer, err
+	e.answer, e.err, e.until = answer, err, now.Add(wait)
+	close(e.reading)
+	e.reading = nil
 }
 
 // read lists the repository's closed pull requests once, answering how long the answer stands.

@@ -173,3 +173,46 @@ func TestNoClosedListIsReadPastTheReserve(t *testing.T) {
 		t.Errorf("Closed above the reserve = %v, %v; want it read, not remembered from the reserve", got, err)
 	}
 }
+
+// A NODE THAT STOPS WAITING ENDS NOTHING ANOTHER WAITS ON (#1733): the asker that began a read gives
+// up, and the read goes on and answers the asker still waiting, once.
+func TestAnAskerThatStopsWaitingEndsNoOnesRead(t *testing.T) {
+	t.Parallel()
+
+	pulls := NewClosedPulls(nil)
+	l := &pullLister{answer: ClosedPullRequests{Numbers: []int64{5}, Whole: true}, hold: make(chan struct{})}
+
+	first, cancel := context.WithCancel(t.Context())
+	gaveUp := make(chan error, 1)
+
+	go func() {
+		_, err := pulls.Closed(first, l, nil, "acme", "api")
+		gaveUp <- err
+	}()
+
+	for l.reads.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+
+	waiting := make(chan ClosedPullRequests, 1)
+
+	go func() {
+		got, err := pulls.Closed(t.Context(), l, nil, "acme", "api")
+		if err != nil {
+			t.Errorf("the asker still waiting: %v", err)
+		}
+		waiting <- got
+	}()
+
+	cancel()
+
+	if err := <-gaveUp; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the asker that gave up = %v, want its own cancellation", err)
+	}
+
+	close(l.hold)
+
+	if got := <-waiting; !slices.Equal(got.Numbers, []int64{5}) || l.reads.Load() != 1 {
+		t.Errorf("the asker still waiting got %v after %d reads, want the one read's answer", got.Numbers, l.reads.Load())
+	}
+}
