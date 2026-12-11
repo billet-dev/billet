@@ -973,7 +973,16 @@ func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred
 		return err
 	}
 
-	args := append(b.id.chromeArgs(b.profile, e.cfg.DevToolsPort), add.Args...)
+	args := b.id.chromeArgs(b.profile, e.cfg.DevToolsPort)
+
+	// IN A MICROVM CHROME'S ONE WAY OUT is the engine's relay: its proxy names it; the loopback
+	// stays direct, as Chrome keeps it by default (a loopback page loaded under a proxy nothing
+	// served, measured 2026-12-09).
+	if e.cfg.Launches != "" {
+		args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(e.cfg.EgressPort))
+	}
+
+	args = append(args, add.Args...)
 	args = append(args, "about:blank")
 
 	// ITS LIFE IS THE LAUNCH'S, not the request's that started it: a stop ends it.
@@ -2562,6 +2571,14 @@ func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
 	// what it started, so a launch's orphans would otherwise stay zombies charged to the
 	// launches' pids.max until no launch could start (measured 2026-12-09).
 	if e.cfg.Launches != "" {
+		if err := e.relayConfig(); err != nil {
+			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+				_ = l.Close()
+			}
+
+			return err
+		}
+
 		if err := e.proveNamespace(); err != nil {
 			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
 				_ = l.Close()
@@ -2587,7 +2604,24 @@ func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
 		return err
 	}
 
-	return serveAll(ctx, e, e.devtools, e.liveHub, ls, e.cfg.Log, e.Shutdown)
+	if e.cfg.Launches == "" {
+		return serveAll(ctx, e, e.devtools, e.liveHub, ls, e.cfg.Log, e.Shutdown)
+	}
+
+	// IN A MICROVM THE RELAY IS SERVED BESIDE THE REST, on the loopback of the engine's own
+	// namespace, which it alone can bind.
+	relay, err := e.relayListener(ctx)
+	if err != nil {
+		for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+			_ = l.Close()
+		}
+
+		return fmt.Errorf("guestbrowser: listen for the relay: %w", err)
+	}
+
+	return serveAll(ctx, e, e.devtools, e.liveHub, ls, e.cfg.Log, e.Shutdown, func(ctx context.Context) error {
+		return serveRelay(ctx, relay, e.cfg.EgressSocket, maxRelayed, e.cfg.Log)
+	})
 }
 
 // Serve listens on the four vsock ports, admitting only the host, and serves the

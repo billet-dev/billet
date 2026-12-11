@@ -1,0 +1,163 @@
+//go:build linux
+
+package guestbrowser
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// The relay's bounds: the connections it carries at once (Chrome opens a few dozen; a page that
+// opens more waits for Chrome's own pool) and how long it waits for the forwarder to answer.
+const (
+	maxRelayed     = 256
+	relayDialBound = 5 * time.Second
+)
+
+// errRelayConfig is a MicroVM's engine without a relay it can serve: no port, one that is not a
+// fixed one or is DevTools', or no forwarder's socket.
+var errRelayConfig = errors.New("guestbrowser: a MicroVM's engine has no relay it can serve")
+
+// relayConfig refuses a MicroVM's relay its engine could not serve.
+func (e *Engine) relayConfig() error {
+	switch {
+	case !fixedPort(e.cfg.EgressPort):
+		return fmt.Errorf("%w: port %d is not a fixed one below the ephemeral range", errRelayConfig, e.cfg.EgressPort)
+	case e.cfg.EgressPort == e.cfg.DevToolsPort:
+		return fmt.Errorf("%w: port %d is DevTools'", errRelayConfig, e.cfg.EgressPort)
+	case e.cfg.EgressSocket == "":
+		return fmt.Errorf("%w: no forwarder's socket", errRelayConfig)
+	}
+
+	return nil
+}
+
+// relayListener is the relay's listener, on the loopback of the engine's own network namespace.
+func (e *Engine) relayListener(ctx context.Context) (net.Listener, error) {
+	return (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(e.cfg.EgressPort)))
+}
+
+// serveRelay accepts Chrome's proxy's connections on l and joins each, byte for byte, to a new
+// connection to the agent's forwarder at socket, at most limit at once (one past them is closed
+// at once). The engine reads nothing of either: the forwarder parses and holds what it carries
+// (ADR-057). A connection the forwarder does not take is closed. It ends when ctx does, closing
+// every connection it joined, and answers an Accept that failed otherwise.
+func serveRelay(ctx context.Context, l net.Listener, socket string, limit int, log *slog.Logger) error {
+	var (
+		mu    sync.Mutex
+		live  = map[net.Conn]struct{}{}
+		wg    sync.WaitGroup
+		slots = make(chan struct{}, limit)
+	)
+
+	stop := context.AfterFunc(ctx, func() {
+		_ = l.Close()
+
+		mu.Lock()
+		for c := range live {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	})
+	defer stop()
+
+	track := func(c net.Conn) bool {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if ctx.Err() != nil {
+			return false
+		}
+
+		live[c] = struct{}{}
+
+		return true
+	}
+
+	untrack := func(c net.Conn) {
+		mu.Lock()
+		delete(live, c)
+		mu.Unlock()
+	}
+
+	defer wg.Wait()
+
+	for {
+		in, err := l.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+
+			return err
+		}
+
+		select {
+		case slots <- struct{}{}:
+		default:
+			log.Warn("the relay is carrying all it may, so a connection was closed")
+			_ = in.Close()
+
+			continue
+		}
+
+		wg.Go(func() {
+			defer func() { <-slots }()
+
+			relayOne(ctx, in, socket, track, untrack)
+		})
+	}
+}
+
+// relayOne joins in to a new connection to the forwarder at socket until both directions end.
+func relayOne(ctx context.Context, in net.Conn, socket string, track func(net.Conn) bool, untrack func(net.Conn)) {
+	defer func() { _ = in.Close() }()
+
+	if !track(in) {
+		return
+	}
+
+	defer untrack(in)
+
+	dialCtx, cancel := context.WithTimeout(ctx, relayDialBound)
+	out, err := (&net.Dialer{}).DialContext(dialCtx, "unix", socket)
+	cancel()
+
+	if err != nil {
+		return
+	}
+
+	defer func() { _ = out.Close() }()
+
+	if !track(out) {
+		return
+	}
+
+	defer untrack(out)
+
+	done := make(chan struct{}, 2)
+
+	pipe := func(dst, src net.Conn) {
+		_, _ = io.Copy(dst, src) //nolint:errcheck // either end's failure ends the join
+
+		// HALF CLOSED, as the other end asked: what the far side still writes is carried.
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+
+		done <- struct{}{}
+	}
+
+	go pipe(out, in)
+	go pipe(in, out)
+
+	<-done
+	<-done
+}

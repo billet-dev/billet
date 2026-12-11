@@ -18,12 +18,12 @@ type Listeners struct {
 // them fails; then it ends any browser through end. Each server closes its own
 // connections when it stops, so none waits on a client.
 func serveAll(ctx context.Context, b Browsers, dt devtools, live func() *hub, ls Listeners, log *slog.Logger,
-	end func(context.Context),
+	end func(context.Context), more ...func(context.Context) error,
 ) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	errs := make(chan error, 4)
+	errs := make(chan error, 4+len(more))
 
 	var wg sync.WaitGroup
 
@@ -42,6 +42,10 @@ func serveAll(ctx context.Context, b Browsers, dt devtools, live func() *hub, ls
 	run(func() error { return serveCDP(ctx, ls.CDP, dt, log) })
 	run(func() error { return serveLive(ctx, ls.View, live, false, log) })
 	run(func() error { return serveLive(ctx, ls.Input, live, true, log) })
+
+	for _, serve := range more {
+		run(func() error { return serve(ctx) })
+	}
 
 	wg.Wait()
 	close(errs)
