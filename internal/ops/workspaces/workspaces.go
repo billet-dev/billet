@@ -149,7 +149,7 @@ func show(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	printWorkspace(env.Stdout, ws, computes, gens)
-	printAgentHosts(env.Stdout, agentHostsOf(ctx, a, ws, workspacesNetworkOf(cfg)))
+	printAgentHosts(env.Stdout, agentHostsOf(ctx, a, ws, workspacesNetworkOf(cfg), cfg.Images.Accepted()))
 	printDenied(env.Stdout, workspacesNetworkOf(cfg))
 	printShares(env.Stdout, shares, events)
 
@@ -1173,7 +1173,7 @@ func workspacesNetworkOf(cfg *config.Config) *config.WorkspaceNetwork {
 // configuration it was started with, and a VMM running now was given what its own start
 // judged.
 func agentHostsOf(ctx context.Context, a *alloc.Allocator, ws workspace.Workspace,
-	configured *config.WorkspaceNetwork,
+	configured *config.WorkspaceNetwork, accepted []config.ImageComponent,
 ) []string {
 	if ws.GoldenID == "" {
 		return nil
@@ -1201,7 +1201,30 @@ func agentHostsOf(ctx context.Context, a *alloc.Allocator, ws workspace.Workspac
 		return []string{fmt.Sprintf("could not tell: golden %s could not be read: %v", ws.GoldenID, err)}
 	}
 
-	return agentHostLines(g, network, configured.OmitAgentHosts)
+	// BOUNDED BY WHAT THIS DEPLOYMENT ACCEPTS, as the start bounds it (#1446).
+	components, recorded, err := g.Components.Read()
+	if err != nil || !recorded {
+		return agentHostLines(g, network, configured.OmitAgentHosts)
+	}
+
+	var kept []config.ImageComponent
+
+	var lines []string
+
+	for _, component := range components {
+		if slices.Contains(accepted, component) {
+			kept = append(kept, component)
+
+			continue
+		}
+
+		lines = append(lines, fmt.Sprintf("%s: not added: its golden's capture named it, and images.accept "+
+			"does not, so no generation of this deployment can hold it", component))
+	}
+
+	g.Components = workspace.RecordedComponents(kept)
+
+	return append(agentHostLines(g, network, configured.OmitAgentHosts), lines...)
 }
 
 // agentHostLines is what the next start of a workspace with network, from g, adds for its

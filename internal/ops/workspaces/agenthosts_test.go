@@ -145,13 +145,13 @@ func TestShowReadsTheAgentsHostsAsTheStartDoes(t *testing.T) {
 		"claude-code: claude.ai, claude.com, platform.claude.com (added at its next start, outside " +
 			"server.workspaces.network.egress); api.anthropic.com already in its list",
 		"codex: omitted by server.workspaces.network.omit_agent_hosts",
-	}; !slices.Equal(agentHostsOf(ctx, a, ws, configured), want) {
-		t.Errorf("show said %q, want %q", agentHostsOf(ctx, a, ws, configured), want)
+	}; !slices.Equal(agentHostsOf(ctx, a, ws, configured, config.ImageComponents()), want) {
+		t.Errorf("show said %q, want %q", agentHostsOf(ctx, a, ws, configured, config.ImageComponents()), want)
 	}
 
 	// A CEILING THAT NO LONGER COVERS ITS LIST: its next start is refused, and said so.
 	narrowed := &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"registry.npmjs.org"}}}
-	if lines := agentHostsOf(ctx, a, ws, narrowed); len(lines) != 1 ||
+	if lines := agentHostsOf(ctx, a, ws, narrowed, config.ImageComponents()); len(lines) != 1 ||
 		!strings.HasPrefix(lines[0], "refused: its next start would be refused: its recorded network is wider") {
 		t.Errorf("a list the configuration no longer covers is shown as %q", lines)
 	}
@@ -162,13 +162,13 @@ func TestShowReadsTheAgentsHostsAsTheStartDoes(t *testing.T) {
 		unread := ws
 		unread.Network, unread.GoldenID = raw, "no-such-golden"
 
-		if lines := agentHostsOf(ctx, a, unread, configured); len(lines) != 1 ||
+		if lines := agentHostsOf(ctx, a, unread, configured, config.ImageComponents()); len(lines) != 1 ||
 			!strings.HasPrefix(lines[0], "refused: its next start would be refused: ") {
 			t.Errorf("a recorded network %q is shown as %q, want the start's refusal", raw, lines)
 		}
 	}
 
-	if lines := agentHostsOf(ctx, a, ws, nil); len(lines) != 1 ||
+	if lines := agentHostsOf(ctx, a, ws, nil, config.ImageComponents()); len(lines) != 1 ||
 		lines[0] != "refused: its next start would be refused: server.workspaces.network names no egress list" {
 		t.Errorf("a configuration with no workspaces' network is shown as %q", lines)
 	}
@@ -179,12 +179,12 @@ func TestShowReadsTheAgentsHostsAsTheStartDoes(t *testing.T) {
 	full.Network = `{"allow":[],"preview_ports":[],"level":"full"}`
 	fullCeiling := &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}, Level: config.EgressFull}
 
-	if want := []string{"claude-code: reached through its full egress", "codex: reached through its full egress"}; !slices.Equal(agentHostsOf(ctx, a, full, fullCeiling), want) {
+	if want := []string{"claude-code: reached through its full egress", "codex: reached through its full egress"}; !slices.Equal(agentHostsOf(ctx, a, full, fullCeiling, config.ImageComponents()), want) {
 		t.Errorf("a full workspace under a full configuration is shown as %q, want %q",
-			agentHostsOf(ctx, a, full, fullCeiling), want)
+			agentHostsOf(ctx, a, full, fullCeiling, config.ImageComponents()), want)
 	}
 
-	if lines := agentHostsOf(ctx, a, full, configured); len(lines) != 1 ||
+	if lines := agentHostsOf(ctx, a, full, configured, config.ImageComponents()); len(lines) != 1 ||
 		!strings.Contains(lines[0], "its recorded network is wider than server.workspaces.network now") ||
 		!strings.Contains(lines[0], "level full reaches further than") {
 		t.Errorf("a full workspace under a limited configuration is shown as %q", lines)
