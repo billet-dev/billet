@@ -125,6 +125,12 @@ type Requests struct {
 	// access proves an owner may write before a create, a fork or a resume; nil
 	// refuses all three.
 	access WriteAccess
+	// accepted are the image components this deployment accepts (images.accept), which bound
+	// what a golden's components may add to a workspace's network (#1446); none accepts none.
+	accepted []config.ImageComponent
+	// dropped is each golden whose components named one outside accepted, said once.
+	droppedMu sync.Mutex
+	dropped   map[string]bool
 }
 
 // NewRequests is the request side alone, over the ledger, configured by the same
@@ -260,6 +266,13 @@ type Option func(*Controller)
 
 // WithNotifier delivers idle warnings.
 func WithNotifier(n Notifier) Option { return func(c *Controller) { c.notify = n } }
+
+// WithAcceptedComponents names the image components this deployment accepts (images.accept),
+// beyond which no golden's components add an agent's hosts (#1446). A controller given none
+// accepts none.
+func WithAcceptedComponents(accepted []config.ImageComponent) Option {
+	return func(c *Controller) { c.accepted = slices.Clone(accepted) }
+}
 
 // WithWriteAccess is what proves an owner may write before a workspace is created
 // or forked. Without it both are refused.
@@ -652,6 +665,48 @@ func (c *Requests) omitAgentHosts() []config.ImageComponent {
 	return c.cfg.Network.OmitAgentHosts
 }
 
+// goldenComponents are what golden carries, bounded by what this deployment accepts (#1446): a
+// generation can hold no component outside images.accept, so one a capture's node named outside it
+// is not believed and adds nothing, said once a golden. Within it, the capture's word stands: a
+// capture can still name an accepted component its generation lacks. A record that does not read
+// is the caller's could-not-tell.
+func (c *Requests) goldenComponents(golden workspace.Golden) ([]config.ImageComponent, error) {
+	components, _, err := golden.Components.Read()
+	if err != nil {
+		return nil, err
+	}
+
+	var kept, dropped []config.ImageComponent
+
+	for _, component := range components {
+		if slices.Contains(c.accepted, component) {
+			kept = append(kept, component)
+		} else {
+			dropped = append(dropped, component)
+		}
+	}
+
+	if len(dropped) > 0 {
+		c.droppedMu.Lock()
+		first := !c.dropped[golden.ID]
+
+		if c.dropped == nil {
+			c.dropped = map[string]bool{}
+		}
+
+		c.dropped[golden.ID] = true
+		c.droppedMu.Unlock()
+
+		if first {
+			slog.Default().Warn("a golden's capture named image components this deployment does not accept, "+
+				"which no generation of it can hold; their agents' hosts are not added", "golden", golden.ID,
+				"components", dropped)
+		}
+	}
+
+	return kept, nil
+}
+
 // knownComponents are the components a capture's node named, as this billet records them
 // (#1230): nil, none recorded, for a node that named none or one that named any this billet
 // does not know, since a list read past a name is not the list the node meant; the golden
@@ -734,7 +789,7 @@ func (c *Controller) startNetwork(ctx context.Context, ws workspace.Workspace) (
 		return workspace.Network{}, nil, err
 	}
 
-	components, _, err := golden.Components.Read()
+	components, err := c.goldenComponents(golden)
 	if err != nil {
 		return workspace.Network{}, nil, fmt.Errorf("what golden %s carries cannot be told: %w", golden.ID, err)
 	}
@@ -753,7 +808,7 @@ func (c *Controller) startNetwork(ctx context.Context, ws workspace.Workspace) (
 // and such a create or fork is refused rather than ended at its start. A golden whose record
 // of its components does not read is could-not-tell, and refuses as that.
 func (c *Requests) agentsFit(network workspace.Network, golden workspace.Golden) error {
-	components, _, err := golden.Components.Read()
+	components, err := c.goldenComponents(golden)
 	if err != nil {
 		return fmt.Errorf("what golden %s carries cannot be told: %w", golden.ID, err)
 	}
