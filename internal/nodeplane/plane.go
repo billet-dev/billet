@@ -23,6 +23,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/guestbrowser"
 	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/server"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -85,6 +86,10 @@ type Plane struct {
 
 	// claims is what the plane last wrote of each node's upgrade claim (#1256).
 	claims upgradeClaims
+
+	// closedPulls is each ref-scoped repository's closed pull requests as GitHub last listed
+	// them (#1733).
+	closedPulls *server.ClosedPulls
 	// owners records which incarnation was given the launch for each lease.
 	//
 	// A SUPERSEDED PROCESS MAY MAINTAIN WHAT IT HOLDS AND NOTHING ELSE. Routing by node
@@ -725,6 +730,7 @@ func New(log *slog.Logger, deployment string, leaseTTL time.Duration, opts ...Op
 		nodes:          map[string]*node{},
 		deployment:     deployment,
 		commandTimeout: defaultCommandTimeout,
+		closedPulls:    server.NewClosedPulls(nil),
 	}
 
 	for _, o := range opts {
@@ -1116,6 +1122,21 @@ func (p *Plane) tierFor(label string) (config.Tier, bool) {
 	t, ok := p.tiers[label]
 
 	return t, ok
+}
+
+// refScopedTierFor is a tier whose caches are scoped by a pull request's ref for the repository
+// owner/repository names (#1733), the first by label, and false when none is: a node is answered
+// about no other repository.
+func (p *Plane) refScopedTierFor(owner, repository string) (config.Tier, bool) {
+	for _, label := range slices.Sorted(maps.Keys(p.tiers)) {
+		spec := p.tiers[label].EffectiveCache()
+		if spec.Publish == config.CachePublishRefScoped && spec.Owner != "" &&
+			strings.EqualFold(spec.Owner, owner) && strings.EqualFold(spec.Repository, repository) {
+			return p.tiers[label], true
+		}
+	}
+
+	return config.Tier{}, false
 }
 
 // WithSites declares the places this deployment has compute in and each site's
