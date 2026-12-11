@@ -252,6 +252,8 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		return err
 	}
 
+	r.reportStale(golden, res.Start)
+
 	if res.OK {
 		// The node binds this lease before it reports a successful launch. Carry
 		// that authoritative destination back into the listener's lease so a
@@ -278,8 +280,6 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	return fmt.Errorf("node %s could not launch lease %s: %s", n.name, lease.ID, res.Error)
 }
 
-// WithdrawLaunch takes back the launch of leaseID if no node has taken it yet; that
-// launch then returns dispatch.ErrWithdrawn.
 // logStart says how a launch of a tier that starts from a snapshot started its runner (#939): restored,
 // or cold and why, as its node reported; a node that reported nothing is said as such.
 func (r *Runner) logStart(tier, node, lease string, golden *nodeapi.RunnerGolden, start *nodeapi.StartReport) {
@@ -295,14 +295,20 @@ func (r *Runner) logStart(tier, node, lease string, golden *nodeapi.RunnerGolden
 	default:
 		r.plane.log.Warn("a runner its launch named a golden for booted cold", "tier", tier, "node", node,
 			"lease", lease, "golden", golden.ID, "why", start.Cold)
-
-		// THE GOLDEN THE PLANE NAMED, never one the node said: a report names nothing else.
-		if start.Cold == nodeapi.StartColdGoldenStale && r.plane.runnerGoldenStale != nil {
-			r.plane.runnerGoldenStale(golden.ID)
-		}
 	}
 }
 
+// reportStale tells the plane's reporter that the golden a launch named was refused stale by its node
+// (#939), whatever became of the launch's cold boot after it: the golden the plane named, never one the
+// node said.
+func (r *Runner) reportStale(golden *nodeapi.RunnerGolden, start *nodeapi.StartReport) {
+	if golden != nil && start != nil && start.Cold == nodeapi.StartColdGoldenStale && r.plane.runnerGoldenStale != nil {
+		r.plane.runnerGoldenStale(golden.ID)
+	}
+}
+
+// WithdrawLaunch takes back the launch of leaseID if no node has taken it yet; that
+// launch then returns dispatch.ErrWithdrawn.
 func (r *Runner) WithdrawLaunch(leaseID string) bool {
 	return r.plane.withdrawQueuedLaunch(leaseID)
 }

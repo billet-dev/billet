@@ -143,12 +143,18 @@ func TestAStaleReportNamesTheGoldenThePlaneNamed(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		start *nodeapi.StartReport
-		want  []string
+		start  *nodeapi.StartReport
+		failed bool
+		want   []string
 	}{
 		"stale": {
 			start: &nodeapi.StartReport{Golden: "golden-the-node-says", Cold: nodeapi.StartColdGoldenStale},
 			want:  []string{"golden-1"},
+		},
+		"stale, and its cold boot failed": {
+			start:  &nodeapi.StartReport{Golden: "golden-1", Cold: nodeapi.StartColdGoldenStale},
+			failed: true,
+			want:   []string{"golden-1"},
 		},
 		"never released": {start: &nodeapi.StartReport{Golden: "golden-1", Cold: nodeapi.StartColdNeverReleased}},
 		"restored":       {start: &nodeapi.StartReport{Golden: "golden-1", Restored: true}},
@@ -196,14 +202,19 @@ func TestAStaleReportNamesTheGoldenThePlaneNamed(t *testing.T) {
 				t.Fatalf("the poll took %+v (took %v, err %v), want the launch naming a golden", cmd, took, err)
 			}
 
-			if err := p.Result("n1", "i1", nodeapi.CommandResult{ID: cmd.ID, OK: true, Start: tc.start}); err != nil {
+			res := nodeapi.CommandResult{ID: cmd.ID, OK: !tc.failed, Start: tc.start}
+			if tc.failed {
+				res.Error = "the cold boot failed"
+			}
+
+			if err := p.Result("n1", "i1", res); err != nil {
 				t.Fatalf("Result: %v", err)
 			}
 
 			select {
 			case err := <-launched:
-				if err != nil {
-					t.Fatalf("Launch: %v", err)
+				if (err != nil) != tc.failed {
+					t.Fatalf("Launch = %v, want failed %v", err, tc.failed)
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the launch did not end once answered")

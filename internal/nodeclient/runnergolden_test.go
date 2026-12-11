@@ -45,7 +45,8 @@ func goldenLaunch() nodeapi.Command {
 func TestALaunchsStartIsSaidOnlyWhereTheWireHasTheField(t *testing.T) {
 	t.Parallel()
 
-	for _, negotiated := range []int{nodeapi.VersionRunnerGolden, nodeapi.VersionRunnerGolden - 1} {
+	// LITERAL VERSIONS, so moving the constant cannot move the boundary.
+	for _, negotiated := range []int{114, 113} {
 		compute := &goldenCompute{}
 
 		res := execute(t.Context(), compute, goldenLaunch(), false, negotiated)
