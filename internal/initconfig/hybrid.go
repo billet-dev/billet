@@ -886,7 +886,7 @@ func renderHybridInventory(
 all:
   vars:
     # THE KEYS A CONVERGE CONNECTS WITH, installed on both hosts by the
-    # junioryono.billet.ssh_access role, which then turns password
+    # billet_dev.billet.ssh_access role, which then turns password
     # authentication off. A key CI holds and a break-glass key an operator holds,
     # so revoking or losing either leaves the other; the role refuses to harden
     # sshd on a host its converge would leave with no key. Revoke a key with
@@ -1417,7 +1417,7 @@ func renderHybridSite(p HybridParams) string {
 # absent inputs, so the inventory decides what each host gets. The runbook
 # converges one host at a time with -l; a bare run reaching the local host before
 # its certificate is installed fails at billet check after a wasted drain.
-- import_playbook: junioryono.billet.fleet
+- import_playbook: billet_dev.billet.fleet
 
 # Your own plays go after it, in this file: a package list, a developer tool,
 # anything that is this deployment's rather than billet's. A play CI must never
@@ -1442,7 +1442,7 @@ func renderHybridRequirements(p HybridParams) string {
 # billet_version in the inventory name the same release, or the node wire and
 # the host role describe different software.
 collections:
-  - name: git+https://github.com/billet-dev/billet.git#/ansible_collections/junioryono/billet/
+  - name: git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/
     type: git
     version: %s
   - name: ansible.posix

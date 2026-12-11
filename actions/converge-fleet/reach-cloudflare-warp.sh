@@ -35,7 +35,7 @@ if [[ -z ${CF_CLIENT_ID:-} || -z ${CF_CLIENT_SECRET:-} || -z ${CF_TEAM:-} ]]; th
 fi
 
 checkout=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)
-defaults="$checkout/ansible_collections/junioryono/billet/roles/warp_connector/defaults/main.yml"
+defaults="$checkout/ansible_collections/billet_dev/billet/roles/warp_connector/defaults/main.yml"
 key_fpr=$(sed -n 's/^billet_warp_signing_fingerprint: *//p' "$defaults" | tr -d '[:space:]"'"'")
 if [[ ! $key_fpr =~ ^[0-9A-F]{40}$ ]]; then
   echo "::error::$defaults names no 40-hex billet_warp_signing_fingerprint (read '$key_fpr'); the role's pin is what this action trusts"

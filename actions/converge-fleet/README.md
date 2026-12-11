@@ -27,7 +27,7 @@ Converge a billet fleet from GitHub Actions with one `uses:` line. The action re
 
 GitHub checks out this whole repository at the ref in `uses:` to run the action, so the Ansible collection under `ansible_collections/` in that same checkout is the collection the converge runs. There is no Galaxy fetch of billet's collection, no `requirements.yml`, no wrapper script: the ref pins the action and the roles together. With an exact tag, Dependabot's `github-actions` ecosystem opens a pull request for every billet release, and that pull request's `check` job is a `--check --diff` against your live fleet showing exactly what the new roles would change. A `@v0` reference moves with every accepted release and opens no pull request: the next converge runs the new roles, which is the trade-off [Action versioning](https://billet.readthedocs.io/en/latest/reference/action-versioning.html) states, and on this action it is a trade-off about the roles as well as the action.
 
-What the action installs on the runner: `ansible-core` at the version pinned in `ansible_collections/junioryono/billet/tests/ansible-core-version` (into a venv, because Ubuntu 24.04's system Python is externally managed) and `ansible.posix` at the version pinned beside it (the collection's one dependency, fetched from Galaxy with retries). CI's host-lifecycle job tests the roles on the same two pins, and `actions/actions_test.go` fails if the two could disagree.
+What the action installs on the runner: `ansible-core` at the version pinned in `ansible_collections/billet_dev/billet/tests/ansible-core-version` (into a venv, because Ubuntu 24.04's system Python is externally managed) and `ansible.posix` at the version pinned beside it (the collection's one dependency, fetched from Galaxy with retries). CI's host-lifecycle job tests the roles on the same two pins, and `actions/actions_test.go` fails if the two could disagree.
 
 ## Inputs
 
@@ -35,7 +35,7 @@ What the action installs on the runner: `ansible-core` at the version pinned in 
 |---|---|
 | `mode` | `check` runs `--check --diff`; `converge` runs the playbook and then the idempotence proof. Required. |
 | `inventory` | The inventory file, relative to the repository. Required. |
-| `playbook` | Default `junioryono.billet.fleet`, the collection's playbook. |
+| `playbook` | Default `billet_dev.billet.fleet`, the collection's playbook. |
 | `known-hosts` | A committed file pinning every host's key. Required with `reach: cloudflare-warp`, because a hosted runner holds no pins; the action never runs `ssh-keyscan`. Lines are appended to the runner user's `known_hosts`, never replacing it. |
 | `ssh-private-key` | The private half of the key `ssh_access` installs for the converge. Written 0600 under `RUNNER_TEMP` and exported as `ANSIBLE_PRIVATE_KEY_FILE`. |
 | `reach` | `none` (the runner already reaches the hosts, Route A) or `cloudflare-warp` (Route D: enrol as a WARP client with a service token). |

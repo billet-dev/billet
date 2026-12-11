@@ -67,7 +67,7 @@ The module's `fleet_capacity` output is the number a macOS tier's `nodes[].macos
 
 ## Configuration handoff
 
-The module writes no billet configuration. It **outputs** the non-secret facts the `junioryono.billet.host` Ansible role needs for `billet_config`:
+The module writes no billet configuration. It **outputs** the non-secret facts the `billet_dev.billet.host` Ansible role needs for `billet_config`:
 
 | Output | billet.yaml key |
 |---|---|

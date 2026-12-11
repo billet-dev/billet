@@ -1920,7 +1920,7 @@ func TestAnUntrustedForkNeedsAMeasuredFirecracker(t *testing.T) {
 func TestTheRolesFirecrackerIsOneAnUntrustedForkWasMeasuredOn(t *testing.T) {
 	t.Parallel()
 
-	defaults := filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "roles", "host",
+	defaults := filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "roles", "host",
 		"defaults", "main.yml")
 
 	raw, err := os.ReadFile(defaults)

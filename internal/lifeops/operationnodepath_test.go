@@ -61,7 +61,7 @@ func TestRetainedNodePathsAdmitPackagedAndRoleDirectoryValues(t *testing.T) {
 			node := f.unit(t, "billet-node.service")
 			path := filepath.Join("..", "..", "deploy", "billet-node.service")
 			if role {
-				path = filepath.Join("..", "..", "ansible_collections", "junioryono", "billet", "roles", "host", "templates", "billet-node.service.j2")
+				path = filepath.Join("..", "..", "ansible_collections", "billet_dev", "billet", "roles", "host", "templates", "billet-node.service.j2")
 			}
 			body, err := os.ReadFile(path)
 			if err != nil {

@@ -6,7 +6,7 @@
 # requirement is "recovers in minutes".
 #
 # This module provisions the instance, its security group, its ledger volume and
-# its identity; the junioryono.billet.host Ansible role installs the binary,
+# its identity; the billet_dev.billet.host Ansible role installs the binary,
 # billet.yaml, certificates and units on it. Independently composable: alone it
 # creates a minimal own instance profile; the opinionated root passes fleet-ec2's
 # instead, so the co-located controller runs billet with the node role.
@@ -237,7 +237,7 @@ resource "aws_cloudwatch_metric_alarm" "control_plane_recover" {
 # an EBS volume is a separate resource, kept when the instance is terminated or
 # replaced, and prevent_destroy makes any plan that WOULD destroy it (a cross-AZ
 # move, or a casual `terraform destroy`) fail closed. The fail-closed MOUNT is the
-# configuration layer's job: the junioryono.billet.host role mounts it by its own
+# configuration layer's job: the billet_dev.billet.host role mounts it by its own
 # NVMe identity when billet_ledger_volume_id is set to this module's output.
 resource "aws_ebs_volume" "ledger" {
   availability_zone = var.availability_zone

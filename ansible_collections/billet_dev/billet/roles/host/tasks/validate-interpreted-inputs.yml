@@ -1,0 +1,196 @@
+---
+# These values become directives, not argv. Quote-free multiline input would
+# let an inventory value add an unrelated root write to the consumer's config.
+- name: Validate billet_guest_dns_servers as a list
+  ansible.builtin.assert:
+    that: billet_guest_dns_servers is sequence and billet_guest_dns_servers is not string and billet_guest_dns_servers is not mapping
+    fail_msg: billet_guest_dns_servers must be a list of IPv4 or IPv6 literals.
+
+# THE COPIES ARE WHOLE NUMBERS, AT LEAST ONE, and a pool never needs more copies
+# to serve IO than it keeps; checked before anything changes, for the same reason
+# as the profile below.
+# A SWITCH, NOT A STRING: "false" in an inventory is truthy to a when.
+- name: Validate uplink shaping
+  ansible.builtin.assert:
+    that:
+      - billet_uplink_shaping is boolean
+    fail_msg: billet_uplink_shaping is true or false.
+
+- name: Validate the registry mirrors
+  ansible.builtin.assert:
+    that:
+      - billet_registry_mirrors is boolean
+      - billet_registry_mirrors_purge is boolean
+      - billet_registry_mirror_ttl is string
+      - billet_registry_mirror_ttl is match('^[1-9][0-9]*h\Z')
+      - billet_registry_mirror_version is match('^v[0-9]+\.[0-9]+\.[0-9]+\Z')
+      - billet_registry_mirror_disk_limit_percent | string is match('^[1-9][0-9]?\Z')
+      - billet_registry_mirror_discard_floor_mb | string is match('^(0|[1-9][0-9]{0,6})\Z')
+    fail_msg: >-
+      billet_registry_mirrors and billet_registry_mirrors_purge are true or false,
+      billet_registry_mirror_ttl is a whole number of hours such as 168h,
+      billet_registry_mirror_version is a release such as v3.1.2,
+      billet_registry_mirror_disk_limit_percent is a whole percentage from 1 to 99, and
+      billet_registry_mirror_discard_floor_mb is a whole number of MiB.
+
+- name: Validate the billet Ceph pools' copies
+  ansible.builtin.assert:
+    that:
+      - item.0 | string is match('^[1-9][0-9]*$')
+      - item.1 | string is match('^[1-9][0-9]*$')
+      - (item.0 | int) <= 10
+      - (item.1 | int) <= (item.0 | int)
+    fail_msg: >-
+      billet_ceph_pool_size, billet_ceph_cache_pool_size and their min_size must be
+      whole numbers from 1 to 10, Ceph's own bound, each min_size no larger than its
+      size.
+  loop:
+    - ["{{ billet_ceph_pool_size }}", "{{ billet_ceph_pool_min_size }}"]
+    - ["{{ billet_ceph_cache_pool_size }}", "{{ billet_ceph_cache_pool_min_size }}"]
+
+# CHECKED BEFORE ANYTHING CHANGES: refused at the Ceph task instead, a typo would
+# stop a converge that guest networking may already have drained the node for.
+# A SWITCH AND A PATH: "false" in an inventory is truthy to a when, and a
+# relative directory would be read against wherever the task happened to run.
+- name: Validate the LVM filter's switch and directory
+  ansible.builtin.assert:
+    that:
+      - billet_lvm_rbd_filter is boolean
+      - billet_lvm_devices_file is boolean
+      - not billet_lvm_devices_file or billet_lvm_rbd_filter
+      - not billet_lvm_devices_file or billet_ceph_enabled
+      - billet_lvm_devices_billet is string
+      - billet_lvm_devices_billet is match('^/[^\n]*\Z')
+      - billet_lvm_system_dir is string
+      - billet_lvm_system_dir is match('^/[^\n]*\Z')
+    fail_msg: >-
+      billet_lvm_rbd_filter and billet_lvm_devices_file are true or false, the devices
+      file only beside the filter, whose block in lvmlocal.conf names it, on a Ceph host,
+      whose tasks keep both, and
+      billet_lvm_system_dir and billet_lvm_devices_billet are absolute paths such as
+      /etc/lvm and /usr/bin/billet.
+
+- name: Validate billet_ceph_osd_mclock_profile
+  ansible.builtin.assert:
+    that: billet_ceph_osd_mclock_profile in ['', 'balanced', 'high_client_ops', 'high_recovery_ops', 'custom']
+    fail_msg: >-
+      billet_ceph_osd_mclock_profile must be one of balanced, high_client_ops,
+      high_recovery_ops or custom, or "" to leave the cluster's own profile alone.
+
+# A WHOLE NUMBER OF GiB, OR NOTHING: "16GiB" or "16G" would coerce to 0 and leave
+# autotune in charge, the failure this setting exists to end.
+- name: Validate billet_ceph_osd_memory_target_gib
+  ansible.builtin.assert:
+    that:
+      - billet_ceph_osd_memory_target_gib is not boolean
+      - billet_ceph_osd_memory_target_gib | string is match('^(0|[1-9][0-9]{0,3})\Z')
+    fail_msg: >-
+      billet_ceph_osd_memory_target_gib must be a whole number of GiB from 1 to 9999,
+      or 0 to leave the cluster's own OSD memory policy alone.
+
+# A WHOLE PERCENTAGE, OR NOTHING: "80%" or "0.8" would render a shell test that
+# fails every hour, and the alert would never be read.
+- name: Validate billet_ceph_wear_alert_percent
+  ansible.builtin.assert:
+    that:
+      - billet_ceph_wear_alert_percent is not boolean
+      - billet_ceph_wear_alert_percent | string is match('^(0|[1-9][0-9]?|100)\Z')
+    fail_msg: >-
+      billet_ceph_wear_alert_percent must be a whole percentage from 1 to 100, or 0
+      to send no wear alert.
+
+- name: Validate each billet_guest_dns_servers literal
+  ansible.builtin.assert:
+    that: item | billet_dev.billet.ip_literal
+    fail_msg: billet_guest_dns_servers must contain only IPv4 or IPv6 literals.
+  loop: "{{ billet_guest_dns_servers }}"
+
+- name: Validate each SMTP member as a single line without controls
+  ansible.builtin.assert:
+    that: lookup('ansible.builtin.vars', item) | string | billet_dev.billet.single_line
+    fail_msg: "{{ item }} must be a single line without control characters."
+  loop: [billet_smtp_host, billet_smtp_port, billet_smtp_username, billet_smtp_password, billet_alert_from, billet_alert_email]
+  # Never print a credential, even when its grammar is refused. The loop label
+  # and diagnostic carry only its inventory name.
+  loop_control:
+    label: "{{ item }}"
+
+- name: Validate billet_smtp_host
+  ansible.builtin.assert:
+    that: billet_smtp_host | billet_dev.billet.smtp_host
+    fail_msg: billet_smtp_host must be a DNS hostname or IP literal.
+
+- name: Validate billet_smtp_port
+  ansible.builtin.assert:
+    that: billet_smtp_port | billet_dev.billet.port
+    fail_msg: billet_smtp_port must be a decimal port from 1 to 65535.
+
+- name: Validate billet_alert_from
+  ansible.builtin.assert:
+    that: billet_alert_from == '' or billet_alert_from | billet_dev.billet.mailbox
+    fail_msg: billet_alert_from must be empty or one unquoted mailbox address.
+
+- name: Validate billet_alert_email
+  ansible.builtin.assert:
+    that: billet_alert_email == '' or billet_alert_email | billet_dev.billet.mailbox
+    fail_msg: billet_alert_email must be empty or one unquoted mailbox address.
+
+- name: Validate guest network configuration literals
+  ansible.builtin.assert:
+    that:
+      - item.name is match('^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\Z')
+      - item.name not in ['.', '..']
+      - item.address | billet_dev.billet.ip_literal(4)
+      - item.dhcp_start | billet_dev.billet.ip_literal(4)
+      - item.dhcp_end | billet_dev.billet.ip_literal(4)
+      - item.netmask | billet_dev.billet.ip_literal(4)
+      - item.prefix | string is match('^([0-9]|[12][0-9]|3[0-2])\Z')
+    fail_msg: billet_networks must contain literal interface names, IPv4 addresses and decimal prefixes.
+  loop: "{{ billet_networks }}"
+
+- name: Validate billet_guest_denied_ipv4
+  ansible.builtin.assert:
+    that: item | billet_dev.billet.ip_network_literal(4)
+    fail_msg: billet_guest_denied_ipv4 must contain IPv4 network literals.
+  loop: "{{ billet_guest_denied_ipv4 }}"
+
+- name: Validate billet_guest_denied_ipv6
+  ansible.builtin.assert:
+    that: item | billet_dev.billet.ip_network_literal(6)
+    fail_msg: billet_guest_denied_ipv6 must contain IPv6 network literals.
+  loop: "{{ billet_guest_denied_ipv6 }}"
+
+- name: Validate guest firewall port literals
+  ansible.builtin.assert:
+    that: item | billet_dev.billet.firewall_port
+    fail_msg: billet_guest_host_tcp_ports, billet_guest_host_udp_ports and billet_image_verify_port must contain ports from 1 to 65535, port ranges or service names.
+  loop: "{{ billet_guest_host_tcp_ports + billet_guest_host_udp_ports + [billet_image_verify_port] }}"
+
+# A LIMIT IS A NUMBER OR IT IS NOTHING: "1000pps" would coerce to 0 and drop the limit,
+# and true to 1 and choke every guest, so only a boolean and plain integers in range
+# are rendered.
+- name: Validate the guests' egress limits
+  ansible.builtin.assert:
+    that:
+      - billet_guest_refuse_smtp is boolean
+      - billet_guest_new_connections_per_second is integer
+      - billet_guest_new_connections_per_second is not boolean
+      - billet_guest_new_connections_per_second >= 0
+      - billet_guest_new_connections_per_second <= 10000000
+      - billet_guest_packets_per_second is integer
+      - billet_guest_packets_per_second is not boolean
+      - billet_guest_packets_per_second >= 0
+      - billet_guest_packets_per_second <= 100000000
+      - billet_guest_egress_bytes_per_second is integer
+      - billet_guest_egress_bytes_per_second is not boolean
+      - billet_guest_egress_bytes_per_second >= 0
+      - billet_guest_egress_bytes_per_second <= 4000000000
+    fail_msg: >-
+      billet_guest_refuse_smtp must be true or false, and billet_guest_new_connections_per_second,
+      billet_guest_packets_per_second and billet_guest_egress_bytes_per_second whole numbers from 0 (off) to
+      10000000, 100000000 and 4000000000 (the byte rate is also its burst, which nft holds in 32 bits).
+
+- name: Validate billet_firecracker_version for versioned destinations
+  ansible.builtin.assert:
+    that: billet_firecracker_version is match('^v[0-9]+\.[0-9]+\.[0-9]+\Z')
+    fail_msg: billet_firecracker_version must be a vMAJOR.MINOR.PATCH release.

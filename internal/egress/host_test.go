@@ -2824,7 +2824,7 @@ func TestAJudgementDoesNotOverwriteALaunch(t *testing.T) {
 func TestTheRolesGuardCarriesTheRuleThisPackageNeeds(t *testing.T) {
 	t.Parallel()
 
-	raw, err := os.ReadFile(filepath.Join("..", "..", "ansible_collections", "junioryono", "billet", "roles", "host",
+	raw, err := os.ReadFile(filepath.Join("..", "..", "ansible_collections", "billet_dev", "billet", "roles", "host",
 		"templates", "network.nft.j2"))
 	if err != nil {
 		t.Fatal(err)

@@ -4,7 +4,7 @@
 # skill lists them). CI's host-lifecycle groups run them through this, and so does
 # a person, so a scenario has one way in.
 #
-# A scenario is either ansible_collections/junioryono/billet/tests/NAME.sh, run
+# A scenario is either ansible_collections/billet_dev/billet/tests/NAME.sh, run
 # as it is with ARG, or NAME.yml, run by ansible-playbook with this checkout's
 # collections directory as its collection path.
 # development-check-mode runs in check mode: it is the first dry run of a Linux
@@ -23,7 +23,7 @@ fi
 
 name=$1
 shift
-tests=ansible_collections/junioryono/billet/tests
+tests=ansible_collections/billet_dev/billet/tests
 
 case "$name" in
 '' | */* | .*)

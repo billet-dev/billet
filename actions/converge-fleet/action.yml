@@ -34,7 +34,7 @@ inputs:
   playbook:
     description: The playbook to run; the collection's fleet playbook by default
     required: false
-    default: junioryono.billet.fleet
+    default: billet_dev.billet.fleet
   known-hosts:
     description: >-
       A committed known_hosts file pinning every host's key. Required when reach is

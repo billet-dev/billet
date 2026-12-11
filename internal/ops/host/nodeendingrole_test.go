@@ -16,7 +16,7 @@ import (
 func readRoleTaskMaps(t *testing.T, file string) []map[string]any {
 	t.Helper()
 
-	body, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/" + file)
+	body, err := os.ReadFile("../../../ansible_collections/billet_dev/billet/roles/host/tasks/" + file)
 	if err != nil {
 		t.Fatalf("read %s: %v", file, err)
 	}
@@ -264,7 +264,7 @@ func TestTheTransactionsCheckRequiresTheDrainItsRequestAskedFor(t *testing.T) {
 func TestTheDrainRequestAndTheOwedDrainAreOnePathEach(t *testing.T) {
 	t.Parallel()
 
-	roles := "../../../ansible_collections/junioryono/billet/roles/host/"
+	roles := "../../../ansible_collections/billet_dev/billet/roles/host/"
 
 	read := func(file string) string {
 		t.Helper()

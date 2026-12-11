@@ -118,7 +118,7 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/billet ./cmd/billet
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o dist/billet-arm64 ./cmd/billet
           tar -czf dist/collection.tar.gz ansible_collections
-          cp ansible_collections/junioryono/billet/examples/pool-host-prelude/prelude.sh dist/prelude-template.sh
+          cp ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh dist/prelude-template.sh
       - id: repo
         name: Name the repository the App serves, and the tiers to cover
         run: |

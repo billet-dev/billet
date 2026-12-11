@@ -37,7 +37,7 @@ The two `create_*` bools are explicit rather than inferred from whether a string
 
 billet reads the connection string from the environment. `state-rds-postgres` hands over `secret_read_policy_json`; pass it here as `state_secret_policy_json` with `create_state_secret_policy = true`, and the host can read the ledger credential with its own instance identity and assemble the DSN at install time. Nothing about the password reaches a plan, a state file or cloud-init.
 
-The `junioryono.billet.host` role writes `/etc/billet/server.env` from `billet_server_environment` and puts `EnvironmentFile=` in the unit it renders — never a drop-in, because the transactional host upgrade refuses effective drop-ins it cannot replace and recover.
+The `billet_dev.billet.host` role writes `/etc/billet/server.env` from `billet_server_environment` and puts `EnvironmentFile=` in the unit it renders — never a drop-in, because the transactional host upgrade refuses effective drop-ins it cannot replace and recover.
 
 ## The backup grant is the SQLite profile's, byte for byte
 

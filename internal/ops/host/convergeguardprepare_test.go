@@ -1350,7 +1350,7 @@ func TestPrepareDryRunReportsEveryShape(t *testing.T) {
 // fixture, so a corruption is a corruption of a shape the command produces),
 // each corruption refused by name, and a report of another guard refused.
 func TestTheDryRunJudgeRefusesEachCorruptionByName(t *testing.T) {
-	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "tests",
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "tests",
 		"fixtures", "guard-prepare", "dry-run-guard.json"))
 	mustOK(t, err)
 
@@ -1608,7 +1608,7 @@ func TestTheCrashSeamIsOutOfOrdinaryBuilds(t *testing.T) {
 // rewrites it), so a fake or a corruption that answers a shape the command
 // does not produce drifts from these.
 func TestTheGuardPrepareFixturesAreTheCommandsOwn(t *testing.T) {
-	dir := filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "tests", "fixtures", "guard-prepare")
+	dir := filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "tests", "fixtures", "guard-prepare")
 	update := os.Getenv("BILLET_UPDATE_FIXTURES") == "1"
 
 	const recovery = "recovery-20260909T120000-0badcafe"

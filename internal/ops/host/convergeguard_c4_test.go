@@ -651,7 +651,7 @@ func TestTheRolesManifestIsJudgedMemberByMember(t *testing.T) {
 // shell gate reads (BILLET_UPDATE_FIXTURES=1 rewrites them). A fake that
 // answered a shape the command does not produce would drift from these.
 func TestTheGuardStatusFixturesAreTheCommandsOwn(t *testing.T) {
-	dir := filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "tests", "fixtures", "guard-status")
+	dir := filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "tests", "fixtures", "guard-status")
 	update := os.Getenv("BILLET_UPDATE_FIXTURES") == "1"
 
 	shapes := map[string]func(t *testing.T, f *guardFixture){
@@ -765,7 +765,7 @@ func TestTheGuardStatusFixturesAreTheCommandsOwn(t *testing.T) {
 // converge-guard with record_error and EMPTY members, the fixture the gate's
 // P5(z) consumes.
 func TestAMalformedRecordsStatusHasEmptyMembersBesideItsError(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "tests", "fixtures", "guard-status", "malformed-record.json"))
+	body, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "tests", "fixtures", "guard-status", "malformed-record.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

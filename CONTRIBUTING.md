@@ -33,7 +33,7 @@ scripts/gates/check.sh     # the full gate, as CI runs its steps
 | `scripts/gates/docs.sh` | the Sphinx build with warnings as errors, as Read the Docs and CI run it | no; CI runs it |
 | `sqlc generate` / `sqlc diff` | regenerate `internal/state/ledgerdb` after editing a query or adding a migration; prove the committed code is what the pinned sqlc generates | no; CI runs `sqlc diff` |
 | `scripts/gates/terraform.sh fmt validate test lint scan` | the terraform gates; run before pushing a `.tf` change | no, they need terraform, tflint and trivy; CI runs them |
-| `scripts/gates/scenario.sh NAME` | one of the Ansible collection's scenario tests, by the name of its script or playbook under `ansible_collections/junioryono/billet/tests/` (the billet-infra-terraform-ansible skill says which converges what) | no; CI runs them |
+| `scripts/gates/scenario.sh NAME` | one of the Ansible collection's scenario tests, by the name of its script or playbook under `ansible_collections/billet_dev/billet/tests/` (the billet-infra-terraform-ansible skill says which converges what) | no; CI runs them |
 | `scripts/gates/fmt-check.sh`, `scripts/gates/lambda-test.sh`, `scripts/check-module-sources.sh` | gofmt, the spot-router Lambda's tests, and every documented Terraform module source pinnable | yes |
 | `scripts/gates/fuzz.sh`, `scripts/gates/bench.sh` | search past every fuzz target's seeds; the allocator's and the node wire's benchmarks | no; CI runs the fuzz search nightly |
 | `scripts/gates/dist.sh` | build the release artifacts into `dist/` exactly as a tag would | no |

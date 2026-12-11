@@ -86,7 +86,7 @@ func TestTheLanesPackerMeasuresAsThePlanePacks(t *testing.T) {
 			t.Skipf("this test measures with %s, which is not on PATH", tool)
 		}
 	}
-	template, err := os.ReadFile("../../ansible_collections/junioryono/billet/examples/pool-host-prelude/prelude.sh")
+	template, err := os.ReadFile("../../ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh")
 	if err != nil {
 		t.Fatal(err)
 	}

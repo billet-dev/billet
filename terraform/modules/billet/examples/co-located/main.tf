@@ -26,7 +26,7 @@ module "billet" {
   ssh_ingress_cidrs = ["203.0.113.0/24"] # your admin range, for the Ansible role
 }
 
-# Hand these to the junioryono.billet.host role's billet_config.
+# Hand these to the billet_dev.billet.host role's billet_config.
 output "node_wire_address" {
   value = module.billet.node_wire_address
 }

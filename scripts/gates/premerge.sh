@@ -407,7 +407,7 @@ fi
 
 # WHETHER THE HOST ROLE OR THE COLLECTION'S TESTS CHANGED, which the host-lifecycle
 # shards converge and host-upgrade-order reads (THE HOST ROLE). Read with its status, as docs/ is.
-hostrole_inputs=(ansible_collections/junioryono/billet/roles/host ansible_collections/junioryono/billet/tests)
+hostrole_inputs=(ansible_collections/billet_dev/billet/roles/host ansible_collections/billet_dev/billet/tests)
 if ! hostrole_diff=$(git diff --name-only --no-renames "$base" -- "${hostrole_inputs[@]}") ||
 	! hostrole_new=$(git ls-files --others --exclude-standard -- "${hostrole_inputs[@]}"); then
 	cannot_tell "could not read what changed of the host role and the collection's tests against $base"
@@ -586,7 +586,7 @@ host_role_checks() {
 	say "the host role or the collection's tests changed: CI's host-lifecycle retirement shards are not run here; let this pull request's own CI run finish green before it merges, rather than cancelling it"
 
 	local posix_pin posix_found="" dir manifest
-	posix_pin=$(cat ansible_collections/junioryono/billet/tests/ansible-posix-version 2>/dev/null)
+	posix_pin=$(cat ansible_collections/billet_dev/billet/tests/ansible-posix-version 2>/dev/null)
 	local IFS=:
 	for dir in ${PREMERGE_ANSIBLE_COLLECTIONS:-$HOME/.ansible/collections:/usr/share/ansible/collections}; do
 		manifest=$dir/ansible_collections/ansible/posix/MANIFEST.json
@@ -620,7 +620,7 @@ host_role_checks() {
 # installs it as CI does, by pip at the pin).
 if [ -n "$collection_diff$collection_new" ]; then
 	step "the retirement shards" python3 scripts/check-retirement-shards.py
-	ansible_pin=$(cat ansible_collections/junioryono/billet/tests/ansible-core-version 2>/dev/null)
+	ansible_pin=$(cat ansible_collections/billet_dev/billet/tests/ansible-core-version 2>/dev/null)
 	ansible_version=
 	if [ -z "$ansible_pin" ] || ! ansible_version=$(ansible-playbook --version 2>&1) ||
 		case "$ansible_version" in *"[core $ansible_pin]"*) false ;; *) true ;; esac then

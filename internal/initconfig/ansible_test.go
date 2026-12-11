@@ -154,7 +154,7 @@ func TestAnsibleVarsRefusesWhatIsNotAMapping(t *testing.T) {
 // derives its effective configuration from, and every caller binds the operand.
 func TestAnsibleVarReachesTheRoleTemplateThroughItsOperand(t *testing.T) {
 	role := filepath.Join("..", "..",
-		"ansible_collections", "junioryono", "billet", "roles", "host")
+		"ansible_collections", "billet_dev", "billet", "roles", "host")
 
 	raw, err := os.ReadFile(filepath.Join(role, "templates", "billet.yaml.j2"))
 	if err != nil {

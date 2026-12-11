@@ -11,7 +11,7 @@ import (
 
 // fallbackFixtures is the host role's fixture directory for the record of launches made
 // in the store, which its Ceph health alert reads (#1497).
-var fallbackFixtures = filepath.Join("..", "..", "ansible_collections", "junioryono", "billet", "tests", "fixtures",
+var fallbackFixtures = filepath.Join("..", "..", "ansible_collections", "billet_dev", "billet", "tests", "fixtures",
 	"root-pool-fallback")
 
 // THE HOST ROLE'S ALERT READS THE RECORD AS THE NODE WRITES IT: each fixture is the record

@@ -1,5 +1,5 @@
 # THE MODULE WRITES NO BILLET CONFIGURATION. It outputs the non-secret facts
-# billet.yaml needs, which the junioryono.billet.host Ansible role renders — the seam
+# billet.yaml needs, which the billet_dev.billet.host Ansible role renders — the seam
 # ADR-004 sets and fleet-ec2 already follows. Certificates and the App key are
 # installed by the configuration layer, never by Terraform.
 

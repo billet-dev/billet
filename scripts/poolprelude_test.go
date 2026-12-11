@@ -75,7 +75,7 @@ exit 2
 // temporary one, for a run with every command that would change the machine faked.
 func preludeUpToItsBinary(t *testing.T) string {
 	t.Helper()
-	template, err := os.ReadFile("../ansible_collections/junioryono/billet/examples/pool-host-prelude/prelude.sh")
+	template, err := os.ReadFile("../ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestAPoolHostWhoseBilletIsNotItsPlanesStops(t *testing.T) {
 // installed.
 func TestThePoolPreludeFetchesTheHostsOwnArchitecturesBillet(t *testing.T) {
 	t.Parallel()
-	template, err := os.ReadFile("../ansible_collections/junioryono/billet/examples/pool-host-prelude/prelude.sh")
+	template, err := os.ReadFile("../ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
