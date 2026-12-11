@@ -22,20 +22,6 @@ import (
 	"strings"
 	"time"
 
-<<<<<<< HEAD
-	"github.com/billet-dev/billet/internal/alloc"
-	"github.com/billet-dev/billet/internal/app"
-	"github.com/billet-dev/billet/internal/cli"
-	"github.com/billet-dev/billet/internal/config"
-	"github.com/billet-dev/billet/internal/deploymentid"
-	"github.com/billet-dev/billet/internal/humanize"
-	"github.com/billet-dev/billet/internal/nodeapi"
-	"github.com/billet-dev/billet/internal/provider"
-	"github.com/billet-dev/billet/internal/provider/firecracker"
-	"github.com/billet-dev/billet/internal/provider/tart"
-	"github.com/billet-dev/billet/internal/state"
-	"github.com/billet-dev/billet/internal/store/ceph"
-=======
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
@@ -50,7 +36,6 @@ import (
 	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
->>>>>>> origin/main
 )
 
 // cmdImages works on the golden images microVM guests boot from.
