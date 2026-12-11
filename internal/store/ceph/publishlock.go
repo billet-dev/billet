@@ -241,7 +241,20 @@ func (c *Client) TakePublishLock(ctx context.Context, now time.Time) (*PublishLo
 		return nil, err
 	}
 
-	return c.takeLock(ctx, image, cookie, now, StaleLockAfter)
+	// RECORDED BEFORE IT IS ASKED FOR, so a kill between the two leaves a record of a lock that
+	// may have landed rather than a lock with none (#1536).
+	if err := c.recordPublishLock(cookie); err != nil {
+		return nil, err
+	}
+
+	lock, err := c.takeLock(ctx, image, cookie, now, StaleLockAfter)
+
+	// NEVER TAKEN, PROVED: an add whose fate is unknown is abandoned, and its record kept.
+	if lock == nil && !c.wasAbandoned(image, cookie) {
+		c.forgetPublishLock(cookie)
+	}
+
+	return lock, err
 }
 
 // takeLock claims an advisory lock on one dedicated image.
@@ -718,6 +731,8 @@ func (l *PublishLock) Release(ctx context.Context) error {
 
 			return fmt.Errorf("ceph: could not release %s: %w", l.image, err)
 		}
+
+		l.client.forgetPublishLock(l.cookie)
 
 		return nil
 	}

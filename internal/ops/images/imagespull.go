@@ -327,6 +327,12 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		return err
 	}
 
+	// EVERY PUBLISH LOCK THIS PULL TAKES IS RECORDED BESIDE ITS STAGING, and a killed pull's is
+	// removed by its record before this one asks for the lock, rather than refusing it for six
+	// hours (#1536).
+	recordPublishLocksBeside(store, dir)
+	sweepDeadPublishLocks(ctx, env, filepath.Dir(dir), store)
+
 	// KEPT AFTER A COMPLETION WHOSE MICROVM WAS NOT PROVED GONE, because the file
 	// it was given is still attached to it and may still be being written.
 	keepStaging := *keep
