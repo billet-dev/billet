@@ -382,6 +382,16 @@ type closedPlane struct {
 	answers map[string]nodeapi.ClosedPullRequestsResponse
 	errs    map[string]error
 	asked   []string
+	// version is the wire the node registered at, VersionClosedPullRequests when zero.
+	version int
+}
+
+func (p *closedPlane) WireVersion() int {
+	if p.version == 0 {
+		return nodeapi.VersionClosedPullRequests
+	}
+
+	return p.version
 }
 
 func (p *closedPlane) ClosedPullRequests(_ context.Context, owner, repository string,
@@ -395,9 +405,9 @@ func (p *closedPlane) ClosedPullRequests(_ context.Context, owner, repository st
 	return p.answers[owner+"/"+repository], nil
 }
 
-// prKeyOf is a ref-scoped sticky disk key of repository's pull request number.
-func prKeyOf(repository string, number int64) string {
-	return quotaNamespace + ".scoped/untrusted/" + repository + "/any/sticky-ref/" + node.PullRequestDigest(number) + "/npm"
+// prKeyOf is a ref-scoped sticky disk key of acme/api's pull request number.
+func prKeyOf(number int64) string {
+	return quotaNamespace + ".scoped/untrusted/acme/api/any/sticky-ref/" + node.PullRequestDigest(number) + "/npm"
 }
 
 // A CLOSED PULL REQUEST'S CACHES ARE RETIRED, WHATEVER ITS REPOSITORY'S QUOTA (#1733): each key its
@@ -410,11 +420,11 @@ func TestAClosedPullRequestsCachesAreRetired(t *testing.T) {
 	now := time.Now()
 	// GITHUB ASKED TWO AND A HALF HOURS AGO, so a key used since is past the idle hour yet after it.
 	asOf := now.Add(-150 * time.Minute)
-	closedKey, goKey := prKeyOf("acme/api", 7), quotaNamespace+".scoped/untrusted/acme/api/any/go-ref/"+node.PullRequestDigest(7)
-	openKey := prKeyOf("acme/api", 8)
-	reopened := prKeyOf("acme/api", 9)
-	justUsed := prKeyOf("acme/api", 10)
-	going := prKeyOf("acme/api", 11)
+	closedKey, goKey := prKeyOf(7), quotaNamespace+".scoped/untrusted/acme/api/any/go-ref/"+node.PullRequestDigest(7)
+	openKey := prKeyOf(8)
+	reopened := prKeyOf(9)
+	justUsed := prKeyOf(10)
+	going := prKeyOf(11)
 	defaultBranch := quotaNamespace + ".scoped/untrusted/acme/api/any/sticky/npm"
 
 	holder := &quotaHolder{report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
@@ -482,9 +492,12 @@ func TestARepositoryThatCouldNotBeToldKeepsItsMarks(t *testing.T) {
 		"too old": nodeclient.ErrPlaneTooOld,
 	} {
 		holder := &quotaHolder{report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
-			{Key: prKeyOf("acme/api", 7), Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)},
+			{Key: prKeyOf(7), Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)},
 		}}}
 		plane := &closedPlane{errs: map[string]error{"acme/api": err}}
+		if name == "too old" {
+			plane.version = nodeapi.VersionClosedPullRequests - 1
+		}
 
 		var logs bytes.Buffer
 
@@ -506,7 +519,7 @@ func TestARetiredKeyIsCountedAgainstNoQuota(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now()
-	closedKey, openKey := prKeyOf("acme/api", 7), prKeyOf("acme/api", 8)
+	closedKey, openKey := prKeyOf(7), prKeyOf(8)
 
 	holder := &quotaHolder{
 		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 10 << 30},
@@ -529,3 +542,27 @@ func TestARetiredKeyIsCountedAgainstNoQuota(t *testing.T) {
 
 // THE NODE'S CLIENT IS WHAT ASKS: startNodeCache finds the asker on the client it is handed.
 var _ closedPullsAsker = (*nodeclient.Client)(nil)
+
+// A PLANE TOO OLD TO SAY IS ASKED NOTHING (#1733): its node's pass reads no key for it, and a
+// node registered at the version is asked.
+func TestAPlaneTooOldToSayIsAskedNothing(t *testing.T) {
+	t.Parallel()
+
+	old := &closedPlane{version: nodeapi.VersionClosedPullRequests - 1}
+	if planeAnswersClosed(t.Context(), old) {
+		t.Error("a plane below the version was taken to answer")
+	}
+
+	if !planeAnswersClosed(t.Context(), &closedPlane{}) {
+		t.Error("a plane at the version was not asked")
+	}
+
+	holder := &quotaHolder{report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+		{Key: prKeyOf(7), Current: "billet-cache/cache-g-1-x", LastUsed: time.Now().Add(-3 * time.Hour)},
+	}}}
+	holdRefQuotas(t.Context(), holder, quotaNamespace, time.Now(), old, slog.New(slog.DiscardHandler))
+
+	if len(old.asked) != 0 || len(holder.marks) != 0 {
+		t.Errorf("asked %v and took %v of a plane too old to say", old.asked, holder.marks)
+	}
+}

@@ -1125,18 +1125,44 @@ func (p *Plane) tierFor(label string) (config.Tier, bool) {
 }
 
 // refScopedTierFor is a tier whose caches are scoped by a pull request's ref for the repository
-// owner/repository names (#1733), the first by label, and false when none is: a node is answered
-// about no other repository.
-func (p *Plane) refScopedTierFor(owner, repository string) (config.Tier, bool) {
+// owner/repository names (#1733), the first by label, with the repository as the tier spells it,
+// and false when none is: a node is answered about no other repository, and its own spelling is
+// never what GitHub is asked by, nor what the answer is remembered under.
+func (p *Plane) refScopedTierFor(owner, repository string) (config.Tier, config.CacheSpec, bool) {
 	for _, label := range slices.Sorted(maps.Keys(p.tiers)) {
 		spec := p.tiers[label].EffectiveCache()
 		if spec.Publish == config.CachePublishRefScoped && spec.Owner != "" &&
-			strings.EqualFold(spec.Owner, owner) && strings.EqualFold(spec.Repository, repository) {
-			return p.tiers[label], true
+			asciiFold(spec.Owner, owner) && asciiFold(spec.Repository, repository) {
+			return p.tiers[label], spec, true
 		}
 	}
 
-	return config.Tier{}, false
+	return config.Tier{}, config.CacheSpec{}, false
+}
+
+// asciiFold is a and b equal but for the case of ASCII letters, which is all GitHub folds in a
+// name: strings.EqualFold also folds a Kelvin sign into k.
+func asciiFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range len(a) {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+
+		if x != y {
+			return false
+		}
+	}
+
+	return true
 }
 
 // WithSites declares the places this deployment has compute in and each site's

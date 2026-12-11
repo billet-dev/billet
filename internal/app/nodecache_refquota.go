@@ -55,10 +55,40 @@ type refQuotaPlan struct {
 // as closed (#1733): the node's client.
 type closedPullsAsker interface {
 	ClosedPullRequests(ctx context.Context, owner, repository string) (nodeapi.ClosedPullRequestsResponse, error)
+	// WireVersion is the version the node registered at, 0 before it has.
+	WireVersion() int
 }
 
-// closedPullsAskTimeout bounds one repository's question to the plane, which may read GitHub.
-const closedPullsAskTimeout = 30 * time.Second
+const (
+	// closedPullsAskTimeout bounds one repository's question to the plane, which may read GitHub.
+	closedPullsAskTimeout = 30 * time.Second
+	// closedPullsRegisterWait is how long a pass waits for its node to register before it asks:
+	// a node's first pass begins as it starts, and the next is hours away.
+	closedPullsRegisterWait = 2 * time.Minute
+	// closedPullsRegisterPoll is how often it looks.
+	closedPullsRegisterPoll = 2 * time.Second
+)
+
+// planeAnswersClosed says the node is registered with a plane that answers which pull requests
+// closed, waiting within closedPullsRegisterWait for the registration; a plane too old, or a node
+// not registered by then, is asked nothing this pass.
+func planeAnswersClosed(ctx context.Context, closed closedPullsAsker) bool {
+	deadline := time.Now().Add(closedPullsRegisterWait)
+
+	for closed.WireVersion() == 0 && time.Now().Before(deadline) {
+		pause := time.NewTimer(closedPullsRegisterPoll)
+
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+
+			return false
+		case <-pause.C:
+		}
+	}
+
+	return closed.WireVersion() >= nodeapi.VersionClosedPullRequests
+}
 
 // refRetiring is what a pass did with one repository's closed pull requests: the keys their
 // merge refs published that it retires, or why it could not tell.
@@ -152,16 +182,18 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 	}
 
 	if len(marked) > 0 {
-		log.Info("took repositories' pull requests' caches past their quotas, least recently used first",
-			"keys", marked)
+		log.Info("took repositories' pull requests' caches: those of pull requests GitHub lists as closed, "+
+			"and those past their quotas, least recently used first", "keys", marked)
 	}
 }
 
 // planRefQuotas decides which ref keys go: first those of every pull request its plane says
 // GitHub lists as closed (#1733), then, for every scope with a recorded quota, the least
 // recently used of the rest past it. A scope is in the plan, so its marks are set to exactly
-// what it takes, only where it has a quota or its closed pull requests were listed: one whose
-// list could not be read keeps what earlier passes marked.
+// what it takes, only where it has a quota or its closed pull requests were listed. So a
+// repository with no quota whose list could not be read keeps what earlier passes marked, and
+// one with a quota has its earlier retirements withdrawn until its list is read again: both
+// keep caches, never take one.
 func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string, now time.Time,
 	closed closedPullsAsker,
 ) (refQuotaPlan, error) {
@@ -176,6 +208,11 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 		if _, ours := node.CacheKeyRepository(namespace, scope+"any/sticky-ref"); !ours {
 			delete(quotas, scope)
 		}
+	}
+
+	// A PLANE THAT CANNOT SAY is asked nothing, and its keys are not read for it.
+	if closed != nil && !planeAnswersClosed(ctx, closed) {
+		closed = nil
 	}
 
 	plan := refQuotaPlan{unreadable: unreadable}
@@ -299,8 +336,11 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 
 // retireClosedPulls asks the plane, for each repository among keys' ref keys, which of its pull
 // requests GitHub lists as closed, and retires each key their merge refs published that has a
-// pointer and was last used before GitHub was asked and not within refQuotaIdle: a pull request
-// reopened and used since keeps its caches, and a job that read a pointer lock-free has its grace.
+// pointer and was last used before GitHub was asked and not within refQuotaIdle: a job that read
+// a pointer lock-free has its grace, and a pull request reopened and used within the hour keeps
+// its caches. One reopened while the plane remembers its list (a quarter-hour), whose first job has
+// not yet used its caches, may lose them, which costs that job a cold start and nothing else: a
+// use clears a mark, and the removal asks again that nothing used the key since.
 func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace string, keys []ceph.KeyGenerations,
 	now time.Time,
 ) []refRetiring {

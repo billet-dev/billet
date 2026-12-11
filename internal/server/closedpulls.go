@@ -29,6 +29,9 @@ const (
 	closedPullsRefusedWait = time.Hour
 	// closedPullsThrottledWait is how long a repository GitHub throttled waits.
 	closedPullsThrottledWait = 15 * time.Minute
+	// closedPullsFailedWait is how long a read that failed, or stopped at the reserve before its
+	// first page, answers before it is read again: every node of a fleet asks at its start.
+	closedPullsFailedWait = time.Minute
 )
 
 // PullRequestEvidence lists a repository's closed pull requests; internal/scaleset implements
@@ -147,15 +150,19 @@ func (c *ClosedPulls) readInto(ctx context.Context, e *closedPullsEntry, evidenc
 	ctx, cancel := context.WithTimeout(ctx, closedPullsReadBound)
 	defer cancel()
 
-	answer, wait, err := c.read(ctx, evidence, headroom, owner, repository, now)
+	// ANSWERED ON EVERY PATH, so nothing waits on a read that is over.
+	answer, wait, err := ClosedPullRequests{}, closedPullsFailedWait, errors.New("the read did not finish")
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
+		e.read, e.readErr = answer, err
+		e.answer, e.err, e.until = answer, err, now.Add(wait)
+		close(e.reading)
+		e.reading = nil
+	}()
 
-	e.read, e.readErr = answer, err
-	e.answer, e.err, e.until = answer, err, now.Add(wait)
-	close(e.reading)
-	e.reading = nil
+	answer, wait, err = c.read(ctx, evidence, headroom, owner, repository, now)
 }
 
 // read lists the repository's closed pull requests once, answering how long the answer stands.
@@ -178,10 +185,10 @@ func (c *ClosedPulls) read(ctx context.Context, evidence PullRequestEvidence, he
 	case errors.Is(err, ErrPullRequestsThrottled):
 		return ClosedPullRequests{}, closedPullsThrottledWait, err
 	case err != nil:
-		// COULD NOT TELL, AND NOT REMEMBERED: the next ask reads again.
-		return ClosedPullRequests{}, 0, err
+		// COULD NOT TELL, remembered only briefly.
+		return ClosedPullRequests{}, closedPullsFailedWait, err
 	case reserved && len(answer.Numbers) == 0 && !answer.Whole:
-		return ClosedPullRequests{}, 0, ErrPullRequestsReserved
+		return ClosedPullRequests{}, closedPullsFailedWait, ErrPullRequestsReserved
 	}
 
 	return answer, closedPullsFresh, nil

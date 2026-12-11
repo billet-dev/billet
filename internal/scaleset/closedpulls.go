@@ -26,7 +26,7 @@ func (c *Client) ClosedPullRequestsSince(ctx context.Context, owner, repository 
 	}
 
 	listed, err := reader.ClosedPullRequestsSince(ctx, owner, repository, since, pages, proceed)
-	if errors.Is(err, billetgithub.ErrPullRequestsUnreadable) {
+	if errors.Is(err, billetgithub.ErrPullRequestsUnreadable) || errors.Is(err, billetgithub.ErrRunEvidenceUnavailable) {
 		return server.ClosedPullRequests{}, fmt.Errorf("scaleset: %w: %w", server.ErrPullRequestsRefused, err)
 	}
 

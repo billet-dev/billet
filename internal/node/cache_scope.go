@@ -135,14 +135,14 @@ func CacheKeyIsRef(namespace, key string) bool {
 // CacheKeyPullRequest is the scope a pull request's ref-scoped key under namespace is in (the
 // prefix RefQuotaScope makes) and the digest of the ref it was published under, which
 // PullRequestDigest makes of a pull request's number (#1733); false for any other key.
-func CacheKeyPullRequest(namespace, key string) (scope, digest string, ok bool) {
+func CacheKeyPullRequest(namespace, key string) (string, string, bool) {
 	if !CacheKeyIsRef(namespace, key) {
 		return "", "", false
 	}
 
 	// TRUST, OWNER, REPOSITORY, ARCHITECTURE, KIND, AND THE DIGEST FIRST IN WHAT FOLLOWS.
 	parts := strings.SplitN(strings.TrimPrefix(key, namespace+scopedNamespaceSuffix+"/"), "/", 6)
-	digest, _, _ = strings.Cut(parts[5], "/")
+	digest, _, _ := strings.Cut(parts[5], "/")
 
 	if len(digest) != sha256.Size*2 || strings.Trim(digest, "0123456789abcdef") != "" {
 		return "", "", false

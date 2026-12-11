@@ -29,7 +29,8 @@ func (j *closedJIT) ClosedPullRequestsSince(_ context.Context, owner, repository
 ) (server.ClosedPullRequests, error) {
 	j.asked.Add(1)
 
-	if owner != "Acme" || repository != "API" || time.Since(since) < server.ClosedPullsWindow-time.Minute {
+	// ASKED BY THE TIER'S SPELLING, whatever the node's.
+	if owner != "acme" || repository != "api" || time.Since(since) < server.ClosedPullsWindow-time.Minute {
 		return server.ClosedPullRequests{}, nil
 	}
 
@@ -70,6 +71,11 @@ func TestANodeIsToldWhichOfARefScopedRepositorysPullRequestsClosed(t *testing.T)
 	answer, err := c.ClosedPullRequests(t.Context(), "Acme", "API")
 	if err != nil || !slices.Equal(answer.Numbers, []int64{7, 9}) || !answer.AsOf.Equal(asOf) || !answer.Whole {
 		t.Fatalf("ClosedPullRequests = %+v, %v; want 7 and 9 as GitHub listed them", answer, err)
+	}
+
+	// NOT A NAME THAT FOLDS INTO IT BUT GITHUB'S: a Kelvin sign is no k.
+	if _, err := c.ClosedPullRequests(t.Context(), "acme", "\u212api"); err == nil {
+		t.Error("a name folding into the tier's only by Unicode was answered")
 	}
 
 	for _, repository := range []string{"web", "other"} {

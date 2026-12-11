@@ -153,3 +153,34 @@ func TestAClosedListGitHubRefusesOrGarblesRetiresNothing(t *testing.T) {
 		}
 	}
 }
+
+// A 403 THAT IS A RATE LIMIT IS NO REFUSAL (#1733): GitHub's secondary limit answers 403, and an
+// installation it throttles is throttled, never taken to lack pull_requests: read.
+func TestARateLimited403IsNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	key, _ := testKeyPKCS1(t)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /app/installations/22/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"installation-secret","expires_at":%q}`,
+			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET /repos/acme/api/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit."}`)
+	})
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	c := newRunnerGroupPolicyClient(defaultPolicyBounds, srv.URL, OrganizationTarget("acme"), 11, 22, key)
+
+	_, err := c.ClosedPullRequestsSince(t.Context(), "acme", "api", time.Now().Add(-time.Hour), 3, nil)
+
+	api, ok := errors.AsType[*APIError](err)
+	if errors.Is(err, ErrPullRequestsUnreadable) || !ok || !api.RateLimited {
+		t.Errorf("a rate-limited 403 = %v, want a rate limit and no refusal", err)
+	}
+}

@@ -117,8 +117,8 @@ func TestOneClosedListReadAtATime(t *testing.T) {
 	}
 }
 
-// A REFUSED INSTALLATION WAITS AN HOUR, A THROTTLED ONE A QUARTER, AND A FAILURE IS NOT
-// REMEMBERED (#1733).
+// A REFUSED INSTALLATION WAITS AN HOUR, A THROTTLED ONE A QUARTER, AND A FAILURE A MINUTE
+// (#1733).
 func TestARefusedListWaitsAndAFailedOneIsReadAgain(t *testing.T) {
 	t.Parallel()
 
@@ -128,7 +128,7 @@ func TestARefusedListWaitsAndAFailedOneIsReadAgain(t *testing.T) {
 	}{
 		"refused":   {ErrPullRequestsRefused, closedPullsRefusedWait},
 		"throttled": {ErrPullRequestsThrottled, closedPullsThrottledWait},
-		"failed":    {errors.New("the connection broke"), 0},
+		"failed":    {errors.New("the connection broke"), closedPullsFailedWait},
 	} {
 		now := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
 		clock := now
@@ -139,14 +139,12 @@ func TestARefusedListWaitsAndAFailedOneIsReadAgain(t *testing.T) {
 			t.Fatalf("%s: Closed = %v, want %v", name, err, c.err)
 		}
 
-		if c.wait > 0 {
-			clock = now.Add(c.wait - time.Second)
-			if _, err := pulls.Closed(t.Context(), l, nil, "acme", "api"); !errors.Is(err, c.err) || l.reads.Load() != 1 {
-				t.Errorf("%s: within its wait, read %d times, %v; want once, and its answer", name, l.reads.Load(), err)
-			}
-
-			clock = now.Add(c.wait)
+		clock = now.Add(c.wait - time.Second)
+		if _, err := pulls.Closed(t.Context(), l, nil, "acme", "api"); !errors.Is(err, c.err) || l.reads.Load() != 1 {
+			t.Errorf("%s: within its wait, read %d times, %v; want once, and its answer", name, l.reads.Load(), err)
 		}
+
+		clock = now.Add(c.wait)
 
 		if _, err := pulls.Closed(t.Context(), l, nil, "acme", "api"); !errors.Is(err, c.err) || l.reads.Load() != 2 {
 			t.Errorf("%s: after its wait, read %d times; want again", name, l.reads.Load())
@@ -168,9 +166,11 @@ func TestNoClosedListIsReadPastTheReserve(t *testing.T) {
 		t.Fatalf("Closed at the reserve = %v, want ErrPullRequestsReserved", err)
 	}
 
-	plenty := headroomOf{remaining: 4000, limit: 5000, reset: now.Add(time.Minute)}
+	// REMEMBERED A MINUTE, then read again above the reserve.
+	pulls = NewClosedPulls(func() time.Time { return now.Add(closedPullsFailedWait) })
+	plenty := headroomOf{remaining: 4000, limit: 5000, reset: now.Add(time.Hour)}
 	if got, err := pulls.Closed(t.Context(), l, plenty, "acme", "api"); err != nil || len(got.Numbers) != 1 {
-		t.Errorf("Closed above the reserve = %v, %v; want it read, not remembered from the reserve", got, err)
+		t.Errorf("Closed above the reserve = %v, %v; want it read", got, err)
 	}
 }
 

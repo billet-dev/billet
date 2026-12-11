@@ -264,7 +264,10 @@ func startNodeCache(
 
 	// THE PLANE, which says which of a ref-scoped repository's pull requests closed (#1733); none
 	// where the node is given no client of it, which retires nothing.
-	closedAsker, _ := cachePolicy.(closedPullsAsker)
+	var closedAsker closedPullsAsker
+	if asker, ok := cachePolicy.(closedPullsAsker); ok {
+		closedAsker = asker
+	}
 
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", cfg.Node.Cache.Listen)
