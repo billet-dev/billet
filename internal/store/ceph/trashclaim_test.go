@@ -51,15 +51,29 @@ type claimFake struct {
 	markFailureLeaves string
 	// metaListFailures makes that many `image-meta list` calls answer an error.
 	metaListFailures int
+	// intentsUnread answers every `image-meta list` of the intents image with an error.
+	intentsUnread bool
 	// snapsUnread is a pool name, or an id, whose `snap ls` cannot be read.
 	snapsUnread string
 }
 
+// claimPool is the pool as the claims see it: every image but the intents image.
+func (f *claimFake) claimPool() map[string]string {
+	out := map[string]string{}
+	for name, id := range f.pool {
+		if name != claimIntentsImage {
+			out[name] = id
+		}
+	}
+
+	return out
+}
+
 func newClaimFake() *claimFake {
 	return &claimFake{
-		trash: map[string]string{}, pool: map[string]string{}, snaps: map[string]map[string]string{},
-		children: map[string]int{}, taken: map[string]bool{}, infoID: map[string]string{},
-		trashedChildren: map[string]int{}, meta: map[string]map[string]string{},
+		trash: map[string]string{}, pool: map[string]string{claimIntentsImage: "intents-0"},
+		snaps: map[string]map[string]string{}, children: map[string]int{}, taken: map[string]bool{},
+		infoID: map[string]string{}, trashedChildren: map[string]int{}, meta: map[string]map[string]string{},
 	}
 }
 
@@ -124,13 +138,16 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 				return exitError(110, "rbd: setting metadata failed: (110) Connection timed out")
 			}
 
-			if f.markNotStarted > 0 {
+			// A MARK'S INJECTED FAILURES ARE THE MARK'S, never an intent's write.
+			mark := args[len(args)-2] == claimActiveKey
+
+			if mark && f.markNotStarted > 0 {
 				f.markNotStarted--
 
 				return nil, fmt.Errorf("%w: fork/exec rbd: resource temporarily unavailable", ErrNotStarted)
 			}
 
-			if f.markFailures > 0 {
+			if mark && f.markFailures > 0 {
 				f.markFailures--
 
 				if f.markFailureLeaves != "" {
@@ -142,7 +159,7 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 
 			f.meta[id][args[len(args)-2]] = args[len(args)-1]
 
-			if f.markLostAnswers > 0 {
+			if mark && f.markLostAnswers > 0 {
 				f.markLostAnswers--
 
 				return nil, failed()
@@ -154,7 +171,11 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 
 			return nil, nil
 		case "list":
-			if f.metaListFailures > 0 {
+			if id == f.pool[claimIntentsImage] && f.intentsUnread {
+				return nil, exitError(110, "rbd: failed to list metadata: (110) Connection timed out")
+			}
+
+			if id != f.pool[claimIntentsImage] && f.metaListFailures > 0 {
 				f.metaListFailures--
 
 				return nil, exitError(110, "rbd: failed to list metadata: (110) Connection timed out")
@@ -168,6 +189,15 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		}
 
 		return nil, fmt.Errorf("claimFake does not understand image-meta %v", args)
+	case len(args) > 0 && slices.Contains(args, "create"):
+		name := claimFakeName(args[slices.Index(args, "create")+1])
+		if _, ok := f.pool[name]; ok {
+			return nil, exitError(17, "rbd: create error: (17) File exists")
+		}
+
+		f.pool[name] = "created-" + name
+
+		return nil, nil
 	case slices.Contains(args, "info"):
 		if f.infoUnread > 0 {
 			f.infoUnread--
@@ -379,7 +409,7 @@ func TestABuildersCloneCarryingItsGenerationIsPurged(t *testing.T) {
 		t.Fatalf("PurgeTrash = %d, %v, want the entry purged", n, err)
 	}
 
-	if len(f.trash) != 0 || len(f.pool) != 0 {
+	if len(f.trash) != 0 || len(f.claimPool()) != 0 {
 		t.Fatalf("left in the trash %v and the pool %v", f.trash, f.pool)
 	}
 
@@ -449,7 +479,7 @@ func TestAGenerationAChildReadsPutsTheClaimBack(t *testing.T) {
 	}
 
 	if f.trash[claimID] != c.trashClaimName(claimID, claimBuilder) || f.snaps[claimID][claimGen] != "user" ||
-		len(f.pool) != 0 || len(f.meta[claimID]) != 0 {
+		len(f.claimPool()) != 0 || len(f.meta[claimID]) != 0 {
 		t.Fatalf("the claim was not put back untouched: trash %v, snapshots %v, pool %v", f.trash, f.snaps[claimID],
 			f.pool)
 	}
@@ -624,7 +654,7 @@ func TestAClaimNotReadIsFinishedByTheNextPass(t *testing.T) {
 	}
 
 	n, err := c.PurgeTrash(t.Context())
-	if err != nil || n != 1 || len(f.pool) != 0 || len(f.trash) != 0 {
+	if err != nil || n != 1 || len(f.claimPool()) != 0 || len(f.trash) != 0 {
 		t.Fatalf("the next pass = %d, %v, pool %v, trash %v, want the claim finished and purged", n, err, f.pool,
 			f.trash)
 	}
@@ -730,7 +760,7 @@ func TestAReturnedClaimIsSettledAgain(t *testing.T) {
 	f.snaps[claimID] = map[string]string{claimGen: "user"}
 
 	n, err := c.PurgeTrash(t.Context())
-	if err != nil || n != 1 || len(f.trash) != 0 || len(f.pool) != 0 {
+	if err != nil || n != 1 || len(f.trash) != 0 || len(f.claimPool()) != 0 {
 		t.Fatalf("PurgeTrash = %d, %v, trash %v, pool %v, want the returned claim settled and purged", n, err,
 			f.trash, f.pool)
 	}
@@ -875,7 +905,7 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 	marks := func(f *claimFake) int {
 		n := 0
 		for _, call := range f.calls {
-			if slices.Contains(call, "image-meta") && slices.Contains(call, "set") {
+			if slices.Contains(call, "image-meta") && slices.Contains(call, "set") && slices.Contains(call, claimActiveKey) {
 				n++
 			}
 		}
@@ -896,7 +926,7 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 			f.markKilled = killed
 
 			n, err := claimClient(t, f, claimOwner).PurgeTrash(t.Context())
-			if err != nil || n != 1 || len(f.pool) != 0 || len(f.trash) != 0 {
+			if err != nil || n != 1 || len(f.claimPool()) != 0 || len(f.trash) != 0 {
 				t.Fatalf("PurgeTrash with a lost answer whose mark landed = %d, %v, pool %v, trash %v, want it "+
 					"read back and the entry purged", n, err, f.pool, f.trash)
 			}
@@ -918,6 +948,8 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 				f.markFailureLeaves = leaves
 
 				c := claimClient(t, f, claimOwner)
+				now := time.Now()
+				c.clock = func() time.Time { return now }
 
 				if _, err := c.PurgeTrash(t.Context()); err == nil {
 					t.Fatal("a claim whose mark was not proved was settled")
@@ -937,15 +969,25 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 					return
 				}
 
-				// UNMARKED IN THE POOL: recovery says it for a person and touches nothing of it.
-				if _, err := c.PurgeTrash(t.Context()); !errors.Is(err, errClaimForAPerson) {
-					t.Fatalf("the next pass = %v, want the unmarked claim said for a person", err)
+				// UNMARKED IN THE POOL, ITS INTENT NAMING THE TOKEN IT WROTE (#1443): recovery writes that
+				// token again, the only one that could land late, once the first write has had its grace
+				// to land, and finishes the claim.
+				now = now.Add(claimMarkLateGrace - time.Second)
+
+				if _, err := c.PurgeTrash(t.Context()); err == nil || marks(f) != 1 {
+					t.Fatalf("the next pass inside the grace = %v, %d marks, want the mark not written again", err,
+						marks(f))
 				}
 
-				if _, ok := f.pool[c.trashClaimName(claimID, claimBuilder)]; !ok || len(f.snaps[claimID]) != 1 ||
-					marks(f) != 1 {
-					t.Fatalf("an unmarked claim was acted on: pool %v, snapshots %v, %d marks", f.pool,
-						f.snaps[claimID], marks(f))
+				now = now.Add(time.Second)
+
+				if _, err := c.PurgeTrash(t.Context()); err != nil {
+					t.Fatalf("the next pass = %v, want the claim its intent names finished", err)
+				}
+
+				if len(f.claimPool()) != 0 || len(f.trash) != 0 || marks(f) != 2 {
+					t.Fatalf("the claim its intent names was not finished: pool %v, trash %v, %d marks", f.pool,
+						f.trash, marks(f))
 				}
 			})
 		}
@@ -961,7 +1003,7 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 			f.meta[claimID] = map[string]string{claimActiveKey: carried}
 
 			n, err := claimClient(t, f, claimOwner).PurgeTrash(t.Context())
-			if err != nil || n != 1 || len(f.pool) != 0 || len(f.trash) != 0 {
+			if err != nil || n != 1 || len(f.claimPool()) != 0 || len(f.trash) != 0 {
 				t.Fatalf("PurgeTrash = %d, %v, pool %v, trash %v, want the claim settled under the mark it carried",
 					n, err, f.pool, f.trash)
 			}
@@ -985,7 +1027,7 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 			f.metaListFailures = failures
 
 			n, err := claimClient(t, f, claimOwner).PurgeTrash(t.Context())
-			if err != nil || n != 1 || len(f.pool) != 0 || len(f.trash) != 0 || marks(f) != 0 {
+			if err != nil || n != 1 || len(f.claimPool()) != 0 || len(f.trash) != 0 || marks(f) != 0 {
 				t.Fatalf("PurgeTrash = %d, %v, pool %v, trash %v, %d marks, want the carried mark taken and the "+
 					"entry purged with none written", n, err, f.pool, f.trash, marks(f))
 			}
@@ -1015,7 +1057,7 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 		}
 
 		n, err := c.PurgeTrash(t.Context())
-		if err != nil || n != 1 || len(f.pool) != 0 || len(f.trash) != 0 || marks(f) != 0 {
+		if err != nil || n != 1 || len(f.claimPool()) != 0 || len(f.trash) != 0 || marks(f) != 0 {
 			t.Fatalf("the next pass = %d, %v, pool %v, trash %v, %d marks, want the carried mark's claim finished "+
 				"with none written", n, err, f.pool, f.trash, marks(f))
 		}
@@ -1038,7 +1080,7 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 
 			n, err := c.PurgeTrash(t.Context())
 			if settles {
-				if err != nil || n != 1 || len(f.pool) != 0 || len(f.trash) != 0 || marks(f) != 1 {
+				if err != nil || n != 1 || len(f.claimPool()) != 0 || len(f.trash) != 0 || marks(f) != 1 {
 					t.Fatalf("PurgeTrash = %d, %v, pool %v, trash %v, %d marks, want the read asked again and the "+
 						"entry purged with one mark", n, err, f.pool, f.trash, marks(f))
 				}
@@ -1051,10 +1093,12 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 					n, err, f.pool, marks(f))
 			}
 
-			if _, err := c.PurgeTrash(t.Context()); !errors.Is(err, errClaimForAPerson) || marks(f) != 0 ||
-				len(f.snaps[claimID]) != 1 {
-				t.Fatalf("the next pass = %v, %d marks, snapshots %v, want the unmarked claim said for a person "+
-					"and untouched", err, marks(f), f.snaps[claimID])
+			// ITS INTENT SAYS NO MARK OF ITS WAS SENT (#1443): the next pass reads the mark, writes one,
+			// and finishes the claim.
+			if _, err := c.PurgeTrash(t.Context()); err != nil || marks(f) != 1 || len(f.claimPool()) != 0 ||
+				len(f.trash) != 0 {
+				t.Fatalf("the next pass = %v, %d marks, pool %v, trash %v, want the claim its intent names marked "+
+					"and finished", err, marks(f), f.pool, f.trash)
 			}
 		})
 	}
@@ -1068,7 +1112,7 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 
 		written := func(f *claimFake) string {
 			for _, call := range f.calls {
-				if slices.Contains(call, "image-meta") && slices.Contains(call, "set") {
+				if slices.Contains(call, "image-meta") && slices.Contains(call, "set") && slices.Contains(call, claimActiveKey) {
 					return call[len(call)-1]
 				}
 			}
@@ -1094,10 +1138,12 @@ func TestAClaimsMarkIsOneWriteReadBackWhenItsAnswerIsLost(t *testing.T) {
 		}
 
 		// THE SAME CLIENT AND HANDLE AGAIN: its claim moved back to the trash unmarked, as a person
-		// would, and the second attempt's failed write leaving the first's token.
+		// would, and the second attempt's failed write leaving the first's token. Its intent goes
+		// too, as the person's: a claim its intent no longer finds is held for them (#1443).
 		delete(f.pool, claim)
 		f.trash[claimID] = claimBuilder
 		f.calls = nil
+		delete(f.meta[f.pool[claimIntentsImage]], c.claimIntentKey(claimID))
 
 		// THE HOUR'S HOLD ON A REFUSED SETTLEMENT let go, so the second attempt is made now.
 		c.trashHeldMu.Lock()
@@ -1199,7 +1245,7 @@ func TestRecoveryAsksAgainAfterAnUnreadInfo(t *testing.T) {
 	}
 
 	n, err := c.PurgeTrash(t.Context())
-	if err != nil || n != 1 || len(f.pool) != 0 {
+	if err != nil || n != 1 || len(f.claimPool()) != 0 {
 		t.Fatalf("the next pass = %d, %v, pool %v, want the claim finished and purged", n, err, f.pool)
 	}
 }
@@ -1427,14 +1473,14 @@ func TestAClaimsMarkThatNeverStartedIsWrittenAgain(t *testing.T) {
 	f.markNotStarted = claimMarkWrites - 1
 
 	n, err := claimClient(t, f, claimOwner).PurgeTrash(t.Context())
-	if err != nil || n != 1 || len(f.pool) != 0 || len(f.trash) != 0 {
+	if err != nil || n != 1 || len(f.claimPool()) != 0 || len(f.trash) != 0 {
 		t.Fatalf("PurgeTrash whose mark's first writes never started = %d, %v, pool %v, trash %v; want it settled",
 			n, err, f.pool, f.trash)
 	}
 
 	sets := 0
 	for _, call := range f.calls {
-		if slices.Contains(call, "image-meta") && slices.Contains(call, "set") {
+		if slices.Contains(call, "image-meta") && slices.Contains(call, "set") && slices.Contains(call, claimActiveKey) {
 			sets++
 		}
 	}
