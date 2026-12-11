@@ -576,6 +576,9 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 		nodeplane.WithOwnAddressRequired(ownAddressRequired(cp.cfg)),
 		// THE SITES A BROWSER SESSION RUNS AT, held at delivery as placement holds them.
 		nodeplane.WithBrowserSites(browserSites(cp.cfg)),
+		// THE RUNNER GOLDEN A TIER THAT STARTS FROM A SNAPSHOT NAMES IN A LAUNCH (#939), read from the
+		// ledger the runner-goldens loop keeps.
+		nodeplane.WithRunnerGoldens(workspacectl.RunnerGoldenFor(cp.allocator)),
 		// The durable half of a compute barrier. `billet drain` and
 		// `billet local down` write a request into the ledger; this is what
 		// observes it, because a sealed idle deployment dispatches nothing at all

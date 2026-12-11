@@ -9,6 +9,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -197,12 +198,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 	scope := workspace.RunnerScope(t.Label)
 	image := t.ImageFor(config.ProviderFirecracker)
 
-	// THE TIER'S OWN: its image and its shape as the configuration says now. A golden of another is
-	// never restored for it, and is retired once one of the tier's is published.
-	own := func(g *workspace.Golden) bool {
-		return g.Kind == workspace.GoldenRunner && g.Scope == scope && g.Image == image && g.VCPU == t.VCPU &&
-			g.Memory == t.Memory
-	}
+	own := func(g *workspace.Golden) bool { return runnerGoldenOf(t, g) }
 
 	// THE NEWEST PUBLISHED OF ITS OWN, published goldens read oldest first.
 	var current *workspace.Golden
@@ -346,5 +342,58 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 			r.log.Warn("a tier's runner golden could not be put on a host it runs on, whose runners start cold "+
 				"there meanwhile", "tier", t.Label, "golden", g.ID, "node", node, "error", err)
 		}
+	}
+}
+
+// runnerGoldenOf says whether g is t's own runner golden: its image and its shape as the configuration
+// says now. A golden of another is never restored for it, and is retired once one of the tier's is
+// published.
+func runnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
+	return g.Kind == workspace.GoldenRunner && g.Scope == workspace.RunnerScope(t.Label) &&
+		g.Image == t.ImageFor(config.ProviderFirecracker) && g.VCPU == t.VCPU && g.Memory == t.Memory
+}
+
+// RunnerGoldenFor is what a launch of a tier's runner on a host names as its golden (#939): the newest
+// published runner golden of the tier's own, where the ledger records the host holding a present copy
+// of it. None, for a tier that starts cold or where the host holds no copy, boots the runner cold; a
+// read that failed is returned, and its launch boots cold too, since a cold start is always safe.
+func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier, node string) (
+	*nodeapi.RunnerGolden, error,
+) {
+	return func(ctx context.Context, t config.Tier, node string) (*nodeapi.RunnerGolden, error) {
+		if !t.Forks() {
+			return nil, nil
+		}
+
+		published, err := a.PublishedGoldens(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		// THE NEWEST OF ITS OWN, published goldens read oldest first; only it, since the loop retires
+		// those it replaced and a host's copy of one of them may be going.
+		var current *workspace.Golden
+
+		for i := range published {
+			if runnerGoldenOf(&t, &published[i]) {
+				current = &published[i]
+			}
+		}
+
+		if current == nil {
+			return nil, nil
+		}
+
+		copies, err := a.GoldenCopies(ctx, current.ID)
+		if err != nil {
+			return nil, err
+		}
+
+		if copies[node] != workspace.CopyPresent {
+			return nil, nil
+		}
+
+		return &nodeapi.RunnerGolden{ID: current.ID, Snapshot: current.Snapshot, Evidence: *goldenEvidence(*current)},
+			nil
 	}
 }
