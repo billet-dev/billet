@@ -955,8 +955,6 @@ func (e *Engine) startDisplay(ctx context.Context, b *browser, cred *syscall.Cre
 	}
 }
 
-// startChrome starts Chrome as the account, in the launch's own home, with its CDP pipe
-// on fds 3 and 4.
 // launchArgs is what Chrome is started with: its identity's switches, in a MicroVM the relay as
 // its proxy, then the hook's, then its first page.
 func (e *Engine) launchArgs(b *browser, add Addition) []string {
@@ -974,6 +972,8 @@ func (e *Engine) launchArgs(b *browser, add Addition) []string {
 	return append(args, "about:blank")
 }
 
+// startChrome starts Chrome as the account, in the launch's own home, with its CDP pipe
+// on fds 3 and 4.
 func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred *syscall.Credential, display,
 	xauth string,
 ) error {

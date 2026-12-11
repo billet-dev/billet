@@ -234,43 +234,56 @@ func TestTheRelayClosesWhatTheForwarderDoesNotTake(t *testing.T) {
 	}
 }
 
-// failingListener is a listener whose Accept fails, as one out of descriptors does, once it is
-// told to.
+// failingListener is a listener whose next Accept fails once, as one out of descriptors does,
+// when it is told to.
 type failingListener struct {
 	net.Listener
 	fail chan struct{}
 }
 
-var errAcceptFailed = errors.New("accept: too many open files")
+var errOutOfDescriptors = &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
 
 func (f *failingListener) Accept() (net.Conn, error) {
-	type accepted struct {
-		c   net.Conn
-		err error
-	}
-
-	got := make(chan accepted, 1)
-
-	go func() {
-		c, err := f.Listener.Accept()
-		got <- accepted{c, err}
-	}()
-
 	select {
-	case a := <-got:
-		return a.c, a.err
 	case <-f.fail:
-		return nil, errAcceptFailed
+		f.fail = nil
+
+		return nil, errOutOfDescriptors
+	default:
+		return f.Listener.Accept()
 	}
 }
 
-// AN ACCEPT THAT FAILS ENDS THE RELAY AT ONCE, answering why, every connection it joined closed:
-// a relay that stops accepting serves nothing.
-func TestAnAcceptThatFailsEndsTheRelayAndWhatItJoined(t *testing.T) {
+// AN ACCEPT THAT FAILS IS TRIED AGAIN, as running out of descriptors passes: the relay carries
+// on, and what it had joined is left joined.
+func TestAnAcceptThatFailsIsTriedAgain(t *testing.T) {
 	t.Parallel()
 
 	socket, _ := forwarder(t, true)
-	l := &failingListener{Listener: loopback(t), fail: make(chan struct{})}
+	fail := make(chan struct{})
+	close(fail)
+
+	l := &failingListener{Listener: loopback(t), fail: fail}
+	addr, _, ended := relayOn(t, l, socket, 4)
+
+	if !echoed(dialRelay(t, addr)) {
+		t.Fatal("the relay carried nothing after an Accept that failed")
+	}
+
+	select {
+	case err := <-ended:
+		t.Fatalf("the relay ended with %v after an Accept that failed", err)
+	default:
+	}
+}
+
+// A LISTENER CLOSED UNDER THE RELAY ENDS IT AT ONCE, answering why, every connection it joined
+// closed: a relay that cannot accept serves nothing.
+func TestAListenerClosedUnderTheRelayEndsItAndWhatItJoined(t *testing.T) {
+	t.Parallel()
+
+	socket, _ := forwarder(t, true)
+	l := loopback(t)
 	addr, _, ended := relayOn(t, l, socket, 4)
 
 	held := dialRelay(t, addr)
@@ -278,14 +291,14 @@ func TestAnAcceptThatFailsEndsTheRelayAndWhatItJoined(t *testing.T) {
 		t.Fatal("a joined connection did not echo")
 	}
 
-	close(l.fail)
+	_ = l.Close()
 
-	if err := waitEnded(t, ended); !errors.Is(err, errAcceptFailed) {
-		t.Errorf("the relay ended with %v, want the Accept's failure", err)
+	if err := waitEnded(t, ended); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the relay ended with %v, want its listener closed", err)
 	}
 
 	if !closedByTheRelay(t, held) {
-		t.Error("a joined connection was left open when the relay failed")
+		t.Error("a joined connection was left open when the relay's listener closed")
 	}
 }
 

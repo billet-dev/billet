@@ -295,8 +295,8 @@ func checkHosts(hosts []string) error {
 // to a list of allowed hosts (#1031) Chrome's URL filters blocking every URL but those hosts'
 // (each exactly, by its leading dot, never a name below it) and the verification page's, QUIC
 // off, and WebRTC sending no UDP but through a proxy (a Firecracker session has none, and a
-// MicroVM's, the engine's relay, carries no UDP). Never
-// DeveloperToolsAvailability: CDP is how the engine verifies a launch (measured 2026-12-05).
+// MicroVM's, the engine's relay, carries no UDP). Never DeveloperToolsAvailability: CDP is how
+// the engine verifies a launch (measured 2026-12-05).
 func policyFor(hosts []string) ([]byte, map[string]string, error) {
 	if hosts == nil {
 		return policyBytes, policyKeys, nil

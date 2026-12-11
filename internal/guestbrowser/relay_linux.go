@@ -71,7 +71,7 @@ func (r *everyLog) warn(log *slog.Logger, msg string, args ...any) {
 	r.last, r.skipped = now, 0
 	r.mu.Unlock()
 
-	log.Warn(msg, append(args, "unsaid_since", skipped)...)
+	log.Warn(msg, append(args, "unsaid", skipped)...)
 }
 
 // dialClass is what a failed dial of the forwarder was, from a closed set: never its text.
@@ -81,6 +81,8 @@ func dialClass(err error) string {
 		return "absent"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "refused"
+	case errors.Is(err, syscall.EAGAIN):
+		return "busy"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "timeout"
 	default:
@@ -93,8 +95,10 @@ func dialClass(err error) string {
 // at once). The engine reads nothing of either: the forwarder parses and holds what it carries,
 // and bounds how long a connection may sit idle (ADR-057); the relay's slots are its own
 // session's, which only that session can fill. A connection the forwarder does not take is
-// closed. It ends when ctx does, answering nil, or when an Accept fails, answering that; either
-// way the listener and every connection it joined are closed before it returns.
+// closed. An Accept that fails is tried again a second later, as the engine's other listeners'
+// are, since running out of descriptors passes. It ends when ctx does, answering nil, or when its
+// listener is closed under it, answering that; either way the listener and every connection it
+// joined are closed before it returns.
 func serveRelay(parent context.Context, l net.Listener, socket string, limit int, log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(parent)
 
@@ -105,9 +109,10 @@ func serveRelay(parent context.Context, l net.Listener, socket string, limit int
 		slots    = make(chan struct{}, limit)
 		full     everyLog
 		unjoined everyLog
+		refused  everyLog
 	)
 
-	stop := context.AfterFunc(ctx, func() {
+	closeAll := func() {
 		_ = l.Close()
 
 		mu.Lock()
@@ -115,7 +120,9 @@ func serveRelay(parent context.Context, l net.Listener, socket string, limit int
 			_ = c.Close()
 		}
 		mu.Unlock()
-	})
+	}
+
+	stop := context.AfterFunc(ctx, closeAll)
 	defer stop()
 
 	track := func(c net.Conn) bool {
@@ -143,9 +150,13 @@ func serveRelay(parent context.Context, l net.Listener, socket string, limit int
 		}
 	}
 
-	// ENDED FIRST, then waited for: whatever ends the relay closes what it joined before it waits.
-	defer wg.Wait()
-	defer cancel()
+	// ENDED FIRST, ITS LISTENER AND JOINS CLOSED HERE, then waited for: whatever ends the relay
+	// closes what it joined before it waits, and before it returns.
+	defer func() {
+		cancel()
+		closeAll()
+		wg.Wait()
+	}()
 
 	for {
 		in, err := l.Accept()
@@ -154,7 +165,14 @@ func serveRelay(parent context.Context, l net.Listener, socket string, limit int
 				return nil
 			}
 
-			return err
+			if errors.Is(err, net.ErrClosed) {
+				return err
+			}
+
+			refused.warn(log, "the relay could not accept a connection; trying again", "error", err)
+			sleepCtx(ctx, time.Second)
+
+			continue
 		}
 
 		select {
