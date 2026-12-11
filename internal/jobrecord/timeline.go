@@ -26,7 +26,7 @@ func Timeline(ctx context.Context, a *alloc.Allocator, rec alloc.JobRecord, meas
 func timeline(ctx context.Context, a *alloc.Allocator, rec alloc.JobRecord, measured *alloc.RecordedUsage,
 ) (*usage.Timeline, string, error) {
 	if measured == nil {
-		return nil, "no usage report was recorded", nil
+		return nil, NoUsageReport, nil
 	}
 	series, err := a.LeaseUsageSeries(ctx, rec.LeaseID)
 	switch {
@@ -68,6 +68,30 @@ type Series struct {
 	IntervalMillis int64
 	Unmeasured     []string
 	Points         []SeriesPoint
+	// Live says the points are what the node running the job has measured of it so far,
+	// read from it now (#1765), never the job's usage report.
+	Live bool
+}
+
+// NoUsageReport is why a job has no series before its node reported its usage, which a
+// running job has not yet.
+const NoUsageReport = "no usage report was recorded"
+
+// LiveSeriesOf is a running job's series from what its node answered: its samples so far in
+// the clocked encoding with each unseen interval's cause, how often it sampled, and the
+// groups it could not read. A series that cannot be decoded is said so, in one closed
+// sentence, never the decoder's words.
+func LiveSeriesOf(data []byte, intervalMillis int64, unmeasured []string) Series {
+	measured := &alloc.RecordedUsage{}
+	measured.Unmeasured, measured.IntervalMillis = append([]string(nil), unmeasured...), intervalMillis
+	tl, err := usage.DecodeSeriesGaps(data)
+	if err != nil {
+		return SeriesOf(nil, "the running job's series could not be read back from its node", measured)
+	}
+	out := SeriesOf(&tl, "", measured)
+	out.Live = len(out.Points) > 0
+
+	return out
 }
 
 // SeriesPoint is one kept sample: every column but memory cumulative from the
@@ -93,7 +117,7 @@ type SeriesPoint struct {
 // back, of whatever cause, in one closed sentence, never the decoder's words.
 func readerWhy(why string, rec alloc.JobRecord) string {
 	switch why {
-	case "", "no usage report was recorded", "the usage report came with no series", DetailRetired(rec):
+	case "", NoUsageReport, "the usage report came with no series", DetailRetired(rec):
 		return why
 	default:
 		return "the usage series could not be read back"
