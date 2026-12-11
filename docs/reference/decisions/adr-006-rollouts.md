@@ -129,4 +129,6 @@ Wire version 14 adds the command without moving `MinVersion`. A 12- or 13-speaki
 
 **Bounding the drain.** Rejected, again — the no-timeout drain removed the last timer that could destroy running work, and reintroducing one under a different name is the same defect.
 
+**Ordering hosts, or moving a host's turn, around a long drain (2026-12-11, #1880).** Declined: a node whose compute outlives its process does not need to drain for its upgrade at all. `node.stop: handoff` restarts it in seconds and its next process adopts what runs, so the drain that held the fleet behind a remote-compute node's build is gone rather than reordered. Handoff is accepted for Firecracker, EC2 and CodeBuild nodes, opt-in per host; on EC2 and CodeBuild it is unproven by a live handover until one is recorded.
+
 **Letting the controller replace its own binary.** Impossible rather than rejected: nothing survives to finish the transaction.

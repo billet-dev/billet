@@ -33,11 +33,21 @@ func TestANodeDrainsOnStopUnlessItSaysHandoff(t *testing.T) {
 	}
 }
 
-// AND ONLY A FIRECRACKER NODE MAY HAND OVER. Its VMMs outlive the service and its
-// next process adopts them; no other backend has been shown to do both, and a
-// Mac's launch agent could not even be asked to drain instead.
-func TestOnlyAFirecrackerNodeMayHandOver(t *testing.T) {
+// AND ONLY A NODE WHOSE COMPUTE OUTLIVES ITS SERVICE MAY HAND OVER: Firecracker's VMMs, and
+// an EC2 instance or a CodeBuild build, which are not on its host (#1880); a container or a
+// Tart VM ends with the service, and a Mac's launch agent could not even be asked to drain
+// instead.
+func TestOnlyANodeWhoseComputeOutlivesItMayHandOver(t *testing.T) {
 	t.Parallel()
+
+	for provider, want := range map[ProviderKind]bool{
+		ProviderFirecracker: true, ProviderEC2: true, ProviderCodeBuild: true,
+		ProviderDocker: false, ProviderTart: false,
+	} {
+		if got := HandsOverCompute(provider); got != want {
+			t.Errorf("%s hands over compute: %v, want %v", provider, got, want)
+		}
+	}
 
 	docker := `
 node:
@@ -48,7 +58,7 @@ node:
   stop: handoff
 `
 	if _, err := Load(writeConfig(t, docker)); err == nil ||
-		!strings.Contains(err.Error(), "node.stop: handoff needs node.provider: firecracker") {
+		!strings.Contains(err.Error(), "node.stop: handoff needs node.provider: firecracker, ec2 or codebuild") {
 		t.Errorf("a docker node set to hand over was accepted: %v", err)
 	}
 	if _, err := Load(writeConfig(t, strings.Replace(docker, "  stop: handoff\n", "  stop: drain\n", 1))); err != nil {

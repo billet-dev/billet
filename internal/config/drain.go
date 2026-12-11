@@ -50,6 +50,20 @@ func (n *NodeConfig) DrainTimeoutDuration() (time.Duration, error) {
 	return parseDrainTimeout("node.drain_timeout", n.DrainTimeout)
 }
 
+// HandsOverCompute says a provider's compute outlives the node's service and is adopted by
+// its next process, so a node of it may hand over on a stop: a Firecracker VMM, in a cgroup
+// of its own (#374, measured), and an EC2 instance or a CodeBuild build, which are not on the
+// host at all and are adopted by the provider's list as after a crash (#1880; unproven by a
+// live handover until one is recorded in docs/reference/records).
+func HandsOverCompute(p ProviderKind) bool {
+	switch p {
+	case ProviderFirecracker, ProviderEC2, ProviderCodeBuild:
+		return true
+	default:
+		return false
+	}
+}
+
 // HandsOverOnStop reports whether a stopping node leaves the compute it holds
 // running for the next node process to adopt, rather than waiting for it (#374).
 //
