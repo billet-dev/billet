@@ -210,7 +210,9 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 
 		i := slices.Index(args, "--adddev")
 		if i < 0 && len(args) == 3 && args[1] == "--devicesfile" {
-			return f.list(name)
+			out, stderr, exit := f.list(name)
+
+			return out, stderr, exit, nil
 		}
 		if i < 0 {
 			f.t.Errorf("lvm asked %v", args)
@@ -248,9 +250,9 @@ func (f *fakeLVM) lvm(_ context.Context, args ...string) (string, string, int, e
 // list answers a listing lvmdevices of the file name as lvm2 does (2.03.16 and 2.03.31,
 // 2026-12-11): a line on standard output for each entry, `Device none` for one whose device is
 // not here, which a test plants as an entry no PV is.
-func (f *fakeLVM) list(name string) (string, string, int, error) {
+func (f *fakeLVM) list(name string) (string, string, int) {
 	if f.failList {
-		return "", "  Failed to read devices file.\n", 5, nil
+		return "", "  Failed to read devices file.\n", 5
 	}
 
 	var out strings.Builder
@@ -270,7 +272,7 @@ func (f *fakeLVM) list(name string) (string, string, int, error) {
 			found.name, found.uuid)
 	}
 
-	return out.String(), "", 0, nil
+	return out.String(), "", 0
 }
 
 // onDevices is each PV on one of devices, as --devices names them; a guest's PV on one is a
