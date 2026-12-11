@@ -238,6 +238,12 @@ func (i *Installation) PermissionMismatches(scope Scope, actions ActionsAccess) 
 		if name == actionsPermission && got == actionsReadLevel {
 			continue
 		}
+		// `pull_requests: read` IS NEVER REQUIRED and always accepted (#1733): it is what
+		// lets a pull request's closing retire its caches, and an App without it keeps
+		// them to their age and quota. Write is more than billet ever asks for.
+		if name == pullRequestsPermission && got == pullRequestsReadLevel {
+			continue
+		}
 		problems = append(problems,
 			fmt.Sprintf("%s: granted %s, but billet never requested it%s", name, got, actionsHint(name)))
 	}
@@ -245,6 +251,12 @@ func (i *Installation) PermissionMismatches(scope Scope, actions ActionsAccess) 
 	sort.Strings(problems)
 
 	return problems
+}
+
+// ReadsPullRequests says the installation holds `pull_requests: read`, what retiring a pull
+// request's caches when it closes asks of GitHub (#1733).
+func (i *Installation) ReadsPullRequests() bool {
+	return i.Permissions[pullRequestsPermission] == pullRequestsReadLevel
 }
 
 // actionsHint says what asks for each level of `actions`, which is the one permission
@@ -353,9 +365,15 @@ func (i *Installation) WorkspacesPermissionMismatches() []string {
 	}
 
 	for name, got := range i.Permissions {
-		if _, expected := want[name]; !expected {
-			problems = append(problems, fmt.Sprintf("%s: granted %s, but a workspaces App never needs it", name, got))
+		if _, expected := want[name]; expected {
+			continue
 		}
+		// `members: read` IS ACCEPTED, NEVER REQUIRED: an organization's members, read, is
+		// what reading who belongs to it asks, and holding it is not a write to anything.
+		if name == membersPermission && got == "read" {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("%s: granted %s, but a workspaces App never needs it", name, got))
 	}
 
 	sort.Strings(problems)
