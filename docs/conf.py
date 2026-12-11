@@ -81,7 +81,7 @@ html_theme_options = {
 
 html_context = {
     'display_github': True,
-    'github_user': 'junioryono',
+    'github_user': 'billet-dev',
     'github_repo': 'billet',
     'github_version': 'main',
     'conf_py_path': '/docs/',

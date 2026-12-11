@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 116
+	Version = 117
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1505,6 +1505,17 @@ const (
 	// unchanged either way, so what an older pairing loses is the view while it runs.
 	// MinVersion does not move.
 	VersionLiveUsage = 116
+
+	// VersionGoldenDisk is the version from which a golden build may name its root's size
+	// (WorkspaceCommand.Disk, #1895): its builder's root cloned at it and its filesystem grown
+	// before the guest boots, as a cold launch's is, so every fork of a runner golden runs on its
+	// tier's disk.
+	//
+	// REFUSED BELOW IT: an older node would build the golden at the image's own size under a
+	// record saying the tier's, so its forks would run with less disk than their tier's cold
+	// runners. Its build is placed only on a node at it (alloc.DiskGoldenWireVersion), and its
+	// command sent only to one. MinVersion does not move.
+	VersionGoldenDisk = 117
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

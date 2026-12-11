@@ -278,6 +278,7 @@ type Golden struct {
 	Components        sql.NullString
 	BarrierRevision   int64
 	Rebuild           string
+	RootBytes         int64
 }
 
 type GoldenCopy struct {

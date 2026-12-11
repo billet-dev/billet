@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -229,5 +230,68 @@ func TestAStaleReportNamesTheGoldenThePlaneNamed(t *testing.T) {
 				t.Fatalf("reported %v stale, want %v", reported, tc.want)
 			}
 		})
+	}
+}
+
+// A GOLDEN OF A TIER NAMING A DISK IS NAMED ONLY TO A HOST AT VersionGoldenDisk (#1895): an older node
+// names the tier's disk on its fork, which its restore refuses. LITERAL VERSIONS, so moving the
+// constant cannot move the boundary.
+func TestARunnerGoldenOfATierNamingADiskIsNamedOnlyToAHostThatRestoresIt(t *testing.T) {
+	t.Parallel()
+
+	reader := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, error) {
+		return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, nil
+	}
+
+	sized := forkingTier()
+	sized.Disk = 80 * config.GiB
+
+	if cmd := launchedCommand(t, sized, config.ProviderFirecracker, 116, WithRunnerGoldens(reader)); cmd.Golden != nil {
+		t.Errorf("a host at wire 116 was named %+v for a tier naming a disk", cmd.Golden)
+	}
+
+	if cmd := launchedCommand(t, sized, config.ProviderFirecracker, 117, WithRunnerGoldens(reader)); cmd.Golden == nil {
+		t.Error("a host at wire 117 was named no golden for a tier naming a disk")
+	}
+
+	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114,
+		WithRunnerGoldens(reader)); cmd.Golden == nil {
+		t.Error("a host at wire 114 was named no golden for a tier naming none")
+	}
+}
+
+// A ROOT'S SIZE RIDES ONLY ON A RUNNER GOLDEN'S BUILD (#1895): the plane refuses a command of any other
+// kind naming one, a golden build of an application naming one, and a negative one, before anything is
+// queued.
+func TestARootSizeRidesOnlyOnARunnerGoldensBuild(t *testing.T) {
+	t.Parallel()
+
+	p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithRegistrar(&recordingRegistrar{}),
+		WithCommandTimeout(5*time.Second))
+
+	node := releasedNode()
+	node.Provider = config.ProviderFirecracker
+	node.Version, node.MinVersion = nodeapi.Version, nodeapi.MinVersion
+
+	if _, err := p.Register(t.Context(), node); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		kind nodeapi.CommandKind
+		body nodeapi.WorkspaceCommand
+	}{
+		"a workspace's launch": {nodeapi.CommandWorkspaceLaunch,
+			nodeapi.WorkspaceCommand{Compute: "c1", Image: "img", VCPU: 2, Memory: 4 * config.GiB, Disk: 80 * config.GiB}},
+		"an application's build": {nodeapi.CommandGoldenBuild,
+			nodeapi.WorkspaceCommand{Compute: "c1", Image: "img", VCPU: 2, Memory: 4 * config.GiB, Disk: 80 * config.GiB,
+				Application: anApplication(t)}},
+		"a negative root": {nodeapi.CommandGoldenBuild,
+			nodeapi.WorkspaceCommand{Compute: "c1", Image: "img", VCPU: 2, Memory: 4 * config.GiB, Disk: -1}},
+	} {
+		_, _, err := p.WorkspaceCommand(t.Context(), node.Node, tc.kind, tc.body, WorkspaceDispatch{})
+		if err == nil || !strings.Contains(err.Error(), "only a runner golden's build is given") {
+			t.Errorf("%s naming a root: %v, want refused", name, err)
+		}
 	}
 }

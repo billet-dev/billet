@@ -88,7 +88,7 @@ func runFetch(t *testing.T, fake string, env ...string) (string, string, error) 
 	}
 	cmd := exec.CommandContext(t.Context(), "./fetch-guest-artifact.sh", out)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE="+fake,
-		"GH_TOKEN=token-for-test", "GITHUB_REPOSITORY=junioryono/billet", "GITHUB_RUN_ID=77",
+		"GH_TOKEN=token-for-test", "GITHUB_REPOSITORY=billet-dev/billet", "GITHUB_RUN_ID=77",
 		"RUNNER_TEMP="+temp, "GUEST_ARTIFACT_ID=42")
 	cmd.Env = append(cmd.Env, env...)
 	output, err := cmd.CombinedOutput()
@@ -122,9 +122,9 @@ func TestTheGuestArtifactIsFetchedWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"repos/junioryono/billet/actions/runs/77/artifacts?name=guest-image",
+	for _, want := range []string{"repos/billet-dev/billet/actions/runs/77/artifacts?name=guest-image",
 		"Authorization: Bearer token-for-test", "--speed-limit 1048576 --speed-time 120",
-		"https://api.github.com/repos/junioryono/billet/actions/artifacts/42/zip"} {
+		"https://api.github.com/repos/billet-dev/billet/actions/artifacts/42/zip"} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("the fetch did not ask for %q:\n%s", want, calls)
 		}

@@ -788,7 +788,7 @@ func runPublisher(t *testing.T, dir string, env ...string) (string, bool, string
 		"if [ \"$1 $2\" = \"release view\" ]; then printf 'true\\n'; exit 0; fi\nexit 0\n")
 	cmd := exec.CommandContext(t.Context(), publisher, dir)
 	cmd.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"), "BILLET_TEST_CALLS="+calls,
-		"GITHUB_REPOSITORY=junioryono/billet", "SOURCE_SHA="+strings.Repeat("a", 40), "TAG=guest-20260821-000000")
+		"GITHUB_REPOSITORY=billet-dev/billet", "SOURCE_SHA="+strings.Repeat("a", 40), "TAG=guest-20260821-000000")
 	for _, e := range env {
 		if strings.HasPrefix(e, "PATH=") {
 			e = "PATH=" + strings.TrimPrefix(e, "PATH=") + ":" + tools + ":" + os.Getenv("PATH")
