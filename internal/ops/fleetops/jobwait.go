@@ -25,7 +25,7 @@ func cmdJobsWait(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet jobs wait", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	tier := fs.String("tier", "", "report only this tier")
-	since := fs.Duration("since", 24*time.Hour, "report the jobs that started this far back")
+	since := cli.Span(fs, "since", 24*time.Hour, "report the jobs that started this far back")
 	asJSON := fs.Bool("json", false, "print the report as one JSON object")
 
 	if err := cli.Parse(fs, args); err != nil {

@@ -23,7 +23,7 @@ import (
 func cmdCacheStatus(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet cache status", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
-	since := fs.Duration("since", 24*time.Hour, "how far back to count what the caches did")
+	since := cli.Span(fs, "since", 24*time.Hour, "how far back to count what the caches did")
 	why := fs.String("why", "", "a cache key whose superseded generations are each explained, asking rbd")
 	asJSON := fs.Bool("json", false, "describe the site's cache pool alone, as JSON: its fill and ceiling, every "+
 		"key's generations and their sums by repository")

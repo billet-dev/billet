@@ -2,15 +2,18 @@ package fleetops
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/cloudenergy"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/guestreport"
@@ -631,18 +634,33 @@ func TestJobStatsQuotesAndEscapesWhatAWorkflowChose(t *testing.T) {
 	}
 }
 
-// A WINDOW IS DAYS OR A DURATION, AND ONLY A POSITIVE ONE.
-func TestAReportWindowIsDaysOrADuration(t *testing.T) {
+// EVERY --SINCE THAT IS A SPAN TAKES DAYS AS WELL AS A DURATION (#1885): each command reads
+// `7d`, failing at the configuration that is not there rather than at the flag, and refuses
+// what is not a span by the flag's name.
+func TestEverySinceSpanTakesDays(t *testing.T) {
 	t.Parallel()
 
-	for s, want := range map[string]time.Duration{"7d": 7 * 24 * time.Hour, "1d": 24 * time.Hour, "36h": 36 * time.Hour} {
-		if got, err := parseReportWindow(s); err != nil || got != want {
-			t.Errorf("parseReportWindow(%q) = %v, %v; want %v", s, got, err, want)
+	missing := filepath.Join(t.TempDir(), "no-such-billet.yaml")
+
+	for name, cmd := range map[string]func(context.Context, cli.Env, []string) error{
+		"jobs stats": cmdJobsStats, "jobs wait": cmdJobsWait, "jobs runtimes": cmdJobsRuntimes,
+		"jobs export": cmdJobsExport, "leases failures": cmdLeasesFailures,
+	} {
+		var out bytes.Buffer
+
+		env := cli.Env{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(""), Getenv: func(string) string { return "" }}
+
+		err := cmd(t.Context(), env, []string{"--config", missing, "--since", "7d"})
+		if err == nil || strings.Contains(err.Error(), "invalid value") || strings.Contains(out.String(), "invalid value") {
+			t.Errorf("%s --since 7d = %v (%q); want it read, and the missing configuration refused", name, err,
+				out.String())
 		}
-	}
-	for _, s := range []string{"", "0d", "-1d", "d", "1.5d", "36501d", "99999999999999d", "0h", "-1h", "soon"} {
-		if got, err := parseReportWindow(s); err == nil {
-			t.Errorf("parseReportWindow(%q) = %v, want refused", s, got)
+
+		out.Reset()
+
+		if err := cmd(t.Context(), env, []string{"--config", missing, "--since", "soon"}); err == nil ||
+			!strings.Contains(err.Error()+out.String(), "since") {
+			t.Errorf("%s --since soon = %v (%q); want the flag refused by name", name, err, out.String())
 		}
 	}
 }

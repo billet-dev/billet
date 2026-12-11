@@ -73,6 +73,50 @@ func ParseWithName(fs *flag.FlagSet, args []string) (string, error) {
 	return name, nil
 }
 
+// Span defines a flag of a span of time, as ParseSpan reads one (14d or 36h), with def
+// its default, and answers where it is kept, as flag.FlagSet.Duration does: every
+// --since that is a span takes one grammar (#1885).
+func Span(fs *flag.FlagSet, name string, def time.Duration, usage string) *time.Duration {
+	p := new(time.Duration)
+	*p = def
+	SpanVar(fs, p, name, usage)
+
+	return p
+}
+
+// SpanVar defines a span flag kept at p, whose value when the flag is defined is its
+// default.
+func SpanVar(fs *flag.FlagSet, p *time.Duration, name, usage string) {
+	fs.Var((*spanValue)(p), name, usage)
+}
+
+// spanValue is a span flag's value, written back as an operator would write it.
+type spanValue time.Duration
+
+func (v *spanValue) String() string {
+	if v == nil {
+		return ""
+	}
+
+	d := time.Duration(*v)
+	if d > 0 && d%(24*time.Hour) == 0 {
+		return strconv.FormatInt(int64(d/(24*time.Hour)), 10) + "d"
+	}
+
+	return d.String()
+}
+
+func (v *spanValue) Set(s string) error {
+	d, err := ParseSpan(s)
+	if err != nil {
+		return err
+	}
+
+	*v = spanValue(d)
+
+	return nil
+}
+
 // ParseSpan is a span of time as an operator writes one on a command line: a whole
 // number of days such as 14d, or a Go duration such as 36h. It is refused unless it is
 // positive.

@@ -29,7 +29,7 @@ import (
 func cmdLeasesFailures(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet leases failures", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
-	since := fs.Duration("since", 24*time.Hour, "how far back to look")
+	since := cli.Span(fs, "since", 24*time.Hour, "how far back to look")
 	limit := fs.Int("limit", 50, "most rows to print")
 
 	if err := cli.Parse(fs, args); err != nil {
