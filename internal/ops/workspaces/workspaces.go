@@ -766,6 +766,11 @@ func printGolden(out io.Writer, g workspace.Golden) {
 	fmt.Fprintf(out, "  scope:        %s\n", g.Scope)
 	fmt.Fprintf(out, "  image:        %s\n", g.Image)
 	fmt.Fprintf(out, "  shape:        %d vCPU, %s\n", g.VCPU, g.Memory)
+
+	// A RUNNER GOLDEN'S ROOT, built at its tier's disk (#1895), which its forks run on.
+	if g.RootDisk > 0 {
+		fmt.Fprintf(out, "  root:         %s\n", g.RootDisk)
+	}
 	fmt.Fprintf(out, "  state:        %s\n", g.State)
 	fmt.Fprintf(out, "  node:         %s, store %s, shared %t\n", dash(g.Node), dash(g.StoreID), g.Shared)
 	fmt.Fprintf(out, "  builder:      %s\n", g.BuilderCompute)

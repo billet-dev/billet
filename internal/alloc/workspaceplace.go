@@ -105,6 +105,11 @@ const RefusedGoldenWireVersion = 111
 // would only ever fail there.
 const LevelGoldenWireVersion = 112
 
+// DiskGoldenWireVersion is the oldest wire a golden build naming its root's size is placed on
+// (nodeapi.VersionGoldenDisk, #1895, mirrored and held equal by the same test): an older node
+// would build it at the image's own size.
+const DiskGoldenWireVersion = 117
+
 // BaseWorkspaceWireVersion is the oldest node wire a workspace created from the deployment's
 // base golden is placed on (#1588): its launch asks its guest to run its repository's setup,
 // which an older host would drop unread. It is nodeapi.VersionWorkspaceSetup, which this

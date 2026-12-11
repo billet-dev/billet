@@ -332,7 +332,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 	}
 
 	g, _, err := r.alloc.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
-		Kind: workspace.GoldenRunner, Tier: t.Label, Image: image, VCPU: t.VCPU, Memory: t.Memory,
+		Kind: workspace.GoldenRunner, Tier: t.Label, Image: image, VCPU: t.VCPU, Memory: t.Memory, Disk: t.Disk,
 		RequestedBy: "billet: tier " + t.Label + " starts from a snapshot",
 	})
 
@@ -432,12 +432,13 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 	}
 }
 
-// runnerGoldenOf says whether g is t's own runner golden: its image and its shape as the configuration
-// says now. A golden of another is never restored for it, and is retired once one of the tier's is
-// published.
+// runnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size
+// (#1895) as the configuration says now. A golden of another is never restored for it, and is retired
+// once one of the tier's is published.
 func runnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
 	return g.Kind == workspace.GoldenRunner && g.Scope == workspace.RunnerScope(t.Label) &&
-		g.Image == t.ImageFor(config.ProviderFirecracker) && g.VCPU == t.VCPU && g.Memory == t.Memory
+		g.Image == t.ImageFor(config.ProviderFirecracker) && g.VCPU == t.VCPU && g.Memory == t.Memory &&
+		g.RootDisk == t.Disk
 }
 
 // RunnerGoldenFor is what a launch of a tier's runner on a host names as its golden (#939): the newest

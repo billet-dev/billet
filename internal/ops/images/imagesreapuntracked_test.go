@@ -84,7 +84,7 @@ func TestGivingUpOldContractsSaysWhatANodeLoses(t *testing.T) {
 
 		var out bytes.Buffer
 		err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, f.store, f.cfg, "ubuntu-2404-x64",
-			f.kernelDir, ceph.Retention{Keep: 3, ContractsBelow: 10}, 10, dryRun)
+			f.kernelDir, ceph.Retention{Keep: 3, ContractsBelow: 10}, 10, "", dryRun)
 		if err != nil {
 			t.Fatalf("dry run %t: %v", dryRun, err)
 		}
@@ -124,7 +124,7 @@ func TestGivingUpOldContractsSaysWhatANodeLoses(t *testing.T) {
 
 	var out bytes.Buffer
 	if err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, f.store, f.cfg, "ubuntu-2404-x64",
-		f.kernelDir, ceph.Retention{Keep: 0}, 0, true); err != nil {
+		f.kernelDir, ceph.Retention{Keep: 0}, 0, "", true); err != nil {
 		t.Fatalf("runImagesReap: %v", err)
 	}
 	if strings.Contains(out.String(), "guest contract") || strings.Contains(out.String(), "gives up") {
@@ -189,6 +189,8 @@ func TestTheReapsFlagsAreRefusedBeforeAnythingIsRead(t *testing.T) {
 		// THE OPERATOR'S WORD FOR THE SAME N, before anything is removed.
 		{cfgPath, "--contracts-below 9 --no-node-runs-below 8", "--no-node-runs-below 8 is not the --contracts-below 9"},
 		{cfgPath, "--no-node-runs-below 9", "--no-node-runs-below 9 says nothing without --contracts-below 9"},
+		// A PROOF IS THE CONTRACTS' REAP'S (#1710).
+		{cfgPath, "--proof /nonexistent/contracts.json", "--proof proves the nodes for --contracts-below"},
 	} {
 		var out bytes.Buffer
 		err := Run(t.Context(), cli.Env{Stdout: &out, Stderr: &out},
@@ -354,7 +356,7 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 		for _, dryRun := range []bool{false, true} {
 			var out bytes.Buffer
 
-			err := judgeNodeContracts(cli.Env{Stdout: &out}, tc.nodes, tc.readErr, 10, tc.word, dryRun)
+			_, err := judgeNodeContracts(cli.Env{Stdout: &out}, tc.nodes, tc.readErr, 10, tc.word, dryRun)
 
 			switch {
 			case dryRun && err != nil:
@@ -411,7 +413,7 @@ func TestTheReapAsksTheLedgerBeforeItRemovesAContract(t *testing.T) {
 
 		var out bytes.Buffer
 		err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, f.store, f.cfg, "ubuntu-2404-x64",
-			f.kernelDir, retention, word, false)
+			f.kernelDir, retention, word, "", false)
 
 		return f.store, out.String(), err
 	}
@@ -468,7 +470,7 @@ func TestAWordThatCoveredANodeIsAWarning(t *testing.T) {
 
 			return ""
 		}}
-		if err := judgeNodeContracts(env, unsaid, nil, 10, 10, false); err != nil {
+		if _, err := judgeNodeContracts(env, unsaid, nil, 10, 10, false); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if errs.String() != tc.prefix+want {
@@ -477,7 +479,7 @@ func TestAWordThatCoveredANodeIsAWarning(t *testing.T) {
 	}
 
 	var out, errs bytes.Buffer
-	if err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid[:1], nil, 10, 10, false); err != nil ||
+	if _, err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid[:1], nil, 10, 10, false); err != nil ||
 		errs.Len() != 0 {
 		t.Errorf("a removal every node of which is proved = %v and said on standard error %q, want nothing", err,
 			errs.String())
@@ -485,7 +487,7 @@ func TestAWordThatCoveredANodeIsAWarning(t *testing.T) {
 
 	// A DRY RUN REMOVES NOTHING, SO IT RECORDS NO WORD.
 	out.Reset()
-	if err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid, nil, 10, 10, true); err != nil ||
+	if _, err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid, nil, 10, 10, true); err != nil ||
 		errs.Len() != 0 || !strings.Contains(out.String(), want) {
 		t.Errorf("a dry run under the word = %v, said on standard error %q and on its output:\n%s\nwant the word "+
 			"said on its output alone", err, errs.String(), out.String())
