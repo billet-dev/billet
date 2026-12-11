@@ -4,6 +4,7 @@ package guestbrowser
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -401,11 +402,43 @@ func TestMain(m *testing.M) {
 		os.Exit(HelperExitCode(os.Args[3], RunHelper(os.Args[2], os.Args[3], os.Args[4], os.Stdin, os.Stdout)))
 	}
 
-	if os.Getenv(asNamespacedEngine) != "" {
+	if mode := os.Getenv(asNamespacedEngine); mode != "" {
+		// IN A NETWORK NAMESPACE OF ITS OWN, its loopback raised first, as the engine's first stage
+		// does with the capability its agent gave it over that namespace alone.
+		if mode == "network" {
+			if err := guestmicrovm.RaiseLoopback(); err != nil {
+				fmt.Println("raise:", err)
+				os.Exit(0)
+			}
+		}
+
+		// SERVED, in the agent's namespace but the host's network: refused for its network, after
+		// its namespace was proved, with nothing served.
+		if mode == "serve" {
+			var ls [4]net.Listener
+
+			for i := range ls {
+				l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+				if err != nil {
+					fmt.Println("listen:", err)
+					os.Exit(0)
+				}
+
+				ls[i] = l
+			}
+
+			e := NewEngine(Config{User: "daemon", State: os.TempDir(), Launches: os.TempDir(), DevToolsPort: 9222,
+				EgressPort: 9223, EgressSocket: "/run/billet-test-none.sock"})
+			err := ServeOn(context.Background(), e, Listeners{Control: ls[0], CDP: ls[1], View: ls[2], Input: ls[3]})
+			fmt.Println(e.namespaced, errors.Is(err, errNotEngineNetwork))
+			os.Exit(0)
+		}
+
 		e := NewEngine(Config{User: "daemon", State: os.TempDir(), Launches: os.TempDir()})
 		err := e.proveNamespace()
+		netErr := e.proveNetwork()
 		fmt.Println(e.namespaced, e.stateOwner, errors.Is(err, errNotEngineNamespace), err == nil, e.browser.uid,
-			e.browser.gid)
+			e.browser.gid, netErr == nil)
 		os.Exit(0)
 	}
 
@@ -444,9 +477,9 @@ func TestAnEngineInItsAgentsNamespaceIsProved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run := func(attr *syscall.SysProcAttr) string {
+	run := func(attr *syscall.SysProcAttr, mode string) string {
 		cmd := exec.CommandContext(t.Context(), copied)
-		cmd.Env = []string{asNamespacedEngine + "=1"}
+		cmd.Env = []string{asNamespacedEngine + "=" + mode}
 		cmd.SysProcAttr = attr
 
 		out, err := cmd.CombinedOutput()
@@ -474,14 +507,30 @@ func TestAnEngineInItsAgentsNamespaceIsProved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	namespaced := run(attr)
-	if want := fmt.Sprintf("true 65530 false true %d %d", duid, dgid); namespaced != want {
-		t.Errorf("in its agent's namespace: %q, want it proved, its state its own", namespaced)
+	// ITS NETWORK IS THE HOST'S here, which is no engine's own loopback alone.
+	namespaced := run(attr, "1")
+	if want := fmt.Sprintf("true 65530 false true %d %d false", duid, dgid); namespaced != want {
+		t.Errorf("in its agent's namespace: %q, want it proved, its state its own, its network refused", namespaced)
 	}
 
-	initial := run(&syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65530, Gid: 65529, Groups: []uint32{}}})
-	if initial != "false 0 true false 0 0" {
+	initial := run(&syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65530, Gid: 65529, Groups: []uint32{}}}, "1")
+	if initial != "false 0 true false 0 0 false" {
 		t.Errorf("in the initial namespace: %q, want it refused", initial)
+	}
+
+	// WITH A NETWORK NAMESPACE OF ITS OWN, its loopback raised: its network proved too.
+	networked, err := guestmicrovm.NamespacedNetworkAttr(guestmicrovm.Account{UID: 65530, GID: 65529},
+		guestmicrovm.Account{UID: duid, GID: dgid})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := run(networked, "network"), fmt.Sprintf("true 65530 false true %d %d true", duid, dgid); got != want {
+		t.Errorf("in its agent's namespace with a network of its own: %q, want %q", got, want)
+	}
+
+	if served := run(attr, "serve"); served != "true true" {
+		t.Errorf("served in its agent's namespace on the host's network: %q, want it refused for its network", served)
 	}
 }
 

@@ -1620,6 +1620,17 @@ jobs:
           for t in TestAMicroVMLaunchIsEndedWholeByItsLeaf TestALeafNotProvedEmptyIsNoEnd TestALeafThatCannotBeRemovedIsNoEnd TestALeafWhoseChargeCannotBeReadIsNoEnd TestAnEngineInItsAgentsNamespaceIsProved TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestbrowser.out" || { echo "$t did not pass"; exit 1; }
           done
+          # A MicroVM's engine started as its agent starts it: narrowed, in its own network
+          # namespace, relaying out under its real filter; and none served without the agent's word
+          # or the narrowing it skipped.
+          cd ../..
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/guest.test" ./internal/ops/guest
+          cd internal/ops/guest
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guest.test" -test.count=1 -test.v -test.run '^(TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut|TestAMicroVMEngineNotStartedAsItsAgentStartsItServesNothing)$' > "$RUNNER_TEMP/guest.out" 2>&1 || { cat "$RUNNER_TEMP/guest.out"; exit 1; }
+          cat "$RUNNER_TEMP/guest.out"
+          for t in TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut TestAMicroVMEngineNotStartedAsItsAgentStartsItServesNothing; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guest.out" || { echo "$t did not pass"; exit 1; }
+          done
 
       # Measure unit effects and command readers against disposable systemd 255.
       # Compile as the runner; run as root from each package's directory.
