@@ -96,9 +96,9 @@ type completionAwareCompute interface {
 		authority dispatch.CacheAuthority) error
 }
 
-// goldenAwareCompute restores a launch's runner from the runner golden it names (#939) and says how its
+// GoldenAwareCompute restores a launch's runner from the runner golden it names (#939) and says how its
 // runner started. Optional: compute that restores nothing boots every runner cold.
-type goldenAwareCompute interface {
+type GoldenAwareCompute interface {
 	LaunchFrom(ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job dispatch.Job,
 		golden *nodeapi.RunnerGolden) (*nodeapi.StartReport, error)
 }
@@ -2751,7 +2751,7 @@ func execute(
 
 		// A RUNNER GOLDEN NAMED (#939) IS RESTORED WHERE THIS NODE CAN, and how its runner started is
 		// said back only where the plane's strict decoder knows the field.
-		if forking, ok := compute.(goldenAwareCompute); ok && cmd.Golden != nil {
+		if forking, ok := compute.(GoldenAwareCompute); ok && cmd.Golden != nil {
 			var start *nodeapi.StartReport
 
 			start, err = forking.LaunchFrom(ctx, cmd.Lease, cmd.Tier, job, cmd.Golden)

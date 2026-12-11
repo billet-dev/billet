@@ -10,6 +10,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/workspace"
@@ -592,5 +593,78 @@ func TestRunnerGoldensNeedWhatTheyRunOn(t *testing.T) {
 	// AND NEEDS NO TIER THAT FORKS: it retires what none owns.
 	if r, err := NewRunnerGoldens(h.a, nil, h.copier, nil); err != nil || r == nil {
 		t.Errorf("NewRunnerGoldens with no forking tier = %v, %v, want a loop", r, err)
+	}
+}
+
+// A LAUNCH NAMES THE NEWEST PUBLISHED RUNNER GOLDEN OF ITS TIER'S OWN (#939), only to a host the ledger
+// records holding a present copy of it, with the snapshot and evidence its builder recorded; and none
+// for a tier that starts cold, before one is published, to a host without a copy, or once the tier's
+// shape changed.
+func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
+	t.Parallel()
+
+	h := newRunnerHarness(t)
+	golden := RunnerGoldenFor(h.a)
+	tier := runnerTier("small", config.StartSnapshot)
+
+	named := func(tier config.Tier, node string) *nodeapi.RunnerGolden {
+		t.Helper()
+
+		g, err := golden(t.Context(), tier, node)
+		if err != nil {
+			t.Fatalf("RunnerGoldenFor(%s, %s): %v", tier.Label, node, err)
+		}
+
+		return g
+	}
+
+	h.pass(t)
+
+	small := h.runners(t, "runner:small")
+	if len(small) != 1 {
+		t.Fatalf("the ledger holds %+v, want one golden of tier small", small)
+	}
+
+	if g := named(tier, netHost); g != nil {
+		t.Fatalf("a golden still building was named %+v", g)
+	}
+
+	h.publish(t, small[0].ID)
+
+	g := named(tier, netHost)
+	if g == nil || g.ID != small[0].ID || g.Snapshot == "" || g.Snapshot != small[0].Snapshot ||
+		g.Evidence.Fingerprint != netFingerprint || g.Evidence.Disk != "golden@g1" {
+		t.Fatalf("its builder was named %+v, want golden %s with its snapshot and evidence", g, small[0].ID)
+	}
+
+	if g := named(tier, runnerPeer); g != nil {
+		t.Fatalf("a host with no copy was named %+v", g)
+	}
+
+	if err := h.a.MarkGoldenCopy(t.Context(), small[0].ID, runnerPeer, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	if g := named(tier, runnerPeer); g == nil || g.ID != small[0].ID {
+		t.Fatalf("a host holding a present copy was named %+v, want %s", g, small[0].ID)
+	}
+
+	if err := h.a.MarkGoldenCopy(t.Context(), small[0].ID, runnerPeer, workspace.CopyRemoving); err != nil {
+		t.Fatal(err)
+	}
+
+	if g := named(tier, runnerPeer); g != nil {
+		t.Fatalf("a host whose copy is going was named %+v", g)
+	}
+
+	if g := named(runnerTier("small", config.StartCold), netHost); g != nil {
+		t.Fatalf("a tier that starts cold was named %+v", g)
+	}
+
+	bigger := tier
+	bigger.VCPU = 4
+
+	if g := named(bigger, netHost); g != nil {
+		t.Fatalf("a tier whose shape changed was named the old shape's golden %+v", g)
 	}
 }

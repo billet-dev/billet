@@ -292,6 +292,10 @@ func NewNodeRunner(
 	return node.New(client, name, client, p, log, opts...)
 }
 
+// THE RUNNER RESTORES A LAUNCH'S NAMED RUNNER GOLDEN (#939): the loop finds it by this interface, and a
+// signature that drifted from it would boot every runner cold with nothing saying so.
+var _ nodeclient.GoldenAwareCompute = (*node.Runner)(nil)
+
 // RunNodeLoop registers the node and executes what its control plane sends
 // until ctx ends and the node has drained or handed over.
 func RunNodeLoop(ctx context.Context, client *nodeclient.Client, runner *node.Runner, loop nodeclient.LoopOptions) error {

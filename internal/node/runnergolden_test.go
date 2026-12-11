@@ -1,0 +1,171 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/provider"
+)
+
+// restoringProvider is a fake whose runners may be restored from a golden: what each restore asked,
+// and its answer.
+type restoringProvider struct {
+	*fakeProvider
+
+	restoreErr error
+	restored   []provider.Spec
+	snapshots  []string
+	wanted     []provider.SnapshotEvidence
+}
+
+func (p *restoringProvider) Restore(_ context.Context, spec provider.Spec, snapshot string,
+	want provider.SnapshotEvidence,
+) (*provider.Instance, error) {
+	p.restored = append(p.restored, spec)
+	p.snapshots = append(p.snapshots, snapshot)
+	p.wanted = append(p.wanted, want)
+
+	if p.restoreErr != nil {
+		return nil, p.restoreErr
+	}
+
+	inst := &provider.Instance{ID: "instance-" + spec.Name, Name: spec.Name, Running: true}
+	p.add(inst)
+
+	return inst, nil
+}
+
+func testRunnerGolden() *nodeapi.RunnerGolden {
+	return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "runner-snap", Evidence: nodeapi.SnapshotEvidence{
+		Deployment: "dep", Builder: "lease-b", Scope: "runner:billet-2vcpu", Disk: "golden-1@g1",
+		Fingerprint: "fp", Record: "rec", State: "state", Memory: "mem",
+	}}
+}
+
+// A LAUNCH NAMING A GOLDEN RESTORES ITS RUNNER AS A JOB'S FORK, of the snapshot and evidence it names,
+// boots nothing cold, and says it was restored.
+func TestALaunchNamingAGoldenRestoresItsRunnerAsAJobsFork(t *testing.T) {
+	p := &restoringProvider{fakeProvider: &fakeProvider{kind: config.ProviderDocker}}
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+	report, err := r.LaunchFrom(t.Context(), assignedLease(t, a), dockerSpec(), Job{RequestID: 11, Event: "push"},
+		testRunnerGolden())
+	if err != nil {
+		t.Fatalf("LaunchFrom: %v", err)
+	}
+
+	if len(p.restored) != 1 || len(p.launched) != 0 {
+		t.Fatalf("restored %d and launched %d, want one restore and no cold boot", len(p.restored), len(p.launched))
+	}
+
+	if got := p.restored[0]; !got.Forked || got.Workload != provider.WorkloadJob {
+		t.Fatalf("restored a fork %v of workload %q, want a job's fork", got.Forked, got.Workload)
+	}
+
+	if p.snapshots[0] != "runner-snap" || p.wanted[0].Fingerprint != "fp" || p.wanted[0].Disk != "golden-1@g1" {
+		t.Fatalf("restored snapshot %q with evidence %+v, want the golden's", p.snapshots[0], p.wanted[0])
+	}
+
+	if *report != (nodeapi.StartReport{Restored: true, Golden: "golden-1"}) {
+		t.Fatalf("report %+v, want restored from golden-1", *report)
+	}
+}
+
+// A FORK PROVED NEVER RELEASED IS THE ONE FAILURE THAT BOOTS ITS RUNNER COLD, its registration never
+// consumed; and the report says why.
+func TestARunnerWhoseForkWasNeverReleasedBootsCold(t *testing.T) {
+	p := &restoringProvider{
+		fakeProvider: &fakeProvider{kind: config.ProviderDocker},
+		restoreErr:   errors.Join(errors.New("the hold timed out"), provider.ErrNeverReleased),
+	}
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+	report, err := r.LaunchFrom(t.Context(), assignedLease(t, a), dockerSpec(), Job{RequestID: 11, Event: "push"},
+		testRunnerGolden())
+	if err != nil {
+		t.Fatalf("LaunchFrom: %v", err)
+	}
+
+	if len(p.restored) != 1 || len(p.launched) != 1 {
+		t.Fatalf("restored %d and launched %d, want one restore then one cold boot", len(p.restored), len(p.launched))
+	}
+
+	if p.launched[0].Forked {
+		t.Fatal("the cold boot was asked as a fork")
+	}
+
+	if *report != (nodeapi.StartReport{Golden: "golden-1", Cold: nodeapi.StartColdNeverReleased}) {
+		t.Fatalf("report %+v, want cold because never released", *report)
+	}
+}
+
+// ANY OTHER FAILURE OF A RESTORE IS THE LAUNCH'S FAILURE, never a cold boot: a fork that may have been
+// released may hold the registration.
+func TestARestoreThatFailedOtherwiseBootsNothingCold(t *testing.T) {
+	p := &restoringProvider{
+		fakeProvider: &fakeProvider{kind: config.ProviderDocker},
+		restoreErr:   errors.New("the release was asked and not answered"),
+	}
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+	report, err := r.LaunchFrom(t.Context(), assignedLease(t, a), dockerSpec(), Job{RequestID: 11, Event: "push"},
+		testRunnerGolden())
+	if err == nil {
+		t.Fatal("LaunchFrom answered nil for a restore that failed")
+	}
+
+	if len(p.launched) != 0 {
+		t.Fatalf("booted %d runners cold after a restore that may have released its fork", len(p.launched))
+	}
+
+	if report.Restored || report.Cold != "" {
+		t.Fatalf("report %+v says how a runner started that did not", *report)
+	}
+}
+
+// A NODE WHOSE PROVIDER RESTORES NOTHING BOOTS THE RUNNER COLD, and says so.
+func TestALaunchNamingAGoldenOnAProviderThatRestoresNoneBootsCold(t *testing.T) {
+	p := &fakeProvider{kind: config.ProviderDocker}
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+	report, err := r.LaunchFrom(t.Context(), assignedLease(t, a), dockerSpec(), Job{RequestID: 11, Event: "push"},
+		testRunnerGolden())
+	if err != nil {
+		t.Fatalf("LaunchFrom: %v", err)
+	}
+
+	if len(p.launched) != 1 || p.launched[0].Forked {
+		t.Fatalf("launched %+v, want one cold boot", p.launched)
+	}
+
+	if report.Cold != nodeapi.StartColdNoRestorer {
+		t.Fatalf("report %+v, want cold for want of a restorer", *report)
+	}
+}
+
+// A LAUNCH NAMING NO GOLDEN BOOTS COLD, restoring nothing, and reports nothing.
+func TestALaunchNamingNoGoldenRestoresNothing(t *testing.T) {
+	p := &restoringProvider{fakeProvider: &fakeProvider{kind: config.ProviderDocker}}
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+	report, err := r.LaunchFrom(t.Context(), assignedLease(t, a), dockerSpec(), Job{RequestID: 11, Event: "push"}, nil)
+	if err != nil {
+		t.Fatalf("LaunchFrom: %v", err)
+	}
+
+	if len(p.restored) != 0 || len(p.launched) != 1 {
+		t.Fatalf("restored %d and launched %d, want one cold boot", len(p.restored), len(p.launched))
+	}
+
+	if *report != (nodeapi.StartReport{}) {
+		t.Fatalf("report %+v, want nothing said", *report)
+	}
+}

@@ -1,0 +1,136 @@
+package nodeplane
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/junioryono/billet/internal/nodeapi"
+)
+
+// launchedCommand launches a lease of tier on a plane with opts, to node n1 registered with provider
+// at version, and answers the command the node polled.
+func launchedCommand(t *testing.T, tier config.Tier, provider config.ProviderKind, version int,
+	opts ...Option,
+) nodeapi.Command {
+	t.Helper()
+
+	p := New(slog.New(slog.DiscardHandler), deployment, time.Minute,
+		append([]Option{WithTierCatalog([]config.Tier{tier}), WithCommandTimeout(5 * time.Second)}, opts...)...)
+
+	if _, err := p.Register(t.Context(), nodeapi.RegisterRequest{
+		MinVersion: version, Version: version, Node: "n1", Provider: provider,
+		GuestOS: []config.GuestOS{config.GuestLinux}, Deployment: deployment, Incarnation: "i1", VCPU: 8,
+		Memory: 32 * config.GiB,
+	}); err != nil {
+		t.Fatalf("register at wire %d: %v", version, err)
+	}
+
+	lease := testLease()
+	lease.Providers = []config.ProviderKind{provider}
+
+	launchCtx, cancel := context.WithCancel(t.Context())
+	launched := make(chan error, 1)
+
+	go func() { launched <- p.NewRunner().Launch(launchCtx, lease, dispatch.Job{RequestID: 7}) }()
+
+	t.Cleanup(func() {
+		cancel()
+
+		select {
+		case <-launched:
+		case <-time.After(10 * time.Second):
+			t.Error("the launch did not end once cancelled")
+		}
+	})
+
+	select {
+	case err := <-launched:
+		t.Fatalf("at wire %d the launch ended before the node polled it: %v", version, err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	cmd, took, err := p.Poll(t.Context(), "n1", "i1")
+	if err != nil || !took || cmd.Kind != nodeapi.CommandLaunch {
+		t.Fatalf("at wire %d the poll took %+v (took %v, err %v), want the launch", version, cmd, took, err)
+	}
+
+	return cmd
+}
+
+// forkingTier is a trusted Firecracker tier that starts from a snapshot.
+func forkingTier() config.Tier {
+	tier := testTier()
+	tier.Provider = config.ProviderFirecracker
+	tier.Start = config.StartSnapshot
+	tier.Trust = config.WorkloadTrusted
+
+	return tier
+}
+
+// A LAUNCH NAMES ITS RUNNER GOLDEN ONLY TO A FIRECRACKER HOST AT VersionRunnerGolden, of a tier that
+// starts from a snapshot, as the plane's reader answers it for that tier and host; an older node, a tier
+// that starts cold, another backend or a read that failed names none, and the runner boots cold.
+// LITERAL VERSIONS, so moving the constant cannot move the boundary.
+func TestALaunchNamesItsRunnerGoldenOnlyToAHostThatKnowsTheField(t *testing.T) {
+	t.Parallel()
+
+	golden := &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}
+
+	type asked struct {
+		tier, node string
+	}
+
+	var got []asked
+
+	reader := func(_ context.Context, tier config.Tier, node string) (*nodeapi.RunnerGolden, error) {
+		got = append(got, asked{tier.Label, node})
+
+		return golden, nil
+	}
+
+	cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114, WithRunnerGoldens(reader))
+	if cmd.Golden == nil || cmd.Golden.ID != "golden-1" {
+		t.Fatalf("a Firecracker host at wire 114 was named %+v, want golden-1", cmd.Golden)
+	}
+
+	if len(got) != 1 || got[0] != (asked{"billet-2vcpu", "n1"}) {
+		t.Fatalf("the reader was asked %+v, want the tier billet-2vcpu on n1", got)
+	}
+
+	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 113,
+		WithRunnerGoldens(reader)); cmd.Golden != nil {
+		t.Errorf("a host at wire 113 was named %+v", cmd.Golden)
+	}
+
+	cold := forkingTier()
+	cold.Start = config.StartCold
+
+	if cmd := launchedCommand(t, cold, config.ProviderFirecracker, 114, WithRunnerGoldens(reader)); cmd.Golden != nil {
+		t.Errorf("a tier that starts cold was named %+v", cmd.Golden)
+	}
+
+	docker := forkingTier()
+	docker.Provider = config.ProviderDocker
+
+	if cmd := launchedCommand(t, docker, config.ProviderDocker, 114, WithRunnerGoldens(reader)); cmd.Golden != nil {
+		t.Errorf("a Docker host was named %+v", cmd.Golden)
+	}
+
+	failed := func(context.Context, config.Tier, string) (*nodeapi.RunnerGolden, error) {
+		return golden, errors.New("the ledger could not be read")
+	}
+
+	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114,
+		WithRunnerGoldens(failed)); cmd.Golden != nil {
+		t.Errorf("a read that failed named %+v", cmd.Golden)
+	}
+
+	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114); cmd.Golden != nil {
+		t.Errorf("a plane with no reader named %+v", cmd.Golden)
+	}
+}
