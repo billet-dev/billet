@@ -25,7 +25,7 @@ Where a source version can still be found differs by where it came from. Measure
 
 | Origin | Where its source is fetched from |
 |---|---|
-| Ubuntu's archive | Launchpad, which keeps every published version; a file Launchpad does not answer is taken from archive.ubuntu.com's pool as the same bytes the `.dsc` names (2026-12-10) |
+| Ubuntu's archive | Launchpad, which keeps every published version; a file Launchpad does not answer, or sends too slowly to finish within ten minutes, is taken from archive.ubuntu.com's pool as the same bytes the `.dsc` names (2026-12-10, #1490) |
 | The template's PPAs | Launchpad, which keeps only the published version, so the build fetches it then |
 | PostgreSQL's packages | `apt-archive.postgresql.org`, which keeps every version |
 | Temurin's JDKs | the source tarball Adoptium publishes beside each Temurin release |

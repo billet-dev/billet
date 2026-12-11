@@ -34,6 +34,17 @@ asked for once more, in a final pass after a wait, each file with longer waits
 between its attempts, all within the deadline. A file that answers with other
 bytes than the .dsc names, or one Launchpad says is not there, fails at once.
 
+A FILE LAUNCHPAD SERVES TOO SLOWLY TO FINISH IN TIME IS TAKEN FROM THE POOL TOO (#1490).
+On 2026-12-04 mysql-8.0's 490 MB orig tarball still had 100 MB to come at about
+170 KB/s when the 90-minute deadline failed the x86_64 build, every other source done;
+on 2026-12-10 Launchpad sent the build's large files at 120 to 190 KB/s, while from
+the same site that day one connection took mysql's tarball at 8.4 MB/s from
+Launchpad and 21 MB/s from the pool. A transfer from Launchpad of a file the .dsc
+gives a size for is judged once it has run its grace: when what is left of it, at
+the rate it has kept so far, would take longer than its budget, it is given up, the
+same file is asked of the pool, and only if the pool has it under no component is
+it asked of Launchpad again, with no budget, under the deadline as before.
+
 IT ENDS BY A DEADLINE, NAMING WHAT IT WAS STILL FETCHING (#993). An aarch64 run
 sat silent for two and a half hours, holding its builder (2026-11-30), where a
 whole fetch takes 4 to 45 minutes. Every socket operation is bounded, so a silent
@@ -54,6 +65,8 @@ Environment, for tests only:
   BILLET_SOURCES_GRACE       60 (seconds past the deadline before the hard stop)
   BILLET_SOURCES_FINAL_WAIT  300 (seconds before the final pass asks again)
   BILLET_SOURCES_FINAL_DELAY 15 (seconds of the final pass's first wait between attempts)
+  BILLET_SOURCES_SLOW_GRACE  120 (seconds a transfer from Launchpad runs before it is judged)
+  BILLET_SOURCES_SLOW_BUDGET 600 (seconds the rest of such a transfer may take at its rate)
   BILLET_SOURCES_LAUNCHPAD   https://launchpad.net
   BILLET_SOURCES_ARCHIVE     https://archive.ubuntu.com/ubuntu
   BILLET_SOURCES_PGDG        https://apt-archive.postgresql.org/pub/repos/apt
@@ -121,6 +134,8 @@ PROGRESS = seconds("BILLET_SOURCES_PROGRESS", "300")
 GRACE = seconds("BILLET_SOURCES_GRACE", "60")
 FINAL_WAIT = seconds("BILLET_SOURCES_FINAL_WAIT", "300")
 FINAL_DELAY = seconds("BILLET_SOURCES_FINAL_DELAY", "15")
+SLOW_GRACE = seconds("BILLET_SOURCES_SLOW_GRACE", "120")
+SLOW_BUDGET = seconds("BILLET_SOURCES_SLOW_BUDGET", "600")
 # THE HARD STOP'S STATUS, apart from the deadline's 1, so what ended a run is known.
 HARD_STOP = 3
 
@@ -132,6 +147,11 @@ class Failure(Exception):
 class Unreachable(Failure):
     """A file that did not answer whole within its retries: asked of the archive's pool,
     and in the final pass. Never a verdict on its bytes."""
+
+
+class Slow(Unreachable):
+    """A transfer from Launchpad that, at the rate it kept, would not finish within its
+    budget: given up at once, never retried there, and asked of the archive's pool."""
 
 
 class NotThere(Failure):
@@ -308,9 +328,11 @@ def dsc_whole(body):
     return True
 
 
-def save(directory, name, url, sha256, size=None):
+def save(directory, name, url, sha256, size=None, budget=False):
     """Download URL to DIRECTORY/NAME and keep it only if it is the file SHA256 and
-    SIZE describe. Streamed: a source tarball can be half a gigabyte."""
+    SIZE describe. Streamed: a source tarball can be half a gigabyte. With BUDGET and a
+    SIZE, a transfer that has run its grace and would take longer than its budget to
+    finish at the rate it has kept is given up as Slow."""
     if not SAFE.match(name):
         raise Failure(f"refusing the file name {name!r}")
     path = os.path.join(directory, name)
@@ -318,6 +340,7 @@ def save(directory, name, url, sha256, size=None):
     def stream(r):
         whole_answer(r)
         digest, length = hashlib.sha256(), 0
+        began = time.monotonic()
         with open(path + ".part", "wb") as f:
             # read1, WHICH ANSWERS WITH WHAT HAS ARRIVED: read waits for its whole
             # size, so a slow transfer would show no progress at all.
@@ -326,6 +349,12 @@ def save(directory, name, url, sha256, size=None):
                 length += len(chunk)
                 f.write(chunk)
                 IN_FLIGHT.received(len(chunk))
+                ran = time.monotonic() - began
+                if budget and size is not None and length < size and ran >= SLOW_GRACE:
+                    left = (size - length) * ran / length
+                    if left > SLOW_BUDGET:
+                        raise Slow(f"{url}: {length} of {size} bytes in {ran:.0f}s, {left / 60:.0f} more "
+                                   f"minutes at that rate")
         whole_body(r)
         # SHORTER THAN ITS DESCRIPTION SAID is a download cut short, asked for again.
         if size is not None and length < size:
@@ -431,22 +460,30 @@ def debian_source(directory, base, source, version, pool=False):
     with open(os.path.join(directory, dsc_name), "wb") as f:
         f.write(dsc)
     for sha, size, name in dsc_files(dsc.decode("utf-8", "replace")):
+        url = base + urllib.parse.quote(name)
         try:
-            save(directory, name, base + urllib.parse.quote(name), sha, size)
+            save(directory, name, url, sha, size, budget=pool)
         except Unreachable as first:
             if not pool:
                 raise
+            if isinstance(first, Slow):
+                PROGRESS_LINES.put(f"fetch-image-sources: {getattr(LABEL, 'name', source)}: {first}; asking the "
+                                   f"archive's pool for {name}")
             # THE SAME FILE, BY ITS DIGEST: save keeps only the bytes the .dsc names, and
             # a file of other bytes fails here as it would from Launchpad.
-            for url in pool_urls(source, name):
+            for pooled in pool_urls(source, name):
                 try:
-                    save(directory, name, url, sha, size)
+                    save(directory, name, pooled, sha, size)
                     break
                 except (NotThere, Unreachable):
                     continue
             else:
-                raise Unreachable(f"{first}; and the archive's pool did not serve it under any component") \
-                    from first
+                if not isinstance(first, Slow):
+                    raise Unreachable(f"{first}; and the archive's pool did not serve it under any component") \
+                        from first
+                # ONLY SLOW, AND THE POOL HAS IT NOT: Launchpad again, as patiently as
+                # before there was a budget, under the deadline.
+                save(directory, name, url, sha, size)
 
 
 def pool_urls(source, name):
@@ -577,15 +614,16 @@ def main(argv):
     # and a print there blocks, where a signal still ends the run.
     signal.signal(signal.SIGALRM, lambda *_: os._exit(HARD_STOP))
     # NOT `<=`: a setting that was not a number is NaN, which every comparison fails.
-    clocks = (DEADLINE > 0, TIMEOUT > 0, PROGRESS > 0, GRACE >= 0, FINAL_WAIT >= 0, FINAL_DELAY >= 0)
+    clocks = (DEADLINE > 0, TIMEOUT > 0, PROGRESS > 0, GRACE >= 0, FINAL_WAIT >= 0, FINAL_DELAY >= 0,
+              SLOW_GRACE >= 0, SLOW_BUDGET > 0)
     if len(argv) != 5 or not all(clocks) or not all(map(math.isfinite, (DEADLINE, TIMEOUT, PROGRESS, GRACE, FINAL_WAIT,
-                                                                         FINAL_DELAY))):
+                                                                         FINAL_DELAY, SLOW_GRACE, SLOW_BUDGET))):
         signal.setitimer(signal.ITIMER_REAL, 10)
         if len(argv) != 5:
             print(__doc__.split("\n\n")[1], file=sys.stderr)
         else:
-            print("fetch-image-sources: the deadline, the timeout and the progress interval must be positive numbers "
-                  "and the grace and the final pass's waits not negative", file=sys.stderr)
+            print("fetch-image-sources: the deadline, the timeout, the progress interval and the slow budget must be "
+                  "positive numbers, and the graces and the final pass's waits not negative", file=sys.stderr)
         return 2
     manifest, kernel_version, kernel_config, out = argv[1:]
     # ONE CLOCK FOR BOTH: the deadline that names what is fetching and the hard stop
