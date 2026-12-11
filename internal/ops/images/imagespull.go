@@ -573,12 +573,23 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		}
 	}
 
-	fmt.Fprintln(env.Stdout)
-	fmt.Fprintf(env.Stdout, "The kernel it is paired with is kept at:\n\n    %s\n\n", kernel)
-	fmt.Fprintln(env.Stdout, "Point node.firecracker.kernel_image at that path. The two are a matched pair,")
-	fmt.Fprintln(env.Stdout, "and a guest booted with a different kernel fails in the middle of somebody's job.")
+	sayKernelPairing(env.Stdout, exact, kernel)
 
 	return nil
+}
+
+// sayKernelPairing says which kernel the generation exact, just published, boots with: the one it
+// records as its pair, which a launch takes in preference to the node's configuration
+// (kernelForGeneration in internal/provider/firecracker), on each node once its own pull has
+// installed it. node.firecracker.kernel_image is only the kernel a generation that records none
+// boots with, and the one `billet check` requires to be readable (#1883).
+func sayKernelPairing(w io.Writer, exact, kernel string) {
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "%s boots with the kernel it records as its pair, kept on this host at:\n\n    %s\n\n",
+		exact, kernel)
+	fmt.Fprintln(w, "and on another node once its own pull installs it, whatever node.firecracker.kernel_image")
+	fmt.Fprintln(w, "names: that setting is only the kernel a generation recording none boots with, and the")
+	fmt.Fprintln(w, "kernel `billet check` requires to be readable.")
 }
 
 // refuseImageOfAnotherMachine refuses to pull image on this host unless every
