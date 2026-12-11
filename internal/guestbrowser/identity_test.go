@@ -216,7 +216,12 @@ func TestTheLaunchCarriesTheEnginesOwnSwitches(t *testing.T) {
 	t.Parallel()
 
 	for _, id := range []Identity{validIdentity(), compactIdentity(), headless(validIdentity()), headless(compactIdentity())} {
-		args := id.chromeArgs("/var/lib/billet/browser/launch-1/profile")
+		args := id.chromeArgs("/var/lib/billet/browser/launch-1/profile", 0)
+
+		if fixed := id.chromeArgs("/p", 9222); !slices.Contains(fixed, "--remote-debugging-port=9222") ||
+			slices.Contains(fixed, "--remote-debugging-port=0") {
+			t.Errorf("a fixed port is not Chrome's: %v", fixed)
+		}
 
 		for _, want := range []string{"--user-data-dir=/var/lib/billet/browser/launch-1/profile", "--remote-debugging-pipe",
 			"--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--password-store=basic",
@@ -266,7 +271,7 @@ func TestEachModeAndClassDrawsAsTheIdentitySays(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			args := c.id.chromeArgs("/p")
+			args := c.id.chromeArgs("/p", 0)
 
 			for _, w := range c.want {
 				if !slices.Contains(args, w) {

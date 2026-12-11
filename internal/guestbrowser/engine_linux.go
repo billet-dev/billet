@@ -788,6 +788,14 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 	// and what a stop ends is what runs.
 	cred := &syscall.Credential{Uid: b.uid, Gid: b.gid, Groups: []uint32{}}
 
+	// A MICROVM'S DEVTOOLS PORT IS FIXED, below the ephemeral range, so no connection the guest
+	// makes is ever given it first.
+	if e.cfg.Launches != "" && !fixedPort(e.cfg.DevToolsPort) {
+		e.cfg.Log.Warn("a MicroVM's DevTools port is not a fixed one below the ephemeral range")
+
+		return Started{}, ErrStartFailed
+	}
+
 	if err := e.makeLeaf(b); err != nil {
 		e.cfg.Log.Warn("could not make the launch's cgroup", "error", ioClass(err))
 
@@ -851,7 +859,7 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 		return Started{}, ErrStartFailed
 	}
 
-	if err := e.readPortFile(vctx, b); err != nil {
+	if err := e.devtoolsEndpoint(vctx, b); err != nil {
 		e.cfg.Log.Warn("the browser did not say where DevTools is", "error", ioClass(err))
 
 		return Started{}, ErrStartFailed
@@ -947,6 +955,23 @@ func (e *Engine) startDisplay(ctx context.Context, b *browser, cred *syscall.Cre
 	}
 }
 
+// launchArgs is what Chrome is started with: its identity's switches, in a MicroVM the relay as
+// its proxy, then the hook's, then its first page.
+func (e *Engine) launchArgs(b *browser, add Addition) []string {
+	args := b.id.chromeArgs(b.profile, e.cfg.DevToolsPort)
+
+	// IN A MICROVM CHROME'S ONE WAY OUT is the engine's relay: its proxy names it; the loopback
+	// stays direct, as Chrome keeps it by default (a loopback page loaded under a proxy nothing
+	// served, measured 2026-12-09).
+	if e.cfg.Launches != "" {
+		args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(e.cfg.EgressPort))
+	}
+
+	args = append(args, add.Args...)
+
+	return append(args, "about:blank")
+}
+
 // startChrome starts Chrome as the account, in the launch's own home, with its CDP pipe
 // on fds 3 and 4.
 func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred *syscall.Credential, display,
@@ -965,8 +990,7 @@ func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred
 		return err
 	}
 
-	args := append(b.id.chromeArgs(b.profile), add.Args...)
-	args = append(args, "about:blank")
+	args := e.launchArgs(b, add)
 
 	// ITS LIFE IS THE LAUNCH'S, not the request's that started it: a stop ends it.
 	//nolint:gosec // G204: the configured Chrome, with the engine's own arguments and the hook's checked ones
@@ -1163,6 +1187,16 @@ func identityPair(m string, a, b, overflow uint32) bool {
 	}
 
 	return slices.Contains(seen, uint64(a)) && slices.Contains(seen, uint64(b))
+}
+
+// devtoolsEndpoint finds where Chrome's DevTools listens: in a MicroVM, its fixed port, proved its
+// pipe's Chrome's (provePort); elsewhere, as Chrome writes it in its DevToolsActivePort.
+func (e *Engine) devtoolsEndpoint(ctx context.Context, b *browser) error {
+	if e.cfg.Launches != "" {
+		return e.provePort(ctx, b)
+	}
+
+	return e.readPortFile(ctx, b)
 }
 
 // makeLeaf makes b's leaf of the delegated subtree, in a MicroVM; elsewhere it makes nothing.
@@ -2544,6 +2578,14 @@ func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
 	// what it started, so a launch's orphans would otherwise stay zombies charged to the
 	// launches' pids.max until no launch could start (measured 2026-12-09).
 	if e.cfg.Launches != "" {
+		if err := e.relayConfig(); err != nil {
+			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+				_ = l.Close()
+			}
+
+			return err
+		}
+
 		if err := e.proveNamespace(); err != nil {
 			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
 				_ = l.Close()
@@ -2569,7 +2611,24 @@ func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
 		return err
 	}
 
-	return serveAll(ctx, e, e.devtools, e.liveHub, ls, e.cfg.Log, e.Shutdown)
+	if e.cfg.Launches == "" {
+		return serveAll(ctx, e, e.devtools, e.liveHub, ls, e.cfg.Log, e.Shutdown)
+	}
+
+	// IN A MICROVM THE RELAY IS SERVED BESIDE THE REST, on the loopback of the engine's own
+	// namespace, which it alone can bind.
+	relay, err := e.relayListener(ctx)
+	if err != nil {
+		for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+			_ = l.Close()
+		}
+
+		return fmt.Errorf("guestbrowser: listen for the relay: %w", err)
+	}
+
+	return serveAll(ctx, e, e.devtools, e.liveHub, ls, e.cfg.Log, e.Shutdown, func(ctx context.Context) error {
+		return serveRelay(ctx, relay, e.cfg.EgressSocket, maxRelayed, e.cfg.Log)
+	})
 }
 
 // Serve listens on the four vsock ports, admitting only the host, and serves the

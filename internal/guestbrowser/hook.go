@@ -46,6 +46,10 @@ var reservedSwitches = []string{
 	"load-extension", "disable-extensions-except", "enable-logging", "log-file", "v", "vmodule",
 	"log-net-log", "net-log-capture-mode", "net-log-max-size-mb", "log-level", "enable-crash-reporter",
 	"disk-cache-dir", "remote-debugging-socket-name",
+	// WHERE CHROME'S CONNECTIONS GO is the engine's: in a MicroVM its one way out is the relay
+	// its proxy names, and a rule that resolves or routes a name some other way undoes it.
+	"proxy-server", "proxy-pac-url", "no-proxy-server", "proxy-auto-detect", "proxy-bypass-list",
+	"host-resolver-rules", "host-rules", "winhttp-proxy-resolver",
 	// WHAT RUNS A CHILD PROCESS SOME OTHER WAY undoes the sandbox as surely as turning it
 	// off, and a profile kept in memory alone undoes the pack.
 	"browser-subprocess-path", "renderer-cmd-prefix", "gpu-launcher", "utility-cmd-prefix", "plugin-launcher",
