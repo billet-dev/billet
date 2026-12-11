@@ -112,7 +112,7 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	browserDir, helper := helperAndBrowserDir(t)
 
 	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir, BrowserDir: browserDir,
-		Helper: helper})
+		Helper: helper, DevToolsPort: 9222})
 	e.browser = ids{testAccount, testAccount}
 	e.accountEnded = func(uint32) error { return nil }
 

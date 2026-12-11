@@ -56,7 +56,7 @@ func TestEveryEngineSwitchIsReserved(t *testing.T) {
 	t.Parallel()
 
 	for _, id := range []Identity{validIdentity(), headless(compactIdentity())} {
-		for _, arg := range id.chromeArgs("/p") {
+		for _, arg := range id.chromeArgs("/p", 0) {
 			if err := checkAddition(Addition{Args: []string{arg}}); err == nil {
 				t.Errorf("a hook may pass the engine's own %s", arg)
 			}
