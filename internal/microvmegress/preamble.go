@@ -65,13 +65,11 @@ func ParsePreamble(p []byte) (Credential, error) {
 		return Credential{}, fmt.Errorf("%w: another magic or version", ErrPreamble)
 	case rest[len(rest)-1] != '\n':
 		return Credential{}, fmt.Errorf("%w: no newline where it ends", ErrPreamble)
-	// A LINE BREAK INSIDE IT, which base64's decoder skips even when strict, is no encoding of one.
-	case bytes.ContainsAny(rest[:len(rest)-1], "\r\n"):
-		return Credential{}, fmt.Errorf("%w: a line break inside the credential", ErrPreamble)
 	}
 
 	// STRICT, AND ONE ENCODING: no padding, the URL alphabet, and the last character's unused bits
-	// zero, so no two preambles name one credential.
+	// zero, so no two preambles name one credential. A line break, which the decoder skips even
+	// when strict, leaves too few characters in the fixed length for a whole credential.
 	var b [CredentialSize]byte
 
 	n, err := credentialEncoding.Decode(b[:], rest[:len(rest)-1])

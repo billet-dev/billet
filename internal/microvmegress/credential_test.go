@@ -71,13 +71,27 @@ func TestACredentialRendersOnlyItsRedaction(t *testing.T) {
 		check(name+" as JSON", string(js))
 	}
 
-	if !strings.Contains(fmt.Sprint(c), "redacted") {
-		t.Errorf("a credential renders as %q, not its redaction", fmt.Sprint(c))
+	// CALLED DIRECTLY TOO, as a caller holding a fmt.Stringer or fmt.GoStringer would.
+	for what, rendered := range map[string]string{"String": c.String(), "GoString": c.GoString()} {
+		check(what, rendered)
+
+		if !strings.Contains(rendered, "redacted") {
+			t.Errorf("%s renders a credential as %q, not its redaction", what, rendered)
+		}
 	}
 
+	// NO TIME IN THE LINE, whose digits could read as a byte's.
+	untimed := &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+
+		return a
+	}}
+
 	for _, h := range []func(*bytes.Buffer) slog.Handler{
-		func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
-		func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+		func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, untimed) },
+		func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, untimed) },
 	} {
 		var b bytes.Buffer
 

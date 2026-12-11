@@ -263,12 +263,12 @@ func copyIdle(dst, src net.Conn, last *atomic.Int64, idle time.Duration) error {
 // dialClass is what a failed dial of the gateway, or a failed write of its preamble, was, from
 // a closed set: never its text, which may name the gateway's address.
 func dialClass(err error) string {
-	var op *net.OpError
+	op, isOp := errors.AsType[*net.OpError](err)
 
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "timeout"
-	case errors.As(err, &op) && op.Op == "dial":
+	case isOp && op.Op == "dial":
 		return "refused"
 	default:
 		return "other"

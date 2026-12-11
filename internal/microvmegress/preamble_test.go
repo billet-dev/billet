@@ -31,8 +31,8 @@ func TestAPreambleIsReadExactlyAndNothingPastIt(t *testing.T) {
 		t.Fatalf("ReadPreamble = %v", err)
 	}
 
-	if rest, _ := io.ReadAll(r); string(rest) != "CONNECT example.com:443 HTTP/1.1\r\n" {
-		t.Errorf("what followed the preamble: %q", rest)
+	if rest, err := io.ReadAll(r); err != nil || string(rest) != "CONNECT example.com:443 HTTP/1.1\r\n" {
+		t.Errorf("what followed the preamble: %q, %v", rest, err)
 	}
 
 	if _, err := AppendPreamble(nil, Credential{}); !errors.Is(err, ErrCredential) {
