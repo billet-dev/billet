@@ -356,9 +356,10 @@ func runnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
 // RunnerGoldenFor is what a launch of a tier's runner on a host names as its golden (#939): the newest
 // published runner golden of the tier's own, of the shape the launch's lease escrowed (the shape its
 // node starts, which a tier edited since may not be), where the ledger records the host holding a
-// present copy of it. None, for a tier that starts cold or where the host holds no copy, boots the
-// runner cold; a read that failed is returned, and its launch boots cold too, since a cold start is
-// always safe.
+// present copy of it and, under its current registration, a fingerprint for it that is the golden's,
+// as a workspace is placed (#508). None, for a tier that starts cold, or where the host holds no copy
+// or its fingerprint is unknown or another, boots the runner cold; a read that failed is returned, and
+// its launch boots cold too, since a cold start is always safe.
 func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier, node string, vcpu int,
 	memory config.ByteSize) (*nodeapi.RunnerGolden, error) {
 	return func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
@@ -397,6 +398,15 @@ func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier
 		}
 
 		if copies[node] != workspace.CopyPresent {
+			return nil, nil
+		}
+
+		fingerprints, err := a.NodeFingerprints(ctx, current.FingerprintKey())
+		if err != nil {
+			return nil, err
+		}
+
+		if f, ok := fingerprints[node]; !ok || f != current.Evidence.Fingerprint {
 			return nil, nil
 		}
 
