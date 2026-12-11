@@ -122,7 +122,7 @@ func TestTheRelayJoinsAConnectionToTheForwarderByteForByte(t *testing.T) {
 		t.Fatal("the relay did not end")
 	}
 
-	_ = held.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = held.SetReadDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck // a read past it fails the test either way
 
 	if _, err := held.Read(one); !errors.Is(err, io.EOF) && !isReset(err) {
 		t.Errorf("a joined connection after the relay ended: %v, want it closed", err)
@@ -154,7 +154,7 @@ func TestTheRelayClosesWhatItCannotCarry(t *testing.T) {
 
 	// PAST THE LIMIT, closed at once.
 	past := dialRelay(t, addr)
-	_ = past.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = past.SetReadDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck // a read past it fails the test either way
 
 	if _, err := past.Read(one); !errors.Is(err, io.EOF) && !isReset(err) {
 		t.Errorf("a connection past the limit: %v, want it closed", err)
@@ -168,7 +168,7 @@ func TestTheRelayClosesWhatItCannotCarry(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	orphan := dialRelay(t, addr)
-	_ = orphan.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = orphan.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck // a read past it fails the test either way
 
 	if _, err := orphan.Read(one); !errors.Is(err, io.EOF) && !isReset(err) {
 		t.Errorf("a connection the forwarder cannot take: %v, want it closed", err)
@@ -194,5 +194,41 @@ func TestAMicroVMEngineServesNoRelayItCouldNot(t *testing.T) {
 
 	if err := NewEngine(Config{DevToolsPort: 9222, EgressPort: 9223, EgressSocket: "/run/x.sock"}).relayConfig(); err != nil {
 		t.Errorf("a relay it can serve: %v", err)
+	}
+}
+
+// A MICROVM'S ENGINE WITH A RELAY IT COULD NOT SERVE SERVES NOTHING: refused before its
+// namespace is asked, every listener it was handed closed, nothing recorded.
+func TestAMicroVMEngineWithARelayItCouldNotServeServesNothing(t *testing.T) {
+	t.Parallel()
+
+	var ls [4]net.Listener
+
+	for i := range ls {
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ls[i] = l
+		t.Cleanup(func() { _ = l.Close() })
+	}
+
+	e := NewEngine(Config{User: "nobody", State: t.TempDir(), Launches: t.TempDir(), DevToolsPort: 9222, EgressPort: 9222,
+		EgressSocket: "/run/x.sock"})
+
+	err := ServeOn(t.Context(), e, Listeners{Control: ls[0], CDP: ls[1], View: ls[2], Input: ls[3]})
+	if !errors.Is(err, errRelayConfig) {
+		t.Fatalf("ServeOn = %v, want errRelayConfig", err)
+	}
+
+	if e.namespaced {
+		t.Error("an engine refused its relay was proved in its namespace")
+	}
+
+	for i, l := range ls {
+		if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("listener %d: %v, want it closed", i, err)
+		}
 	}
 }

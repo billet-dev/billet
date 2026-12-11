@@ -149,7 +149,7 @@ func relayOne(ctx context.Context, in net.Conn, socket string, track func(net.Co
 
 		// HALF CLOSED, as the other end asked: what the far side still writes is carried.
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
+			_ = cw.CloseWrite() //nolint:errcheck // a connection already closed has nothing to half close
 		}
 
 		done <- struct{}{}
