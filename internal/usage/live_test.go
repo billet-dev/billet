@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -82,8 +83,8 @@ func TestALiveReadChangesNothingTheJobKeeps(t *testing.T) {
 	if !okA || !okQ {
 		t.Fatal("no final summary")
 	}
-	if !slices.Equal(offsetsOf(a.Points), offsetsOf(q.Points)) || a.Samples != q.Samples {
-		t.Errorf("a job read live ends with %v (%d samples), one never read with %v (%d samples)",
-			offsetsOf(a.Points), a.Samples, offsetsOf(q.Points), q.Samples)
+	// THE WHOLE SUMMARY: every point's every column and gap, the counts and what was measured.
+	if !reflect.DeepEqual(a, q) {
+		t.Errorf("a job read live ends with\n%+v\none never read with\n%+v", a, q)
 	}
 }

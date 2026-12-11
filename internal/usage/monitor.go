@@ -1070,7 +1070,9 @@ func (m *Monitor) summaryOf(j *job, now time.Time) Summary {
 	if m.shares() && !j.byProcess {
 		unseen = GapFinalEnergy
 	}
-	points := append(append([]Point(nil), j.points...), j.nextPoint(now, unseen, m.opts.Interval))
+	points := make([]Point, len(j.points), len(j.points)+1)
+	copy(points, j.points)
+	points = append(points, j.nextPoint(now, unseen, m.opts.Interval))
 	sum := Summary{
 		First: j.first, Samples: j.samples, Interval: m.opts.Interval, Window: now.Sub(j.first),
 		Latest: j.latest, MemoryPeak: j.peakMemory,

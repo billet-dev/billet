@@ -2,12 +2,14 @@ package nodeplane
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/dispatch"
 	"github.com/junioryono/billet/internal/nodeapi"
 )
 
@@ -68,7 +70,11 @@ func TestANodeTooOldForALiveUsageReadIsNotAsked(t *testing.T) {
 	p := testPlane(t, WithClock(newTestClock().now), WithCommandTimeout(time.Hour))
 	registerAtWire(t, p, "old", nodeapi.VersionLiveUsage-1)
 
-	_, err := p.ReadJobUsage(t.Context(), "old", nodeapi.UsageReadSpec{Lease: "lease-1"})
+	// A DEADLINE OF ITS OWN, so a plane that queued the read fails here rather than waiting out
+	// its command's hour.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := p.ReadJobUsage(ctx, "old", nodeapi.UsageReadSpec{Lease: "lease-1"})
 	if !errors.Is(err, ErrNodeTooOld) {
 		t.Fatalf("a node at wire %d answered %v, want ErrNodeTooOld", nodeapi.VersionLiveUsage-1, err)
 	}
@@ -78,6 +84,40 @@ func TestANodeTooOldForALiveUsageReadIsNotAsked(t *testing.T) {
 
 	if _, err := p.ReadJobUsage(t.Context(), "nobody", nodeapi.UsageReadSpec{Lease: "lease-1"}); !errors.Is(err, ErrNoNode) {
 		t.Errorf("an unregistered node answered %v, want ErrNoNode", err)
+	}
+}
+
+// A USAGE READ IS GIVEN PAST A LAUNCH HELD BACK: it touches no lease and names no request, as a
+// log read does, so a viewer's read never waits out a destroy and its launch.
+func TestAUsageReadIsGivenPastALaunchHeldBack(t *testing.T) {
+	t.Parallel()
+
+	p := testPlane(t, WithClock(newTestClock().now), WithCommandTimeout(time.Hour))
+	p.SetPollWindowForTest(50 * time.Millisecond)
+	registerAtWire(t, p, "holder", nodeapi.Version)
+
+	// Each is answered only when the test ends, so what they return is not read.
+	ended := make(chan error, 3)
+	queue := func(what string, f func() error) {
+		t.Helper()
+
+		before := p.QueuedForTest("holder")
+		go func() { ended <- f() }()
+		waitFor(t, what, func() bool { return p.QueuedForTest("holder") == before+1 })
+	}
+	queue("the destroy", func() error { return p.NewRunner().Destroy(t.Context(), 7) })
+	destroy := pollOne(t, p)
+	queue("the launch", func() error {
+		return p.NewRunner().Launch(t.Context(), testLease(), dispatch.Job{RequestID: 7})
+	})
+	queue("a usage read", func() error {
+		_, err := p.ReadJobUsage(t.Context(), "holder", nodeapi.UsageReadSpec{Lease: "lease-1"})
+
+		return err
+	})
+
+	if read := pollOne(t, p, destroy.ID); read.Kind != nodeapi.CommandReadUsage {
+		t.Fatalf("a poll with request 7's launch held back was given %+v, want the usage read", read)
 	}
 }
 

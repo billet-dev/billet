@@ -68,7 +68,7 @@ func TestARunningJobsSeriesIsWhatItsNodeMeasuredSoFar(t *testing.T) {
 	t.Parallel()
 
 	a, leaseID := runningJob(t)
-	plane := &fakeUsagePlane{res: nodeapi.UsageReadResult{Measuring: true, IntervalMillis: 1000, Samples: 3,
+	plane := &fakeUsagePlane{res: nodeapi.UsageReadResult{Measuring: true, IntervalMillis: 1000, Samples: 50,
 		Unmeasured: []string{alloc.UsageEnergy}, Series: encodedLive(t)}}
 	jobs := &edgeJobs{a: a, usage: plane}
 
@@ -81,6 +81,10 @@ func TestARunningJobsSeriesIsWhatItsNodeMeasuredSoFar(t *testing.T) {
 	}
 	if !s.Live || s.Unavailable != "" || len(s.Points) != 3 || s.Points[2].CPUMicros != 900_000 {
 		t.Errorf("series = %+v, want the node's three points, live", s)
+	}
+	// THE SAMPLER'S COUNT, past the points the node thinned its series to.
+	if s.Samples != 50 {
+		t.Errorf("%d samples, want the node's 50", s.Samples)
 	}
 	if s.IntervalMillis != 1000 || !slices.Equal(s.Unmeasured, []string{alloc.UsageEnergy}) {
 		t.Errorf("interval %d, unmeasured %v; want the node's", s.IntervalMillis, s.Unmeasured)
@@ -108,8 +112,15 @@ func TestARunningJobsUsageTheNodeCannotTellIsSaidSo(t *testing.T) {
 		"away":          {&fakeUsagePlane{err: nodeplane.ErrNoNode}, liveUsageNodeAway},
 		"failed":        {&fakeUsagePlane{err: errors.New("busy")}, liveUsageNodeAway},
 		"not measuring": {&fakeUsagePlane{res: nodeapi.UsageReadResult{}}, liveUsageNotMeasure},
-		"undecodable": {&fakeUsagePlane{res: nodeapi.UsageReadResult{Measuring: true, Series: []byte("no")}},
-			"the running job's series could not be read back from its node"},
+		"undecodable": {&fakeUsagePlane{res: nodeapi.UsageReadResult{Measuring: true, IntervalMillis: 1000,
+			Samples: 9, Series: []byte("no")}}, "the running job's series could not be read back from its node"},
+		"measuring, nothing sent": {&fakeUsagePlane{res: nodeapi.UsageReadResult{Measuring: true,
+			IntervalMillis: 1000}}, liveUsageMalformed},
+		"no interval": {&fakeUsagePlane{res: nodeapi.UsageReadResult{Measuring: true, Series: []byte{1}}}, liveUsageMalformed},
+		"a series past its bound": {&fakeUsagePlane{res: nodeapi.UsageReadResult{Measuring: true, IntervalMillis: 1000,
+			Series: make([]byte, nodeapi.MaxUsageReadBytes+1)}}, liveUsageMalformed},
+		"a series, not measuring": {&fakeUsagePlane{res: nodeapi.UsageReadResult{IntervalMillis: 1000,
+			Series: []byte{1}}}, liveUsageMalformed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -119,7 +130,7 @@ func TestARunningJobsUsageTheNodeCannotTellIsSaidSo(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Series: %v", err)
 			}
-			if s.Live || len(s.Points) != 0 || s.Unavailable != tc.want {
+			if s.Live || len(s.Points) != 0 || s.Samples != 0 || s.Unavailable != tc.want {
 				t.Errorf("series = %+v, want none, said %q", s, tc.want)
 			}
 		})
@@ -142,4 +153,22 @@ func TestARunningJobsUsageTheNodeCannotTellIsSaidSo(t *testing.T) {
 			t.Errorf("a job not started: the plane asked %v, series said %q", plane.asked, s.Unavailable)
 		}
 	})
+}
+
+// A JOB'S ROW THAT CANNOT BE READ IS COULD-NOT-TELL, never a job with no report yet, and no
+// node is asked.
+func TestARunningJobWhoseRowCannotBeReadIsAnError(t *testing.T) {
+	t.Parallel()
+
+	a, leaseID := runningJob(t)
+	plane := &fakeUsagePlane{res: nodeapi.UsageReadResult{Measuring: true, IntervalMillis: 1000,
+		Series: encodedLive(t)}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := liveSeries(ctx, a, plane, leaseID, jobrecord.Series{Unavailable: jobrecord.NoUsageReport})
+	if !errors.Is(err, context.Canceled) || len(plane.asked) != 0 {
+		t.Errorf("a row that could not be read: %v, the plane asked %v; want the error and no node asked",
+			err, plane.asked)
+	}
 }

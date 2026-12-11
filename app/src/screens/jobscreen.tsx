@@ -20,11 +20,13 @@ import { JobUsageView } from "./jobusage";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
-// awaited says the ledger holds no result from GitHub for the job yet, so the page reads it again
-// while it is shown: often while it runs, and seldom once its lease has ended, since a result can
-// still reach billet after that (a controller that restarted reads it then).
+// awaited says the ledger holds no result from GitHub for the job yet, or a job that ran on a node
+// has no usage report yet, so the page reads it again while it is shown: often while it runs, and
+// seldom once it has a conclusion, since a result can still reach billet after that (a controller
+// that restarted reads it then), and a node reports a job's usage as it tears it down, after its
+// result (#1765).
 function awaited(rec: JobRecord): boolean {
-  return rec.result === "";
+  return rec.result === "" || (rec.node !== "" && !rec.usage);
 }
 
 export function JobScreen({ lease, api, ask, initial }: { lease: string; api: Api; ask: Ask; initial?: Part }) {

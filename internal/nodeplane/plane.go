@@ -3935,6 +3935,12 @@ func (p *Plane) ReadJobUsage(ctx context.Context, nodeName string, spec nodeapi.
 			"needs %d", ErrNodeTooOld, nodeName, wire, nodeapi.VersionLiveUsage)
 	}
 
+	// A READ WHOSE CALLER HAS STOPPED WAITING IS NEVER QUEUED: it would hold a node's read slot
+	// for an answer nobody reads.
+	if err := ctx.Err(); err != nil {
+		return nodeapi.UsageReadResult{}, err
+	}
+
 	id, err := commandID()
 	if err != nil {
 		return nodeapi.UsageReadResult{}, err

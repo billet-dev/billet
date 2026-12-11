@@ -719,7 +719,7 @@ func (j *edgeJobs) Series(ctx context.Context, lease string, admit func(repo str
 		return s, err
 	}
 
-	return liveSeries(ctx, j.a, j.usage, lease, s), nil
+	return liveSeries(ctx, j.a, j.usage, lease, s)
 }
 
 // Facts is every job that started in a window, for the statistics.

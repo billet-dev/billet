@@ -257,6 +257,13 @@ describe("a job's usage tab", () => {
 });
 
 describe("a job's usage tab, as its job ends", () => {
+  it("says a live series whose latest read failed is not updated, keeping the last answer", async () => {
+    await render(<SeriesView series={aSeries({ live: true })} vcpu={4} memoryBytes={1 << 30} ended={false} stale="the job's usage could not be read; try again" />);
+    expect(screen.getByText(/^live, not updated/)).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "About these charts" }));
+    expect(screen.getByText(/The last read failed \(the job's usage could not be read; try again\), so this is the last answer\./)).toBeTruthy();
+  });
+
   it("reads the series again when the job's report has arrived", async () => {
     let asked = 0;
     const fetchImpl = (async () => {
@@ -308,11 +315,13 @@ describe("a job's usage tab, as its job ends", () => {
       expect(asked).toBe(2);
       await screen.findByText(/^live, so far .* 5 points$/);
 
+      // ENDED, IT IS READ ONCE MORE, so no live answer is left standing, and then no more.
       await rerender(view(true));
+      expect(asked).toBe(3);
       await act(async () => {
         jest.advanceTimersByTime(15_000);
       });
-      expect(asked).toBe(2);
+      expect(asked).toBe(3);
     } finally {
       jest.useRealTimers();
     }

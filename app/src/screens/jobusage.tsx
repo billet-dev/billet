@@ -54,7 +54,8 @@ export function JobUsageView({
   reportedAt: string;
   ended: boolean;
 }) {
-  const [series, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}/usage", { params: { path: { lease } } })), [lease, reportedAt]);
+  // READ AGAIN WHEN THE JOB ENDS, so a live answer is never left standing for one that has ended.
+  const [series, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}/usage", { params: { path: { lease } } })), [lease, reportedAt, ended]);
   usePoll(!ended && reportedAt === "" && series.state === "ok", refresh);
 
   switch (series.state) {
@@ -63,11 +64,33 @@ export function JobUsageView({
     case "refused":
       return <Refused refusal={series.refusal} retry={reload} />;
     case "ok":
-      return <SeriesView series={series.value} vcpu={vcpu} memoryBytes={memoryBytes} ended={ended || reportedAt !== ""} />;
+      return (
+        <SeriesView
+          series={series.value}
+          vcpu={vcpu}
+          memoryBytes={memoryBytes}
+          ended={ended || reportedAt !== ""}
+          stale={series.value.live && series.stale ? series.stale.message : ""}
+        />
+      );
   }
 }
 
-export function SeriesView({ series, vcpu, memoryBytes, ended = true }: { series: UsageSeries; vcpu: number; memoryBytes: number; ended?: boolean }) {
+// stale is why the latest read of a live series failed, which leaves the last one answered shown
+// and said to be no longer current; empty while it is current.
+export function SeriesView({
+  series,
+  vcpu,
+  memoryBytes,
+  ended = true,
+  stale = "",
+}: {
+  series: UsageSeries;
+  vcpu: number;
+  memoryBytes: number;
+  ended?: boolean;
+  stale?: string;
+}) {
   const points = series.points ?? [];
   if (points.length < 2) {
     // A JOB THAT HAS NOT ENDED HAS NO REPORT YET, which is not one that never came.
@@ -92,10 +115,10 @@ export function SeriesView({ series, vcpu, memoryBytes, ended = true }: { series
     <View style={styles.charts}>
       <View style={styles.summary}>
         <Text style={styles.summaryText}>
-          {[...(series.live ? ["live, so far"] : []), `every ${spanWords(series.interval_ms, durationWords)}`, spanWords(span, durationWords), `${grouped(series.samples)} points`].join("  ·  ")}
+          {[...(series.live ? [stale ? "live, not updated" : "live, so far"] : []), `every ${spanWords(series.interval_ms, durationWords)}`, spanWords(span, durationWords), `${grouped(series.samples)} points`].join("  ·  ")}
         </Text>
         <Hint about="these charts">
-          {`${series.live ? "Still running: what the node running it has measured so far, read again every five seconds; the final series comes with its usage report. " : ""}Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${grouped(series.samples)} points kept${thinned ? `, drawn as ${grouped(points.length)}, each about ${stretch} with every total kept` : ""}.${unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}`}
+          {`${series.live ? `Still running: what the node running it has measured so far, read again every five seconds; the final series comes with its usage report.${stale ? ` The last read failed (${stale}), so this is the last answer.` : ""} ` : ""}Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${grouped(series.samples)} points kept${thinned ? `, drawn as ${grouped(points.length)}, each about ${stretch} with every total kept` : ""}.${unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}`}
         </Hint>
       </View>
 
