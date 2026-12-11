@@ -677,12 +677,14 @@ def judge_worktree_add(call):
 
 # ---------------------------------------------------------------- full gates
 
-BILLET_MODULE = "github.com/junioryono/billet"
+# The module's path now and before the move to billet-dev: a checkout of an
+# older branch still names the old one, and must be guarded the same.
+BILLET_MODULES = ("github.com/billet-dev/billet", "github.com/junioryono/billet")
 GATE_ADVICE = (
     "Run `scripts/gates/verify.sh` instead: it checks what this checkout changed (gofmt, build, vet, the changed packages' "
-    "tests without -race, golangci-lint on those packages). CI runs the full gate on every push; read it with "
-    "`gh pr checks <n> --watch`. A person who wants the full gate here starts Claude Code with "
-    "CLAUDE_FULL_CHECKS=1 in its environment."
+    "tests without -race, golangci-lint on those packages). CI runs the full gate on every push; read it with one "
+    "`gh pr checks <n>` at most every five minutes, never `--watch`. A person who wants the full gate here starts "
+    "Claude Code with CLAUDE_FULL_CHECKS=1 in its environment."
 )
 # The gate scripts that run the full gate or a whole-tree part of it; the others
 # under scripts/gates/ (verify, docs, build, fmt-check, terraform, ...) are
@@ -714,7 +716,7 @@ def billet_root(directory):
             for line in f:
                 words = line.split()
                 if words[:1] == ["module"]:
-                    return words[1:2] == [BILLET_MODULE]
+                    return len(words) > 1 and words[1] in BILLET_MODULES
     except (OSError, ValueError):
         return False
     return False
@@ -722,7 +724,7 @@ def billet_root(directory):
 
 def whole_tree(pattern, cwd):
     """True when a package pattern names every package of billet's module."""
-    if pattern in ("all", BILLET_MODULE + "/..."):
+    if pattern == "all" or pattern in tuple(m + "/..." for m in BILLET_MODULES):
         return True
     return pattern in ("./...", "...") and billet_root(cwd)
 
