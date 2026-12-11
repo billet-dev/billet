@@ -98,7 +98,9 @@ func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie string, wrote
 
 	// ITS COUNTER GOES TOO, best effort: one left behind is read by nobody once its lock is
 	// gone.
-	_, _ = c.rbdCmd(ctx, false, "image-meta", "remove", image, heartbeatKey(cookie))
+	if _, rmErr := c.rbdCmd(ctx, false, "image-meta", "remove", image, heartbeatKey(cookie)); rmErr != nil {
+		_ = rmErr
+	}
 
 	return true, nil
 }

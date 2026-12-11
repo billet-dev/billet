@@ -199,7 +199,11 @@ func TestAProcessHoldsItsPublishLockRecordsOnce(t *testing.T) {
 		}
 	}()
 
-	helds, _ := filepath.Glob(filepath.Join(dir, pullDirPattern+pullHeldSuffix))
+	helds, err := filepath.Glob(filepath.Join(dir, pullDirPattern+pullHeldSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if !ceph.RecordingProcessPublishLocks() || len(helds) != 1 || pullGone(helds[0]) {
 		t.Fatalf("after a hold: recording %v, locks %q; want one held", ceph.RecordingProcessPublishLocks(), helds)
 	}
@@ -317,7 +321,9 @@ func TestASweepWaitsForTheOneRunning(t *testing.T) {
 			store.removed, out.String())
 	}
 
-	_ = unix.Flock(int(running.Fd()), unix.LOCK_UN)
+	if err := unix.Flock(int(running.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
 
 	sweepDeadPublishLocks(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, dir, store)
 

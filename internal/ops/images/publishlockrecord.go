@@ -91,7 +91,8 @@ func holdPublishLockRecords(env cli.Env, dir string) func() {
 			recordHolds.Lock()
 			defer recordHolds.Unlock()
 
-			if recordHolds.n--; recordHolds.n == 0 {
+			recordHolds.n--
+			if recordHolds.n == 0 {
 				recordHolds.release()
 				recordHolds.release = nil
 			}
@@ -348,10 +349,14 @@ func flockWithin(ctx context.Context, f *os.File) error {
 			return err
 		}
 
+		pause := time.NewTimer(250 * time.Millisecond)
+
 		select {
 		case <-ctx.Done():
+			pause.Stop()
+
 			return ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		case <-pause.C:
 		}
 	}
 }
@@ -369,13 +374,7 @@ func pullGone(held string) bool {
 	}
 	defer func() { _ = f.Close() }()
 
-	// TAKEN AND GIVEN BACK AT ONCE: a free lock is a process that ended, since a running one
-	// holds its lock for as long as it runs.
-	if unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
-		return false
-	}
-
-	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-
-	return true
+	// TAKEN, AND GIVEN BACK BY THE CLOSE: a free lock is a process that ended, since a running
+	// one holds its lock for as long as it runs.
+	return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil
 }

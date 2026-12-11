@@ -111,7 +111,7 @@ func TestThePreludesPullAttemptsSayHowEachEnded(t *testing.T) {
 				"pull=(billet images pull --config \"/etc/billet/my config.yaml\")\nstart_pull_unit\n" +
 				"exit $?\n"
 
-			cmd := exec.Command("bash", "-c", script)
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
 			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "pull_retry_pause=0", "WORK=" + work,
 				"ACCEPTANCE=" + acceptance}
 
@@ -130,7 +130,12 @@ func TestThePreludesPullAttemptsSayHowEachEnded(t *testing.T) {
 				t.Fatalf("the unit exited %d, want %d:\n%s", rc, c.rc, out)
 			}
 
-			if unit, _ := os.ReadFile(filepath.Join(work, "image-unit.log")); strings.Contains(string(unit), "systemd-run handed") {
+			unit, err := os.ReadFile(filepath.Join(work, "image-unit.log"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+
+			if strings.Contains(string(unit), "systemd-run handed") {
 				t.Fatalf("the unit was not started on its script alone: %s", unit)
 			}
 
