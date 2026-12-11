@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 115
+	Version = 116
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1487,6 +1487,14 @@ const (
 	// report, so a node sends none below it. MinVersion does not move.
 	VersionRunnerGolden = 114
 
+	// VersionClosedPullRequests is the version from which a node may ask its plane which of a
+	// ref-scoped tier's repository's pull requests closed (#1733, GET closed-pull-requests), and
+	// retire the caches their merge refs published.
+	//
+	// NEVER ASKED BELOW IT: an older plane has no such route, and a node keeps those caches to
+	// their age and quota, as it did. MinVersion does not move.
+	VersionClosedPullRequests = 115
+
 	// VersionLiveUsage is the version from which the plane can ask a node for what it has
 	// measured so far of a job still running (#1765, CommandReadUsage), which the node answers
 	// from its sampler without reading the job again or changing what it keeps.
@@ -1496,7 +1504,7 @@ const (
 	// wait, and says the node is too old to be asked. Its usage report at the job's end is
 	// unchanged either way, so what an older pairing loses is the view while it runs.
 	// MinVersion does not move.
-	VersionLiveUsage = 115
+	VersionLiveUsage = 116
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
@@ -2342,6 +2350,22 @@ const CacheAuthorityRunParam = "run"
 type CacheAuthorityResponse struct {
 	Authority CacheAuthority `json:"authority"`
 }
+
+// ClosedPullRequestsResponse is which of a repository's pull requests GitHub listed as closed
+// (#1733), as of when it was asked, and whether the list reached the window the plane reads; a
+// node retires only the caches of these, and only those last used before AsOf.
+type ClosedPullRequestsResponse struct {
+	Numbers []int64   `json:"numbers"`
+	AsOf    time.Time `json:"as_of"`
+	Whole   bool      `json:"whole"`
+}
+
+// ClosedPullRequestsOwnerParam and ClosedPullRequestsRepositoryParam are the closed pull
+// requests request's query parameters: the repository a ref-scoped tier caches for.
+const (
+	ClosedPullRequestsOwnerParam      = "owner"
+	ClosedPullRequestsRepositoryParam = "repository"
+)
 
 // CachePolicyResponse is the control plane's current interception decision.
 type CachePolicyResponse struct {

@@ -177,9 +177,6 @@ Command.log_read.ranges slice
 Command.log_read.ranges[].first int64
 Command.log_read.ranges[].last int64
 Command.log_read.max_bytes int
-Command.usage_read tag omitempty
-Command.usage_read pointer
-Command.usage_read.lease string
 Command.attach tag omitempty
 Command.attach pointer
 Command.attach.lease string

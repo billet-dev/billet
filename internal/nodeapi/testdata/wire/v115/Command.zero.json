@@ -131,9 +131,6 @@
     ],
     "max_bytes": 0
   },
-  "usage_read": {
-    "lease": ""
-  },
   "attach": {
     "lease": "",
     "stream": "",

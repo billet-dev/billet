@@ -468,6 +468,7 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	// process saying what it already holds, and this route gives it no name and no work.
 	mux.HandleFunc("POST /v1/nodes/{node}/custody", h.forNode(h.claimCustody))
 	mux.HandleFunc("GET /v1/nodes/{node}/cache-policy", h.forNode(h.actionsCachePolicy))
+	mux.HandleFunc("GET /v1/nodes/{node}/closed-pull-requests", h.forNode(h.closedPullRequests))
 	// forNewWork, BECAUSE THE ROW IS READ UNDER THE REGISTRATION IN FORCE: a superseded
 	// process's word on its store would be taken as its replacement's.
 	mux.HandleFunc("POST /v1/nodes/{node}/cache-store", h.forNewWork(h.cacheStore))
@@ -1573,6 +1574,76 @@ func destroysRunning(r *http.Request) []string {
 	}
 
 	return ids
+}
+
+// closedPullRequests answers which of a ref-scoped tier's repository's pull requests GitHub lists
+// as closed (#1733), as the plane last read them: only for a repository a ref-scoped tier caches
+// for, over the window the plane fixes, never one a node names. GitHub refusing the App the list,
+// an App without pull_requests: read, is refused; anything else that could not be read is
+// unavailable, and a node retires nothing on either.
+func (h *handler) closedPullRequests(w http.ResponseWriter, r *http.Request) {
+	owner := r.URL.Query().Get(nodeapi.ClosedPullRequestsOwnerParam)
+	repository := r.URL.Query().Get(nodeapi.ClosedPullRequestsRepositoryParam)
+
+	tier, spec, ok := h.plane.refScopedTierFor(owner, repository)
+	if !ok {
+		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, "no tier scopes caches by pull request for that repository")
+
+		return
+	}
+
+	owner, repository = spec.Owner, spec.Repository
+
+	src, err := h.jitFor(tier)
+	if err != nil {
+		h.plane.log.Warn("could not reach the GitHub client of a ref-scoped tier to list its repository's "+
+			"closed pull requests", "tier", tier.Label, "error", err)
+		writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable, "this control plane cannot read GitHub's pull requests")
+
+		return
+	}
+
+	evidence, ok := src.(server.PullRequestEvidence)
+	if !ok {
+		writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable,
+			"this control plane cannot read GitHub's pull requests")
+
+		return
+	}
+
+	var headroom server.RESTHeadroom
+	if h, ok := src.(server.RESTHeadroom); ok {
+		headroom = h
+	}
+
+	answer, err := h.plane.closedPulls.Closed(r.Context(), evidence, headroom, owner, repository)
+
+	switch {
+	case r.Context().Err() != nil:
+		return
+	case errors.Is(err, server.ErrPullRequestsRefused):
+		h.plane.log.Info("GitHub refused this deployment's App a ref-scoped repository's pull requests, so a "+
+			"closed pull request's caches go by age and quota alone until it holds pull_requests: read",
+			"owner", owner, "repository", repository)
+		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, server.ErrPullRequestsRefused.Error())
+
+		return
+	case errors.Is(err, server.ErrPullRequestsReserved):
+		writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable, server.ErrPullRequestsReserved.Error())
+
+		return
+	case err != nil:
+		h.plane.log.Warn("could not list a repository's closed pull requests for its nodes; they retire "+
+			"nothing this pass", "owner", owner, "repository", repository, "error", err)
+		writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable,
+			"GitHub's closed pull requests could not be read just now")
+
+		return
+	}
+
+	writeJSON(w, http.StatusOK, nodeapi.ClosedPullRequestsResponse{
+		Numbers: answer.Numbers, AsOf: answer.AsOf, Whole: answer.Whole,
+	})
 }
 
 func (h *handler) actionsCachePolicy(w http.ResponseWriter, r *http.Request) {

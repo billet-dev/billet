@@ -14,12 +14,6 @@
       }
     ]
   },
-  "usage": {
-    "measuring": false,
-    "unmeasured": [
-      ""
-    ]
-  },
   "workspace": {
     "hold": {
       "state": "",

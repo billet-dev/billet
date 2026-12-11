@@ -164,9 +164,6 @@
     ],
     "max_bytes": 1378189617
   },
-  "usage_read": {
-    "lease": "Command.usage_read.lease"
-  },
   "attach": {
     "lease": "Command.attach.lease",
     "stream": "Command.attach.stream",
