@@ -573,3 +573,48 @@ func TestApplicationsAuditRetentionIsBounded(t *testing.T) {
 		}
 	}
 }
+
+// THE FLEET IS SHOWN TO THE PEOPLE NAMED BY GITHUB'S ID, AND ONLY WITH GITHUB SIGN-IN (#519
+// phase 5): each id positive and named once, at least one, and nobody who is not named.
+func TestEdgeFleetViewersAreGitHubIDsAndNeedGitHubSignIn(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := Load(writeConfig(t, edgeYAML(goodEdge)))
+	if err != nil || cfg.Server.Edge.Fleet != nil || cfg.Server.Edge.FleetViewer(583231) {
+		t.Fatalf("an edge that names no fleet: %+v, %v", cfg.Server.Edge.Fleet, err)
+	}
+
+	cfg, err = Load(writeConfig(t, edgeYAML(goodEdge+"fleet:\n  viewers: [583231, 9919]\n")))
+	if err != nil {
+		t.Fatalf("two viewers: %v", err)
+	}
+	for id, want := range map[int64]bool{583231: true, 9919: true, 1: false, 0: false, -583231: false} {
+		if got := cfg.Server.Edge.FleetViewer(id); got != want {
+			t.Errorf("FleetViewer(%d) = %v, want %v", id, got, want)
+		}
+	}
+
+	for _, tc := range []struct{ name, block, want string }{
+		{"nobody", "fleet:\n  viewers: []\n", "names nobody"},
+		{"no list", "fleet: {}\n", "names nobody"},
+		{"zero", "fleet:\n  viewers: [0]\n", "a GitHub user id is a positive number"},
+		{"negative", "fleet:\n  viewers: [-4]\n", "a GitHub user id is a positive number"},
+		{"twice", "fleet:\n  viewers: [7, 7]\n", "names 7 twice"},
+		{"a login", "fleet:\n  viewers: [octocat]\n", "octocat"},
+	} {
+		_, err := Load(writeConfig(t, edgeYAML(goodEdge+tc.block)))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v; want one saying %q", tc.name, err, tc.want)
+		}
+	}
+
+	signIn := "github:\n  client_id: Iv23liExample\n  client_secret_file: /etc/billet/signin-client-secret\n"
+	issuerOnly := strings.Replace(goodEdge, signIn, "", 1)
+	if issuerOnly == goodEdge {
+		t.Fatal("the good block has changed, so this edit tests nothing")
+	}
+	if _, err := Load(writeConfig(t, edgeYAML(issuerOnly+"fleet:\n  viewers: [7]\n"))); err == nil ||
+		!strings.Contains(err.Error(), "server.edge.fleet needs server.edge.github") {
+		t.Errorf("a fleet without GitHub sign-in: %v", err)
+	}
+}

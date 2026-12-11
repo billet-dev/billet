@@ -434,6 +434,11 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		apiOpts = append(apiOpts, opt)
 	}
 
+	// THE FLEET TO THE PEOPLE server.edge.fleet NAMES (#519 phase 5), and to nobody elsewhere.
+	if opt, ok := fleetOption(cfg, a); ok {
+		apiOpts = append(apiOpts, opt)
+	}
+
 	served, err := api.New(&edgeJobs{a: a, priors: newPriorsCache(a)}, workspaces, newEdgeSecrets(cfg, a), apps,
 		time.Now, apiOpts...)
 	if err != nil {

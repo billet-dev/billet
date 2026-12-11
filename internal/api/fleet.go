@@ -1,0 +1,146 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/junioryono/billet/internal/webauth"
+)
+
+// fleetPerMinute is how many times one person reads the fleet a minute; a page that shows it
+// reads it every five seconds.
+const fleetPerMinute = 30
+
+// FleetHost is one host the fleet still expects to answer (#519 phase 5): what it contributes
+// and what is charged to it now, as the ledger holds them, never a reading of its load.
+type FleetHost struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	Site     string `json:"site"`
+	// State is serving (in contact and taking work), draining (in contact, cordoned by an
+	// operator, finishing what it holds) or offline (not in contact, so what it holds is what
+	// the ledger last charged it, not what it is running).
+	State string `json:"state"`
+	// CordonedAt is when an operator cordoned it, RFC 3339, empty when none did.
+	CordonedAt         string `json:"cordoned_at"`
+	VCPU               int    `json:"vcpu"`
+	MemoryBytes        int64  `json:"memory_bytes"`
+	ChargedVCPU        int    `json:"charged_vcpu"`
+	ChargedMemoryBytes int64  `json:"charged_memory_bytes"`
+	// JobLeases is how many of a tier's leases it holds, and Computes how many workspace
+	// computes (a workspace's VM, a golden's build, a browser session).
+	JobLeases int `json:"job_leases"`
+	Computes  int `json:"computes"`
+}
+
+// The states a host is in.
+const (
+	HostServing  = "serving"
+	HostDraining = "draining"
+	HostOffline  = "offline"
+)
+
+// FleetTier is one tier's queue as its listener last published it: work GitHub assigned that
+// could not be bought room for.
+type FleetTier struct {
+	Tier string `json:"tier"`
+	// Waiting is how many of its jobs wait for room, and WaitingSince when the first began to,
+	// RFC 3339, empty when none waits.
+	Waiting      int    `json:"waiting"`
+	WaitingSince string `json:"waiting_since"`
+	// HostShortage says what it waits for is a host, not a limit an operator set.
+	HostShortage bool `json:"host_shortage"`
+	// Refusal is the allocator's reason for its last refused purchase, empty when it named none.
+	Refusal string `json:"refusal"`
+	// ObservedAt is when its listener last published its queue, RFC 3339, empty when it never
+	// has; Unread says the last it published could not be read. Either is could-not-tell, and
+	// Waiting is zero for that reason, never because nothing waits.
+	ObservedAt string `json:"observed_at"`
+	Unread     bool   `json:"unread"`
+}
+
+// Fleet is the deployment's fleet as its viewers see it.
+type Fleet struct {
+	Hosts []FleetHost `json:"hosts"`
+	Tiers []FleetTier `json:"tiers"`
+	// MaxVCPU and MaxMemoryBytes are the deployment's ceiling, which caps what every host
+	// together may be charged.
+	MaxVCPU        int   `json:"max_vcpu"`
+	MaxMemoryBytes int64 `json:"max_memory_bytes"`
+	// ReadAt is when the ledger was read, RFC 3339.
+	ReadAt string `json:"read_at"`
+}
+
+// FleetReader reads the deployment's fleet; any error is could-not-tell.
+type FleetReader interface {
+	Fleet(ctx context.Context) (Fleet, error)
+}
+
+// fleetAccess is the fleet's reader and who sees it.
+type fleetAccess struct {
+	read   FleetReader
+	viewer func(githubID int64) bool
+	people perPerson
+}
+
+// WithFleet serves the fleet to the people viewer says see it (server.edge.fleet.viewers),
+// and to nobody else.
+func WithFleet(read FleetReader, viewer func(githubID int64) bool) Option {
+	return func(a *API) {
+		a.fleet = &fleetAccess{read: read, viewer: viewer,
+			people: perPerson{now: a.now, span: time.Minute, limit: fleetPerMinute}}
+	}
+}
+
+// seesFleet says whether g is a person who sees the deployment's fleet: one GitHub knows by an
+// id the deployment names. An application, or a person with no GitHub id, never does.
+func (a *API) seesFleet(g *webauth.Grant) bool {
+	if a.fleet == nil || g.IsApplication() {
+		return false
+	}
+	id, ok := g.Principal.GitHubID()
+
+	return ok && a.fleet.viewer(id)
+}
+
+var (
+	refuseFleetNotShown = &Refusal{http.StatusForbidden, CodeForbidden,
+		"the fleet is shown only to the people this deployment names as its fleet viewers"}
+	refuseFleetTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
+		"too many requests for the fleet just now; try again in a minute"}
+)
+
+// fleetRead answers the deployment's fleet to one of its viewers. It changes nothing.
+func (a *API) fleetRead(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
+	if !a.seesFleet(g) {
+		a.writeRefusal(w, refuseFleetNotShown)
+
+		return
+	}
+	if len(r.URL.Query()) != 0 {
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, "the fleet takes no parameter")
+
+		return
+	}
+	if !a.fleet.people.take(personKey(g)) {
+		a.writeRefusal(w, refuseFleetTooMany)
+
+		return
+	}
+
+	f, err := a.fleet.read.Fleet(r.Context())
+	if err != nil {
+		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the fleet could not be read; try again")
+
+		return
+	}
+	if f.Hosts == nil {
+		f.Hosts = []FleetHost{}
+	}
+	if f.Tiers == nil {
+		f.Tiers = []FleetTier{}
+	}
+
+	WriteJSON(w, http.StatusOK, f)
+}

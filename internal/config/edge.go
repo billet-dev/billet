@@ -59,6 +59,34 @@ type EdgeConfig struct {
 	// its own as a bearer token. Absent, such a key is a bearer token nobody
 	// vouches for, and no route changes.
 	Applications *EdgeApplicationsConfig `yaml:"applications,omitempty"`
+	// Fleet names who sees the deployment's fleet in the app (#519 phase 5): every host, what
+	// is charged to it, and the work waiting for room. Absent, nobody does, and its route
+	// answers that the fleet is not shown to the reader.
+	Fleet *EdgeFleetConfig `yaml:"fleet,omitempty"`
+}
+
+// EdgeFleetConfig is who sees the deployment's fleet.
+type EdgeFleetConfig struct {
+	// Viewers are GitHub's numeric ids for the people who see it, never logins, which a
+	// person can give up and another take.
+	Viewers []int64 `yaml:"viewers"`
+}
+
+// MaxFleetViewers bounds server.edge.fleet.viewers.
+const MaxFleetViewers = 1000
+
+// FleetViewer says whether the person GitHub knows by id sees the deployment's fleet.
+func (e *EdgeConfig) FleetViewer(id int64) bool {
+	if e == nil || e.Fleet == nil || id <= 0 {
+		return false
+	}
+	for _, v := range e.Fleet.Viewers {
+		if v == id {
+			return true
+		}
+	}
+
+	return false
 }
 
 // EdgeApplicationsConfig is what an application's quotas start at and how far an
@@ -359,6 +387,7 @@ func (c *Config) validateEdge() []error {
 	errs = append(errs, e.previewErrors()...)
 	errs = append(errs, e.tokensErrors()...)
 	errs = append(errs, e.applicationsErrors()...)
+	errs = append(errs, e.fleetErrors()...)
 
 	return errs
 }
@@ -407,6 +436,45 @@ func (e *EdgeConfig) applicationsErrors() []error {
 			errs = append(errs, fmt.Errorf("server.edge.applications.defaults.%s is %d, past its ceiling of %d; "+
 				"raise ceilings.%s or lower the default", q.name, q.def, q.ceil, q.name))
 		}
+	}
+
+	return errs
+}
+
+// fleetErrors checks server.edge.fleet: at least one viewer, each a GitHub id given once, and
+// the GitHub sign-in that proves one, since a viewer is a person by GitHub's id for them.
+func (e *EdgeConfig) fleetErrors() []error {
+	f := e.Fleet
+	if f == nil {
+		return nil
+	}
+
+	var errs []error
+
+	if e.GitHub == nil {
+		errs = append(errs, errors.New("server.edge.fleet needs server.edge.github: a viewer is named by "+
+			"GitHub's id for them, and only GitHub sign-in proves one"))
+	}
+
+	switch {
+	case len(f.Viewers) == 0:
+		errs = append(errs, errors.New("server.edge.fleet.viewers names nobody; name at least one GitHub "+
+			"user id, or remove server.edge.fleet"))
+	case len(f.Viewers) > MaxFleetViewers:
+		errs = append(errs, fmt.Errorf("server.edge.fleet.viewers names %d people; at most %d",
+			len(f.Viewers), MaxFleetViewers))
+	}
+
+	seen := map[int64]bool{}
+	for i, id := range f.Viewers {
+		switch {
+		case id <= 0:
+			errs = append(errs, fmt.Errorf("server.edge.fleet.viewers[%d] is %d; a GitHub user id is a "+
+				"positive number (a login is not an id: `gh api users/<login> --jq .id` gives it)", i, id))
+		case seen[id]:
+			errs = append(errs, fmt.Errorf("server.edge.fleet.viewers names %d twice", id))
+		}
+		seen[id] = true
 	}
 
 	return errs
