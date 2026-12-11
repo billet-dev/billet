@@ -65,6 +65,7 @@ type runnerHarness struct {
 	a      *alloc.Allocator
 	copier *recordingCopier
 	r      *RunnerGoldens
+	stale  *StaleRunnerGoldens
 	// epochs are each host's registration's, which a fingerprint is recorded under.
 	epochs map[string]int64
 
@@ -87,7 +88,7 @@ func newRunnerHarness(t *testing.T) *runnerHarness {
 	t.Helper()
 
 	h := &runnerHarness{now: time.Now(), copier: &recordingCopier{fail: map[string]bool{}},
-		epochs: map[string]int64{}}
+		epochs: map[string]int64{}, stale: NewStaleRunnerGoldens()}
 
 	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
@@ -136,7 +137,8 @@ func (h *runnerHarness) reconfigure(t *testing.T, tiers ...config.Tier) {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
-	if h.r, err = NewRunnerGoldens(h.a, tiers, h.copier, nil, WithRunnerGoldenClock(h.clock)); err != nil {
+	if h.r, err = NewRunnerGoldens(h.a, tiers, h.copier, nil, WithRunnerGoldenClock(h.clock),
+		WithStaleRunnerGoldens(h.stale)); err != nil {
 		t.Fatalf("NewRunnerGoldens: %v", err)
 	}
 }
@@ -795,5 +797,87 @@ func TestARunnerGoldenIsFingerprintedByTheHostsHoldingItsCopy(t *testing.T) {
 
 	if want := []string{netHost, tierOnly}; !slices.Equal(asked, want) {
 		t.Fatalf("the runner golden was fingerprinted by %v, want the hosts holding its copy %v", asked, want)
+	}
+}
+
+// A TIER'S GOLDEN A NODE REPORTED STALE IS BUILT AGAIN ONCE (#939), its successor retiring it once
+// published; a report of a golden no longer current asks nothing; and the successor reported stale too is
+// replaced only once runnerStaleEvery has passed, since hosts on different generations would otherwise
+// call each golden stale for good.
+func TestAStaleRunnerGoldenIsBuiltAgainOnceAndNoOftenerThanItsBound(t *testing.T) {
+	t.Parallel()
+
+	h := newRunnerHarness(t)
+
+	building := func(t *testing.T) []workspace.Golden {
+		t.Helper()
+
+		var out []workspace.Golden
+
+		for _, g := range h.runners(t, "runner:small") {
+			if g.State == workspace.GoldenBuilding {
+				out = append(out, g)
+			}
+		}
+
+		return out
+	}
+
+	h.pass(t)
+
+	first := building(t)
+	if len(first) != 1 {
+		t.Fatalf("the ledger holds %+v building, want one", first)
+	}
+
+	h.publish(t, first[0].ID)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a published golden nobody reported stale was built again: %+v", got)
+	}
+
+	// REPORTED STALE: ONE NEW BUILD, and no more while it builds or on the same report. LATER THAN THE
+	// FIRST, as a clock is, since the newest golden of a tier is the last created.
+	h.advance(time.Minute)
+	h.stale.Report(first[0].ID)
+	h.pass(t)
+	h.advance(time.Minute)
+	h.pass(t)
+
+	second := building(t)
+	if len(second) != 1 {
+		t.Fatalf("a stale golden was answered by %d builds, want one", len(second))
+	}
+
+	h.publish(t, second[0].ID)
+	h.pass(t)
+
+	if st := h.state(t, first[0].ID); st != workspace.GoldenRetired {
+		t.Fatalf("the stale golden is %s once its successor was published, want retired", st)
+	}
+
+	// A REPORT OF ONE NO LONGER CURRENT ASKS NOTHING, and the set forgets it.
+	h.stale.Report(first[0].ID)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a report of a retired golden asked a build: %+v", got)
+	}
+
+	// ITS SUCCESSOR REPORTED STALE TOO WAITS OUT THE TIER'S BOUND.
+	h.stale.Report(second[0].ID)
+	h.advance(runnerStaleEvery - 2*time.Minute)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a tier's second stale golden was built again within its bound: %+v", got)
+	}
+
+	h.advance(2 * time.Minute)
+	h.pass(t)
+
+	if got := building(t); len(got) != 1 {
+		t.Fatalf("a tier's second stale golden, past its bound, was answered by %d builds, want one", len(got))
 	}
 }

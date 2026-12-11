@@ -10,6 +10,8 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/dispatch"
 	"github.com/junioryono/billet/internal/nodeapi"
+	"slices"
+	"sync"
 )
 
 // launchedCommand launches a lease of tier on a plane with opts, to node n1 registered with provider
@@ -131,5 +133,88 @@ func TestALaunchNamesItsRunnerGoldenOnlyToAHostThatKnowsTheField(t *testing.T) {
 
 	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114); cmd.Golden != nil {
 		t.Errorf("a plane with no reader named %+v", cmd.Golden)
+	}
+}
+
+// A NODE'S REPORT THAT THE GOLDEN ITS LAUNCH NAMED WAS STALE GOES TO THE PLANE'S REPORTER (#939) as the
+// golden the plane named, never one the node said; a runner restored, or cold for another reason, says
+// nothing to it.
+func TestAStaleReportNamesTheGoldenThePlaneNamed(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		start *nodeapi.StartReport
+		want  []string
+	}{
+		"stale": {
+			start: &nodeapi.StartReport{Golden: "golden-the-node-says", Cold: nodeapi.StartColdGoldenStale},
+			want:  []string{"golden-1"},
+		},
+		"never released": {start: &nodeapi.StartReport{Golden: "golden-1", Cold: nodeapi.StartColdNeverReleased}},
+		"restored":       {start: &nodeapi.StartReport{Golden: "golden-1", Restored: true}},
+		"said nothing":   {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu       sync.Mutex
+				reported []string
+			)
+
+			reader := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, error) {
+				return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, nil
+			}
+
+			p := New(slog.New(slog.DiscardHandler), deployment, time.Minute,
+				WithTierCatalog([]config.Tier{forkingTier()}), WithCommandTimeout(5*time.Second),
+				WithRunnerGoldens(reader), WithStaleRunnerGoldens(func(golden string) {
+					mu.Lock()
+					defer mu.Unlock()
+
+					reported = append(reported, golden)
+				}))
+
+			if _, err := p.Register(t.Context(), nodeapi.RegisterRequest{
+				MinVersion: 114, Version: 114, Node: "n1", Provider: config.ProviderFirecracker,
+				GuestOS: []config.GuestOS{config.GuestLinux}, Deployment: deployment, Incarnation: "i1", VCPU: 8,
+				Memory: 32 * config.GiB,
+			}); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+
+			lease := testLease()
+			lease.Providers = []config.ProviderKind{config.ProviderFirecracker}
+			lease.RequestedVCPU, lease.RequestedMemory = 2, 8*config.GiB
+
+			launched := make(chan error, 1)
+
+			go func() { launched <- p.NewRunner().Launch(t.Context(), lease, dispatch.Job{RequestID: 7}) }()
+
+			cmd, took, err := p.Poll(t.Context(), "n1", "i1")
+			if err != nil || !took || cmd.Golden == nil {
+				t.Fatalf("the poll took %+v (took %v, err %v), want the launch naming a golden", cmd, took, err)
+			}
+
+			if err := p.Result("n1", "i1", nodeapi.CommandResult{ID: cmd.ID, OK: true, Start: tc.start}); err != nil {
+				t.Fatalf("Result: %v", err)
+			}
+
+			select {
+			case err := <-launched:
+				if err != nil {
+					t.Fatalf("Launch: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the launch did not end once answered")
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			if !slices.Equal(reported, tc.want) {
+				t.Fatalf("reported %v stale, want %v", reported, tc.want)
+			}
+		})
 	}
 }

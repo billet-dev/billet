@@ -128,6 +128,10 @@ type ControlPlane struct {
 	serverOpts []server.ControlPlaneOption
 	steering   Steering
 
+	// staleRunnerGoldens carries what nodes report of the runner goldens launches named from the
+	// plane to the loop that builds them (#939).
+	staleRunnerGoldens *workspacectl.StaleRunnerGoldens
+
 	// listenerTimings joins this plane's listeners to its metrics endpoint, either of
 	// which may start first.
 	listenerTimings *server.ListenerTimings
@@ -267,6 +271,8 @@ func OpenControlPlane(
 		listenerTimings: &server.ListenerTimings{},
 		wireRoutes:      &wireRoutes{},
 		previewObserver: &previewCounter{},
+
+		staleRunnerGoldens: workspacectl.NewStaleRunnerGoldens(),
 
 		cfg:        cfg,
 		host:       host,
@@ -579,6 +585,8 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 		// THE RUNNER GOLDEN A TIER THAT STARTS FROM A SNAPSHOT NAMES IN A LAUNCH (#939), read from the
 		// ledger the runner-goldens loop keeps.
 		nodeplane.WithRunnerGoldens(workspacectl.RunnerGoldenFor(cp.allocator)),
+		// AND WHAT ITS NODES SAY OF THEM GOES TO THE LOOP THAT BUILDS THEM.
+		nodeplane.WithStaleRunnerGoldens(cp.staleRunnerGoldens.Report),
 		// The durable half of a compute barrier. `billet drain` and
 		// `billet local down` write a request into the ledger; this is what
 		// observes it, because a sealed idle deployment dispatches nothing at all
@@ -827,7 +835,9 @@ func (c *Controller) Schedule(
 		// on ahead of need, and retires a golden no tier owns any more, so it runs wherever workspaces
 		// do, whether or not a tier starts from a snapshot now.
 		runners, err := workspacectl.NewRunnerGoldens(cp.allocator, cp.cfg.Tiers, workspaces.Computes,
-			slog.Default(), cp.steering.RunnerGoldens...)
+			slog.Default(), append([]workspacectl.RunnerGoldenOption{
+				workspacectl.WithStaleRunnerGoldens(cp.staleRunnerGoldens),
+			}, cp.steering.RunnerGoldens...)...)
 		if err != nil {
 			return nil, err
 		}

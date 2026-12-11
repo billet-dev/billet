@@ -295,6 +295,11 @@ func (r *Runner) logStart(tier, node, lease string, golden *nodeapi.RunnerGolden
 	default:
 		r.plane.log.Warn("a runner its launch named a golden for booted cold", "tier", tier, "node", node,
 			"lease", lease, "golden", golden.ID, "why", start.Cold)
+
+		// THE GOLDEN THE PLANE NAMED, never one the node said: a report names nothing else.
+		if start.Cold == nodeapi.StartColdGoldenStale && r.plane.runnerGoldenStale != nil {
+			r.plane.runnerGoldenStale(golden.ID)
+		}
 	}
 }
 

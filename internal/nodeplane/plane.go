@@ -188,6 +188,8 @@ type Plane struct {
 	// none booting its runner cold.
 	runnerGolden func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
 		*nodeapi.RunnerGolden, error)
+	// runnerGoldenStale is told the golden a launch named that its node refused as stale (#939).
+	runnerGoldenStale func(golden string)
 	// homes is the deployment's credential homes backend (WithHomes), "" for none.
 	homes string
 	// requireOwnAddress holds a workspace's start, a browser session's and a golden build's to a
@@ -1069,6 +1071,12 @@ func WithRunnerGoldens(golden func(ctx context.Context, t config.Tier, node stri
 	memory config.ByteSize) (*nodeapi.RunnerGolden, error),
 ) Option {
 	return func(p *Plane) { p.runnerGolden = golden }
+}
+
+// WithStaleRunnerGoldens gives the plane where it says a launch's named runner golden was refused stale
+// by its node (#939, workspacectl.StaleRunnerGoldens), so the tier's golden is built again.
+func WithStaleRunnerGoldens(report func(golden string)) Option {
+	return func(p *Plane) { p.runnerGoldenStale = report }
 }
 
 // WithMacOSLimits gives the plane the limit it places each node's macOS guests against,
