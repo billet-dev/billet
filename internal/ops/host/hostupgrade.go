@@ -1028,8 +1028,8 @@ func actOnResolved(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath
 	fmt.Fprintf(env.Stdout, "Upgrading %s -> %s\n", journal.FromVersion, journal.ToVersion)
 	fmt.Fprintf(env.Stdout, "  recovery journal %s\n", dir)
 	fmt.Fprintf(env.Stdout, "  candidate %s\n\n", staged)
-	fmt.Fprintf(env.Stdout, "The node stops first so its compute drains, and that wait is unbounded:\n")
-	fmt.Fprintf(env.Stdout, "a job may run for days and nothing here ends one.\n\n")
+	fmt.Fprintf(env.Stdout, "The node stops first. Unless it hands over (node.stop: handoff), its compute drains,\n")
+	fmt.Fprintf(env.Stdout, "and that wait is unbounded: a job may run for days and nothing here ends one.\n\n")
 
 	host, err := newHostFor(env, cfg, cfgPath, staged, journal)
 	if err != nil {
