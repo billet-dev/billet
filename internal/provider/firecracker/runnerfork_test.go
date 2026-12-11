@@ -2071,3 +2071,115 @@ func TestARunnersForkBesideAVsockListenerIsNeverReleased(t *testing.T) {
 		t.Errorf("Restore = %v, want it said never released, its fork gone", err)
 	}
 }
+
+// A RUNNER'S FORK OF A GOLDEN THIS HOST CANNOT RESTORE IS REFUSED NEVER RELEASED (#939), so its job
+// boots cold: a golden removed after its launch named it, or one that is not the golden its evidence
+// names, makes nothing, and says which.
+func TestARunnersForkOfAGoldenItCannotRestoreIsNeverReleased(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		snapshot string
+		evidence func(provider.SnapshotEvidence) provider.SnapshotEvidence
+		is       error
+	}{
+		"absent": {
+			snapshot: "gold-2",
+			evidence: func(e provider.SnapshotEvidence) provider.SnapshotEvidence { return e },
+			is:       provider.ErrGoldenAbsent,
+		},
+		"not the golden its evidence names": {
+			snapshot: "gold-1",
+			evidence: func(e provider.SnapshotEvidence) provider.SnapshotEvidence {
+				e.Fingerprint = "sha256:another"
+
+				return e
+			},
+			is: provider.ErrGoldenNotExpected,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _, _ := workspaceHarness(t)
+			want := publishRunnerGolden(t, h)
+			h.p.guestService = echoService(t)
+
+			_, err := h.p.Restore(t.Context(), aRunnerForkSpec(t, h.p.guestService), tc.snapshot, tc.evidence(want))
+			if !errors.Is(err, provider.ErrNeverReleased) || !errors.Is(err, tc.is) {
+				t.Fatalf("Restore = %v, want never released and %v", err, tc.is)
+			}
+		})
+	}
+}
+
+// A RUNNER'S FORK OF AN ALIAS IMAGE IS REFUSED STALE WHERE ITS GOLDEN IS OF ANOTHER GENERATION THAN THE
+// ALIAS RESOLVES TO HERE NOW (#939), never released so its job boots cold; of the same generation it is
+// not stale; and where the alias cannot be resolved, it says it could not tell, which is no staleness.
+func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		image      string
+		resolved   string
+		resolveErr error
+		stale      bool
+	}{
+		"moved":          {image: "ubuntu-2404-x64@verified", resolved: "ubuntu-2404-x64@g2", stale: true},
+		"the same":       {image: "ubuntu-2404-x64@verified", resolved: "ubuntu-2404-x64@g1"},
+		"could not tell": {image: "ubuntu-2404-x64@verified", resolveErr: errors.New("rbd: cluster unavailable")},
+		// A PINNED IMAGE IS NEVER STALE, whatever its name would resolve to: the golden is of the
+		// generation it names.
+		"pinned": {image: "ubuntu-2404-x64@g1", resolved: "ubuntu-2404-x64@g2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _, _ := workspaceHarness(t)
+			want := publishRunnerGolden(t, h)
+			h.p.guestService = echoService(t)
+			h.p.releaseBound = 2 * time.Second
+			h.p.proveBound = time.Minute
+
+			h.disk.mu.Lock()
+			h.disk.resolved, h.disk.resolveErr = tc.resolved, tc.resolveErr
+			h.disk.mu.Unlock()
+
+			spec := aRunnerForkSpec(t, h.p.guestService)
+			spec.Image = tc.image
+
+			// A RESTORE PAST THE CHECK GOES ON TO A VMM THIS HARNESS DOES NOT SERVE: bounded, since only
+			// whether it was refused stale is asked of it.
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+
+			_, err := h.p.Restore(ctx, spec, "gold-1", want)
+			if got := errors.Is(err, provider.ErrGoldenStale); got != tc.stale {
+				t.Fatalf("Restore = %v, stale %v, want %v", err, got, tc.stale)
+			}
+
+			if tc.stale && !errors.Is(err, provider.ErrNeverReleased) {
+				t.Fatalf("a stale golden's fork = %v, want it never released", err)
+			}
+
+			if tc.resolveErr != nil && (!errors.Is(err, tc.resolveErr) || !errors.Is(err, provider.ErrNeverReleased)) {
+				t.Fatalf("a fork whose alias could not be resolved = %v, want that error, never released", err)
+			}
+
+			// THE ALIAS ITSELF IS RESOLVED, under this billet's guest contract, as a cold launch of the tier
+			// resolves it, so the check was reached and asked the right question.
+			h.disk.mu.Lock()
+			asked, contract := slices.Clone(h.disk.resolvedImages), h.disk.resolvedContract
+			h.disk.mu.Unlock()
+
+			if tc.image != "ubuntu-2404-x64@verified" {
+				return
+			}
+
+			if len(asked) == 0 || asked[0] != tc.image || contract != GuestContract {
+				t.Fatalf("resolved %v under contract %q, want %s first under %q", asked, contract, tc.image,
+					GuestContract)
+			}
+		})
+	}
+}

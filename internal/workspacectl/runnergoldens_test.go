@@ -3,6 +3,7 @@ package workspacectl
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync"
 	"testing"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/nodeplane"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/workspace"
@@ -62,6 +65,9 @@ type runnerHarness struct {
 	a      *alloc.Allocator
 	copier *recordingCopier
 	r      *RunnerGoldens
+	stale  *StaleRunnerGoldens
+	// epochs are each host's registration's, which a fingerprint is recorded under.
+	epochs map[string]int64
 
 	mu  sync.Mutex
 	now time.Time
@@ -81,7 +87,8 @@ func defaultRunnerTiers() []config.Tier {
 func newRunnerHarness(t *testing.T) *runnerHarness {
 	t.Helper()
 
-	h := &runnerHarness{now: time.Now(), copier: &recordingCopier{fail: map[string]bool{}}}
+	h := &runnerHarness{now: time.Now(), copier: &recordingCopier{fail: map[string]bool{}},
+		epochs: map[string]int64{}, stale: NewStaleRunnerGoldens()}
 
 	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
@@ -107,9 +114,12 @@ func newRunnerHarness(t *testing.T) *runnerHarness {
 		reg := &regs[i]
 		reg.WireMin, reg.WireMax, reg.WireVersion = 12, alloc.WorkspaceWireVersion, alloc.WorkspaceWireVersion
 
-		if _, err := h.a.RegisterNode(t.Context(), *reg); err != nil {
+		epoch, err := h.a.RegisterNode(t.Context(), *reg)
+		if err != nil {
 			t.Fatalf("RegisterNode %s: %v", reg.Name, err)
 		}
+
+		h.epochs[reg.Name] = epoch
 	}
 
 	return h
@@ -127,7 +137,8 @@ func (h *runnerHarness) reconfigure(t *testing.T, tiers ...config.Tier) {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
-	if h.r, err = NewRunnerGoldens(h.a, tiers, h.copier, nil, WithRunnerGoldenClock(h.clock)); err != nil {
+	if h.r, err = NewRunnerGoldens(h.a, tiers, h.copier, nil, WithRunnerGoldenClock(h.clock),
+		WithStaleRunnerGoldens(h.stale)); err != nil {
 		t.Fatalf("NewRunnerGoldens: %v", err)
 	}
 }
@@ -592,5 +603,338 @@ func TestRunnerGoldensNeedWhatTheyRunOn(t *testing.T) {
 	// AND NEEDS NO TIER THAT FORKS: it retires what none owns.
 	if r, err := NewRunnerGoldens(h.a, nil, h.copier, nil); err != nil || r == nil {
 		t.Errorf("NewRunnerGoldens with no forking tier = %v, %v, want a loop", r, err)
+	}
+}
+
+// A LAUNCH NAMES THE NEWEST PUBLISHED RUNNER GOLDEN OF ITS TIER'S OWN (#939), only to a host the ledger
+// records holding a present copy of it and a fingerprint for it that is the golden's, with the snapshot
+// and evidence its builder recorded; and none for a tier that starts cold, before one is published, to a
+// host without a copy or of an unknown or another fingerprint, or for a lease of another shape.
+func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
+	t.Parallel()
+
+	h := newRunnerHarness(t)
+	golden := RunnerGoldenFor(h.a)
+	tier := runnerTier("small", config.StartSnapshot)
+
+	named := func(tier config.Tier, node string) *nodeapi.RunnerGolden {
+		t.Helper()
+
+		g, err := golden(t.Context(), tier, node, tier.VCPU, tier.Memory)
+		if err != nil {
+			t.Fatalf("RunnerGoldenFor(%s, %s): %v", tier.Label, node, err)
+		}
+
+		return g
+	}
+
+	h.pass(t)
+
+	small := h.runners(t, "runner:small")
+	if len(small) != 1 {
+		t.Fatalf("the ledger holds %+v, want one golden of tier small", small)
+	}
+
+	if g := named(tier, netHost); g != nil {
+		t.Fatalf("a golden still building was named %+v", g)
+	}
+
+	h.publish(t, small[0].ID)
+
+	published, err := h.a.Golden(t.Context(), small[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fingerprint := func(node, f string) {
+		t.Helper()
+
+		if err := h.a.RecordNodeFingerprint(t.Context(), node, h.epochs[node], published.FingerprintKey(),
+			f); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// ITS BUILDER HOLDS ITS COPY, AND IS NAMED NONE UNTIL ITS FINGERPRINT FOR IT IS KNOWN.
+	if g := named(tier, netHost); g != nil {
+		t.Fatalf("a host whose fingerprint for the golden is unknown was named %+v", g)
+	}
+
+	fingerprint(netHost, netFingerprint)
+
+	g := named(tier, netHost)
+	if g == nil || g.ID != small[0].ID || g.Snapshot == "" || g.Snapshot != small[0].Snapshot ||
+		g.Evidence.Fingerprint != netFingerprint || g.Evidence.Disk != "golden@g1" {
+		t.Fatalf("its builder was named %+v, want golden %s with its snapshot and evidence", g, small[0].ID)
+	}
+
+	fingerprint(runnerPeer, netFingerprint)
+
+	if g := named(tier, runnerPeer); g != nil {
+		t.Fatalf("a host of the golden's fingerprint with no copy was named %+v", g)
+	}
+
+	if err := h.a.MarkGoldenCopy(t.Context(), small[0].ID, runnerPeer, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	fingerprint(runnerPeer, "sha256:another-host")
+
+	if g := named(tier, runnerPeer); g != nil {
+		t.Fatalf("a host whose fingerprint is another's was named %+v", g)
+	}
+
+	fingerprint(runnerPeer, netFingerprint)
+
+	if g := named(tier, runnerPeer); g == nil || g.ID != small[0].ID {
+		t.Fatalf("a host holding a present copy, of the golden's fingerprint, was named %+v, want %s", g,
+			small[0].ID)
+	}
+
+	if err := h.a.MarkGoldenCopy(t.Context(), small[0].ID, runnerPeer, workspace.CopyRemoving); err != nil {
+		t.Fatal(err)
+	}
+
+	if g := named(tier, runnerPeer); g != nil {
+		t.Fatalf("a host whose copy is going was named %+v", g)
+	}
+
+	if g := named(runnerTier("small", config.StartCold), netHost); g != nil {
+		t.Fatalf("a tier that starts cold was named %+v", g)
+	}
+
+	// THE LEASE'S SHAPE DECIDES, never the tier's as edited since: a lease escrowed at another shape is
+	// named none, and one escrowed at the golden's is named it whatever the tier says now.
+	if g, err := golden(t.Context(), tier, netHost, 4, tier.Memory); err != nil || g != nil {
+		t.Fatalf("a lease of another vCPU count was named %+v (%v)", g, err)
+	}
+
+	if g, err := golden(t.Context(), tier, netHost, tier.VCPU, 2*tier.Memory); err != nil || g != nil {
+		t.Fatalf("a lease of another memory was named %+v (%v)", g, err)
+	}
+
+	edited := tier
+	edited.VCPU = 4
+
+	if g, err := golden(t.Context(), edited, netHost, 2, tier.Memory); err != nil || g == nil ||
+		g.ID != small[0].ID {
+		t.Fatalf("a lease escrowed at the golden's shape, of a tier edited since, was named %+v (%v)", g, err)
+	}
+
+	// THE NEWEST OF TWO PUBLISHED IS NAMED, as it is between a stale golden's successor's publication and
+	// the pass that retires the one it replaced.
+	h.advance(time.Minute)
+
+	newer, _, err := h.a.RequestGoldenBuild(t.Context(), alloc.GoldenBuildRequest{
+		Kind: workspace.GoldenRunner, Tier: tier.Label, Image: tier.Image, VCPU: tier.VCPU, Memory: tier.Memory,
+		RequestedBy: "test",
+	})
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild: %v", err)
+	}
+
+	h.publish(t, newer.ID)
+
+	newest, err := h.a.Golden(t.Context(), newer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.RecordNodeFingerprint(t.Context(), netHost, h.epochs[netHost], newest.FingerprintKey(),
+		netFingerprint); err != nil {
+		t.Fatal(err)
+	}
+
+	if g := named(tier, netHost); g == nil || g.ID != newer.ID {
+		t.Fatalf("with two published, %+v was named, want the newer %s", g, newer.ID)
+	}
+}
+
+// A RUNNER GOLDEN IS FINGERPRINTED BY THE HOSTS HOLDING ITS COPY (#939), which the loop puts only on its
+// tier's hosts: one that runs no workspaces among them, and never a host that runs workspaces and holds
+// no copy, so a launch's host is known fit before its golden is named there.
+func TestARunnerGoldenIsFingerprintedByTheHostsHoldingItsCopy(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+
+	const tierOnly = "runner-tier-only"
+
+	epoch, err := h.a.RegisterNode(ctx, alloc.NodeRegistration{
+		Name: tierOnly, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, GoldenStore: netStore,
+		WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode %s: %v", tierOnly, err)
+	}
+
+	h.pass(t)
+
+	small := h.runners(t, "runner:small")
+	if len(small) != 1 {
+		t.Fatalf("the ledger holds %+v, want one golden of tier small", small)
+	}
+
+	h.publish(t, small[0].ID)
+
+	if err := h.a.MarkGoldenShared(ctx, small[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.MarkGoldenCopy(ctx, small[0].ID, tierOnly, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE HARNESS'S HOSTS AGAIN, AT A WIRE THAT READS A GOLDEN'S RECORD, which a golden of an alias image
+	// is fingerprinted by.
+	for _, name := range []string{netHost, runnerPeer} {
+		epoch, err := h.a.RegisterNode(ctx, alloc.NodeRegistration{
+			Name: name, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+			RunsWorkspaces: true, BuildsGoldens: name == netHost, GoldenStore: netStore,
+			WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+		})
+		if err != nil {
+			t.Fatalf("RegisterNode %s: %v", name, err)
+		}
+
+		h.epochs[name] = epoch
+	}
+
+	targets := map[string]nodeplane.WorkspaceTarget{}
+	for name, e := range map[string]int64{netHost: h.epochs[netHost], runnerPeer: h.epochs[runnerPeer],
+		tierOnly: epoch} {
+		targets[name] = nodeplane.WorkspaceTarget{Node: name, Incarnation: "one", LedgerEpoch: e, Wire: nodeapi.Version}
+	}
+
+	wire := &fingerprintWire{targets: targets}
+
+	c, err := New(h.a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.fingerprints(ctx); err != nil {
+		t.Fatalf("the pass: %v", err)
+	}
+
+	var asked []string
+
+	for _, a := range wire.fingerprintsAsked() {
+		if a.body.Golden != nil && a.body.Snapshot == small[0].Snapshot {
+			asked = append(asked, a.node)
+		}
+	}
+
+	slices.Sort(asked)
+
+	if want := []string{netHost, tierOnly}; !slices.Equal(asked, want) {
+		t.Fatalf("the runner golden was fingerprinted by %v, want the hosts holding its copy %v", asked, want)
+	}
+}
+
+// A TIER'S GOLDEN A NODE REPORTED STALE IS BUILT AGAIN ONCE (#939), its successor retiring it once
+// published; a report of a golden no longer current asks nothing; and the successor reported stale too is
+// replaced only once runnerStaleEvery has passed, since hosts on different generations would otherwise
+// call each golden stale for good.
+func TestAStaleRunnerGoldenIsBuiltAgainOnceAndNoOftenerThanItsBound(t *testing.T) {
+	t.Parallel()
+
+	h := newRunnerHarness(t)
+
+	building := func(t *testing.T) []workspace.Golden {
+		t.Helper()
+
+		var out []workspace.Golden
+
+		for _, g := range h.runners(t, "runner:small") {
+			if g.State == workspace.GoldenBuilding {
+				out = append(out, g)
+			}
+		}
+
+		return out
+	}
+
+	h.pass(t)
+
+	first := building(t)
+	if len(first) != 1 {
+		t.Fatalf("the ledger holds %+v building, want one", first)
+	}
+
+	h.publish(t, first[0].ID)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a published golden nobody reported stale was built again: %+v", got)
+	}
+
+	// REPORTED STALE: ONE NEW BUILD, and no more while it builds or on the same report. LATER THAN THE
+	// FIRST, as a clock is, since the newest golden of a tier is the last created.
+	h.advance(time.Minute)
+	h.stale.Report(first[0].ID)
+	h.pass(t)
+	h.advance(time.Minute)
+	h.pass(t)
+
+	second := building(t)
+	if len(second) != 1 {
+		t.Fatalf("a stale golden was answered by %d builds, want one", len(second))
+	}
+
+	h.publish(t, second[0].ID)
+	h.pass(t)
+
+	if st := h.state(t, first[0].ID); st != workspace.GoldenRetired {
+		t.Fatalf("the stale golden is %s once its successor was published, want retired", st)
+	}
+
+	// A REPORT OF ONE NO LONGER CURRENT ASKS NOTHING, and the set forgets it.
+	h.stale.Report(first[0].ID)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a report of a retired golden asked a build: %+v", got)
+	}
+
+	if h.stale.Reported(first[0].ID) {
+		t.Fatal("the set still holds a report of a golden no longer published")
+	}
+
+	// ITS SUCCESSOR REPORTED STALE TOO WAITS OUT THE TIER'S BOUND.
+	h.stale.Report(second[0].ID)
+	h.advance(runnerStaleEvery - 2*time.Minute)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a tier's second stale golden was built again within its bound: %+v", got)
+	}
+
+	h.advance(2 * time.Minute)
+	h.pass(t)
+
+	third := building(t)
+	if len(third) != 1 {
+		t.Fatalf("a tier's second stale golden, past its bound, was answered by %d builds, want one", len(third))
+	}
+
+	// A REPLACEMENT THAT FAILED IS ASKED AGAIN, the golden still current and still reported stale, only
+	// once both the failure's wait and the tier's bound have passed.
+	h.fail(t, third[0].ID)
+	h.pass(t)
+	h.advance(runnerRetryAfter + time.Minute)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a failed replacement was asked again within the tier's bound: %+v", got)
+	}
+
+	h.advance(runnerStaleEvery)
+	h.pass(t)
+
+	if got := building(t); len(got) != 1 {
+		t.Fatalf("a failed replacement, past its waits, was answered by %d builds, want one", len(got))
 	}
 }

@@ -1,0 +1,8 @@
+WorkspaceHolders.named tag omitempty
+WorkspaceHolders.named slice
+WorkspaceHolders.named[].pid int
+WorkspaceHolders.named[].user string
+WorkspaceHolders.named[].command string
+WorkspaceHolders.named[].path string
+WorkspaceHolders.more tag omitempty
+WorkspaceHolders.more int

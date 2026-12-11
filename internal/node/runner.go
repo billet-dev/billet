@@ -382,6 +382,53 @@ func WithRegistryMirrors(mirrors config.RegistryMirrors, authority func() (strin
 	return func(r *Runner) { r.registryMirrors, r.registryMirrorsCA = mirrors, authority }
 }
 
+// start starts spec's compute: restored from golden where one is named and this node's provider
+// restores forks (#939), and cold otherwise, or where the fork was proved never released and gone
+// (provider.ErrNeverReleased), its registration never consumed; report says which. Any other failure
+// of a restore is returned as it is, for the launch's own handling of a failed start.
+func (r *Runner) start(ctx context.Context, golden *nodeapi.RunnerGolden, report *nodeapi.StartReport,
+	spec provider.Spec,
+) (*provider.Instance, error) {
+	if golden == nil {
+		return r.provider.Launch(ctx, spec)
+	}
+
+	report.Golden = golden.ID
+
+	restorer, ok := r.provider.(provider.GoldenRestorer)
+	if !ok {
+		report.Cold = nodeapi.StartColdNoRestorer
+
+		return r.provider.Launch(ctx, spec)
+	}
+
+	forked := spec
+	forked.Forked, forked.Workload = true, provider.WorkloadJob
+
+	inst, err := restorer.Restore(ctx, forked, golden.Snapshot, providerSnapshotEvidence(golden.Evidence))
+
+	switch {
+	case err == nil:
+		report.Restored = true
+
+		return inst, nil
+	case errors.Is(err, provider.ErrNeverReleased):
+		r.log.Warn("a runner's fork was never released and is gone, so it starts cold", "name", spec.Name,
+			"golden", golden.ID, "error", err)
+
+		// STALE BEFORE NEVER RELEASED: a golden of a generation its alias no longer resolves to is
+		// refused before anything is made, so it is both, and only the first asks for a rebuild.
+		report.Cold = nodeapi.StartColdNeverReleased
+		if errors.Is(err, provider.ErrGoldenStale) {
+			report.Cold = nodeapi.StartColdGoldenStale
+		}
+
+		return r.provider.Launch(ctx, spec)
+	default:
+		return nil, err
+	}
+}
+
 // registryMirrorAuthority is what the next guest trusts its mirrors by.
 func (r *Runner) registryMirrorAuthority() string {
 	if r.registryMirrorsCA == nil {
@@ -441,6 +488,30 @@ func New(
 // Launch mints a registration and starts something that will consume it.
 func (r *Runner) Launch(
 	ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job Job,
+) error {
+	_, err := r.LaunchFrom(ctx, lease, tier, job, nil)
+
+	return err
+}
+
+// LaunchFrom is Launch restoring the runner from golden where one is named (#939), and booting it cold
+// where none is, where this node's provider restores no fork, or where its fork was proved never
+// released and gone; the report says which. Any other failure of a restore is a launch's failure,
+// carried as one, never a cold boot: a fork that may have been released may hold the registration.
+func (r *Runner) LaunchFrom(
+	ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job Job, golden *nodeapi.RunnerGolden,
+) (*nodeapi.StartReport, error) {
+	var report nodeapi.StartReport
+
+	err := r.launch(ctx, lease, tier, job, golden, &report)
+
+	return &report, err
+}
+
+// launch is LaunchFrom's body, report written as the runner starts.
+func (r *Runner) launch(
+	ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job Job, golden *nodeapi.RunnerGolden,
+	report *nodeapi.StartReport,
 ) error {
 	launchStarted := time.Now()
 
@@ -657,7 +728,7 @@ func (r *Runner) Launch(
 	// is that they started after this.
 	launchedAt := time.Now()
 
-	inst, err := r.provider.Launch(ctx, provider.Spec{
+	inst, err := r.start(ctx, golden, report, provider.Spec{
 		// BILLET's name, not GitHub's. reg.RunnerName() is what GitHub called the
 		// runner, and using it here would have left the instance carrying a name
 		// with no lease in it — unattributable to reconciliation, which is the one

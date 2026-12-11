@@ -96,6 +96,13 @@ type completionAwareCompute interface {
 		authority dispatch.CacheAuthority) error
 }
 
+// GoldenAwareCompute restores a launch's runner from the runner golden it names (#939) and says how its
+// runner started. Optional: compute that restores nothing boots every runner cold.
+type GoldenAwareCompute interface {
+	LaunchFrom(ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job dispatch.Job,
+		golden *nodeapi.RunnerGolden) (*nodeapi.StartReport, error)
+}
+
 // HandingOver keeps, for the next node process, what this one knows of the
 // jobs a handoff leaves running. Optional: compute that keeps nothing hands
 // its jobs over unmeasured, which costs a measurement and nothing else.
@@ -2731,7 +2738,7 @@ func execute(
 			return res
 		}
 
-		err := compute.Launch(ctx, cmd.Lease, cmd.Tier, dispatch.Job{
+		job := dispatch.Job{
 			RequestID:   cmd.Job.RequestID,
 			RunID:       cmd.Job.RunID,
 			Event:       cmd.Job.Event,
@@ -2739,7 +2746,23 @@ func execute(
 			Repository:  cmd.Job.Repository,
 			WorkflowRef: cmd.Job.WorkflowRef,
 			JobID:       cmd.Job.JobID,
-		})
+		}
+
+		var err error
+
+		// A RUNNER GOLDEN NAMED (#939) IS RESTORED WHERE THIS NODE CAN, and how its runner started is
+		// said back only where the plane's strict decoder knows the field.
+		if forking, ok := compute.(GoldenAwareCompute); ok && cmd.Golden != nil {
+			var start *nodeapi.StartReport
+
+			start, err = forking.LaunchFrom(ctx, cmd.Lease, cmd.Tier, job, cmd.Golden)
+			if negotiated >= nodeapi.VersionRunnerGolden {
+				res.Start = start
+			}
+		} else {
+			err = compute.Launch(ctx, cmd.Lease, cmd.Tier, job)
+		}
+
 		if err == nil {
 			res.OK = true
 
