@@ -76,7 +76,8 @@ func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, steering []worksp
 		block = cfg.Server.Workspaces
 	}
 
-	var opts []workspacectl.Option
+	// WHAT THIS DEPLOYMENT ACCEPTS BOUNDS WHAT A GOLDEN'S AGENTS ADD (#1446).
+	opts := []workspacectl.Option{workspacectl.WithAcceptedComponents(cfg.Images.Accepted())}
 	if anyWorkspacesApp(cfg) {
 		opts = append(opts, workspacectl.WithWriteAccess(NewWorkspaceAccess(cfg)))
 	}
