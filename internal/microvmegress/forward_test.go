@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -536,6 +538,72 @@ func TestADialPastItsBoundOrAPreambleUnwrittenClosesItsConnection(t *testing.T) 
 		t.Errorf("a connection whose gateway never finished its handshake was closed after %s", took)
 	}
 
+	// A DIAL THAT TAKES MOST OF THE BOUND, then a handshake that never ends: the two share one
+	// bound, never one each.
+	shared := roomy
+	shared.dial = 2 * time.Second
+
+	slow := func(ctx context.Context) (net.Conn, error) {
+		time.Sleep(shared.dial * 9 / 10)
+
+		return handshaking(ctx)
+	}
+
+	addr, _, _ = forwarding(t, loopback(t), slow, marked(t), shared)
+	start = time.Now()
+
+	if c := dialFwd(t, addr); !closedByTheForwarder(t, c) {
+		t.Error("a connection whose slow dial met a stalled handshake was not closed")
+	}
+
+	if took := time.Since(start); took > shared.dial*3/2 {
+		t.Errorf("a slow dial and a stalled handshake took %s together, past their one bound", took)
+	}
+
+	// A CONNECTION ANSWERED WITH AN ERROR is closed, never left.
+	answeredc := make(chan net.Conn, 1)
+
+	broken := func(context.Context) (net.Conn, error) {
+		ours, theirs := net.Pipe()
+		answeredc <- theirs
+
+		return ours, errors.New("the dial failed after all")
+	}
+
+	addr, _, _ = forwarding(t, loopback(t), broken, marked(t), roomy)
+
+	if c := dialFwd(t, addr); !closedByTheForwarder(t, c) {
+		t.Error("a connection whose dialer answered an error was not closed")
+	}
+
+	answered := <-answeredc
+
+	_ = answered.SetReadDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck // a read past it fails below
+
+	if _, err := answered.Read(make([]byte, 1)); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("the connection answered with an error: %v, want it closed", err)
+	}
+
+	// A NIL POINTER INSIDE THE INTERFACE, with an error or without one, is no connection, never a
+	// panic.
+	for _, withErr := range []bool{true, false} {
+		typed := func(context.Context) (net.Conn, error) {
+			var none *tls.Conn
+
+			if withErr {
+				return none, errors.New("the dial failed")
+			}
+
+			return none, nil
+		}
+
+		addr, _, _ = forwarding(t, loopback(t), typed, marked(t), roomy)
+
+		if c := dialFwd(t, addr); !closedByTheForwarder(t, c) {
+			t.Errorf("a dialer answering a nil pointer (with an error %v) left its connection open", withErr)
+		}
+	}
+
 	// A DIALER THAT ANSWERS NEITHER is a connection lost, not a panic.
 	neither := func(context.Context) (net.Conn, error) { return nil, nil }
 
@@ -585,5 +653,95 @@ func TestAForwarderWithNoCredentialServesNothing(t *testing.T) {
 
 	if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("its listener: %v, want it closed", err)
+	}
+}
+
+// recording is a connection that records, in order, the deadlines set on it and the writes it
+// took.
+type recording struct {
+	net.Conn
+
+	mu     sync.Mutex
+	events []string
+}
+
+func (r *recording) note(e string) {
+	r.mu.Lock()
+	r.events = append(r.events, e)
+	r.mu.Unlock()
+}
+
+func deadlineEvent(kind string, d time.Time) string {
+	if d.IsZero() {
+		return kind + ":cleared"
+	}
+
+	return kind + ":set"
+}
+
+func (r *recording) SetDeadline(d time.Time) error {
+	r.note(deadlineEvent("both", d))
+
+	return r.Conn.SetDeadline(d)
+}
+
+func (r *recording) SetWriteDeadline(d time.Time) error {
+	r.note(deadlineEvent("write", d))
+
+	return r.Conn.SetWriteDeadline(d)
+}
+
+func (r *recording) Write(b []byte) (int, error) {
+	r.note("wrote")
+
+	return r.Conn.Write(b)
+}
+
+// NO DEADLINE OUTLIVES WHAT IT BOUNDED: the preamble's is cleared once it is written, and each
+// write's once it is taken, so a write a read makes is never held to either.
+func TestNoDeadlineOutlivesWhatItBounded(t *testing.T) {
+	t.Parallel()
+
+	dial, _, _ := gateway(t, echo)
+	held := make(chan *recording, 1)
+
+	recorded := func(ctx context.Context) (net.Conn, error) {
+		c, err := dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		r := &recording{Conn: c}
+		held <- r
+
+		return r, nil
+	}
+
+	addr, _, _ := forwarding(t, loopback(t), recorded, marked(t), roomy)
+
+	if !echoed(dialFwd(t, addr)) {
+		t.Fatal("a carried connection did not echo")
+	}
+
+	r := <-held
+
+	r.mu.Lock()
+	events := slices.Clone(r.events)
+	r.mu.Unlock()
+
+	if len(events) < 3 || !slices.Equal(events[:3], []string{"both:set", "wrote", "both:cleared"}) {
+		t.Fatalf("the preamble's deadlines: %v, want it set, written and cleared", events)
+	}
+
+	var lastWrite string
+
+	for _, e := range events[3:] {
+		if strings.HasPrefix(e, "write:") {
+			lastWrite = e
+		}
+	}
+
+	if lastWrite != "write:cleared" {
+		t.Errorf("after the browser's write the gateway's write deadline was %q, want it cleared; %v", lastWrite, events)
 	}
 }

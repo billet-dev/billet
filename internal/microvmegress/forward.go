@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -170,14 +171,14 @@ func forwardOne(ctx context.Context, in net.Conn, dial Dialer, preamble []byte, 
 
 	switch {
 	case err != nil:
-		if out != nil {
+		if !nilConn(out) {
 			_ = out.Close()
 		}
 
 		lost(dialClass(err))
 
 		return
-	case out == nil:
+	case nilConn(out):
 		lost("other")
 
 		return
@@ -283,6 +284,12 @@ func copyIdle(dst, src net.Conn, act *activity, idle time.Duration) error {
 			if _, err := dst.Write(buf[:n]); err != nil {
 				return err
 			}
+
+			// NO WRITE DEADLINE LEFT OF IT: a write a read makes (TLS's answer to a key update)
+			// is never held to a bound this write set.
+			if err := dst.SetWriteDeadline(time.Time{}); err != nil {
+				return err
+			}
 		}
 
 		switch {
@@ -295,6 +302,18 @@ func copyIdle(dst, src net.Conn, act *activity, idle time.Duration) error {
 			return err
 		}
 	}
+}
+
+// nilConn is whether c is no connection: nil, or a nil pointer inside the interface, which a
+// dialer that returns a TLS dial's answer whole hands back beside its error.
+func nilConn(c net.Conn) bool {
+	if c == nil {
+		return true
+	}
+
+	v := reflect.ValueOf(c)
+
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // dialClass is what a failed dial of the gateway, or a failed write of its preamble, was, from
