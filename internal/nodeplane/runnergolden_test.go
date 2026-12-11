@@ -4,14 +4,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/dispatch"
 	"github.com/junioryono/billet/internal/nodeapi"
-	"slices"
-	"sync"
 )
 
 // launchedCommand launches a lease of tier on a plane with opts, to node n1 registered with provider

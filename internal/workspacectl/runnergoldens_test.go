@@ -3,6 +3,7 @@ package workspacectl
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync"
 	"testing"
@@ -15,7 +16,6 @@ import (
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/workspace"
-	"log/slog"
 )
 
 // recordingCopier is a GoldenCopier that records each host and golden it was asked to put a copy on,

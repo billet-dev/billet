@@ -3,14 +3,14 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
-	"fmt"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/dispatch"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
-	"strings"
 )
 
 // restoringProvider is a fake whose runners may be restored from a golden: what each restore asked,
