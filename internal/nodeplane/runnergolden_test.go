@@ -231,3 +231,30 @@ func TestAStaleReportNamesTheGoldenThePlaneNamed(t *testing.T) {
 		})
 	}
 }
+
+// A GOLDEN OF A TIER NAMING A DISK IS NAMED ONLY TO A HOST AT VersionGoldenDisk (#1895): an older node
+// names the tier's disk on its fork, which its restore refuses. LITERAL VERSIONS, so moving the
+// constant cannot move the boundary.
+func TestARunnerGoldenOfATierNamingADiskIsNamedOnlyToAHostThatRestoresIt(t *testing.T) {
+	t.Parallel()
+
+	reader := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, error) {
+		return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, nil
+	}
+
+	sized := forkingTier()
+	sized.Disk = 80 * config.GiB
+
+	if cmd := launchedCommand(t, sized, config.ProviderFirecracker, 115, WithRunnerGoldens(reader)); cmd.Golden != nil {
+		t.Errorf("a host at wire 115 was named %+v for a tier naming a disk", cmd.Golden)
+	}
+
+	if cmd := launchedCommand(t, sized, config.ProviderFirecracker, 116, WithRunnerGoldens(reader)); cmd.Golden == nil {
+		t.Error("a host at wire 116 was named no golden for a tier naming a disk")
+	}
+
+	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114,
+		WithRunnerGoldens(reader)); cmd.Golden == nil {
+		t.Error("a host at wire 114 was named no golden for a tier naming none")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1046,5 +1047,45 @@ func TestALaunchNamesOnlyAGoldenOfItsTiersDisk(t *testing.T) {
 
 	if g, err := golden(ctx, unsized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
 		t.Fatalf("a launch of the tier at the image's own size named %+v (%v), want none", g, err)
+	}
+}
+
+// A BUILD AT A ROOT SIZE PLACED ON A HOST WHOSE PROCESS IS NOW BELOW THE WIRE THAT BUILDS AT ONE FAILS,
+// SAYING SO (#1895), and nothing is sent it: an older node would build the image's own size.
+func TestABuildAtADiskOnAHostBelowItsWireFailsSayingSo(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h, _, small, epoch := sizedRunnerHarness(t)
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{
+		netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: epoch, Wire: nodeapi.VersionGoldenDisk - 1},
+	}}
+
+	c, err := New(h.a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := h.a.WorkspaceCompute(ctx, small.BuilderCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.launchBuild(ctx, small, b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	got, err := h.a.Golden(ctx, small.ID)
+	if err != nil || got.State != workspace.GoldenFailed || !strings.Contains(got.Detail, "wire") {
+		t.Fatalf("the golden is %s (%q, %v), want failed saying its host's wire", got.State, got.Detail, err)
+	}
+
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	if len(wire.asked) != 0 {
+		t.Fatalf("the host below the wire was sent %+v", wire.asked)
 	}
 }

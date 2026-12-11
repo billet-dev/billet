@@ -362,6 +362,12 @@ func (p *Plane) WorkspaceCommand(
 		pend.minWire = max(pend.minWire, body.Application.Wire())
 	}
 
+	// AND A BUILD NAMING ITS ROOT'S SIZE ONLY TO A PROCESS THAT BUILDS AT IT (VersionGoldenDisk, #1895):
+	// an older one would build the image's own, whichever caller forgot to say so.
+	if body.Disk > 0 {
+		pend.minWire = max(pend.minWire, nodeapi.VersionGoldenDisk)
+	}
+
 	// AND AN APPLICATION'S BUILD ONLY TO A PROCESS THAT REFUSES IT WHAT A WORKSPACE IS
 	// (VersionBuildRefusal, #1454): an older one would build it on its list alone. Its launch
 	// alone: a build launched before goes on as it began.
