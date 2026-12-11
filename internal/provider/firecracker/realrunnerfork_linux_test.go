@@ -669,7 +669,12 @@ exit 1`, base64.StdEncoding.EncodeToString([]byte(probe)), name)
 // A RUNNER'S FORK OF A GOLDEN BUILT AT A DISK RUNS ON THAT DISK (#1895), on the real jailer and Ceph: the
 // golden's builder is launched at a disk larger than its image, so its root is cloned at that capacity
 // and its filesystem grown before its guest boots; the capture snapshots that root, and a fork's clone of
-// it carries the grown filesystem, which the fork reports from inside its guest.
+// it carries the grown filesystem, which the fork reports from inside its guest. The test image is
+// built at 80 GiB (build-guest-image.sh's SIZE_MB), so a golden left at the image's size would report
+// about 65% of the disk and fail.
+//
+// It skips wherever requireRealHost does, and without BILLET_TEST_WORKSPACE_NETWORK, and runs in the
+// sandbox requireRealHost gives it (#1254).
 func TestRealFirecrackerARunnersForkOfAGoldenBuiltAtADiskRunsOnIt(t *testing.T) {
 	const disk = realGoldenDisk
 
@@ -713,6 +718,10 @@ exit 1`, name)
 		}
 
 		time.Sleep(time.Second)
+	}
+
+	if said == "" {
+		t.Fatal("the fork reported nothing of its root within three minutes")
 	}
 
 	fields := strings.Fields(said)

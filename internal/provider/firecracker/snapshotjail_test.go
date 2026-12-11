@@ -1,7 +1,6 @@
 package firecracker
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/provider"
+	"time"
 )
 
 // publish writes a snapshot as billet publishes one, and returns its directory.
@@ -715,15 +715,23 @@ func carries(e provider.SnapshotEvidence, names ...string) bool {
 
 // A RELEASED RESTORE SAYS HOW LONG EACH OF ITS PHASES TOOK (#939's barrier breakdown), on one line, as the
 // host timed them: the load, the barrier as the node sees it, recording it and filling its slots, and the
-// release, whose sum is the whole.
+// release, whose sum is the whole. The guest's proof and its release are each held for a known time, so a
+// phase timed over another's span is told apart.
 func TestARestoreSaysHowLongEachPhaseTook(t *testing.T) {
 	t.Parallel()
 
-	var buf bytes.Buffer
+	const proving, releasing = 60 * time.Millisecond, 40 * time.Millisecond
+
+	var buf lockedBuffer
 
 	h := newHarness(t)
 	h.p.log = slog.New(slog.NewJSONHandler(&buf, nil))
 	publish(t, h, "gold-1", 0o444)
+
+	h.hold.mu.Lock()
+	h.hold.whileProving = func(string) { time.Sleep(proving) }
+	h.hold.slowReleased = releasing
+	h.hold.mu.Unlock()
 
 	if _, _, err := h.restoreWith(t, "gold-1"); err != nil {
 		t.Fatalf("Restore: %v", err)
@@ -757,8 +765,18 @@ func TestARestoreSaysHowLongEachPhaseTook(t *testing.T) {
 		sum += v
 	}
 
+	// EACH PHASE IN ITS OWN SPAN: the proof's hold counts in the barrier alone, the release's in the release.
+	phase := func(name string) float64 { v, _ := said[0][name].(float64); return v }
+
+	if phase("barrier_ms") < float64(proving.Milliseconds()) || phase("release_ms") < float64(releasing.Milliseconds()) ||
+		phase("load_ms") >= float64(proving.Milliseconds()) || phase("prepare_ms") >= float64(releasing.Milliseconds()) {
+		t.Fatalf("the phases %v: want the proof's %s in the barrier and the release's %s in the release alone",
+			said[0], proving, releasing)
+	}
+
+	// EACH ROUNDED DOWN ON ITS OWN, from the same readings: the four lost fractions are less than 4 ms together.
 	total, ok := said[0]["total_ms"].(float64)
-	if !ok || sum > total || total-sum > 4 {
+	if !ok || sum > total || total-sum > 3 {
 		t.Fatalf("the phases add to %v ms against a total of %v, want the total, each rounded down", sum, said[0]["total_ms"])
 	}
 

@@ -421,7 +421,8 @@ func (p *Provider) restoreInto(
 
 	released := time.Now()
 
-	p.log.Info("restored a fork", "instance", spec.Name, "load_ms", loaded.Sub(begun).Milliseconds(),
+	p.log.Info("restored a fork", "instance", spec.Name, "workload", spec.Workload, "forked", spec.Forked,
+		"load_ms", loaded.Sub(begun).Milliseconds(),
 		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", prepared.Sub(proved).Milliseconds(),
 		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds())
 
