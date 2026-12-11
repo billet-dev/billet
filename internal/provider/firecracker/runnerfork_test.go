@@ -2112,3 +2112,55 @@ func TestARunnersForkOfAGoldenItCannotRestoreIsNeverReleased(t *testing.T) {
 		})
 	}
 }
+
+// A RUNNER'S FORK OF AN ALIAS IMAGE IS REFUSED STALE WHERE ITS GOLDEN IS OF ANOTHER GENERATION THAN THE
+// ALIAS RESOLVES TO HERE NOW (#939), never released so its job boots cold; of the same generation it is
+// not stale; and where the alias cannot be resolved, it says it could not tell, which is no staleness.
+func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		resolved   string
+		resolveErr error
+		stale      bool
+	}{
+		"moved":          {resolved: "ubuntu-2404-x64@g2", stale: true},
+		"the same":       {resolved: "ubuntu-2404-x64@g1"},
+		"could not tell": {resolveErr: errors.New("rbd: cluster unavailable")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _, _ := workspaceHarness(t)
+			want := publishRunnerGolden(t, h)
+			h.p.guestService = echoService(t)
+			h.p.releaseBound = 2 * time.Second
+			h.p.proveBound = time.Minute
+
+			h.disk.mu.Lock()
+			h.disk.resolved, h.disk.resolveErr = tc.resolved, tc.resolveErr
+			h.disk.mu.Unlock()
+
+			spec := aRunnerForkSpec(t, h.p.guestService)
+			spec.Image = "ubuntu-2404-x64@verified"
+
+			// A RESTORE PAST THE CHECK GOES ON TO A VMM THIS HARNESS DOES NOT SERVE: bounded, since only
+			// whether it was refused stale is asked of it.
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+
+			_, err := h.p.Restore(ctx, spec, "gold-1", want)
+			if got := errors.Is(err, provider.ErrGoldenStale); got != tc.stale {
+				t.Fatalf("Restore = %v, stale %v, want %v", err, got, tc.stale)
+			}
+
+			if tc.stale && !errors.Is(err, provider.ErrNeverReleased) {
+				t.Fatalf("a stale golden's fork = %v, want it never released", err)
+			}
+
+			if tc.resolveErr != nil && (!errors.Is(err, tc.resolveErr) || !errors.Is(err, provider.ErrNeverReleased)) {
+				t.Fatalf("a fork whose alias could not be resolved = %v, want that error, never released", err)
+			}
+		})
+	}
+}

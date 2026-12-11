@@ -1510,6 +1510,10 @@ const (
 	// StartColdNeverReleased is a fork proved never released and gone, or never made (a golden removed
 	// or unfit before its restore among them), so its job started cold.
 	StartColdNeverReleased = "never_released"
+	// StartColdGoldenStale is a fork refused because its golden was built from a generation other than
+	// the one its alias image resolves to on its host now, never released, so its job started cold and
+	// its tier's golden is built again.
+	StartColdGoldenStale = "golden_stale"
 	// StartColdNoRestorer is a node whose provider restores no fork.
 	StartColdNoRestorer = "no_restorer"
 )

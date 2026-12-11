@@ -416,7 +416,12 @@ func (r *Runner) start(ctx context.Context, golden *nodeapi.RunnerGolden, report
 		r.log.Warn("a runner's fork was never released and is gone, so it starts cold", "name", spec.Name,
 			"golden", golden.ID, "error", err)
 
+		// STALE BEFORE NEVER RELEASED: a golden of a generation its alias no longer resolves to is
+		// refused before anything is made, so it is both, and only the first asks for a rebuild.
 		report.Cold = nodeapi.StartColdNeverReleased
+		if errors.Is(err, provider.ErrGoldenStale) {
+			report.Cold = nodeapi.StartColdGoldenStale
+		}
 
 		return r.provider.Launch(ctx, spec)
 	default:

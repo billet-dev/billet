@@ -169,3 +169,28 @@ func TestALaunchNamingNoGoldenRestoresNothing(t *testing.T) {
 		t.Fatalf("report %+v, want nothing said", *report)
 	}
 }
+
+// A FORK REFUSED FOR A STALE GOLDEN BOOTS COLD AND SAYS SO (#939): refused before anything was made, it
+// is never released too, and only stale asks for its tier's golden to be built again.
+func TestARunnerWhoseGoldenIsStaleBootsColdSayingSo(t *testing.T) {
+	p := &restoringProvider{
+		fakeProvider: &fakeProvider{kind: config.ProviderDocker},
+		restoreErr:   errors.Join(provider.ErrNeverReleased, provider.ErrGoldenStale),
+	}
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+	report, err := r.LaunchFrom(t.Context(), assignedLease(t, a), dockerSpec(), Job{RequestID: 11, Event: "push"},
+		testRunnerGolden())
+	if err != nil {
+		t.Fatalf("LaunchFrom: %v", err)
+	}
+
+	if len(p.launched) != 1 || p.launched[0].Forked {
+		t.Fatalf("launched %+v, want one cold boot", p.launched)
+	}
+
+	if *report != (nodeapi.StartReport{Golden: "golden-1", Cold: nodeapi.StartColdGoldenStale}) {
+		t.Fatalf("report %+v, want cold because its golden is stale", *report)
+	}
+}
