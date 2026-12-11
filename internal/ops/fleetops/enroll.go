@@ -37,7 +37,7 @@ func Nodes(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: billet nodes pending | billet nodes approve <node> --fingerprint <fp> | " +
 			"billet nodes deny <node> --fingerprint <fp> | billet nodes revoke <node> | " +
-			"billet nodes decommission <node>")
+			"billet nodes decommission <node> | billet nodes contracts [--json]")
 	}
 
 	switch args[0] {
@@ -51,10 +51,12 @@ func Nodes(ctx context.Context, env cli.Env, args []string) error {
 		return cmdNodesRevoke(ctx, env, args[1:])
 	case "decommission":
 		return cmdNodesDecommission(ctx, env, args[1:])
+	case "contracts":
+		return cmdNodesContracts(ctx, env, args[1:])
 	}
 
 	return fmt.Errorf(
-		"unknown nodes command %q; try pending, approve, deny, revoke or decommission", args[0])
+		"unknown nodes command %q; try pending, approve, deny, revoke, decommission or contracts", args[0])
 }
 
 // cmdNodesDecommission stops expecting a host to answer for its compute.

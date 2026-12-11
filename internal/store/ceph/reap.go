@@ -39,6 +39,37 @@ type Retention struct {
 	// billet downgraded to that contract has no image to boot. Only an operator's
 	// explicit `billet images reap --contracts-below` sets it.
 	ContractsBelow int
+	// Reason is what a reap that gives up contracts stood on (#1710): what proved the fleet,
+	// or that the operator's word covered it. Recorded on the image as ReapRecordKey once the
+	// reap removed something, so it outlives the journal.
+	Reason string
+}
+
+// ReapRecordKey is the image's metadata key a reap that gave up contracts records its reason under.
+const ReapRecordKey = "billet.reap.last"
+
+// ErrReapUnrecorded is a reap that removed generations and could not record why on the image.
+var ErrReapUnrecorded = errors.New("ceph: could not record why the reap removed what it did")
+
+// OnlyUnrecorded is err when the only thing that failed is the reap's record (ErrReapUnrecorded),
+// and nil otherwise: a removal whose record alone failed stands.
+func OnlyUnrecorded(err error) error {
+	if err == nil || !errors.Is(err, ErrReapUnrecorded) {
+		return nil
+	}
+
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return err
+	}
+
+	for _, e := range joined.Unwrap() {
+		if !errors.Is(e, ErrReapUnrecorded) {
+			return nil
+		}
+	}
+
+	return err
 }
 
 // contractBelow says a generation's recorded contract is below limit: one recorded
@@ -212,6 +243,24 @@ func (c *Client) Reap( //nolint:nonamedreturns // the deferred release reports t
 		// while the command that caused it printed success.
 		if releaseErr := lock.Release(releaseCtx); releaseErr != nil && err == nil {
 			err = releaseErr
+		}
+	}()
+
+	// WHAT IT STOOD ON, ONCE IT REMOVED ANYTHING, HOWEVER IT ENDED (#1710): under the lock, which
+	// this defer, run before the release's, still holds. A record that cannot be written is
+	// ErrReapUnrecorded beside whatever else failed, and the removal stands.
+	defer func() {
+		if len(removed) == 0 || retention.Reason == "" {
+			return
+		}
+
+		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
+		defer cancel()
+
+		if _, setErr := c.rbdCmd(recordCtx, false, "image-meta", "set", c.cfg.ImagePool+"/"+name, ReapRecordKey,
+			retention.Reason); setErr != nil {
+			err = errors.Join(err, fmt.Errorf("%w: %d generation(s) of %s removed: %w", ErrReapUnrecorded,
+				len(removed), name, setErr))
 		}
 	}()
 
