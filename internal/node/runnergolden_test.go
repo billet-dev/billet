@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"fmt"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/dispatch"
 	"github.com/junioryono/billet/internal/nodeapi"
@@ -197,5 +198,32 @@ func TestARunnerWhoseGoldenIsStaleBootsColdSayingSo(t *testing.T) {
 
 	if *report != (nodeapi.StartReport{Golden: "golden-1", Cold: nodeapi.StartColdGoldenStale}) {
 		t.Fatalf("report %+v, want cold because its golden is stale", *report)
+	}
+}
+
+// A STALE REFUSAL WITHOUT ITS PROOF OF NEVER RELEASED BOOTS NOTHING COLD (#939): only that proof permits a
+// cold boot, whatever else the refusal says, so a stale golden on a host where something of the lease is
+// still found holds the launch as any other failed restore does.
+func TestAStaleRefusalWithoutItsProofBootsNothingCold(t *testing.T) {
+	p := &restoringProvider{
+		fakeProvider: &fakeProvider{kind: config.ProviderDocker},
+		restoreErr:   fmt.Errorf("a jail of the lease is still there: %w", provider.ErrGoldenStale),
+	}
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+	report, err := r.LaunchFrom(t.Context(), assignedLease(t, a), dockerSpec(), Job{RequestID: 11, Event: "push"},
+		testRunnerGolden())
+	if !errors.Is(err, dispatch.ErrCustody) || !strings.Contains(err.Error(), "a jail of the lease is still there") {
+		t.Fatalf("LaunchFrom = %v, want custody saying the restore's own failure", err)
+	}
+
+	if len(p.restored) != 1 || len(p.launched) != 0 {
+		t.Fatalf("restored %d and booted %d cold, want the one restore and no cold boot", len(p.restored),
+			len(p.launched))
+	}
+
+	if report.Cold != "" || report.Restored {
+		t.Fatalf("report %+v says how a runner started that did not", *report)
 	}
 }
