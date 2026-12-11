@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/node"
+	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/nodeclient"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
@@ -39,11 +42,30 @@ type refQuotaTaking struct {
 	going int64
 }
 
-// refQuotaPlan is a pass's decision for every scope with a recorded quota.
+// refQuotaPlan is a pass's decision for every scope with a recorded quota, and for every
+// repository whose closed pull requests its plane listed.
 type refQuotaPlan struct {
 	scopes     []string
 	takings    []refQuotaTaking
+	retirings  []refRetiring
 	unreadable int
+}
+
+// closedPullsAsker asks the plane which of a ref-scoped repository's pull requests GitHub lists
+// as closed (#1733): the node's client.
+type closedPullsAsker interface {
+	ClosedPullRequests(ctx context.Context, owner, repository string) (nodeapi.ClosedPullRequestsResponse, error)
+}
+
+// closedPullsAskTimeout bounds one repository's question to the plane, which may read GitHub.
+const closedPullsAskTimeout = 30 * time.Second
+
+// refRetiring is what a pass did with one repository's closed pull requests: the keys their
+// merge refs published that it retires, or why it could not tell.
+type refRetiring struct {
+	scope, repository string
+	retire            []ceph.QuotaMark
+	couldNotTell      error
 }
 
 // holdRefQuotas holds every scope's pull requests' ref keys to the quota recorded for it
@@ -53,13 +75,15 @@ type refQuotaPlan struct {
 // full pass that follows removes the marked keys by the proofs it takes of every generation.
 // A count that falls short of whole is could-not-tell, and takes nothing unless even it is
 // past the quota.
-func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.Time, log *slog.Logger) {
+func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.Time, closed closedPullsAsker,
+	log *slog.Logger,
+) {
 	holder, ok := storage.(refQuotaHolder)
 	if !ok {
 		return
 	}
 
-	plan, err := planRefQuotas(ctx, holder, namespace, now)
+	plan, err := planRefQuotas(ctx, holder, namespace, now, closed)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Warn("could not hold pull requests' caches to their repositories' quotas; will retry",
@@ -74,11 +98,25 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 			"repositories are held to none this pass", "unreadable", plan.unreadable)
 	}
 
+	var take []ceph.QuotaMark
+
+	for _, r := range plan.retirings {
+		switch {
+		case errors.Is(r.couldNotTell, nodeclient.ErrPlaneTooOld):
+		case r.couldNotTell != nil:
+			log.Info("could not tell which of a repository's pull requests closed, so none of their caches is "+
+				"retired this pass", "repository", r.repository, "reason", r.couldNotTell)
+		case len(r.retire) > 0:
+			log.Info("retiring the caches of pull requests GitHub lists as closed", "repository", r.repository,
+				"keys", len(r.retire))
+		}
+
+		take = append(take, r.retire...)
+	}
+
 	if len(plan.scopes) == 0 {
 		return
 	}
-
-	var take []ceph.QuotaMark
 
 	for _, t := range plan.takings {
 		switch {
@@ -119,8 +157,13 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 	}
 }
 
-// planRefQuotas decides, for every scope with a recorded quota, which of its ref keys go.
+// planRefQuotas decides which ref keys go: first those of every pull request its plane says
+// GitHub lists as closed (#1733), then, for every scope with a recorded quota, the least
+// recently used of the rest past it. A scope is in the plan, so its marks are set to exactly
+// what it takes, only where it has a quota or its closed pull requests were listed: one whose
+// list could not be read keeps what earlier passes marked.
 func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string, now time.Time,
+	closed closedPullsAsker,
 ) (refQuotaPlan, error) {
 	quotas, unreadable, err := holder.RefQuotas(ctx)
 	if err != nil {
@@ -135,8 +178,8 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 		}
 	}
 
-	plan := refQuotaPlan{scopes: slices.Sorted(maps.Keys(quotas)), unreadable: unreadable}
-	if len(quotas) == 0 {
+	plan := refQuotaPlan{unreadable: unreadable}
+	if len(quotas) == 0 && closed == nil {
 		return plan, nil
 	}
 
@@ -145,11 +188,35 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 		return refQuotaPlan{}, err
 	}
 
+	scopes := map[string]bool{}
+	for scope := range quotas {
+		scopes[scope] = true
+	}
+
+	retired := map[string]bool{}
+
+	if closed != nil {
+		for _, r := range retireClosedPulls(ctx, closed, namespace, report.Keys, now) {
+			if r.couldNotTell == nil {
+				scopes[r.scope] = true
+			}
+
+			for _, m := range r.retire {
+				retired[m.Key] = true
+			}
+
+			plan.retirings = append(plan.retirings, r)
+		}
+	}
+
+	plan.scopes = slices.Sorted(maps.Keys(scopes))
+
 	byScope := map[string][]ceph.KeyGenerations{}
 	var all []string
 
 	for _, k := range report.Keys {
-		if !node.CacheKeyIsRef(namespace, k.Key) {
+		// A RETIRED KEY IS GOING, and counted against no quota again.
+		if !node.CacheKeyIsRef(namespace, k.Key) || retired[k.Key] {
 			continue
 		}
 
@@ -228,6 +295,73 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 	}
 
 	return plan, nil
+}
+
+// retireClosedPulls asks the plane, for each repository among keys' ref keys, which of its pull
+// requests GitHub lists as closed, and retires each key their merge refs published that has a
+// pointer and was last used before GitHub was asked and not within refQuotaIdle: a pull request
+// reopened and used since keeps its caches, and a job that read a pointer lock-free has its grace.
+func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace string, keys []ceph.KeyGenerations,
+	now time.Time,
+) []refRetiring {
+	type held struct {
+		key    ceph.KeyGenerations
+		digest string
+	}
+
+	byScope := map[string][]held{}
+	repositories := map[string]string{}
+
+	for _, k := range keys {
+		scope, digest, ok := node.CacheKeyPullRequest(namespace, k.Key)
+		if !ok {
+			continue
+		}
+
+		repository, _ := node.CacheKeyRepository(namespace, k.Key)
+		byScope[scope] = append(byScope[scope], held{key: k, digest: digest})
+		repositories[scope] = repository
+	}
+
+	var out []refRetiring
+
+	for _, scope := range slices.Sorted(maps.Keys(byScope)) {
+		r := refRetiring{scope: scope, repository: repositories[scope]}
+		owner, name, _ := strings.Cut(r.repository, "/")
+
+		asking, cancel := context.WithTimeout(ctx, closedPullsAskTimeout)
+		answer, err := closed.ClosedPullRequests(asking, owner, name)
+
+		cancel()
+
+		if err != nil {
+			r.couldNotTell = err
+			out = append(out, r)
+
+			// THE REST WAIT FOR THE NEXT PASS once this one is over.
+			if ctx.Err() != nil {
+				break
+			}
+
+			continue
+		}
+
+		digests := make(map[string]bool, len(answer.Numbers))
+		for _, n := range answer.Numbers {
+			digests[node.PullRequestDigest(n)] = true
+		}
+
+		for _, h := range byScope[scope] {
+			if digests[h.digest] && h.key.Current != "" && h.key.LastUsed.Before(answer.AsOf) &&
+				now.Sub(h.key.LastUsed) >= refQuotaIdle {
+				r.retire = append(r.retire, ceph.QuotaMark{Key: h.key.Key, LastUsed: h.key.LastUsed})
+			}
+		}
+
+		out = append(out, r)
+	}
+
+	return out
 }
 
 // onlyBudgetStop says err is SetQuotaMarks' stop at its budget and nothing else, however it was

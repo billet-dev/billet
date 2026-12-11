@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/node"
+	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/nodeclient"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
@@ -104,7 +107,7 @@ func TestARepositoryPastItsQuotaLosesItsLeastRecentlyUsedCaches(t *testing.T) {
 		}},
 	}
 
-	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.DiscardHandler))
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, nil, slog.New(slog.DiscardHandler))
 
 	// 16 GiB OVER 10: the oldest two go, and what is left (8 GiB) is within it, so the one
 	// used within the hour is never reached.
@@ -152,7 +155,7 @@ func TestAnAtLeastCountTakesOnlyPastItsQuota(t *testing.T) {
 
 			var logs bytes.Buffer
 
-			holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.NewTextHandler(&logs, nil)))
+			holdRefQuotas(t.Context(), holder, quotaNamespace, now, nil, slog.New(slog.NewTextHandler(&logs, nil)))
 
 			if took := len(holder.expired) > 0; took != tc.take {
 				t.Fatalf("took %v; want a take %v", holder.expired, tc.take)
@@ -179,13 +182,13 @@ func TestNoRecordedQuotaTakesNothing(t *testing.T) {
 		count:  ceph.KeyByteCount{Bytes: map[string]int64{key: 100 << 30}},
 	}
 
-	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.DiscardHandler))
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, nil, slog.New(slog.DiscardHandler))
 
 	if len(holder.expired) != 0 {
 		t.Fatalf("took %v from a repository with no quota", holder.expired)
 	}
 
-	holdRefQuotas(t.Context(), struct{}{}, quotaNamespace, now, slog.New(slog.DiscardHandler))
+	holdRefQuotas(t.Context(), struct{}{}, quotaNamespace, now, nil, slog.New(slog.DiscardHandler))
 }
 
 // A CACHE USED WITHIN THE HOUR IS NEVER TAKEN (#1720), even where what the others hold
@@ -204,7 +207,7 @@ func TestACacheUsedWithinTheHourIsNeverTaken(t *testing.T) {
 		count: ceph.KeyByteCount{Bytes: map[string]int64{idle: 4 << 30, recent: 8 << 30}},
 	}
 
-	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.DiscardHandler))
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, nil, slog.New(slog.DiscardHandler))
 
 	if want := [][]string{{idle}}; !slices.EqualFunc(holder.expired, want, slices.Equal) {
 		t.Fatalf("took %v; want %v, the cache used within the hour kept", holder.expired, want)
@@ -245,7 +248,7 @@ func TestTheEvictionPassHoldsQuotasBeforeItsFullPass(t *testing.T) {
 	}}
 
 	evictPass(t.Context(), store, func(context.Context) error { return nil }, make(chan struct{}), quotaNamespace,
-		slog.New(slog.DiscardHandler))
+		nil, slog.New(slog.DiscardHandler))
 
 	if want := []string{"expire", "evict"}; !slices.Equal(store.calls, want) {
 		t.Fatalf("the pass ran %v; want %v", store.calls, want)
@@ -274,7 +277,7 @@ func TestEveryPassSetsTheMarksOfEveryScope(t *testing.T) {
 		count: ceph.KeyByteCount{Bytes: map[string]int64{counted: 4 << 30, going: 4 << 30}},
 	}
 
-	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.DiscardHandler))
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, nil, slog.New(slog.DiscardHandler))
 
 	if want := [][]string{{api, within}}; !slices.EqualFunc(holder.scopes, want, slices.Equal) {
 		t.Fatalf("set the marks of %v; want every scope of this deployment's with a quota, once", holder.scopes)
@@ -292,7 +295,7 @@ func TestUnreadQuotaRecordsAreSaid(t *testing.T) {
 	holder := &quotaHolder{quotas: map[string]int64{}, unread: 2}
 
 	var logs bytes.Buffer
-	holdRefQuotas(t.Context(), holder, quotaNamespace, time.Now(), slog.New(slog.NewTextHandler(&logs, nil)))
+	holdRefQuotas(t.Context(), holder, quotaNamespace, time.Now(), nil, slog.New(slog.NewTextHandler(&logs, nil)))
 
 	if !strings.Contains(logs.String(), "could not be read") || !strings.Contains(logs.String(), "unreadable=2") {
 		t.Fatalf("the pass said:\n%s\nwithout the quota records it could not read", logs.String())
@@ -316,7 +319,7 @@ func TestAPassStoppedAtItsBudgetSaysSo(t *testing.T) {
 	}
 
 	var logs bytes.Buffer
-	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.NewTextHandler(&logs, nil)))
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, nil, slog.New(slog.NewTextHandler(&logs, nil)))
 
 	if !strings.Contains(logs.String(), "next pass sets the rest") || !strings.Contains(logs.String(), "level=INFO") ||
 		!strings.Contains(logs.String(), key) || strings.Contains(logs.String(), "could not take") {
@@ -341,7 +344,7 @@ func TestABudgetStopJoinedToAFailureIsSaid(t *testing.T) {
 	}
 
 	var logs bytes.Buffer
-	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.NewTextHandler(&logs, nil)))
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, nil, slog.New(slog.NewTextHandler(&logs, nil)))
 
 	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "release the cache lock") ||
 		!strings.Contains(logs.String(), key) {
@@ -366,9 +369,163 @@ func TestNothingLeftToTakeSaysWhatIsGoing(t *testing.T) {
 	}
 
 	var logs bytes.Buffer
-	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.NewTextHandler(&logs, nil)))
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, nil, slog.New(slog.NewTextHandler(&logs, nil)))
 
 	if !strings.Contains(logs.String(), "in use or going") || !strings.Contains(logs.String(), "going=3221225472") {
 		t.Fatalf("the pass said:\n%s\nwithout what is going", logs.String())
 	}
 }
+
+// closedPlane is a plane answering which of each repository's pull requests closed, by
+// owner/repository, recording what it was asked.
+type closedPlane struct {
+	answers map[string]nodeapi.ClosedPullRequestsResponse
+	errs    map[string]error
+	asked   []string
+}
+
+func (p *closedPlane) ClosedPullRequests(_ context.Context, owner, repository string,
+) (nodeapi.ClosedPullRequestsResponse, error) {
+	p.asked = append(p.asked, owner+"/"+repository)
+
+	if err := p.errs[owner+"/"+repository]; err != nil {
+		return nodeapi.ClosedPullRequestsResponse{}, err
+	}
+
+	return p.answers[owner+"/"+repository], nil
+}
+
+// prKeyOf is a ref-scoped sticky disk key of repository's pull request number.
+func prKeyOf(repository string, number int64) string {
+	return quotaNamespace + ".scoped/untrusted/" + repository + "/any/sticky-ref/" + node.PullRequestDigest(number) + "/npm"
+}
+
+// A CLOSED PULL REQUEST'S CACHES ARE RETIRED, WHATEVER ITS REPOSITORY'S QUOTA (#1733): each key its
+// merge ref published that was last used before GitHub was asked and not within the hour, and
+// none of an open pull request's, of one reopened and used since, of one with no pointer, or of
+// the default branch; a repository with no quota is retired too, its scope set to exactly that.
+func TestAClosedPullRequestsCachesAreRetired(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	// GITHUB ASKED TWO AND A HALF HOURS AGO, so a key used since is past the idle hour yet after it.
+	asOf := now.Add(-150 * time.Minute)
+	closedKey, goKey := prKeyOf("acme/api", 7), quotaNamespace+".scoped/untrusted/acme/api/any/go-ref/"+node.PullRequestDigest(7)
+	openKey := prKeyOf("acme/api", 8)
+	reopened := prKeyOf("acme/api", 9)
+	justUsed := prKeyOf("acme/api", 10)
+	going := prKeyOf("acme/api", 11)
+	defaultBranch := quotaNamespace + ".scoped/untrusted/acme/api/any/sticky/npm"
+
+	holder := &quotaHolder{report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+		{Key: closedKey, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)},
+		{Key: goKey, Current: "billet-cache/cache-g-2-x", LastUsed: now.Add(-4 * time.Hour)},
+		{Key: openKey, Current: "billet-cache/cache-g-3-x", LastUsed: now.Add(-3 * time.Hour)},
+		{Key: reopened, Current: "billet-cache/cache-g-4-x", LastUsed: now.Add(-2 * time.Hour)},
+		{Key: justUsed, Current: "billet-cache/cache-g-5-x", LastUsed: now.Add(-10 * time.Minute)},
+		{Key: going, LastUsed: now.Add(-3 * time.Hour)},
+		{Key: defaultBranch, Current: "billet-cache/cache-g-6-x", LastUsed: now.Add(-48 * time.Hour)},
+	}}}
+	plane := &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+		"acme/api": {Numbers: []int64{7, 9, 10, 11}, AsOf: asOf, Whole: true},
+	}}
+
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, plane, slog.New(slog.DiscardHandler))
+
+	var took []string
+	for _, m := range holder.marks {
+		took = append(took, m.Key)
+	}
+
+	slices.Sort(took)
+
+	want := []string{closedKey, goKey}
+	slices.Sort(want)
+
+	if !slices.Equal(took, want) {
+		t.Errorf("retired %q, want pull request 7's sticky disk and Go cache alone", took)
+	}
+
+	if len(holder.scopes) != 1 || !slices.Equal(holder.scopes[0], []string{quotaNamespace + ".scoped/untrusted/acme/api/"}) {
+		t.Errorf("set the marks of %v, want the repository's scope", holder.scopes)
+	}
+
+	if !slices.Equal(plane.asked, []string{"acme/api"}) {
+		t.Errorf("asked the plane about %v, want the repository once", plane.asked)
+	}
+
+	// GITHUB ASKED JUST NOW: a key used before it but within the hour is left for its grace.
+	recent := &quotaHolder{report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+		{Key: closedKey, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-10 * time.Minute)},
+	}}}
+	asked := &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+		"acme/api": {Numbers: []int64{7}, AsOf: now, Whole: true},
+	}}
+
+	holdRefQuotas(t.Context(), recent, quotaNamespace, now, asked, slog.New(slog.DiscardHandler))
+
+	if len(recent.marks) != 0 {
+		t.Errorf("retired %v, a key used within the hour", recent.marks)
+	}
+}
+
+// A REPOSITORY WHOSE CLOSED PULL REQUESTS COULD NOT BE TOLD KEEPS WHAT EARLIER PASSES MARKED
+// (#1733): its scope is left out of the marks a pass sets, unless its quota puts it there, and
+// nothing of it is retired; an older plane is never said to have failed.
+func TestARepositoryThatCouldNotBeToldKeepsItsMarks(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+
+	for name, err := range map[string]error{
+		"refused": errors.New("GitHub refused this deployment's App the repository's pull requests"),
+		"too old": nodeclient.ErrPlaneTooOld,
+	} {
+		holder := &quotaHolder{report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+			{Key: prKeyOf("acme/api", 7), Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)},
+		}}}
+		plane := &closedPlane{errs: map[string]error{"acme/api": err}}
+
+		var logs bytes.Buffer
+
+		holdRefQuotas(t.Context(), holder, quotaNamespace, now, plane, slog.New(slog.NewTextHandler(&logs, nil)))
+
+		if len(holder.marks) != 0 || len(holder.scopes) != 0 {
+			t.Errorf("%s: took %v and set the marks of %v, want neither", name, holder.marks, holder.scopes)
+		}
+
+		if said := strings.Contains(logs.String(), "could not tell"); said == (name == "too old") {
+			t.Errorf("%s: the pass said %q", name, logs.String())
+		}
+	}
+}
+
+// A RETIRED KEY IS COUNTED AGAINST NO QUOTA (#1733): a repository past its quota only because of
+// a closed pull request's caches loses nothing more.
+func TestARetiredKeyIsCountedAgainstNoQuota(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	closedKey, openKey := prKeyOf("acme/api", 7), prKeyOf("acme/api", 8)
+
+	holder := &quotaHolder{
+		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 10 << 30},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+			{Key: closedKey, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)},
+			{Key: openKey, Current: "billet-cache/cache-g-2-x", LastUsed: now.Add(-4 * time.Hour)},
+		}},
+		count: ceph.KeyByteCount{Bytes: map[string]int64{closedKey: 8 << 30, openKey: 8 << 30}},
+	}
+	plane := &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+		"acme/api": {Numbers: []int64{7}, AsOf: now, Whole: true},
+	}}
+
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, plane, slog.New(slog.DiscardHandler))
+
+	if len(holder.marks) != 1 || holder.marks[0].Key != closedKey {
+		t.Errorf("took %v, want the closed pull request's cache alone", holder.marks)
+	}
+}
+
+// THE NODE'S CLIENT IS WHAT ASKS: startNodeCache finds the asker on the client it is handed.
+var _ closedPullsAsker = (*nodeclient.Client)(nil)
