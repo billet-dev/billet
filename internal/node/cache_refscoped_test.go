@@ -525,3 +525,38 @@ func TestADefaultBranchTierReadsNoRef(t *testing.T) {
 			storage.publishedKeys)
 	}
 }
+
+// A PULL REQUEST'S REF KEYS ARE KNOWN BY ITS NUMBER (#1733): the key a real publication of its
+// sticky disk wrote, and its Go build cache's, each carry its merge ref's digest in its
+// repository's scope, which is what retires them once it closes; any other key carries none.
+func TestAPullRequestsRefKeysAreKnownByItsNumber(t *testing.T) {
+	t.Parallel()
+
+	storage := newRefStore(map[string]string{defaultKey: "g-main"})
+	service, _, instance := attachRefScoped(t, storage, pullAuthority(pr7Ref))
+	endSession(t, service, instance, pullAuthority(pr7Ref))
+
+	if len(storage.publishedKeys) != 1 {
+		t.Fatalf("published %v, want its sticky disk's key", storage.publishedKeys)
+	}
+
+	scope := RefQuotaScope("test-deployment", "untrusted", "acme", "api")
+
+	for _, key := range []string{storage.publishedKeys[0], goRefKeyOf(t, service, "", pr7Ref)} {
+		gotScope, digest, ok := CacheKeyPullRequest("test-deployment", key)
+		if !ok || gotScope != scope || digest != PullRequestDigest(7) {
+			t.Errorf("%s: scope %q, digest %q, %v; want %q and pull request 7's", key, gotScope, digest, ok, scope)
+		}
+	}
+
+	if PullRequestDigest(7) == PullRequestDigest(8) {
+		t.Error("two pull requests' digests are one")
+	}
+
+	for _, key := range []string{defaultKey, "test-deployment.scoped/untrusted/acme/api/amd64/sticky-ref/nothex/npm",
+		"other.scoped/untrusted/acme/api/amd64/sticky-ref/" + PullRequestDigest(7) + "/npm"} {
+		if _, _, ok := CacheKeyPullRequest("test-deployment", key); ok {
+			t.Errorf("%s was read as a pull request's key", key)
+		}
+	}
+}

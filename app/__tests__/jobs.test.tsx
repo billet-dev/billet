@@ -648,7 +648,7 @@ describe("a job's page", () => {
     expect(screen.queryByText("No report from its VM was recorded.")).toBeNull();
   });
 
-  it("reads a job again while GitHub's result is not recorded, and stops once it is", async () => {
+  it("reads a job again while GitHub's result or its usage report is not recorded, and stops once both are", async () => {
     jest.useFakeTimers();
     try {
       const cp = aControlPlane();
@@ -669,10 +669,24 @@ describe("a job's page", () => {
       expect(cp.asked.filter(one)).toHaveLength(3);
       await screen.findByText("succeeded");
 
+      // ITS NODE REPORTS ITS USAGE AS IT TEARS IT DOWN, after its result (#1765): read again,
+      // seldom, until the report is recorded.
+      await act(async () => {
+        jest.advanceTimersByTime(60_000);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(4);
+
+      const reported = { recorded_at: "2026-12-08T09:05:00Z" } as unknown as ReturnType<typeof aJobRecord>["usage"];
+      cp.stage(one, 200, aJobRecord({ result: "succeeded", conclusion: "done", usage: reported }));
+      await act(async () => {
+        jest.advanceTimersByTime(60_000);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(5);
+
       await act(async () => {
         jest.advanceTimersByTime(120_000);
       });
-      expect(cp.asked.filter(one)).toHaveLength(3);
+      expect(cp.asked.filter(one)).toHaveLength(5);
     } finally {
       jest.useRealTimers();
     }
