@@ -3,6 +3,7 @@ package guest
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -21,6 +22,8 @@ func wordPipe(t *testing.T, word string) *os.File {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	t.Cleanup(func() { _ = r.Close() })
 
 	if _, err := w.WriteString(word); err != nil {
 		t.Fatal(err)
@@ -41,7 +44,7 @@ func TestTheAgentsStartWordIsOneItWrites(t *testing.T) {
 	digest := strings.Repeat("ab", 32)
 
 	for _, ok := range []string{"session " + digest + "\n", "validate\n"} {
-		if err := readStartWord(wordPipe(t, ok)); err != nil {
+		if err := readStartWord(dupFD(t, wordPipe(t, ok))); err != nil {
 			t.Errorf("%q: %v", ok, err)
 		}
 	}
@@ -56,7 +59,7 @@ func TestTheAgentsStartWordIsOneItWrites(t *testing.T) {
 		"past its bound":           "validate\n" + strings.Repeat("x", maxStartWord),
 		"a secret-looking mistake": "session " + digest + " extra\n",
 	} {
-		err := readStartWord(wordPipe(t, word))
+		err := readStartWord(dupFD(t, wordPipe(t, word)))
 		if !errors.Is(err, errNoStartWord) {
 			t.Errorf("%s: %v, want errNoStartWord", why, err)
 
@@ -68,8 +71,21 @@ func TestTheAgentsStartWordIsOneItWrites(t *testing.T) {
 		}
 	}
 
-	if err := readStartWord(nil); !errors.Is(err, errNoStartWord) {
-		t.Errorf("no descriptor: %v, want errNoStartWord", err)
+	// A DESCRIPTOR THAT IS NO PIPE, a file holding the very word, is refused unread.
+	file := filepath.Join(t.TempDir(), "word")
+	if err := os.WriteFile(file, []byte("validate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = f.Close() })
+
+	if err := readStartWord(dupFD(t, f)); !errors.Is(err, errNoStartWord) || !strings.Contains(err.Error(), "no pipe") {
+		t.Errorf("a file for a pipe: %v, want errNoStartWord", err)
 	}
 }
 
@@ -169,7 +185,44 @@ func TestTheEngineServesOnlyOnHandedUnixListeners(t *testing.T) {
 	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
 
 	pipe := [4]uintptr{handOver(t, "unix"), dupFD(t, r), handOver(t, "unix"), handOver(t, "unix")}
-	if _, err := handedListeners(pipe); err == nil || !strings.Contains(err.Error(), "no listener") {
+	if _, err := handedListeners(pipe); err == nil || !strings.Contains(err.Error(), "no socket") {
 		t.Errorf("a pipe among them: %v", err)
+	}
+
+	// A UNIX SOCKET OF ANOTHER KIND, and one that does not listen.
+	gram, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "unixgram", filepath.Join(t.TempDir(), "g"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = gram.Close() })
+
+	gc, isUnix := gram.(*net.UnixConn)
+	if !isUnix {
+		t.Fatalf("a unixgram socket is a %T", gram)
+	}
+
+	gf, err := gc.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = gf.Close() })
+
+	if _, err := handedListeners([4]uintptr{dupFD(t, gf), handOver(t, "unix"), handOver(t, "unix"), handOver(t, "unix")}); err == nil ||
+		!strings.Contains(err.Error(), fmt.Sprintf("type %d", unix.SOCK_DGRAM)) {
+		t.Errorf("a datagram socket among them: %v", err)
+	}
+
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = unix.Close(pair[1]) })
+
+	if _, err := handedListeners([4]uintptr{handOver(t, "unix"), handOver(t, "unix"), handOver(t, "unix"), uintptr(pair[0])}); err == nil ||
+		!strings.Contains(err.Error(), "does not listen") {
+		t.Errorf("a socket that does not listen among them: %v", err)
 	}
 }

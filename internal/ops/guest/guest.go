@@ -581,7 +581,6 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	devtoolsPort := fs.Int("devtools-port", defaultMicroVMDevToolsPort, "with --microvm, Chrome's fixed DevTools port")
 	egressPort := fs.Int("egress-port", defaultMicroVMEgressPort, "with --microvm, the relay's port Chrome's proxy names")
 	egressSocket := fs.String("egress-socket", defaultMicroVMEgressSocket, "with --microvm, the agent's forwarder's socket")
-	browserUser := fs.String("browser-user", defaultBrowserUser, "with --microvm, the browser account's name")
 
 	if err := cli.Parse(fs, args[1:]); err != nil {
 		return err
@@ -591,27 +590,18 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("--chrome, --xvfb and --state each name something")
 	}
 
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-
 	if *microvm || *narrowed {
 		if !*microvm || *launches == "" {
 			return errors.New("--narrowed and --launches go with --microvm, which names --launches")
 		}
 
-		// THE NARROWED STAGE IS STARTED WITH THE FLAGS THIS ONE WAS, less its own marker.
-		again := make([]string, 0, len(args)-1)
-
-		for _, a := range args[1:] {
-			if a != "--narrowed" {
-				again = append(again, a)
-			}
-		}
-
 		return serveMicroVM(ctx, env, microvmServe{chrome: *chrome, xvfb: *xvfb, state: *state, browserDir: *browserDir,
 			launches: *launches, egressSocket: *egressSocket, devtoolsPort: *devtoolsPort, egressPort: *egressPort,
-			browserUser: *browserUser, narrowed: *narrowed, args: again})
+			narrowed: *narrowed})
 	}
+
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
 
 	return guestbrowser.Serve(ctx, guestbrowser.Config{
 		Chrome: *chrome,

@@ -20,7 +20,8 @@ type netIface struct {
 
 // proveNetwork proves a MicroVM's engine is in a network namespace of its own holding its
 // loopback alone, up, with 127.0.0.1 on it, as the agent makes it (ADR-057): Chrome's one way out
-// is then the relay. Could-not-tell refuses.
+// is then the relay. The MicroVM's own namespace, which reaches its egress connector, holds an
+// interface besides its loopback, so an engine left in it is refused. Could-not-tell refuses.
 func (e *Engine) proveNetwork() error {
 	ifaces, err := net.Interfaces()
 	if err != nil {

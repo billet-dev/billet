@@ -14,9 +14,7 @@ import (
 type microvmServe struct {
 	chrome, xvfb, state, browserDir, launches, egressSocket string
 	devtoolsPort, egressPort                                int
-	browserUser                                             string
 	narrowed                                                bool
-	args                                                    []string
 }
 
 func serveMicroVM(context.Context, cli.Env, microvmServe) error {

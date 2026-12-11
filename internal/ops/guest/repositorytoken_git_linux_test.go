@@ -41,6 +41,11 @@ import (
 const helperEnv = "BILLET_TEST_GUEST_REPOSITORY_TOKEN_HELPER"
 
 func TestMain(m *testing.M) {
+	// A STAND-IN FOR A MICROVM'S AGENT, which starts the engine as the agent will.
+	if os.Getenv(asAgentEnv) != "" {
+		os.Exit(runAgentStandIn())
+	}
+
 	// THIS BINARY IS `billet guest` WHEN IT IS RUN AS IT: a MicroVM's engine execs
 	// /proc/self/exe guest browser ..., which in a root test is this binary.
 	if len(os.Args) > 1 && os.Args[1] == "guest" {
