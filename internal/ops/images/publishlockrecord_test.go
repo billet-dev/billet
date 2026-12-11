@@ -16,6 +16,7 @@ import (
 
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
@@ -234,6 +235,8 @@ func TestAProcessHoldsItsPublishLockRecordsOnce(t *testing.T) {
 // mechanism, through cmdImagesPull. Not parallel: the recorder is the process's.
 func TestAPullSweepsADeadProcesssLockBeforeItImports(t *testing.T) {
 	f := newPullFixture(t)
+
+	usePullSeams(t, f.publisher, durablefile.Installer{}, currentRunner)
 
 	cfg, err := config.Load(f.cfgPath)
 	if err != nil {
