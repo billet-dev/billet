@@ -132,18 +132,14 @@ func narrowMicroVM(env cli.Env, o microvmServe) error {
 		return errors.New("billet guest browser serve: the browser account's ids are not numbers")
 	}
 
+	// NO DEATH SIGNAL IS ASKED AGAIN: the one NamespacedAttr's start set at the clone stands, since
+	// neither exec gains a privilege and the narrowing changes no id, which are what clear it. And
+	// the narrowing asks for a parent it can tell from PID 1, which the agent is as a MicroVM runs
+	// it, and whose end ends every process of its pid namespace, this one with it.
 	cred := guestmicrovm.Credential{
 		UID:    uint32(os.Getuid()),
 		GID:    uint32(os.Getgid()),
 		Switch: &guestmicrovm.Account{UID: uint32(uid), GID: uint32(gid)},
-	}
-
-	// A PARENT THAT IS PID 1 IS THE AGENT AS A MICROVM RUNS IT, whose end ends every process of
-	// its pid namespace, this one with it; a death signal needs a parent the narrowing can tell
-	// from PID 1, which an orphan's is too, so none is asked of it. Any other parent's death is
-	// signalled, as NamespacedAttr's start asked.
-	if ppid := os.Getppid(); ppid != 1 {
-		cred.ParentDeath, cred.Parent = syscall.SIGKILL, ppid
 	}
 
 	argv := append([]string{"/proc/self/exe", "guest", "browser", "serve"}, o.flags()...)

@@ -92,6 +92,9 @@ func runAgentStandIn() int {
 		handed = append(handed, os.NewFile(fd, "handed"))
 	}
 
+	// THE LEAF IS ITS OWN, never the engine's: the agent hands it nothing past descriptor 7.
+	unix.CloseOnExec(8)
+
 	cmd := exec.Command(a.Bin, a.Args...) //nolint:noctx // the stand-in lives exactly as long as the engine
 	cmd.Env = []string{}
 	cmd.ExtraFiles = handed
@@ -142,7 +145,8 @@ func openTree(t *testing.T, dir string) {
 	}
 }
 
-// testAccounts writes a passwd and a group naming billet-browser, beside the host's own.
+// testAccounts writes a passwd and a group naming billet-browser, ahead of the host's own, so it
+// is the one a lookup by that name finds on a host that has an account of the name too.
 func testAccounts(t *testing.T) (string, string) {
 	t.Helper()
 
@@ -156,7 +160,7 @@ func testAccounts(t *testing.T) (string, string) {
 		}
 
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, append(base, line...), 0o644); err != nil {
+		if err := os.WriteFile(path, append([]byte(line), base...), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -216,9 +220,14 @@ func startMicroVMEngine(t *testing.T, word, forwarder string, extra ...string) *
 			_ = os.Remove(filepath.Join(subtree, guestcgroup.Launches, l.Name()))
 		}
 
-		for range 50 {
-			if err := os.Remove(filepath.Join(subtree, guestcgroup.EngineLeaf)); err == nil || errors.Is(err, os.ErrNotExist) {
+		for i := range 50 {
+			err := os.Remove(filepath.Join(subtree, guestcgroup.EngineLeaf))
+			if err == nil || errors.Is(err, os.ErrNotExist) {
 				break
+			}
+
+			if i == 49 {
+				t.Logf("the engine's leaf %s could not be removed: %v", subtree, err)
 			}
 
 			time.Sleep(100 * time.Millisecond)
@@ -599,6 +608,9 @@ func TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut(t *te
 	})
 }
 
+// (Run where a filter of the host's own is inherited, a container's default profile, every start
+// here is refused for its second filter, failing closed.)
+//
 // AN ENGINE THE AGENT DID NOT START AS IT STARTS ONE SERVES NOTHING: one with no start word, or
 // another word (one the agent started before it proved anything, at /ready, has none to read),
 // and a narrowed stage started without its first stage's narrowing, whatever its flag says.
