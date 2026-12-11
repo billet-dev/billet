@@ -175,12 +175,28 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		guestCaches = false
 	}
 
+	// A RUNNER GOLDEN ONLY TO A FIRECRACKER HOST THAT KNOWS THE FIELD (#939): an older node would
+	// ignore it and boot cold, which is what naming none asks of it anyway. A read that failed boots the
+	// runner cold rather than failing a launch a cold boot serves.
+	var golden *nodeapi.RunnerGolden
+	if r.plane.runnerGolden != nil && tier.Forks() && selectedProvider == config.ProviderFirecracker &&
+		wire >= nodeapi.VersionRunnerGolden {
+		golden, err = r.plane.runnerGolden(ctx, tier, n.name, lease.RequestedVCPU, lease.RequestedMemory)
+		if err != nil {
+			r.plane.log.Warn("could not read which runner golden a launch restores, so its runner boots cold",
+				"tier", tier.Label, "node", n.name, "lease", lease.ID, "error", err)
+
+			golden = nil
+		}
+	}
+
 	pend := &pending{
 		cmd: nodeapi.Command{
-			ID:    id,
-			Kind:  nodeapi.CommandLaunch,
-			Lease: lease,
-			Tier:  spec,
+			ID:     id,
+			Kind:   nodeapi.CommandLaunch,
+			Lease:  lease,
+			Tier:   spec,
+			Golden: golden,
 			Job: &nodeapi.Job{
 				RequestID:   job.RequestID,
 				RunID:       job.RunID,
@@ -236,11 +252,15 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		return err
 	}
 
+	r.reportStale(golden, res.Start)
+
 	if res.OK {
 		// The node binds this lease before it reports a successful launch. Carry
 		// that authoritative destination back into the listener's lease so a
 		// completion persisted before any later ledger read still names its holder.
 		lease.Node = n.name
+
+		r.logStart(tier.Label, n.name, lease.ID, golden, res.Start)
 
 		return nil
 	}
@@ -258,6 +278,33 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	}
 
 	return fmt.Errorf("node %s could not launch lease %s: %s", n.name, lease.ID, res.Error)
+}
+
+// logStart says how a launch of a tier that starts from a snapshot started its runner (#939): restored,
+// or cold and why, as its node reported; a node that reported nothing is said as such.
+func (r *Runner) logStart(tier, node, lease string, golden *nodeapi.RunnerGolden, start *nodeapi.StartReport) {
+	switch {
+	case golden == nil:
+		return
+	case start == nil:
+		r.plane.log.Info("a runner's launch named its golden and its node did not say how it started",
+			"tier", tier, "node", node, "lease", lease, "golden", golden.ID)
+	case start.Restored:
+		r.plane.log.Info("a runner was restored from its tier's golden", "tier", tier, "node", node,
+			"lease", lease, "golden", golden.ID)
+	default:
+		r.plane.log.Warn("a runner its launch named a golden for booted cold", "tier", tier, "node", node,
+			"lease", lease, "golden", golden.ID, "why", start.Cold)
+	}
+}
+
+// reportStale tells the plane's reporter that the golden a launch named was refused stale by its node
+// (#939), whatever became of the launch's cold boot after it: the golden the plane named, never one the
+// node said.
+func (r *Runner) reportStale(golden *nodeapi.RunnerGolden, start *nodeapi.StartReport) {
+	if golden != nil && start != nil && start.Cold == nodeapi.StartColdGoldenStale && r.plane.runnerGoldenStale != nil {
+		r.plane.runnerGoldenStale(golden.ID)
+	}
 }
 
 // WithdrawLaunch takes back the launch of leaseID if no node has taken it yet; that

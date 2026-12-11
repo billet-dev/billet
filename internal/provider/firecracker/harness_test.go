@@ -431,8 +431,10 @@ type fakeDisk struct {
 	// with — the two halves of a tier naming `@verified`.
 	resolved         string
 	resolvedContract string
-	resolveErr       error
-	cloneErr         error
+	// resolvedImages are the references ResolveGeneration was asked, in order.
+	resolvedImages []string
+	resolveErr     error
+	cloneErr       error
 
 	// kernel is what a generation records as its paired kernel, and kernelErr is
 	// what the lookup refuses with. An empty kernel means the generation records
@@ -986,6 +988,7 @@ func (d *fakeDisk) ResolveGeneration(_ context.Context, image, contract string) 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.resolvedContract = contract
+	d.resolvedImages = append(d.resolvedImages, image)
 
 	if d.resolveErr != nil {
 		return "", d.resolveErr

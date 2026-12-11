@@ -183,6 +183,13 @@ type Plane struct {
 	// sshAttach is where a triggering user reaches a job's VM over SSH, which a launch
 	// on a tier that lets them carries to the job's log; nil with no gateway.
 	sshAttach *nodeapi.SSHAttachSpec
+
+	// runnerGolden is the runner golden a launch of a tier that starts from a snapshot names (#939),
+	// none booting its runner cold.
+	runnerGolden func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
+		*nodeapi.RunnerGolden, error)
+	// runnerGoldenStale is told the golden a launch named that its node refused as stale (#939).
+	runnerGoldenStale func(golden string)
 	// homes is the deployment's credential homes backend (WithHomes), "" for none.
 	homes string
 	// requireOwnAddress holds a workspace's start, a browser session's and a golden build's to a
@@ -1055,6 +1062,21 @@ func WithImageAcceptance(accepted []config.ImageComponent) Option {
 			p.imagesAccept = append(p.imagesAccept, string(c))
 		}
 	}
+}
+
+// WithRunnerGoldens gives the plane what a launch of a tier that starts from a snapshot names as
+// its runner's golden on a host (#939, workspacectl.RunnerGoldenFor); without it every runner boots
+// cold.
+func WithRunnerGoldens(golden func(ctx context.Context, t config.Tier, node string, vcpu int,
+	memory config.ByteSize) (*nodeapi.RunnerGolden, error),
+) Option {
+	return func(p *Plane) { p.runnerGolden = golden }
+}
+
+// WithStaleRunnerGoldens gives the plane where it says a launch's named runner golden was refused stale
+// by its node (#939, workspacectl.StaleRunnerGoldens), so the tier's golden is built again.
+func WithStaleRunnerGoldens(report func(golden string)) Option {
+	return func(p *Plane) { p.runnerGoldenStale = report }
 }
 
 // WithMacOSLimits gives the plane the limit it places each node's macOS guests against,

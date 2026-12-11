@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -45,6 +47,68 @@ type RunnerGoldens struct {
 	asked     map[string]string
 	failures  map[string]int
 	waitUntil map[string]time.Time
+
+	// stale is what nodes reported of the goldens their launches named, and staleUntil when a tier's
+	// stale golden may next be replaced: hosts on different generations each call another golden
+	// stale, so a rebuild on their word is bounded, and a restart forgets it, which asks again at most
+	// once.
+	stale      *StaleRunnerGoldens
+	staleUntil map[string]time.Time
+}
+
+// StaleRunnerGoldens is the runner goldens a launch named that their node reported stale (#939): the
+// plane writes the golden it named, never what a node said it was, and the runner-goldens loop reads
+// and forgets them. Kept in memory: a report lost to a restart is made again by the next launch.
+type StaleRunnerGoldens struct {
+	mu  sync.Mutex
+	ids map[string]bool
+}
+
+// NewStaleRunnerGoldens is an empty set of reports.
+func NewStaleRunnerGoldens() *StaleRunnerGoldens {
+	return &StaleRunnerGoldens{ids: map[string]bool{}}
+}
+
+// Report records that a launch's node refused golden as stale.
+func (s *StaleRunnerGoldens) Report(golden string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ids[golden] = true
+}
+
+// Reported says whether golden was reported stale and is still published.
+func (s *StaleRunnerGoldens) Reported(golden string) bool {
+	if s == nil {
+		return false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.ids[golden]
+}
+
+// keep forgets every report but those of published, so the set holds no more than the goldens
+// published.
+func (s *StaleRunnerGoldens) keep(published []workspace.Golden) {
+	if s == nil {
+		return
+	}
+
+	live := make(map[string]bool, len(published))
+	for i := range published {
+		live[published[i].ID] = true
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for id := range s.ids {
+		if !live[id] {
+			delete(s.ids, id)
+		}
+	}
 }
 
 // RunnerGoldenOption configures RunnerGoldens.
@@ -53,6 +117,13 @@ type RunnerGoldenOption func(*RunnerGoldens)
 // WithRunnerGoldenClock sets the clock a wait is read on.
 func WithRunnerGoldenClock(now func() time.Time) RunnerGoldenOption {
 	return func(r *RunnerGoldens) { r.now = now }
+}
+
+// WithStaleRunnerGoldens gives the loop what nodes reported stale: a tier's current golden among them is
+// built again, at most once every runnerStaleEvery, and after a replacement that failed only once its
+// wait has passed too.
+func WithStaleRunnerGoldens(s *StaleRunnerGoldens) RunnerGoldenOption {
+	return func(r *RunnerGoldens) { r.stale = s }
 }
 
 // WithRunnerGoldenInterval sets how often the loop passes.
@@ -67,6 +138,10 @@ const (
 	runnerGoldenTick = time.Minute
 	runnerRetryAfter = 30 * time.Minute
 	runnerRetryMost  = 8 * time.Hour
+
+	// runnerStaleEvery is the least time between two builds a tier's stale goldens ask: a guest image
+	// is published about weekly, and hosts on different generations would otherwise rebuild for good.
+	runnerStaleEvery = 6 * time.Hour
 )
 
 // NewRunnerGoldens is the loop over the ledger a for tiers, keeping a golden for each that starts
@@ -88,7 +163,8 @@ func NewRunnerGoldens(a *alloc.Allocator, tiers []config.Tier, copier GoldenCopi
 	}
 
 	r := &RunnerGoldens{alloc: a, tiers: forking, copier: copier, log: log, now: time.Now, every: runnerGoldenTick,
-		asked: map[string]string{}, failures: map[string]int{}, waitUntil: map[string]time.Time{}}
+		asked: map[string]string{}, failures: map[string]int{}, waitUntil: map[string]time.Time{},
+		staleUntil: map[string]time.Time{}}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -152,6 +228,8 @@ func (r *RunnerGoldens) Pass(ctx context.Context) error {
 		view.stores[n.Name] = n.Store
 	}
 
+	r.stale.keep(view.published)
+
 	errs := r.retireOrphans(ctx, view.published)
 
 	for i := range r.tiers {
@@ -197,12 +275,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 	scope := workspace.RunnerScope(t.Label)
 	image := t.ImageFor(config.ProviderFirecracker)
 
-	// THE TIER'S OWN: its image and its shape as the configuration says now. A golden of another is
-	// never restored for it, and is retired once one of the tier's is published.
-	own := func(g *workspace.Golden) bool {
-		return g.Kind == workspace.GoldenRunner && g.Scope == scope && g.Image == image && g.VCPU == t.VCPU &&
-			g.Memory == t.Memory
-	}
+	own := func(g *workspace.Golden) bool { return runnerGoldenOf(t, g) }
 
 	// THE NEWEST PUBLISHED OF ITS OWN, published goldens read oldest first.
 	var current *workspace.Golden
@@ -249,7 +322,12 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 		r.copy(ctx, t, current, view.stores)
 	}
 
-	if current != nil || pending || r.now().Before(r.waitUntil[t.Label]) {
+	// A CURRENT GOLDEN A NODE REPORTED STALE IS REPLACED, no oftener than runnerStaleEvery a tier, and
+	// after a replacement that failed only once the failure's wait has passed; it is restored meanwhile
+	// where it is not stale, and retired once its successor is published.
+	stale := current != nil && r.stale.Reported(current.ID) && !r.now().Before(r.staleUntil[t.Label])
+
+	if (current != nil && !stale) || pending || r.now().Before(r.waitUntil[t.Label]) {
 		return errors.Join(errs...)
 	}
 
@@ -262,7 +340,12 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 	case err == nil:
 		r.asked[t.Label] = g.ID
 
-		r.log.Info("asked a tier's runner golden's build", "tier", t.Label, "golden", g.ID, "node", g.Node)
+		if stale {
+			r.staleUntil[t.Label] = r.now().Add(runnerStaleEvery)
+		}
+
+		r.log.Info("asked a tier's runner golden's build", "tier", t.Label, "golden", g.ID, "node", g.Node,
+			"replacing_stale", stale)
 	case errors.Is(err, alloc.ErrNoCapacity), errors.Is(err, alloc.ErrAdmissionSealed):
 		// NO ROOM, OR A DEPLOYMENT SEALED FOR A DRAIN: asked again after the wait, which no failure grows.
 		r.waitUntil[t.Label] = r.now().Add(runnerRetryAfter)
@@ -346,5 +429,75 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 			r.log.Warn("a tier's runner golden could not be put on a host it runs on, whose runners start cold "+
 				"there meanwhile", "tier", t.Label, "golden", g.ID, "node", node, "error", err)
 		}
+	}
+}
+
+// runnerGoldenOf says whether g is t's own runner golden: its image and its shape as the configuration
+// says now. A golden of another is never restored for it, and is retired once one of the tier's is
+// published.
+func runnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
+	return g.Kind == workspace.GoldenRunner && g.Scope == workspace.RunnerScope(t.Label) &&
+		g.Image == t.ImageFor(config.ProviderFirecracker) && g.VCPU == t.VCPU && g.Memory == t.Memory
+}
+
+// RunnerGoldenFor is what a launch of a tier's runner on a host names as its golden (#939): the newest
+// published runner golden of the tier's own, of the shape the launch's lease escrowed (the shape its
+// node starts, which a tier edited since may not be), where the ledger records the host holding a
+// present copy of it and, under its current registration, a fingerprint for it that is the golden's,
+// as a workspace is placed (#508). None, for a tier that starts cold, or where the host holds no copy
+// or its fingerprint is unknown or another, boots the runner cold; a read that failed is returned, and
+// its launch boots cold too, since a cold start is always safe.
+func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier, node string, vcpu int,
+	memory config.ByteSize) (*nodeapi.RunnerGolden, error) {
+	return func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
+		*nodeapi.RunnerGolden, error,
+	) {
+		if !t.Forks() {
+			return nil, nil
+		}
+
+		// THE LEASE'S SHAPE, which the node restores the golden at and the golden must have been
+		// captured at.
+		t.VCPU, t.Memory = vcpu, memory
+
+		published, err := a.PublishedGoldens(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		// THE NEWEST OF ITS OWN, published goldens read oldest first; only it, since the loop retires
+		// those it replaced and a host's copy of one of them may be going.
+		var current *workspace.Golden
+
+		for i := range published {
+			if runnerGoldenOf(&t, &published[i]) {
+				current = &published[i]
+			}
+		}
+
+		if current == nil {
+			return nil, nil
+		}
+
+		copies, err := a.GoldenCopies(ctx, current.ID)
+		if err != nil {
+			return nil, err
+		}
+
+		if copies[node] != workspace.CopyPresent {
+			return nil, nil
+		}
+
+		fingerprints, err := a.NodeFingerprints(ctx, current.FingerprintKey())
+		if err != nil {
+			return nil, err
+		}
+
+		if f, ok := fingerprints[node]; !ok || f != current.Evidence.Fingerprint {
+			return nil, nil
+		}
+
+		return &nodeapi.RunnerGolden{ID: current.ID, Snapshot: current.Snapshot, Evidence: *goldenEvidence(*current)},
+			nil
 	}
 }

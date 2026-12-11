@@ -57,6 +57,18 @@ func TestPermissionMismatches(t *testing.T) {
 				"metadata": "read", "organization_self_hosted_runners": "write", "actions": "read",
 			},
 		},
+		// PULL_REQUESTS: READ IS ACCEPTED, NEVER REQUIRED (#1733); write is refused.
+		"pull_requests: read, which retires a closed pull request's caches": {
+			granted: map[string]string{
+				"metadata": "read", "organization_self_hosted_runners": "write", "pull_requests": "read",
+			},
+		},
+		"pull_requests: write was added": {
+			granted: map[string]string{
+				"metadata": "read", "organization_self_hosted_runners": "write", "pull_requests": "write",
+			},
+			want: []string{"pull_requests: granted write, but billet never requested it"},
+		},
 		"actions: write was added": {
 			granted: map[string]string{
 				"metadata": "read", "organization_self_hosted_runners": "write", "actions": "write",
@@ -118,5 +130,51 @@ func TestErrNotInstalledIsDistinguishable(t *testing.T) {
 
 	if !errors.Is(ErrNotInstalled, ErrNotInstalled) {
 		t.Error("ErrNotInstalled must match itself")
+	}
+}
+
+// AN INSTALLATION READS PULL REQUESTS ONLY AT READ (#1733): write is refused by
+// PermissionMismatches, and absent is retirement off.
+func TestAnInstallationReadsPullRequestsOnlyAtRead(t *testing.T) {
+	for granted, want := range map[string]bool{"read": true, "write": false, "": false} {
+		inst := &Installation{Permissions: map[string]string{"metadata": "read"}}
+		if granted != "" {
+			inst.Permissions["pull_requests"] = granted
+		}
+
+		if got := inst.ReadsPullRequests(); got != want {
+			t.Errorf("ReadsPullRequests with pull_requests %q = %v, want %v", granted, got, want)
+		}
+	}
+}
+
+// A WORKSPACES APP MAY HOLD MEMBERS AT READ, NEVER MORE: read is accepted and never
+// required, write is refused, and anything else it holds still is.
+func TestAWorkspacesAppMayHoldMembersAtRead(t *testing.T) {
+	base := map[string]string{"metadata": "read", "contents": "write", "pull_requests": "write"}
+
+	for granted, want := range map[string][]string{
+		"":      nil,
+		"read":  nil,
+		"write": {"members: granted write, but a workspaces App never needs it"},
+	} {
+		perms := map[string]string{}
+		for k, v := range base {
+			perms[k] = v
+		}
+
+		if granted != "" {
+			perms["members"] = granted
+		}
+
+		got := (&Installation{Permissions: perms}).WorkspacesPermissionMismatches()
+		if len(got) != len(want) || len(want) > 0 && got[0] != want[0] {
+			t.Errorf("a workspaces App holding members %q: %v, want %v", granted, got, want)
+		}
+	}
+
+	perms := map[string]string{"metadata": "read", "contents": "write", "pull_requests": "write", "issues": "read"}
+	if got := (&Installation{Permissions: perms}).WorkspacesPermissionMismatches(); len(got) != 1 {
+		t.Errorf("a workspaces App holding issues: %v, want it refused", got)
 	}
 }

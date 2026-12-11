@@ -1739,12 +1739,29 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 			continue
 		}
 
+		// A RUNNER GOLDEN'S HOSTS ARE THOSE HOLDING ITS COPY (#939), which the runner-goldens loop puts
+		// only on its tier's hosts, whether or not they run workspaces.
+		var copies map[string]workspace.CopyState
+
+		if g.Kind == workspace.GoldenRunner {
+			if copies, err = c.alloc.GoldenCopies(ctx, g.ID); err != nil {
+				errs = append(errs, err)
+
+				continue
+			}
+		}
+
 		for _, n := range nodes {
 			// THE HOSTS THAT MAY RESTORE IT: a browser golden's run sessions, which a host
-			// may without running workspaces (#1022), and a repository's run workspaces.
+			// may without running workspaces (#1022), a runner golden's hold its copy, and a
+			// repository's run workspaces.
 			restores := n.Runs
-			if g.Kind == workspace.GoldenBrowser {
+
+			switch g.Kind {
+			case workspace.GoldenBrowser:
 				restores = n.Browsers && n.Wire >= nodeapi.VersionBrowserSessions
+			case workspace.GoldenRunner:
+				restores = copies[n.Name] == workspace.CopyPresent
 			}
 
 			if !restores || n.Store != g.StoreID || n.Provider != g.Provider || n.Wire < nodeapi.VersionWorkspaces {

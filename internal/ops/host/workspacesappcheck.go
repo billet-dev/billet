@@ -66,8 +66,13 @@ func checkWorkspacesApp(ctx context.Context, env cli.Env, cfg *config.Config, ta
 		return fmt.Errorf("target %s's workspaces App: %w", target.Name, err)
 	}
 
+	members := ""
+	if inst.Permissions["members"] == "read" {
+		members = ", and members read, which it may hold"
+	}
+
 	fmt.Fprintf(env.Stdout, "workspaces  verified: installation %d on %s, exactly contents and pull requests "+
-		"write with metadata read\n", inst.ID, target.Path())
+		"write with metadata read%s\n", inst.ID, target.Path(), members)
 
 	return nil
 }
