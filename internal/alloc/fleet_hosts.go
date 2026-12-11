@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // FleetHost is one host the fleet still expects to answer, as its deployment's admins see it

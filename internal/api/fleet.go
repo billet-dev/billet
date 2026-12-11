@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/junioryono/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // fleetPerMinute is how many times one person reads the fleet a minute; a page that shows it

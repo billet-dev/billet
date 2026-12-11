@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/junioryono/billet/internal/alloc"
-	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // fleetOption is the API's fleet where server.edge.fleet names its viewers, and none elsewhere,

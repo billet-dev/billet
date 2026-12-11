@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // THE FLEET IS EVERY HOST STILL EXPECTED TO ANSWER, WITH WHAT IS CHARGED TO IT (#519 phase 5):
