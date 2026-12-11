@@ -11,10 +11,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/provider"
-	"time"
 )
 
 // publish writes a snapshot as billet publishes one, and returns its directory.
@@ -766,7 +766,16 @@ func TestARestoreSaysHowLongEachPhaseTook(t *testing.T) {
 	}
 
 	// EACH PHASE IN ITS OWN SPAN: the proof's hold counts in the barrier alone, the release's in the release.
-	phase := func(name string) float64 { v, _ := said[0][name].(float64); return v }
+	phase := func(name string) float64 {
+		t.Helper()
+
+		v, ok := said[0][name].(float64)
+		if !ok {
+			t.Fatalf("the line says %s = %v, want a duration", name, said[0][name])
+		}
+
+		return v
+	}
 
 	if phase("barrier_ms") < float64(proving.Milliseconds()) || phase("release_ms") < float64(releasing.Milliseconds()) ||
 		phase("load_ms") >= float64(proving.Milliseconds()) || phase("prepare_ms") >= float64(releasing.Milliseconds()) {
