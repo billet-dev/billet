@@ -32,9 +32,11 @@ func launchedCommand(t *testing.T, tier config.Tier, provider config.ProviderKin
 		t.Fatalf("register at wire %d: %v", version, err)
 	}
 
+	// THE LEASE'S ESCROWED SHAPE, OTHER THAN ITS CHARGED SHAPE AND THE TIER'S, so a reader asked at either
+	// of those is told apart.
 	lease := testLease()
 	lease.Providers = []config.ProviderKind{provider}
-	lease.RequestedVCPU, lease.RequestedMemory = 2, 8*config.GiB
+	lease.RequestedVCPU, lease.RequestedMemory = 4, 12*config.GiB
 
 	launchCtx, cancel := context.WithCancel(t.Context())
 	launched := make(chan error, 1)
@@ -99,7 +101,7 @@ func TestALaunchNamesItsRunnerGoldenOnlyToAHostThatKnowsTheField(t *testing.T) {
 		t.Fatalf("a Firecracker host at wire 114 was named %+v, want golden-1", cmd.Golden)
 	}
 
-	if len(got) != 1 || got[0] != (asked{"billet-2vcpu", "n1", 2, 8 * config.GiB}) {
+	if len(got) != 1 || got[0] != (asked{"billet-2vcpu", "n1", 4, 12 * config.GiB}) {
 		t.Fatalf("the reader was asked %+v, want the tier billet-2vcpu on n1 at the lease's shape", got)
 	}
 

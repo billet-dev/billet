@@ -668,8 +668,10 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 		t.Fatalf("its builder was named %+v, want golden %s with its snapshot and evidence", g, small[0].ID)
 	}
 
+	fingerprint(runnerPeer, netFingerprint)
+
 	if g := named(tier, runnerPeer); g != nil {
-		t.Fatalf("a host with no copy was named %+v", g)
+		t.Fatalf("a host of the golden's fingerprint with no copy was named %+v", g)
 	}
 
 	if err := h.a.MarkGoldenCopy(t.Context(), small[0].ID, runnerPeer, workspace.CopyPresent); err != nil {
@@ -704,7 +706,11 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 	// THE LEASE'S SHAPE DECIDES, never the tier's as edited since: a lease escrowed at another shape is
 	// named none, and one escrowed at the golden's is named it whatever the tier says now.
 	if g, err := golden(t.Context(), tier, netHost, 4, tier.Memory); err != nil || g != nil {
-		t.Fatalf("a lease of another shape was named %+v (%v)", g, err)
+		t.Fatalf("a lease of another vCPU count was named %+v (%v)", g, err)
+	}
+
+	if g, err := golden(t.Context(), tier, netHost, tier.VCPU, 2*tier.Memory); err != nil || g != nil {
+		t.Fatalf("a lease of another memory was named %+v (%v)", g, err)
 	}
 
 	edited := tier
@@ -713,6 +719,34 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 	if g, err := golden(t.Context(), edited, netHost, 2, tier.Memory); err != nil || g == nil ||
 		g.ID != small[0].ID {
 		t.Fatalf("a lease escrowed at the golden's shape, of a tier edited since, was named %+v (%v)", g, err)
+	}
+
+	// THE NEWEST OF TWO PUBLISHED IS NAMED, as it is between a stale golden's successor's publication and
+	// the pass that retires the one it replaced.
+	h.advance(time.Minute)
+
+	newer, _, err := h.a.RequestGoldenBuild(t.Context(), alloc.GoldenBuildRequest{
+		Kind: workspace.GoldenRunner, Tier: tier.Label, Image: tier.Image, VCPU: tier.VCPU, Memory: tier.Memory,
+		RequestedBy: "test",
+	})
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild: %v", err)
+	}
+
+	h.publish(t, newer.ID)
+
+	newest, err := h.a.Golden(t.Context(), newer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.RecordNodeFingerprint(t.Context(), netHost, h.epochs[netHost], newest.FingerprintKey(),
+		netFingerprint); err != nil {
+		t.Fatal(err)
+	}
+
+	if g := named(tier, netHost); g == nil || g.ID != newer.ID {
+		t.Fatalf("with two published, %+v was named, want the newer %s", g, newer.ID)
 	}
 }
 
@@ -865,6 +899,10 @@ func TestAStaleRunnerGoldenIsBuiltAgainOnceAndNoOftenerThanItsBound(t *testing.T
 		t.Fatalf("a report of a retired golden asked a build: %+v", got)
 	}
 
+	if h.stale.Reported(first[0].ID) {
+		t.Fatal("the set still holds a report of a golden no longer published")
+	}
+
 	// ITS SUCCESSOR REPORTED STALE TOO WAITS OUT THE TIER'S BOUND.
 	h.stale.Report(second[0].ID)
 	h.advance(runnerStaleEvery - 2*time.Minute)
@@ -877,7 +915,26 @@ func TestAStaleRunnerGoldenIsBuiltAgainOnceAndNoOftenerThanItsBound(t *testing.T
 	h.advance(2 * time.Minute)
 	h.pass(t)
 
+	third := building(t)
+	if len(third) != 1 {
+		t.Fatalf("a tier's second stale golden, past its bound, was answered by %d builds, want one", len(third))
+	}
+
+	// A REPLACEMENT THAT FAILED IS ASKED AGAIN, the golden still current and still reported stale, only
+	// once both the failure's wait and the tier's bound have passed.
+	h.fail(t, third[0].ID)
+	h.pass(t)
+	h.advance(runnerRetryAfter + time.Minute)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a failed replacement was asked again within the tier's bound: %+v", got)
+	}
+
+	h.advance(runnerStaleEvery)
+	h.pass(t)
+
 	if got := building(t); len(got) != 1 {
-		t.Fatalf("a tier's second stale golden, past its bound, was answered by %d builds, want one", len(got))
+		t.Fatalf("a failed replacement, past its waits, was answered by %d builds, want one", len(got))
 	}
 }

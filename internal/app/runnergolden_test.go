@@ -16,7 +16,8 @@ import (
 
 // THE CONTROLLER'S PLANE NAMES A TIER'S RUNNER GOLDEN IN A LAUNCH (#939), assembled the way the CLI
 // assembles it: a published runner golden of the tier, on a Firecracker host at the wire that carries it
-// and holding its copy under a fingerprint that is the golden's, is the one the host's launch names.
+// and holding its copy under a fingerprint that is the golden's, is the one the host's launch names; and its
+// node's report that it was stale reaches the set the controller gives its runner-goldens loop.
 func TestTheControllersPlaneNamesATiersRunnerGolden(t *testing.T) {
 	t.Parallel()
 
@@ -141,19 +142,11 @@ func TestTheControllersPlaneNamesATiersRunnerGolden(t *testing.T) {
 		Providers: []config.ProviderKind{config.ProviderFirecracker}, Epoch: 1, RequestID: 7}
 
 	launchCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+
 	launched := make(chan error, 1)
 
 	go func() { launched <- plane.NewRunner().Launch(launchCtx, lease, dispatch.Job{RequestID: 7}) }()
-
-	defer func() {
-		cancel()
-
-		select {
-		case <-launched:
-		case <-time.After(10 * time.Second):
-			t.Error("the launch did not end once cancelled")
-		}
-	}()
 
 	cmd, took, err := plane.Poll(ctx, node, incarnation)
 	if err != nil || !took || cmd.Kind != nodeapi.CommandLaunch {
@@ -163,5 +156,24 @@ func TestTheControllersPlaneNamesATiersRunnerGolden(t *testing.T) {
 	if cmd.Golden == nil || cmd.Golden.ID != g.ID || cmd.Golden.Snapshot != published.Snapshot ||
 		cmd.Golden.Evidence.Fingerprint != fingerprint {
 		t.Fatalf("the launch named %+v, want golden %s", cmd.Golden, g.ID)
+	}
+
+	// ITS NODE'S REPORT THAT IT WAS STALE REACHES THE SET THE CONTROLLER KEEPS FOR ITS RUNNER-GOLDENS LOOP.
+	if err := plane.Result(node, incarnation, nodeapi.CommandResult{ID: cmd.ID, OK: true,
+		Start: &nodeapi.StartReport{Golden: g.ID, Cold: nodeapi.StartColdGoldenStale}}); err != nil {
+		t.Fatalf("Result: %v", err)
+	}
+
+	select {
+	case err := <-launched:
+		if err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the launch did not end once answered")
+	}
+
+	if !cp.staleRunnerGoldens.Reported(g.ID) {
+		t.Fatalf("the controller's set holds no stale report of golden %s", g.ID)
 	}
 }

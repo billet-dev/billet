@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/dispatch"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
+	"strings"
 )
 
 // restoringProvider is a fake whose runners may be restored from a golden: what each restore asked,
@@ -107,25 +109,28 @@ func TestARunnerWhoseForkWasNeverReleasedBootsCold(t *testing.T) {
 // ANY OTHER FAILURE OF A RESTORE IS THE LAUNCH'S FAILURE, never a cold boot: a fork that may have been
 // released may hold the registration.
 func TestARestoreThatFailedOtherwiseBootsNothingCold(t *testing.T) {
+	unanswered := errors.New("the release was asked and not answered")
 	p := &restoringProvider{
 		fakeProvider: &fakeProvider{kind: config.ProviderDocker},
-		restoreErr:   errors.New("the release was asked and not answered"),
+		restoreErr:   unanswered,
 	}
 	a, host := newAllocatorWithHost(t)
 	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
 
 	report, err := r.LaunchFrom(t.Context(), assignedLease(t, a), dockerSpec(), Job{RequestID: 11, Event: "push"},
 		testRunnerGolden())
-	if err == nil {
-		t.Fatal("LaunchFrom answered nil for a restore that failed")
+	// HELD IN CUSTODY, as any launch that may have started something is, saying the restore's failure.
+	if !errors.Is(err, dispatch.ErrCustody) || !strings.Contains(err.Error(), unanswered.Error()) {
+		t.Fatalf("LaunchFrom = %v, want custody saying the restore's own failure", err)
 	}
 
-	if len(p.launched) != 0 {
-		t.Fatalf("booted %d runners cold after a restore that may have released its fork", len(p.launched))
+	if len(p.restored) != 1 || len(p.launched) != 0 {
+		t.Fatalf("restored %d and booted %d cold, want the one restore and no cold boot after a restore that "+
+			"may have released its fork", len(p.restored), len(p.launched))
 	}
 
-	if report.Restored || report.Cold != "" {
-		t.Fatalf("report %+v says how a runner started that did not", *report)
+	if *report != (nodeapi.StartReport{Golden: "golden-1"}) {
+		t.Fatalf("report %+v, want the golden named and nothing said of how a runner started that did not", *report)
 	}
 }
 

@@ -48,12 +48,11 @@ type RunnerGoldens struct {
 	failures  map[string]int
 	waitUntil map[string]time.Time
 
-	// stale is what nodes reported of the goldens their launches named; rebuilt the stale goldens
-	// this process already asked a build to replace, and staleUntil when a tier's next stale golden
-	// may be: hosts on different generations each call another golden stale, so a rebuild on their
-	// word is bounded, and a restart forgets it, which asks again at most once.
+	// stale is what nodes reported of the goldens their launches named, and staleUntil when a tier's
+	// stale golden may next be replaced: hosts on different generations each call another golden
+	// stale, so a rebuild on their word is bounded, and a restart forgets it, which asks again at most
+	// once.
 	stale      *StaleRunnerGoldens
-	rebuilt    map[string]bool
 	staleUntil map[string]time.Time
 }
 
@@ -78,8 +77,8 @@ func (s *StaleRunnerGoldens) Report(golden string) {
 	s.ids[golden] = true
 }
 
-// reported says whether golden was reported stale.
-func (s *StaleRunnerGoldens) reported(golden string) bool {
+// Reported says whether golden was reported stale and is still published.
+func (s *StaleRunnerGoldens) Reported(golden string) bool {
 	if s == nil {
 		return false
 	}
@@ -120,8 +119,9 @@ func WithRunnerGoldenClock(now func() time.Time) RunnerGoldenOption {
 	return func(r *RunnerGoldens) { r.now = now }
 }
 
-// WithStaleRunnerGoldens gives the loop what nodes reported stale, each the current golden of its tier
-// built again once, at most once every runnerStaleEvery a tier.
+// WithStaleRunnerGoldens gives the loop what nodes reported stale: a tier's current golden among them is
+// built again, at most once every runnerStaleEvery, and after a replacement that failed only once its
+// wait has passed too.
 func WithStaleRunnerGoldens(s *StaleRunnerGoldens) RunnerGoldenOption {
 	return func(r *RunnerGoldens) { r.stale = s }
 }
@@ -164,7 +164,7 @@ func NewRunnerGoldens(a *alloc.Allocator, tiers []config.Tier, copier GoldenCopi
 
 	r := &RunnerGoldens{alloc: a, tiers: forking, copier: copier, log: log, now: time.Now, every: runnerGoldenTick,
 		asked: map[string]string{}, failures: map[string]int{}, waitUntil: map[string]time.Time{},
-		rebuilt: map[string]bool{}, staleUntil: map[string]time.Time{}}
+		staleUntil: map[string]time.Time{}}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -322,11 +322,10 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 		r.copy(ctx, t, current, view.stores)
 	}
 
-	// A CURRENT GOLDEN A NODE REPORTED STALE IS REPLACED ONCE, and a tier's stale goldens no oftener than
-	// runnerStaleEvery; it is restored meanwhile where it is not stale, and retired once its successor
-	// is published.
-	stale := current != nil && r.stale.reported(current.ID) && !r.rebuilt[current.ID] &&
-		!r.now().Before(r.staleUntil[t.Label])
+	// A CURRENT GOLDEN A NODE REPORTED STALE IS REPLACED, no oftener than runnerStaleEvery a tier, and
+	// after a replacement that failed only once the failure's wait has passed; it is restored meanwhile
+	// where it is not stale, and retired once its successor is published.
+	stale := current != nil && r.stale.Reported(current.ID) && !r.now().Before(r.staleUntil[t.Label])
 
 	if (current != nil && !stale) || pending || r.now().Before(r.waitUntil[t.Label]) {
 		return errors.Join(errs...)
@@ -342,7 +341,6 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 		r.asked[t.Label] = g.ID
 
 		if stale {
-			r.rebuilt[current.ID] = true
 			r.staleUntil[t.Label] = r.now().Add(runnerStaleEvery)
 		}
 

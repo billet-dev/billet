@@ -2120,13 +2120,17 @@ func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testi
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
+		image      string
 		resolved   string
 		resolveErr error
 		stale      bool
 	}{
-		"moved":          {resolved: "ubuntu-2404-x64@g2", stale: true},
-		"the same":       {resolved: "ubuntu-2404-x64@g1"},
-		"could not tell": {resolveErr: errors.New("rbd: cluster unavailable")},
+		"moved":          {image: "ubuntu-2404-x64@verified", resolved: "ubuntu-2404-x64@g2", stale: true},
+		"the same":       {image: "ubuntu-2404-x64@verified", resolved: "ubuntu-2404-x64@g1"},
+		"could not tell": {image: "ubuntu-2404-x64@verified", resolveErr: errors.New("rbd: cluster unavailable")},
+		// A PINNED IMAGE IS NEVER STALE, whatever its name would resolve to: the golden is of the
+		// generation it names.
+		"pinned": {image: "ubuntu-2404-x64@g1", resolved: "ubuntu-2404-x64@g2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2142,7 +2146,7 @@ func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testi
 			h.disk.mu.Unlock()
 
 			spec := aRunnerForkSpec(t, h.p.guestService)
-			spec.Image = "ubuntu-2404-x64@verified"
+			spec.Image = tc.image
 
 			// A RESTORE PAST THE CHECK GOES ON TO A VMM THIS HARNESS DOES NOT SERVE: bounded, since only
 			// whether it was refused stale is asked of it.
@@ -2160,6 +2164,21 @@ func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testi
 
 			if tc.resolveErr != nil && (!errors.Is(err, tc.resolveErr) || !errors.Is(err, provider.ErrNeverReleased)) {
 				t.Fatalf("a fork whose alias could not be resolved = %v, want that error, never released", err)
+			}
+
+			// THE ALIAS ITSELF IS RESOLVED, under this billet's guest contract, as a cold launch of the tier
+			// resolves it, so the check was reached and asked the right question.
+			h.disk.mu.Lock()
+			asked, contract := slices.Clone(h.disk.resolvedImages), h.disk.resolvedContract
+			h.disk.mu.Unlock()
+
+			if tc.image != "ubuntu-2404-x64@verified" {
+				return
+			}
+
+			if len(asked) == 0 || asked[0] != tc.image || contract != GuestContract {
+				t.Fatalf("resolved %v under contract %q, want %s first under %q", asked, contract, tc.image,
+					GuestContract)
 			}
 		})
 	}
