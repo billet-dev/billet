@@ -181,8 +181,14 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 		return c.launchApplicationBuild(ctx, g, b)
 	}
 
-	_, err := c.Launch(ctx, b, nodeapi.CommandGoldenBuild,
-		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory})
+	// A ROOT SIZE ONLY TO A HOST THAT BUILDS AT IT (#1895): an older one would build the image's own.
+	var minWire int
+	if g.RootDisk > 0 {
+		minWire = nodeapi.VersionGoldenDisk
+	}
+
+	_, _, err := c.StartAt(ctx, b, nodeapi.CommandGoldenBuild,
+		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk}, minWire)
 
 	return err
 }

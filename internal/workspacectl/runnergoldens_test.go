@@ -938,3 +938,113 @@ func TestAStaleRunnerGoldenIsBuiltAgainOnceAndNoOftenerThanItsBound(t *testing.T
 		t.Fatalf("a failed replacement, past its waits, was answered by %d builds, want one", len(got))
 	}
 }
+
+// sizedRunnerHarness is the runner harness with tier small naming a disk, its builder registered again
+// at the wire that builds at a disk and saying the guest-disks rules an untrusted tier needs, and one
+// pass made: tier small's golden is asked.
+func sizedRunnerHarness(t *testing.T) (*runnerHarness, config.Tier, workspace.Golden, int64) {
+	t.Helper()
+
+	h := newRunnerHarness(t)
+
+	sized := runnerTier("small", config.StartSnapshot)
+	sized.Disk = 80 * config.GiB
+
+	h.reconfigure(t, sized)
+
+	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+		RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore, GuestDisks: config.GuestDisksHolds,
+		WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	h.epochs[netHost] = epoch
+
+	h.pass(t)
+
+	small := h.runners(t, "runner:small")
+	if len(small) != 1 || small[0].RootDisk != sized.Disk {
+		t.Fatalf("the ledger holds %+v, want one golden of tier small at its disk %s", small, sized.Disk)
+	}
+
+	return h, sized, small[0], epoch
+}
+
+// A TIER THAT NAMES A DISK HAS ITS GOLDEN BUILT AT IT (#1895): the loop asks its build at the tier's
+// disk, and its builder is sent the disk only at the wire that builds at it.
+func TestATierThatNamesADiskHasItsGoldenBuiltAtIt(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h, sized, small, epoch := sizedRunnerHarness(t)
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{
+		netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: epoch, Wire: nodeapi.Version},
+	}}
+
+	c, err := New(h.a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := h.a.WorkspaceCompute(ctx, small.BuilderCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.launchBuild(ctx, small, b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	var sent []fingerprintAsk
+
+	wire.mu.Lock()
+	for i := range wire.asked {
+		if wire.asked[i].kind == nodeapi.CommandGoldenBuild {
+			sent = append(sent, wire.asked[i])
+		}
+	}
+	wire.mu.Unlock()
+
+	if len(sent) != 1 || sent[0].body.Disk != sized.Disk || sent[0].fence.MinWire != nodeapi.VersionGoldenDisk {
+		t.Fatalf("the build was sent %+v, want one at %s fenced to wire %d", sent, sized.Disk,
+			nodeapi.VersionGoldenDisk)
+	}
+}
+
+// A LAUNCH OF A TIER THAT NAMES A DISK NAMES ONLY A GOLDEN BUILT AT IT (#1895), never one of the image's
+// own size, which its fork would run on short.
+func TestALaunchNamesOnlyAGoldenOfItsTiersDisk(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h, sized, small, epoch := sizedRunnerHarness(t)
+
+	h.publish(t, small.ID)
+
+	published, err := h.a.Golden(ctx, small.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.RecordNodeFingerprint(ctx, netHost, epoch, published.FingerprintKey(), netFingerprint); err != nil {
+		t.Fatal(err)
+	}
+
+	golden := RunnerGoldenFor(h.a)
+
+	if g, err := golden(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g == nil || g.ID != small.ID {
+		t.Fatalf("a launch of tier small at its disk named %+v (%v), want %s", g, err, small.ID)
+	}
+
+	unsized := sized
+	unsized.Disk = 0
+
+	if g, err := golden(ctx, unsized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
+		t.Fatalf("a launch of the tier at the image's own size named %+v (%v), want none", g, err)
+	}
+}

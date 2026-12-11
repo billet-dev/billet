@@ -720,8 +720,11 @@ type Golden struct {
 	Node           string
 	StoreID        string
 	Snapshot       string
-	Evidence       GoldenEvidence
-	State          GoldenState
+	// RootDisk is the root size the golden's builder was launched at (#1895), which every
+	// restore of it runs on; zero is the image's own size.
+	RootDisk config.ByteSize
+	Evidence GoldenEvidence
+	State    GoldenState
 	// Shared says the golden was made fetchable through its store; until it is, only
 	// a host holding a copy restores it.
 	Shared bool
