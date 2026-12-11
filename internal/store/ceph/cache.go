@@ -1990,6 +1990,20 @@ func (c *Client) goneFromTrash(
 		listed[c.cfg.CachePool+"/"+image.ID] = true
 	}
 
+	// NOR IS ONE A CLAIM HOLDS IN THE POOL (#1443): another node's purge restored it under its
+	// claim's name, which is no deletion, and the pool that cannot be read proves none.
+	names, err := c.cacheImages(ctx)
+	if err != nil {
+		return 0, failures
+	}
+
+	claimed := map[string]bool{}
+	for _, name := range names {
+		if _, id, _, ok := parseTrashClaim(name); ok {
+			claimed[c.cfg.CachePool+"/"+id] = true
+		}
+	}
+
 	gone := 0
 
 	var unproved []error
@@ -1998,6 +2012,11 @@ func (c *Client) goneFromTrash(
 		if listed[d.handle] {
 			unproved = append(unproved, failures[i])
 
+			continue
+		}
+
+		// ANOTHER'S CLAIM IS NEITHER GONE NOR A FAILURE OF THIS PURGE'S: its claimer settles it.
+		if claimed[d.handle] {
 			continue
 		}
 
