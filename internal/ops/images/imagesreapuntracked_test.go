@@ -356,7 +356,7 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 		for _, dryRun := range []bool{false, true} {
 			var out bytes.Buffer
 
-			err := judgeNodeContracts(cli.Env{Stdout: &out}, tc.nodes, tc.readErr, 10, tc.word, dryRun)
+			_, err := judgeNodeContracts(cli.Env{Stdout: &out}, tc.nodes, tc.readErr, 10, tc.word, dryRun)
 
 			switch {
 			case dryRun && err != nil:
@@ -470,7 +470,7 @@ func TestAWordThatCoveredANodeIsAWarning(t *testing.T) {
 
 			return ""
 		}}
-		if err := judgeNodeContracts(env, unsaid, nil, 10, 10, false); err != nil {
+		if _, err := judgeNodeContracts(env, unsaid, nil, 10, 10, false); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if errs.String() != tc.prefix+want {
@@ -479,7 +479,7 @@ func TestAWordThatCoveredANodeIsAWarning(t *testing.T) {
 	}
 
 	var out, errs bytes.Buffer
-	if err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid[:1], nil, 10, 10, false); err != nil ||
+	if _, err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid[:1], nil, 10, 10, false); err != nil ||
 		errs.Len() != 0 {
 		t.Errorf("a removal every node of which is proved = %v and said on standard error %q, want nothing", err,
 			errs.String())
@@ -487,7 +487,7 @@ func TestAWordThatCoveredANodeIsAWarning(t *testing.T) {
 
 	// A DRY RUN REMOVES NOTHING, SO IT RECORDS NO WORD.
 	out.Reset()
-	if err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid, nil, 10, 10, true); err != nil ||
+	if _, err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid, nil, 10, 10, true); err != nil ||
 		errs.Len() != 0 || !strings.Contains(out.String(), want) {
 		t.Errorf("a dry run under the word = %v, said on standard error %q and on its output:\n%s\nwant the word "+
 			"said on its output alone", err, errs.String(), out.String())

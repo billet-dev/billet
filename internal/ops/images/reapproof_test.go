@@ -42,7 +42,7 @@ func TestASplitDeploymentsReapIsProvedFromItsControllersProof(t *testing.T) {
 		f.store.contracts = map[string]string{"g20261204000000": "10", "g20260821000000": "9"}
 
 		var doc bytes.Buffer
-		if err := nodecontracts.Write(&doc, nodecontracts.Document{Deployment: deployment, Read: read, Nodes: nodes}); err != nil {
+		if err := nodecontracts.Write(&doc, nodecontracts.Document{Deployment: deployment, Epoch: 7, Read: read, Nodes: nodes}); err != nil {
 			t.Fatal(err)
 		}
 
@@ -69,8 +69,8 @@ func TestASplitDeploymentsReapIsProvedFromItsControllersProof(t *testing.T) {
 
 	// WHAT IT STOOD ON, HANDED TO THE STORE TO RECORD ON THE IMAGE.
 	if r := store.retention.Reason; !strings.Contains(r, `"below":10`) || !strings.Contains(r, `"proved_by":"a proof"`) ||
-		!strings.Contains(r, `"word":false`) {
-		t.Errorf("the reap's record is %q, want it proved by a proof, without the word", r)
+		!strings.Contains(r, `"covered":[]`) || !strings.Contains(r, `"sha256":"`) || !strings.Contains(r, `"read":"`) {
+		t.Errorf("the reap's record is %q, want it proved by the proof it names, the word covering nothing", r)
 	}
 
 	below := append([]nodecontracts.Node{{Name: "late", Provider: "firecracker", Contract: "9", Live: true}}, proved...)
@@ -94,7 +94,7 @@ func TestASplitDeploymentsReapIsProvedFromItsControllersProof(t *testing.T) {
 		if store, out, err := reap(t, proved, c.deployment, c.read, 10); err != nil || !store.called("Reap") ||
 			!strings.Contains(out, "covered by --no-node-runs-below 10") ||
 			!strings.Contains(store.retention.Reason, `"proved_by":"nothing it could read"`) ||
-			!strings.Contains(store.retention.Reason, `"word":true`) {
+			!strings.Contains(store.retention.Reason, `"covered":["every node"]`) {
 			t.Errorf("%s, with the word: %v, reaped %t, said:\n%s\nwant it covered by the word", name, err,
 				store.called("Reap"), out)
 		}

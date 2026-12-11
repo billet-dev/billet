@@ -22,8 +22,9 @@ const (
 	// Format names a document of this shape; any other is refused.
 	Format = "billet-node-contracts/1"
 	// MaxAge is how old a proof may be: a node can register below the reap's contract after
-	// the ledger was read, and the proof does not see it.
-	MaxAge = 15 * time.Minute
+	// the ledger was read, and the proof does not see it, so it stands only for the minutes it
+	// takes to carry it to the image pool's host.
+	MaxAge = 5 * time.Minute
 	// MaxAhead is how far past now a proof may be dated, for two hosts' clocks.
 	MaxAhead = 2 * time.Minute
 	// MaxBytes bounds a document read.
@@ -42,10 +43,13 @@ type Node struct {
 
 // Document is a proof of what every host of a deployment said its guest contract was.
 type Document struct {
-	Format     string    `json:"format"`
-	Deployment string    `json:"deployment"`
-	Read       time.Time `json:"read"`
-	Nodes      []Node    `json:"nodes"`
+	Format     string `json:"format"`
+	Deployment string `json:"deployment"`
+	// Epoch is the controller claim's epoch the ledger was read at, by the controller that
+	// held it, proved running on the host that wrote this.
+	Epoch int64     `json:"epoch"`
+	Read  time.Time `json:"read"`
+	Nodes []Node    `json:"nodes"`
 }
 
 // ErrNotAProof is a document that cannot stand for the ledger: unreadable, of another format,
@@ -98,6 +102,8 @@ func Read(r io.Reader, deployment string, now time.Time) (Document, error) {
 			doc.Deployment, deployment)
 	case doc.Read.IsZero():
 		return Document{}, fmt.Errorf("%w: it says no time it was read", ErrNotAProof)
+	case doc.Epoch <= 0:
+		return Document{}, fmt.Errorf("%w: it names no controller claim it was read under", ErrNotAProof)
 	case now.Sub(doc.Read) > MaxAge:
 		return Document{}, fmt.Errorf("%w: it was read %s ago, past the %s a proof stands for; write it again",
 			ErrNotAProof, now.Sub(doc.Read).Round(time.Second), MaxAge)

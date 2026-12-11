@@ -15,7 +15,7 @@ func TestAProofStandsOnlyForItsDeploymentWithinItsAge(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 11, 22, 0, 0, 0, time.UTC)
-	doc := Document{Deployment: "dep-1", Read: now.Add(-5 * time.Minute), Nodes: []Node{
+	doc := Document{Deployment: "dep-1", Epoch: 3, Read: now.Add(-time.Minute), Nodes: []Node{
 		{Name: "metal-1", Provider: "firecracker", Contract: "7", Live: true},
 	}}
 
@@ -39,11 +39,12 @@ func TestAProofStandsOnlyForItsDeploymentWithinItsAge(t *testing.T) {
 		"another deployment's":  {written, "dep-2", now},
 		"no deployment here":    {written, "", now},
 		"too old":               {written, "dep-1", now.Add(MaxAge)},
-		"dated ahead":           {written, "dep-1", now.Add(-5*time.Minute - MaxAhead - time.Second)},
+		"dated ahead":           {written, "dep-1", now.Add(-time.Minute - MaxAhead - time.Second)},
+		"no epoch":              {strings.Replace(written, `"epoch": 3`, `"epoch": 0`, 1), "dep-1", now},
 		"another format":        {strings.Replace(written, Format, "billet-node-contracts/2", 1), "dep-1", now},
 		"a field it lacks":      {strings.Replace(written, `"nodes"`, `"extra": 1, "nodes"`, 1), "dep-1", now},
 		"something after it":    {written + "{}", "dep-1", now},
-		"past its bound":        {`{"format":"` + Format + `","pad":"` + strings.Repeat("x", MaxBytes) + `"}`, "dep-1", now},
+		"past its bound":        {written + strings.Repeat(" ", MaxBytes), "dep-1", now},
 		"a node without a name": {strings.Replace(written, `"metal-1"`, `""`, 1), "dep-1", now},
 	} {
 		if _, err := Read(strings.NewReader(c.body), c.deployment, c.now); !errors.Is(err, ErrNotAProof) {

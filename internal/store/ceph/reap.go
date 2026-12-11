@@ -48,6 +48,30 @@ type Retention struct {
 // ReapRecordKey is the image's metadata key a reap that gave up contracts records its reason under.
 const ReapRecordKey = "billet.reap.last"
 
+// ErrReapUnrecorded is a reap that removed generations and could not record why on the image.
+var ErrReapUnrecorded = errors.New("ceph: could not record why the reap removed what it did")
+
+// OnlyUnrecorded is err when the only thing that failed is the reap's record (ErrReapUnrecorded),
+// and nil otherwise: a removal whose record alone failed stands.
+func OnlyUnrecorded(err error) error {
+	if err == nil || !errors.Is(err, ErrReapUnrecorded) {
+		return nil
+	}
+
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return err
+	}
+
+	for _, e := range joined.Unwrap() {
+		if !errors.Is(e, ErrReapUnrecorded) {
+			return nil
+		}
+	}
+
+	return err
+}
+
 // contractBelow says a generation's recorded contract is below limit: one recorded
 // none is, and one that is not a number is not, so it is kept.
 func contractBelow(contract string, limit int) bool {
@@ -222,6 +246,24 @@ func (c *Client) Reap( //nolint:nonamedreturns // the deferred release reports t
 		}
 	}()
 
+	// WHAT IT STOOD ON, ONCE IT REMOVED ANYTHING, HOWEVER IT ENDED (#1710): under the lock, which
+	// this defer, run before the release's, still holds. A record that cannot be written is
+	// ErrReapUnrecorded beside whatever else failed, and the removal stands.
+	defer func() {
+		if len(removed) == 0 || retention.Reason == "" {
+			return
+		}
+
+		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
+		defer cancel()
+
+		if _, setErr := c.rbdCmd(recordCtx, false, "image-meta", "set", c.cfg.ImagePool+"/"+name, ReapRecordKey,
+			retention.Reason); setErr != nil {
+			err = errors.Join(err, fmt.Errorf("%w: %d generation(s) of %s removed: %w", ErrReapUnrecorded,
+				len(removed), name, setErr))
+		}
+	}()
+
 	// REPLANNED UNDER THE LOCK, because the preview was made without it.
 	//
 	// cmdImagesReap reads the verification state, decides what to remove, and only
@@ -322,16 +364,6 @@ func (c *Client) Reap( //nolint:nonamedreturns // the deferred release reports t
 			VerifiedKey, RunnerVersionKey, KernelKey, GuestContractKey, ComponentsKey, ArchKey)
 
 		removed = append(removed, gen.Name)
-	}
-
-	// WHAT IT STOOD ON, ONCE IT REMOVED SOMETHING: under the lock, beside what it removed. A
-	// record that cannot be written is said, and the removal stands.
-	if len(removed) > 0 && retention.Reason != "" {
-		if _, err := c.rbdCmd(ctx, false, "image-meta", "set", c.cfg.ImagePool+"/"+name, ReapRecordKey,
-			retention.Reason); err != nil {
-			return removed, fmt.Errorf("ceph: removed %d generation(s) of %s and could not record why on the "+
-				"image: %w", len(removed), name, err)
-		}
 	}
 
 	return removed, nil

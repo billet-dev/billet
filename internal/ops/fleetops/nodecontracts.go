@@ -8,6 +8,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/app"
+	"github.com/junioryono/billet/internal/claimrecord"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/nodecontracts"
@@ -68,6 +69,14 @@ func cmdNodesContracts(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// ONLY THE CONTROLLER THAT HOLDS THE CLAIM NOW WRITES A PROOF: a ledger a stopped controller
+	// left, a host a controller moved from, or a standby's copy holds nodes at contracts no one
+	// is updating, which would hide a node below the reap's that the word never could.
+	epoch, err := proveHeldClaim(ctx, a, deployment)
+	if err != nil {
+		return err
+	}
+
 	read := time.Now()
 
 	nodes, err := a.NodeGuestContracts(ctx)
@@ -75,7 +84,7 @@ func cmdNodesContracts(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("billet nodes contracts: read the nodes' guest contracts: %w", err)
 	}
 
-	doc := nodecontracts.Document{Deployment: deployment, Read: read, Nodes: documentNodes(nodes)}
+	doc := nodecontracts.Document{Deployment: deployment, Epoch: epoch, Read: read, Nodes: documentNodes(nodes)}
 
 	if *asJSON {
 		return nodecontracts.Write(env.Stdout, doc)
@@ -104,6 +113,49 @@ func cmdNodesContracts(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return nil
+}
+
+// controllerClaimDir is where this host's controller records its claim (claimrecord.Dir); a test
+// points it at a directory of its own.
+var controllerClaimDir = claimrecord.Dir
+
+// proveHeldClaim proves this host's billet server holds deployment's controller claim now, as the
+// sealing key commands prove it (#1530): its record, its process running, no standby, at the
+// epoch the ledger holds; anything less refuses, since the reap then has the operator's word.
+func proveHeldClaim(ctx context.Context, a *alloc.Allocator, deployment string) (int64, error) {
+	record, err := claimrecord.Read(controllerClaimDir)
+	if err == nil && record.Deployment != deployment {
+		err = fmt.Errorf("%w: its record is deployment %s's, not %s's", claimrecord.ErrNotProved,
+			record.Deployment, deployment)
+	}
+
+	if err == nil {
+		err = claimrecord.Prove(record)
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("billet nodes contracts: a proof is written only where this deployment's controller "+
+			"runs and holds the claim, and that could not be told here (%w); run it on the host whose billet server "+
+			"holds the claim, or give the reap --no-node-runs-below instead", err)
+	}
+
+	if record.Standby {
+		return 0, fmt.Errorf("billet nodes contracts: this host's billet server (%s) is a standby, whose ledger is "+
+			"no proof; run it on the host whose billet server holds the claim", claimrecord.Describe(record))
+	}
+
+	holder, epoch, err := a.ControllerClaim(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("billet nodes contracts: read the controller claim: %w", err)
+	}
+
+	if epoch == 0 || epoch != record.Epoch {
+		return 0, fmt.Errorf("billet nodes contracts: the ledger's controller claim is %q at epoch %d, and this "+
+			"host's billet server (%s) recorded epoch %d; run it on the host whose billet server holds the claim",
+			holder, epoch, claimrecord.Describe(record), record.Epoch)
+	}
+
+	return epoch, nil
 }
 
 // documentNodes are the ledger's hosts in the proof's words.

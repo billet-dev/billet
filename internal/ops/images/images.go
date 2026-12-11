@@ -1,7 +1,10 @@
 package images
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -2065,19 +2068,27 @@ func runImagesReap(
 
 		// PROVED FROM THE LEDGER BEFORE ANYTHING GOES (#1555), the same judgement for a dry
 		// run as for the removal: the ledger this config opens, or the proof it wrote (#1710).
-		nodes, readErr := nodeContracts(ctx, cfg)
-		provedBy := "the ledger"
+		why := reapRecord{Below: keep.ContractsBelow, ProvedBy: "the ledger"}
 
+		nodes, readErr := nodeContracts(ctx, cfg)
 		if proof != "" {
-			nodes, readErr = proofContracts(env, cfg, proof, time.Now())
-			provedBy = "a proof"
+			var read proofRead
+
+			nodes, read, readErr = proofContracts(env, cfg, proof, time.Now())
+			why.ProvedBy, why.Proof = "a proof", &read
 		}
 
-		if err := judgeNodeContracts(env, nodes, readErr, keep.ContractsBelow, word, dryRun); err != nil {
+		covered, err := judgeNodeContracts(env, nodes, readErr, keep.ContractsBelow, word, dryRun)
+		if err != nil {
 			return err
 		}
 
-		retention.Reason = reapReason(time.Now(), keep.ContractsBelow, provedBy, readErr, word == keep.ContractsBelow)
+		if readErr != nil {
+			why.ProvedBy, why.Proof = "nothing it could read", nil
+		}
+
+		why.Covered = covered
+		retention.Reason = why.encode(time.Now())
 	}
 
 	switch {
@@ -2089,6 +2100,14 @@ func runImagesReap(
 		removed, reapErr := store.Reap(ctx, image, plan, retention)
 
 		fmt.Fprintf(env.Stdout, "\nremoved %d generation(s)\n", len(removed))
+
+		// A RECORD THAT COULD NOT BE WRITTEN IS SAID, and the removal stands (#1710): the reap goes
+		// on to its kernels as a whole one does.
+		if unrecorded := ceph.OnlyUnrecorded(reapErr); unrecorded != nil {
+			fmt.Fprintf(env.Stdout, "warning: %v\n", unrecorded)
+
+			reapErr = nil
+		}
 
 		if reapErr != nil {
 			return reapErr
@@ -2498,49 +2517,72 @@ var nodeContracts = func(ctx context.Context, cfg *config.Config) ([]alloc.NodeG
 	return a.NodeGuestContracts(ctx)
 }
 
-// reapReason is what a reap that gives up the contracts below below records on its image (#1710):
-// when, the contract, what proved the fleet (the ledger or a proof, or nothing it could read), and
-// whether the operator's word was given for what it could not prove.
-func reapReason(at time.Time, below int, provedBy string, readErr error, word bool) string {
-	if readErr != nil {
-		provedBy = "nothing it could read"
+// reapRecord is what a reap that gives up the contracts below Below records on its image (#1710):
+// what proved the fleet (the ledger, a proof, or nothing it could read), the proof's read time and
+// digest where one did, and the hosts the operator's word covered, none where every node was
+// proved.
+type reapRecord struct {
+	At       time.Time  `json:"at"`
+	Below    int        `json:"below"`
+	ProvedBy string     `json:"proved_by"`
+	Proof    *proofRead `json:"proof,omitempty"`
+	Covered  []string   `json:"covered"`
+}
+
+// proofRead is which proof a reap read: when its ledger was read, and the digest of its bytes.
+type proofRead struct {
+	Read   time.Time `json:"read"`
+	SHA256 string    `json:"sha256"`
+}
+
+// encode is the record at at, as the image keeps it.
+func (r reapRecord) encode(at time.Time) string {
+	record := r
+	record.At = at.UTC()
+
+	if record.Covered == nil {
+		record.Covered = []string{}
 	}
 
-	record, err := json.Marshal(struct {
-		At       time.Time `json:"at"`
-		Below    int       `json:"below"`
-		ProvedBy string    `json:"proved_by"`
-		Word     bool      `json:"word"`
-	}{at.UTC(), below, provedBy, word})
+	out, err := json.Marshal(record)
 	if err != nil {
 		return ""
 	}
 
-	return string(record)
+	return string(out)
 }
 
 // proofContracts are the nodes a proof (`billet nodes contracts --json`) says, read from path and
 // held to this host's deployment and to now (#1710). Anything short of a proof is an error, which
 // the judgement reads as could-not-tell, needing the word.
-func proofContracts(env cli.Env, cfg *config.Config, path string, now time.Time) ([]alloc.NodeGuestContract, error) {
+func proofContracts(env cli.Env, cfg *config.Config, path string, now time.Time,
+) ([]alloc.NodeGuestContract, proofRead, error) {
 	deployment, ok, err := app.PeekNodeDeploymentID(cfg)
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("read this host's deployment, which a proof is held to: %w", err)
+		return nil, proofRead{}, fmt.Errorf("read this host's deployment, which a proof is held to: %w", err)
 	case !ok:
-		return nil, errors.New("this host has no deployment yet, so no proof can be held to it")
+		return nil, proofRead{}, errors.New("this host has no deployment yet, so no proof can be held to it")
 	}
 
 	f, _, err := regularfile.Open(path, regularfile.Options{})
 	if err != nil {
-		return nil, fmt.Errorf("read the proof: %w", err)
+		return nil, proofRead{}, fmt.Errorf("read the proof: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
-	doc, err := nodecontracts.Read(f, deployment, now)
+	raw, err := io.ReadAll(io.LimitReader(f, nodecontracts.MaxBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, proofRead{}, fmt.Errorf("read the proof: %w", err)
 	}
+
+	doc, err := nodecontracts.Read(bytes.NewReader(raw), deployment, now)
+	if err != nil {
+		return nil, proofRead{}, err
+	}
+
+	digest := sha256.Sum256(raw)
+	read := proofRead{Read: doc.Read.UTC(), SHA256: hex.EncodeToString(digest[:])}
 
 	fmt.Fprintf(env.Stdout, "  the nodes as the ledger said them at %s, by the proof %s\n",
 		doc.Read.UTC().Format(time.RFC3339), path)
@@ -2551,7 +2593,7 @@ func proofContracts(env cli.Env, cfg *config.Config, path string, now time.Time)
 			Contract: n.Contract, Live: n.Live, Decommissioned: n.Decommissioned, Released: n.Released})
 	}
 
-	return nodes, nil
+	return nodes, read, nil
 }
 
 // judgeNodeContracts says, for a reap that gives up every image of the guest contracts
@@ -2573,7 +2615,7 @@ func proofContracts(env cli.Env, cfg *config.Config, path string, now time.Time)
 // store: each is said and not asked.
 func judgeNodeContracts(
 	env cli.Env, nodes []alloc.NodeGuestContract, readErr error, below, word int, dryRun bool,
-) error {
+) ([]string, error) {
 	var unsure, harmed []string
 
 	if readErr != nil {
@@ -2646,10 +2688,10 @@ func judgeNodeContracts(
 		if dryRun {
 			fmt.Fprintf(env.Stdout, "a removal would be refused: %s\n", msg)
 
-			return nil
+			return nil, nil
 		}
 
-		return fmt.Errorf("billet images reap: %s", msg)
+		return nil, fmt.Errorf("billet images reap: %s", msg)
 	case len(unsure) > 0 && word == below:
 		line := fmt.Sprintf("covered by --no-node-runs-below %d, the operator's word and not a proof: %s", below,
 			strings.Join(unsure, ", "))
@@ -2674,15 +2716,16 @@ func judgeNodeContracts(
 		if dryRun {
 			fmt.Fprintf(env.Stdout, "a removal would be refused: %s\n", msg)
 
-			return nil
+			return nil, nil
 		}
 
-		return fmt.Errorf("billet images reap: %s", msg)
+		return nil, fmt.Errorf("billet images reap: %s", msg)
 	default:
 		fmt.Fprintf(env.Stdout, "every Firecracker node still in the fleet speaks guest contract %d or later\n", below)
 	}
 
-	return nil
+	// WHAT THE WORD COVERED, none where every node was proved.
+	return unsure, nil
 }
 
 // bootsNoStoreImage reports whether a node of kind boots no guest image of the Ceph store:
