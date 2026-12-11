@@ -34,15 +34,16 @@ export function share(part: number, whole: number): number {
   return Math.max(0, Math.min(100, Math.round((part / whole) * 100)));
 }
 
-// totals is what the hosts in contact contribute and are charged, and how many are in each state.
+// totals is what the hosts in contact contribute, what every host is charged (an offline host's
+// charge still counts against the ceiling), and how many are in each state.
 export function totals(hosts: Host[]) {
   const live = hosts.filter((h) => h.state !== "offline");
 
   return {
     vcpu: live.reduce((s, h) => s + h.vcpu, 0),
-    chargedVcpu: live.reduce((s, h) => s + h.charged_vcpu, 0),
+    chargedVcpu: hosts.reduce((s, h) => s + h.charged_vcpu, 0),
     memory: live.reduce((s, h) => s + h.memory_bytes, 0),
-    chargedMemory: live.reduce((s, h) => s + h.charged_memory_bytes, 0),
+    chargedMemory: hosts.reduce((s, h) => s + h.charged_memory_bytes, 0),
     serving: hosts.filter((h) => h.state === "serving").length,
     draining: hosts.filter((h) => h.state === "draining").length,
     offline: hosts.filter((h) => h.state === "offline").length,
@@ -58,13 +59,35 @@ export function waitingWords(t: Tier, now: Date): string {
   if (t.observed_at === "") {
     return "could not tell: its listener has reported nothing";
   }
+  const age = agoWords(t.observed_at, now);
+  const reported = age === "" || age === "now" ? "reported just now" : `reported ${age} ago`;
   if (t.waiting === 0) {
-    return "nothing waiting";
+    // A SHORTAGE OR A REFUSAL IS SAID WITH NOTHING IN LINE: a tier with no place in the admission
+    // order can have work it could not buy room for.
+    const held = t.host_shortage ? ", short of a host with room" : t.refusal ? `, last refused: ${t.refusal}` : "";
+
+    return `nothing waiting in line${held}; ${reported}`;
   }
   const since = t.waiting_since ? `, the first for ${agoWords(t.waiting_since, now)}` : "";
   const why = t.host_shortage ? " for a host with room" : t.refusal ? ` (${t.refusal})` : "";
 
-  return `${grouped(t.waiting)} waiting${why}${since}`;
+  return `${grouped(t.waiting)} waiting${why}${since}; ${reported}`;
+}
+
+// waitingTotal is the jobs waiting across every tier, as a person may read it: unknown when no
+// tier's queue is known, at least the known part when only some are, never a partial sum
+// written as the whole.
+export function waitingTotal(tiers: Tier[]): { value: string; note: string } {
+  const known = tiers.filter((x) => !x.unread && x.observed_at !== "");
+  const sum = known.reduce((s, x) => s + x.waiting, 0);
+  if (tiers.length > 0 && known.length === 0) {
+    return { value: "unknown", note: "no tier's queue could be told" };
+  }
+  if (known.length < tiers.length) {
+    return { value: `at least ${grouped(sum)}`, note: `${tiers.length - known.length} of ${tiers.length} tiers' queues could not be told` };
+  }
+
+  return { value: grouped(sum), note: "for room, across every tier" };
 }
 
 // readWords is when the fleet was read, in a person's words.
@@ -124,26 +147,25 @@ export function FleetView({ fleet, now }: { fleet: Fleet; now: Date }) {
   const hosts = fleet.hosts ?? [];
   const tiers = fleet.tiers ?? [];
   const t = totals(hosts);
-  const waiting = tiers.reduce((s, x) => s + (x.unread ? 0 : x.waiting), 0);
-  const unread = tiers.some((x) => x.unread || x.observed_at === "");
+  const waiting = waitingTotal(tiers);
 
   return (
     <View style={styles.body}>
       <View style={styles.tiles}>
-        <Tile label="vCPU CHARGED" value={`${grouped(t.chargedVcpu)} / ${grouped(t.vcpu)}`} note={`ceiling ${grouped(fleet.max_vcpu)}`} />
-        <Tile label="MEMORY CHARGED" value={`${bytesWords(t.chargedMemory)} / ${bytesWords(t.memory)}`} note={`ceiling ${bytesWords(fleet.max_memory_bytes)}`} />
+        <Tile label="vCPU CHARGED" value={`${grouped(t.chargedVcpu)} / ${grouped(t.vcpu)}`} note={`of the hosts in contact · ceiling ${grouped(fleet.max_vcpu)}`} />
+        <Tile label="MEMORY CHARGED" value={`${bytesWords(t.chargedMemory)} / ${bytesWords(t.memory)}`} note={`of the hosts in contact · ceiling ${bytesWords(fleet.max_memory_bytes)}`} />
         <Tile label="HOSTS" value={grouped(hosts.length)} note={`${t.serving} serving · ${t.draining} draining · ${t.offline} offline`} />
-        <Tile label="JOBS WAITING" value={grouped(waiting)} note={unread ? "a tier's queue could not be told" : "for room, across every tier"} />
+        <Tile label="JOBS WAITING" value={waiting.value} note={waiting.note} />
       </View>
 
       <View style={styles.sectionHead}>
         <Text style={styles.section}>Hosts</Text>
         <Hint about="hosts">
-          What the ledger charges each host of what it contributes: its jobs' leases and its workspace computes, never a reading of its load. Totals count the hosts in contact.
+          What the ledger charges each host of what it contributes: its jobs' leases and its workspace computes, never a reading of its load. The totals are every host's charge against what the hosts in contact contribute; a lease not yet placed on a host is no host's and is in neither.
         </Hint>
       </View>
       {hosts.length === 0 ? (
-        <Text style={styles.muted}>No host has registered.</Text>
+        <Text style={styles.muted}>No hosts are in the fleet now.</Text>
       ) : (
         <View style={styles.cards}>
           {hosts.map((h) => (
@@ -172,14 +194,23 @@ export function FleetView({ fleet, now }: { fleet: Fleet; now: Date }) {
 
 export function FleetScreen({ api, ask, now = () => new Date() }: { api: Api; ask: Ask; now?: () => Date }) {
   const [fleet, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/fleet")));
-  usePoll(fleet.state === "ok", refresh);
+  // A REFUSAL OF WHO THE READER IS ENDS WHAT WAS SHOWN: a viewer the deployment stopped naming,
+  // or a session that ended, is shown the refusal, never the fleet as it last was.
+  const withdrawn = fleet.state === "ok" && fleet.stale !== undefined && (fleet.stale.status === 401 || fleet.stale.status === 403);
+  usePoll(fleet.state === "ok" && !withdrawn, refresh);
 
   return (
     <Screen>
       <Title>Capacity</Title>
       {fleet.state === "loading" ? <Loading /> : null}
       {fleet.state === "refused" ? <Refused refusal={fleet.refusal} retry={reload} /> : null}
-      {fleet.state === "ok" ? <FleetView fleet={fleet.value} now={now()} /> : null}
+      {withdrawn && fleet.state === "ok" && fleet.stale ? <Refused refusal={fleet.stale} retry={reload} /> : null}
+      {fleet.state === "ok" && !withdrawn ? (
+        <>
+          {fleet.stale ? <Text style={styles.stale}>{`The last read failed (${fleet.stale.message}); this is the fleet as it was ${readWords(fleet.value.read_at, now()).replace("Read ", "")}.`}</Text> : null}
+          <FleetView fleet={fleet.value} now={now()} />
+        </>
+      ) : null}
     </Screen>
   );
 }
@@ -233,4 +264,5 @@ const styles = StyleSheet.create({
   },
   tierName: { fontSize: type.body, fontFamily: type.mono, color: colors.text, flexBasis: 260, flexShrink: 0 },
   tierWaiting: { fontSize: type.body, color: colors.muted, flex: 1 },
+  stale: { fontSize: type.small, color: colors.warn },
 });

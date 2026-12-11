@@ -2,6 +2,7 @@ package config
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -594,13 +595,41 @@ func TestEdgeFleetViewersAreGitHubIDsAndNeedGitHubSignIn(t *testing.T) {
 		}
 	}
 
+	// THE LARGEST id an int64 holds is one.
+	if cfg, err := Load(writeConfig(t, edgeYAML(goodEdge+"fleet:\n  viewers: [9223372036854775807]\n"))); err != nil ||
+		!cfg.Server.Edge.FleetViewer(9223372036854775807) {
+		t.Errorf("the largest id: %v", err)
+	}
+
+	many := "fleet:\n  viewers: ["
+	for i := 1; i <= MaxFleetViewers+1; i++ {
+		if i > 1 {
+			many += ", "
+		}
+		many += strconv.Itoa(i)
+	}
+	many += "]\n"
+
 	for _, tc := range []struct{ name, block, want string }{
+		{"past the bound", many, "names 1001 people; at most 1000"},
 		{"nobody", "fleet:\n  viewers: []\n", "names nobody"},
 		{"no list", "fleet: {}\n", "names nobody"},
-		{"zero", "fleet:\n  viewers: [0]\n", "a GitHub user id is a positive number"},
-		{"negative", "fleet:\n  viewers: [-4]\n", "a GitHub user id is a positive number"},
+		{"zero", "fleet:\n  viewers: [0]\n", "\"0\" is not a GitHub user id"},
+		{"negative", "fleet:\n  viewers: [-4]\n", "\"-4\" is not a GitHub user id"},
 		{"twice", "fleet:\n  viewers: [7, 7]\n", "names 7 twice"},
-		{"a login", "fleet:\n  viewers: [octocat]\n", "octocat"},
+		{"a login", "fleet:\n  viewers: [octocat]\n", "\"octocat\" is not a GitHub user id"},
+		// EACH OF THESE WOULD NAME ANOTHER PERSON IF IT WERE READ AS A NUMBER: the decoder truncates
+		// a fraction and reads a leading zero as octal.
+		{"a fraction", "fleet:\n  viewers: [583231.9]\n", "\"583231.9\" is not a GitHub user id"},
+		{"a leading zero", "fleet:\n  viewers: [010]\n", "\"010\" is not a GitHub user id"},
+		{"hexadecimal", "fleet:\n  viewers: [0x10]\n", "\"0x10\" is not a GitHub user id"},
+		{"quoted", "fleet:\n  viewers: [\"583231\"]\n", "\"583231\" is not a GitHub user id"},
+		{"a plus sign", "fleet:\n  viewers: [+583231]\n", "\"+583231\" is not a GitHub user id"},
+		{"null", "fleet:\n  viewers: [null]\n", "is not a GitHub user id"},
+		{"null among ids", "fleet:\n  viewers: [583231, null]\n", "\"null\" is not a GitHub user id"},
+		{"not a list", "fleet:\n  viewers: 583231\n", "a list of GitHub user ids is written"},
+		{"past int64", "fleet:\n  viewers: [9999999999999999999]\n", "past the largest GitHub user id"},
+		{"too long", "fleet:\n  viewers: [99999999999999999999]\n", "is not a GitHub user id"},
 	} {
 		_, err := Load(writeConfig(t, edgeYAML(goodEdge+tc.block)))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

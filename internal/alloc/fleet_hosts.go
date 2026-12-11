@@ -2,8 +2,11 @@ package alloc
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/state"
@@ -16,7 +19,7 @@ type FleetHost struct {
 	Name     string
 	Provider config.ProviderKind
 	Site     string
-	// Live is whether the host is in contact; Cordoned is when an operator stopped it taking
+	// Live is whether the host is in contact; CordonedAt is when an operator stopped it taking
 	// new work, empty when none did.
 	Live       bool
 	CordonedAt string
@@ -33,73 +36,74 @@ type FleetHost struct {
 }
 
 // FleetHosts lists every host the fleet still expects to answer, offline ones included and
-// decommissioned ones not, with what is charged to each, all read in one snapshot so a host's
-// charge is never added to another moment's contribution. A charge on no registered host (a
-// lease not yet placed) is no host's and is left out.
+// decommissioned ones not, with what is charged to each, in one statement (ListFleetHosts says
+// why). A charge on no registered host (a lease not yet placed) is no host's and is left out.
 func (a *Allocator) FleetHosts(ctx context.Context) ([]FleetHost, error) {
 	var out []FleetHost
 
 	err := a.db.View(ctx, func(q querier) error {
-		reads := state.ReadQueries(q)
-
-		registered, err := reads.ListRegisteredNodes(ctx)
+		rows, err := state.ReadQueries(q).ListFleetHosts(ctx)
 		if err != nil {
-			return fmt.Errorf("alloc: list registered nodes: %w", err)
-		}
-		contributing, err := reads.ListContributingNodes(ctx)
-		if err != nil {
-			return fmt.Errorf("alloc: list contributing nodes: %w", err)
-		}
-		charged, err := reads.UsageByNodeAndTier(ctx)
-		if err != nil {
-			return fmt.Errorf("alloc: total each host's charge: %w", err)
-		}
-		cordoned, err := reads.ListCordonedNodes(ctx)
-		if err != nil {
-			return fmt.Errorf("alloc: list cordoned nodes: %w", err)
+			return fmt.Errorf("alloc: list the fleet's hosts: %w", err)
 		}
 
-		hosts := map[string]*FleetHost{}
-		for _, row := range registered {
-			if row.DecommissionedAt != "" {
-				continue
-			}
+		out = make([]FleetHost, 0, len(rows))
+		for _, row := range rows {
 			provider := config.ProviderKind(row.Provider)
 			if !provider.Valid() {
 				return fmt.Errorf("alloc: registered node %q has unknown provider %q", row.Name, row.Provider)
 			}
-			hosts[row.Name] = &FleetHost{Name: row.Name, Provider: provider, Site: row.Site, Live: row.Live == 1}
-		}
-		for _, row := range contributing {
-			if h := hosts[row.Name]; h != nil {
-				h.VCPU, h.Memory = int(row.TotalVcpu), config.ByteSize(row.TotalMemory)
-			}
-		}
-		for _, row := range charged {
-			h := hosts[row.Node]
-			if h == nil {
-				continue
-			}
-			h.ChargedVCPU += int(row.Vcpu)
-			h.ChargedMemory += config.ByteSize(row.Memory)
-			// A WORKSPACE COMPUTE IS A ROW OF TIER '' (UsageByNodeAndTier): it is no tier's.
-			if row.Tier == "" {
-				h.Computes += int(row.Leases)
-			} else {
-				h.JobLeases += int(row.Leases)
-			}
-		}
-		for _, row := range cordoned {
-			if h := hosts[row.Name]; h != nil {
-				h.CordonedAt = row.CordonedAt
-			}
+			out = append(out, FleetHost{Name: row.Name, Provider: provider, Site: row.Site, Live: row.Live == 1,
+				CordonedAt: row.CordonedAt, VCPU: int(row.TotalVcpu), Memory: config.ByteSize(row.TotalMemory),
+				ChargedVCPU: int(row.ChargedVcpu), ChargedMemory: config.ByteSize(row.ChargedMemory),
+				JobLeases: int(row.JobLeases), Computes: int(row.Computes)})
 		}
 
-		out = make([]FleetHost, 0, len(hosts))
-		for _, h := range hosts {
-			out = append(out, *h)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// TierQueue is one tier's queue as its listener last published it: when, what, or that what it
+// published could not be read. ObservedAt empty is a tier whose listener has published nothing.
+type TierQueue struct {
+	Tier       string
+	ObservedAt string
+	Unreadable bool
+	Listener   ListenerCapacity
+}
+
+// TierQueues reads every tier's last published queue, and nothing else of its capacity: the
+// fleet's viewers ask every few seconds, and a queue needs none of the headroom a capacity
+// report computes. A failed read is an error; a snapshot that does not decode is Unreadable.
+func (a *Allocator) TierQueues(ctx context.Context) ([]TierQueue, error) {
+	labels := make([]string, 0, len(a.tiers))
+	for label := range a.tiers {
+		labels = append(labels, label)
+	}
+	slices.Sort(labels)
+
+	out := make([]TierQueue, 0, len(labels))
+	err := a.db.View(ctx, func(q querier) error {
+		for _, label := range labels {
+			queue := TierQueue{Tier: label}
+			row, err := state.ReadQueries(q).ReadListenerCapacity(ctx, label)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+			case err != nil:
+				return fmt.Errorf("alloc: read tier %s's queue: %w", label, err)
+			default:
+				queue.ObservedAt = row.ObservedAt
+				if err := json.Unmarshal([]byte(row.Snapshot), &queue.Listener); err != nil {
+					queue.Unreadable, queue.Listener = true, ListenerCapacity{}
+				}
+			}
+			out = append(out, queue)
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 
 		return nil
 	})

@@ -14,7 +14,7 @@ import (
 // fakeFleetLedger answers the hosts and the tiers' reports it holds, or its errors.
 type fakeFleetLedger struct {
 	hosts    []alloc.FleetHost
-	tiers    map[string]alloc.TierCapacity
+	tiers    []alloc.TierQueue
 	hostsErr error
 	tiersErr error
 }
@@ -23,7 +23,7 @@ func (f *fakeFleetLedger) FleetHosts(context.Context) ([]alloc.FleetHost, error)
 	return f.hosts, f.hostsErr
 }
 
-func (f *fakeFleetLedger) CapacityReports(context.Context) (map[string]alloc.TierCapacity, error) {
+func (f *fakeFleetLedger) TierQueues(context.Context) ([]alloc.TierQueue, error) {
 	return f.tiers, f.tiersErr
 }
 
@@ -41,11 +41,11 @@ func TestTheEdgesFleetSaysEachHostsStateAndEachTiersQueue(t *testing.T) {
 			{Name: "b", Provider: config.ProviderFirecracker, Live: true, CordonedAt: "2026-12-11T20:00:00Z"},
 			{Name: "c", Provider: config.ProviderTart, Live: false, CordonedAt: "2026-12-11T20:00:00Z"},
 		},
-		tiers: map[string]alloc.TierCapacity{
-			"small": {ObservedAt: "2026-12-11T20:59:58Z", Listener: alloc.ListenerCapacity{Waiting: 2,
-				WaitingSince: "2026-12-11T20:57:00Z", HostShortage: true, Refusal: "no host has room"}},
-			"large": {ObservationError: "unexpected end of JSON input",
+		tiers: []alloc.TierQueue{
+			{Tier: "large", ObservedAt: "2026-12-11T20:59:50Z", Unreadable: true,
 				Listener: alloc.ListenerCapacity{Waiting: 9}},
+			{Tier: "small", ObservedAt: "2026-12-11T20:59:58Z", Listener: alloc.ListenerCapacity{Waiting: 2,
+				WaitingSince: "2026-12-11T20:57:00Z", HostShortage: true, Refusal: "no host has room"}},
 		},
 	}
 	f := &edgeFleet{jobs: ledger, server: &config.ServerConfig{MaxVCPU: 180, MaxMemory: 512 * config.GiB},
@@ -59,6 +59,9 @@ func TestTheEdgesFleetSaysEachHostsStateAndEachTiersQueue(t *testing.T) {
 		t.Errorf("ceiling %d, %d, read at %q", got.MaxVCPU, got.MaxMemoryBytes, got.ReadAt)
 	}
 	want := []string{api.HostServing, api.HostDraining, api.HostOffline}
+	if len(got.Hosts) != len(want) {
+		t.Fatalf("%d hosts, want %d", len(got.Hosts), len(want))
+	}
 	for i, h := range got.Hosts {
 		if h.State != want[i] {
 			t.Errorf("host %s is %s, want %s", h.Name, h.State, want[i])
@@ -104,7 +107,7 @@ func TestTheFleetIsOfferedOnlyWhereItsViewersAreNamed(t *testing.T) {
 		}
 	}
 	cfg := &config.Config{Server: &config.ServerConfig{Edge: &config.EdgeConfig{
-		Fleet: &config.EdgeFleetConfig{Viewers: []int64{583231}}}}}
+		Fleet: &config.EdgeFleetConfig{Viewers: config.GitHubUserIDs{583231}}}}}
 	if _, ok := fleetOption(cfg, nil); !ok {
 		t.Error("a deployment naming a viewer does not offer the fleet")
 	}

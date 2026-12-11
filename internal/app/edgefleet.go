@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -24,7 +23,7 @@ func fleetOption(cfg *config.Config, a *alloc.Allocator) (api.Option, bool) {
 // fleetLedger is what the fleet reads of the ledger.
 type fleetLedger interface {
 	FleetHosts(ctx context.Context) ([]alloc.FleetHost, error)
-	CapacityReports(ctx context.Context) (map[string]alloc.TierCapacity, error)
+	TierQueues(ctx context.Context) ([]alloc.TierQueue, error)
 }
 
 var _ fleetLedger = (*alloc.Allocator)(nil)
@@ -46,7 +45,7 @@ func (f *edgeFleet) Fleet(ctx context.Context) (api.Fleet, error) {
 	if err != nil {
 		return api.Fleet{}, err
 	}
-	tiers, err := f.jobs.CapacityReports(ctx)
+	tiers, err := f.jobs.TierQueues(ctx)
 	if err != nil {
 		return api.Fleet{}, err
 	}
@@ -60,9 +59,8 @@ func (f *edgeFleet) Fleet(ctx context.Context) (api.Fleet, error) {
 			ChargedVCPU: h.ChargedVCPU, ChargedMemoryBytes: int64(h.ChargedMemory), JobLeases: h.JobLeases,
 			Computes: h.Computes})
 	}
-	for _, label := range sortedTierLabels(tiers) {
-		t := tiers[label]
-		row := api.FleetTier{Tier: label, ObservedAt: t.ObservedAt, Unread: t.ObservationError != ""}
+	for _, t := range tiers {
+		row := api.FleetTier{Tier: t.Tier, ObservedAt: t.ObservedAt, Unread: t.Unreadable}
 		if !row.Unread {
 			row.Waiting, row.WaitingSince = t.Listener.Waiting, t.Listener.WaitingSince
 			row.HostShortage, row.Refusal = t.Listener.HostShortage, t.Listener.Refusal
@@ -84,14 +82,4 @@ func hostState(h alloc.FleetHost) string {
 	default:
 		return api.HostServing
 	}
-}
-
-func sortedTierLabels(tiers map[string]alloc.TierCapacity) []string {
-	out := make([]string, 0, len(tiers))
-	for label := range tiers {
-		out = append(out, label)
-	}
-	slices.Sort(out)
-
-	return out
 }

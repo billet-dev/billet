@@ -267,6 +267,7 @@ type ReadOps interface {
 	UsageByNode(ctx context.Context) ([]ledgerdb.UsageByNodeRow, error)
 	ListGuardedCharges(ctx context.Context) ([]ledgerdb.ListGuardedChargesRow, error)
 	UsageByNodeAndTier(ctx context.Context) ([]ledgerdb.UsageByNodeAndTierRow, error)
+	ListFleetHosts(ctx context.Context) ([]ledgerdb.ListFleetHostsRow, error)
 	UsageByTier(ctx context.Context) ([]ledgerdb.UsageByTierRow, error)
 	UsageOnNode(ctx context.Context, node string) (ledgerdb.UsageOnNodeRow, error)
 	ReadEdgeSession(ctx context.Context, tokenHash string) (ledgerdb.ReadEdgeSessionRow, error)

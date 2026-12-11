@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 )
 
 // EdgeConfig is the control plane's edge (ADR-035): the one listener a browser
@@ -69,7 +71,55 @@ type EdgeConfig struct {
 type EdgeFleetConfig struct {
 	// Viewers are GitHub's numeric ids for the people who see it, never logins, which a
 	// person can give up and another take.
-	Viewers []int64 `yaml:"viewers"`
+	Viewers GitHubUserIDs `yaml:"viewers"`
+}
+
+// GitHubUserIDs is a list of GitHub user ids, each held to GitHubUserID's spelling, a null
+// among them included, which the decoder would otherwise drop without asking it.
+type GitHubUserIDs []GitHubUserID
+
+// UnmarshalYAML takes a sequence and decodes every item of it as a GitHubUserID.
+func (l *GitHubUserIDs) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.SequenceNode {
+		return fmt.Errorf("line %d: a list of GitHub user ids is written [583231, 9919]", node.Line)
+	}
+	out := make(GitHubUserIDs, 0, len(node.Content))
+	for _, item := range node.Content {
+		var id GitHubUserID
+		if err := id.UnmarshalYAML(item); err != nil {
+			return err
+		}
+		out = append(out, id)
+	}
+	*l = out
+
+	return nil
+}
+
+// GitHubUserID is GitHub's numeric id for a person, as billet.yaml names one.
+type GitHubUserID int64
+
+// canonicalGitHubID is a positive decimal with no sign, no leading zero, and at most the
+// digits an int64 holds.
+var canonicalGitHubID = regexp.MustCompile(`^[1-9]\d{0,18}$`)
+
+// UnmarshalYAML takes a bare positive whole number written plainly, and nothing YAML would
+// turn into one: a fraction is truncated by the decoder, a leading zero read as octal, and
+// either would name another person, so each is refused, as is a quoted id, which is a login's
+// spelling as much as an id's.
+func (g *GitHubUserID) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.Tag != "!!int" || !canonicalGitHubID.MatchString(node.Value) {
+		return fmt.Errorf("line %d: %q is not a GitHub user id, which is a positive whole number written "+
+			"plainly, such as 583231 (a login is not an id: `gh api users/<login> --jq .id` gives it)",
+			node.Line, node.Value)
+	}
+	v, err := strconv.ParseInt(node.Value, 10, 64)
+	if err != nil {
+		return fmt.Errorf("line %d: %q is past the largest GitHub user id", node.Line, node.Value)
+	}
+	*g = GitHubUserID(v)
+
+	return nil
 }
 
 // MaxFleetViewers bounds server.edge.fleet.viewers.
@@ -81,7 +131,7 @@ func (e *EdgeConfig) FleetViewer(id int64) bool {
 		return false
 	}
 	for _, v := range e.Fleet.Viewers {
-		if v == id {
+		if int64(v) == id {
 			return true
 		}
 	}
@@ -465,7 +515,7 @@ func (e *EdgeConfig) fleetErrors() []error {
 			len(f.Viewers), MaxFleetViewers))
 	}
 
-	seen := map[int64]bool{}
+	seen := map[GitHubUserID]bool{}
 	for i, id := range f.Viewers {
 		switch {
 		case id <= 0:

@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/junioryono/billet/internal/config"
@@ -16,15 +17,18 @@ func TestTheFleetIsEachHostWithWhatIsChargedToIt(t *testing.T) {
 	g := publishedGolden(t, a, epoch)
 	runningWorkspace(t, a, g, "one")
 
-	lease, err := a.Reserve(ctx, "small")
-	if err != nil {
-		t.Fatalf("Reserve: %v", err)
-	}
-	if err := a.Assign(ctx, lease.ID, lease.Epoch, 7, 1); err != nil {
-		t.Fatalf("Assign: %v", err)
-	}
-	if err := a.Bind(ctx, lease.ID, lease.Epoch, wsHost); err != nil {
-		t.Fatalf("Bind: %v", err)
+	// TWO JOBS AND ONE WORKSPACE, so a count of each that swapped the other's fails.
+	for request := int64(7); request <= 8; request++ {
+		lease, err := a.Reserve(ctx, "small")
+		if err != nil {
+			t.Fatalf("Reserve: %v", err)
+		}
+		if err := a.Assign(ctx, lease.ID, lease.Epoch, request, 1); err != nil {
+			t.Fatalf("Assign: %v", err)
+		}
+		if err := a.Bind(ctx, lease.ID, lease.Epoch, wsHost); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
 	}
 
 	for _, name := range []string{"drained", "gone"} {
@@ -52,14 +56,58 @@ func TestTheFleetIsEachHostWithWhatIsChargedToIt(t *testing.T) {
 		drained.JobLeases != 0 || drained.Computes != 0 || !drained.Live {
 		t.Errorf("the cordoned host = %+v, want cordoned, live, 4 vCPU and 8 GiB, holding nothing", drained)
 	}
-	if ws.Provider != config.ProviderFirecracker || ws.VCPU != 8 || ws.JobLeases != 1 || ws.Computes != 1 ||
+	if ws.Provider != config.ProviderFirecracker || ws.VCPU != 8 || ws.JobLeases != 2 || ws.Computes != 1 ||
 		ws.CordonedAt != "" {
-		t.Errorf("the workspace host = %+v, want 8 vCPU, one job's lease and one workspace compute", ws)
+		t.Errorf("the workspace host = %+v, want 8 vCPU, two jobs' leases and one workspace compute", ws)
 	}
 
 	used := usedOf(t, a)
-	if ws.ChargedVCPU != used.VCPU || ws.ChargedMemory != used.Memory || ws.ChargedVCPU <= 2 {
-		t.Errorf("the host is charged %d vCPU and %s; the deployment %d and %s, a lease's 2 and a workspace's more",
+	if ws.ChargedVCPU != used.VCPU || ws.ChargedMemory != used.Memory || ws.ChargedVCPU <= 4 {
+		t.Errorf("the host is charged %d vCPU and %s; the deployment %d and %s, two leases' 4 and a workspace's more",
 			ws.ChargedVCPU, ws.ChargedMemory, used.VCPU, used.Memory)
+	}
+}
+
+// A TIER'S QUEUE IS WHAT ITS LISTENER LAST PUBLISHED, and a tier whose listener published
+// nothing has no date, never a queue of nothing.
+func TestATiersQueueIsWhatItsListenerLastPublished(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	queues, err := a.TierQueues(ctx)
+	if err != nil {
+		t.Fatalf("TierQueues: %v", err)
+	}
+	if len(queues) != 1 || queues[0].Tier != "small" || queues[0].ObservedAt != "" || queues[0].Unreadable {
+		t.Fatalf("before any publication: %+v, want small with no date", queues)
+	}
+
+	if err := a.RecordListenerCapacity(ctx, "small", ListenerCapacity{Waiting: 3, WaitingSince: "2026-12-11T20:00:00Z",
+		HostShortage: true}); err != nil {
+		t.Fatalf("RecordListenerCapacity: %v", err)
+	}
+	queues, err = a.TierQueues(ctx)
+	if err != nil {
+		t.Fatalf("TierQueues: %v", err)
+	}
+	if q := queues[0]; q.ObservedAt == "" || q.Unreadable || q.Listener.Waiting != 3 || !q.Listener.HostShortage ||
+		q.Listener.WaitingSince != "2026-12-11T20:00:00Z" {
+		t.Errorf("after one: %+v", q)
+	}
+
+	// A REPORT THAT DOES NOT DECODE IS UNREADABLE, never a queue of nothing.
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE listener_capacity SET snapshot = '{"waiting": 3' WHERE tier = 'small'`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	queues, err = a.TierQueues(ctx)
+	if err != nil {
+		t.Fatalf("TierQueues: %v", err)
+	}
+	if q := queues[0]; !q.Unreadable || q.Listener.Waiting != 0 || q.ObservedAt == "" {
+		t.Errorf("an undecodable report: %+v, want unreadable, dated, and nothing read from it", q)
 	}
 }

@@ -134,6 +134,11 @@ func TestTheFleetIsRefusedToEveryoneElse(t *testing.T) {
 	if sessionFleet(t, a, fleetPersonGrant(t, "1001")) {
 		t.Error("another person's session says they see the fleet")
 	}
+	// A VIEWER'S OWN WORKSPACE TOKEN LEARNS NOTHING OF IT: the route refuses the token, so its
+	// session says no.
+	if sessionFleet(t, a, token) {
+		t.Error("a viewer's workspace token's session says it sees the fleet")
+	}
 
 	// A DEPLOYMENT THAT NAMES NOBODY SHOWS IT TO NOBODY.
 	none, err := api.New(&fakeJobs{}, nil, nil, nil, func() time.Time { return now })

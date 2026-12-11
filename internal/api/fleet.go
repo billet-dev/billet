@@ -94,9 +94,11 @@ func WithFleet(read FleetReader, viewer func(githubID int64) bool) Option {
 }
 
 // seesFleet says whether g is a person who sees the deployment's fleet: one GitHub knows by an
-// id the deployment names. An application, or a person with no GitHub id, never does.
+// id the deployment names, present in a session. An application, a token billet minted (approved
+// for workspaces, which the fleet route refuses), and a person with no GitHub id never do, so the
+// session's flag never says what the route would refuse.
 func (a *API) seesFleet(g *webauth.Grant) bool {
-	if a.fleet == nil || g.IsApplication() {
+	if a.fleet == nil || g.IsApplication() || g.IsToken() {
 		return false
 	}
 	id, ok := g.Principal.GitHubID()
