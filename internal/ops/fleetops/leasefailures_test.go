@@ -215,13 +215,16 @@ func TestLeaseFailuresRefusesAnImpossibleWindow(t *testing.T) {
 	stateDir := t.TempDir()
 	cfg := writeCAConfig(t, stateDir)
 
-	for _, args := range [][]string{
-		{"failures", "--config", cfg, "--since", "0"},
-		{"failures", "--config", cfg, "--limit", "0"},
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"failures", "--config", cfg, "--since", "0"}, `"0" is not positive`},
+		{[]string{"failures", "--config", cfg, "--limit", "0"}, "must be positive"},
 	} {
-		err := Leases(t.Context(), processEnv(), args)
-		if err == nil || !strings.Contains(err.Error(), "must be positive") {
-			t.Errorf("cmdLeases %v = %v, want a refusal", args, err)
+		err := Leases(t.Context(), processEnv(), c.args)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("cmdLeases %v = %v, want a refusal saying %q", c.args, err, c.want)
 		}
 	}
 }

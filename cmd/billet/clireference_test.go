@@ -183,6 +183,10 @@ var flagDefiners = map[string]int{
 // they are handed, by the flag each defines.
 var cliFlagHelpers = map[string]string{"AddConfigFlag": "config"}
 
+// cliNamedFlagHelpers are internal/cli's functions that define a flag on the set they are
+// handed (their first argument) under a name they are given, and which argument names it.
+var cliNamedFlagHelpers = map[string]int{"Span": 1, "SpanVar": 2}
+
 // declaredFlagSets reads this package's sources for every NewFlagSet and the
 // flags defined on it, through any function the flag set is handed to. Every
 // NewFlagSet call must be one this reads: a flag set made any other way (a
@@ -334,6 +338,25 @@ func declaredFlagSets(t *testing.T) map[string]map[string]bool {
 					if flag, known := cliFlagHelpers[sel.Sel.Name]; known && len(call.Args) > 0 {
 						if a, ok := call.Args[0].(*ast.Ident); ok && a.Name == set {
 							out = append(out, flag)
+						}
+					}
+
+					if i, known := cliNamedFlagHelpers[sel.Sel.Name]; known && len(call.Args) > i {
+						if a, ok := call.Args[0].(*ast.Ident); ok && a.Name == set {
+							lit, ok := call.Args[i].(*ast.BasicLit)
+							if !ok {
+								t.Errorf("a flag cli.%s defines on %s is named by something other than a literal",
+									sel.Sel.Name, set)
+
+								return true
+							}
+
+							name, err := strconv.Unquote(lit.Value)
+							if err != nil {
+								t.Fatalf("unquote %s: %v", lit.Value, err)
+							}
+
+							out = append(out, name)
 						}
 					}
 				}

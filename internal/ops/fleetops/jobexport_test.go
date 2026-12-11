@@ -239,7 +239,7 @@ func TestJobsExportRefusesItsFlags(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--out", "x", "--since", "0s"}, "--since must be positive"},
+		{[]string{"--out", "x", "--since", "0s"}, `invalid value "0s" for flag -since: "0s" is not positive`},
 		{[]string{"--since", "1h"}, "--out names the directory"},
 		{[]string{"--out", "x", "--until", "yesterday"}, `--until "yesterday" is not RFC 3339`},
 	} {

@@ -25,15 +25,11 @@ func cmdJobsRuntimes(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet jobs runtimes", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	tier := fs.String("tier", "", "report only this tier")
-	since := fs.Duration("since", alloc.RuntimeWindow, "grade the jobs that started this far back")
+	since := cli.Span(fs, "since", alloc.RuntimeWindow, "grade the jobs that started this far back")
 	asJSON := fs.Bool("json", false, "print the report as one JSON object")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
-	}
-
-	if *since <= 0 {
-		return fmt.Errorf("billet jobs runtimes: --since must be positive, got %s", *since)
 	}
 
 	cfg, err := config.Load(*cfgPath)

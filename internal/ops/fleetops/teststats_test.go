@@ -392,7 +392,7 @@ func TestTestsStatsReadsTheLedger(t *testing.T) {
 
 	env, _ = bufferedEnv()
 	if err := Tests(t.Context(), env, []string{"stats", "--config", cfg, "--since", "soon"}); err == nil ||
-		!strings.Contains(err.Error(), "--since") {
+		!strings.Contains(err.Error(), `invalid value "soon" for flag -since`) {
 		t.Errorf("a span it cannot read = %v", err)
 	}
 	if err := Tests(t.Context(), env, []string{"nothing"}); err == nil || !strings.Contains(err.Error(), "try stats") {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The paths the hello fixture's files are served at, by Launchpad and by the archive's pool.
@@ -148,4 +149,68 @@ func TestASourceThatDidNotAnswerIsAskedAgainInAFinalPass(t *testing.T) {
 				"and no final pass:\n%s", n, output)
 		}
 	})
+}
+
+// A FILE LAUNCHPAD SENDS TOO SLOWLY TO FINISH WITHIN ITS BUDGET IS TAKEN FROM THE POOL (#1490):
+// on 2026-12-04 mysql-8.0's orig tarball, at about 170 KB/s, was still coming when the
+// deadline failed the build. Launchpad sends hello's tarball a byte every 100 ms, which at
+// that rate would take longer than its budget once the grace has run. Each case checks
+// the file is the .dsc's bytes:
+//   - the pool holds it: taken from there, Launchpad asked once and never again;
+//   - the pool has it under no component: Launchpad asked again, with no budget, and it
+//     finishes;
+//   - within its budget: Launchpad's slow transfer finishes, and the pool is never asked.
+func TestAFileLaunchpadSendsTooSlowlyIsTheArchivesSameBytes(t *testing.T) {
+	t.Parallel()
+
+	launchpad := helloLaunchpad + helloOrig
+	universe := "/pool/universe/h/hello/" + helloOrig
+
+	for _, c := range []struct {
+		name          string
+		pool          bool
+		budget        string
+		launchpadAsks int
+		poolAsked     bool
+	}{
+		{name: "the pool holds it", pool: true, budget: "0.4", launchpadAsks: 1, poolAsked: true},
+		{name: "the pool has it not", budget: "0.4", launchpadAsks: 2, poolAsked: true},
+		{name: "within its budget", pool: true, budget: "60", launchpadAsks: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newSourceFixture(t)
+			fx.srv.dripping(launchpad, 100*time.Millisecond)
+
+			if c.pool {
+				fx.srv.serve(universe, "hello upstream")
+			}
+
+			out := filepath.Join(t.TempDir(), "sources")
+
+			_, output, ok := fx.runInto(t, "6.1.155", out, "BILLET_SOURCES_SLOW_GRACE=0.3",
+				"BILLET_SOURCES_SLOW_BUDGET="+c.budget)
+			if !ok {
+				t.Fatalf("the run failed:\n%s", output)
+			}
+
+			got, err := os.ReadFile(filepath.Join(out, "hello_2.10-3", helloOrig))
+			if err != nil || string(got) != "hello upstream" {
+				t.Fatalf("hello's tarball is %q (%v), want the .dsc's bytes", got, err)
+			}
+
+			if n := fx.srv.timesAsked(launchpad); n != c.launchpadAsks {
+				t.Errorf("Launchpad was asked for hello's tarball %d times, want %d", n, c.launchpadAsks)
+			}
+
+			if asked := fx.srv.requested("/pool/main/h/hello/" + helloOrig); asked != c.poolAsked {
+				t.Errorf("the pool was asked: %v, want %v", asked, c.poolAsked)
+			}
+
+			if said := strings.Contains(output, "asking the archive's pool for "+helloOrig); said != c.poolAsked {
+				t.Errorf("the run said it asked the pool: %v, want %v:\n%s", said, c.poolAsked, output)
+			}
+		})
+	}
 }
