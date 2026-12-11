@@ -59,7 +59,8 @@ func (f *edgeFleet) Fleet(ctx context.Context) (api.Fleet, error) {
 			ChargedVCPU: h.ChargedVCPU, ChargedMemoryBytes: int64(h.ChargedMemory), JobLeases: h.JobLeases,
 			Computes: h.Computes})
 	}
-	for _, t := range tiers {
+	for i := range tiers {
+		t := &tiers[i]
 		row := api.FleetTier{Tier: t.Tier, ObservedAt: t.ObservedAt, Unread: t.Unreadable}
 		if !row.Unread {
 			row.Waiting, row.WaitingSince = t.Listener.Waiting, t.Listener.WaitingSince
