@@ -342,7 +342,7 @@ func TestAnIdleConnectionIsEndedAndABusyOneIsNot(t *testing.T) {
 		t.Error("a connection that carried nothing was not ended")
 	}
 
-	if took := time.Since(start); took < short.idle || took > short.idle*9/5 {
+	if took := time.Since(start); took < short.idle || took > short.idle+2*time.Second {
 		t.Errorf("an idle connection was ended after %s, not at its bound", took)
 	}
 

@@ -143,10 +143,12 @@ func FuzzAPreambleReadsBackItsCredential(f *testing.F) {
 	f.Add(bytes.Repeat([]byte{0xa7}, CredentialSize))
 
 	f.Fuzz(func(t *testing.T, b []byte) {
-		c, err := CredentialFromBytes(b)
-		if err != nil {
-			return
-		}
+		// EVERY INPUT IS A CREDENTIAL: its first bytes, padded with zeros.
+		var held [CredentialSize]byte
+
+		copy(held[:], b)
+
+		c := credentialOf(held)
 
 		p, err := AppendPreamble(nil, c)
 		if err != nil {

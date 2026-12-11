@@ -39,12 +39,12 @@ type bounds struct {
 // the gateway that dial opens, after the preamble that names the session by cred, at most 256 at
 // once (one past them closed at once). It reads nothing of what it carries: the gateway parses
 // every request and decides where each goes (ADR-057). A connection that carries nothing either
-// way for fifteen minutes is ended, as is one whose dial and preamble take more than ten seconds
-// (a preamble's write said taken is the kernel's or TLS's word, not the gateway's). A failure of
-// either of its two connections, a reset among them, closes both; what reaches the engine's side
-// is its connection's end. An Accept that fails is tried again a second later. It ends when ctx does,
-// answering nil, or when l is closed under it, answering that; either way l and every connection
-// it carries are closed before it returns.
+// way for fifteen minutes is ended, as is one whose dial and preamble together take more than
+// ten seconds (a preamble's write said taken is the kernel's or TLS's word, not the gateway's). A
+// failure of either of its two connections, a reset among them, closes both; what reaches the
+// engine's side is its connection's end. An Accept that fails is tried again a second later. It
+// ends when ctx does, answering nil, or when l is closed under it, answering that; either way l
+// and every connection it carries are closed before it returns.
 func Serve(ctx context.Context, l net.Listener, dial Dialer, cred Credential, log *slog.Logger) error {
 	return serve(ctx, l, dial, cred, log, bounds{limit: maxForwarded, dial: dialBound, idle: idleBound})
 }
@@ -161,12 +161,19 @@ func forwardOne(ctx context.Context, in net.Conn, dial Dialer, preamble []byte, 
 
 	defer untrack(in)
 
-	dialCtx, cancel := context.WithTimeout(ctx, b.dial)
+	// ONE DEADLINE FOR THE DIAL AND THE PREAMBLE together.
+	deadline := time.Now().Add(b.dial)
+
+	dialCtx, cancel := context.WithDeadline(ctx, deadline)
 	out, err := dial(dialCtx)
 	cancel()
 
 	switch {
 	case err != nil:
+		if out != nil {
+			_ = out.Close()
+		}
+
 		lost(dialClass(err))
 
 		return
@@ -186,7 +193,7 @@ func forwardOne(ctx context.Context, in net.Conn, dial Dialer, preamble []byte, 
 
 	// THE PREAMBLE FIRST AND WHOLE, within the dial's bound, before a byte of the browser's: a
 	// read's deadline too, since a TLS connection's first write reads its handshake.
-	if err := out.SetDeadline(time.Now().Add(b.dial)); err != nil {
+	if err := out.SetDeadline(deadline); err != nil {
 		lost("other")
 
 		return
@@ -194,6 +201,14 @@ func forwardOne(ctx context.Context, in net.Conn, dial Dialer, preamble []byte, 
 
 	if _, err := out.Write(preamble); err != nil {
 		lost(dialClass(err))
+
+		return
+	}
+
+	// NO DEADLINE LEFT OF IT: a write a read makes (TLS's answer to a key update) is never held to
+	// the preamble's bound.
+	if err := out.SetDeadline(time.Time{}); err != nil {
+		lost("other")
 
 		return
 	}

@@ -14,8 +14,8 @@ import (
 )
 
 // marked is a credential of one byte repeated, 0xa7, so every rendering of its bytes is
-// recognisable by a run of it (decimal 167 167, hex a7a7, base64 p6enp6en), which no address a
-// rendering prints can carry by chance, as a single byte's could.
+// recognisable by a run of it (decimal 167 167, hex a7a7, base64 p6enp6en, quoted \xa7\xa7),
+// which an address a rendering prints carries far more rarely than a single byte's.
 func marked(t *testing.T) Credential {
 	t.Helper()
 
@@ -49,6 +49,7 @@ func TestACredentialRendersOnlyItsRedaction(t *testing.T) {
 	}
 
 	leaks := []string{"167 167", "167,167", "a7a7", "A7A7", "0xa7", "0xA7", "a7 a7", "A7 A7", "p6enp6en",
+		`\xa7\xa7`, "\xa7\xa7",
 		base64.StdEncoding.EncodeToString(c.Reveal()), hex.EncodeToString(c.Reveal())}
 
 	check := func(what, rendered string) {

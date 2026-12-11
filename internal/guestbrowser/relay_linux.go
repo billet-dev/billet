@@ -92,14 +92,14 @@ func dialClass(err error) string {
 
 // serveRelay accepts Chrome's proxy's connections on l and joins each, byte for byte, to a new
 // connection to the agent's forwarder at socket, at most limit at once (one past them is closed
-// at once). The engine reads nothing of either, and neither does the forwarder, which opens each
-// to the gateway named by the session's credential and bounds how long it may sit idle; the
-// gateway parses every request (ADR-057, microvmegress). The relay's slots are its own
-// session's, which only that session can fill. A connection the forwarder does not take is
-// closed. An Accept that fails is tried again a second later, as the engine's other listeners'
-// are, since running out of descriptors passes. It ends when ctx does, answering nil, or when its
-// listener is closed under it, answering that; either way the listener and every connection it
-// joined are closed before it returns.
+// at once). The engine reads nothing of either, and neither does the forwarder, which carries
+// each to the gateway after a preamble naming the session by its credential, and bounds how long
+// it may sit idle; the gateway parses every request (ADR-057, microvmegress). The relay's slots
+// are its own session's, which only that session can fill. A connection the forwarder does not
+// take is closed. An Accept that fails is tried again a second later, as the engine's other
+// listeners' are, since running out of descriptors passes. It ends when ctx does, answering nil,
+// or when its listener is closed under it, answering that; either way the listener and every
+// connection it joined are closed before it returns.
 func serveRelay(parent context.Context, l net.Listener, socket string, limit int, log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(parent)
 
