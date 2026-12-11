@@ -359,7 +359,8 @@ func TestAMicroVMEngineOutsideItsNamespaceServesNothing(t *testing.T) {
 		t.Cleanup(func() { _ = l.Close() })
 	}
 
-	e := NewEngine(Config{User: "billet-no-such-account", State: t.TempDir(), Launches: t.TempDir()})
+	e := NewEngine(Config{User: "billet-no-such-account", State: t.TempDir(), Launches: t.TempDir(), DevToolsPort: 9222,
+		EgressPort: 9223, EgressSocket: "/run/billet/forwarder.sock"})
 
 	err := ServeOn(t.Context(), e, Listeners{Control: ls[0], CDP: ls[1], View: ls[2], Input: ls[3]})
 	if !errors.Is(err, errNotEngineNamespace) {

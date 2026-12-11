@@ -120,7 +120,7 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	browserDir, helper := helperAndBrowserDir(t)
 
 	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir, BrowserDir: browserDir,
-		Helper: helper, DevToolsPort: 9222})
+		Helper: helper, DevToolsPort: 9222, EgressPort: 9223})
 	e.browser = ids{testAccount, testAccount}
 	e.accountEnded = func(uint32) error { return nil }
 
@@ -168,8 +168,9 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	}
 
 	// ITS DEVTOOLS ON THE ENGINE'S FIXED PORT.
-	if args, err := os.ReadFile(said); err != nil || !slices.Contains(strings.Split(string(args), "\n"), "--remote-debugging-port=9222") {
-		t.Errorf("the browser was started with %q, %v; want the fixed port", args, err)
+	if args, err := os.ReadFile(said); err != nil || !slices.Contains(strings.Split(string(args), "\n"), "--remote-debugging-port=9222") ||
+		!slices.Contains(strings.Split(string(args), "\n"), "--proxy-server=http://127.0.0.1:9223") {
+		t.Errorf("the browser was started with %q, %v; want the fixed port and the relay as its proxy", args, err)
 	}
 
 	// THE LEAF HOLDS WHAT THE LAUNCH LEFT, and nothing of it is outside: the launches count
