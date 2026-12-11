@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 113
+	Version = 114
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1477,6 +1477,43 @@ const (
 	// reason it does not know, and answers that plane not yet held, so its build times out rather
 	// than be read further. MinVersion does not move.
 	VersionBuildInterrupted = 113
+
+	// VersionRunnerGolden is the version from which a launch may name the runner golden its tier
+	// starts from (#939, Command.Golden), and a node answers how it started the runner
+	// (CommandResult.Start).
+	//
+	// NEVER SENT BELOW IT, each way: an older node ignores a golden and boots cold, which is safe, so
+	// the plane names none to it; and an older plane's strict decoder refuses a result with a start
+	// report, so a node sends none below it. MinVersion does not move.
+	VersionRunnerGolden = 114
+)
+
+// RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
+// the snapshot its node publishes it under, and the evidence its builder recorded, which the node
+// compares before it restores anything.
+type RunnerGolden struct {
+	ID       string           `json:"id"`
+	Snapshot string           `json:"snapshot"`
+	Evidence SnapshotEvidence `json:"evidence"`
+}
+
+// StartReport is how a launch's runner started (#939): restored from the golden its launch named,
+// or booted cold, and why, from a closed set (StartCold*).
+type StartReport struct {
+	Restored bool   `json:"restored,omitempty"`
+	Golden   string `json:"golden,omitempty"`
+	Cold     string `json:"cold,omitempty"`
+}
+
+// Why a runner of a tier that starts from a snapshot booted cold.
+const (
+	// StartColdNeverReleased is a fork proved never released and gone, so its job started cold.
+	StartColdNeverReleased = "never_released"
+	// StartColdRefused is a fork its node refused before anything was claimed (its golden, its
+	// network or its host not fit), so its job started cold.
+	StartColdRefused = "refused"
+	// StartColdNoRestorer is a node whose provider restores no fork.
+	StartColdNoRestorer = "no_restorer"
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
@@ -1877,6 +1914,10 @@ type Command struct {
 	// a missing tier refused the launch loudly, but a tier whose `image:` had
 	// drifted ran the WRONG image with no error anywhere.
 	Tier *TierSpec `json:"tier,omitempty"`
+
+	// Golden is the runner golden a launch's runner is restored from (#939), named only to a node at
+	// VersionRunnerGolden that holds a copy; none boots it cold.
+	Golden *RunnerGolden `json:"golden,omitempty"`
 
 	// BarrierID is the compute barrier an inventory command belongs to.
 	//
@@ -2288,6 +2329,10 @@ type CommandResult struct {
 	ID    string `json:"id"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+
+	// Start is how a launch's runner started (#939), sent only at VersionRunnerGolden: an older
+	// plane's strict decoder refuses it.
+	Start *StartReport `json:"start,omitempty"`
 
 	// Custody says the node MAY have started something and is keeping the lease.
 	//
