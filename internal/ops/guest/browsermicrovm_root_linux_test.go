@@ -145,8 +145,9 @@ func openTree(t *testing.T, dir string) {
 	}
 }
 
-// testAccounts writes a passwd and a group naming billet-browser, ahead of the host's own, so it
-// is the one a lookup by that name finds on a host that has an account of the name too.
+// testAccounts writes a passwd and a group naming billet-browser and billet-engine, ahead of the
+// host's own, so they are the ones a lookup by those names finds on a host that has accounts of
+// the names too.
 func testAccounts(t *testing.T) (string, string) {
 	t.Helper()
 
@@ -167,9 +168,11 @@ func testAccounts(t *testing.T) (string, string) {
 		return path
 	}
 
-	return write("passwd", "/etc/passwd", fmt.Sprintf("%s:x:%d:%d::/nonexistent:/usr/sbin/nologin\n", defaultBrowserUser,
-			rootTestBrowser.UID, rootTestBrowser.GID)),
-		write("group", "/etc/group", fmt.Sprintf("%s:x:%d:\n", defaultBrowserUser, rootTestBrowser.GID))
+	return write("passwd", "/etc/passwd", fmt.Sprintf("%s:x:%d:%d::/nonexistent:/usr/sbin/nologin\n"+
+			"%s:x:%d:%d::/nonexistent:/usr/sbin/nologin\n", defaultBrowserUser, rootTestBrowser.UID, rootTestBrowser.GID,
+			microvmEngineUser, rootTestEngine.UID, rootTestEngine.GID)),
+		write("group", "/etc/group", fmt.Sprintf("%s:x:%d:\n%s:x:%d:\n", defaultBrowserUser, rootTestBrowser.GID,
+			microvmEngineUser, rootTestEngine.GID))
 }
 
 // startMicroVMEngine starts this test binary as a MicroVM's engine exactly as the agent will,
