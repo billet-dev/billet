@@ -83,8 +83,8 @@ type build struct {
 	Version string `json:"version,omitempty"`
 	// Ended is the state a path holding the name's lock last read the version in once it was no
 	// longer building (SUCCESSFUL, FAILED, DELETING, DELETED or DELETE_FAILED): nothing of the build
-	// runs, only its image's storage is left, and a NotFound after it is that image gone. Empty is a
-	// build no such read has seen ended, whose NotFound is could-not-tell.
+	// runs and only its image's storage is left, so its end releases it without reading. Empty is a
+	// build no such read has seen ended, whose end reads it, a NotFound holding it.
 	Ended awsmicrovm.ImageVersionState `json:"ended,omitempty"`
 	// Built is a version a locked read once saw SUCCESSFUL, for good: its image may be a golden's,
 	// and the build never deletes it, whatever a later read says.
@@ -106,7 +106,8 @@ func (b *build) check() error {
 		return errors.New("lambdamicrovm: a build record names no artifact it put")
 	case (b.Image == "") != (b.Version == ""), b.Image != "" && !b.Put:
 		return errors.New("lambdamicrovm: a build record names half an image")
-	case b.Ended != "" && (!ended(b.Ended) || b.Image == ""), b.Built && b.Ended == "":
+	case b.Ended != "" && (!ended(b.Ended) || b.Image == ""), b.Built && b.Ended == "",
+		b.Ended == awsmicrovm.VersionSuccessful && !b.Built:
 		return errors.New("lambdamicrovm: a build record says it ended as no build ends")
 	}
 
@@ -418,7 +419,8 @@ func (p *Provider) readEnded(ctx context.Context, b *build) (awsmicrovm.ImageVer
 		return "", fmt.Errorf("lambdamicrovm: read %s's image: %w", b.Name, err)
 	}
 
-	// BUILT CHANGES ONLY WITH ENDED, which a version read SUCCESSFUL changes.
+	// BUILT CHANGES ONLY WITH ENDED: a record ended SUCCESSFUL and not built is refused as one billet
+	// never wrote (check).
 	if ended(v.State) && v.State != b.Ended {
 		b.Ended, b.Built = v.State, b.Built || v.State == awsmicrovm.VersionSuccessful
 

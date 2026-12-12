@@ -501,12 +501,12 @@ func TestARecordNamingAnImageItNeverPutIsRefused(t *testing.T) {
 		t.Fatalf("a whole record: %v", err)
 	}
 
-	b.Ended = awsmicrovm.VersionSuccessful
+	b.Ended, b.Built = awsmicrovm.VersionSuccessful, true
 	if err := b.check(); err != nil {
 		t.Fatalf("a record ended built: %v", err)
 	}
 
-	b.Ended = awsmicrovm.VersionPending
+	b.Ended, b.Built = awsmicrovm.VersionPending, false
 	if err := b.check(); err == nil {
 		t.Error("a record ended as no build ends was taken")
 	}
@@ -514,6 +514,11 @@ func TestARecordNamingAnImageItNeverPutIsRefused(t *testing.T) {
 	b.Ended, b.Built = "", true
 	if err := b.check(); err == nil {
 		t.Error("a record built and never ended was taken")
+	}
+
+	b.Ended, b.Built = awsmicrovm.VersionSuccessful, false
+	if err := b.check(); err == nil {
+		t.Error("a record ended built and not marked built was taken")
 	}
 
 	b.Built = false
@@ -1027,8 +1032,12 @@ func TestANotFoundIsNeverGone(t *testing.T) {
 		t.Errorf("a build seen built, not found, holds %+v, want could-not-tell", hold)
 	}
 
-	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err == nil {
-		t.Error("a build seen built, not found, was captured")
+	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); !errors.Is(err, awsmicrovm.ErrNotFound) {
+		t.Errorf("a build seen built, not found, captured: %v, want the read's could-not-tell", err)
+	}
+
+	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Ended != awsmicrovm.VersionSuccessful || !b.Built {
+		t.Errorf("a build seen built, not found, is recorded %+v %v, want it as it was", b, err)
 	}
 
 	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
