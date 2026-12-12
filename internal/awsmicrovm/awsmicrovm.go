@@ -304,8 +304,9 @@ func validImageARN(image string) bool {
 	return imageARNRe.MatchString(image) && len(image) <= 256 && printable(image)
 }
 
+// validImageVersion is a version a path can name: never one that is a dot segment.
 func validImageVersion(version string) bool {
-	return version != "" && len(version) <= 2048 && printable(version)
+	return version != "" && version != "." && version != ".." && len(version) <= 2048 && printable(version)
 }
 
 func (in RunInput) check() error {
