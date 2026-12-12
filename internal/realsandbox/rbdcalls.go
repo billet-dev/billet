@@ -62,12 +62,13 @@ var rbdQuietVerbs = map[string]bool{
 // anything a forged argument could hide a second field in.
 var rbdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// rbdLockImages are the store's lock images, the only names billet gives that begin with
-// a dot (internal/store/ceph's LockImageName, GenerationLockName and cacheIndexName, which
-// a test holds these to by reading the store's own constants): read as an image's own name
-// and nothing else, never a pool's or a snapshot's, so every run that takes a lock is read
-// whole (#1664).
-var rbdLockImages = []string{".publish-lock", ".golden-generation-lock", ".cache-index"}
+// rbdLockImages are the store's lock images and its record of its trash claims' intents,
+// the only names billet gives that begin with a dot (internal/store/ceph's LockImageName,
+// GenerationLockName, cacheIndexName and claimIntentsImage, which a test holds these to by
+// reading the store's own constants): read as an image's own name and nothing else, never a
+// pool's or a snapshot's, so every run that takes a lock or records a claim is read whole
+// (#1664, #1443).
+var rbdLockImages = []string{".publish-lock", ".golden-generation-lock", ".cache-index", ".trash-claims"}
 
 // parseRBDCall reads one call's arguments, as the wrapper recorded them.
 func parseRBDCall(args []string) rbdCall {
