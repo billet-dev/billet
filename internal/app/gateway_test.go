@@ -29,7 +29,7 @@ func gatewayDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = os.RemoveAll(dir) }) //nolint:errcheck // a cleanup that fails leaves a temporary directory
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
 	if dir, err = filepath.EvalSymlinks(dir); err != nil || os.Chmod(dir, 0o755) != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 	served := func() [32]byte {
 		t.Helper()
 
-		c, err := (&tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}}).DialContext(t.Context(), "tcp", cfg.Listen) //nolint:gosec // reading the key it serves
+		c, err := (&tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}}).DialContext(t.Context(), "tcp", cfg.Listen)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +181,7 @@ func TestGatewayActivationHelper(t *testing.T) {
 		t.Skip("run by TestAGatewayTakesTheSocketSystemdHandsIt alone")
 	}
 
-	l, err := gatewayControlListener(context.Background(), "/nonexistent/never-bound.sock")
+	l, err := gatewayControlListener(t.Context(), "/nonexistent/never-bound.sock")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestAGatewayTakesTheSocketSystemdHandsIt(t *testing.T) {
 	}
 	defer l.Close()
 
-	f, err := l.(*net.UnixListener).File()
+	f, err := l.(*net.UnixListener).File() //nolint:errcheck // a unix listen answers a *net.UnixListener
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,5 +235,4 @@ func TestAGatewayTakesTheSocketSystemdHandsIt(t *testing.T) {
 	if _, err := os.Stat("/nonexistent/never-bound.sock"); err == nil {
 		t.Error("the configured path was bound")
 	}
-
 }

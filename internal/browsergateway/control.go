@@ -115,7 +115,13 @@ func (s *ControlServer) handle(conn *net.UnixConn) {
 
 	// THE PEER AS THE KERNEL RECORDED IT, never as a request names itself: it is the registrant.
 	uid, err := peercred.UID(conn)
-	if err != nil || !s.Admit(uid) {
+	if err != nil {
+		s.Log.Info("the gateway's control channel could not tell who a peer is, so refused it")
+
+		return
+	}
+
+	if !s.Admit(uid) {
 		s.Log.Info("the gateway's control channel refused a peer it does not admit", "uid", uid)
 
 		return

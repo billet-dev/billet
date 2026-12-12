@@ -161,6 +161,10 @@ Hold App keys for deployments that hold none, and mint their installation tokens
 
 On a control-plane host configured with `server.token_broker`: make the key this host proves its deployment with, at `client_key_path`, and print the deployment, the key's fingerprint and the stanza to register at the broker. It refuses to replace a key that exists, because the broker knows it by fingerprint; `--show` prints an existing key's. An active-passive pair runs it on each host and registers both.
 
+### `billet gateway serve --config gateway.yaml`
+
+The deployment's gateway for managed browser sessions ([ADR-057](decisions/adr-057-managed-browser-backend.md), #1031), run as an account of its own beside the node, which reads nothing of billet's. Sessions reach it at `listen` over TLS under its own key, made at its first start in `state_dir` and never replaced, since each session's grant pins it; each connection names its session by its proxy credential, and the gateway carries each request only to what that session's list allows, resolved by its own `resolvers`, never to a private address or a `deny` prefix. Nodes register their sessions on `control_socket`, inherited from systemd when the gateway is socket-activated, as the one account `node_uid` names.
+
 ### `billet github-app store-key --from <path> [--target NAME]`
 
 Publish an existing App private key into a store-backed deployment (`server.identity.backend: aws-ssm`), at the `default` target's parameter or at the named target's (`github-app-key-<name>`). A target that shares another target's App (`app:`) holds no key of its own and is refused with the name of the target to publish for.
