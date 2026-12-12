@@ -212,7 +212,7 @@ func TestCountsRefuseWhatTheyCannotAnswer(t *testing.T) {
 
 	jobs := &fakeJobs{}
 	a, _ := statsAPI(t, jobs)
-	for _, target := range []string{"?window=1y", "?window=", "?workflow=acme/api/.github/workflows/ci.yml",
+	for _, target := range []string{"?window=1y", "?window=", "?window=%ZZ", "?repository=acme%2Fapi&tier=%", "?workflow=acme/api/.github/workflows/ci.yml",
 		"?repository=acme", "?tier=a&tier=b"} {
 		code, body := get(t, a, grantFor(t, "acme/api"), countsPath, countsPath+target)
 		if code != http.StatusBadRequest || codeOf(t, body) != api.CodeBadRequest {

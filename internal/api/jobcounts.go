@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -132,7 +133,10 @@ func (a *API) jobCounts(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 // readCountsQuery reads a counts request, as the statistics' are read: a parameter given
 // at all and not understood is refused, never read as none.
 func readCountsQuery(r *http.Request) (statsQuery, error) {
-	v := r.URL.Query()
+	v, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return statsQuery{}, errors.New("the query does not decode")
+	}
 	for k, vals := range v {
 		if len(vals) != 1 {
 			return statsQuery{}, errors.New("a parameter is given more than once")

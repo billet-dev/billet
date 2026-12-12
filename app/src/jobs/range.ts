@@ -51,12 +51,29 @@ export function localTime(s: string): Date | null {
   return t;
 }
 
-// customSpan is a range of the person's own, or why it is not one.
-export function customSpan(from: string, to: string): Span | string {
+// Clock is an instant as a zone's wall clock reads it: its day of the month, hour and minute.
+export type Clock = (d: Date) => [number, number, number];
+
+const browserClock: Clock = (d) => [d.getDate(), d.getHours(), d.getMinutes()];
+
+// twice says a wall-clock time happens twice, as the clocks go back: an hour or half an hour
+// after the earlier, the same day and time read again, which a typed time cannot choose between.
+export function twice(t: Date, clock: Clock = browserClock): boolean {
+  const at = clock(t);
+
+  return [30, 60].some((minutes) => clock(new Date(t.getTime() + minutes * 60_000)).every((v, i) => v === at[i]));
+}
+
+// customSpan is a range of the person's own, or why it is not one; clock is the zone's wall clock,
+// the browser's own but where a test names one.
+export function customSpan(from: string, to: string, clock: Clock = browserClock): Span | string {
   const a = localTime(from);
   const b = localTime(to);
   if (!a || !b) {
     return "A range is a day (2026-12-10) or a day and a time (2026-12-10 09:30), in your own time zone, at each end.";
+  }
+  if (twice(a, clock) || twice(b, clock)) {
+    return "That time happens twice in your time zone as the clocks go back; choose one outside that hour.";
   }
   if (b.getTime() <= a.getTime()) {
     return "A range's end must be after its start.";

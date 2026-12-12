@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -142,8 +143,11 @@ type listQuery struct {
 	workflow, ref string
 	// state is the state asked for and result GitHub's result, each empty for any.
 	state, result string
-	limit         int
-	after         alloc.JobCursor
+	// bound is what a cursor is sealed to: every narrowing and the window as given, so
+	// a cursor carried to other filters is refused rather than skipping what they match.
+	bound string
+	limit int
+	after alloc.JobCursor
 }
 
 // cursorJSON is a cursor's content: where the scan stopped.
@@ -186,7 +190,7 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 			}
 
 			if len(out.Jobs) == q.limit || scanned == scanBudget {
-				out.NextCursor = a.encodeCursor(after)
+				out.NextCursor = a.encodeCursor(after, q.bound)
 				if i == len(rows)-1 && len(rows) < scanPage {
 					out.NextCursor = ""
 				}
@@ -250,7 +254,12 @@ func splitWorkflow(w string) (string, string, string, bool) {
 // readListQuery reads a list request. A parameter given at all and not
 // understood is refused, never read as none.
 func (a *API) readListQuery(r *http.Request) (listQuery, error) {
-	v := r.URL.Query()
+	// A QUERY THAT DOES NOT DECODE IS REFUSED: read leniently, a narrowing it could not decode
+	// would be dropped, and the list answered broader than asked.
+	v, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return listQuery{}, errors.New("the query does not decode")
+	}
 	for k, vals := range v {
 		if len(vals) != 1 {
 			return listQuery{}, errors.New("a parameter is given more than once")
@@ -324,8 +333,13 @@ func (a *API) readListQuery(r *http.Request) (listQuery, error) {
 		q.limit = n
 	}
 
+	givenSince, _ := given(v, "since")
+	givenUntil, _ := given(v, "until")
+	q.bound = strings.Join([]string{strings.ToLower(q.repository), q.workflow, q.ref, q.filter.Tier, q.state, q.result,
+		givenSince, givenUntil}, "\x00")
+
 	if s, ok := given(v, "cursor"); ok {
-		c, err := a.decodeCursor(s)
+		c, err := a.decodeCursor(s, q.bound)
 		if err != nil {
 			return listQuery{}, err
 		}
@@ -379,14 +393,16 @@ func validRepository(s string) bool {
 
 // errBadCursor is a cursor this list did not hand out, or handed out before the
 // control plane last started.
-var errBadCursor = errors.New("cursor is not one this list handed out; start the list again")
+var errBadCursor = errors.New("cursor is not one this list handed out for these filters; start the list again")
 
 // encodeCursor is a cursor as the list hands it out: sealed under this
 // process's key. SEALED, NOT SIGNED: a page whose scan ran out of budget names
 // the last row it read, which can be a job of a repository the caller may not
 // see, and its lease and time are not theirs to read. A cursor from before a
 // restart is refused, and the list is begun again.
-func (a *API) encodeCursor(c alloc.JobCursor) string {
+// encodeCursor seals c to bound, the request's narrowing, as additional data: it is
+// opened only beside the same narrowing.
+func (a *API) encodeCursor(c alloc.JobCursor, bound string) string {
 	body, err := json.Marshal(cursorJSON{QueuedAt: c.QueuedAt, Lease: c.LeaseID})
 	if err != nil {
 		return ""
@@ -397,17 +413,17 @@ func (a *API) encodeCursor(c alloc.JobCursor) string {
 		return ""
 	}
 
-	return base64.RawURLEncoding.EncodeToString(a.cursors.Seal(nonce, nonce, body, nil))
+	return base64.RawURLEncoding.EncodeToString(a.cursors.Seal(nonce, nonce, body, []byte(bound)))
 }
 
-func (a *API) decodeCursor(s string) (alloc.JobCursor, error) {
+func (a *API) decodeCursor(s, bound string) (alloc.JobCursor, error) {
 	sealed, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil || len(sealed) > 512 || len(sealed) < a.cursors.NonceSize() {
 		return alloc.JobCursor{}, errBadCursor
 	}
 
 	n := a.cursors.NonceSize()
-	body, err := a.cursors.Open(nil, sealed[:n], sealed[n:], nil)
+	body, err := a.cursors.Open(nil, sealed[:n], sealed[n:], []byte(bound))
 	if err != nil {
 		return alloc.JobCursor{}, errBadCursor
 	}

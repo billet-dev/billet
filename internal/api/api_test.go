@@ -679,6 +679,36 @@ func TestAListPagesAndBoundsItsScan(t *testing.T) {
 	}
 }
 
+// A CURSOR IS ITS FILTERS' (#519): carried to other narrowing or another window it
+// would skip what they match above it, so it is refused; a page of another size takes it.
+func TestACursorIsItsFilters(t *testing.T) {
+	t.Parallel()
+
+	r1, r2, r3 := row(1, "acme/api", 1), row(2, "acme/api", 2), row(3, "acme/api", 3)
+	r1.Result, r1.StartedAt = "failed", r1.QueuedAt
+	r3.Result, r3.StartedAt = "failed", r3.QueuedAt
+	a := newAPI(t, &fakeJobs{rows: []alloc.JobSummary{r1, r2, r3}})
+	g := grantFor(t, "acme/api")
+	window := "&since=" + now.Add(-time.Hour).Format(time.RFC3339) + "&until=" + now.Format(time.RFC3339)
+
+	_, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?result=failed&limit=1"+window)
+	_, next := leasesOf(t, body)
+	if next == "" {
+		t.Fatal("no cursor")
+	}
+	for _, query := range []string{"state=waiting&limit=1" + window, "result=failed&tier=large&limit=1" + window,
+		"result=failed&limit=1&since=" + now.Add(-2*time.Hour).Format(time.RFC3339), "limit=1" + window} {
+		if code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+query+"&cursor="+next); code != http.StatusBadRequest {
+			t.Errorf("%s: a cursor carried to other filters answered %d %s; want it refused", query, code, body)
+		}
+	}
+	code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?result=failed&limit=5"+window+"&cursor="+next)
+	got, _ := leasesOf(t, body)
+	if code != http.StatusOK || !slices.Equal(got, []string{lease(3)}) {
+		t.Errorf("the cursor with its own filters and another page size: %d %v; want the next failed job", code, got)
+	}
+}
+
 // A CURSOR ANOTHER PROCESS HANDED OUT, OR ONE TAMPERED WITH, IS REFUSED, and the
 // list begins again.
 func TestACursorFromElsewhereIsRefused(t *testing.T) {
@@ -734,6 +764,7 @@ func TestAListRefusesWhatItDoesNotUnderstand(t *testing.T) {
 		"since=" + now.Format(time.RFC3339) + "&until=" + now.Add(-time.Hour).Format(time.RFC3339),
 		"cursor=!!", "cursor=e30", "tier=a&tier=b", "page=2", "%3Cscript%3E=1",
 		"state=done", "state=", "result=Failed", "result=", "result=" + strings.Repeat("a", 33), "state=running&result=failed",
+		"state=finished&result=%ZZ", "repository=acme%2Fapi&tier=%",
 	} {
 		code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+query)
 		if code != http.StatusBadRequest || codeOf(t, body) != api.CodeBadRequest || strings.Contains(string(body), "<script>") {

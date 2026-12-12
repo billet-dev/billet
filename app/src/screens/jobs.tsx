@@ -134,7 +134,8 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
               },
             }),
           ),
-    [asked],
+    // ONLY WHAT THE COUNTS ARE ASKED FOR: a status pressed narrows the list, not the counts.
+    [custom, asked.filters.range, asked.filters.repository, asked.filters.tier],
   );
 
   // APPLIED AS IT IS GIVEN: a field when it is submitted or left, a window or a status as it is
@@ -158,6 +159,13 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
     setDraft({ ...draft, ...change });
     applyFilters({ ...draft, ...change });
   };
+  // narrow changes what the list shows by a chip or a count, from what it shows now, whatever a
+  // range being typed says.
+  const narrow = (change: Partial<Filters>) => {
+    setDraft({ ...draft, ...change });
+    applyFilters({ ...asked.filters, ...change });
+  };
+  const shownRange = asked.filters.range === "custom" ? "your range" : `the last ${asked.filters.range}`;
   const filtered = asked.filters.repository !== "" || asked.filters.workflow !== "" || asked.filters.tier !== "" || asked.filters.state !== "";
 
   const pages: Pages | null = more ?? (first.state === "ok" ? first.value : null);
@@ -214,7 +222,7 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
               <View style={styles.liveDot} />
               <Text style={styles.liveText}>Live</Text>
               <Hint about="live" align="end">
-                The newest jobs are read again every 30 seconds while this page is shown, and the counts every minute. More stops it, since older pages would no longer meet the newest.
+                The newest jobs are read again every 30 seconds while this page is shown, and the counts every minute. More stops the list's reads, since older pages would no longer meet the newest; the counts go on.
               </Hint>
             </View>
           ) : null}
@@ -261,11 +269,12 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
         </Hint>
       </View>
       {rangeWhy !== "" ? <Text style={styles.why}>{rangeWhy}</Text> : null}
-      <FilterChips filters={asked.filters} onClear={(change) => choose(change)} />
+      {draft.range !== asked.filters.range ? <Text style={styles.muted}>{`Showing ${shownRange} until the range is entered.`}</Text> : null}
+      <FilterChips filters={asked.filters} onClear={(change) => narrow(change)} />
 
       {custom ? <Text style={styles.muted}>The counts are kept for the last hour, six hours, day, week and month, not for a range of your own.</Text> : null}
       {!custom && counts.state === "ok" && counts.value ? (
-        <CountsStrip counts={counts.value} byWorkflow={asked.filters.workflow !== ""} chosen={{ state: asked.filters.state, result: asked.filters.result }} onChoose={(status) => choose(status)} />
+        <CountsStrip counts={counts.value} byWorkflow={asked.filters.workflow !== ""} chosen={{ state: asked.filters.state, result: asked.filters.result }} onChoose={(status) => narrow(status)} />
       ) : null}
       {!custom && counts.state === "loading" ? <Text style={styles.muted}>Counting…</Text> : null}
       {!custom && counts.state === "refused" ? <Refused refusal={counts.refusal} retry={recount} /> : null}
@@ -299,7 +308,9 @@ export function statusFilterOf(c: Counts, kind: StatusKind): { state: string; re
   }
   const [state, result] = [...pairs][0]!.split("\u0000") as [string, string];
 
-  return { state, result };
+  // A RESULT THE LIST CANNOT BE ASKED FOR (GitHub's word as the ledger keeps it verbatim, padded or
+  // cased) offers no filter rather than one refused.
+  return state !== "finished" || /^[a-z_]{1,32}$/.test(result) ? { state, result } : null;
 }
 
 // filterChips are the active filters, each with the words its chip says and what clears it.

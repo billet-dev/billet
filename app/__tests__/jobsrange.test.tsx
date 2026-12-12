@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { customSpan, localTime, presetSpan } from "../src/jobs/range";
+import { customSpan, localTime, presetSpan, twice, type Clock } from "../src/jobs/range";
+import { countsPeriod, livePeriod } from "../src/screens/jobs";
 import { filterChips, JobsScreen, statusFilterOf, type Counts, type Filters } from "../src/screens/jobs";
 import { dotsOf, figureOf } from "../src/screens/jobschart";
 import { aJob } from "./fixtures";
@@ -55,6 +56,26 @@ describe("a list's window", () => {
     }
   });
 
+  it("knows a wall-clock time that happens twice as the clocks go back", () => {
+    // LOS ANGELES' WALL CLOCK, as Intl reads it, since a test cannot move the process's zone.
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23" });
+    const la: Clock = (d) => {
+      const p = Object.fromEntries(parts.formatToParts(d).map((x) => [x.type, Number(x.value)]));
+
+      return [p.day!, p.hour!, p.minute!];
+    };
+    // 01:30 ON 1 NOVEMBER 2026 is 08:30Z (daylight) and again 09:30Z (standard); 00:30 and 02:30 once.
+    expect(twice(new Date("2026-11-01T08:30:00Z"), la)).toBe(true);
+    expect(twice(new Date("2026-11-01T07:30:00Z"), la)).toBe(false);
+    expect(twice(new Date("2026-11-01T10:30:00Z"), la)).toBe(false);
+    // NO CLOCK CHANGE in the browser's own zone here, so a range there is answered, and one read on
+    // Los Angeles' clock at the instant it repeats is refused.
+    expect(typeof customSpan("2026-11-01 01:30", "2026-11-02")).toBe("object");
+    const typed = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    expect(customSpan(typed(new Date("2026-11-01T08:30:00Z")), "2026-11-03", la)).toMatch(/^That time happens twice/);
+    expect(customSpan("2026-10-30", typed(new Date("2026-11-01T08:30:00Z")), la)).toMatch(/^That time happens twice/);
+  });
+
   it("is a custom range only where its end is after its start", () => {
     expect(typeof customSpan("2026-12-10", "2026-12-11")).toBe("object");
     expect(customSpan("2026-12-11", "2026-12-10")).toBe("A range's end must be after its start.");
@@ -70,6 +91,9 @@ describe("a list's status filter", () => {
     const several: Counts = { ...someCounts, states: [{ state: "finished", result: "skipped", jobs: 1 }, { state: "finished", result: "neutral", jobs: 1 }] };
     expect(statusFilterOf(several, "unknown")).toBeNull();
     expect(statusFilterOf(someCounts, "waiting")).toBeNull();
+    // A RESULT KEPT VERBATIM THAT THE LIST CANNOT BE ASKED FOR offers no filter.
+    const padded: Counts = { ...someCounts, states: [{ state: "finished", result: " succeeded ", jobs: 1 }] };
+    expect(statusFilterOf(padded, "unknown")).toBeNull();
   });
 
   it("says each active filter on a chip, with what clears it", () => {
@@ -90,13 +114,21 @@ describe("the jobs chart", () => {
       aJob({ lease: lease(3), queued_at: "2026-12-07T10:00:00Z", run_ms: null }),
       aJob({ lease: lease(4), queued_at: "2026-12-07T01:00:00Z", run_ms: 50 }),
     ];
-    const { dots, top, missing } = dotsOf(jobs, "run", "2026-12-07T06:00:00Z", "2026-12-07T12:00:00Z");
+    // AT UNTIL IS OUTSIDE, as the API's window ends before it.
+    jobs.push(aJob({ lease: lease(5), queued_at: "2026-12-07T12:00:00Z", run_ms: 10 }));
+    const { dots, top, missing, outside } = dotsOf(jobs, "run", "2026-12-07T06:00:00Z", "2026-12-07T12:00:00Z");
     expect(top).toBe(400);
-    expect(missing).toBe(2);
+    expect([missing, outside]).toEqual([1, 2]);
     expect(dots.map((d) => [d.job.lease, d.x, d.y])).toEqual([
       [lease(1), 0, 0.25],
       [lease(2), 0.5, 1],
     ]);
+  });
+
+  it("moves aside each dot drawn at a spot another holds, so every one can be pressed", () => {
+    const at = { queued_at: "2026-12-07T09:00:00Z", run_ms: 400 };
+    const { dots } = dotsOf([aJob({ lease: lease(1), ...at }), aJob({ lease: lease(2), ...at }), aJob({ lease: lease(3), queued_at: "2026-12-07T07:00:00Z", run_ms: 400 })], "run", "2026-12-07T06:00:00Z", "2026-12-07T12:00:00Z");
+    expect(dots.map((d) => d.stacked)).toEqual([0, 1, 0]);
   });
 
   it("takes a wait below zero as none, and a figure its host did not measure as none", () => {
@@ -172,8 +204,53 @@ describe("the jobs list's window and filters", () => {
     const cp = aControlPlane(oneJob);
     await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
     await screen.findByText("5 jobs");
-    expect(screen.getByLabelText("build: 5m 0s").props.href).toBe(`/jobs/${lease(1)}`);
+    expect(screen.getByLabelText(/^build, succeeded, assigned .+: 5m 0s$/).props.href).toBe(`/jobs/${lease(1)}`);
     await fireEvent.press(screen.getByRole("button", { name: "Wait" }));
-    expect(screen.getByLabelText("build: 2s")).toBeTruthy();
+    expect(screen.getByLabelText(/^build, succeeded, assigned .+: 2s$/)).toBeTruthy();
+  });
+
+  it("narrows by a chip or a count from what is shown, whatever a range being typed says, and reads no counts for it", async () => {
+    const cp = aControlPlane(oneJob);
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("5 jobs");
+    await fireEvent.press(screen.getByRole("button", { name: "Show only the jobs failed" }));
+    await screen.findByText("status failed  ×");
+    expect(cp.counted).toHaveLength(1);
+    await fireEvent.press(screen.getByRole("button", { name: "Custom" }));
+    expect(screen.getByText("Showing the last 7d until the range is entered.")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Stop filtering by status failed" }));
+    const last = cp.lists[cp.lists.length - 1]!;
+    expect(last.searchParams.has("state")).toBe(false);
+    expect(last.searchParams.get("since")).toBe("2026-11-30T12:00:00Z");
+    expect(screen.queryByText("status failed  ×")).toBeNull();
+    expect(cp.counted).toHaveLength(1);
+  });
+
+  it("never reads a custom range again, and reads More over it with its cursor alone", async () => {
+    jest.useFakeTimers();
+    try {
+      const cp = aControlPlane({ ...oneJob, next_cursor: "c1" });
+      await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+      await screen.findByText("5 jobs");
+      await fireEvent.press(screen.getByRole("button", { name: "Custom" }));
+      await fireEvent.changeText(screen.getByLabelText("From"), "2026-12-01");
+      await fireEvent.changeText(screen.getByLabelText("To"), "2026-12-02");
+      await fireEvent(screen.getByLabelText("To"), "submitEditing");
+      await screen.findByText(/not for a range of your own/);
+      const [lists, counts] = [cp.lists.length, cp.counted.length];
+      const custom = cp.lists[lists - 1]!;
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod + countsPeriod);
+      });
+      expect([cp.lists.length, cp.counted.length]).toEqual([lists, counts]);
+
+      await fireEvent.press(screen.getByRole("button", { name: "More" }));
+      const more = cp.lists[cp.lists.length - 1]!;
+      expect(cp.lists.length).toBe(lists + 1);
+      expect(more.searchParams.get("cursor")).toBe("c1");
+      expect([more.searchParams.get("since"), more.searchParams.get("until")]).toEqual([custom.searchParams.get("since"), custom.searchParams.get("until")]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
