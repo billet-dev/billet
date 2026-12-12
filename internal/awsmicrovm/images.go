@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -264,14 +263,33 @@ func (c *Client) DeleteImage(ctx context.Context, image string) error {
 }
 
 func imageVersionPath(image, version string) string {
-	return imagePath(image) + "/versions/" + url.PathEscape(version)
+	return imagePath(image) + "/versions/" + pathSegment(version)
 }
 
-// imagePath is image's path: its ARN, every colon of it escaped, as AWS's own client sends it
-// (measured 2026-12-12: GetMicrovmImage answers an image's name ValidationException, "Invalid ARN
-// format", and its ARN sent as arn%3Aaws:... the image).
+// imagePath is image's path: its ARN, as AWS's own client sends it (measured 2026-12-12:
+// GetMicrovmImage answers an image's name ValidationException, "Invalid ARN format", and its ARN
+// sent as arn%3Aaws%3Alambda%3A... the image).
 func imagePath(image string) string {
-	return "/microvm-images/" + strings.ReplaceAll(url.PathEscape(image), ":", "%3A")
+	return "/microvm-images/" + pathSegment(image)
+}
+
+// pathSegment is s as one path segment, as AWS's own client encodes a path parameter: every byte
+// but an unreserved one escaped, so nothing in it is read as anything but itself.
+func pathSegment(s string) string {
+	var b strings.Builder
+
+	for i := range len(s) {
+		c := s[i]
+
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_', c == '.', c == '~':
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+
+	return b.String()
 }
 
 // describable says whether s is text a description may hold: UTF-8 with no control character.

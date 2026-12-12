@@ -223,3 +223,22 @@ func mustJSONString(t *testing.T, v any) string {
 
 	return string(b)
 }
+
+// A VERSION THAT IS A DOT SEGMENT IS REFUSED BEFORE ANYTHING IS SENT: a path would read it as a step.
+func TestADotVersionIsNeverSent(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t, func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("asked %s %s", r.Method, r.URL.EscapedPath())
+	})
+
+	for _, version := range []string{".", ".."} {
+		if _, err := c.GetImageVersion(t.Context(), testImageARN, version); err == nil {
+			t.Errorf("version %q was read", version)
+		}
+
+		if err := c.DeleteImageVersion(t.Context(), testImageARN, version); err == nil {
+			t.Errorf("version %q was deleted", version)
+		}
+	}
+}

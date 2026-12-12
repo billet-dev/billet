@@ -192,3 +192,29 @@ func TestAPathIsSignedAsAWSsOwnSignerSignsIt(t *testing.T) {
 		}
 	}
 }
+
+// A REQUEST WHOSE PATH CARRIES AN IMAGE'S ARN IS SIGNED AS AWS'S OWN SIGNER SIGNS IT, through Sign and
+// its service: botocore's Authorization (the AWS CLI 2.38.4's vendored botocore, SigV4Auth for
+// lambda in us-west-2, fake credentials, 2026-12-12T14:12:50Z) for this exact request.
+func TestAnImagesPathIsSignedAsBotocoreSignsIt(t *testing.T) {
+	t.Parallel()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://lambda.us-west-2.amazonaws.com/2025-09-09/microvm-images/"+
+		"arn%3Aaws%3Alambda%3Aus-west-2%3A111122223333%3Amicrovm-image%3Abillet-golden-1/versions/1.0", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	creds := Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"}
+
+	if err := Sign(req, nil, creds, "us-west-2", "lambda", time.Date(2026, 12, 12, 14, 12, 50, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+
+	const want = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261212/us-west-2/lambda/aws4_request, " +
+		"SignedHeaders=host;x-amz-date, Signature=312762dcc8d312d132e49ee81eadb74101c6732d126545738ff109d6219e1169"
+
+	if got := req.Header.Get("Authorization"); got != want {
+		t.Errorf("billet signed\n%s\nwhere botocore signed\n%s", got, want)
+	}
+}
