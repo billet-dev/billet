@@ -1471,6 +1471,19 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 			return fmt.Errorf("%w: workspace %s's compute is %s, not running", ErrWorkspaceRefused, ws.ID, c.Phase)
 		}
 
+		// A SUSPEND NOTHING CAN SEAL IS ANSWERED, NOT HELD (#514): one an earlier billet
+		// recorded on a ledger with no sealing key would otherwise stand for ever, and its
+		// running workspace go without its renewals. Answered in this transaction, the
+		// workspace running on, and refused after it commits; judged first, since it is the
+		// deployment's word whatever its host can say.
+		if err := suspensionSealable(ctx, tx); errors.Is(err, ErrWorkspaceRefused) {
+			answered = err
+
+			return a.answerSuspendTx(ctx, q, ws, epoch, workspace.SuspendUnsealable)
+		} else if err != nil {
+			return err
+		}
+
 		// AND AGAIN WHERE THE GENERATION WOULD BE MADE, in its transaction: a host that
 		// registered since the request saying it no longer suspends is asked nothing; nor is one
 		// that could not resume it, below WorkspaceWireVersion (#1320). ONE THAT SAYS SO ANSWERS THE
@@ -1485,26 +1498,15 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 			}
 
 			// A HOST THAT RUNS NO WORKSPACES NOW CANNOT SAY: one not ready yet registers again once
-			// it is, so its suspend is held, never answered as one it refused.
+			// it is, so its suspend is held, never answered as one it refused, and said so.
 			if why == "" {
-				return err
+				return fmt.Errorf("%w: host %s runs no workspaces now, so it cannot say whether it suspends one; "+
+					"the suspend waits for it", ErrWorkspaceRefused, c.Node)
 			}
 
 			answered = err
 
 			return a.answerSuspendTx(ctx, q, ws, epoch, why)
-		} else if err != nil {
-			return err
-		}
-
-		// A SUSPEND NOTHING CAN SEAL IS ANSWERED, NOT HELD (#514): one an earlier billet
-		// recorded on a ledger with no sealing key would otherwise stand for ever, and its
-		// running workspace go without its renewals. Answered in this transaction, the
-		// workspace running on, and refused after it commits.
-		if err := suspensionSealable(ctx, tx); errors.Is(err, ErrWorkspaceRefused) {
-			answered = err
-
-			return a.answerSuspendTx(ctx, q, ws, epoch, workspace.SuspendUnsealable)
 		} else if err != nil {
 			return err
 		}
@@ -1587,6 +1589,12 @@ func (a *Allocator) answerSuspendTx(ctx context.Context, q state.WriteOps, ws wo
 		ID: ws.ID, SuspendRefusal: string(why),
 	}); err != nil {
 		return fmt.Errorf("alloc: record why the suspend of %s was answered: %w", ws.ID, err)
+	}
+
+	// AN EARLIER SUSPENSION'S HOLDERS ARE NOT THIS ONE'S: forgotten, so only why this one was answered
+	// is said.
+	if _, err := q.SetWorkspaceSuspendHolders(ctx, ledgerdb.SetWorkspaceSuspendHoldersParams{ID: ws.ID}); err != nil {
+		return fmt.Errorf("alloc: forget workspace %s's last suspension's holders: %w", ws.ID, err)
 	}
 
 	return nil

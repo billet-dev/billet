@@ -164,8 +164,9 @@ func TestASuspendWhoseHostRunsNoWorkspacesNowIsHeld(t *testing.T) {
 
 	reregisterHost(t, a, false, false, WorkspaceWireVersion)
 
-	if _, err := a.BeginSuspend(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch); err == nil {
-		t.Fatal("a suspend begun on a host running no workspaces was begun")
+	if _, err := a.BeginSuspend(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch); !errors.Is(err, ErrWorkspaceRefused) ||
+		errors.Is(err, ErrHostCannot) || !strings.Contains(err.Error(), "runs no workspaces now") {
+		t.Fatalf("a suspend begun on a host running no workspaces = %v, want held saying it cannot say", err)
 	}
 
 	if got := wsOf(t, a, ws.ID); got.Request != workspace.RequestSuspend || got.SuspendRefusal != "" {
@@ -203,5 +204,62 @@ func TestASuspendEndingItsHoldersBelowItsWireIsAnsweredSayingSo(t *testing.T) {
 		got.SuspendRefusal != workspace.SuspendHostCannotEndHolders {
 		t.Fatalf("the suspend is request %q, refusal %q, want answered %q", got.Request, got.SuspendRefusal,
 			workspace.SuspendHostCannotEndHolders)
+	}
+}
+
+// A SUSPEND ENDING ITS HOLDERS ON A HOST BELOW EVEN A PLAIN SUSPEND'S WIRE IS ANSWERED AS ONE IT CANNOT
+// SUSPEND AT ALL, never told to suspend without ending them.
+func TestASuspendEndingItsHoldersBelowAPlainSuspendsWireIsAnsweredHostCannot(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	keyed(t, a)
+
+	held := reregisterHost(t, a, true, true, SuspendHoldersWireVersion)
+	ws, _ := runningWorkspace(t, a, publishedGolden(t, a, held), "below-plain")
+
+	if err := a.RequestSuspend(t.Context(), ws.ID, "octocat", true); err != nil {
+		t.Fatalf("RequestSuspend ending holders: %v", err)
+	}
+
+	reregisterHost(t, a, true, true, int(suspendWire(false))-1)
+
+	if _, err := a.BeginSuspend(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch); !errors.Is(err, ErrHostCannot) {
+		t.Fatalf("BeginSuspend = %v, want ErrHostCannot", err)
+	}
+
+	if got := wsOf(t, a, ws.ID); got.SuspendRefusal != workspace.SuspendHostCannot {
+		t.Fatalf("the suspend's refusal is %q, want %q", got.SuspendRefusal, workspace.SuspendHostCannot)
+	}
+}
+
+// AN ANSWERED SUSPEND FORGETS AN EARLIER SUSPENSION'S HOLDERS, so only why it was answered is said.
+func TestAnAnsweredSuspendForgetsEarlierHolders(t *testing.T) {
+	a, epoch := newWorkspaceAllocator(t)
+	keyed(t, a)
+	ws, _ := runningWorkspace(t, a, publishedGolden(t, a, epoch), "earlier-holders")
+
+	if err := a.RequestWorkspace(t.Context(), ws.ID, workspace.RequestSuspend, "octocat"); err != nil {
+		t.Fatalf("RequestWorkspace suspend: %v", err)
+	}
+
+	gen, err := a.BeginSuspend(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch)
+	if err != nil {
+		t.Fatalf("BeginSuspend: %v", err)
+	}
+
+	holders := heldBy(41)
+	if err := a.AbortSuspendHeld(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch, gen.ID, true, "refused",
+		&holders); err != nil {
+		t.Fatalf("AbortSuspendHeld: %v", err)
+	}
+
+	if got := wsOf(t, a, ws.ID); got.SuspendHolders == nil {
+		t.Fatal("the refused suspension recorded no holders, so this proves nothing")
+	}
+
+	answerSuspendForTest(t, a, ws.ID)
+
+	if got := wsOf(t, a, ws.ID); got.SuspendHolders != nil || got.SuspendEnded != nil {
+		t.Fatalf("an answered suspend left an earlier suspension's holders %v, ended %v", got.SuspendHolders,
+			got.SuspendEnded)
 	}
 }

@@ -9,8 +9,8 @@
 -- and may ask again.
 --
 -- It holds a closed reason code (workspace.SuspendRefusal: host_cannot, host_cannot_end_holders,
--- unsealable), written only on the host's own word, never for a host that runs no workspaces now,
--- which cannot say. Empty is no
+-- unsealable), written only on the host's own word, or the deployment's that it has no sealing
+-- key, never for a host that runs no workspaces now, which cannot say. Empty is no
 -- refusal: none was answered so, a suspend was asked again since, or a row from before this
 -- migration. It is written in the transaction that answers the suspend, and moves no epoch of its
 -- own.

@@ -498,10 +498,10 @@ func (r SuspendRefusal) Valid() bool {
 func (r SuspendRefusal) Describe() string {
 	switch r {
 	case SuspendHostCannot:
-		return "its host no longer suspends a workspace; ask again once it does, or once the workspace runs elsewhere"
+		return "its host no longer suspends a workspace; ask again once it does"
 	case SuspendHostCannotEndHolders:
-		return "its host does not end the processes holding your home when it suspends; suspend it without " +
-			"--end-holders, or once its host is upgraded"
+		return "its host does not end the processes holding its owner's home when it suspends; suspend it " +
+			"without ending them, or once its host is upgraded"
 	case SuspendUnsealable:
 		return "this deployment has no sealing key to seal its suspension under; an operator makes one " +
 			"(billet sealing key init)"
