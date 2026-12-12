@@ -347,6 +347,15 @@ func TestJobFactsReadsAWindowAndSaysWhenItIsPartial(t *testing.T) {
 			 energy_idle_uj, energy_source)
 			VALUES ('newer', 'n', 't', 'host', 'energy,io', 1, 1000, 11, 12, 13, 14, 0, 15, 16, 0, 0, 0, 0, 0, 0, 17, 0, 0,
 			        0, 0, 0, 18, 19, 'rapl')`)
+		if err != nil {
+			return err
+		}
+
+		// EACH CACHE A WORD OF ITS OWN, so two read into each other's field are told apart.
+		_, err = tx.ExecContext(t.Context(), `UPDATE job_history
+			SET image_cache = 'warm', actions_cache = 'served', sticky_cache = 'cold', git_cache = 'warm',
+			    bazel_cache = 'unavailable', go_cache = 'disabled', npm_cache = 'bypassed'
+			WHERE lease_id = 'newer'`)
 
 		return err
 	}); err != nil {
@@ -367,6 +376,14 @@ func TestJobFactsReadsAWindowAndSaysWhenItIsPartial(t *testing.T) {
 	if newer.Repo != "acme/api" || newer.Workflow() != "acme/api/.github/workflows/ci.yml" || newer.JobName != "test" ||
 		newer.RunID != 6 || newer.RunAttempt != 2 || newer.VCPU != 2 || newer.Memory != 8 || newer.PriceMicrosPerHour != 9 {
 		t.Errorf("newer = %+v", newer)
+	}
+	if want := (CacheObservation{ImageCache: ImageCacheWarm, ActionsCache: ActionsCacheServed,
+		BuildCaches: BuildCaches{Sticky: BuildCacheCold, Git: BuildCacheWarm, Bazel: BuildCacheUnavailable,
+			Go: BuildCacheDisabled, Npm: BuildCacheBypassed}}); newer.Caches != want {
+		t.Errorf("caches = %+v, want %+v", newer.Caches, want)
+	}
+	if older.Caches != (CacheObservation{}) {
+		t.Errorf("a job no cache observed = %+v, want nothing", older.Caches)
 	}
 	if d, ok := newer.Duration(); !ok || d != time.Minute {
 		t.Errorf("duration = %s, %t; want a minute", d, ok)

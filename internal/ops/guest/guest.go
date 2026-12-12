@@ -72,6 +72,14 @@ const (
 	defaultBrowserXvfb   = "/usr/bin/Xvfb"
 	defaultBrowserUser   = "billet-browser"
 	defaultBrowserState  = "/var/lib/billet/browser"
+
+	// A Lambda MicroVM's engine (ADR-057): the browser account's directory, Chrome's fixed DevTools
+	// port and the relay's (both below the ephemeral range, neither the other), and the agent's
+	// forwarder's socket.
+	defaultMicroVMBrowserDir   = "/var/lib/billet/browser-launches"
+	defaultMicroVMDevToolsPort = 9222
+	defaultMicroVMEgressPort   = 9223
+	defaultMicroVMEgressSocket = "/run/billet/egress/forwarder.sock"
 	// defaultNice is low enough that a job's own threads win the CPU, and high
 	// enough that the final flush still finishes inside its 3 s on a guest
 	// whose every CPU is busy.
@@ -557,7 +565,7 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if len(args) == 0 || args[0] != "serve" {
-		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR]\n" +
+		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR] [--microvm ...]\n" +
 			"       billet guest browser harden [--chrome PATH]\n" +
 			"       billet guest browser helper DIR OP NAME")
 	}
@@ -566,6 +574,13 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	chrome := fs.String("chrome", defaultBrowserChrome, "the Chrome binary")
 	xvfb := fs.String("xvfb", defaultBrowserXvfb, "the virtual display a headful browser draws on")
 	state := fs.String("state", defaultBrowserState, "where each launch's profile is made, root's")
+	microvm := fs.Bool("microvm", false, "serve a Lambda MicroVM's engine on the listeners its agent hands it (ADR-057)")
+	narrowed := fs.Bool("narrowed", false, "the MicroVM engine's narrowed stage, which its first stage execs")
+	browserDir := fs.String("browser-dir", defaultMicroVMBrowserDir, "with --microvm, the browser account's own directory")
+	launches := fs.String("launches", "", "with --microvm, the cgroup subtree the agent delegated to the engine")
+	devtoolsPort := fs.Int("devtools-port", defaultMicroVMDevToolsPort, "with --microvm, Chrome's fixed DevTools port")
+	egressPort := fs.Int("egress-port", defaultMicroVMEgressPort, "with --microvm, the relay's port Chrome's proxy names")
+	egressSocket := fs.String("egress-socket", defaultMicroVMEgressSocket, "with --microvm, the agent's forwarder's socket")
 
 	if err := cli.Parse(fs, args[1:]); err != nil {
 		return err
@@ -573,6 +588,16 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 
 	if *chrome == "" || *xvfb == "" || *state == "" {
 		return errors.New("--chrome, --xvfb and --state each name something")
+	}
+
+	if *microvm || *narrowed {
+		if !*microvm || *launches == "" {
+			return errors.New("--narrowed and --launches go with --microvm, which names --launches")
+		}
+
+		return serveMicroVM(ctx, env, microvmServe{chrome: *chrome, xvfb: *xvfb, state: *state, browserDir: *browserDir,
+			launches: *launches, egressSocket: *egressSocket, devtoolsPort: *devtoolsPort, egressPort: *egressPort,
+			narrowed: *narrowed})
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)

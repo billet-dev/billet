@@ -2594,6 +2594,15 @@ func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
 			return err
 		}
 
+		// ITS NETWORK IS ITS OWN LOOPBACK ALONE before the relay binds there.
+		if err := e.proveNetwork(); err != nil {
+			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+				_ = l.Close()
+			}
+
+			return err
+		}
+
 		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
 				_ = l.Close()

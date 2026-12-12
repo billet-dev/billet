@@ -34,7 +34,9 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(COALESCE(u.cpu_some_us, 0) AS BIGINT) AS cpu_some_us,
        CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
        CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
-       COALESCE(u.energy_source, '') AS energy_source
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache
   FROM job_history h
   LEFT JOIN job_usage u ON u.lease_id = h.lease_id
  WHERE h.started_at IS NOT NULL

@@ -24,6 +24,7 @@ func fleetOption(cfg *config.Config, a *alloc.Allocator) (api.Option, bool) {
 type fleetLedger interface {
 	FleetHosts(ctx context.Context) ([]alloc.FleetHost, error)
 	TierQueues(ctx context.Context) ([]alloc.TierQueue, error)
+	NodeCacheStores(ctx context.Context) ([]alloc.NodeCacheStore, error)
 }
 
 var _ fleetLedger = (*alloc.Allocator)(nil)
@@ -49,6 +50,10 @@ func (f *edgeFleet) Fleet(ctx context.Context) (api.Fleet, error) {
 	if err != nil {
 		return api.Fleet{}, err
 	}
+	stores, err := f.jobs.NodeCacheStores(ctx)
+	if err != nil {
+		return api.Fleet{}, err
+	}
 
 	out := api.Fleet{MaxVCPU: f.server.MaxVCPU, MaxMemoryBytes: int64(f.server.MaxMemory),
 		ReadAt: readAt.UTC().Format(time.RFC3339), Hosts: make([]api.FleetHost, 0, len(hosts)),
@@ -68,8 +73,32 @@ func (f *edgeFleet) Fleet(ctx context.Context) (api.Fleet, error) {
 		}
 		out.Tiers = append(out.Tiers, row)
 	}
+	// A HOST NO LONGER IN THE FLEET says nothing of it: its store's last word is left with it.
+	members := make(map[string]bool, len(hosts))
+	for i := range hosts {
+		members[hosts[i].Name] = true
+	}
+	out.Stores = make([]api.FleetStore, 0, len(stores))
+	for i := range stores {
+		s := &stores[i]
+		if !members[s.Node] {
+			continue
+		}
+		out.Stores = append(out.Stores, api.FleetStore{Node: s.Node, Store: s.Store, State: string(s.State),
+			Since: stamp(s.Since), ReportedAt: stamp(s.ReceivedAt), Failures: s.Failures, Reason: string(s.Reason),
+			Live: s.Live})
+	}
 
 	return out, nil
+}
+
+// stamp is a time in RFC 3339 in UTC, empty for none.
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+
+	return t.UTC().Format(time.RFC3339)
 }
 
 // hostState words a host's liveness and cordon: offline first, since a host not in contact is
