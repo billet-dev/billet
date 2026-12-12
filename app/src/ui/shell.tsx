@@ -24,6 +24,7 @@ export const groups: { title: string; items: Item[] }[] = [
       { href: "/jobs/stats", label: "Statistics", current: under("/jobs/stats") },
       { href: "/energy", label: "Energy", current: under("/energy") },
       { href: "/caches", label: "Caches", current: under("/caches") },
+      { href: "/sizing", label: "Sizing", current: under("/sizing") },
       { href: "/alerts", label: "Alerts", current: under("/alerts") },
       { href: "/logs", label: "Logs", current: under("/logs") },
     ],

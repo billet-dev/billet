@@ -7,6 +7,8 @@ import (
 	"io"
 	"sync/atomic"
 	"time"
+
+	"github.com/billet-dev/billet/internal/rightsize"
 )
 
 // rightsizeProgressEvery is how often a rightsize run says on stderr how far it has
@@ -22,9 +24,9 @@ const rightsizeProgressStopWait = time.Second
 // What a rightsize run is doing, in the words its progress and its stop say.
 const (
 	rightsizeOpening  = "opening the ledger"
-	rightsizeListing  = "listing the window's jobs"
-	rightsizeReading  = "reading the runs' detail from the ledger"
-	rightsizeDecoding = "decoding a run's detail"
+	rightsizeListing  = rightsize.PhaseListing
+	rightsizeReading  = rightsize.PhaseReading
+	rightsizeDecoding = rightsize.PhaseDecoding
 )
 
 // rightsizeProgress is how far a rightsize run has read, which a reporter reads
@@ -44,6 +46,15 @@ func newRightsizeProgress(started time.Time) *rightsizeProgress {
 }
 
 func (p *rightsizeProgress) enter(phase string) { p.phase.Store(&phase) }
+
+// Enter, ToRead and ReadOne are what rightsize.Build tells it.
+func (p *rightsizeProgress) Enter(phase string) { p.enter(phase) }
+
+// ToRead is how many runs the build will read in detail.
+func (p *rightsizeProgress) ToRead(n int) { p.toRead(n) }
+
+// ReadOne is one run read.
+func (p *rightsizeProgress) ReadOne() { p.readOne() }
 
 func (p *rightsizeProgress) toRead(n int) { p.total.Store(int64(n)) }
 

@@ -127,6 +127,11 @@ func baseRoutes() []Route {
 			Summary: "What each cache did for the jobs the caller may see that started in a window, and each " +
 				"repository's warm and cold restores", Response: JobCaches{},
 			Parameters: statsParameters[:3], Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/rightsize", OperationID: "getJobRightsize",
+			Summary: "A tier recommended for each job the caller may see that started in a window, from what its " +
+				"runs measurably used, by the thresholds the report states", Response: RightsizeReport{},
+			Parameters: statsParameters[:3],
+			Refusals:   []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/counts", OperationID: "getJobCounts",
 			Summary: "How many of the jobs the caller may see were assigned in a window, by state and " +
 				"GitHub's result", Response: JobCounts{},
@@ -410,6 +415,11 @@ type API struct {
 	alerts *alertsReader
 	// fleet is the deployment's fleet and who sees it (#519 phase 5), nil where nobody does.
 	fleet *fleetAccess
+	// rightsize makes the jobs' rightsizing (#519 phase 5), nil where the edge makes none, and
+	// rightsizes is its reports' shared read.
+	rightsize     Rightsizer
+	rightsizes    *sharedRead[RightsizeReport]
+	ownRightsizes *ownReports
 }
 
 // Option configures the API.
@@ -545,6 +555,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/jobs/trends", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobTrends(w, r, grant) }))
 	handle("GET /api/v1/jobs/energy", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobEnergy(w, r, grant) }))
 	handle("GET /api/v1/jobs/caches", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCaches(w, r, grant) }))
+	handle("GET /api/v1/jobs/rightsize", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobRightsize(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}/usage", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobUsage(w, r, grant, r.PathValue("lease"))
 	}))

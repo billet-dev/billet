@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +44,11 @@ type microvmLayout struct {
 	// MachineID is where the fork's own machine id is written, DmesgRestrict the kernel's
 	// setting that keeps the kernel's log from every account but root's.
 	MachineID, DmesgRestrict string
+	// Chrome and Xvfb are the programs the engine runs, which the session proves root's before it
+	// starts the engine (the engine, in its namespace, cannot), Marker the proof that Chrome's path
+	// was taken, and Fonts the font directories the engine and Chrome read, proved the same way.
+	Chrome, Xvfb, Marker string
+	Fonts                []string
 	// CgroupMount is the cgroup v2 mount, AgentLeaf the leaf the agent's own processes move to
 	// out of its root, Subtree the subtree delegated to the engine, and ForwarderLeaf the
 	// forwarder's own leaf beside them.
@@ -137,14 +144,6 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 
 	copy(digest[:], raw)
 
-	if err := m.writeMachineID(s.MachineID); err != nil {
-		return err
-	}
-
-	if err := m.restrictKernelLog(); err != nil {
-		return err
-	}
-
 	engine, err := lookupAccount(microvmEngineUser)
 	if err != nil {
 		return err
@@ -157,7 +156,36 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 
 	m.engineGID = engine.GID
 
+	// THE DIRECTORIES THE SESSION MAKES ITS OWN UNDER, AND WRITES IN: their parents, and the
+	// machine id's and the proof's own directories. Each is proved, as root, before anything is made
+	// under it, as far as it is there, and again whole once the layout is made.
+	parents := map[string]bool{filepath.Dir(m.layout.Marker): true, filepath.Dir(m.layout.MachineID): true}
+	for _, d := range []string{m.layout.Sockets, m.layout.State, m.layout.BrowserDir, m.layout.Policy, m.layout.Egress} {
+		parents[filepath.Dir(d)] = true
+	}
+
+	dirs := slices.Sorted(maps.Keys(parents))
+
+	if err := guestbrowser.ProveRootDirs(dirs...); err != nil {
+		return err
+	}
+
+	if err := m.writeMachineID(s.MachineID); err != nil {
+		return err
+	}
+
+	if err := m.restrictKernelLog(); err != nil {
+		return err
+	}
+
 	if err := m.makeLayout(engine, browser); err != nil {
+		return err
+	}
+
+	// ROOT'S OWN PATHS PROVED, AS ROOT, before the engine starts: the programs it runs, its fonts,
+	// and every directory the session made its own under. A session that ever starts an engine
+	// another way (/validate's) proves them the same way first.
+	if err := guestbrowser.ProveRootPaths(m.layout.Chrome, m.layout.Xvfb, m.layout.Marker, m.layout.Fonts, dirs...); err != nil {
 		return err
 	}
 
@@ -457,7 +485,8 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 
 	// ITS LIFE IS THE SESSION'S, which a stop ends, never the start's context's.
 	//nolint:gosec // G204: billet's own binary, with the session's own flags
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), m.bin, "guest", "browser", "serve", "--microvm", "--state", m.layout.State,
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), m.bin, "guest", "browser", "serve", "--microvm",
+		"--chrome", m.layout.Chrome, "--xvfb", m.layout.Xvfb, "--state", m.layout.State,
 		"--browser-dir", m.layout.BrowserDir, "--launches", m.subtree,
 		"--egress-socket", filepath.Join(m.layout.Egress, "forwarder.sock"))
 	cmd.Env = []string{}

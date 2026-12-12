@@ -1274,9 +1274,11 @@ linters:
             - "!${config-path}/internal/ops/fleetops/**"
             - "!${config-path}/internal/api/**"
             - "!${config-path}/internal/app/**"
+            # rightsizing judges a guest's report head, moved out of fleetops so the edge builds it too
+            - "!${config-path}/internal/rightsize/**"
           deny:
             - pkg: "github.com/billet-dev/billet/internal/jobrecord$"
-              desc: "A job's record carries the guest's decoded report: only the command family that prints a job and the API that serves it read one (ADR-035)."
+              desc: "A job's record carries the guest's decoded report: only the command family that prints a job, rightsizing, and the API that serves it read one (ADR-035)."
 
         # THE EDGE'S WORDS ARE A LEAF (ADR-035, ADR-036). Who a request is for, what
         # they may see, the secrets a browser holds and the checks on them: the edge,

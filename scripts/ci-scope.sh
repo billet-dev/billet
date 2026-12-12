@@ -92,7 +92,7 @@ is_replay_input() {
 	# The EC2 provider embeds this script's text for the image's guest caches.
 	scripts/build-guest-image.sh) return 0 ;;
 	internal/agentauth/* | internal/alerts/* | internal/alloc/* | internal/api/* | internal/app/* | internal/appevent/* | internal/application/* | internal/awscreds/* | internal/awsjson/* | internal/awskms/* | \
-		internal/cloudenergy/* | internal/edge/* | internal/humanize/* | internal/jobrecord/* | internal/oidc/* | \
+		internal/cloudenergy/* | internal/edge/* | internal/humanize/* | internal/jobrecord/* | internal/rightsize/* | internal/oidc/* | \
 		internal/webauth/* | internal/websocket/* | internal/mcp/* | \
 		internal/awsquota/* | internal/awss3/* | internal/awssig/* | internal/awsssm/* | internal/awssts/* | internal/awsefs/* | internal/efshome/* | internal/efstunnel/* | internal/config/* | \
 		internal/deploymentid/* | internal/dispatch/* | internal/durablefile/* | \

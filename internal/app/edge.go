@@ -434,6 +434,9 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		apiOpts = append(apiOpts, opt)
 	}
 
+	// THE JOBS' RIGHTSIZING (#519 phase 5), by `billet jobs rightsize`'s rule over these tiers.
+	apiOpts = append(apiOpts, api.WithRightsize(&edgeRightsize{jobs: a, tiers: cfg.Tiers}))
+
 	// THE FLEET TO THE PEOPLE server.edge.fleet NAMES (#519 phase 5), and to nobody elsewhere.
 	if opt, ok := fleetOption(cfg, a); ok {
 		apiOpts = append(apiOpts, opt)
