@@ -640,12 +640,12 @@ const alertReaderPage = 500
 // notice's rows share a time, so a statement reads all of them or none. A page whose every row
 // has one time goes on past it, which only a notice with more destinations than a page holds,
 // or that many notices at one nanosecond, can make.
-func (a *Allocator) ReaderAlerts(ctx context.Context, admit func(repo string) bool, notices int,
+func (a *Allocator) ReaderAlerts(ctx context.Context, admit func(JobRepository) bool, notices int,
 ) ([]AlertRuleState, []RecentAlertNotice, error) {
 	return a.readerAlerts(ctx, admit, notices, alertReaderPage)
 }
 
-func (a *Allocator) readerAlerts(ctx context.Context, admit func(repo string) bool, notices, page int,
+func (a *Allocator) readerAlerts(ctx context.Context, admit func(JobRepository) bool, notices, page int,
 ) ([]AlertRuleState, []RecentAlertNotice, error) {
 	var (
 		rules []AlertRuleState
@@ -684,7 +684,8 @@ func (a *Allocator) readerAlerts(ctx context.Context, admit func(repo string) bo
 
 			for i := range recent {
 				r := &recent[i]
-				if r.Repo == "" || !admit(r.Repo) {
+				if r.Repo == "" || !admit(JobRepository{Name: r.Repo,
+					IDs: provedIDs(r.RepositoryID, r.OwnerID, r.RepositoryRunID, r.GithubRunID)}) {
 					continue
 				}
 

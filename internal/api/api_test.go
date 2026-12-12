@@ -86,9 +86,13 @@ type fakeJobs struct {
 	// scopedExtra are jobs the scoped read finds that the shared read left out: the caller's
 	// older jobs a cut dropped.
 	scopedExtra []alloc.JobFact
+	// unproved are the leases whose records' repository ids were never proved.
+	unproved map[string]bool
 }
 
-func (f *fakeJobs) Series(_ context.Context, lease string, admit func(string) bool) (jobrecord.Series, error) {
+func (f *fakeJobs) Series(_ context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Series,
+	error,
+) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -98,7 +102,7 @@ func (f *fakeJobs) Series(_ context.Context, lease string, admit func(string) bo
 		return jobrecord.Series{}, f.seriesErr
 	case !ok:
 		return jobrecord.Series{}, alloc.ErrLeaseNotFound
-	case !admit(repo):
+	case !admit(provedJob(repo)):
 		return jobrecord.Series{}, jobrecord.ErrNotAdmitted
 	}
 	f.seriesRead++
@@ -330,7 +334,9 @@ func (f *fakeJobs) RunJobs(_ context.Context, run int64, repo string, limit int)
 
 // Record admits the job on its repository before counting it read, as
 // jobrecord.Read reads nothing past the job's own row for one it refuses.
-func (f *fakeJobs) Record(_ context.Context, lease string, admit func(string) bool) (jobrecord.Record, error) {
+func (f *fakeJobs) Record(_ context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Record,
+	error,
+) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r, ok := f.records[lease]
@@ -339,8 +345,14 @@ func (f *fakeJobs) Record(_ context.Context, lease string, admit func(string) bo
 		return jobrecord.Record{}, f.err
 	case !ok:
 		return jobrecord.Record{}, alloc.ErrLeaseNotFound
-	case admit != nil && !admit(r.Repository):
+	case admit != nil && !f.unproved[lease] && !admit(provedJob(r.Repository)):
 		return jobrecord.Record{}, jobrecord.ErrNotAdmitted
+	case admit != nil && f.unproved[lease] && !admit(alloc.JobRepository{Name: r.Repository}):
+		return jobrecord.Record{}, jobrecord.ErrNotAdmitted
+	}
+	// THE FAKE'S RECORDS ARE PROVED: a test of a job not proved sets its own admission.
+	if r.Admission.IDs == (alloc.RepositoryIDs{}) && !f.unproved[lease] {
+		r.Admission = provedJob(r.Repository)
 	}
 	f.read++
 
@@ -376,7 +388,7 @@ func grantFor(t *testing.T, repos ...string) *webauth.Grant {
 	t.Helper()
 
 	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-		Subject: "octocat", SessionID: lease(999)}, webauth.NewScope(nil, repos), now.Add(time.Hour))
+		Subject: "octocat", SessionID: lease(999)}, testScope(nil, repos), now.Add(time.Hour))
 	t.Cleanup(g.End)
 
 	return g
@@ -511,7 +523,7 @@ func TestTheSessionRouteNamesTheGitHubPersonItCountsAs(t *testing.T) {
 		"an unlinked issuer's subject": {webauth.Principal{Kind: webauth.KindOIDC,
 			Issuer: "https://idp.example.com", Subject: "u-1"}, "", 0, false},
 	} {
-		g := webauth.NewGrant(t.Context(), tc.p, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+		g := webauth.NewGrant(t.Context(), tc.p, testScope(nil, []string{"acme/api"}), now.Add(time.Hour))
 		t.Cleanup(g.End)
 
 		code, body := get(t, newAPI(t, &fakeJobs{}), g, "/api/v1/session", "/api/v1/session")
@@ -1059,7 +1071,7 @@ func TestARunIsNotShownToAGrantNarrowedWhileItWasRead(t *testing.T) {
 	g := grantFor(t, "acme/api")
 	r := row(1, "acme/api", 1)
 	r.GitHubRunID, r.RunAttempt, r.StartedAt = 9, 1, r.QueuedAt
-	fake := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { g.Rescope(webauth.NewScope(nil, []string{"acme/web"})) }}
+	fake := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { g.Rescope(testScope(nil, []string{"acme/web"})) }}
 	if code, body := get(t, newAPI(t, fake), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
 		t.Errorf("a grant narrowed while its run was read answered %d %s; want 404", code, body)
 	}
@@ -1067,7 +1079,7 @@ func TestARunIsNotShownToAGrantNarrowedWhileItWasRead(t *testing.T) {
 	// NARROWED TO A SCOPE THAT STILL SEES THE REPOSITORY, the grant has ended all the same, and what
 	// it authorised ends with it.
 	both := grantFor(t, "acme/api", "acme/web")
-	still := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { both.Rescope(webauth.NewScope(nil, []string{"acme/api"})) }}
+	still := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { both.Rescope(testScope(nil, []string{"acme/api"})) }}
 	if code, body := get(t, newAPI(t, still), both, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
 		t.Errorf("a grant that ended while its run was read answered %d %s; want 404", code, body)
 	}

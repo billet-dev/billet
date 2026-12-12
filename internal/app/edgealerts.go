@@ -20,7 +20,7 @@ type edgeAlerts struct {
 	terminals map[string]bool
 }
 
-func (e *edgeAlerts) Read(ctx context.Context, admit func(string) bool, notices int,
+func (e *edgeAlerts) Read(ctx context.Context, admit func(alloc.JobRepository) bool, notices int,
 ) ([]api.AlertRuleSource, []api.AlertNoticeSource, error) {
 	states, recent, err := e.a.ReaderAlerts(ctx, admit, notices)
 	if err != nil {

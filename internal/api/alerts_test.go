@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/webauth"
 )
@@ -25,13 +26,13 @@ type fakeAlerts struct {
 	admitted map[string]bool
 }
 
-func (f *fakeAlerts) Read(_ context.Context, admit func(string) bool, notices int) ([]api.AlertRuleSource,
+func (f *fakeAlerts) Read(_ context.Context, admit func(alloc.JobRepository) bool, notices int) ([]api.AlertRuleSource,
 	[]api.AlertNoticeSource, error,
 ) {
 	f.asked = notices
 	f.admitted = map[string]bool{}
 	for _, repo := range []string{"acme/api", "acme/secret", ""} {
-		f.admitted[repo] = admit(repo)
+		f.admitted[repo] = admit(provedJob(repo))
 	}
 
 	return f.rules, f.notices, f.err
@@ -81,7 +82,7 @@ func TestARulesMatchIsShownOnlyWithinTheCallersScope(t *testing.T) {
 	rules[2].MutedUntil = now.Add(-time.Hour)
 
 	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "octocat"},
-		webauth.NewScope([]string{"widgets"}, []string{"acme/api"}), now.Add(time.Hour))
+		testScope([]string{"widgets"}, []string{"acme/api"}), now.Add(time.Hour))
 	t.Cleanup(g.End)
 
 	code, body := get(t, alertsAPI(t, &fakeAlerts{rules: rules}), g, "/api/v1/alerts", "/api/v1/alerts")
@@ -194,7 +195,7 @@ func TestTheAlertsAreReadSixtyTimesAMinute(t *testing.T) {
 	}
 	person := func(id, session string) *webauth.Grant {
 		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-			Subject: "p" + id, SubjectID: id, SessionID: session}, webauth.NewScope(nil, []string{"acme/api"}),
+			Subject: "p" + id, SubjectID: id, SessionID: session}, testScope(nil, []string{"acme/api"}),
 			now.Add(time.Hour))
 		t.Cleanup(g.End)
 

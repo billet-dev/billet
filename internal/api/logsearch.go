@@ -388,7 +388,7 @@ func (a *API) leaseText(ctx context.Context, g *webauth.Grant, lease string, lin
 	slices.Sort(numbers)
 	numbers = slices.Compact(numbers)
 
-	got, err := a.logs.logs.LinesAt(ctx, lease, g.Scope().Sees, numbers)
+	got, err := a.logs.logs.LinesAt(ctx, lease, a.admitJobs(g), numbers)
 	why := ""
 	switch {
 	case errors.Is(err, alloc.ErrLeaseNotFound), errors.Is(err, jobrecord.ErrNotAdmitted):

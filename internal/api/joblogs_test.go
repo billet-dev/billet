@@ -57,7 +57,7 @@ type fakeLogs struct {
 
 func (f *fakeLogs) CheckQuery(string) error { return f.queryErr }
 
-func (f *fakeLogs) LinesAt(ctx context.Context, lease string, admit func(string) bool, lines []int64,
+func (f *fakeLogs) LinesAt(ctx context.Context, lease string, admit func(alloc.JobRepository) bool, lines []int64,
 ) (api.JobLogLines, error) {
 	f.mu.Lock()
 	if f.askedAt == nil {
@@ -121,26 +121,26 @@ func (f *fakeLogs) searched() []api.LogSearchSpec {
 	return append([]api.LogSearchSpec(nil), f.searches...)
 }
 
-func (f *fakeLogs) admit(lease string, admit func(string) bool) error {
+func (f *fakeLogs) admit(lease string, admit func(alloc.JobRepository) bool) error {
 	repo, ok := f.repo[lease]
 	switch {
 	case !ok:
 		return alloc.ErrLeaseNotFound
-	case !admit(repo):
+	case !admit(provedJob(repo)):
 		return jobrecord.ErrNotAdmitted
 	}
 
 	return nil
 }
 
-func (f *fakeLogs) Admit(_ context.Context, lease string, admit func(string) bool) error {
+func (f *fakeLogs) Admit(_ context.Context, lease string, admit func(alloc.JobRepository) bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	return f.admit(lease, admit)
 }
 
-func (f *fakeLogs) Chunks(_ context.Context, lease string, admit func(string) bool) ([]api.LogChunk, bool, error) {
+func (f *fakeLogs) Chunks(_ context.Context, lease string, admit func(alloc.JobRepository) bool) ([]api.LogChunk, bool, error) {
 	f.mu.Lock()
 	gate := f.chunkGate
 	f.mu.Unlock()
@@ -161,7 +161,7 @@ func (f *fakeLogs) Chunks(_ context.Context, lease string, admit func(string) bo
 	return f.chunks, f.cut, nil
 }
 
-func (f *fakeLogs) Lines(ctx context.Context, lease string, admit func(string) bool, first, last int64,
+func (f *fakeLogs) Lines(ctx context.Context, lease string, admit func(alloc.JobRepository) bool, first, last int64,
 ) (api.JobLogLines, error) {
 	f.mu.Lock()
 	if err := f.admit(lease, admit); err != nil {
@@ -449,7 +449,7 @@ func TestAPersonHoldsAtMostTwoNodeReads(t *testing.T) {
 		a := logsAPI(t, logs)
 		person := func(id string) *webauth.Grant {
 			g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-				Subject: "p" + id, SubjectID: id}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+				Subject: "p" + id, SubjectID: id}, testScope(nil, []string{"acme/api"}), now.Add(time.Hour))
 			t.Cleanup(g.End)
 
 			return g
@@ -533,7 +533,7 @@ func TestAtMostEightLogReadsAskNodesAtOnce(t *testing.T) {
 		// A PERSON EACH, so no one person's share is what bounds them.
 		serve := func(i int, l string) *httptest.ResponseRecorder {
 			g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, webauth.NewScope(nil, []string{"acme/api"}),
+				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, testScope(nil, []string{"acme/api"}),
 				now.Add(time.Hour))
 			t.Cleanup(g.End)
 			rec := httptest.NewRecorder()
@@ -603,7 +603,7 @@ func TestAJobsStepsAreAdmittedBeforeTheyWait(t *testing.T) {
 
 		serve := func(i int, l string) *httptest.ResponseRecorder {
 			g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, webauth.NewScope(nil, []string{"acme/api"}),
+				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, testScope(nil, []string{"acme/api"}),
 				now.Add(time.Hour))
 			t.Cleanup(g.End)
 			rec := httptest.NewRecorder()

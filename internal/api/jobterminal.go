@@ -103,15 +103,15 @@ func (a *API) JobTerminal(ctx context.Context, g *webauth.Grant, lease string) *
 	}
 
 	// AUTHORISED ON THE JOB'S OWN ROW before the authority reads anything of it.
-	scope := g.Scope()
-	rec, err := a.jobs.Record(ctx, lease, scope.Sees)
+	admit := a.admitJobs(g)
+	rec, err := a.jobs.Record(ctx, lease, admit)
 
 	switch {
 	case errors.Is(err, alloc.ErrLeaseNotFound), errors.Is(err, jobrecord.ErrNotAdmitted):
 		return refuseTerminalNoJob
 	case err != nil:
 		return refuseTerminalUnknown
-	case !scope.Sees(rec.Repository):
+	case !admit(rec.Admission):
 		return refuseTerminalNoJob
 	}
 

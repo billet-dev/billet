@@ -72,7 +72,7 @@ func TestARunningJobsSeriesIsWhatItsNodeMeasuredSoFar(t *testing.T) {
 		Unmeasured: []string{alloc.UsageEnergy}, Series: encodedLive(t)}}
 	jobs := &edgeJobs{a: a, usage: plane}
 
-	s, err := jobs.Series(t.Context(), leaseID, func(repo string) bool { return repo == "acme/api" })
+	s, err := jobs.Series(t.Context(), leaseID, func(j alloc.JobRepository) bool { return j.Name == "acme/api" })
 	if err != nil {
 		t.Fatalf("Series: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestARunningJobsSeriesIsWhatItsNodeMeasuredSoFar(t *testing.T) {
 
 	// ANOTHER'S JOB IS NO JOB, and its node is never asked.
 	plane.asked = nil
-	if _, err := jobs.Series(t.Context(), leaseID, func(string) bool { return false }); !errors.Is(err,
+	if _, err := jobs.Series(t.Context(), leaseID, func(alloc.JobRepository) bool { return false }); !errors.Is(err,
 		jobrecord.ErrNotAdmitted) || len(plane.asked) != 0 {
 		t.Errorf("a job not admitted: %v, the plane asked %v", err, plane.asked)
 	}
@@ -103,7 +103,7 @@ func TestARunningJobsSeriesIsWhatItsNodeMeasuredSoFar(t *testing.T) {
 func TestARunningJobsUsageTheNodeCannotTellIsSaidSo(t *testing.T) {
 	t.Parallel()
 
-	everyone := func(string) bool { return true }
+	everyone := func(alloc.JobRepository) bool { return true }
 	for name, tc := range map[string]struct {
 		plane *fakeUsagePlane
 		want  string

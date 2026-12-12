@@ -732,7 +732,8 @@ func (j *edgeJobs) Counts(ctx context.Context, from, until time.Time) ([]alloc.J
 }
 
 // Series is one job's series, admitted on its repository before the rest is read.
-func (j *edgeJobs) Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error) {
+func (j *edgeJobs) Series(ctx context.Context, lease string, admit func(alloc.JobRepository) bool,
+) (jobrecord.Series, error) {
 	s, err := jobrecord.ReadSeries(ctx, j.a, lease, admit)
 	if err != nil || j.usage == nil || s.Unavailable != jobrecord.NoUsageReport {
 		return s, err
@@ -767,7 +768,7 @@ func (j *edgeJobs) EarliestStart(ctx context.Context) (time.Time, bool, error) {
 // Record is one job's record as a reader who is not an operator is shown it:
 // admitted on its repository before the rest is read, and strict, so a part the
 // ledger could not read refuses the request rather than being worded into it.
-func (j *edgeJobs) Record(ctx context.Context, lease string, admit func(repo string) bool,
+func (j *edgeJobs) Record(ctx context.Context, lease string, admit func(alloc.JobRepository) bool,
 ) (jobrecord.Record, error) {
 	return jobrecord.Read(ctx, j.a, lease, jobrecord.ReadOptions{Priors: j.priors.at(ctx), Admit: admit,
 		Strict: true})

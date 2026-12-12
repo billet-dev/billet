@@ -45,7 +45,7 @@ type Jobs interface {
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Record(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Record, error)
+	Record(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Record, error)
 	// Facts is every job that started in [from, until), every repository's, newest start
 	// first, and whether the window held more than one read takes (alloc.JobFacts). It reads
 	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
@@ -68,7 +68,7 @@ type Jobs interface {
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error)
+	Series(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Series, error)
 }
 
 // Route is one route of the API: its method and pattern, what it answers with,

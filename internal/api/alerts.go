@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
@@ -20,7 +21,8 @@ const (
 // the caller may see, at most notices of them, each whole, newest first, each with the
 // repository of the job it is about.
 type Alerts interface {
-	Read(ctx context.Context, admit func(repo string) bool, notices int) ([]AlertRuleSource, []AlertNoticeSource, error)
+	Read(ctx context.Context, admit func(alloc.JobRepository) bool, notices int) ([]AlertRuleSource, []AlertNoticeSource,
+		error)
 }
 
 // AlertRuleSource is one rule as the configuration names it, with its mute.
@@ -147,7 +149,7 @@ func (a *API) alertsRead(w http.ResponseWriter, r *http.Request, g *webauth.Gran
 	}
 
 	scope := g.Scope()
-	rules, notices, err := a.alerts.alerts.Read(r.Context(), scope.Sees, alertNoticesShown)
+	rules, notices, err := a.alerts.alerts.Read(r.Context(), a.admitJobs(g), alertNoticesShown)
 	if err != nil {
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the alerts could not be read; try again")
 

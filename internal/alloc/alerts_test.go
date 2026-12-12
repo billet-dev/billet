@@ -733,9 +733,9 @@ func TestReaderAlertsAreTheNewestWholeNoticesAPersonMaySee(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	api := func(repo string) bool { return repo == "acme/api" }
-	all := func(string) bool { return true }
-	read := func(admit func(string) bool, notices, page int) string {
+	api := func(j JobRepository) bool { return j.Name == "acme/api" }
+	all := func(JobRepository) bool { return true }
+	read := func(admit func(JobRepository) bool, notices, page int) string {
 		t.Helper()
 		_, got, err := a.readerAlerts(t.Context(), admit, notices, page)
 		if err != nil {

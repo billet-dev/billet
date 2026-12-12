@@ -159,6 +159,14 @@ func newGatewayCaseWithJob(t *testing.T, attempt int64, jobID string) *gatewayCa
 		Repository: "api", RunID: 31, RunAttempt: attempt}); err != nil {
 		t.Fatal(err)
 	}
+	// ITS REPOSITORY PROVED BY GITHUB'S IDS for its run (#519), which alone admit a reader to it.
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 501, 10); err != nil {
+		t.Fatalf("prove acme/api: %v", err)
+	}
+	if rec, err := a.Job(t.Context(), leaseID); err != nil ||
+		(jobID != "" && rec.Repository().IDs == (alloc.RepositoryIDs{})) {
+		t.Fatalf("the job's repository is not proved: %+v, %v", rec.Repository(), err)
+	}
 
 	return &gatewayCase{
 		ctx: t.Context(), a: a, lease: leaseID,

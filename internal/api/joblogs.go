@@ -44,16 +44,16 @@ var ErrLogNodeAway = errors.New("api: the node that ran the job cannot be asked 
 type JobLogs interface {
 	// Admit reads the job's row and admits it, reading nothing of its log: what a read of its
 	// lines asks before it takes a place among those that ask nodes.
-	Admit(ctx context.Context, lease string, admit func(repo string) bool) error
+	Admit(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) error
 	// Chunks is the job's chunks as the index holds them, in line order, and whether the
 	// index's bound cut them short.
-	Chunks(ctx context.Context, lease string, admit func(repo string) bool) ([]LogChunk, bool, error)
+	Chunks(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) ([]LogChunk, bool, error)
 	// Lines is the job's lines from first to last, inclusive, as its node holds them, each
 	// line once and in order; ErrLogNodeAway for a node not connected.
-	Lines(ctx context.Context, lease string, admit func(repo string) bool, first, last int64) (JobLogLines, error)
+	Lines(ctx context.Context, lease string, admit func(alloc.JobRepository) bool, first, last int64) (JobLogLines, error)
 	// LinesAt is the job's lines numbered lines, each at most once and in order, as its node
 	// holds them, in one read of the node, with the errors Lines answers.
-	LinesAt(ctx context.Context, lease string, admit func(repo string) bool, lines []int64) (JobLogLines, error)
+	LinesAt(ctx context.Context, lease string, admit func(alloc.JobRepository) bool, lines []int64) (JobLogLines, error)
 	// CheckQuery says whether the index can search a person's query: ErrLogQuery, wrapped
 	// with why, where it cannot. It reads nothing.
 	CheckQuery(query string) error
@@ -272,7 +272,7 @@ func (a *API) jobLog(w http.ResponseWriter, r *http.Request, g *webauth.Grant, l
 	}
 
 	// ADMITTED BEFORE IT WAITS FOR A PLACE: a job the caller may not see takes nobody's.
-	if err := a.logs.logs.Admit(r.Context(), lease, g.Scope().Sees); err != nil {
+	if err := a.logs.logs.Admit(r.Context(), lease, a.admitJobs(g)); err != nil {
 		a.logRefusal(w, err)
 
 		return
@@ -288,7 +288,7 @@ func (a *API) jobLog(w http.ResponseWriter, r *http.Request, g *webauth.Grant, l
 	}
 	defer release()
 
-	chunks, cut, err := a.logs.logs.Chunks(r.Context(), lease, g.Scope().Sees)
+	chunks, cut, err := a.logs.logs.Chunks(r.Context(), lease, a.admitJobs(g))
 	if err != nil {
 		a.logRefusal(w, err)
 
@@ -372,7 +372,7 @@ func (a *API) jobLogLines(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 	}
 
 	// ADMITTED BEFORE IT WAITS FOR A PLACE: a job the caller may not see takes nobody's.
-	if err := a.logs.logs.Admit(r.Context(), lease, g.Scope().Sees); err != nil {
+	if err := a.logs.logs.Admit(r.Context(), lease, a.admitJobs(g)); err != nil {
 		a.logRefusal(w, err)
 
 		return
@@ -393,7 +393,7 @@ func (a *API) jobLogLines(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 	ctx, cancel := context.WithTimeout(r.Context(), logLinesReadWait)
 	defer cancel()
 
-	out, err := a.logs.logs.Lines(ctx, lease, g.Scope().Sees, first, last)
+	out, err := a.logs.logs.Lines(ctx, lease, a.admitJobs(g), first, last)
 	if err != nil {
 		a.logRefusal(w, err)
 

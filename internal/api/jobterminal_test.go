@@ -62,7 +62,7 @@ func terminalsAPI(t *testing.T, terminals api.JobTerminals) (*api.API, *fakeJobs
 func personGrant(t *testing.T, p webauth.Principal, repos ...string) *webauth.Grant {
 	t.Helper()
 
-	g := webauth.NewGrant(t.Context(), p, webauth.NewScope(nil, repos), now.Add(time.Hour))
+	g := webauth.NewGrant(t.Context(), p, testScope(nil, repos), now.Add(time.Hour))
 	t.Cleanup(g.End)
 
 	return g
