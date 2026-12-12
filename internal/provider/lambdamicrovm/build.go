@@ -62,7 +62,8 @@ var ErrArtifactExists = errors.New("lambdamicrovm: the code artifact's key is al
 // build is what the node knows of one golden build, written before anything of it is asked and
 // removed once the build is settled. It holds the image's request whole (its deployment, base,
 // role and artifact's place), so a create asked again is the same request whatever the node's
-// configuration says since, and the image a conflict names is proved this record's by its artifact.
+// configuration says since, and the image a conflict names is proved built from this record's
+// artifact bytes by its version's artifact.
 type build struct {
 	Schema     int    `json:"schema"`
 	Name       string `json:"name"`
@@ -405,9 +406,14 @@ func (p *Provider) existingImage(ctx context.Context, b *build) (awsmicrovm.Imag
 		return awsmicrovm.ImageVersion{}, fmt.Errorf("read version %s of the image its name holds: %w", version, err)
 	}
 
-	// BUILT FROM THIS RECORD'S ARTIFACT, whose key names its digest: an image an earlier record of
-	// the same name made, its artifact another, is never this build's, whatever its tag.
-	if want := imageInput(b).Artifact; v.Artifact != want {
+	// BUILT FROM THIS RECORD'S ARTIFACT BYTES, whose key names their digest: an image an earlier
+	// record of the same name made from other bytes is never this build's, whatever its tag; a read
+	// naming no artifact is could-not-tell.
+	switch want := imageInput(b).Artifact; v.Artifact {
+	case want:
+	case "":
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("the image %s's name holds named no code artifact", b.Name)
+	default:
 		return awsmicrovm.ImageVersion{}, fmt.Errorf("the image %s's name holds was built from another artifact", b.Name)
 	}
 

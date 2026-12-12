@@ -1338,6 +1338,22 @@ func TestAnImageOfTheNameBuiltFromAnotherArtifactIsNeverAdopted(t *testing.T) {
 	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Image != "" {
 		t.Errorf("the build is recorded %+v %v, want no image", b, err)
 	}
+
+	// HELD FOR GOOD, which an operator ends: its end asks again and is refused again, deleting
+	// nothing and keeping its record.
+	br.order = nil
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err == nil || td != provider.TeardownRequested {
+		t.Errorf("its end: %v %v, want requested", td, err)
+	}
+
+	if _, found, err := br.p.bs.get(testBuilder); !found || err != nil {
+		t.Errorf("its record after its end: %v %v, want kept", found, err)
+	}
+
+	if len(br.order) != 0 {
+		t.Errorf("its end asked %v, want nothing made or deleted", br.order)
+	}
 }
 
 // A BASE IMAGE'S PARTITION IS ITS IMAGE'S: the ARN a conflict is read by is in it.
