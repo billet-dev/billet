@@ -140,6 +140,23 @@ func TestARecordedCaptureIsProvedGoneByItsImagesID(t *testing.T) {
 			f.snapsUnread = claimID
 			f.idUnread = map[string]bool{claimID: true}
 		}},
+		"published under its golden's name": {gone: true, stage: func(f *claimFake) {
+			golden := GoldenPrefix + strings.TrimPrefix(claimBuilder, "billet-")
+			f.pool[golden] = claimID
+			f.snaps[claimID] = map[string]string{claimGen: "user"}
+			f.meta[claimID] = map[string]string{goldenMetaPrefix + "builder": strings.TrimPrefix(claimBuilder, "billet-")}
+		}},
+		"under its golden's name, another builder's": {stage: func(f *claimFake) {
+			golden := GoldenPrefix + strings.TrimPrefix(claimBuilder, "billet-")
+			f.pool[golden] = claimID
+			f.snaps[claimID] = map[string]string{claimGen: "user"}
+			f.meta[claimID] = map[string]string{goldenMetaPrefix + "builder": "ffffffffffffffffffffffffffffffff"}
+		}},
+		"removed by its name, a child's moving it to the trash namespace": {stage: func(f *claimFake) {
+			f.pool[claimBuilder] = claimID
+			f.snaps[claimID] = map[string]string{claimGen: "user"}
+			f.children[claimID+"@"+claimGen] = 1
+		}},
 		"another image under its name": {gone: true, stage: func(f *claimFake) {
 			f.pool[claimBuilder] = other
 			f.snaps[other] = map[string]string{claimGen: "user"}
@@ -232,10 +249,12 @@ func TestAClaimRemovesOnlyWhatItsImagesCapturesRecorded(t *testing.T) {
 func TestACaptureRecordGoesOnceItsImageIsGone(t *testing.T) {
 	t.Parallel()
 
-	const trashed, fresh = "aaaaaaaaaaaaaa", "bbbbbbbbbbbbbb"
+	const trashed, fresh, live = "aaaaaaaaaaaaaa", "bbbbbbbbbbbbbb", "cccccccccccccc"
 
 	f := newClaimFake()
 	f.trash[trashed] = "unsettleable-" + trashed
+	f.pool["someone-elses-name"] = live
+	putCapture(f, "g20261203200000", live, time.Now().Add(-2*time.Hour))
 	putCapture(f, claimGen, claimID, time.Now().Add(-2*time.Hour))
 	putCapture(f, "g20261203180000", trashed, time.Now().Add(-2*time.Hour))
 	putCapture(f, "g20261203190000", fresh, time.Now())
@@ -255,5 +274,28 @@ func TestACaptureRecordGoesOnceItsImageIsGone(t *testing.T) {
 
 	if _, ok := left[captureKey(claimBuilder, "g20261203190000")]; !ok {
 		t.Errorf("a record younger than the sweep's age went: %v", left)
+	}
+
+	if _, ok := left[captureKey(claimBuilder, "g20261203200000")]; !ok {
+		t.Errorf("the record of an image alive in the pool under another name went: %v", left)
+	}
+}
+
+// ONE KEY, ONE IMAGE (#1914): a capture whose clone's name and generation the registry records for
+// another image is refused, and the other image's record is kept.
+func TestACaptureRecordedForAnotherImageIsRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFake()
+	f.pool[claimBuilder] = claimID
+	putCapture(f, claimGen, "0123456789abcd", time.Now())
+	before := f.meta[f.pool[capturesImage]][captureKey(claimBuilder, claimGen)]
+
+	if err := claimClient(t, f, claimOwner).recordCapture(t.Context(), claimBuilder, claimGen, "dep-a"); err == nil {
+		t.Fatal("a capture recorded for another image was recorded again")
+	}
+
+	if f.meta[f.pool[capturesImage]][captureKey(claimBuilder, claimGen)] != before {
+		t.Fatal("another image's capture record was written over")
 	}
 }

@@ -95,6 +95,19 @@ func (c *Client) recordCapture(ctx context.Context, clone, generation, deploymen
 			generation, err)
 	}
 
+	// ONE KEY, ONE IMAGE: a record of this clone's name and generation for another image (one a
+	// relaunch made under the name) is not written over, so that image's capture keeps its record.
+	if cs, unread, err := c.readCaptures(ctx); err != nil && !errors.Is(err, errCapturesMissing) {
+		return fmt.Errorf("ceph: read the capture registry to record %s@%s, which is not made: %w", clone,
+			generation, err)
+	} else if r, ok := cs.of(clone, generation); ok && r.ID != id {
+		return fmt.Errorf("ceph: the capture registry records %s@%s for another image, so it is not made", clone,
+			generation)
+	} else if slices.Contains(unread, captureKey(clone, generation)) {
+		return fmt.Errorf("ceph: the capture registry holds %s@%s as what is not a record, so it is not made",
+			clone, generation)
+	}
+
 	value, err := json.Marshal(struct {
 		ID         string    `json:"id"`
 		Deployment string    `json:"deployment"`
@@ -225,7 +238,9 @@ func (c *Client) capturesNow(ctx context.Context) (captures, error) {
 }
 
 // generationGoneByID answers nil only when the record's image is proved not to carry generation: its
-// snapshot listing by id leaves the generation out and shows nothing of another namespace, or
+// snapshot listing by id (`rbd snap ls --all -p <pool> --image-id`, measured to answer for an image in
+// the pool and in the trash with rbd 20.2.0 against a 20.2.3 cluster, 2026-12-12) leaves the
+// generation out and shows nothing of another namespace, or
 // `rbd info -p <pool> --image-id` exits 2 while no trash listing holds the id (the image deleted;
 // measured with rbd 20.2.0 against a 20.2.3 cluster, 2026-12-12). Anything else is the removal's
 // could-not-tell.

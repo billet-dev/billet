@@ -300,15 +300,33 @@ func (c *Client) RemoveRootGeneration(ctx context.Context, name, generation stri
 	}
 
 	if record, ok := cs.of(name, generation); ok {
+		// PUBLISHED: the image is now this builder's golden, which carries the generation as its
+		// own, and nothing of the clone's is left. Proved by the golden's name holding the recorded
+		// image and its record naming this builder; anything else is judged by the id below.
+		lease := strings.TrimPrefix(name, "billet-")
+		golden := c.cfg.CachePool + "/" + GoldenPrefix + lease
+
+		if id, idErr := c.claimImageID(ctx, golden); idErr == nil && id == record.ID {
+			meta, err := c.goldenMeta(ctx, golden)
+			if err != nil {
+				return fmt.Errorf("ceph: whether %s@%s is its golden's could not be told: %w", clone, generation, err)
+			}
+
+			if meta["builder"] == lease {
+				return nil
+			}
+		}
+
 		removal := errors.New("its clone's name no longer holds its image")
 
 		if id, idErr := c.claimImageID(ctx, clone); idErr == nil && id == record.ID {
 			_, removal = c.rbdCmd(ctx, false, noBlocklist("snap", "rm", clone+"@"+generation)...)
-			if removal == nil {
-				return nil
-			}
 
-			if !isNoSuchFile(removal) {
+			// A REMOVAL THAT ANSWERED SUCCESS IS PROVED BY THE ID TOO: `snap rm` of a snapshot a
+			// clone-v2 child reads moves it to the trash namespace and exits 0.
+			if removal == nil {
+				removal = errors.New("its removal answered success")
+			} else if !isNoSuchFile(removal) {
 				return fmt.Errorf("ceph: remove the generation %s@%s as client.%s: %w", clone, generation, c.cfg.User,
 					removal)
 			}

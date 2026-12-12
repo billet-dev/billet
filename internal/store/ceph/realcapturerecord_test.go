@@ -150,3 +150,87 @@ func TestARealCaptureIsProvedGoneByItsImagesID(t *testing.T) {
 		t.Fatalf("the teardown did not prove a deleted image's generation gone: %v", err)
 	}
 }
+
+// A PUBLISHED CAPTURE'S TEARDOWN LETS GO, ON A REAL POOL (#1914): once the clone is renamed to its
+// golden's name and labelled with its builder, as PublishRoot does, the generation is the golden's
+// own, and the builder's teardown proves nothing of the clone's is left, rather than hold for as
+// long as the golden lives.
+//
+// Opt-in as TestARealCaptureIsProvedGoneByItsImagesID.
+func TestARealPublishedCapturesTeardownLetsGo(t *testing.T) {
+	if os.Getenv("BILLET_REAL_CEPH_CAPTURES") != "1" {
+		t.Skip("BILLET_REAL_CEPH_CAPTURES is unset; this test writes to a real Ceph pool")
+	}
+
+	bin := os.Getenv("BILLET_CEPH_RBD")
+	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
+
+	must := func(args ...string) string {
+		t.Helper()
+
+		out, err := realRBD(t.Context(), bin, cfg, args...)
+		if err != nil {
+			t.Fatalf("rbd %v: %v: %s", args, err, out)
+		}
+
+		return strings.TrimSpace(string(out))
+	}
+
+	registry := cfg.CachePool + "/" + capturesImage
+	_, statErr := realRBD(t.Context(), bin, cfg, "info", registry)
+	registryBefore := statErr == nil
+
+	c, err := New(cfg, WithBinary(bin))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	name, image := realBuilderClone(t, cfg.CachePool)
+	lease := strings.TrimPrefix(name, "billet-")
+	golden := GoldenPrefix + lease
+
+	must("create", image, "--size", "16M", "--image-feature", "layering,exclusive-lock,object-map,fast-diff")
+
+	var info struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(must("--format", "json", "info", image)), &info); err != nil || info.ID == "" {
+		t.Fatalf("read %s's id: %v", image, err)
+	}
+
+	generation := c.NameGeneration(time.Now())
+
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+
+		realRemoveByID(t, bin, cfg, info.ID, name, golden)
+
+		if out, err := realRBD(ctx, bin, cfg, "image-meta", "remove", registry, captureKey(name, generation)); err != nil {
+			t.Logf("cleanup: remove the record: %v: %s", err, out)
+		}
+
+		if registryBefore {
+			return
+		}
+
+		if out, err := realRBD(ctx, bin, cfg, "--format", "json", "image-meta", "list", registry); err == nil {
+			if meta := strings.TrimSpace(string(out)); meta == "" || meta == "{}" {
+				if out, err := realRBD(ctx, bin, cfg, "rm", registry); err != nil {
+					t.Errorf("cleanup: remove %s: %v: %s", registry, err, out)
+				}
+			}
+		}
+	})
+
+	if err := c.recordCapture(t.Context(), name, generation, "o3-1914-published"); err != nil {
+		t.Fatalf("recordCapture = %v", err)
+	}
+
+	must("--rbd_blocklist_on_break_lock", "false", "snap", "create", image+"@"+generation)
+	must("rename", image, cfg.CachePool+"/"+golden)
+	must("image-meta", "set", cfg.CachePool+"/"+golden, goldenMetaPrefix+"builder", lease)
+
+	if err := c.RemoveRootGeneration(t.Context(), name, generation); err != nil {
+		t.Fatalf("a published capture's teardown held: %v", err)
+	}
+}
