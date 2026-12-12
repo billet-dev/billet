@@ -459,3 +459,88 @@ func TestTheFourthPassOrdersRunsByTheirOldestJob(t *testing.T) {
 		t.Errorf("the fourth pass read runs %v; want run 701, whose job is the oldest", got)
 	}
 }
+
+// A COMPLETION CONTRIBUTES NO RUN (#519): a pooled runner's completion, with no start seen, names its
+// repository and a run, which is not kept, so the job is never asked for by its assignment or that run.
+func TestACompletionWithNoStartContributesNoRun(t *testing.T) {
+	t.Parallel()
+
+	p := newRunnerlessPool(t, job11)
+	own := p.launchedFor11(t)
+
+	completed := job11
+	completed.RunID = 909
+	completed.RunnerID, completed.RunnerName = 77, own.RunnerName
+	completed.Owner, completed.Repository, completed.Result = "acme", "api", "Succeeded"
+	if err := p.l.handle(t.Context(), &Message{MessageID: 2, Completed: []dispatch.Job{completed},
+		Statistics: &Statistics{TotalAssignedJobs: 0}}); err != nil {
+		t.Fatalf("the completion was refused: %v", err)
+	}
+
+	rec, err := p.a.Job(t.Context(), own.LeaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Repo != "acme/api" || rec.GitHubRunID != 0 {
+		t.Fatalf("the completion recorded repository %q and run %d; want its repository and no run",
+			rec.Repo, rec.GitHubRunID)
+	}
+
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api"}
+	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+	s.proveRepositoriesOnce(t.Context(), targets, newRepositoryProofSweep(), time.Now())
+	if got := reader.asked(); len(got) != 0 {
+		t.Errorf("the sweep read runs %v for a job whose start it never saw", got)
+	}
+}
+
+// fallingBudgetReader is a runRecordReader whose installation states a full budget to its first answers
+// and its reserve after them, as another reader of the same installation would spend it.
+type fallingBudgetReader struct {
+	*runRecordReader
+
+	full    int
+	answers int
+}
+
+func (r *fallingBudgetReader) RESTHeadroom() (int64, int64, time.Time, bool) {
+	r.answers++
+	if r.answers > r.full {
+		return 100, 5000, time.Now().Add(30 * time.Minute), true
+	}
+
+	return 5000, 5000, time.Now().Add(30 * time.Minute), true
+}
+
+// ONLY THE BACKLOG'S OWN SIGHT OF A RUN HOLDS ITS PLACE (#519): run 611, passed over on the newest page
+// for its installation's spent slot, is held for the reserve by the time the backlog reaches it, so the
+// backlog moves on rather than waiting at it.
+func TestOnlyTheBacklogsOwnSightOfARunHoldsItsPlace(t *testing.T) {
+	t.Parallel()
+
+	p := startedInThreeRuns(t)
+	reader := &fallingBudgetReader{runRecordReader: &runRecordReader{fakeProvisioner: &fakeProvisioner{},
+		repository: "acme/api"}, full: 5}
+	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+	sweep := newRepositoryProofSweep()
+	sweep.pageRows = 2
+	now := time.Now()
+
+	// PASS ONE (three answers, full): the newest page is 613 and 612, 613 is read and proved, and the
+	// backlog's 611 waits for the slot it spent.
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now)
+	if sweep.cursor.Zero() {
+		t.Fatal("the backlog's run passed over for its slot holds no place")
+	}
+	// PASS TWO: the newest page is 612 and 611; 612 is read, 611 passed over for the slot spent, and by
+	// the backlog's sight of 611 its installation is down to its reserve.
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(repositoryProofEvery))
+	if got := reader.asked(); len(got) != 2 || got[0] != 613 || got[1] != 612 {
+		t.Fatalf("two passes read runs %v; want 613, then 612", got)
+	}
+	if !sweep.cursor.Zero() {
+		t.Error("the backlog waits at a run its own sight held for the reserve")
+	}
+}

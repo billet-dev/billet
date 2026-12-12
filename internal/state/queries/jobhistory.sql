@@ -614,10 +614,9 @@ SELECT lease_id, tier, COALESCE(repo, '') AS repo, workflow_ref, job_name, githu
 -- proved for the run they name now (#519), newest assignment first, after the
 -- cursor (@after_queued_at, @after_lease), the last row of the page before.
 --
--- A ROW'S RUN IS github_run_id ALONE, the run GitHub said its job started in (or,
--- for a launch that started nothing, the run it was bought for), which is written
--- with its repository. A row's repository is written only there or by a
--- completion, which keeps no run: a pooled runner's completion may name a job of
+-- A ROW'S RUN IS ITS POSITIVE github_run_id ALONE, the run GitHub said its job
+-- started in (or, for a launch that started nothing, the run it was bought for). A
+-- completion contributes no run: a pooled runner's completion may name a job of
 -- another run than the one it was assigned, so run_id names nothing to read. Its
 -- ids are proved only for the run repository_run_id names, so a row whose run is
 -- recorded after its proof is listed again. A row with no repository or no run is

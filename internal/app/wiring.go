@@ -144,6 +144,9 @@ var (
 	_ server.RunQueue        = Provisioner{}
 	_ server.RunRecovery     = Provisioner{}
 	_ server.RunJobSteps     = Provisioner{}
+	// WITHOUT IT NO JOB'S REPOSITORY IS EVER PROVED, since the sweep asserts it on each
+	// tier's target and passes over a target that reads none (#519).
+	_ server.RunIdentities = Provisioner{}
 	// WITHOUT IT EVERY SSH ATTACH IS COULD-NOT-TELL, since the gateway asserts it on the
 	// tier's target (#744).
 	_ billetgithub.AttachRecords = Provisioner{}
@@ -200,6 +203,13 @@ func (p Provisioner) RunJobs(ctx context.Context, owner, repository string, runI
 func (p Provisioner) WorkflowRun(ctx context.Context, owner, repository string, runID int64,
 ) (server.WorkflowRun, error) {
 	return p.Client.WorkflowRun(ctx, owner, repository, runID)
+}
+
+// RunIdentity reads GitHub's ids for the repository of one run, following no
+// redirect, for the proof of its jobs' repository.
+func (p Provisioner) RunIdentity(ctx context.Context, owner, repository string, runID int64,
+) (server.RunIdentity, error) {
+	return p.Client.RunIdentity(ctx, owner, repository, runID)
 }
 
 // RunJobSteps reads every job of a run with its steps, for an alert rule naming a

@@ -113,10 +113,12 @@ type repositoryProofWork struct {
 	run          repositoryProofRun
 	installation string
 	reader       RunIdentities
-	// from is the cursor its page may be read again from to reach it, and oldest the
-	// place on its page of the run's oldest job there.
-	from   alloc.RepositoryProofCursor
-	oldest int
+	// from is the cursor its page may be read again from to reach it, oldest the place
+	// on its page of the run's oldest job there, and backlog whether that page is the
+	// backlog's.
+	from    alloc.RepositoryProofCursor
+	oldest  int
+	backlog bool
 }
 
 // repositoryProofBacklogFirst is how often a pass reads the backlog before the newest
@@ -180,7 +182,11 @@ func (s *Server) proveRepositoriesOnce(ctx context.Context, targets map[string]T
 		}
 		delete(sweep.reserved, w.installation)
 		if read[w.installation] == repositoryProofRunsPerInstallation {
-			waiting[w.run] = true
+			// ONLY THE BACKLOG'S OWN SIGHT OF A RUN HOLDS ITS PLACE: one passed over on the
+			// newest page may be held for the reserve by the time the backlog reaches it.
+			if w.backlog {
+				waiting[w.run] = true
+			}
 
 			continue
 		}
@@ -321,6 +327,9 @@ func (s *Server) gatherRepositoryProofWork(ctx context.Context, targets map[stri
 	backlog, end, _, ok := page(from)
 	if !ok {
 		return nil, backlogWork{}, false
+	}
+	for i := range backlog {
+		backlog[i].backlog = true
 	}
 	return fresh, backlogWork{work: backlog, end: end}, true
 }

@@ -11,8 +11,8 @@ import (
 )
 
 // AwaitingRepositoryProof is a job whose repository's ids are not proved for the
-// run it names now (#519): its repository as recorded, the run it started in or,
-// before it started, the one it was assigned, and the tier whose App reads it.
+// run it names now (#519): its repository as recorded, the run it started in, and
+// the tier whose App reads it.
 type AwaitingRepositoryProof struct {
 	LeaseID    string
 	Tier       string

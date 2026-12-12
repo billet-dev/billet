@@ -21,10 +21,10 @@
 -- are not proved for the run they name, which the proof's sweep reads every few
 -- seconds, so a sweep with nothing to prove walks nothing: its predicate is the
 -- sweep's query's terms in their very words, and holds only a row the sweep can
--- read: one with a repository and a run. A row's run is github_run_id alone, the
--- run GitHub said its job started in (or, for a launch that started nothing, the
--- run it was bought for), written with its repository; a row whose repository a
--- completion wrote names no run, since its assignment may not be the job it ran.
+-- read: one with a repository and a run. A row's run is its positive
+-- github_run_id alone, the run GitHub said its job started in (or, for a launch
+-- that started nothing, the run it was bought for); a completion contributes no
+-- run, since a pooled runner's assignment may not be the job it ran.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
