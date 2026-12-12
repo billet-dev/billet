@@ -1194,7 +1194,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// held, its secrets' removal carried by the renewal, until its node is upgraded or it is
 	// removed.
 	if !c.tokensOf(cmp.ID).refused {
-		delete(c.heldDispatched, cmp.ID)
+		c.forgetHold(ctx, ws, cmp, c.heldDispatched)
 	}
 
 	deliveries, ready := c.startToken(ctx, ws, cmp, target)
@@ -1255,8 +1255,9 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return nil
 	}
 
-	// NEITHER REFUSAL HOLDS IT NOW: a hold left is forgotten, and said again if it holds again.
-	delete(c.heldRefused, cmp.ID)
+	// NEITHER REFUSAL HOLDS IT NOW: a hold left is forgotten, on the workspace too, and said again if
+	// it holds again.
+	c.forgetHold(ctx, ws, cmp, c.heldRefused)
 
 	// WITH THE DIRECTORIES ITS HOME PERSISTS (#1339), on a launch or a fork to a process that
 	// names them to its guest; below that wire the start goes as it did.
@@ -1546,6 +1547,29 @@ func (c *Controller) dispatchedStartAnswerLost(ctx context.Context, ws workspace
 		"a resumed conversation's start is running though its owner was refused since; it is held, its "+
 			"secrets' removal owed and no token given, and sent again once GitHub proves its owner; remove the "+
 			"workspace to end it")
+}
+
+// forgetHold forgets cmp's hold in holds, and what its workspace was recorded waiting for when the
+// hold was said, so a start sent again and lost again never says a hold that has passed. A clear
+// that fails is said, and tried again at the next hold's end.
+func (c *Controller) forgetHold(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute,
+	holds map[string]heldStart,
+) {
+	held, ok := holds[cmp.ID]
+	if !ok {
+		return
+	}
+
+	delete(holds, cmp.ID)
+
+	if !held.said || ws.State != workspace.StateCreating {
+		return
+	}
+
+	if err := c.alloc.ForgetStartWaiting(ctx, ws.ID); err != nil {
+		c.log.Warn("could not clear a held start's note from its workspace", "workspace", ws.ID, "compute", cmp.ID,
+			"error", err)
+	}
 }
 
 // refuseStart ends a start a refusal says must not go ahead, as endStart does, unless its launch

@@ -191,6 +191,12 @@ func TestAHeldLostLaunchIsSentAgainOnceItsRefusalPasses(t *testing.T) {
 
 	launches := wire.count(nodeapi.CommandWorkspaceLaunch)
 
+	// HELD, AND SAID SO ON ITS WORKSPACE.
+	if held := workspaceRow(t, a, ws.ID); held.StartWaiting == "" || held.StartWaitingSince == "" {
+		t.Fatalf("a held start's workspace says it waits %q since %q, want its hold said", held.StartWaiting,
+			held.StartWaitingSince)
+	}
+
 	cfg.Network.Egress.Allow = []string{"example.com"}
 
 	// WITHIN ITS PACE IT WAITS, its whole start with it.
@@ -212,7 +218,12 @@ func TestAHeldLostLaunchIsSentAgainOnceItsRefusalPasses(t *testing.T) {
 		t.Fatalf("the start sent again is %s (%v)", got.Phase, err)
 	}
 
-	// ITS HOLD WAS SAID, AND GOES ONCE THE START SENT AGAIN RUNS.
+	// ITS REFUSAL PASSED, ITS HOLD IS NO LONGER SAID, though its start sent again was lost again.
+	if got := workspaceRow(t, a, ws.ID); got.StartWaiting != "" {
+		t.Fatalf("a start whose refusal passed still says it is held: %q", got.StartWaiting)
+	}
+
+	// AND IT RUNS ONCE ITS START IS ANSWERED.
 	wire.mu.Lock()
 	wire.loseLaunch = false
 	wire.mu.Unlock()
