@@ -29,6 +29,11 @@ const (
 const (
 	ServerUnitName = "billet-server.service"
 	NodeUnitName   = "billet-node.service"
+	// GatewayUnitName and GatewaySocketName are the browser gateway's service and the
+	// control socket its nodes register sessions on (ADR-057), run as an account of
+	// their own; neither is enabled by the package.
+	GatewayUnitName   = "billet-gateway.service"
+	GatewaySocketName = "billet-gateway.socket"
 	// BackupUnitName and BackupTimerName are the oneshot that captures a
 	// deployment and the timer that runs it. They are NOT part of what `billet
 	// local up`/`down`/`status` manage — those own the two services that hold

@@ -68,6 +68,12 @@ docker run --rm --platform "linux/${package_arch}" --volume "${deb_path}:/tmp/bi
     ls /var/lib/apt/lists/*InRelease >/dev/null
     mkdir /etc/needrestart
     ${APT} install --yes /tmp/billet.deb
+    getent passwd billet-gateway
+    test "$(stat -c %U:%G:%a /etc/billet-gateway)" = root:billet-gateway:750
+    test -f /usr/lib/systemd/system/billet-gateway.service
+    test -f /usr/lib/systemd/system/billet-gateway.socket
+    test -f /usr/share/billet/gateway.yaml
+    test ! -e /etc/billet-gateway/gateway.yaml
     test -x /usr/bin/billet
     test -f /usr/lib/modules-load.d/billet-rbd.conf
     test -f /usr/lib/tmpfiles.d/billet.conf
@@ -78,6 +84,9 @@ docker run --rm --platform "linux/${package_arch}" --volume "${deb_path}:/tmp/bi
     touch /var/lib/billet/package-lifecycle-state
     touch /srv/jailer/package-lifecycle-guest
     ${APT} remove --yes billet
+    test ! -e /usr/lib/systemd/system/billet-gateway.service
+    test ! -e /usr/lib/systemd/system/billet-gateway.socket
+    test -d /etc/billet-gateway
     test ! -e /usr/bin/billet
     test ! -e /usr/lib/modules-load.d/billet-rbd.conf
     test ! -e /usr/lib/tmpfiles.d/billet.conf
@@ -89,6 +98,12 @@ docker run --rm --platform "linux/${package_arch}" --volume "${deb_path}:/tmp/bi
 
 docker run --rm --platform "linux/${package_arch}" --volume "${rpm_path}:/tmp/billet.rpm:ro" fedora:42 sh -euxc '
     dnf install --assumeyes /tmp/billet.rpm
+    getent passwd billet-gateway
+    test "$(stat -c %U:%G:%a /etc/billet-gateway)" = root:billet-gateway:750
+    test -f /usr/lib/systemd/system/billet-gateway.service
+    test -f /usr/lib/systemd/system/billet-gateway.socket
+    test -f /usr/share/billet/gateway.yaml
+    test ! -e /etc/billet-gateway/gateway.yaml
     test -x /usr/bin/billet
     test -f /usr/lib/modules-load.d/billet-rbd.conf
     test -f /usr/lib/tmpfiles.d/billet.conf
@@ -99,6 +114,9 @@ docker run --rm --platform "linux/${package_arch}" --volume "${rpm_path}:/tmp/bi
     touch /var/lib/billet/package-lifecycle-state
     touch /srv/jailer/package-lifecycle-guest
     dnf remove --assumeyes billet
+    test ! -e /usr/lib/systemd/system/billet-gateway.service
+    test ! -e /usr/lib/systemd/system/billet-gateway.socket
+    test -d /etc/billet-gateway
     test ! -e /usr/bin/billet
     test ! -e /usr/lib/modules-load.d/billet-rbd.conf
     test ! -e /usr/lib/tmpfiles.d/billet.conf

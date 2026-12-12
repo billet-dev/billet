@@ -43,8 +43,9 @@ const maxGatewayKey = 8 << 10
 // ServeGateway runs `billet gateway serve`: the deployment's gateway for managed browser sessions
 // (ADR-057), its sessions' TLS listener under its own key and its nodes' control socket, until ctx
 // ends. It runs as an account of its own, never root's or the node's, since its nodes trust its
-// socket by its account and every session's traffic passes through it.
-func ServeGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger) error {
+// socket by its account and every session's traffic passes through it. ready, if any, is told once
+// both its listeners are bound (systemd's READY=1), and its failure ends the gateway.
+func ServeGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger, ready func() error) error {
 	switch uid := os.Geteuid(); {
 	case uid == 0:
 		return errors.New("billet gateway serve: it runs as an account of its own, never root's")
@@ -52,12 +53,12 @@ func ServeGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		return errors.New("billet gateway serve: it runs as an account of its own, never the node's it admits")
 	}
 
-	return serveGateway(ctx, cfg, log)
+	return serveGateway(ctx, cfg, log, ready)
 }
 
 // serveGateway is ServeGateway past its account's check, which a test, the gateway and the node at
 // once, is let past.
-func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger) error {
+func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger, ready func() error) error {
 	if cfg.NodeUID == nil {
 		return errors.New("billet gateway serve: node_uid names no account")
 	}
@@ -110,6 +111,16 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 	}
 
 	log.Info("the gateway serves", "listen", cfg.Listen, "control", cfg.ControlSocket, "identity", fmt.Sprintf("%x", identity))
+
+	// READY ONLY ONCE BOTH ARE BOUND: a node's connection is queued from here, never refused.
+	if ready != nil {
+		if err := ready(); err != nil {
+			_ = control.Close()
+			_ = sessions.Close()
+
+			return fmt.Errorf("billet gateway: tell the service manager it is ready: %w", err)
+		}
+	}
 
 	cs := &browsergateway.ControlServer{Registry: reg, Identity: identity, Admit: func(uid int) bool { return uid == nodeUID }, Log: log}
 
@@ -356,8 +367,9 @@ func gatewayDeny(cfg *config.GatewayConfig) ([]netip.Prefix, error) {
 
 // ownDirectory refuses dir unless it is a directory root's or this account's that no other account
 // may write, and every directory above it is root's and writable by no other account unless
-// sticky, as a node's proof of the socket holds them; none of them a link. Another account able to rename any of them could
-// put a directory of its own in the socket's place between the check and the chmod.
+// sticky, as a node's proof of the socket holds them; none of them a link. Another account able
+// to rename any of them could put a directory of its own in the socket's place between the check
+// and the chmod.
 func ownDirectory(dir string) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return fmt.Errorf("billet gateway: %s is not an absolute, clean path", dir)

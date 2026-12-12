@@ -31,6 +31,25 @@ func TestARollbackRestartsTheUplinkShaperOntoTheRestoredBinary(t *testing.T) {
 	}
 }
 
+// A ROLLBACK MOVES THE BROWSER GATEWAY TOO, just before the shaper, once the
+// preserved binary is back: it would otherwise go on running the candidate.
+func TestARollbackRestartsTheBrowserGatewayOntoTheRestoredBinary(t *testing.T) {
+	j := newJournal(t)
+	h := &fakeHost{failAt: "probe"}
+
+	if err := runUnwinding(t, j, h); !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("a failed probe returned %v, want ErrRolledBack", err)
+	}
+
+	if n := len(h.did); n < 2 || h.did[n-2] != "restart-gateway-rollback" {
+		t.Fatalf("the rollback did not restart the gateway just before the shaper:\n  %v", h.did)
+	}
+
+	if slices.Index(h.did, "restart-gateway-rollback") < slices.Index(h.did, "restore-preserved") {
+		t.Fatalf("the gateway was restarted before the preserved binary was back:\n  %v", h.did)
+	}
+}
+
 // A RESUMED ROLLBACK MOVES THE SHAPER TOO: the crash it resumes from may have
 // come before the restart, and the resume is the only run left to do it.
 func TestResumingARolledBackUpgradeRestartsTheShaper(t *testing.T) {
@@ -49,6 +68,10 @@ func TestResumingARolledBackUpgradeRestartsTheShaper(t *testing.T) {
 
 	if last := h.did[len(h.did)-1]; last != "restart-uplink-rollback" {
 		t.Fatalf("the resumed rollback ended with %q, want the shaper's restart:\n  %v", last, h.did)
+	}
+
+	if n := len(h.did); n < 2 || h.did[n-2] != "restart-gateway-rollback" {
+		t.Fatalf("the resumed rollback did not restart the gateway before the shaper:\n  %v", h.did)
 	}
 }
 
@@ -141,4 +164,69 @@ func TestACommittedUpgradeWhoseServicesFailStillRestartsTheShaper(t *testing.T) 
 	if last := h.did[len(h.did)-1]; last != "restart-uplink" {
 		t.Fatalf("the committed upgrade ended with %q, want the shaper's restart:\n  %v", last, h.did)
 	}
+
+	if n := len(h.did); h.did[n-2] != "restart-gateway" {
+		t.Fatalf("the committed upgrade did not restart the gateway before the shaper:\n  %v", h.did)
+	}
+}
+
+// A FAILED OR PANICKING GATEWAY RESTART DECIDES NOTHING, as the shaper's does: the
+// upgrade stays committed, it is said with the command that finishes it, and the
+// shaper is still moved after it.
+func TestAFailedOrPanickingGatewayRestartLeavesTheUpgradeCommitted(t *testing.T) {
+	for name, h := range map[string]Host{
+		"failed":    &fakeHost{failAt: "restart-gateway"},
+		"panicking": &panickingGatewayHost{fakeHost: &fakeHost{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newJournal(t)
+
+			var logged bytes.Buffer
+
+			err := Run(t.Context(), Request{Journal: j, Host: h, Log: slog.New(slog.NewTextHandler(&logged, nil))})
+			if err != nil {
+				t.Fatalf("an upgrade whose only failure was the gateway's restart returned %v", err)
+			}
+
+			if j.Step != StepCommitted {
+				t.Fatalf("the journal records %s, want committed", j.Step)
+			}
+
+			did := didOf(h)
+			if last := did[len(did)-1]; last != "restart-uplink" {
+				t.Fatalf("the shaper's restart did not run after the gateway's:\n  %v", did)
+			}
+
+			want := []string{"level=WARN", "the browser gateway could not be restarted", "systemctl restart billet-gateway.service"}
+			if name == "panicking" {
+				want = []string{"level=ERROR", "the browser gateway's restart panicked", "systemctl restart billet-gateway.service"}
+			}
+
+			for _, w := range want {
+				if !strings.Contains(logged.String(), w) {
+					t.Errorf("the gateway's %s restart was not said with %q:\n%s", name, w, logged.String())
+				}
+			}
+		})
+	}
+}
+
+// panickingGatewayHost's gateway restart panics.
+type panickingGatewayHost struct{ *fakeHost }
+
+func (h *panickingGatewayHost) RestartGateway(context.Context) error {
+	h.did = append(h.did, "restart-gateway")
+
+	panic("the gateway's restart panicked")
+}
+
+func didOf(h Host) []string {
+	switch h := h.(type) {
+	case *fakeHost:
+		return h.did
+	case *panickingGatewayHost:
+		return h.did
+	}
+
+	return nil
 }

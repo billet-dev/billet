@@ -13,7 +13,8 @@ import (
 
 // Gateway is `billet gateway`: the deployment's gateway for managed browser sessions (ADR-057), the
 // one way a Lambda MicroVM's session reaches out, run as an account of its own beside the node.
-func Gateway(ctx context.Context, env cli.Env, args []string) error {
+// ready tells the service manager it serves, as cmd/billet hands it.
+func Gateway(ctx context.Context, env cli.Env, args []string, ready func() error) error {
 	if len(args) == 0 || args[0] != "serve" {
 		return errors.New("usage: billet gateway serve --config gateway.yaml")
 	}
@@ -35,5 +36,5 @@ func Gateway(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("billet gateway serve: %w", err)
 	}
 
-	return app.ServeGateway(ctx, cfg, slog.Default())
+	return app.ServeGateway(ctx, cfg, slog.Default(), ready)
 }

@@ -91,6 +91,12 @@ type Host interface {
 	// alone. The shaper is a billet process outside the node and the server, so
 	// nothing else in the transaction moves it off the binary it replaced.
 	RestartUplink(ctx context.Context) error
+
+	// RestartGateway restarts the browser gateway onto the billet now installed,
+	// where it is installed, enabled and running, and leaves one that is not alone.
+	// It parses every session's traffic, so it never runs a replaced release, and
+	// its restart loses nothing: its nodes register their sessions again.
+	RestartGateway(ctx context.Context) error
 }
 
 // Request is one machine's upgrade.
@@ -364,8 +370,10 @@ func finish(ctx context.Context, req Request, log *slog.Logger) error {
 	j, host := req.Journal, req.Host
 
 	// THE CANDIDATE IS THE INSTALLED BINARY ON EVERY WAY OUT OF HERE, whether or
-	// not the services come up, so the shaper is moved onto it last on each.
+	// not the services come up, so the gateway and then the shaper are moved onto
+	// it last on each (deferred, so the shaper's runs last).
 	defer restartUplink(ctx, host, log)
+	defer restartGateway(ctx, host, log)
 
 	// RECORDED HERE BECAUSE BOTH WAYS IN GO THROUGH HERE, and putting it beside the
 	// commit did not. A crash between writing the commit record and writing this
@@ -559,8 +567,10 @@ func finishRollback(ctx context.Context, req Request, log *slog.Logger) error {
 	// THE PRESERVED BINARY WAS PUT BACK as a new file, and the shaper may by then
 	// run the candidate, so it is moved onto the restored file last on every way
 	// out. (A decided journal has reached every step, so this runs as the
-	// services' start below does, whatever step failed.)
+	// services' start below does, whatever step failed.) The gateway likewise,
+	// just before it.
 	defer restartUplink(ctx, host, log)
+	defer restartGateway(ctx, host, log)
 
 	if j.Reached(StepFenced) && !j.ExternalLedger() {
 		if err := host.ClearFence(ctx, fenceReason); err != nil {
@@ -608,5 +618,23 @@ func restartUplink(ctx context.Context, host Host, log *slog.Logger) {
 		log.Warn("the uplink shaper could not be restarted onto the installed billet, so it may still run "+
 			"the release it started from; the transaction's outcome stands. "+
 			"`systemctl restart billet-uplink.service` finishes it", "error", err)
+	}
+}
+
+// restartGateway moves the browser gateway onto the installed billet, and only
+// reports a failure, for restartUplink's reasons: the gateway is not what was
+// upgraded, and a committed upgrade is never failed or rolled back over it.
+func restartGateway(ctx context.Context, host Host, log *slog.Logger) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Error("the browser gateway's restart panicked; the transaction's outcome stands. "+
+				"`systemctl restart billet-gateway.service` finishes it", "panic", fmt.Sprint(p))
+		}
+	}()
+
+	if err := host.RestartGateway(ctx); err != nil {
+		log.Warn("the browser gateway could not be restarted onto the installed billet, so it may still run "+
+			"the release it started from; the transaction's outcome stands. "+
+			"`systemctl restart billet-gateway.service` finishes it", "error", err)
 	}
 }

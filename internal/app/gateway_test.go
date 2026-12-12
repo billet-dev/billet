@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -79,11 +80,46 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 		ControlSocket: filepath.Join(dir, "control.sock"), NodeUID: &node, Resolvers: []string{"1.1.1.1:53"},
 	}
 
+	var (
+		ready   chan struct{}
+		unbound error
+	)
+
+	// READY MEANS BOTH LISTENERS ARE BOUND, asked at the moment it is said: each is dialled
+	// before the call returns, so a readiness said before either is bound fails here, never
+	// by a race with what the test dials after.
+	bound := func() error {
+		c, err := (&net.Dialer{}).DialContext(t.Context(), "unix", cfg.ControlSocket)
+		if err != nil {
+			return fmt.Errorf("the control socket, at READY: %w", err)
+		}
+
+		_ = c.Close()
+
+		s, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", cfg.Listen)
+		if err != nil {
+			return fmt.Errorf("the sessions' listener, at READY: %w", err)
+		}
+
+		_ = s.Close()
+
+		return nil
+	}
+
 	serve := func() (context.CancelFunc, chan error) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
+		ready = make(chan struct{})
+		told := ready
 
-		go func() { done <- serveGateway(ctx, cfg, slog.New(slog.DiscardHandler)) }()
+		go func() {
+			done <- serveGateway(ctx, cfg, slog.New(slog.DiscardHandler), func() error {
+				unbound = bound()
+				close(told)
+
+				return nil
+			})
+		}()
 
 		return cancel, done
 	}
@@ -92,26 +128,28 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 
 	control := browsergateway.NewControl(cfg.ControlSocket, os.Getuid())
 
+	// ASKED ONCE IT SAYS IT IS READY, AND ONCE ONLY: ready means both listeners are bound.
 	identity := func() [32]byte {
 		t.Helper()
 
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-			id, err := control.Identity(t.Context())
-			if err == nil {
-				return id
-			}
-
-			// A GATEWAY THAT ENDED is said at once, never after the wait.
-			select {
-			case serr := <-done:
-				t.Fatalf("the gateway ended: %v", serr)
-			default:
-			}
-
-			if time.Now().After(deadline) {
-				t.Fatalf("the gateway's identity: %v", err)
-			}
+		select {
+		case <-ready:
+		case serr := <-done:
+			t.Fatalf("the gateway ended before it was ready: %v", serr)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the gateway never said it was ready")
 		}
+
+		if unbound != nil {
+			t.Fatalf("the gateway said it was ready before it was: %v", unbound)
+		}
+
+		id, err := control.Identity(t.Context())
+		if err != nil {
+			t.Fatalf("the gateway's identity, asked once it was ready: %v", err)
+		}
+
+		return id
 	}
 
 	served := func() [32]byte {
@@ -307,7 +345,7 @@ func TestAGatewayRunsAsAnAccountOfItsOwn(t *testing.T) {
 	cfg := &config.GatewayConfig{Listen: "127.0.0.1:1", StateDir: "/nonexistent", ControlSocket: "/nonexistent/control.sock",
 		NodeUID: &own, Resolvers: []string{"1.1.1.1:53"}}
 
-	if err := ServeGateway(t.Context(), cfg, slog.New(slog.DiscardHandler)); err == nil ||
+	if err := ServeGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), nil); err == nil ||
 		(!strings.Contains(err.Error(), "never the node's") && !strings.Contains(err.Error(), "never root's")) {
 		t.Errorf("a gateway as its node's account: %v, want refused", err)
 	}
@@ -563,7 +601,7 @@ func TestAGatewaysResolversArePublicByItsSessionsRule(t *testing.T) {
 		NodeUID: &node, Resolvers: []string{"1.1.1.1:53", "[64:ff9b::a00:2]:53"},
 	}
 
-	if err := serveGateway(t.Context(), cfg, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "not a public address") {
+	if err := serveGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), nil); err == nil || !strings.Contains(err.Error(), "not a public address") {
 		t.Errorf("a NAT64 resolver: %v, want refused", err)
 	}
 
