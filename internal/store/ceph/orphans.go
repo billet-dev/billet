@@ -170,6 +170,11 @@ func (c *Client) judgeVolumes(ctx context.Context, opts OrphanOptions) (OrphanRe
 
 	images := make([]OrphanImage, 0, len(names))
 	for _, name := range names {
+		// BILLET'S OWN RECORD OF ITS CLAIMS' INTENTS (#1443), never a volume.
+		if name == claimIntentsImage {
+			continue
+		}
+
 		_, named, _ := cacheImageName(name)
 		images = append(images, OrphanImage{Name: name, Named: named})
 	}
