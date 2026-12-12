@@ -1653,6 +1653,16 @@ linters:
           allow:
             - $gostd
 
+        # A MICROVM BROWSER IMAGE'S BUILD CONTEXT (ADR-057, #1031): its Dockerfile and the files it
+        # copies, which a deployment zips into its code artifact; the standard library alone.
+        microvmimage:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/microvmimage/**"
+            - "!$test"
+          allow:
+            - $gostd
+
         # THE KERNEL'S LOG, READ AND PARSED ONCE (#1493): the barrier in a guest, a Lambda
         # MicroVM's proof of a fork and the node's root pool all read it, so it carries nothing of either: the standard
         # library, and x/sys/unix for /dev/kmsg's reads.
