@@ -172,28 +172,27 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 // replay asks r's run again, its MicroVM not yet learned, once the connector version it names is
 // proved again: its groups and its VPC's DNS are no version's own, and the run may be sent only
 // now. A version refused now is a run that may already exist (its first send's answer was lost):
-// its MicroVM is learned by its token and ended, and the launch refused. A proof that could not
-// tell sends nothing.
+// it is released, never resumed, through settle, which records it releasing before anything else,
+// learns its MicroVM by its token and ends it, so a later launch settles it again rather than
+// finishing it. A proof that could not tell sends nothing.
 func (p *Provider) replay(ctx context.Context, r *record) error {
+	var proof error
+
 	if len(r.Egress) != 1 {
-		return fmt.Errorf("%w: %s's run names %d egress connectors", ErrConnectorRefused, r.Name, len(r.Egress))
+		proof = fmt.Errorf("%w: %s's run names %d egress connectors", ErrConnectorRefused, r.Name, len(r.Egress))
+	} else {
+		proof = p.proveVersion(ctx, r.Egress[0])
 	}
 
-	proof := p.proveVersion(ctx, r.Egress[0])
-	if proof != nil && !errors.Is(proof, ErrConnectorRefused) {
+	switch {
+	case proof == nil:
+		return p.learnID(ctx, r)
+	case !errors.Is(proof, ErrConnectorRefused):
 		return proof
 	}
 
-	if err := p.learnID(ctx, r); err != nil {
-		return errors.Join(proof, err)
-	}
-
-	if proof == nil {
-		return nil
-	}
-
-	if err := p.cfg.Lambda.Terminate(ctx, r.ID); err != nil && !errors.Is(err, awsmicrovm.ErrNotFound) {
-		return errors.Join(proof, fmt.Errorf("lambdamicrovm: end %s's run on a refused connector: %w", r.Name, err))
+	if err := p.settle(ctx, r); err != nil {
+		return errors.Join(proof, fmt.Errorf("lambdamicrovm: release %s's run on a refused connector: %w", r.Name, err))
 	}
 
 	return proof

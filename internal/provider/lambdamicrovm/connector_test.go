@@ -134,7 +134,7 @@ func TestAConnectorTheProofRefusesRunsNothing(t *testing.T) {
 		{"not active", func(r *rig) {
 			r.l.connector = &awsmicrovm.Connector{ARN: testConnector, Version: 1, VersionARN: testConnector + ":1",
 				State: "PENDING", Subnets: []string{"subnet-a"}, Groups: []string{"sg-a"}}
-		}, false},
+		}, true},
 		{"its group open", func(r *rig) {
 			r.network().rules["sg-a"] = []ec2.EgressRule{{Protocol: "-1", CIDRs: []string{"0.0.0.0/0"}}}
 		}, true},
@@ -263,15 +263,17 @@ func (r *rig) egressOf(t *testing.T, name string) []string {
 	return r.l.inputs[rec.Token].Egress
 }
 
-// unsent records a run of spec that was never answered, naming version, as a crash between its
+// unsent records a run of spec that was never answered, naming egress, as a crash between its
 // record and its send leaves it.
-func (r *rig) unsent(t *testing.T, spec provider.Spec, version string) {
+func (r *rig) unsent(t *testing.T, spec provider.Spec, egress ...string) {
 	t.Helper()
 
-	rec, err := r.p.newRecord(spec, testImage, "1.0", version)
+	rec, err := r.p.newRecord(spec, testImage, "1.0", egress[0])
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	rec.Egress = egress
 
 	if err := r.p.rs.put(rec); err != nil {
 		t.Fatal(err)
@@ -297,28 +299,87 @@ func TestARecordedRunIsAskedAgainWithItsVersionProvedAgain(t *testing.T) {
 	}
 }
 
-// A RECORDED RUN WHOSE VERSION IS REFUSED NOW IS ENDED, NEVER FINISHED: its MicroVM, which its
-// first send may have made, is learned by its token and terminated, and the launch refused.
-func TestARecordedRunWhoseConnectorIsRefusedNowIsEnded(t *testing.T) {
+// A RECORDED RUN WHOSE VERSION IS REFUSED NOW IS RELEASED, NEVER FINISHED: its MicroVM, which its
+// first send may have made, is learned by its token and ended, and the launch refused; a terminate
+// that failed leaves it releasing, and the next launch settles it rather than resuming it.
+func TestARecordedRunWhoseConnectorIsRefusedNowIsReleased(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
 	spec := browserSpec(t, "billet-ws-unsent", nil)
 	r.unsent(t, spec, testConnector+":3")
 	r.network().dns = true
+	r.l.terminateErr = awsmicrovm.ErrThrottled
 
 	if _, err := r.launch(t, spec); !errors.Is(err, ErrConnectorRefused) {
 		t.Fatalf("the launch: %v, want the connector refused", err)
 	}
 
-	rec := mustRecord(t, r.p, spec.Name)
+	if rec := mustRecord(t, r.p, spec.Name); !rec.Releasing || rec.ID == "" {
+		t.Fatalf("after a terminate that failed the run is %+v, want it releasing with its MicroVM learned", rec)
+	}
+
+	// THE NEXT LAUNCH, ITS CONNECTOR FINE AGAIN, SETTLES THE RUN, never resumes it.
+	r.network().dns = false
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatalf("the launch after: %v", err)
+	}
 
 	r.l.mu.Lock()
-	vm, ok := r.l.vms[rec.ID]
+	ended := 0
+
+	for _, vm := range r.l.vms {
+		if vm.state == awsmicrovm.StateTerminating || vm.state == awsmicrovm.StateTerminated {
+			ended++
+		}
+	}
 	r.l.mu.Unlock()
 
-	if rec.ID == "" || !ok || (vm.state != awsmicrovm.StateTerminating && vm.state != awsmicrovm.StateTerminated) {
-		t.Errorf("the run %q was not ended", rec.ID)
+	if ended != 1 || r.l.runs != 2 {
+		t.Errorf("%d of %d runs ended, want the refused one ended and a new one run", ended, r.l.runs)
+	}
+
+	if got := r.egressOf(t, spec.Name); len(got) != 1 || got[0] != testConnector+":3" {
+		t.Errorf("the new run named %v, want the version proved for it", got)
+	}
+}
+
+// A RECORDED RUN REFUSED AND ENDED IS FORGOTTEN: nothing of it is resumed, whether its connector
+// is refused now or the record names other than one.
+func TestARecordedRunRefusedIsForgotten(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		egress []string
+		dns    bool
+	}{
+		{"its connector refused now", []string{testConnector + ":3"}, true},
+		{"two connectors recorded", []string{testConnector + ":3", testConnector + ":4"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			spec := browserSpec(t, "billet-ws-unsent", nil)
+			r.unsent(t, spec, tc.egress...)
+			r.network().dns = tc.dns
+
+			refusedAndForgotten(t, r, spec)
+		})
+	}
+}
+
+func refusedAndForgotten(t *testing.T, r *rig, spec provider.Spec) {
+	t.Helper()
+
+	if _, err := r.launch(t, spec); !errors.Is(err, ErrConnectorRefused) {
+		t.Fatalf("the launch: %v, want the connector refused", err)
+	}
+
+	if _, found, err := r.p.rs.get(spec.Name); found || err != nil {
+		t.Errorf("the refused run's record: %v %v, want it settled and gone", found, err)
 	}
 
 	if got := strings.Join(r.order, " "); strings.Contains(got, "register") {

@@ -65,8 +65,9 @@ func (p *Provider) proveVersion(ctx context.Context, versionARN string) error {
 		return fmt.Errorf("lambdamicrovm: the egress connector's read answered %s, not %s", c.VersionARN, versionARN)
 	}
 
+	// A VERSION NOT ACTIVE CANNOT CARRY A RUN NOW, which refuses it as surely as an open group.
 	if c.State != awsmicrovm.ConnectorActive {
-		return fmt.Errorf("lambdamicrovm: the egress connector is %s, not %s", c.State, awsmicrovm.ConnectorActive)
+		return fmt.Errorf("%w: it is %s, not %s", ErrConnectorRefused, c.State, awsmicrovm.ConnectorActive)
 	}
 
 	vpcs, err := p.cfg.Network.SubnetVPCs(ctx, c.Subnets)
