@@ -1033,7 +1033,16 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return c.refuseStart(ctx, ws, cmp, fmt.Errorf("workspace %s cannot be started: %w", ws.ID, refused))
 	}
 
-	delete(c.narrowedSaid, cmp.ID)
+	// A WAIT ON THE CONFIGURATION THAT PASSED IS FORGOTTEN, never said on: what holds the start next says
+	// its own reason, a not-attempted one's said again.
+	if c.narrowedSaid[cmp.ID] {
+		if err := c.alloc.ForgetStartWaiting(ctx, ws.ID); err != nil {
+			return fmt.Errorf("forget workspace %s's resume waiting on its configuration: %w", ws.ID, err)
+		}
+
+		c.forgetSaid(cmp.ID)
+		delete(c.narrowedSaid, cmp.ID)
+	}
 
 	// A FULL WORKSPACE'S LIST IS EVERY PUBLIC DESTINATION, AND THE HOST'S NETWORKS AND THE
 	// OPERATOR'S DENY LIST ARE REFUSED TO EVERY WORKSPACE (#1320), which only a process at
@@ -1582,13 +1591,6 @@ func (c *Controller) forgetHold(ctx context.Context, ws workspace.Workspace, cmp
 	}
 }
 
-// refuseStart ends a start a refusal says must not go ahead, as endStart does, unless its launch
-// was sent and its answer lost (#1428): its guest may have run since and may hold its owner's
-// work, which the refusal says nothing of, so it is settled by what its host says
-// (settleSentStart), a VMM executing held, never stopped on the refusal alone, until the refusal
-// passes and the start is sent again, its owner removes the workspace without discard (taken only
-// once its guest reports its checkout saved, as a running one's is) or with it, or an operator
-// removes it.
 // resumeNarrowed holds a claimed resume no host was handed while the configuration refuses its start
 // (#1447), said on its workspace once a compute, in billet's words with the configuration's reason, and
 // in the log; its generation stays claimed and unspent, and the resume is sent once the configuration
@@ -1601,7 +1603,8 @@ func (c *Controller) resumeNarrowed(ctx context.Context, ws workspace.Workspace,
 	}
 
 	words := "its start would be refused by server.workspaces now (" + refused.Error() + "); it resumes, its " +
-		"generation kept, once the configuration covers it again"
+		"generation kept and its host's room held for it, once the configuration covers it again, or ends with " +
+		"its removal"
 
 	if err := c.alloc.NoteStartWaiting(ctx, ws.ID, cmp.ID, words, c.now()); err != nil {
 		return fmt.Errorf("record workspace %s's resume waiting on its configuration: %w", ws.ID, err)
@@ -1615,6 +1618,13 @@ func (c *Controller) resumeNarrowed(ctx context.Context, ws workspace.Workspace,
 	return nil
 }
 
+// refuseStart ends a start a refusal says must not go ahead, as endStart does, unless its launch
+// was sent and its answer lost (#1428): its guest may have run since and may hold its owner's
+// work, which the refusal says nothing of, so it is settled by what its host says
+// (settleSentStart), a VMM executing held, never stopped on the refusal alone, until the refusal
+// passes and the start is sent again, its owner removes the workspace without discard (taken only
+// once its guest reports its checkout saved, as a running one's is) or with it, or an operator
+// removes it.
 func (c *Controller) refuseStart(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute, why error) error {
 	if cmp.Phase == workspace.PhaseLaunching {
 		if _, ok := c.wire.WorkspaceTargetOf(cmp.Node); !ok {

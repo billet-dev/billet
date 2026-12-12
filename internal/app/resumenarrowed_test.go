@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
@@ -21,8 +22,9 @@ func TestAResumeNarrowedAfterItsClaimWaitsAndKeepsItsGeneration(t *testing.T) {
 	ctx := t.Context()
 	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"example.com"}}}}
+	clock := newTestClock()
 	ctl, a, wire, _, _ := controllerLogging(t, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)),
-		workspacectl.WithGenerationKeys(&countingGenerationKeys{}))
+		workspacectl.WithGenerationKeys(&countingGenerationKeys{}), workspacectl.WithClock(clock.now))
 	ws := runningWorkspace(t, ctl, a)
 
 	sealable(t, a)
@@ -69,13 +71,34 @@ func TestAResumeNarrowedAfterItsClaimWaitsAndKeepsItsGeneration(t *testing.T) {
 		t.Errorf("the narrowed resume says it waits %q, want the configuration named", waiting)
 	}
 
-	// WIDENED AGAIN: the same compute, and with it the same generation, resumes.
+	// WIDENED AGAIN, ITS HOST NOT TAKING IT YET: the configuration's reason is said no more.
+	wire.mu.Lock()
+	wire.unattempted = true
+	wire.mu.Unlock()
+
 	cfg.Network.Egress.Allow = []string{"example.com"}
 
-	passes(t, ctl, 3)
+	passes(t, ctl, 1)
 
-	if n := wire.count(nodeapi.CommandWorkspaceResume); n != 1 {
-		t.Fatalf("the resume was sent %d times once the configuration covered it again, want once", n)
+	got, err = a.Workspace(ctx, ws.ID)
+	if waiting, _ := got.WaitingStart(); err != nil || strings.Contains(waiting, "server.workspaces") {
+		t.Fatalf("once the configuration covers it again the resume says it waits %q (%v), want the configuration "+
+			"named no more", waiting, err)
+	}
+
+	// TAKEN: the same compute, and with it the same generation, resumes.
+	wire.mu.Lock()
+	wire.unattempted = false
+	wire.mu.Unlock()
+
+	// ITS NEXT ASK BACKED OFF by the not-attempted answer, so the clock moves on to it.
+	for range 10 {
+		clock.advance(time.Minute)
+		passes(t, ctl, 1)
+	}
+
+	if n := wire.count(nodeapi.CommandWorkspaceResume); n == 0 {
+		t.Fatal("the resume was never sent once the configuration covered it again")
 	}
 
 	wire.mu.Lock()
