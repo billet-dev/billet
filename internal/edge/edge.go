@@ -177,7 +177,7 @@ type GitHub interface {
 	Exchange(ctx context.Context, code, redirect, verifier string, now time.Time) (github.UserToken, error)
 	Refresh(ctx context.Context, t github.UserToken, now time.Time) (github.UserToken, error)
 	User(ctx context.Context, t github.UserToken) (github.SignInUser, error)
-	VisibleRepositories(ctx context.Context, t github.UserToken) ([]string, error)
+	VisibleRepositories(ctx context.Context, t github.UserToken) ([]github.VisibleRepository, error)
 }
 
 // OrgRoles is what a GitHub person's role in an organisation is read through: OrgMember and
@@ -652,4 +652,15 @@ func postsItself(next http.HandlerFunc) http.Handler {
 
 		next(w, r)
 	})
+}
+
+// visibleScope is the scope of the repositories GitHub listed the person as seeing, each by its name
+// and GitHub's ids, within what the deployment serves.
+func visibleScope(repos []github.VisibleRepository, served webauth.Scope) webauth.Scope {
+	rs := make([]webauth.Repository, 0, len(repos))
+	for _, r := range repos {
+		rs = append(rs, webauth.Repository{Name: r.FullName, ID: r.ID, OwnerID: r.OwnerID})
+	}
+
+	return webauth.NewScopeOf(nil, rs).Within(served)
 }

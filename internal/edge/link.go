@@ -301,7 +301,7 @@ func (s *Server) linkCallback(w http.ResponseWriter, r *http.Request, st signInS
 
 		return
 	}
-	if webauth.NewScope(nil, repos).Within(s.opts.Served).Empty() {
+	if visibleScope(repos, s.opts.Served).Empty() {
 		s.githubLost(ctx, user.ID, "github: the person sees no served repository")
 		api.WriteError(w, http.StatusForbidden, api.CodeForbidden,
 			"GitHub says that account can see none of the repositories this deployment serves; nothing was linked")

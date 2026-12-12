@@ -1117,7 +1117,7 @@ func (s *Server) reread(ctx context.Context, row *Session, l *live, now time.Tim
 		return refuseUnavailable
 	}
 
-	scope := webauth.NewScope(nil, repos).Within(s.opts.Served)
+	scope := visibleScope(repos, s.opts.Served)
 	if scope.Empty() {
 		s.lose(ctx, row, "github: the person sees no served repository")
 

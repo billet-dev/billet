@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -492,7 +493,9 @@ func (f *fakeGitHub) User(context.Context, github.UserToken) (github.SignInUser,
 
 // VisibleRepositories answers for the current access token alone, after the
 // gate opens when one is set.
-func (f *fakeGitHub) VisibleRepositories(ctx context.Context, t github.UserToken) ([]string, error) {
+func (f *fakeGitHub) VisibleRepositories(ctx context.Context, t github.UserToken) ([]github.VisibleRepository,
+	error,
+) {
 	f.mu.Lock()
 	gate, listing, stall := f.gate, f.listing, f.stall
 	f.mu.Unlock()
@@ -525,7 +528,22 @@ func (f *fakeGitHub) VisibleRepositories(ctx context.Context, t github.UserToken
 		return nil, github.ErrSignInAgain
 	}
 
-	return append([]string(nil), f.repos...), nil
+	out := make([]github.VisibleRepository, 0, len(f.repos))
+	for _, r := range f.repos {
+		owner, _, _ := strings.Cut(r, "/")
+		out = append(out, github.VisibleRepository{FullName: r, ID: listedID(r), OwnerID: listedID(owner)})
+	}
+
+	return out, nil
+}
+
+// listedID is the id the fake GitHub gives a name: fixed for the name, positive, and another for any
+// other name.
+func listedID(name string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strings.ToLower(name)))
+
+	return int64(h.Sum64()>>2) + 1
 }
 
 func (f *fakeGitHub) set(edit func(*fakeGitHub)) {

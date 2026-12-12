@@ -305,7 +305,7 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scope := webauth.NewScope(nil, repos).Within(s.opts.Served)
+	scope := visibleScope(repos, s.opts.Served)
 	if scope.Empty() {
 		// WHAT A RECHECK WOULD HAVE FOUND, found at a sign-in: a person whose grants
 		// are all they hold has no session to be asked again.

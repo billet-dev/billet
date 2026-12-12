@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"math/big"
 	"net"
@@ -22,11 +23,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/fakeactions"
@@ -185,9 +188,9 @@ func newSignInGitHub(t *testing.T, repos ...string) *signInGitHub {
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		var list []map[string]string
+		var list []map[string]any
 		for _, r := range g.repos {
-			list = append(list, map[string]string{"full_name": r})
+			list = append(list, listedRepository(r))
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "repositories": list}); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -403,6 +406,20 @@ func TestAMemberSignedInAtTheEdgeListsAndOpensAJobTheStackRan(t *testing.T) {
 
 	s.plane.queue(fakeactions.StatisticsJSON(1, 0), fakeactions.JobJSON("JobAvailable", 5001, "push", simulatedTier))
 
+	// GITHUB'S RECORD OF THE RUN, by its id under the repository's name, names the repository by
+	// GitHub's ids, those the member's sign-in lists it by (#519).
+	s.plane.setREST(func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "/repos/acme/billet-test/actions/runs/"
+		_, rest, ok := strings.Cut(r.URL.Path, prefix)
+		run, err := strconv.ParseInt(rest, 10, 64)
+		if !ok || err != nil || run <= 0 {
+			http.NotFound(w, r)
+
+			return
+		}
+		fakeactions.WriteJSON(t, w, map[string]any{"id": run, "repository": listedRepository("acme/billet-test")})
+	})
+
 	stop := s.run(t)
 	defer stop()
 
@@ -428,14 +445,16 @@ func TestAMemberSignedInAtTheEdgeListsAndOpensAJobTheStackRan(t *testing.T) {
 	s.plane.queue(fakeactions.StatisticsJSON(0, 1),
 		started.Apply(fakeactions.JobJSON("JobStarted", 5001, "push", simulatedTier)))
 
-	deadline = time.Now().Add(30 * time.Second)
+	// RECORDED, THEN PROVED by the controller's sweep, which reads the run's record every 15 seconds.
+	deadline = time.Now().Add(45 * time.Second)
 	for {
 		rec, err := s.alloc.Job(t.Context(), leaseID)
-		if err == nil && rec.Repo == "acme/billet-test" {
+		if err == nil && rec.Repo == "acme/billet-test" && rec.Repository().IDs == (alloc.RepositoryIDs{
+			RepositoryID: listedID("acme/billet-test"), OwnerID: listedID("acme")}) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the job's repository was never recorded: %+v, %v", rec, err)
+			t.Fatalf("the job's repository was never recorded and proved: %+v, %v", rec, err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -537,4 +556,21 @@ func TestAMemberSignedInAtTheEdgeListsAndOpensAJobTheStackRan(t *testing.T) {
 	if resp := b.get("/api/v1/jobs", session); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("a revoked session's next request: %d", resp.StatusCode)
 	}
+}
+
+// listedID is the id a test's fake GitHub gives a name: fixed for the name, positive, and another for any
+// other name.
+func listedID(name string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strings.ToLower(name)))
+
+	return int64(h.Sum64()>>2) + 1
+}
+
+// listedRepository is a repository as GitHub lists one: its owner/name and GitHub's ids for it and its
+// owner (measured 2026-12-12).
+func listedRepository(fullName string) map[string]any {
+	owner, _, _ := strings.Cut(fullName, "/")
+
+	return map[string]any{"full_name": fullName, "id": listedID(fullName), "owner": map[string]any{"id": listedID(owner)}}
 }
