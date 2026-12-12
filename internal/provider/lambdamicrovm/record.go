@@ -63,6 +63,9 @@ type record struct {
 	// from then on.
 	Granted    bool `json:"granted,omitempty"`
 	Registered bool `json:"registered,omitempty"`
+	// Ended says AWS answered TERMINATED for ID, which it may later stop answering at all: the
+	// record keeps the proof, so a run settled late is never read again.
+	Ended bool `json:"ended,omitempty"`
 }
 
 var (

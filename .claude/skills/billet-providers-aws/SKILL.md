@@ -83,7 +83,8 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 - **A session is registered at the gateway only once its fork is proved and its forwarder holds its grant.**
 - **The gateway's registrations are held by the node, since the gateway keeps them in memory.**
 - **One bridge connection of a class a session.**
-- **A run's life is bounded by Lambda's eight hours, from configuration, not the wire.**
+- **A grant asked again is answered as it was.**
+- **A run's life is Lambda's whole eight hours, never a node's choice.**
 
 ## Checklists
 

@@ -83,6 +83,9 @@ type Provider struct {
 
 	mu    sync.Mutex
 	conns map[string]map[microvmbridge.Class]*mux.Session
+	// ends ends each held connection's context; dialing holds a name's dials of a class.
+	ends    map[*mux.Session]context.CancelFunc
+	dialing map[string]*sync.Mutex
 	// launching holds a name whose launch is under way, which nothing else of the provider
 	// acts on meanwhile.
 	launching map[string]*sync.Mutex
@@ -135,6 +138,7 @@ func New(cfg Config) (*Provider, error) {
 	p := &Provider{
 		cfg: cfg, rs: records{dir: filepath.Join(cfg.StateDir, "lambda-microvm", "runs")},
 		conns: map[string]map[microvmbridge.Class]*mux.Session{}, launching: map[string]*sync.Mutex{},
+		ends: map[*mux.Session]context.CancelFunc{}, dialing: map[string]*sync.Mutex{},
 	}
 
 	if err := p.rs.ensure(); err != nil {
@@ -178,17 +182,24 @@ func (p *Provider) lock(name string) func() {
 	return m.Unlock
 }
 
-// Find answers name's run: absent only when no record is there, or AWS said TERMINATED;
-// a record whose run has no MicroVM answered yet is there and not running, since its run may
-// have been sent; any read AWS did not answer is an error.
+// Find answers name's run: absent only when no record is there. A run whose MicroVM AWS said
+// TERMINATED is there, ended and terminal, until a destroy settles it (its session forgotten at
+// the gateway and its record removed), which the node's own destroy of an ended instance does; a
+// record whose run has no MicroVM answered yet is there and not running, since its run may have
+// been sent; any read AWS did not answer is an error.
 func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, bool, error) {
 	r, found, err := p.rs.get(name)
 	if err != nil || !found {
 		return nil, false, err
 	}
 
-	if r.ID == "" {
+	ended := &provider.Instance{ID: name, Name: name, Terminal: true, Ended: true}
+
+	switch {
+	case r.ID == "":
 		return &provider.Instance{ID: name, Name: name}, true, nil
+	case r.Ended:
+		return ended, true, nil
 	}
 
 	vm, err := p.cfg.Lambda.Get(ctx, r.ID)
@@ -198,11 +209,31 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 
 	switch vm.State {
 	case awsmicrovm.StateTerminated:
-		return nil, false, nil
+		// KEPT ON THE RECORD, so a settle that waits past AWS's answering for it needs no read.
+		p.markEnded(name, r.ID)
+
+		return ended, true, nil
 	case awsmicrovm.StateRunning:
 		return &provider.Instance{ID: name, Name: name, Running: true}, true, nil
 	default:
 		return &provider.Instance{ID: name, Name: name}, true, nil
+	}
+}
+
+// markEnded records that name's run's MicroVM id was answered TERMINATED, under name's lock and
+// only while the record still names it; a failure is said, the next read answering it again.
+func (p *Provider) markEnded(name, id string) {
+	unlock := p.lock(name)
+	defer unlock()
+
+	r, found, err := p.rs.get(name)
+	if err != nil || !found || r.ID != id || r.Ended {
+		return
+	}
+
+	r.Ended = true
+	if err := p.rs.put(r); err != nil {
+		p.cfg.Log.Warn("a run's end could not be recorded", "instance", name, "error", err)
 	}
 }
 
@@ -249,9 +280,12 @@ func (p *Provider) Destroy(ctx context.Context, name string) (provider.Teardown,
 	p.dropConns(name)
 
 	// THE RELEASE IS ASKED, SO THE GATEWAY FORGETS FIRST, ending every tunnel its session
-	// holds; one that could not be told keeps the record, and is asked again.
-	if err := p.forget(ctx, r); err != nil {
-		return provider.TeardownRequested, err
+	// holds; one that could not be told keeps the record, and is asked again. A session never
+	// registered has nothing there to forget.
+	if r.Registered {
+		if err := p.forget(ctx, r); err != nil {
+			return provider.TeardownRequested, err
+		}
 	}
 
 	// A RUN WITH NO MICROVM ANSWERED IS ASKED AGAIN WITH ITS TOKEN, which answers the MicroVM
@@ -262,8 +296,10 @@ func (p *Provider) Destroy(ctx context.Context, name string) (provider.Teardown,
 		}
 	}
 
-	if err := p.terminate(ctx, r.ID); err != nil {
-		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: end %s: %w", name, err)
+	if !r.Ended {
+		if err := p.terminate(ctx, r.ID); err != nil {
+			return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: end %s: %w", name, err)
+		}
 	}
 
 	if err := p.rs.remove(name); err != nil {
@@ -435,11 +471,11 @@ func (p *Provider) newRecord(spec provider.Spec, image, version string) (*record
 }
 
 // snapshotOf reads a golden's snapshot as this backend names one: an image's ARN and its
-// version, joined by an @.
+// version, joined by an @, each held to what a run sends (awsmicrovm.ValidImage), so a run
+// refused before it is sent is never recorded.
 func snapshotOf(snapshot string) (string, string, error) {
 	image, version, ok := strings.Cut(snapshot, "@")
-	if !ok || image == "" || version == "" || strings.ContainsAny(version, "@ \t\r\n") ||
-		!strings.HasPrefix(image, "arn:aws:lambda:") || !strings.Contains(image, ":microvm-image:") {
+	if !ok || !awsmicrovm.ValidImage(image, version) {
 		return "", "", fmt.Errorf("lambdamicrovm: %q names no MicroVM image and version", snapshot)
 	}
 

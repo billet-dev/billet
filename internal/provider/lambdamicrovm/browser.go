@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/billet-dev/billet/internal/awsmicrovm"
@@ -132,6 +133,13 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 	}
 
 	if err := p.learnID(ctx, r); err != nil {
+		// A RUN REFUSED BEFORE IT WAS SENT never was: its record goes, and nothing started.
+		if errors.Is(err, awsmicrovm.ErrInvalidRun) {
+			if rerr := p.rs.remove(r.Name); rerr != nil {
+				return nil, errors.Join(err, rerr)
+			}
+		}
+
 		return nil, err
 	}
 
@@ -235,6 +243,11 @@ func (p *Provider) grant(ctx context.Context, r *record, conn *mux.Session) erro
 // the class opened on it.
 func (p *Provider) conn(ctx context.Context, r *record, vm awsmicrovm.MicroVM, class microvmbridge.Class,
 ) (*mux.Session, error) {
+	// ONE DIAL OF A CLASS AT A TIME: a newer connection replaces the older at the bridge, ending
+	// every stream on it, so two dials at once would end each other's.
+	unlock := p.dialLock(r.Name, class)
+	defer unlock()
+
 	p.mu.Lock()
 	held := p.conns[r.Name][class]
 	p.mu.Unlock()
@@ -257,8 +270,20 @@ func (p *Provider) conn(ctx context.Context, r *record, vm awsmicrovm.MicroVM, c
 		return nil, fmt.Errorf("a token for its bridge: %w", err)
 	}
 
-	s, err := p.cfg.Dial(context.WithoutCancel(ctx), "wss://"+vm.Endpoint+microvmbridge.Path, token, class, secret)
-	if err != nil {
+	// BOUNDED BY THE CALLER UNTIL IT IS OPEN, AND ITS OWN AFTER: the connection outlives the call
+	// that opened it, so its context is detached, and ended by the caller's end only while it dials.
+	live, end := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, end)
+
+	s, err := p.cfg.Dial(live, "wss://"+vm.Endpoint+microvmbridge.Path, token, class, secret)
+	if !stop() || err != nil {
+		end()
+
+		if err == nil {
+			_ = s.Close()
+			err = ctx.Err()
+		}
+
 		return nil, err
 	}
 
@@ -272,21 +297,51 @@ func (p *Provider) conn(ctx context.Context, r *record, vm awsmicrovm.MicroVM, c
 	}
 
 	p.conns[r.Name][class] = s
+	p.ends[s] = end
 	p.mu.Unlock()
 
 	return s, nil
 }
 
-// dropConns closes name's bridge connections.
+// dropConns closes name's bridge connections, and ends their contexts.
 func (p *Provider) dropConns(name string) {
 	p.mu.Lock()
 	held := p.conns[name]
 	delete(p.conns, name)
+
+	ends := make([]context.CancelFunc, 0, len(held))
+	for _, s := range held {
+		ends = append(ends, p.ends[s])
+		delete(p.ends, s)
+	}
 	p.mu.Unlock()
 
 	for _, s := range held {
 		_ = s.Close()
 	}
+
+	for _, end := range ends {
+		if end != nil {
+			end()
+		}
+	}
+}
+
+// dialLock holds name's dials of class against each other.
+func (p *Provider) dialLock(name string, class microvmbridge.Class) func() {
+	key := fmt.Sprintf("%s/%d", name, class)
+
+	p.mu.Lock()
+	m, ok := p.dialing[key]
+	if !ok {
+		m = &sync.Mutex{}
+		p.dialing[key] = m
+	}
+	p.mu.Unlock()
+
+	m.Lock()
+
+	return m.Unlock
 }
 
 // microvmBridgePort is the port the image's agent serves its bridge on.
@@ -355,9 +410,21 @@ func (p *Provider) Keep(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 
+	said := ""
+
 	for {
-		if err := p.keepOnce(ctx); err != nil && ctx.Err() == nil {
+		// SAID ON A CHANGE, never every tick: a gateway down for an hour is one warning, and its
+		// return one line.
+		err := p.keepOnce(ctx)
+
+		switch {
+		case ctx.Err() != nil:
+		case err != nil && err.Error() != said:
 			p.cfg.Log.Warn("the browser gateway could not be held to this node's sessions", "error", err)
+			said = err.Error()
+		case err == nil && said != "":
+			p.cfg.Log.Info("the browser gateway is held to this node's sessions again")
+			said = ""
 		}
 
 		select {
@@ -368,8 +435,19 @@ func (p *Provider) Keep(ctx context.Context, every time.Duration) {
 	}
 }
 
-// keepOnce registers again every recorded, registered session the gateway does not hold.
+// keepOnce registers again every recorded, registered session the gateway does not hold. Each is
+// read again under its name's lock and registered there, so a destroy, which forgets under the same
+// lock before it removes the record, is never followed by a registration of what it forgot.
 func (p *Provider) keepOnce(ctx context.Context) error {
+	names, err := p.rs.names()
+	if err != nil {
+		return err
+	}
+
+	if len(names) == 0 {
+		return nil
+	}
+
 	held, err := p.cfg.Gateway.Registered(ctx)
 	if err != nil {
 		return fmt.Errorf("ask the gateway what it holds: %w", err)
@@ -380,42 +458,46 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 		holds[d] = true
 	}
 
-	names, err := p.rs.names()
-	if err != nil {
-		return err
-	}
-
 	var errs []error
 
 	for _, name := range names {
-		r, found, err := p.rs.get(name)
-		if err != nil {
+		if err := p.keepName(ctx, name, holds); err != nil {
 			errs = append(errs, err)
-
-			continue
-		}
-
-		if !found || !r.Registered {
-			continue
-		}
-
-		d, err := digestOf(r)
-		if err != nil {
-			errs = append(errs, err)
-
-			continue
-		}
-
-		if holds[d] {
-			continue
-		}
-
-		if err := p.cfg.Gateway.Register(ctx, d, r.Hosts); err != nil {
-			errs = append(errs, fmt.Errorf("register %s again: %w", name, err))
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+// keepName registers name's session again, under its lock, if its record still says it was
+// registered and has not ended, and the gateway did not hold it.
+func (p *Provider) keepName(ctx context.Context, name string, holds map[[32]byte]bool) error {
+	unlock := p.lock(name)
+	defer unlock()
+
+	r, found, err := p.rs.get(name)
+	if err != nil {
+		return err
+	}
+
+	if !found || !r.Registered || r.Ended {
+		return nil
+	}
+
+	d, err := digestOf(r)
+	if err != nil {
+		return err
+	}
+
+	if holds[d] {
+		return nil
+	}
+
+	if err := p.cfg.Gateway.Register(ctx, d, r.Hosts); err != nil {
+		return fmt.Errorf("register %s again: %w", name, err)
+	}
+
+	return nil
 }
 
 // BridgeDialer is microvmbridge.Dial through client, the token in the endpoint's header and the

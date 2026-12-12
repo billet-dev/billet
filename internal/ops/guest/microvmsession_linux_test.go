@@ -1,9 +1,11 @@
 package guest
 
 import (
+	"crypto/sha256"
 	"errors"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/guestcgroup"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
+	"github.com/billet-dev/billet/internal/microvmegress"
 )
 
 // A FORK'S MACHINE ID IS 32 HEX DIGITS, installed whole, every account's to read: anything else
@@ -221,5 +224,47 @@ func TestASessionsStopLetsGoOfTheBridgesListener(t *testing.T) {
 		if _, err := missing(); err == nil {
 			t.Errorf("a session with %s was made", why)
 		}
+	}
+}
+
+// A GRANT ASKED AGAIN IS ANSWERED AS IT WAS, AND ANOTHER IS REFUSED: a node whose ok was lost asks
+// the same grant again, and its forwarder, once it serves, is never handed a second.
+func TestAGrantAskedAgainIsAnsweredAsItWas(t *testing.T) {
+	t.Parallel()
+
+	cred, err := microvmegress.NewCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	grant := microvmegress.Grant{
+		Credential: cred, Gateway: netip.MustParseAddrPort("203.0.113.10:3128"), Identity: sha256.Sum256([]byte("gateway")),
+	}
+
+	encoded, err := microvmegress.AppendGrant(nil, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := &microvmSession{}
+	m.fwd.asked, m.fwd.served = true, encoded
+
+	if err := m.startForwarder(t.Context(), grant); err != nil {
+		t.Errorf("the same grant asked again: %v, want answered as it was", err)
+	}
+
+	other := grant
+	other.Gateway = netip.MustParseAddrPort("203.0.113.11:3128")
+
+	if err := m.startForwarder(t.Context(), other); !errors.Is(err, errGrantAgain) {
+		t.Errorf("another grant once one serves: %v, want errGrantAgain", err)
+	}
+
+	// ASKED, NEVER SERVED: no grant is answered, the same one neither.
+	unserved := &microvmSession{}
+	unserved.fwd.asked = true
+
+	if err := unserved.startForwarder(t.Context(), grant); !errors.Is(err, errGrantAgain) {
+		t.Errorf("a grant again where none serves: %v, want errGrantAgain", err)
 	}
 }

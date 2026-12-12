@@ -175,7 +175,8 @@ func TestALambdaMicroVMNodesBlockIsHeldToWhatItsRunsUse(t *testing.T) {
 		"a gateway on every address":            {"address: 10.0.1.5:3128", "address: 0.0.0.0:3128", "gateway.address"},
 		"a relative socket":                     {"control_socket: /run/billet-gateway/control.sock", "control_socket: run/control.sock", "control_socket"},
 		"root's account":                        {"account: billet-gateway", "account: root", "gateway.account"},
-		"a maximum past eight hours":            {"account: billet-gateway", "account: billet-gateway\n    max_duration: 9h", "max_duration"},
+		"a gateway on loopback":                 {"address: 10.0.1.5:3128", "address: 127.0.0.1:3128", "gateway.address"},
+		"a gateway on a link-local address":     {"address: 10.0.1.5:3128", "address: 169.254.1.1:3128", "gateway.address"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

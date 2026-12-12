@@ -28,11 +28,6 @@ func newLambdaMicroVM(cfg *config.Config) (provider.Provider, error) {
 		return nil, errors.New("billet: node.lambda_microvm is missing; the provider is lambda-microvm")
 	}
 
-	maxDuration, err := b.RunMaxDuration()
-	if err != nil {
-		return nil, err
-	}
-
 	addr, err := netip.ParseAddrPort(b.Gateway.Address)
 	if err != nil {
 		return nil, fmt.Errorf("billet: node.lambda_microvm.gateway.address: %w", err)
@@ -45,7 +40,8 @@ func newLambdaMicroVM(cfg *config.Config) (provider.Provider, error) {
 
 	return lambdamicrovm.New(lambdamicrovm.Config{
 		StateDir: cfg.Node.StateDir, Ingress: []string{config.IngressConnector(b.Region)},
-		Egress: []string{b.EgressConnector}, MaxDuration: maxDuration, GatewayAddress: addr,
+		// LAMBDA'S WHOLE EIGHT HOURS, which the allocator places a session to (fitsBackendLife).
+		Egress: []string{b.EgressConnector}, MaxDuration: config.LambdaMicroVMMaxLifetime, GatewayAddress: addr,
 		Lambda:  awsmicrovm.New(b.Region, "", awscreds.Default(), nil),
 		Gateway: browsergateway.NewControl(b.Gateway.ControlSocket, uid),
 		// NO TIMEOUT ON THE CLIENT: a bridge connection lives as long as its session; its dial

@@ -24,8 +24,6 @@ type LambdaMicroVMConfig struct {
 	EgressConnector string `yaml:"egress_connector"`
 	// Gateway is the deployment's browser gateway.
 	Gateway LambdaMicroVMGateway `yaml:"gateway"`
-	// MaxDuration is every run's maximum, at most LambdaMicroVMMaxLifetime; absent, that.
-	MaxDuration string `yaml:"max_duration,omitempty"`
 }
 
 // LambdaMicroVMGateway is how a node reaches the deployment's browser gateway: the address
@@ -35,21 +33,6 @@ type LambdaMicroVMGateway struct {
 	Address       string `yaml:"address"`
 	ControlSocket string `yaml:"control_socket"`
 	Account       string `yaml:"account"`
-}
-
-// RunMaxDuration is every run's maximum: max_duration, or Lambda's eight hours.
-func (c *LambdaMicroVMConfig) RunMaxDuration() (time.Duration, error) {
-	if c.MaxDuration == "" {
-		return LambdaMicroVMMaxLifetime, nil
-	}
-
-	d, err := time.ParseDuration(c.MaxDuration)
-	if err != nil || d < time.Minute || d > LambdaMicroVMMaxLifetime {
-		return 0, fmt.Errorf("node.lambda_microvm.max_duration %q is not a duration from a minute to %s",
-			c.MaxDuration, LambdaMicroVMMaxLifetime)
-	}
-
-	return d, nil
 }
 
 // IngressConnector is the managed connector a MicroVM's HTTPS endpoint is reached through, in
@@ -72,8 +55,8 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 			"in node.lambda_microvm.region: every run names the deployment's own, so it reaches only the gateway", c))
 	}
 
-	if ap, err := netip.ParseAddrPort(b.Gateway.Address); err != nil || ap.Port() == 0 || !ap.Addr().IsValid() ||
-		ap.Addr().IsUnspecified() {
+	if ap, err := netip.ParseAddrPort(b.Gateway.Address); err != nil || ap.Port() == 0 ||
+		!ap.Addr().Unmap().IsGlobalUnicast() || ap.Addr().Zone() != "" {
 		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.address %q is not an IP address and a port, "+
 			"which a session's forwarder dials by its literal", b.Gateway.Address))
 	}
@@ -85,10 +68,6 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 	if a := b.Gateway.Account; a == "" || a == "root" || strings.ContainsAny(a, ":/ \t\r\n") {
 		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.account %q names no account of the gateway's "+
 			"own: a node trusts its socket by it, so never root's", a))
-	}
-
-	if _, err := b.RunMaxDuration(); err != nil {
-		errs = append(errs, err)
 	}
 
 	return errs

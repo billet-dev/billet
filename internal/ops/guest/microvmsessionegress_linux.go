@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -43,8 +44,11 @@ const (
 
 // forwarder is a session's forwarder, started once, on the grant the node hands its agent.
 type forwarder struct {
-	mu      sync.Mutex
-	asked   bool
+	mu    sync.Mutex
+	asked bool
+	// served is the grant whose forwarder said it serves: the same grant asked again (an answer
+	// the node lost) is answered as it was, and any other is refused.
+	served  []byte
 	leaf    string
 	cmd     *exec.Cmd
 	done    chan struct{}
@@ -90,16 +94,20 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.asked {
-		return errGrantAgain
-	}
-
-	f.asked = true
-
 	encoded, err := microvmegress.AppendGrant(nil, grant)
 	if err != nil {
 		return err
 	}
+
+	if f.asked {
+		if f.served != nil && bytes.Equal(encoded, f.served) {
+			return nil
+		}
+
+		return errGrantAgain
+	}
+
+	f.asked = true
 
 	// LIMITED, AS THE ENGINE'S SUBTREE IS: its tasks, its memory, and no swap.
 	leafDir, err := guestcgroup.NewLimitedLeaf(m.layout.CgroupMount, m.layout.ForwarderLeaf, forwarderPids,
@@ -200,6 +208,8 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 
 		return fmt.Errorf("billet guest microvm: the forwarder did not say it serves: %w", err)
 	}
+
+	f.served = encoded
 
 	return nil
 }

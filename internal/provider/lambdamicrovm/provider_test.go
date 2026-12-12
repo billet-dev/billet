@@ -50,6 +50,13 @@ type fakeLambda struct {
 	order     *[]string
 	// stuck keeps a terminated MicroVM TERMINATING, never TERMINATED.
 	stuck bool
+	// invalid refuses every run as never sent; conflicts answers a new token's first runs
+	// ErrConflict, its MicroVM still being made; terminating, when set, is closed once a terminate
+	// is asked, and the terminate waits for release.
+	invalid     bool
+	conflicts   int
+	terminating chan struct{}
+	release     chan struct{}
 }
 
 type fakeVM struct {
@@ -73,12 +80,24 @@ func (l *fakeLambda) Run(_ context.Context, in awsmicrovm.RunInput) (awsmicrovm.
 		l.beforeRun(in.ClientToken)
 	}
 
+	if l.invalid {
+		return awsmicrovm.MicroVM{}, fmt.Errorf("%w: refused", awsmicrovm.ErrInvalidRun)
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	if id, ok := l.byToken[in.ClientToken]; ok {
+		if l.conflicts > 0 {
+			l.conflicts--
+
+			return awsmicrovm.MicroVM{}, awsmicrovm.ErrConflict
+		}
+
 		prev := l.inputs[in.ClientToken]
-		if prev.ImageVersion != in.ImageVersion || prev.MaximumDuration != in.MaximumDuration {
+		if prev.Image != in.Image || prev.ImageVersion != in.ImageVersion || prev.MaximumDuration != in.MaximumDuration ||
+			prev.Payload.Reveal() != in.Payload.Reveal() || strings.Join(prev.Ingress, ",") != strings.Join(in.Ingress, ",") ||
+			strings.Join(prev.Egress, ",") != strings.Join(in.Egress, ",") {
 			return awsmicrovm.MicroVM{}, awsmicrovm.ErrValidation
 		}
 
@@ -193,6 +212,11 @@ func (l *fakeLambda) Get(_ context.Context, id string) (awsmicrovm.MicroVM, erro
 }
 
 func (l *fakeLambda) Terminate(_ context.Context, id string) error {
+	if l.terminating != nil {
+		close(l.terminating)
+		<-l.release
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -492,8 +516,32 @@ func TestFindIsAbsentOnlyOnNoRecordOrTerminated(t *testing.T) {
 	rec := mustRecord(t, r.p, spec.Name)
 	r.l.vms[rec.ID].state = awsmicrovm.StateTerminated
 
+	// ENDED ON ITS OWN, IT IS THERE, ENDED AND TERMINAL, UNTIL A DESTROY SETTLES IT: the node's
+	// destroy of an ended instance is what forgets it at the gateway and removes its record.
+	inst, found, err := r.p.Find(t.Context(), spec.Name)
+	if err != nil || !found || inst.Running || !inst.Ended || !inst.Terminal {
+		t.Fatalf("a TERMINATED run: %+v %v %v, want there, ended and terminal", inst, found, err)
+	}
+
+	// AND ONCE SEEN, NEVER READ AGAIN: AWS's answer for an old MicroVM is not had for good.
+	r.l.getErr = awsmicrovm.ErrNotFound
+
+	if inst, found, err := r.p.Find(t.Context(), spec.Name); err != nil || !found || !inst.Ended {
+		t.Fatalf("a run seen TERMINATED, read again: %+v %v %v", inst, found, err)
+	}
+
+	r.order = nil
+
+	if td, err := r.p.Destroy(t.Context(), spec.Name); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("the destroy of an ended run: %v %v", td, err)
+	}
+
+	if got := strings.Join(r.order, " "); got != "forget" {
+		t.Errorf("the destroy of an ended run asked %q, want the gateway's forget alone", got)
+	}
+
 	if _, found, err := r.p.Find(t.Context(), spec.Name); found || err != nil {
-		t.Fatalf("a TERMINATED run: %v %v, want absent", found, err)
+		t.Errorf("a settled run: %v %v, want absent", found, err)
 	}
 }
 
@@ -551,7 +599,8 @@ func TestADestroyOfARunNeverAnsweredAsksItsToken(t *testing.T) {
 		t.Fatalf("destroy: %v, %v", td, err)
 	}
 
-	if r.l.runs != 1 || strings.Join(r.order, " ") != "forget run terminate" {
+	// NEVER REGISTERED, IT HAS NOTHING AT THE GATEWAY TO FORGET: its token asked, its MicroVM ended.
+	if r.l.runs != 1 || strings.Join(r.order, " ") != "run terminate" {
 		t.Errorf("a destroy of an unanswered run asked %q over %d runs", strings.Join(r.order, " "), r.l.runs)
 	}
 }
@@ -743,4 +792,215 @@ func mustDigest(t *testing.T, r *record) browsergateway.Digest {
 	}
 
 	return d
+}
+
+// A RUN REFUSED BEFORE IT WAS SENT NEVER WAS: its record goes, and nothing is there.
+func TestARunRefusedBeforeItWasSentLeavesNoRecord(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.l.invalid = true
+	spec := browserSpec(t, "billet-ws-invalid", nil)
+
+	if _, err := r.launch(t, spec); !errors.Is(err, awsmicrovm.ErrInvalidRun) {
+		t.Fatalf("a run refused before it was sent: %v", err)
+	}
+
+	if hasRecord(t, r.p, spec.Name) {
+		t.Error("a run never sent left its record")
+	}
+}
+
+// A RUN STILL BEING MADE IS ASKED AGAIN, and its one MicroVM is the session's.
+func TestARunStillBeingMadeIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.l.loseAnswers, r.l.conflicts = 1, 1
+
+	if _, err := r.launch(t, browserSpec(t, "billet-ws-conflict", nil)); err != nil {
+		t.Fatalf("a launch whose replay met a run still being made: %v", err)
+	}
+
+	if r.l.runs != 1 {
+		t.Errorf("%d MicroVMs made, want one", r.l.runs)
+	}
+}
+
+// THE KEEPER NEVER REGISTERS WHAT A DESTROY HAS FORGOTTEN: a tick while a destroy terminates waits
+// for its name, and finds no record to register.
+func TestTheKeeperNeverRegistersWhatADestroyForgot(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-race", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	d := mustDigest(t, mustRecord(t, r.p, spec.Name))
+	r.l.terminating, r.l.release = make(chan struct{}), make(chan struct{})
+
+	destroyed := make(chan error, 1)
+
+	go func() {
+		_, err := r.p.Destroy(context.WithoutCancel(t.Context()), spec.Name)
+		destroyed <- err
+	}()
+
+	<-r.l.terminating
+
+	// FORGOTTEN, AND STILL TERMINATING: the keeper's tick now.
+	kept := make(chan error, 1)
+
+	go func() { kept <- r.p.keepOnce(context.WithoutCancel(t.Context())) }()
+
+	select {
+	case err := <-kept:
+		t.Fatalf("the keeper did not wait for the destroy under way: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(r.l.release)
+
+	if err := <-destroyed; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-kept; err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.mu.Lock()
+	defer r.g.mu.Unlock()
+
+	if _, ok := r.g.held[d]; ok {
+		t.Error("the keeper registered again a session its destroy forgot")
+	}
+}
+
+// A BRIDGE'S DIAL IS BOUNDED BY ITS CALLER: an endpoint that never answers holds a launch no longer
+// than its context, and the launch says so.
+func TestABridgesDialIsBoundedByItsCaller(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.p.cfg.Dial = func(ctx context.Context, _ string, _ awsmicrovm.Token, _ microvmbridge.Class,
+		_ [microvmbridge.SecretSize]byte,
+	) (*mux.Session, error) {
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := r.p.LaunchBrowser(ctx, browserSpec(t, "billet-ws-hang", nil), testImage+"@1.0", provider.SnapshotEvidence{})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a launch whose bridge never answered succeeded")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("a launch whose bridge never answered outlived its context")
+	}
+}
+
+// THE KEEPER NEVER REGISTERS A SESSION WHOSE RUN ENDED: its release is what is owed, not its egress.
+func TestTheKeeperNeverRegistersAnEndedSession(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-gone", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := mustRecord(t, r.p, spec.Name)
+	r.l.vms[rec.ID].state = awsmicrovm.StateTerminated
+
+	if _, _, err := r.p.Find(t.Context(), spec.Name); err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.held = map[browsergateway.Digest][]string{}
+	r.order = nil
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(r.order) != 0 {
+		t.Errorf("the keeper asked %v for a session whose run ended", r.order)
+	}
+}
+
+// TWO DIALS OF A CLASS AT ONCE SHARE ONE CONNECTION: a live view opens its view and its input
+// together, and a second connection would end the first's streams at the bridge.
+func TestTwoDialsOfAClassAtOnceShareOneConnection(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-pair", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	// A SLOW DIAL, so two meet.
+	dial := r.p.cfg.Dial
+	r.p.cfg.Dial = func(ctx context.Context, url string, tok awsmicrovm.Token, class microvmbridge.Class,
+		secret [microvmbridge.SecretSize]byte,
+	) (*mux.Session, error) {
+		if err := sleepCtx(ctx, 300*time.Millisecond); err != nil {
+			return nil, err
+		}
+
+		return dial(ctx, url, tok, class, secret)
+	}
+
+	r.p.dropConns(spec.Name)
+
+	var wg sync.WaitGroup
+
+	streams := make([]io.ReadWriteCloser, 2)
+	errs := make([]error, 2)
+
+	for i, port := range []int{guestbrowser.ViewPort, guestbrowser.InputPort} {
+		wg.Go(func() { streams[i], errs[i] = r.p.DialBrowser(t.Context(), spec.Name, spec.Browser.SessionID, port) })
+	}
+
+	wg.Wait()
+
+	for i := range streams {
+		if errs[i] != nil {
+			t.Fatalf("dial %d: %v", i, errs[i])
+		}
+	}
+
+	t.Cleanup(func() {
+		for _, s := range streams {
+			_ = s.Close()
+		}
+	})
+
+	for i, s := range streams {
+		if _, err := s.Write([]byte("ping")); err != nil {
+			t.Fatalf("stream %d: %v", i, err)
+		}
+
+		got := make([]byte, 4)
+		if _, err := io.ReadFull(s, got); err != nil || string(got) != "ping" {
+			t.Errorf("stream %d, dialled beside another of its class, answered %q, %v", i, got, err)
+		}
+	}
 }
