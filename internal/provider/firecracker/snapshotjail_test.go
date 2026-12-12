@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -721,19 +722,36 @@ func carries(e provider.SnapshotEvidence, names ...string) bool {
 func TestARestoreSaysHowLongEachPhaseTook(t *testing.T) {
 	t.Parallel()
 
-	// LONG ENOUGH THAT A LOADED HOST'S OWN WORK IN THE OTHER PHASES STAYS BELOW THEM: the gate's parallel
-	// suites once took 54 ms over a restore's preparation, past a 40 ms release.
-	const proving, releasing = 400 * time.Millisecond, 300 * time.Millisecond
+	// ON A CLOCK ONLY THE PROOF AND THE RELEASE MOVE, so each phase is exact whatever the host's load: a
+	// wall clock once took 54 ms over a restore's preparation, past a 40 ms release.
+	const proving, releasing = 60 * time.Second, 40 * time.Second
 
-	var buf lockedBuffer
+	var (
+		buf     lockedBuffer
+		clockMu sync.Mutex
+		clock   = time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	)
+
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+
+		clock = clock.Add(d)
+	}
 
 	h := newHarness(t)
 	h.p.log = slog.New(slog.NewJSONHandler(&buf, nil))
+	h.p.phaseNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+
+		return clock
+	}
 	publish(t, h, "gold-1", 0o444)
 
 	h.hold.mu.Lock()
-	h.hold.whileProving = func(string) { time.Sleep(proving) }
-	h.hold.slowReleased = releasing
+	h.hold.whileProving = func(string) { advance(proving) }
+	h.hold.whileReleasing = func(string) { advance(releasing) }
 	h.hold.mu.Unlock()
 
 	if _, _, err := h.restoreWith(t, "gold-1"); err != nil {
@@ -780,8 +798,8 @@ func TestARestoreSaysHowLongEachPhaseTook(t *testing.T) {
 		return v
 	}
 
-	if phase("barrier_ms") < float64(proving.Milliseconds()) || phase("release_ms") < float64(releasing.Milliseconds()) ||
-		phase("load_ms") >= float64(proving.Milliseconds()) || phase("prepare_ms") >= float64(releasing.Milliseconds()) {
+	if phase("barrier_ms") != float64(proving.Milliseconds()) || phase("release_ms") != float64(releasing.Milliseconds()) ||
+		phase("load_ms") != 0 || phase("prepare_ms") != 0 {
 		t.Fatalf("the phases %v: want the proof's %s in the barrier and the release's %s in the release alone",
 			said[0], proving, releasing)
 	}
