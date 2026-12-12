@@ -84,7 +84,7 @@ func TestAWatchEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	r := &scripted{err: errors.New("the socket closed")}
+	r := &scripted{reads: []read{{msg: message(unix.RTM_NEWADDR)}}, err: errors.New("the socket closed")}
 
 	cancel()
 

@@ -50,11 +50,22 @@ func (p *Provider) WatchHostNetworks(ctx context.Context) {
 				"retry_in", hostNetworksRetry)
 		}
 
-		select {
-		case <-ctx.Done():
+		if !sleepFor(ctx, hostNetworksRetry) {
 			return
-		case <-time.After(hostNetworksRetry):
 		}
+	}
+}
+
+// sleepFor waits d or until ctx ends, answering whether d passed.
+func sleepFor(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
 
@@ -87,10 +98,8 @@ func (p *Provider) watchHostNetworks(ctx context.Context) error {
 		}
 
 		// A BURST SETTLES, read once.
-		select {
-		case <-ctx.Done():
+		if !sleepFor(ctx, hostNetworksSettle) {
 			return <-done
-		case <-time.After(hostNetworksSettle):
 		}
 
 		select {

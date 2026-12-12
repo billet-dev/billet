@@ -69,8 +69,13 @@ type reader interface {
 func serve(ctx context.Context, r reader, changed func(lost bool)) error {
 	buf := make([]byte, 1<<16)
 
-	for ctx.Err() == nil {
+	for {
 		n, from, err := r.read(buf)
+
+		// ITS CONTEXT ENDED, the watch ends whatever its read answered.
+		if ctx.Err() != nil {
+			return nil
+		}
 
 		switch {
 		case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EINTR):
@@ -80,10 +85,6 @@ func serve(ctx context.Context, r reader, changed func(lost bool)) error {
 
 			continue
 		case err != nil:
-			if ctx.Err() != nil {
-				return nil
-			}
-
 			return fmt.Errorf("netwatch: read the route socket: %w", err)
 		case from != 0:
 			continue
@@ -93,15 +94,13 @@ func serve(ctx context.Context, r reader, changed func(lost bool)) error {
 			changed(false)
 		}
 	}
-
-	return nil
 }
 
 // notices says whether msgs, one read of the route socket, hold a change of an address or a route.
 // Messages that do not parse are a change, read again by the caller, never nothing.
 func notices(msgs []byte) bool {
 	parsed, err := syscall.ParseNetlinkMessage(msgs)
-	if err != nil {
+	if err != nil || (len(parsed) == 0 && len(msgs) > 0) {
 		return true
 	}
 
