@@ -198,6 +198,24 @@ Measured 2026-12-12 between 13:52 and 14:46 UTC in `us-west-2`, with the aws CLI
 
 So an image's name is its identity: a create's lost answer is recovered from the image its name holds, read by its ARN, never from its token. billet's client names an image by its ARN, every colon escaped, and its signer encodes such a path once more for every service but S3, as botocore does. Lambda itself refuses to delete an image while it builds or while a MicroVM runs from it. billet's own client, built with those changes, listed and read the probe's images and their versions. The probe's own first run waited past its builds, its waits matching no state; it was stopped and resumed from the images it had made, and nothing more was made.
 
+## The egress connector's proof, measured before it was built (#1031's build)
+
+Measured 2026-12-12 between 16:42 and 16:48 UTC in `us-west-2`, with the aws CLI (its `--debug` log keeping each answer as sent) from the development Mac, in a VPC made for it with DNS support off, two subnets, a session group whose one egress rule was TCP 3128 to a /32, a group left at its default egress with a rule naming the first group, and one VPC egress connector in both subnets with the first group. The answers are kept, with the account and every resource id replaced, under `internal/awsmicrovm/testdata/connectors` and `internal/provider/ec2/testdata/network`.
+
+| Asked | Answered |
+|---|---|
+| A connector's create, until it settled | `PENDING` for about four minutes, then `ACTIVE` |
+| `GetNetworkConnector` (lambda-core) | at `https://lambda.<region>.amazonaws.com/2026-04-04/network-connectors/<the ARN, one escaped segment>`, signed for `lambda`, as a MicroVM's call is |
+| The same, unqualified | `Arn`, `LatestVersion` and `LatestVersionArn` (the ARN and `:1`), `State`, and `Configuration` holding `VpcEgressConfiguration` alone, with its `SubnetIds`, `SecurityGroupIds` and `NetworkProtocol` `IPv4`; no `Version`, though the API reference documents one |
+| The same, by a version's qualified ARN | `Version` and `VersionArn`, no `LatestVersion` |
+| A connector that does not exist | 404, the type `ResourceNotFoundException` in the `x-amzn-ErrorType` header, as a MicroVM's refusal |
+| `DescribeVpcAttribute` `enableDnsSupport` | `false` for the connector's VPC, `true` for the account's default VPC |
+| `DescribeSecurityGroups`, the session group | one egress rule: `tcp` 3128 to 3128, one `cidrIp` the /32, no group or prefix list |
+| The same, the group left at its default | its default (`-1`, no ports, `0.0.0.0/0`) beside a `tcp` 3128 rule naming the other group, by group id with the account |
+| The connector deleted | `ResourceNotFoundException` at once, its interfaces gone from the VPC by the next look; the tagging API listed it for between one and twenty minutes more |
+
+So the provider proves the connector before each session's run is recorded (`proveConnector`): it learns the latest version from the unqualified read, then reads that version by its qualified ARN and proves its own configuration, `ACTIVE`, its subnets in one VPC, that VPC's DNS support off, and its groups' egress, taken together, TCP to the gateway's own /32 (or /128) and port and nothing else, never a group or a prefix list; the run names that version's qualified ARN, and a run recorded but not yet sent proves it again before it is. A read that fails refuses the run as could-not-tell, never as a proof. The proof is each run's at its start; a group changed while a session runs is not seen until the next run. Whether a run takes a version's qualified ARN, and whether a grant on the unqualified ARN passes it, was not asked; the backend's real test asks both, and the node's grant passes the versions too.
+
 ## Lambda MicroVMs for billet's builds (#1031's question 9, now #1564)
 
 - **Docker runs in one**, with `additionalOsCapabilities: ALL`: dockerd started once `iptables` was there, `hello-world` ran in 1.7 s with its pull, and a `--privileged` container had every capability. dockerd could not enable the cgroup controllers for its containers (`cgroup.subtree_control` is absent), so a job's containers would have no CPU or memory limits of their own.
@@ -280,3 +298,12 @@ The image measurement (2026-12-12) made its own, each named `woei282-i-*`, tagge
 | 14:05 | MicroVM image `woei282-i-r` (a role that does not exist; its build failed) | 14:45, gone by 14:46 |
 | 14:21 | MicroVM image `woei282-i-d` (its delete refused while it built) | 14:45, gone by 14:46 |
 | 14:36 | One MicroVM of `woei282-i-a`, terminated by the probe | 14:37 |
+
+The connector measurement (2026-12-12) made its own, each named `woei282-g-*`, tagged the same, recorded as made and deleted by exact id. Afterwards Lambda listed no connector, and nothing of it remained by tag (only the INACTIVE ECS cluster `woei282` of 12-07, already recorded) at 17:07 UTC.
+
+| Made (UTC, 2026-12-12) | What | Deleted (UTC) |
+|---|---|---|
+| 16:42 | VPC `woei282-g` (DNS support off), its two subnets | 16:47 |
+| 16:42 | Security groups `woei282-g-sess` and `woei282-g-bad` | 16:47 |
+| 16:42 | IAM role `woei282-g-connector-op` (inline policy: the connector's interfaces) | 16:47 |
+| 16:42 | Network connector `woei282-g` (`ACTIVE` at 16:46) | 16:47, its interfaces gone by 16:47 |
