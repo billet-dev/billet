@@ -36,7 +36,8 @@ func retireEveryJob(t *testing.T, stateDir, lease string) {
 	retireWith(t, a, lease)
 }
 
-// retireWith finishes lease and deletes the detail of every job a can reach.
+// retireWith finishes lease and deletes the detail and the series of every job a can reach, each past
+// its own retention (#519).
 func retireWith(t *testing.T, a *alloc.Allocator, lease string) {
 	t.Helper()
 
@@ -52,8 +53,16 @@ func retireWith(t *testing.T, a *alloc.Allocator, lease string) {
 		t.Fatalf("JobsWithRetirableDetail: %v", err)
 	}
 	got, err := a.RetireJobDetail(t.Context(), ids)
-	if err != nil || got.Jobs != 1 {
-		t.Fatalf("RetireJobDetail retired %+v (%v), want the one job", got, err)
+	if err != nil {
+		t.Fatalf("RetireJobDetail: %v", err)
+	}
+	ids, err = a.JobsWithRetirableSeries(t.Context(), time.Now().Add(time.Hour), 100)
+	if err != nil {
+		t.Fatalf("JobsWithRetirableSeries: %v", err)
+	}
+	series, err := a.RetireJobSeries(t.Context(), ids)
+	if err != nil || max(got.Jobs, series.Jobs) != 1 {
+		t.Fatalf("retired detail %+v and series %+v (%v), want the one job", got, series, err)
 	}
 }
 
@@ -149,8 +158,9 @@ func TestARetirementDuringAReportIsInTheReport(t *testing.T) {
 			t.Errorf("billet jobs show: %v", err)
 		}
 	})
-	if !strings.Contains(text, "detail     retired ") {
-		t.Errorf("a report read across a retirement does not say the detail was retired:\n%s", text)
+	// A JOB WITH A SERIES AND NO OTHER DETAIL HAS ITS SERIES RETIRED, past its own retention (#519).
+	if !strings.Contains(text, "series     retired ") {
+		t.Errorf("a report read across a retirement does not say the series was retired:\n%s", text)
 	}
 }
 
@@ -182,7 +192,7 @@ func TestARetirementDuringARecordIsInTheRecord(t *testing.T) {
 		t.Fatal("the record was printed without the retirement committed between its builds")
 	}
 	var record struct {
-		DetailRetiredAt string `json:"detail_retired_at"`
+		SeriesRetiredAt string `json:"series_retired_at"`
 		Usage           struct {
 			SeriesUnavailable string `json:"series_unavailable"`
 		} `json:"usage"`
@@ -190,8 +200,8 @@ func TestARetirementDuringARecordIsInTheRecord(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &record); err != nil {
 		t.Fatalf("decode the record: %v\n%s", err, raw)
 	}
-	if record.DetailRetiredAt == "" || !strings.HasPrefix(record.Usage.SeriesUnavailable, "retired ") {
-		t.Errorf("a record read across a retirement says detail_retired_at %q and series_unavailable %q; "+
-			"want both to say retired", record.DetailRetiredAt, record.Usage.SeriesUnavailable)
+	if record.SeriesRetiredAt == "" || !strings.HasPrefix(record.Usage.SeriesUnavailable, "retired ") {
+		t.Errorf("a record read across a retirement says series_retired_at %q and series_unavailable %q; "+
+			"want both to say retired", record.SeriesRetiredAt, record.Usage.SeriesUnavailable)
 	}
 }

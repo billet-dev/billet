@@ -207,6 +207,7 @@ type ReadOps interface {
 		arg ledgerdb.ListJobsForExportParams) ([]ledgerdb.ListJobsForExportRow, error)
 	ListOpenLeasesForHold(ctx context.Context, maxRows int64) ([]ledgerdb.ListOpenLeasesForHoldRow, error)
 	ListRetirableJobDetail(ctx context.Context, arg ledgerdb.ListRetirableJobDetailParams) ([]string, error)
+	ListRetirableJobSeries(ctx context.Context, arg ledgerdb.ListRetirableJobSeriesParams) ([]string, error)
 	ListJobsAwaitingQueueTime(ctx context.Context,
 		arg ledgerdb.ListJobsAwaitingQueueTimeParams) ([]ledgerdb.ListJobsAwaitingQueueTimeRow, error)
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
@@ -666,6 +667,7 @@ type WriteOps interface {
 	EndHoldingLeaseHolds(ctx context.Context, arg ledgerdb.EndHoldingLeaseHoldsParams) (int64, error)
 	DeleteEndedLeaseHolds(ctx context.Context, before string) (int64, error)
 	MarkJobDetailRetired(ctx context.Context, arg ledgerdb.MarkJobDetailRetiredParams) (int64, error)
+	MarkJobSeriesRetired(ctx context.Context, arg ledgerdb.MarkJobSeriesRetiredParams) (int64, error)
 	DeleteRetiredJobSeries(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinations(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinationOpenings(ctx context.Context, stamp string) (int64, error)

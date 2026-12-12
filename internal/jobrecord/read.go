@@ -3,6 +3,7 @@ package jobrecord
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -48,7 +49,7 @@ func Read(ctx context.Context, a *alloc.Allocator, leaseID string, opts ReadOpti
 		r, err := build(ctx, a, leaseID, opts)
 		out = r
 
-		return r.DetailRetiredAt, err
+		return retiredMarker(r.DetailRetiredAt, r.SeriesRetiredAt), err
 	}, opts.Between)
 	if err != nil {
 		return Record{}, err
@@ -168,14 +169,17 @@ func Consistently(ctx context.Context, a *alloc.Allocator, leaseID string, build
 	if between != nil {
 		between()
 	}
-	if retired == "" && !errors.Is(err, ErrNotAdmitted) {
+	// TWO RETIREMENTS, THE DETAIL'S AND THE SERIES' (#519), each of which may commit while the
+	// report is read: it is built again whenever either moved, and never once both had.
+	both := retired != "" && !strings.HasPrefix(retired, "/") && !strings.HasSuffix(retired, "/")
+	if !both && !errors.Is(err, ErrNotAdmitted) {
 		again, readErr := a.Job(ctx, leaseID)
 		switch {
 		case readErr != nil && err != nil:
 			return err
 		case readErr != nil:
 			return readErr
-		case again.DetailRetiredAt != "":
+		case RetiredMarker(again) != retired:
 			_, err = build()
 		}
 	}

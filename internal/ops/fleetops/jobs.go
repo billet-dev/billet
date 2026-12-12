@@ -276,7 +276,7 @@ func showJob(ctx context.Context, out io.Writer, a *alloc.Allocator,
 	if o.asHTML {
 		// THE FOOTER CLAIMS GITHUB'S RECORD ONLY WHEN IT WAS READ.
 		read := steps.none == "" && steps.err == nil
-		return rec.DetailRetiredAt, renderJobPageIn(out, buildJobPage(ctx, a, rec, measured, steps, guest, network),
+		return jobrecord.RetiredMarker(rec), renderJobPageIn(out, buildJobPage(ctx, a, rec, measured, steps, guest, network),
 			jobPageFrame{Back: o.back, Command: o.command, FromGitHub: read})
 	}
 	// THE SERIES THE STEPS WERE PLACED ON, read here when no step was asked about.
@@ -291,7 +291,7 @@ func showJob(ctx context.Context, out io.Writer, a *alloc.Allocator,
 	renderGuest(out, retiredGuest(guestViewOf(guest, measured, steps), guest, rec))
 	renderJobTests(out, jobrecord.ReadTests(ctx, a, leaseID))
 
-	return rec.DetailRetiredAt, nil
+	return jobrecord.RetiredMarker(rec), nil
 }
 
 // renderJob writes one job's record.
@@ -340,6 +340,9 @@ func renderJob(w io.Writer, rec alloc.JobRecord, u *alloc.RecordedUsage, names m
 	line("runtime", "%s", runtimeLine(rec))
 	if rec.DetailRetiredAt != "" {
 		line("detail", "%s", jobrecord.DetailRetired(rec))
+	}
+	if rec.SeriesRetiredAt != "" {
+		line("series", "%s", jobrecord.SeriesRetired(rec))
 	}
 	renderLifecycle(line, rec)
 

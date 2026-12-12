@@ -20,6 +20,7 @@ import (
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/server"
+	"github.com/billet-dev/billet/internal/usage"
 	"github.com/billet-dev/billet/internal/wirecert"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -2047,6 +2048,15 @@ func (h *handler) leaseUsage(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, nodeapi.CodeRefused, err.Error())
 
 			return
+		}
+	}
+
+	// THINNED AS IT IS RECORDED (#519), to the spacing the ledger keeps a fortnight of
+	// series at; a series that does not thin is kept as it came, its decoder's word for
+	// whoever reads it.
+	if req.Series != nil {
+		if thinned, err := usage.ThinRecorded(req.Series.Codec, req.Series.Data, alloc.MaxUsageSeriesBytes); err == nil {
+			req.Series = &alloc.UsageSeries{Codec: req.Series.Codec, Data: thinned}
 		}
 	}
 

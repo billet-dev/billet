@@ -30,8 +30,10 @@ func timeline(ctx context.Context, a *alloc.Allocator, rec alloc.JobRecord, meas
 	}
 	series, err := a.LeaseUsageSeries(ctx, rec.LeaseID)
 	switch {
+	case errors.Is(err, alloc.ErrLeaseNotFound) && rec.SeriesRetiredAt != "":
+		return nil, SeriesRetired(rec), nil
 	case errors.Is(err, alloc.ErrLeaseNotFound) && rec.DetailRetiredAt != "":
-		return nil, DetailRetired(rec), nil
+		return nil, SeriesGoneWithDetail(rec), nil
 	case errors.Is(err, alloc.ErrLeaseNotFound):
 		return nil, "the usage report came with no series", nil
 	case err != nil:
@@ -117,7 +119,7 @@ type SeriesPoint struct {
 // back, of whatever cause, in one closed sentence, never the decoder's words.
 func readerWhy(why string, rec alloc.JobRecord) string {
 	switch why {
-	case "", NoUsageReport, "the usage report came with no series", DetailRetired(rec):
+	case "", NoUsageReport, "the usage report came with no series", SeriesRetired(rec), SeriesGoneWithDetail(rec):
 		return why
 	default:
 		return "the usage series could not be read back"
@@ -181,7 +183,7 @@ func ReadSeries(ctx context.Context, a *alloc.Allocator, leaseID string, admit f
 
 		out = SeriesOf(tl, readerWhy(why, rec), measured)
 
-		return rec.DetailRetiredAt, nil
+		return RetiredMarker(rec), nil
 	}, nil)
 	if err != nil {
 		return Series{}, err
@@ -190,11 +192,41 @@ func ReadSeries(ctx context.Context, a *alloc.Allocator, leaseID string, admit f
 	return out, nil
 }
 
-// DetailRetired says that a job's per-sample series, destinations and guest
-// report were deleted past the deployment's retention, and when.
+// DetailRetired says that a job's destinations, egress report and guest report
+// were deleted past the deployment's retention, and when.
 func DetailRetired(rec alloc.JobRecord) string {
-	return "retired " + rec.DetailRetiredAt + ", past server.job_detail_retention: the per-sample series, " +
-		"the destinations, the egress report and the guest report are gone, and the usage summary is kept"
+	return "retired " + rec.DetailRetiredAt + ", past server.job_detail_retention: the destinations, the egress " +
+		"report and the guest report are gone, and the usage summary is kept"
+}
+
+// SeriesRetired says that a job's per-sample series was deleted past its own
+// retention (#519), and when.
+func SeriesRetired(rec alloc.JobRecord) string {
+	return "retired " + rec.SeriesRetiredAt + ", past server.job_series_retention: the per-sample series is gone, " +
+		"and the usage summary is kept"
+}
+
+// SeriesGoneWithDetail says why a job whose detail was retired holds no series
+// and whose series' own retirement is not recorded: an older billet retired its
+// series with its detail, or its report came with none, which the ledger cannot
+// tell apart.
+func SeriesGoneWithDetail(rec alloc.JobRecord) string {
+	return "no series is held: a billet that kept no series apart retired it with the job's detail at " +
+		rec.DetailRetiredAt + ", past server.job_detail_retention, or the usage report came with none"
+}
+
+// RetiredMarker is the two retirements of a job's record, its detail's and its
+// series', in one string Consistently compares: empty while neither is.
+func RetiredMarker(rec alloc.JobRecord) string {
+	return retiredMarker(rec.DetailRetiredAt, rec.SeriesRetiredAt)
+}
+
+func retiredMarker(detail, series string) string {
+	if detail == "" && series == "" {
+		return ""
+	}
+
+	return detail + "/" + series
 }
 
 // MaxGapsListed bounds the gaps a JSON record lists; past it, the rest are a

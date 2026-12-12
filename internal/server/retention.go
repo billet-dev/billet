@@ -20,8 +20,9 @@ const (
 	retentionBatches   = 100
 )
 
-// retireJobDetail deletes the series, destinations and guest report of every
-// job recorded longer ago than the retention, until ctx ends. It decides
+// retireJobDetail deletes the destinations, egress and guest reports of every
+// job recorded longer ago than the detail's retention, and the series of every
+// job recorded longer ago than the series' (#519), until ctx ends. It decides
 // nothing: a pass that fails is logged and the next one tries again.
 func (s *Server) retireJobDetail(ctx context.Context) {
 	tick := time.NewTicker(retentionEvery)
@@ -29,6 +30,7 @@ func (s *Server) retireJobDetail(ctx context.Context) {
 
 	for {
 		s.retireJobDetailOnce(ctx, time.Now())
+		s.retireJobSeriesOnce(ctx, time.Now())
 
 		select {
 		case <-ctx.Done():
@@ -56,7 +58,7 @@ func (s *Server) retireJobDetailOnce(ctx context.Context, now time.Time) {
 		return
 	}
 
-	var jobs, series, destinations, guest int
+	var jobs, destinations, guest int
 	for start := 0; start < len(ids); start += retentionBatchJobs {
 		if ctx.Err() != nil {
 			return
@@ -66,13 +68,44 @@ func (s *Server) retireJobDetailOnce(ctx context.Context, now time.Time) {
 			s.log.Warn("could not delete job detail past its retention; trying again", "error", err)
 			break
 		}
-		jobs, series, destinations, guest = jobs+batch.Jobs, series+batch.Series,
-			destinations+batch.Destinations, guest+batch.GuestReports
+		jobs, destinations, guest = jobs+batch.Jobs, destinations+batch.Destinations, guest+batch.GuestReports
 		egress += batch.Egress
 	}
 	if jobs > 0 {
-		s.log.Info("deleted job detail past its retention", "jobs", jobs, "series", series,
+		s.log.Info("deleted job detail past its retention", "jobs", jobs,
 			"destinations", destinations, "guest_reports", guest, "egress_reports", egress,
+			"retention", retention)
+	}
+}
+
+// retireJobSeriesOnce is one pass of the series' retention at now (#519), a read
+// listing what is past it and a batch to a transaction, as the detail's is.
+func (s *Server) retireJobSeriesOnce(ctx context.Context, now time.Time) {
+	retention := s.seriesRetention
+	if retention <= 0 {
+		retention = config.DefaultJobSeriesRetention
+	}
+
+	ids, err := s.alloc.JobsWithRetirableSeries(ctx, now.Add(-retention), retentionBatchJobs*retentionBatches)
+	if err != nil {
+		s.log.Warn("could not list job series past their retention; trying again", "error", err)
+		return
+	}
+
+	var jobs, series int
+	for start := 0; start < len(ids); start += retentionBatchJobs {
+		if ctx.Err() != nil {
+			return
+		}
+		batch, err := s.alloc.RetireJobSeries(ctx, ids[start:min(start+retentionBatchJobs, len(ids))])
+		if err != nil {
+			s.log.Warn("could not delete job series past their retention; trying again", "error", err)
+			break
+		}
+		jobs, series = jobs+batch.Jobs, series+batch.Series
+	}
+	if jobs > 0 {
+		s.log.Info("deleted job series past their retention", "jobs", jobs, "series", series,
 			"retention", retention)
 	}
 }

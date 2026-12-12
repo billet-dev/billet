@@ -256,6 +256,94 @@ func Thin(points []Point, most int) []Point {
 	}
 }
 
+// The spacing a series is kept at once the control plane records it (#519): a
+// point every RecordedEarly within RecordedBoundary of its first sample, and every
+// RecordedLate after, so a deployment keeps a fortnight of series in about the
+// bytes three days of one-second samples took.
+const (
+	RecordedEarly    = 5 * time.Second
+	RecordedLate     = 10 * time.Second
+	RecordedBoundary = time.Hour
+)
+
+// ThinByAge is points settled and then thinned by their offsets: a point is kept
+// when it is at least early past the last point kept while its offset is within
+// boundary of the first sample, and late past it beyond, the first and the last
+// always kept, each kept point holding the gaps of the points dropped before it,
+// so every column's total is kept. MemoryCurrent, a level, is the kept point's.
+func ThinByAge(points []Point, early, late, boundary time.Duration) []Point {
+	points = settle(points)
+	if len(points) <= 2 {
+		return points
+	}
+
+	out := make([]Point, 0, len(points))
+	gap := GapNone
+	last := int64(0)
+
+	for i, p := range points {
+		gap = joinGaps(gap, p.Gap)
+
+		step := early
+		if p.OffsetMillis >= boundary.Milliseconds() {
+			step = late
+		}
+
+		if i != 0 && i != len(points)-1 && p.OffsetMillis-last < step.Milliseconds() {
+			continue
+		}
+
+		p.Gap = gap
+		gap = GapNone
+		last = p.OffsetMillis
+		out = append(out, p)
+	}
+
+	return out
+}
+
+// ThinRecorded is data, a series of codec, decoded, thinned by age to the
+// spacing it is kept at (RecordedEarly, RecordedLate, RecordedBoundary) and
+// encoded in codec again within limit; a codec it does not know, or a series
+// that does not decode, is an error, which leaves the series as it came.
+func ThinRecorded(codec int, data []byte, limit int) ([]byte, error) {
+	thin := func(points []Point) []Point {
+		return ThinByAge(points, RecordedEarly, RecordedLate, RecordedBoundary)
+	}
+
+	switch codec {
+	case SeriesCodec:
+		points, err := DecodeSeries(data)
+		if err != nil {
+			return nil, err
+		}
+
+		out, _, err := EncodeSeries(thin(points), limit)
+
+		return out, err
+	case SeriesCodecClocked:
+		tl, err := DecodeSeriesAt(data)
+		if err != nil {
+			return nil, err
+		}
+
+		out, _, err := EncodeSeriesAt(thin(tl.Points), tl.First, limit)
+
+		return out, err
+	case SeriesCodecGaps:
+		tl, err := DecodeSeriesGaps(data)
+		if err != nil {
+			return nil, err
+		}
+
+		out, _, err := EncodeSeriesGaps(thin(tl.Points), tl.First, limit)
+
+		return out, err
+	default:
+		return nil, fmt.Errorf("usage: series codec %d is not one billet thins", codec)
+	}
+}
+
 // encode writes prefix, then the points' columns in the layout, and
 // compresses the whole.
 func encode(prefix []byte, points []Point, l layout) ([]byte, error) {
