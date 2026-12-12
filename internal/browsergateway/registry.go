@@ -149,8 +149,9 @@ func (r *Registry) Registered(registrant string) []Digest {
 }
 
 // Forget makes registrant's session d names unknown and ends every connection it holds, and what
-// each reaches out with: whatever it had open ends now, a lookup or a dial under way included, and
-// nothing it opens after is admitted. A session another registrant holds is left as it is.
+// each reaches out with: whatever it had open ends now, a lookup or a dial under way included, each
+// connection closed before Forget returns, and nothing it opens after is admitted. A session
+// another registrant holds is left as it is.
 func (r *Registry) Forget(registrant string, d Digest) {
 	// THE CONNECTIONS TAKEN UNDER THE LOCK, closed outside it: each one's own release takes the lock
 	// as it ends.
@@ -162,21 +163,25 @@ func (r *Registry) Forget(registrant string, d Digest) {
 		return
 	}
 
-	// EACH ENDED BY ITS OWN CANCEL, which closes the connection and what it reaches out with
-	// (handle's): one mechanism, at once, none waiting on another's close.
-	var ends []context.CancelFunc
+	// EACH ENDED BY ITS OWN CANCEL, which closes what it reaches out with (handle's), AND CLOSED
+	// HERE before Forget returns: a cancel's close runs on a goroutine of its own, after Forget
+	// returned, and a tunnel carried meanwhile (CI's -race run, 2026-12-12). Closed, the
+	// connection carries nothing more either way, its origin's answer having nowhere to go.
+	ends := map[net.Conn]context.CancelFunc{}
 
 	if s := r.sessions[d]; s != nil {
-		for _, cancel := range s.conns {
-			ends = append(ends, cancel)
+		for conn, cancel := range s.conns {
+			ends[conn] = cancel
 		}
 	}
 
 	delete(r.sessions, d)
 	r.mu.Unlock()
 
-	for _, cancel := range ends {
+	for conn, cancel := range ends {
 		cancel()
+
+		_ = conn.Close()
 	}
 }
 
