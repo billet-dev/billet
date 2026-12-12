@@ -389,9 +389,13 @@ func (p *Provider) restoreInto(
 	// HOW LONG EACH STEP OF ITS BARRIER TOOK, as the guest timed it (#1910), asked once its proof is
 	// recorded and while it is still held, only of a guest whose barrier answers it: the guest's word,
 	// said on the line below, the ask timed apart so the other phases keep their meaning.
+	// AND EACH PART OF ITS SLOW STEPS (#1986), BOTH WITHIN ONE stepsBound: a fork waits on the two
+	// questions together no longer than on one.
 	asking := p.phaseTime()
-	steps := p.barrierSteps(ctx, spec.Name, revision)
-	parts := p.barrierParts(ctx, spec.Name, revision)
+	askCtx, cancelAsk := context.WithTimeout(ctx, stepsBound)
+	steps := p.barrierSteps(askCtx, spec.Name, revision)
+	parts := p.barrierParts(askCtx, spec.Name, revision)
+	cancelAsk()
 	asked := p.phaseTime().Sub(asking)
 
 	// A RUNNER'S FORK'S CACHES, IN THE GOLDEN'S EMPTY SLOTS, before it is released (#939): its
@@ -433,7 +437,7 @@ func (p *Provider) restoreInto(
 	p.log.Info("restored a fork", "instance", spec.Name, "workload", spec.Workload, "forked", spec.Forked,
 		"load_ms", loaded.Sub(begun).Milliseconds(),
 		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", (prepared.Sub(proved) - asked).Milliseconds(),
-		"steps_ms", asked.Milliseconds(),
+		"asks_ms", asked.Milliseconds(),
 		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds(),
 		"guest_steps", guestSteps(steps), "guest_parts", guestParts(parts))
 

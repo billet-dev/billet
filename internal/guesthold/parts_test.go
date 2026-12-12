@@ -119,8 +119,12 @@ func TestPartsAreReadWholeOrNotAtAll(t *testing.T) {
 		"no step":              {first: Held, answer: []string{Parts + " 1", "a.service=1"}, want: ErrNotHeld},
 		"not a number":         {first: Held, answer: []string{Parts + " 1", "restart/a.service=ten"}, want: ErrNotHeld},
 		"past its time":        {first: Held, answer: []string{Parts + " 1", "restart/a.service=600001"}, want: ErrNotHeld},
-		"a refusal":            {first: Unfit + " " + RefusedServices, want: ErrUnfit},
-		"not held":             {first: Released, want: ErrNotHeld},
+		"a negative count":     {first: Held, answer: []string{Parts + " -1"}, want: ErrNotHeld},
+		"a signed count":       {first: Held, answer: []string{Parts + " +1", "restart/a.service=1"}, want: ErrNotHeld},
+		"a line past its bound": {first: Held, answer: []string{Parts + " 1", "restart/" + strings.Repeat("a", 130) + "=1"},
+			want: ErrNotHeld},
+		"a refusal": {first: Unfit + " " + RefusedServices, want: ErrUnfit},
+		"not held":  {first: Released, want: ErrNotHeld},
 	} {
 		node, guest := net.Pipe()
 
