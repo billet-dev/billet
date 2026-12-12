@@ -1,0 +1,153 @@
+package setup
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/awspolicy"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+)
+
+const mvmDeployment = "0123456789abcdef0123456789abcdef"
+
+func microVMIAMConfig(t *testing.T) *config.Config {
+	t.Helper()
+
+	return &config.Config{Node: &config.NodeConfig{
+		Name: "aws-mvm-1", Provider: config.ProviderLambdaMicroVM, StateDir: t.TempDir(),
+		LambdaMicroVM: &config.LambdaMicroVMConfig{
+			Region: "us-west-2", EgressConnector: "arn:aws:lambda:us-west-2:111122223333:network-connector:sessions",
+			Gateway: config.LambdaMicroVMGateway{
+				Address: "10.0.1.5:3128", ControlSocket: "/run/billet-gateway/control.sock", Account: "billet-gateway",
+			},
+			Build: config.LambdaMicroVMBuild{
+				BaseImage: "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
+				Role:      "arn:aws:iam::111122223333:role/billet-build", Bucket: "billet-artifacts",
+				Billet: "/usr/lib/billet/linux-amd64/billet",
+			},
+		},
+	}}
+}
+
+func runMicroVMIAM(t *testing.T, f lambdaMicroVMIAMFlags) (awspolicy.Policy, string, error) {
+	t.Helper()
+
+	var out, errs bytes.Buffer
+
+	env := cli.Env{Stdout: &out, Stderr: &errs, Stdin: strings.NewReader(""), Getenv: os.Getenv}
+
+	err := printLambdaMicroVMIAM(env, microVMIAMConfig(t), f)
+	if err != nil {
+		return awspolicy.Policy{}, errs.String(), err
+	}
+
+	var p awspolicy.Policy
+	if err := json.Unmarshal(out.Bytes(), &p); err != nil {
+		t.Fatalf("the policy printed is not one: %v\n%s", err, out.String())
+	}
+
+	return p, errs.String(), nil
+}
+
+// THE NODE'S GRANT IS BUILT FROM ITS CONFIG: its account, its deployment as the owner every
+// MicroVM action asks, its egress connector, its build role and its bucket; and stderr says whose.
+func TestInitIAMPrintsALambdaMicroVMNodesGrantFromItsConfig(t *testing.T) {
+	t.Parallel()
+
+	p, stderr, err := runMicroVMIAM(t, lambdaMicroVMIAMFlags{account: "111122223333", deployment: mvmDeployment})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := p.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		`"arn:aws:lambda:us-west-2:111122223333:microvm-image:billet-*"`,
+		`"aws:ResourceTag/sh.billet.owner": "` + mvmDeployment + `"`,
+		`"arn:aws:lambda:us-west-2:111122223333:network-connector:sessions"`,
+		`"arn:aws:iam::111122223333:role/billet-build"`,
+		`"arn:aws:s3:::billet-artifacts/billet-microvm-images/billet-*"`,
+	} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("the node's grant does not name %s:\n%s", want, body)
+		}
+	}
+
+	if !strings.Contains(stderr, "`billet node` assumes") {
+		t.Errorf("stderr does not say whose the grant is: %q", stderr)
+	}
+}
+
+// THE BUILD ROLE'S GRANT IS ITS BUCKET'S READ ALONE, and says it is the build role's.
+func TestInitIAMPrintsALambdaMicroVMBuildRolesGrant(t *testing.T) {
+	t.Parallel()
+
+	p, stderr, err := runMicroVMIAM(t, lambdaMicroVMIAMFlags{build: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(p.Statement) != 1 || p.Statement[0].Sid != "BilletMicroVMBuildArtifacts" ||
+		p.Statement[0].Resource[0] != "arn:aws:s3:::billet-artifacts/billet-microvm-images/billet-*" {
+		t.Errorf("the build role's grant is %+v", p.Statement)
+	}
+
+	if !strings.Contains(stderr, "node.lambda_microvm.build.role") {
+		t.Errorf("stderr does not say whose the grant is: %q", stderr)
+	}
+}
+
+// WHAT THE PRINTER REFUSES, each by the clause that names it.
+func TestInitIAMRefusesWhatALambdaMicroVMGrantDoesNotTake(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		f     lambdaMicroVMIAMFlags
+		claim string
+	}{
+		{"another principal's flag", lambdaMicroVMIAMFlags{account: "111122223333", deployment: mvmDeployment,
+			ec2OrCodeBuildFlags: true}, "no flag of an ec2 node's"},
+		{"no account", lambdaMicroVMIAMFlags{deployment: mvmDeployment}, "needs --account"},
+		{"a short account", lambdaMicroVMIAMFlags{account: "1111", deployment: mvmDeployment}, "12-digit"},
+		{"no deployment", lambdaMicroVMIAMFlags{account: "111122223333"}, "could not determine this deployment"},
+		{"a build role with an account", lambdaMicroVMIAMFlags{build: true, account: "111122223333"},
+			"takes no --account"},
+		{"a build role with a deployment", lambdaMicroVMIAMFlags{build: true, deployment: mvmDeployment},
+			"takes no --account"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, _, err := runMicroVMIAM(t, tc.f); err == nil || !strings.Contains(err.Error(), tc.claim) {
+				t.Errorf("printLambdaMicroVMIAM: %v, want a refusal naming %q", err, tc.claim)
+			}
+		})
+	}
+}
+
+// ACCOUNT-WIDE, THE OWNER IS THE TAG'S PRESENCE.
+func TestInitIAMPrintsALambdaMicroVMGrantAccountWide(t *testing.T) {
+	t.Parallel()
+
+	p, _, err := runMicroVMIAM(t, lambdaMicroVMIAMFlags{account: "111122223333", accountWide: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := p.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Contains(body, []byte(`"aws:ResourceTag/sh.billet.owner": "false"`)) {
+		t.Errorf("the account-wide grant does not ask the owner tag's presence:\n%s", body)
+	}
+}

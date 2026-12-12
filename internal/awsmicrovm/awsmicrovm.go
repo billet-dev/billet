@@ -85,6 +85,10 @@ const (
 	// (measured 2026-12-05: a run naming INTERNET_EGRESS without it was refused, the
 	// refusal naming that connector); a grant names the connectors it may pass.
 	ActionPassConnector = "lambda:PassNetworkConnector"
+	// ActionSuspend and ActionResume are never asked: no principal of a deployment may hold
+	// them on its MicroVMs (ADR-057, amended 2026-12-08), so a node's grant denies them.
+	ActionSuspend = "lambda:SuspendMicrovm"
+	ActionResume  = "lambda:ResumeMicrovm"
 )
 
 // IAMActions is every action this client calls. ActionPassConnector is granted apart,
@@ -92,6 +96,17 @@ const (
 func IAMActions() []string {
 	return []string{ActionRun, ActionGet, ActionList, ActionTerminate, ActionToken}
 }
+
+// VMIAMActions are the actions IAM authorizes on the image a MicroVM runs from, with that
+// image's tags; ListIAMActions those it authorizes on no resource (AWS's Service
+// Authorization Reference for Lambda, read 2026-12-12; not measured).
+func VMIAMActions() []string { return []string{ActionRun, ActionGet, ActionTerminate, ActionToken} }
+
+// ListIAMActions are the run actions IAM authorizes on no resource.
+func ListIAMActions() []string { return []string{ActionList} }
+
+// NeverIAMActions are the actions a deployment's grant denies on its MicroVMs.
+func NeverIAMActions() []string { return []string{ActionSuspend, ActionResume} }
 
 // Endpoint is Lambda's regional endpoint.
 func Endpoint(region string) string {

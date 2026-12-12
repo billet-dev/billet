@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -1171,5 +1172,40 @@ func TestAnEndReadingFailedDeletesItsImageOnce(t *testing.T) {
 
 	if got := strings.Join(br.order, " "); got != "delete-image" {
 		t.Errorf("a build its end read failed asked %q, want its image deleted once", got)
+	}
+}
+
+// WHAT A NODE'S IAM GRANT IS SCOPED TO IS WHAT A BUILD MAKES: its image's name and its artifact's
+// key are inside the patterns the grant names, and its tags are the owner tag alone, as the
+// create's condition asks.
+func TestABuildsImageAndArtifactAreWhatItsGrantNames(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	br.images.mu.Lock()
+	in := br.images.inputs[0]
+	br.images.mu.Unlock()
+
+	// AN IAM PATTERN'S ONE WILDCARD MATCHES ANY RUN OF CHARACTERS, a slash among them.
+	matches := func(pattern, s string) bool {
+		return regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + "$").MatchString(s)
+	}
+
+	if !matches(ImageNamePattern(), in.Name) {
+		t.Errorf("the image %q is outside the grant's %q", in.Name, ImageNamePattern())
+	}
+
+	key, ok := strings.CutPrefix(in.Artifact, "s3://artifacts/")
+	if !ok || !matches(ArtifactPrefix+ImageNamePattern(), key) {
+		t.Errorf("the artifact %q is outside the grant's %q", in.Artifact, ArtifactPrefix+ImageNamePattern())
+	}
+
+	if len(in.Tags) != 1 || in.Tags[OwnerTagKey] != "deployment-1" {
+		t.Errorf("the image is created with tags %v, want the owner tag alone", in.Tags)
 	}
 }

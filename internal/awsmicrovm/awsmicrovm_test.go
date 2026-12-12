@@ -1084,6 +1084,33 @@ func TestTheActionsAreWhatIsCalled(t *testing.T) {
 		t.Errorf("IAMActions() = %v", got)
 	}
 
+	// THE SPLIT A GRANT IS WRITTEN FROM IS THE WHOLE, each action once, and the denied pair is
+	// none of it.
+	split := append(VMIAMActions(), ListIAMActions()...)
+	slices.Sort(split)
+	whole := slices.Clone(want)
+	slices.Sort(whole)
+
+	if !slices.Equal(split, whole) {
+		t.Errorf("VMIAMActions and ListIAMActions are %v, want %v", split, whole)
+	}
+
+	if never := NeverIAMActions(); !slices.Equal(never, []string{"lambda:SuspendMicrovm", "lambda:ResumeMicrovm"}) {
+		t.Errorf("NeverIAMActions() = %v", never)
+	}
+
+	images := slices.Concat(ImageReadIAMActions(), ImageListIAMActions(), ImageCreateIAMActions(),
+		ImageTagIAMActions(), ImageDeleteIAMActions())
+	slices.Sort(images)
+	all := ImageIAMActions()
+	slices.Sort(all)
+
+	if !slices.Equal(images, all) || slices.Contains(all, ActionUpdateImage) ||
+		slices.Contains(all, ActionDeleteImageVersion) {
+		t.Errorf("the image actions are %v, split %v: want one set, without an update or a version's delete",
+			all, images)
+	}
+
 	if Endpoint("us-west-2") != "https://lambda.us-west-2.amazonaws.com" {
 		t.Errorf("Endpoint = %s", Endpoint("us-west-2"))
 	}

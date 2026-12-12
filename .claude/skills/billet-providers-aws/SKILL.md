@@ -87,6 +87,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 - **A browser golden is a Lambda MicroVM image of its own, and its evidence is its record.**
 - **A golden build is recorded whole before anything is asked, and its artifact is put once.**
 - **A golden's image is reclaimed only once its own owner tag proves it this deployment's and nothing uses it.**
+- **A node's grant holds its MicroVMs to its deployment's images by their owner tag, as AWS documents it, not as measured.**
 - **A bridge stream is handed to the node as a net.Conn whose passed deadline ends it.**
 - **A run's life is Lambda's whole eight hours, never a node's choice.**
 

@@ -52,8 +52,12 @@ const (
 	// imageReady bounds the image's ready hook; its validate hook is microvmimage's.
 	imageReady = 5 * time.Minute
 	// artifactPrefix is where the code artifacts are in the bucket.
-	artifactPrefix = "billet-microvm-images/"
+	artifactPrefix = ArtifactPrefix
 )
+
+// ArtifactPrefix is where a golden's code artifacts are in the bucket, each under its builder's
+// name: what an IAM policy grants the node's put and Lambda's read on.
+const ArtifactPrefix = "billet-microvm-images/"
 
 // ErrArtifactExists is a code artifact's key already written, which a bucket that writes no object
 // over another answers a put with.
