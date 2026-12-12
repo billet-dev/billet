@@ -1,8 +1,10 @@
 package alloc
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -53,10 +55,10 @@ func TestTheHostChoicesAreTheCreatesOwnJudgement(t *testing.T) {
 	register("never-asked", wsStore, true, WorkspaceWireVersion, "", true)
 	register("runs-none", wsStore, false, WorkspaceWireVersion, wsFingerprint, true)
 
-	choices := func(minWire int) string {
+	choices := func(task bool) string {
 		t.Helper()
 
-		got, err := a.HostChoices(t.Context(), g.ID, minWire)
+		got, err := a.HostChoices(t.Context(), ChoiceRequest{Repository: "acme/test", Task: task})
 		if err != nil {
 			t.Fatalf("HostChoices: %v", err)
 		}
@@ -75,12 +77,12 @@ func TestTheHostChoicesAreTheCreatesOwnJudgement(t *testing.T) {
 
 	const room = "no-copy=host_no_golden other-print=host_no_golden other-store=host_no_golden " +
 		"ws-2=room ws-host=room ws-new=room "
-	if got := choices(WorkspaceWireVersion); got != room {
+	if got := choices(false); got != room {
 		t.Errorf("the choices:\n got %s\nwant %s", got, room)
 	}
 
 	// A TASK'S WIRE LEAVES OUT EVERY HOST BELOW IT.
-	if got := choices(TaskWireVersion); got != "ws-new=room " {
+	if got := choices(true); got != "ws-new=room " {
 		t.Errorf("the choices for a create with a task: %s; want ws-new alone", got)
 	}
 
@@ -109,10 +111,91 @@ func TestTheHostChoicesAreTheCreatesOwnJudgement(t *testing.T) {
 	}
 	const full = "no-copy=host_no_golden other-print=host_no_golden other-store=host_no_golden " +
 		"ws-2=host_full ws-host=host_full ws-new=host_full "
-	if got := choices(WorkspaceWireVersion); got != full {
+	if got := choices(false); got != full {
 		t.Errorf("the choices with no room left:\n got %s\nwant %s", got, full)
 	}
 	if _, err := create("ws-2"); err == nil || err.Error() != (&HostRefusedError{Reason: HostFull}).Error() {
 		t.Errorf("a create naming ws-2, shown full: %v", err)
 	}
+}
+
+// THE GOLDEN JUDGED IS THE ONE A CREATE WOULD START FROM (#519): its repository's newest, or one named
+// that is the repository's own; a golden recorded without GitHub's id is never chosen, and one of a
+// repository whose name another took answers as an unknown id does; no golden is ErrNoChoiceGolden.
+func TestTheHostChoicesJudgeTheGoldenACreateWouldStartFrom(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newWorkspaceAllocator(t)
+	older := publishedGolden(t, a, epoch)
+
+	// ws-2 IS ASKED ITS FINGERPRINT ONLY FOR THE OLDER GOLDEN'S IMAGE, so it is a choice for the older
+	// golden and none for the newer, which is how the two are told apart.
+	reg := testRegistration("ws-2", config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
+	reg.RunsWorkspaces, reg.GoldenStore = true, wsStore
+	next, err := a.RegisterNode(t.Context(), reg)
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+	if err := a.RecordNodeFingerprint(t.Context(), "ws-2", next, wsImage, wsFingerprint); err != nil {
+		t.Fatalf("RecordNodeFingerprint: %v", err)
+	}
+	if err := a.MarkGoldenCopy(t.Context(), older.ID, "ws-2", workspace.CopyPresent); err != nil {
+		t.Fatalf("MarkGoldenCopy: %v", err)
+	}
+	newer := publishedGoldenOf(t, a, epoch, "img@g2")
+
+	names := func(req ChoiceRequest) (string, error) {
+		t.Helper()
+
+		got, err := a.HostChoices(t.Context(), req)
+		out := ""
+		for _, c := range got {
+			out += c.Name + " "
+		}
+
+		return out, err
+	}
+
+	if got, err := names(ChoiceRequest{Repository: "acme/test"}); err != nil || got != wsHost+" " {
+		t.Errorf("the newest golden's choices: %q, %v; want %s alone", got, err, wsHost)
+	}
+	if got, err := names(ChoiceRequest{Repository: "ACME/test", Golden: older.ID}); err != nil ||
+		got != "ws-2 "+wsHost+" " {
+		t.Errorf("the older golden's choices: %q, %v; want ws-2 and %s", got, err, wsHost)
+	}
+
+	// A GOLDEN RECORDED WITHOUT GITHUB'S ID, newer than both, is never chosen; NOR IS ONE OF A
+	// REPOSITORY WHOSE NAME ANOTHER TOOK, named by its id.
+	legacy := publishedGoldenOf(t, a, epoch, "img@g3")
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE goldens SET repository_id = 0 WHERE id = '`+legacy.ID+`'`)
+
+		return err
+	}); err != nil {
+		t.Fatalf("record a golden without its repository's id: %v", err)
+	}
+	if got, err := names(ChoiceRequest{Repository: "acme/test"}); err != nil || got != wsHost+" " {
+		t.Errorf("with a newer golden recorded without an id: %q, %v; want the newest with one", got, err)
+	}
+	if _, err := names(ChoiceRequest{Repository: "acme/test", Golden: legacy.ID}); !errors.Is(err, ErrNoChoiceGolden) {
+		t.Errorf("a golden recorded without an id, named: %v; want ErrNoChoiceGolden", err)
+	}
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE goldens SET repository_id = 6666 WHERE id = '`+older.ID+`'`)
+
+		return err
+	}); err != nil {
+		t.Fatalf("record the older golden as another repository's: %v", err)
+	}
+	_, unknown := names(ChoiceRequest{Repository: "acme/test", Golden: strings.Repeat("0", 32)})
+	_, taken := names(ChoiceRequest{Repository: "acme/test", Golden: older.ID})
+	if !errors.Is(unknown, ErrNoChoiceGolden) || !errors.Is(taken, ErrNoChoiceGolden) || unknown.Error() != taken.Error() {
+		t.Errorf("an unknown golden: %v; one of a repository whose name another took: %v; want one answer", unknown, taken)
+	}
+	if _, err := names(ChoiceRequest{Repository: "acme/none"}); !errors.Is(err, ErrNoChoiceGolden) {
+		t.Errorf("a repository with no golden: %v; want ErrNoChoiceGolden", err)
+	}
+	_ = newer
 }

@@ -61,6 +61,13 @@ var (
 func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	o := a.workspaces
 
+	// A TOKEN IS REFUSED FIRST, whatever the deployment offers.
+	if g.IsToken() {
+		a.writeRefusal(w, refuseHostsToToken)
+
+		return
+	}
+
 	owner, refused := o.owner(g)
 	if refused != nil {
 		a.writeRefusal(w, refused)
@@ -70,11 +77,6 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 	hc, ok := o.ws.(HostChoices)
 	if !ok || !hc.HostChoicesOffered() {
 		a.writeRefusal(w, refuseNotOffered)
-
-		return
-	}
-	if g.IsToken() {
-		a.writeRefusal(w, refuseHostsToToken)
 
 		return
 	}
@@ -130,24 +132,26 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 		refused = asRefusal(err)
 	}
 
-	// SETTLED AGAINST THE GRANT WHATEVER CAME BACK: a sign-in that ended meanwhile hears that, never
-	// what the read found.
+	// THE FREE FIGURES ARE THE FLEET'S, shown only to the people who see it (#519).
+	out := HostChoicesResponse{Hosts: make([]HostChoice, 0, len(choices))}
+	if refused == nil {
+		figures := a.seesFleet(g)
+		for _, c := range choices {
+			h := HostChoice{Name: c.Name, State: hostState(c.Refusal)}
+			if figures {
+				vcpu, memory := c.FreeVCPU, int64(c.FreeMemory)
+				h.FreeVCPU, h.FreeMemoryBytes = &vcpu, &memory
+			}
+			out.Hosts = append(out.Hosts, h)
+		}
+	}
+
+	// SETTLED AGAINST THE GRANT WHATEVER CAME BACK, once the answer is made and before it is
+	// written: a sign-in that ended meanwhile hears that, never what the read found.
 	if refusal := settle(r.Context(), g, refused, a.now()); refusal != nil {
 		a.writeRefusal(w, refusal)
 
 		return
-	}
-
-	// THE FREE FIGURES ARE THE FLEET'S, shown only to the people who see it (#519).
-	figures := a.seesFleet(g)
-	out := HostChoicesResponse{Hosts: make([]HostChoice, 0, len(choices))}
-	for _, c := range choices {
-		h := HostChoice{Name: c.Name, State: hostState(c.Refusal)}
-		if figures {
-			vcpu, memory := c.FreeVCPU, int64(c.FreeMemory)
-			h.FreeVCPU, h.FreeMemoryBytes = &vcpu, &memory
-		}
-		out.Hosts = append(out.Hosts, h)
 	}
 
 	WriteJSON(w, http.StatusOK, out)

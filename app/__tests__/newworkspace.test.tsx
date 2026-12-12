@@ -191,4 +191,31 @@ describe("a new workspace", () => {
     expect(await screen.findByText("ubuntu-01: 12 vCPU and 24.0 GiB free")).toBeTruthy();
     expect(screen.queryByText(/ubuntu-02: .* free/)).toBeNull();
   });
+
+  it("drops the answer to a question asked before, even when the same question is asked again", async () => {
+    const answers: Array<(c: HostChoices) => void> = [];
+    const hostsFor = jest.fn(() => new Promise<HostChoices>((resolve) => answers.push(resolve)));
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={hostsFor} />);
+
+    // A, THEN B, THEN A AGAIN, the first A's answer arriving while the second A's is awaited.
+    await typeIn("acme/web");
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/api");
+    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+
+    const first = answers[0];
+    const second = answers[1];
+    if (first === undefined || second === undefined) {
+      throw new Error("the hosts were not asked twice");
+    }
+    await act(async () => {
+      first({ hosts: [{ name: "stale", state: "room" }] });
+    });
+    expect(screen.queryByRole("button", { name: "stale" })).toBeNull();
+    await act(async () => {
+      second({ hosts: [{ name: "fresh", state: "room" }] });
+    });
+    expect(screen.getByRole("button", { name: "fresh" })).toBeTruthy();
+  });
 });

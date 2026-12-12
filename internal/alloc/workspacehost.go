@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
@@ -108,24 +109,38 @@ type HostChoice struct {
 	FreeMemory config.ByteSize
 }
 
-// HostChoices is every host a create of the published golden id at minWire would be placed on or
-// refused full or without its golden, by the judgement a create naming it makes, read from one
-// measurement of the fleet; a host such a create would find unavailable is left out. By name.
-func (a *Allocator) HostChoices(ctx context.Context, id string, minWire int) ([]HostChoice, error) {
+// ErrNoChoiceGolden is a repository with no golden a create could start from, or a golden named
+// that is not one of the repository's, for the host choices.
+var ErrNoChoiceGolden = errors.New("alloc: no golden a create of the repository could start from")
+
+// ChoiceRequest is what the host choices of a create are asked for (#519): its repository by name,
+// the golden it names (empty for the one it would start from), the deployment's base image, and
+// whether it gives its agent a task.
+type ChoiceRequest struct {
+	Repository, Golden, BaseImage string
+	Task                          bool
+}
+
+// HostChoices is every host a create of req would be placed on or refused full or without its
+// golden, by the judgement a create naming it makes, a host such a create would find unavailable
+// left out, by name. The golden is chosen and the fleet measured in one snapshot of the ledger, so
+// the hosts are judged for the golden a create would have chosen at that instant.
+//
+// THE GOLDEN IS CHOSEN AS A CREATE CHOOSES IT, BY THE REPOSITORY'S NAME, which is all the list
+// knows: the newest published golden built for it with GitHub's id recorded, else the newest base
+// golden of the configured image. A golden named is taken only when it is a published golden of
+// the repository whose recorded id is the one the newest such golden records, so one of a
+// repository whose name another took answers as an unknown id does. A create judges again by its
+// own proof.
+func (a *Allocator) HostChoices(ctx context.Context, req ChoiceRequest) ([]HostChoice, error) {
 	var out []HostChoice
 
-	// ONE SNAPSHOT OF THE LEDGER on either engine: a host's fingerprint and its registration's room
-	// read from one instant, never a host that qualified at none.
 	err := a.db.ViewSnapshot(ctx, func(tx querier) error {
 		q := state.ReadQueries(tx)
 
-		golden, err := readGoldenTx(ctx, q, id)
+		golden, minWire, err := choiceGoldenTx(ctx, q, req)
 		if err != nil {
 			return err
-		}
-		if golden.State != workspace.GoldenPublished {
-			return fmt.Errorf("%w: golden %s is %s, and a workspace starts only from a published one",
-				ErrWorkspaceRefused, golden.ID, golden.State)
 		}
 
 		ch, err := readGoldenChoice(ctx, q, golden)
@@ -158,6 +173,81 @@ func (a *Allocator) HostChoices(ctx context.Context, id string, minWire int) ([]
 	slices.SortFunc(out, func(x, y HostChoice) int { return strings.Compare(x.Name, y.Name) })
 
 	return out, nil
+}
+
+// choiceGoldenTx is the golden req's create would start from, read in the caller's snapshot, and the
+// oldest wire a host must speak to take it: a base golden's, and a task's, raise it.
+func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (workspace.Golden, int, error) {
+	rows, err := q.ListPublishedGoldens(ctx)
+	if err != nil {
+		return workspace.Golden{}, 0, fmt.Errorf("alloc: list published goldens: %w", err)
+	}
+
+	var own, base *workspace.Golden
+	var ownAt, baseAt string
+
+	for i := range rows {
+		g := goldenFrom(rows[i])
+
+		switch {
+		// RECORDED WITHOUT GITHUB'S ID, a golden is none a create could start from.
+		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0 && strings.EqualFold(g.Scope, req.Repository):
+			if own == nil || later(g.PublishedAt, ownAt) {
+				own, ownAt = &g, g.PublishedAt
+			}
+		case g.Kind == workspace.GoldenBase && req.BaseImage != "" && g.Image == req.BaseImage &&
+			g.Scope == workspace.BaseScope(g.Image):
+			if base == nil || later(g.PublishedAt, baseAt) {
+				base, baseAt = &g, g.PublishedAt
+			}
+		}
+	}
+
+	var (
+		chosen  *workspace.Golden
+		minWire = WorkspaceWireVersion
+	)
+
+	switch {
+	case req.Golden != "":
+		for i := range rows {
+			g := goldenFrom(rows[i])
+			if g.ID == req.Golden && g.Kind == workspace.GoldenRepository && own != nil &&
+				g.RepositoryID == own.RepositoryID && strings.EqualFold(g.Scope, req.Repository) {
+				chosen = &g
+			}
+		}
+	case own != nil:
+		chosen = own
+	case base != nil:
+		// A WORKSPACE FROM THE BASE GOLDEN asks its guest to run its repository's setup, which only
+		// a host at its wire carries (#1588).
+		chosen, minWire = base, BaseWorkspaceWireVersion
+	}
+
+	if chosen == nil {
+		return workspace.Golden{}, 0, ErrNoChoiceGolden
+	}
+
+	// A TASK RIDES ITS FIRST LAUNCH, which only a host at its wire carries (#519, #1321).
+	if req.Task {
+		minWire = max(minWire, TaskWireVersion)
+	}
+
+	return *chosen, minWire, nil
+}
+
+// later says the ledger's time x is after y. A time that does not read is never later: the ledger
+// wrote both, and one it wrote wrong is never chosen over one it wrote right.
+func later(x, y string) bool {
+	tx, err := time.Parse(time.RFC3339Nano, x)
+	if err != nil {
+		return false
+	}
+
+	ty, err := time.Parse(time.RFC3339Nano, y)
+
+	return err != nil || tx.After(ty)
 }
 
 // placeOnHost places a workspace compute of golden on host or refuses it there with a

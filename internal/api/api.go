@@ -95,6 +95,9 @@ type Route struct {
 	// a person's session or token is refused there, so the document offers only the
 	// applicationKey scheme.
 	ApplicationKey bool
+	// SessionOnly says the route answers a person's session alone, refusing their token, so
+	// the document offers only the session scheme.
+	SessionOnly bool
 }
 
 // Parameter is one query parameter, and whether a request must give it.
@@ -190,7 +193,7 @@ func baseRoutes() []Route {
 				{Name: "golden", Description: "the golden the create names; empty is the one it would start from"},
 				{Name: "task", Description: "true when the create gives its agent a task, which needs a newer host"}},
 			Refusals: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict,
-				http.StatusNotImplemented, http.StatusTooManyRequests}},
+				http.StatusNotImplemented, http.StatusTooManyRequests}, SessionOnly: true},
 		{Method: http.MethodGet, Pattern: "/api/v1/workspaces/{id}", OperationID: "getWorkspace",
 			Summary: "One of the caller's workspaces, or one shared with them", Response: WorkspaceResponse{},
 			PathParameter: "id", Refusals: []int{http.StatusNotFound, http.StatusNotImplemented,

@@ -12216,6 +12216,11 @@
             "description": "who the caller is, what they may see, or what they asked for could not be read just now"
           }
         },
+        "security": [
+          {
+            "session": []
+          }
+        ],
         "summary": "The hosts a create of a repository may name, by the judgement a create naming each makes: room, full or no_golden, and free figures only for the people who see the deployment's fleet"
       }
     },

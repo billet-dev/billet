@@ -261,26 +261,19 @@ func workspaceRefusal(err error, repository string) error {
 func (e *edgeWorkspaces) HostChoicesOffered() bool { return e.req.Configured() }
 
 // HostChoices is the hosts a create of repository naming golden (empty for the one it would start
-// from) may name (#519): judged by the allocator as a create naming each would be, at the wire the
-// golden and a task need. A repository with no golden a create could start from is
+// from) may name (#519): the golden chosen and the hosts judged by the allocator in one snapshot, as
+// a create naming each would be. A repository with no golden a create could start from is
 // api.ErrNoGoldenToChoose.
 func (e *edgeWorkspaces) HostChoices(ctx context.Context, _ api.WorkspaceOwner, repository, golden string,
 	task bool,
 ) ([]alloc.HostChoice, error) {
-	g, minWire, err := e.req.ChoiceGolden(ctx, repository, golden)
-	switch {
-	case errors.Is(err, workspacectl.ErrNoGolden):
+	choices, err := e.a.HostChoices(ctx, alloc.ChoiceRequest{Repository: repository, Golden: golden,
+		BaseImage: e.req.BaseImage(), Task: task})
+	if errors.Is(err, alloc.ErrNoChoiceGolden) {
 		return nil, api.ErrNoGoldenToChoose
-	case err != nil:
-		return nil, err
 	}
 
-	// A TASK RIDES ITS FIRST LAUNCH, which only a host at its wire carries (#519, #1321).
-	if task {
-		minWire = max(minWire, alloc.TaskWireVersion)
-	}
-
-	return e.a.HostChoices(ctx, g.ID, minWire)
+	return choices, err
 }
 
 // hostRefusal is a create refused on the host it asked for, by its closed reason (#519), in billet's

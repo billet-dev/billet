@@ -153,6 +153,26 @@ func TestTheHostChoicesAreASessionsAndSettledAgainstItsGrant(t *testing.T) {
 		t.Errorf("a token: %d %s, asked %q", code, body, h.calls())
 	}
 
+	// A TOKEN IS REFUSED THE SAME WHERE THE DEPLOYMENT OFFERS NO CHOICES.
+	off := workspacesAPI(t, &hostingWorkspaces{fakeWorkspaces: backend(), off: true})
+	if code, _ := send(t, off, token, http.MethodGet, hostsPath, hostsPath+"?repository=acme/api", ""); code !=
+		http.StatusForbidden {
+		t.Errorf("a token where no choices are offered: %d; want 403", code)
+	}
+
+	// A GRANT ENDED AS THE ANSWER IS MADE (while the fleet's figures are decided) hears it ended,
+	// never the hosts.
+	ending := person(t, "")
+	viewing, err := api.New(&fakeJobs{}, h, nil, nil, func() time.Time { return now },
+		api.WithFleet(&fakeFleet{}, func(int64) bool { ending.End(); return true }, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := send(t, viewing, ending, http.MethodGet, hostsPath, hostsPath+"?repository=acme/api", ""); code !=
+		http.StatusUnauthorized || strings.Contains(string(body), "ubuntu-01") {
+		t.Errorf("a grant ended as the answer was made: %d %s; want 401 and no host", code, body)
+	}
+
 	for name, err := range map[string]error{"found": nil, "no golden": api.ErrNoGoldenToChoose} {
 		g := person(t, "")
 		h.mu.Lock()

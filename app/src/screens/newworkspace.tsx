@@ -1,7 +1,7 @@
 // A new workspace: a repository, a name, the ref its checkout is cloned at, the task its agent is
 // asked, and the host it runs on, chosen among those the API says a create may name. What may be
 // created is the API's to decide, and its refusal is shown in its words.
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { defaultMode, modesSaid, permissionModes } from "../agent/modes";
 import type { components } from "../api/schema";
@@ -101,15 +101,32 @@ export function NewWorkspaceView({
   const [host, setHost] = useState("");
 
   // WHAT THE CHOICES WERE ASKED FOR: a change to any of it is another question, which forgets the
-  // choices and the host chosen from them, even if it is later changed back; and only the answer to
-  // the newest asking is taken, whichever comes back first.
-  const asked = `${repository.trim()}\u0000${golden.trim()}\u0000${prompt.trim() !== ""}`;
+  // choices and the host chosen from them in the same change, even if it is later changed back; and
+  // only the answer to the newest asking is taken, whichever comes back first.
   const generation = useRef(0);
-  useEffect(() => {
+  const forget = () => {
     generation.current++;
     setHosts({ state: "idle" });
     setHost("");
-  }, [asked]);
+  };
+  const onRepository = (v: string) => {
+    if (v.trim() !== repository.trim()) {
+      forget();
+    }
+    setRepository(v);
+  };
+  const onGolden = (v: string) => {
+    if (v.trim() !== golden.trim()) {
+      forget();
+    }
+    setGolden(v);
+  };
+  const onPrompt = (v: string) => {
+    if ((v.trim() !== "") !== (prompt.trim() !== "")) {
+      forget();
+    }
+    setPrompt(v);
+  };
 
   const findHosts = () => {
     const mine = ++generation.current;
@@ -147,11 +164,11 @@ export function NewWorkspaceView({
         default branch when you name none), and its coding agent started in it, asked your task when you give one. It
         runs on the host you choose.
       </Body>
-      <Input label="Repository" value={repository} onChange={setRepository} placeholder="owner/name" />
+      <Input label="Repository" value={repository} onChange={onRepository} placeholder="owner/name" />
       <Input label="Name" value={name} onChange={setName} placeholder="fix-login" />
       <Input label="Ref (optional)" value={ref} onChange={setRef} placeholder="a branch, a tag or a commit" />
-      <Input label="Golden (optional)" value={golden} onChange={setGolden} placeholder="the newest" />
-      <Input label="Task (optional)" value={prompt} onChange={setPrompt} multiline />
+      <Input label="Golden (optional)" value={golden} onChange={onGolden} placeholder="the newest" />
+      <Input label="Task (optional)" value={prompt} onChange={onPrompt} multiline />
       {prompt.trim() !== "" ? (
         <>
           <Choice label="Permission mode" options={permissionModes} chosen={[mode]} onChoose={setMode} />

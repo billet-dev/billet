@@ -1124,63 +1124,14 @@ func (c *Requests) Fork(ctx context.Context, sourceID, name, branch, by string) 
 	return ws, err
 }
 
-// ChoiceGolden is the golden a create of repository naming id (empty for the newest) would start
-// from, for the host choices a person is shown (#519), with the oldest wire a host must speak to
-// take it: the newest published golden built for repository, else the deployment's base golden,
-// as a create chooses, but matched by the repository's name, never GitHub's id for it, which only
-// a create proves. The create judges again by its own proof; a golden of a repository whose name
-// another took answers host states alone, and its id is said to nobody. A golden id names only a
-// published golden of repository, as a create's does; anything else is ErrNoGolden.
-func (c *Requests) ChoiceGolden(ctx context.Context, repository, id string) (workspace.Golden, int, error) {
-	if id != "" {
-		g, err := c.alloc.Golden(ctx, id)
-		switch {
-		case errors.Is(err, alloc.ErrGoldenNotFound):
-		case err != nil:
-			return workspace.Golden{}, 0, err
-		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0 && strings.EqualFold(g.Scope, repository) &&
-			g.State == workspace.GoldenPublished:
-			return g, alloc.WorkspaceWireVersion, nil
-		}
-
-		return workspace.Golden{}, 0, fmt.Errorf("%w: %w: golden %s is not a published golden of %s",
-			alloc.ErrWorkspaceRefused, ErrNoGolden, id, repository)
+// BaseImage is the image whose base golden a repository without one of its own starts from
+// (server.workspaces.base_image), empty for none.
+func (c *Requests) BaseImage() string {
+	if c.cfg == nil {
+		return ""
 	}
 
-	published, err := c.alloc.PublishedGoldens(ctx)
-	if err != nil {
-		return workspace.Golden{}, 0, err
-	}
-
-	var own, base newestOf
-
-	for i := range published {
-		g := &published[i]
-
-		switch {
-		// RECORDED WITHOUT GITHUB'S ID, a golden is none a create could start from.
-		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0 && strings.EqualFold(g.Scope, repository):
-			err = own.offer(g)
-		case g.Kind == workspace.GoldenBase && c.cfg.BaseImage != "" && g.Image == c.cfg.BaseImage &&
-			g.Scope == workspace.BaseScope(g.Image):
-			err = base.offer(g)
-		}
-
-		if err != nil {
-			return workspace.Golden{}, 0, err
-		}
-	}
-
-	switch {
-	case own.golden != nil:
-		return *own.golden, alloc.WorkspaceWireVersion, nil
-	case base.golden != nil:
-		// A WORKSPACE FROM THE BASE GOLDEN asks its guest to run its repository's setup, which
-		// only a host at its wire carries (#1588).
-		return *base.golden, alloc.BaseWorkspaceWireVersion, nil
-	}
-
-	return workspace.Golden{}, 0, fmt.Errorf("%w: %w: %s", alloc.ErrWorkspaceRefused, ErrNoGolden, repository)
+	return c.cfg.BaseImage
 }
 
 // newestGolden is the golden a create on repository starts from: the most recently
