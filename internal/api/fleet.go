@@ -60,10 +60,30 @@ type FleetTier struct {
 	Unread     bool   `json:"unread"`
 }
 
+// FleetStore is one host's word about the cache store it serves its jobs from, as it last
+// reported it, in a breaker's words: closed (jobs use the store's caches), open (the store
+// stopped answering, so new jobs start cold) or probation (it answered a probe and jobs ask it
+// again). A host that never reported one, and one no longer in the fleet, is not listed.
+type FleetStore struct {
+	Node  string `json:"node"`
+	Store string `json:"store"`
+	State string `json:"state"`
+	// Since is when it entered that state, and ReportedAt when the report arrived, RFC 3339.
+	Since      string `json:"since"`
+	ReportedAt string `json:"reported_at"`
+	// Failures is how many failures opened the breaker, kept through its probation, and Reason the
+	// node's word for the last of them, empty while it is closed.
+	Failures int    `json:"failures"`
+	Reason   string `json:"reason"`
+	// Live is whether the host is in contact; an offline host's word is its last.
+	Live bool `json:"live"`
+}
+
 // Fleet is the deployment's fleet as its viewers see it.
 type Fleet struct {
-	Hosts []FleetHost `json:"hosts"`
-	Tiers []FleetTier `json:"tiers"`
+	Hosts  []FleetHost  `json:"hosts"`
+	Tiers  []FleetTier  `json:"tiers"`
+	Stores []FleetStore `json:"stores"`
 	// MaxVCPU and MaxMemoryBytes are the deployment's ceiling, which caps what every host
 	// together may be charged.
 	MaxVCPU        int   `json:"max_vcpu"`
@@ -142,6 +162,9 @@ func (a *API) fleetRead(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 	}
 	if f.Tiers == nil {
 		f.Tiers = []FleetTier{}
+	}
+	if f.Stores == nil {
+		f.Stores = []FleetStore{}
 	}
 
 	WriteJSON(w, http.StatusOK, f)
