@@ -55,6 +55,32 @@ func TestEveryStrictUnitDeclaresItsPaths(t *testing.T) {
 		}
 	}
 
+	// THE BROWSER GATEWAY IS PROVED BY ITS REAL COMMAND, never a declaration: its
+	// command reads a gateway.yaml, not the billet.yaml a declaration's paths come
+	// from, and it contacts nothing at its start, so scripts/unit-sandboxes.sh
+	// starts the packaged unit itself and judges each refusal by its effect.
+	exempt := map[string]string{deploy.GatewayUnitName: "billet-gateway, STARTED FOR REAL"}
+
+	sandboxes, err := os.ReadFile("../../../scripts/unit-sandboxes.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for unit, section := range exempt {
+		i := slices.Index(strict, unit)
+		if i < 0 {
+			t.Errorf("%s is exempt from a declaration as a strict unit, and it is not one", unit)
+
+			continue
+		}
+
+		if !strings.Contains(strings.ToUpper(string(sandboxes)), strings.ToUpper(section)) {
+			t.Errorf("%s is exempt from a declaration because scripts/unit-sandboxes.sh starts it, and it names no %q section", unit, section)
+		}
+
+		strict = slices.Delete(strict, i, i+1)
+	}
+
 	sort.Strings(strict)
 	sort.Strings(declared)
 

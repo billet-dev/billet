@@ -339,7 +339,7 @@ for incident in 169 176 175; do
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/billet.conf
 done
 
-# THE BROWSER GATEWAY, STARTED FOR REAL (ADR-057): it needs nothing of GitHub's
+# THE BROWSER GATEWAY, billet-gateway, STARTED FOR REAL (ADR-057): it needs nothing of GitHub's
 # and contacts nothing at its start, so its own command runs under its own
 # sandbox, and each refusal its unit makes is proved by its effect, read from
 # outside: what its namespace holds, and what a process in its cgroup may dial.
@@ -366,7 +366,11 @@ EOF
 chown root:billet-gateway /etc/billet-gateway/gateway.yaml
 chmod 0640 /etc/billet-gateway/gateway.yaml
 
-for path in /etc/billet/billet.yaml /etc/billet/app-private-key.pem; do
+mkdir -p /run/billet /srv/jailer
+for path in /var/lib/billet/gateway-sandbox-probe /run/billet/gateway-sandbox-probe /srv/jailer/gateway-sandbox-probe; do
+    : >"${path}"
+done
+for path in /etc/billet/billet.yaml /etc/billet/app-private-key.pem /var/lib/billet/gateway-sandbox-probe /run/billet/gateway-sandbox-probe /srv/jailer/gateway-sandbox-probe; do
     if [ ! -e "${path}" ]; then
         fail "${path} is not on the host, so its absence in the gateway's namespace would prove nothing"
     fi
@@ -414,8 +418,16 @@ gateway_sandbox() {
         return 1
     fi
 
+    # ITS OWN FILE IS IN ITS NAMESPACE, so the absences below are its view's and
+    # not a failed look.
+    if ! nsenter -t "${pid}" -m test -s /etc/billet-gateway/gateway.yaml; then
+        why="billet-gateway's own gateway.yaml could not be seen in its namespace, so no absence there proves anything"
+        gateway_stop
+        return 1
+    fi
+
     # NONE OF BILLET'S STATE IN ITS NAMESPACE, even to root there.
-    for path in /etc/billet/billet.yaml /etc/billet/app-private-key.pem; do
+    for path in /etc/billet/billet.yaml /etc/billet/app-private-key.pem /var/lib/billet/gateway-sandbox-probe /run/billet/gateway-sandbox-probe /srv/jailer/gateway-sandbox-probe; do
         if nsenter -t "${pid}" -m test -e "${path}"; then
             why="${path} is in billet-gateway's namespace"
             gateway_stop
@@ -508,5 +520,31 @@ for directive in InaccessiblePaths BindReadOnlyPaths IPAddressDeny; do
     cp /tmp/billet-gateway.service "${gateway_unit}"
     systemctl daemon-reload
 done
+rm -f /var/lib/billet/gateway-sandbox-probe /run/billet/gateway-sandbox-probe /srv/jailer/gateway-sandbox-probe
+
+# AN UPGRADE RESTARTS A RUNNING GATEWAY ONTO ITS NEW BINARY, and starts none: the
+# package installed again over itself, as an upgrade runs its scripts, leaves a
+# stopped gateway stopped and a running one running under a new process.
+if ! timeout -k 10 300 dpkg -i /tmp/billet.deb >/tmp/reinstall.log 2>&1; then
+    tail -20 /tmp/reinstall.log >&2
+    fail "the package did not install over itself"
+fi
+if systemctl is-active --quiet billet-gateway.service; then
+    fail "an upgrade started billet-gateway, which was stopped"
+fi
+if ! systemctl start billet-gateway.socket billet-gateway.service; then
+    fail "billet-gateway did not start before the upgrade"
+fi
+before=$(systemctl show --property=MainPID --value billet-gateway.service)
+if ! timeout -k 10 300 dpkg -i /tmp/billet.deb >/tmp/reinstall.log 2>&1; then
+    tail -20 /tmp/reinstall.log >&2
+    fail "the package did not install over itself with the gateway running"
+fi
+after=$(systemctl show --property=MainPID --value billet-gateway.service)
+if ! systemctl is-active --quiet billet-gateway.service || [ "${after}" = 0 ] || [ "${after}" = "${before}" ]; then
+    fail "an upgrade did not restart the running billet-gateway (main process ${before}, then ${after})"
+fi
+echo "ok   an upgrade restarts a running billet-gateway (${before} -> ${after}) and starts a stopped one never"
+gateway_stop
 
 echo "unit sandboxes: every strict unit started under its own sandbox and reached what its command needs, billet-gateway ran under its own, and #169, #175 and #176 are refused"

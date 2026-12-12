@@ -86,7 +86,8 @@ chmod 0755 "${STATE_DIR}"
 
 # THE BROWSER GATEWAY'S ACCOUNT (ADR-057), its own and never billet's: a node
 # trusts the gateway's control socket by this account, so an existing account of
-# the name that is not the one this makes is refused, as billet's is. Its state
+# the name that is not the one this makes is refused, as billet's is, on every
+# host, whether or not it will run the gateway: the units are installed on each. Its state
 # directory is the unit's StateDirectory, made by systemd at its first start;
 # its configuration directory is made here, the account's to read and root's to
 # write, with nothing in it until an operator writes gateway.yaml.
@@ -122,6 +123,18 @@ fi
 mkdir -p "${GATEWAY_CONF_DIR}"
 chown root:billet-gateway "${GATEWAY_CONF_DIR}"
 chmod 0750 "${GATEWAY_CONF_DIR}"
+
+# A RUNNING GATEWAY TAKES THE BINARY JUST INSTALLED, and one that is not running
+# is left so: this starts nothing. It parses every session's traffic, so it never
+# runs a superseded binary until a reboot, and its restart loses nothing (its
+# sessions' nodes register them again). needrestart is kept from every billet
+# service, and no upgrade transaction drives this one, so this is the one place.
+if [ -d /run/systemd/system ] && systemctl is-active --quiet billet-gateway.service 2>/dev/null; then
+    if ! systemctl daemon-reload || ! systemctl try-restart billet-gateway.service; then
+        echo "billet: billet-gateway is still running the binary this upgrade replaced." >&2
+        echo "        Run \`systemctl restart billet-gateway\`." >&2
+    fi
+fi
 
 # THE HOST IS PREPARED FOR THE AUTHORITY EXCLUSION HERE, AFTER ITS PARENT
 # EXISTS AND BEFORE ANY UNIT IS TOUCHED. `billet local prepare` records the

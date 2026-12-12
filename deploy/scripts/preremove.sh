@@ -42,17 +42,6 @@ if [ -d /run/systemd/system ]; then
         systemctl disable --now "${timer}" >/dev/null 2>&1 || true
     done
 
-    # THE GATEWAY HOLDS NOTHING A STOP LOSES: its sessions' connections end, and
-    # their nodes are told by their own failed relays. Its socket goes with it,
-    # so no node's registration waits on a gateway that is not coming back.
-    if ! systemctl disable --now billet-gateway.service billet-gateway.socket >/dev/null 2>&1; then
-        if systemctl is-active --quiet billet-gateway.service 2>/dev/null; then
-            echo "billet: could not stop billet-gateway. Refusing to remove the package" >&2
-            echo "        while it still carries sessions' traffic." >&2
-            exit 1
-        fi
-    fi
-
     # A REMOVAL IS A NODE LEAVING, so its stop must be a drain even where
     # node.stop says handoff (#374): nothing will start again to adopt the guests
     # a handoff leaves behind. A node process that stops while
@@ -126,6 +115,18 @@ if [ -d /run/systemd/system ]; then
             echo "billet: could not stop billet-server. Refusing to remove the package" >&2
             echo "        while it is still running: it holds leases and manages" >&2
             echo "        containers that nothing else is tracking." >&2
+            exit 1
+        fi
+    fi
+
+    # THE GATEWAY STOPS AFTER THE NODE HAS DRAINED, never before: a session the
+    # drain is still ending has no other way out. It holds nothing a stop loses: its sessions' connections end, and
+    # their nodes are told by their own failed relays. Its socket goes with it,
+    # so no node's registration waits on a gateway that is not coming back.
+    if ! systemctl disable --now billet-gateway.service billet-gateway.socket >/dev/null 2>&1; then
+        if systemctl is-active --quiet billet-gateway.service 2>/dev/null; then
+            echo "billet: could not stop billet-gateway. Refusing to remove the package" >&2
+            echo "        while it still carries sessions' traffic." >&2
             exit 1
         fi
     fi

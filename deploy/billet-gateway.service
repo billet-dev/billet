@@ -61,7 +61,10 @@ BindReadOnlyPaths=/dev/null:/etc/hosts
 # among them) and multicast, and EC2's IPv6 metadata and DNS addresses, which
 # are not link-local. Private ranges are not denied here, since sessions reach
 # the gateway from a VPC's private addresses; the gateway's own rule admits a
-# session only to a public address, and its configured deny the rest.
+# session only to a public address, and its configured deny the rest. This
+# host's own private address and its Elastic IP are this host's to name: a
+# drop-in adds them (docs/deploying/browser-gateway.md), denying only what the
+# gateway dials, since a session's packets come from the VPC's other addresses.
 IPAddressDeny=localhost link-local multicast fd00:ec2::254 fd00:ec2::253 fd00:ec2::123
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
