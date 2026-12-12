@@ -23,9 +23,9 @@ func ownerTags(deployment string) map[string]string {
 var imagePrefix = provider.InstanceName("")
 
 // GoldenDisks lists the goldens this node's store holds: every image named as billet names a
-// builder, by its builder, its deployment as its owner tag says. An image whose tags cannot be read
-// names no deployment, which the plane leaves alone; one gone between its listing and its read is
-// left out. The listing errors rather than answers short.
+// builder, by its builder, its deployment as its owner tag says. An image whose tags cannot be read,
+// a NotFound for one just listed among them, names no deployment, which the plane leaves alone. The
+// listing errors rather than answers short.
 func (p *Provider) GoldenDisks(ctx context.Context) ([]provider.GoldenDisk, error) {
 	images, err := p.cfg.Lambda.ListImages(ctx, imagePrefix)
 	if err != nil {
@@ -42,14 +42,9 @@ func (p *Provider) GoldenDisks(ctx context.Context) ([]provider.GoldenDisk, erro
 
 		disk := provider.GoldenDisk{Builder: builder, Disk: true, Shared: true}
 
-		img, err := p.cfg.Lambda.GetImage(ctx, listed.ARN)
-
-		switch {
-		case errors.Is(err, awsmicrovm.ErrNotFound):
-			continue
-		case err == nil:
+		if img, err := p.cfg.Lambda.GetImage(ctx, listed.ARN); err == nil {
 			disk.Deployment, disk.Read = img.Tags[OwnerTagKey], true
-		default:
+		} else {
 			p.cfg.Log.Warn("could not read a golden image's owner; it is left alone", "image", listed.Name,
 				"error", err)
 		}
@@ -60,10 +55,14 @@ func (p *Provider) GoldenDisks(ctx context.Context) ([]provider.GoldenDisk, erro
 	return out, nil
 }
 
-// ReclaimGolden deletes the image of builder's golden, which the plane asks only once its ledger
-// names no golden of it. The image is proved this deployment's by its own owner tag, read again
-// here, never by the plane's listing; one still building, one whose build this node still holds,
-// and one any MicroVM still runs from are ErrGoldenInUse; one not listed is nothing to reclaim.
+// ReclaimGolden deletes the image of builder's golden, which the plane asks once its ledger names
+// no golden of it, or of a golden it is removing once the ledger counts no session or workspace
+// holding it: that holder count is the guard, and what this node checks is a second one. The image
+// is proved this deployment's by its own owner tag, read again here, never by the plane's listing.
+// One still building, one whose build this node still holds, one being deleted, and one any
+// MicroVM of its version has not been seen terminated are ErrGoldenInUse; one in a state billet
+// never makes (an update's), or naming no version to check, is could-not-tell; one not listed, or
+// deleted, is nothing to reclaim.
 func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 	// A DEPLOYMENT TO PROVE AGAINST, never the empty one an untagged image's missing tag would equal.
 	if p.cfg.Build == nil || p.cfg.Build.Deployment == "" {
@@ -78,8 +77,13 @@ func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 	unlock := p.lock(name)
 	defer unlock()
 
-	if _, building, err := p.bs.get(name); err != nil || building {
-		return errors.Join(err, fmt.Errorf("%w: this node still holds %s's build", provider.ErrGoldenInUse, name))
+	_, building, err := p.bs.get(name)
+
+	switch {
+	case err != nil:
+		return err
+	case building:
+		return fmt.Errorf("%w: this node still holds %s's build", provider.ErrGoldenInUse, name)
 	}
 
 	listed, err := p.cfg.Lambda.ListImages(ctx, name)
@@ -99,23 +103,32 @@ func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 		return nil
 	}
 
+	// A LISTED IMAGE NOT FOUND IS COULD-NOT-TELL, never one gone: the listing just named it.
 	img, err := p.cfg.Lambda.GetImage(ctx, arn)
 
 	switch {
-	case errors.Is(err, awsmicrovm.ErrNotFound):
-		return nil
 	case err != nil:
 		return fmt.Errorf("lambdamicrovm: read %s's image: %w", name, err)
 	case img.Tags[OwnerTagKey] != p.cfg.Build.Deployment:
-		return fmt.Errorf("lambdamicrovm: %s's image is not this deployment's", name)
-	case img.State.Building():
+		return fmt.Errorf("lambdamicrovm: %s's image does not carry this deployment's owner tag", name)
+	case img.State == awsmicrovm.ImageDeleted:
+		return nil
+	case img.State.Building(), img.State == awsmicrovm.ImageDeleting:
 		return fmt.Errorf("%w: %s's image is %s", provider.ErrGoldenInUse, name, img.State)
+	case img.State != awsmicrovm.ImageCreated && img.State != awsmicrovm.ImageCreateFailed && img.State != awsmicrovm.ImageDeleteFailed:
+		// AN UPDATE'S STATE: billet never updates a golden's image, and one updated may hold
+		// versions its latest active and failed do not name.
+		return fmt.Errorf("lambdamicrovm: %s's image is %s, which billet never makes", name, img.State)
 	}
+
+	versions := 0
 
 	for _, version := range []string{img.Active, img.Failed} {
 		if version == "" {
 			continue
 		}
+
+		versions++
 
 		vms, err := p.cfg.Lambda.List(ctx, arn, version)
 		if err != nil {
@@ -127,6 +140,11 @@ func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 				return fmt.Errorf("%w: a MicroVM still runs from %s's image", provider.ErrGoldenInUse, name)
 			}
 		}
+	}
+
+	// AN IMAGE NAMING NO VERSION PROVES NOTHING OF ITS MICROVMS, whatever its state says.
+	if versions == 0 {
+		return fmt.Errorf("lambdamicrovm: %s's image names no version whose MicroVMs could be checked", name)
 	}
 
 	if err := p.cfg.Lambda.DeleteImage(ctx, arn); err != nil && !errors.Is(err, awsmicrovm.ErrNotFound) {

@@ -3,6 +3,7 @@ package lambdamicrovm
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -35,10 +36,11 @@ func (f *fakeImages) image(arn string) (awsmicrovm.Image, bool) {
 	img := awsmicrovm.Image{ARN: arn, Name: arn[strings.LastIndex(arn, ":")+1:], State: imageState(v.state),
 		Tags: f.tags[arn]}
 
-	switch v.state {
-	case awsmicrovm.VersionFailed:
+	switch {
+	case f.noVersions:
+	case v.state == awsmicrovm.VersionFailed:
 		img.Failed = "1.0"
-	case awsmicrovm.VersionPending, awsmicrovm.VersionInProgress:
+	case v.state == awsmicrovm.VersionPending, v.state == awsmicrovm.VersionInProgress:
 	default:
 		img.Active = "1.0"
 	}
@@ -114,6 +116,10 @@ func (l *fakeLambda) List(_ context.Context, image, version string) ([]awsmicrov
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	if l.listErr != nil {
+		return nil, l.listErr
+	}
+
 	var out []awsmicrovm.MicroVM
 
 	for token, id := range l.byToken {
@@ -139,7 +145,7 @@ func TestGoldenImagesAreListedByTheirOwnerTags(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	another := br.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-2"),
+	br.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-2"),
 		awsmicrovm.VersionSuccessful)
 	unread := br.images.plant(provider.InstanceName("0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"), ownerTags("deployment-1"),
 		awsmicrovm.VersionSuccessful)
@@ -148,7 +154,11 @@ func TestGoldenImagesAreListedByTheirOwnerTags(t *testing.T) {
 	br.images.plant("billet-", ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
 
 	br.images.getImageErr[unread] = errors.New("throttled")
-	_ = another
+
+	// ONE LISTED AND NOT FOUND AT ITS READ IS UNREAD, never gone.
+	gone := br.images.plant(provider.InstanceName("1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"), ownerTags("deployment-1"),
+		awsmicrovm.VersionSuccessful)
+	br.images.getImageErr[gone] = awsmicrovm.ErrNotFound
 
 	disks, err := br.p.GoldenDisks(t.Context())
 	if err != nil {
@@ -163,8 +173,8 @@ func TestGoldenImagesAreListedByTheirOwnerTags(t *testing.T) {
 	own := strings.TrimPrefix(testBuilder, "billet-")
 
 	// BILLET-SCRATCH IS ITS OWN BUILDER'S, its tag proving it this deployment's; BILLET- NAMES NONE.
-	if len(got) != 4 || got[own].Deployment != "deployment-1" || !got[own].Read ||
-		got["scratch"].Deployment != "deployment-1" ||
+	if len(got) != 5 || got[own].Deployment != "deployment-1" || !got[own].Read ||
+		got["scratch"].Deployment != "deployment-1" || got["1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"].Deployment != "" ||
 		got[otherBuilder].Deployment != "deployment-2" || got["0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"].Deployment != "" ||
 		got["0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"].Read {
 		t.Errorf("the store's goldens: %+v", got)
@@ -262,5 +272,106 @@ func TestAReclaimDeletesOnlyAnImageProvedItsOwnAndUnused(t *testing.T) {
 
 	if order, err := reclaim(running, otherBuilder); !errors.Is(err, provider.ErrGoldenInUse) || len(order) != 0 {
 		t.Errorf("an image a MicroVM runs from: %v %v, want in use", err, order)
+	}
+}
+
+// A RECLAIM DELETES AN IMAGE ONLY ONCE ITS VERSION'S MICROVMS ARE SEEN TERMINATED; ONE WHOSE NAME ANOTHER
+// IMAGE'S BEGINS WITH IS ITSELF ALONE; ONE BEING DELETED IS IN USE, ONE DELETED NOTHING TO RECLAIM;
+// ONE IN A STATE BILLET NEVER MAKES, OR NAMING NO VERSION, IS COULD-NOT-TELL; AND A READ OR A LISTING
+// THAT FAILED IS THE ERROR IT IS.
+func TestAReclaimDeletesOnlyWhatItProved(t *testing.T) {
+	t.Parallel()
+
+	reclaim := func(br *buildRig, builder string) ([]string, error) {
+		br.order = nil
+		err := br.p.ReclaimGolden(t.Context(), builder)
+
+		return br.order, err
+	}
+
+	// A MICROVM SEEN TERMINATED IS NO USE: the image is deleted.
+	ended := newBuildRig(t)
+	arn := ended.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	ev := testEvidence
+	ev.Disk = arn + "@1.0"
+
+	if _, err := ended.p.LaunchBrowser(t.Context(), browserSpec(t, "billet-ws-ended", nil), testGolden, ev); err != nil {
+		t.Fatal(err)
+	}
+
+	ended.l.mu.Lock()
+	for _, vm := range ended.l.vms {
+		vm.state = awsmicrovm.StateTerminated
+	}
+	ended.l.mu.Unlock()
+
+	if order, err := reclaim(ended, otherBuilder); err != nil || strings.Join(order, " ") != "delete-image" {
+		t.Errorf("an image whose MicroVM was terminated: %v %v, want it deleted", order, err)
+	}
+
+	// ITS NAME A PREFIX OF ANOTHER'S: only itself is judged and deleted.
+	prefix := newBuildRig(t)
+	prefix.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	longer := prefix.images.plant(provider.InstanceName(otherBuilder+"0"), ownerTags("deployment-2"), awsmicrovm.VersionSuccessful)
+
+	if order, err := reclaim(prefix, otherBuilder); err != nil || strings.Join(order, " ") != "delete-image" {
+		t.Errorf("an image whose name begins another's: %v %v, want itself deleted", order, err)
+	}
+
+	if img, err := prefix.images.GetImage(t.Context(), longer); err != nil || img.State != awsmicrovm.ImageCreated {
+		t.Errorf("the image whose name it begins: %+v %v, want it kept", img, err)
+	}
+
+	// BEING DELETED: in use. ITS DELETE FAILED: asked again.
+	deleting := newBuildRig(t)
+	deleting.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionDeleting)
+
+	if order, err := reclaim(deleting, otherBuilder); !errors.Is(err, provider.ErrGoldenInUse) || len(order) != 0 {
+		t.Errorf("an image being deleted: %v %v, want in use", order, err)
+	}
+
+	failed := newBuildRig(t)
+	failed.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionDeleteFailed)
+
+	if order, err := reclaim(failed, otherBuilder); err != nil || strings.Join(order, " ") != "delete-image" {
+		t.Errorf("an image whose delete failed: %v %v, want its delete asked again", order, err)
+	}
+
+	// NAMING NO VERSION: nothing of its MicroVMs is proved, could-not-tell.
+	unversioned := newBuildRig(t)
+	unversioned.images.noVersions = true
+	unversioned.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+
+	if order, err := reclaim(unversioned, otherBuilder); err == nil || errors.Is(err, provider.ErrGoldenInUse) ||
+		len(order) != 0 {
+		t.Errorf("an image naming no version: %v %v, want could-not-tell", order, err)
+	}
+
+	// A READ, A LISTING OR A MICROVM LISTING THAT FAILED, AND A LISTED IMAGE NOT FOUND: the error it is.
+	for name, set := range map[string]func(br *buildRig, arn string){
+		"a listing":          func(br *buildRig, _ string) { br.images.listErr = errors.New("throttled") },
+		"a read":             func(br *buildRig, arn string) { br.images.getImageErr[arn] = errors.New("throttled") },
+		"a listed not found": func(br *buildRig, arn string) { br.images.getImageErr[arn] = awsmicrovm.ErrNotFound },
+		"a microvm listing":  func(br *buildRig, _ string) { br.l.listErr = errors.New("throttled") },
+	} {
+		br := newBuildRig(t)
+		arn := br.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+		set(br, arn)
+
+		if order, err := reclaim(br, otherBuilder); err == nil || errors.Is(err, provider.ErrGoldenInUse) || len(order) != 0 {
+			t.Errorf("%s that failed: %v %v, want the error it is", name, order, err)
+		}
+	}
+
+	// A BUILD RECORD THAT CANNOT BE READ IS THE ERROR IT IS, never in use.
+	corrupt := newBuildRig(t)
+	corrupt.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+
+	if err := os.WriteFile(corrupt.p.bs.path(provider.InstanceName(otherBuilder)), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if order, err := reclaim(corrupt, otherBuilder); err == nil || errors.Is(err, provider.ErrGoldenInUse) || len(order) != 0 {
+		t.Errorf("an unreadable build record: %v %v, want the error it is", order, err)
 	}
 }

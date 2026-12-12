@@ -62,10 +62,10 @@ func TestAnImageListingThatIsNotWholeIsAnError(t *testing.T) {
 	t.Parallel()
 
 	for name, pages := range map[string][]string{
-		"unfiltered":    {`{"items":[` + imageItem("other", "CREATED") + `]}`},
-		"another's arn": {`{"items":[{"name":"billet-a","imageArn":"arn:aws:lambda:us-west-2:111122223333:microvm-image:billet-b","state":"CREATED"}]}`},
-		"unknown state": {`{"items":[` + imageItem("billet-a", "MELTED") + `]}`},
-		"no items":      {`{"nextToken":null}`},
+		"an item with no arn": {`{"items":[{"name":"x-billet-a","state":"CREATED"}]}`},
+		"another's arn":       {`{"items":[{"name":"billet-a","imageArn":"arn:aws:lambda:us-west-2:111122223333:microvm-image:billet-b","state":"CREATED"}]}`},
+		"unknown state":       {`{"items":[` + imageItem("billet-a", "MELTED") + `]}`},
+		"no items":            {`{"nextToken":null}`},
 		"twice on a page": {
 			`{"items":[` + imageItem("billet-a", "CREATED") + `,` + imageItem("billet-a", "CREATED") + `]}`,
 		},
@@ -109,6 +109,80 @@ func TestAnImagePagerThatDoesNotAdvanceIsAnError(t *testing.T) {
 
 	if page != 2 {
 		t.Errorf("%d pages were asked, want the second refused", page)
+	}
+}
+
+// A STRANGER'S IMAGE NEVER STOPS A LISTING: one not beginning with the prefix, in any shape the
+// account holds it in, is counted for the pager and held to nothing else.
+func TestAStrangersImageNeverStopsAListing(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[`+imageItem("billet-a", "CREATED")+ //nolint:errcheck // the client's reading is the assertion
+			`,{"name":"BILLET-UPPER","imageArn":"arn:aws:lambda:us-west-2:111122223333:microvm-image:other","state":"MELTED"}`+
+			`,{"name":"x-billet-`+strings.Repeat("y", 100)+`","imageArn":"anything","state":7}]}`)
+	})
+
+	got, err := c.ListImages(t.Context(), "billet-")
+	if err != nil || len(got) != 1 || got[0].Name != "billet-a" {
+		t.Errorf("listed %+v, %v; want billet-a alone", got, err)
+	}
+}
+
+// AN IMAGE'S TAGS ARE READ AS THE MODEL GIVES THEM: absent is none, and a tags field that is not
+// the model's map refuses the read, as does AWS's NotFound, its own word.
+func TestAnImagesTagsAreReadAsTheModelGivesThem(t *testing.T) {
+	t.Parallel()
+
+	head := `{"name":"billet-golden-1","imageArn":"` + testImageARN + `","state":"CREATED"`
+
+	for name, tc := range map[string]struct {
+		body string
+		ok   bool
+	}{
+		"absent":    {head + `}`, true},
+		"null":      {head + `,"tags":null}`, true},
+		"not a map": {head + `,"tags":["a"]}`, false},
+		"a key the model refuses": {head + `,"tags":{"a
+b":"c"}}`, false},
+	} {
+		c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, tc.body) //nolint:errcheck // as above
+		})
+
+		img, err := c.GetImage(t.Context(), testImageARN)
+		if tc.ok && (err != nil || len(img.Tags) != 0) {
+			t.Errorf("tags %s: %+v %v, want none", name, img, err)
+		}
+
+		if !tc.ok && !errors.Is(err, ErrBadAnswer) {
+			t.Errorf("tags %s: %+v %v, want ErrBadAnswer", name, img, err)
+		}
+	}
+
+	gone, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		refuse(w, http.StatusNotFound, "ResourceNotFoundException", "no such image")
+	})
+
+	if _, err := gone.GetImage(t.Context(), testImageARN); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an image AWS does not find: %v, want ErrNotFound", err)
+	}
+}
+
+// A TOKEN HANDED AGAIN IS NO LISTING, whatever its page holds.
+func TestAnImageTokenHandedAgainIsAnError(t *testing.T) {
+	t.Parallel()
+
+	page := 0
+
+	c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		page++
+		_, _ = io.WriteString(w, `{"items":[`+imageItem("billet-"+fmt.Sprint(page), "CREATED")+ //nolint:errcheck // as above
+			`],"nextToken":"same"}`)
+	})
+
+	if got, err := c.ListImages(t.Context(), "billet-"); !errors.Is(err, ErrBadAnswer) {
+		t.Errorf("a token handed again listed %+v, %v; want ErrBadAnswer", got, err)
 	}
 }
 

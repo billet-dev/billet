@@ -49,6 +49,8 @@ type fakeImages struct {
 	tags        map[string]map[string]string
 	listErr     error
 	getImageErr map[string]error
+	// noVersions answers every image naming no version.
+	noVersions bool
 }
 
 type fakeVersion struct {

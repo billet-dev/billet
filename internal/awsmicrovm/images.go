@@ -413,27 +413,35 @@ func (c *Client) ListImages(ctx context.Context, prefix string) ([]Image, error)
 		fresh := 0
 
 		for _, w := range items {
+			// AN IMAGE NOT BEGINNING WITH THE PREFIX IS ANOTHER'S, which the account may hold in any
+			// shape: it is counted for the pager by its ARN and held to nothing else, so a stranger's
+			// image never stops a listing; one kept is held whole.
+			name, nameOK := w.text("name")
+			arn, arnOK := w.text("imageArn")
+
+			if !nameOK || !arnOK || name == "" || arn == "" || onPage[arn] {
+				return nil, ErrBadAnswer
+			}
+
+			onPage[arn] = true
+
+			if listed[arn] {
+				continue
+			}
+
+			listed[arn] = true
+			fresh++
+
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+
 			img, err := readImage(w)
 			if err != nil {
 				return nil, err
 			}
 
-			if onPage[img.ARN] || !strings.Contains(img.Name, prefix) {
-				return nil, ErrBadAnswer
-			}
-
-			onPage[img.ARN] = true
-
-			if listed[img.ARN] {
-				continue
-			}
-
-			listed[img.ARN] = true
-			fresh++
-
-			if strings.HasPrefix(img.Name, prefix) {
-				all = append(all, img)
-			}
+			all = append(all, img)
 		}
 
 		if token == "" {
