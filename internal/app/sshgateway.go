@@ -506,7 +506,24 @@ func (g *gatewayAuthority) records(tier *config.Tier) (attachRecords, error) {
 		return nil, fmt.Errorf("target %s cannot read GitHub's record of a run", target.Name)
 	}
 
-	return records, nil
+	// ITS BUDGET IS ITS INSTALLATION'S, as every target counting against it last saw it (#519).
+	all := make([]server.Target, 0, len(g.targets))
+	for name := range g.targets {
+		all = append(all, g.targets[name])
+	}
+
+	return installationRecords{attachRecords: records,
+		budget: server.InstallationBudget(all, g.targets[target.Name])}, nil
+}
+
+// installationRecords is a target's client whose budget is its installation's.
+type installationRecords struct {
+	attachRecords
+	budget server.RESTHeadroom
+}
+
+func (r installationRecords) RESTHeadroom() (int64, int64, time.Time, bool) {
+	return r.budget.RESTHeadroom()
 }
 
 // readAttempt reads the run attempt the job on this lease's runner ran in and refuses what

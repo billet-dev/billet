@@ -716,3 +716,24 @@ func TestAJobsLogIsAdmittedAgainByItsRowOnceRead(t *testing.T) {
 		t.Error("the log was never read, so the second admission was never what refused")
 	}
 }
+
+// A JOB'S LOG IT COULD NOT TELL OF IS COULD-NOT-TELL (#519): a proved job of a name the grant holds
+// without GitHub's ids answers 503 on its steps and its lines, never as a job that does not exist.
+func TestAJobsLogItCouldNotTellOfIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, chunks: []api.LogChunk{{FirstLine: 0, Lines: 3}}}
+	a := logsAPI(t, logs)
+	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "octocat", SessionID: lease(994)}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+	t.Cleanup(g.End)
+
+	for pattern, target := range map[string]string{
+		"/api/v1/jobs/{lease}/logs":       "/api/v1/jobs/" + lease(1) + "/logs",
+		"/api/v1/jobs/{lease}/logs/lines": "/api/v1/jobs/" + lease(1) + "/logs/lines?first=0&last=9",
+	} {
+		if code, body := get(t, a, g, pattern, target); code != http.StatusServiceUnavailable {
+			t.Errorf("%s of a name held without ids: %d %s; want 503", target, code, body)
+		}
+	}
+}

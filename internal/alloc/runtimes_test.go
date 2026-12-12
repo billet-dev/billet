@@ -996,3 +996,22 @@ func TestAnotherRepositorysWorkflowKeepsItsWholeName(t *testing.T) {
 			shared.Workflow)
 	}
 }
+
+// A REPOSITORY TRANSFERRED IS ANOTHER JOB'S HISTORY (#519): the same repository id under another owner id
+// is another key, so what it ran under its old owner is no prediction its new owner's readers are shown.
+func TestARepositoryTransferredIsAnotherJobsHistory(t *testing.T) {
+	t.Parallel()
+
+	before := JobKeyOf("small", JobRepository{Name: "old/api", IDs: RepositoryIDs{RepositoryID: 501, OwnerID: 10}},
+		"old/api/.github/workflows/ci.yml@refs/heads/main", "test")
+	after := JobKeyOf("small", JobRepository{Name: "new/api", IDs: RepositoryIDs{RepositoryID: 501, OwnerID: 11}},
+		"new/api/.github/workflows/ci.yml@refs/heads/main", "test")
+	renamed := JobKeyOf("small", JobRepository{Name: "old/core", IDs: RepositoryIDs{RepositoryID: 501, OwnerID: 10}},
+		"old/core/.github/workflows/ci.yml@refs/heads/main", "test")
+	if before == after {
+		t.Errorf("one repository under two owners is one key %+v", before)
+	}
+	if before != renamed {
+		t.Errorf("a repository renamed under its owner = %+v and %+v; want one key", before, renamed)
+	}
+}

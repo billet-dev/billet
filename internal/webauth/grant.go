@@ -216,18 +216,16 @@ func (s Scope) Unresolved(repo string) bool {
 		return false
 	}
 	owner, _, _ := strings.Cut(strings.ToLower(repo), "/")
+	ownerBound, repoBound := false, false
 	for _, name := range s.ownerIDs {
-		if name == owner {
-			return false
-		}
+		ownerBound = ownerBound || name == owner
 	}
 	for _, r := range s.repositoryIDs {
-		if strings.EqualFold(r.Name, repo) {
-			return false
-		}
+		repoBound = repoBound || strings.EqualFold(r.Name, repo)
 	}
 
-	return true
+	// EACH BINDING THAT COULD ADMIT IT ON ITS OWN: the owner whole, or the repository by itself.
+	return (s.owners[owner] && !ownerBound) || (s.repositories[strings.ToLower(repo)] && !repoBound)
 }
 
 // Empty says the scope sees nothing.
@@ -525,6 +523,8 @@ type OrgAdmin struct {
 	Of    []string
 	Asked bool
 	Known bool
+	// Unknown is the organisations GitHub did not answer for, by name: Known is false where any is.
+	Unknown []string
 }
 
 // SetOrgAdmin records what GitHub said of the person's ownership, as a sign-in or a recheck read
@@ -543,7 +543,7 @@ func (g *Grant) SetOrgAdmin(a OrgAdmin) bool {
 			lost = true
 		}
 	}
-	a.Of = slices.Clone(a.Of)
+	a.Of, a.Unknown = slices.Clone(a.Of), slices.Clone(a.Unknown)
 	g.admin = a
 	g.mu.Unlock()
 
@@ -560,7 +560,7 @@ func (g *Grant) OrgAdmin() OrgAdmin {
 	defer g.mu.Unlock()
 
 	a := g.admin
-	a.Of = slices.Clone(a.Of)
+	a.Of, a.Unknown = slices.Clone(a.Of), slices.Clone(a.Unknown)
 
 	return a
 }

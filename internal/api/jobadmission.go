@@ -44,7 +44,7 @@ func (a *API) admitOneJob(g *webauth.Grant) *oneJob {
 			return scope.Unresolved(j.Name)
 		}
 
-		return unsure && scope.Sees(j.Name)
+		return unsure(j.Name) && scope.Sees(j.Name)
 	}}
 }
 
@@ -72,18 +72,31 @@ func refuseJob(w http.ResponseWriter, o *oneJob) {
 	WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
 }
 
-// unprovedUnsure says whether which unproved jobs a grant may be shown rests on an organisation
-// ownership GitHub was asked and did not wholly answer.
-func (a *API) unprovedUnsure(g *webauth.Grant) bool {
+// unprovedUnsure says, of a recorded name, whether a grant may be shown an unproved job of it rests on
+// whether the person owns its organisation, which GitHub was asked and did not answer.
+func (a *API) unprovedUnsure(g *webauth.Grant) func(name string) bool {
+	no := func(string) bool { return false }
 	if a.fleet == nil || !a.fleet.orgAdmins || g.IsApplication() || g.IsToken() {
-		return false
+		return no
 	}
 	if id, ok := g.Principal.GitHubID(); ok && a.fleet.viewer(id) {
-		return false
+		return no
 	}
 	admin := g.OrgAdmin()
+	if !admin.Asked {
+		return no
+	}
 
-	return admin.Asked && !admin.Known
+	return func(name string) bool {
+		owner, _, _ := strings.Cut(name, "/")
+		for _, o := range admin.Unknown {
+			if strings.EqualFold(o, owner) {
+				return true
+			}
+		}
+
+		return false
+	}
 }
 
 // unprovedSight is which recorded names a grant may be shown a job not proved by: every name for a

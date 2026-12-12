@@ -248,8 +248,8 @@ func (g *issuerGrants) run(ctx context.Context, grants map[string]webauth.Scope)
 // until that is stale.
 func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.Scope) webauth.Scope {
 	for _, o := range grant.Owners() {
-		reader := g.readerFor(o, "")
-		if reader == nil || g.inReserve(route, o, reader) {
+		reader, budget := g.readerFor(o, "")
+		if reader == nil || g.inReserve(route, o, budget) {
 			continue
 		}
 		within, cancel := context.WithTimeout(ctx, issuerGrantsResolveWithin)
@@ -266,8 +266,8 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 
 	for _, r := range grant.Repositories() {
 		owner, name, _ := strings.Cut(r, "/")
-		reader := g.readerFor(owner, name)
-		if reader == nil || g.inReserve(route, r, reader) {
+		reader, budget := g.readerFor(owner, name)
+		if reader == nil || g.inReserve(route, r, budget) {
 			continue
 		}
 		within, cancel := context.WithTimeout(ctx, issuerGrantsResolveWithin)
@@ -290,9 +290,8 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 // inReserve says whether reader's installation is down to the reserve scheduling needs, when a lookup
 // of name asks nothing and its last answer is kept until stale, as every background reader of GitHub
 // keeps it.
-func (g *issuerGrants) inReserve(route, name string, reader billetgithub.NameIdentities) bool {
-	h, ok := reader.(server.RESTHeadroom)
-	if !ok || !server.InReserve(h, g.now()) {
+func (g *issuerGrants) inReserve(route, name string, budget server.RESTHeadroom) bool {
+	if !server.InReserve(budget, g.now()) {
 		return false
 	}
 	g.log.Warn("an issuer's name was not looked up while its installation is down to the reserve scheduling "+
@@ -302,9 +301,9 @@ func (g *issuerGrants) inReserve(route, name string, reader billetgithub.NameIde
 }
 
 // readerFor is the target serving owner's repository named repository (or, with none named, owner
-// itself), as one that reads names' ids, or nil: a target of that repository alone first, whose
+// itself), as one that reads names' ids, and its installation's budget, or nil: a target of that repository alone first, whose
 // installation holds it, then one of its owner whole.
-func (g *issuerGrants) readerFor(owner, repository string) billetgithub.NameIdentities {
+func (g *issuerGrants) readerFor(owner, repository string) (billetgithub.NameIdentities, server.RESTHeadroom) {
 	for _, exact := range []bool{true, false} {
 		for i := range g.targets {
 			c := g.targets[i].Config
@@ -313,10 +312,11 @@ func (g *issuerGrants) readerFor(owner, repository string) billetgithub.NameIden
 				continue
 			}
 			if reader, ok := g.targets[i].Provisioner.(billetgithub.NameIdentities); ok {
-				return reader
+				// ITS BUDGET IS ITS INSTALLATION'S, as every target counting against it last saw it.
+				return reader, server.InstallationBudget(g.targets, g.targets[i])
 			}
 		}
 	}
 
-	return nil
+	return nil, nil
 }

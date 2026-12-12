@@ -1062,3 +1062,29 @@ func TestTheReserveIsAskedAgainBeforeTheAttemptsSecondRead(t *testing.T) {
 		}
 	}
 }
+
+// sawReserve is a sibling target's client that last saw the installation down to its reserve.
+type sawReserve struct{ server.Provisioner }
+
+func (sawReserve) RESTHeadroom() (int64, int64, time.Time, bool) {
+	return 100, 5000, time.Now().Add(time.Hour), true
+}
+
+// THE GATEWAY'S RESERVE IS ITS INSTALLATION'S (#519): a sibling target on the same installation saw it
+// down to its reserve, so the run attempt is not read through the target that saw budget to spare.
+func TestTheGatewaysReserveIsItsInstallations(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := newGatewayAuthority(c.ctx.Done(), c.cfg, c.a, []server.Target{
+		{Config: config.GitHubTarget{Name: "main", InstallationID: 7}, Provisioner: c.records},
+		{Config: config.GitHubTarget{Name: "sibling", InstallationID: 7}, Provisioner: sawReserve{}}}, c.keys)
+	if _, err := g.Admit(t.Context(), c.lease); !errors.Is(err, errReserve) {
+		t.Errorf("an installation a sibling target saw down to its reserve = %v; want the reserve", err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "attempt") {
+			t.Errorf("the run attempt was read with the installation at its reserve: %v", c.records.readsSoFar())
+		}
+	}
+}

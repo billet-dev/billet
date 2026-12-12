@@ -501,7 +501,7 @@ func TestWhetherAJobMayBeSeenCouldNotTellIsNotANo(t *testing.T) {
 	}
 
 	unsure := grant(testScope(nil, []string{"acme/x", "globex/tool"}),
-		webauth.OrgAdmin{Of: []string{"acme"}, Asked: true, Known: false})
+		webauth.OrgAdmin{Of: []string{"acme"}, Asked: true, Known: false, Unknown: []string{"globex"}})
 	if code, body := get(t, a, unsure, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+acme); code != http.StatusOK {
 		t.Errorf("acme's job to acme's owner, another answer missing = %d %s; want 200", code, body)
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -255,6 +256,35 @@ func (a *API) logRefusal(w http.ResponseWriter, err error) {
 	}
 }
 
+// logRefusalOf is logRefusal for a read one admitted: a job it refused that it could not tell of is
+// could-not-tell.
+func (a *API) logRefusalOf(w http.ResponseWriter, one *oneJob, err error) {
+	if errors.Is(err, jobrecord.ErrNotAdmitted) {
+		refuseJob(w, one)
+
+		return
+	}
+	a.logRefusal(w, err)
+}
+
+// writeLogOnceAdmitted encodes v, then admits the job again by its row as it is now, and only then writes
+// it: a job admitted by its name may have been proved, while its log was read or encoded, to a repository
+// the caller does not see.
+func (a *API) writeLogOnceAdmitted(w http.ResponseWriter, r *http.Request, g *webauth.Grant, lease string, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, CodeUnavailable, "the job's log could not be encoded")
+
+		return
+	}
+	if !a.mayStillAnswerJob(w, r, g, lease, alloc.JobRepository{}) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	WriteBody(w, append(body, '\n'))
+}
+
 // jobLog answers a job's steps, authorised on the job's own repository first.
 func (a *API) jobLog(w http.ResponseWriter, r *http.Request, g *webauth.Grant, lease string) {
 	if a.logs == nil {
@@ -272,8 +302,9 @@ func (a *API) jobLog(w http.ResponseWriter, r *http.Request, g *webauth.Grant, l
 	}
 
 	// ADMITTED BEFORE IT WAITS FOR A PLACE: a job the caller may not see takes nobody's.
-	if err := a.logs.logs.Admit(r.Context(), lease, a.admitJobs(g)); err != nil {
-		a.logRefusal(w, err)
+	one := a.admitOneJob(g)
+	if err := a.logs.logs.Admit(r.Context(), lease, one.Admit); err != nil {
+		a.logRefusalOf(w, one, err)
 
 		return
 	}
@@ -288,20 +319,15 @@ func (a *API) jobLog(w http.ResponseWriter, r *http.Request, g *webauth.Grant, l
 	}
 	defer release()
 
-	chunks, cut, err := a.logs.logs.Chunks(r.Context(), lease, a.admitJobs(g))
+	chunks, cut, err := a.logs.logs.Chunks(r.Context(), lease, one.Admit)
 	if err != nil {
-		a.logRefusal(w, err)
+		a.logRefusalOf(w, one, err)
 
 		return
 	}
 
 	steps, incomplete := stepsOf(chunks)
-	// ADMITTED AGAIN, BY ITS ROW AS IT IS NOW, before anything of the log is written: a job admitted by
-	// its name may have been proved, while its index was read, to a repository the caller does not see.
-	if !a.mayStillAnswerJob(w, r, g, lease, alloc.JobRepository{}) {
-		return
-	}
-	WriteJSON(w, http.StatusOK, JobLog{Notice: LogNotice, Steps: steps, Cut: cut, Incomplete: incomplete})
+	a.writeLogOnceAdmitted(w, r, g, lease, JobLog{Notice: LogNotice, Steps: steps, Cut: cut, Incomplete: incomplete})
 }
 
 // stepsOf is a job's steps from its chunks, which are in line order: each step's ranges of
@@ -377,8 +403,9 @@ func (a *API) jobLogLines(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 	}
 
 	// ADMITTED BEFORE IT WAITS FOR A PLACE: a job the caller may not see takes nobody's.
-	if err := a.logs.logs.Admit(r.Context(), lease, a.admitJobs(g)); err != nil {
-		a.logRefusal(w, err)
+	one := a.admitOneJob(g)
+	if err := a.logs.logs.Admit(r.Context(), lease, one.Admit); err != nil {
+		a.logRefusalOf(w, one, err)
 
 		return
 	}
@@ -398,9 +425,9 @@ func (a *API) jobLogLines(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 	ctx, cancel := context.WithTimeout(r.Context(), logLinesReadWait)
 	defer cancel()
 
-	out, err := a.logs.logs.Lines(ctx, lease, a.admitJobs(g), first, last)
+	out, err := a.logs.logs.Lines(ctx, lease, one.Admit, first, last)
 	if err != nil {
-		a.logRefusal(w, err)
+		a.logRefusalOf(w, one, err)
 
 		return
 	}
@@ -410,12 +437,7 @@ func (a *API) jobLogLines(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 		out.Lines = []JobLogLine{}
 	}
 
-	// ADMITTED AGAIN, BY ITS ROW AS IT IS NOW, before a line is written: a job admitted by its name may
-	// have been proved, while its node was asked, to a repository the caller does not see.
-	if !a.mayStillAnswerJob(w, r, g, lease, alloc.JobRepository{}) {
-		return
-	}
-	WriteJSON(w, http.StatusOK, out)
+	a.writeLogOnceAdmitted(w, r, g, lease, out)
 }
 
 // readLogRange reads a request's first and last line. A parameter given at all and not

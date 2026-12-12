@@ -272,7 +272,7 @@ func TestARequestDuringTheOwnershipReadWaitsForIt(t *testing.T) {
 		released = true
 		close(gate)
 		for _, body := range []string{<-first, <-second} {
-			if !strings.Contains(body, `"org_admin":{"Of":null,"Asked":true,"Known":true}`) {
+			if !strings.Contains(body, `"org_admin":{"Of":null,"Asked":true,"Known":true,"Unknown":null}`) {
 				t.Errorf("answered %s; want the ownership the recheck read", body)
 			}
 		}

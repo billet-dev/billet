@@ -471,3 +471,22 @@ func (b *budgetedNames) RepositoryIdentity(ctx context.Context, owner, name stri
 
 	return b.namesReader.RepositoryIdentity(ctx, owner, name)
 }
+
+// AN INSTALLATION'S RESERVE IS SEEN BY ANY OF ITS TARGETS (#519): the target an issuer's name is looked up
+// through saw budget to spare, and a sibling target on the same installation saw it down to its reserve,
+// so nothing is asked.
+func TestAnInstallationsReserveIsSeenByAnyOfItsTargets(t *testing.T) {
+	t.Parallel()
+
+	asked := &budgetedNames{namesReader: namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}}}, remaining: 4000}
+	sibling := &budgetedNames{remaining: 100}
+	g := newIssuerGrants([]server.Target{
+		{Config: config.GitHubTarget{Name: "acme", Org: "acme", InstallationID: 7}, Provisioner: asked},
+		{Config: config.GitHubTarget{Name: "other", Org: "other", InstallationID: 7}, Provisioner: sibling}},
+		slog.New(slog.DiscardHandler))
+	g.resolve(t.Context(), "corp", webauth.NewScope(nil, []string{"acme/api"}))
+	if n := asked.asked.Load(); n != 0 {
+		t.Errorf("%d lookups were asked of an installation a sibling target saw down to its reserve", n)
+	}
+}

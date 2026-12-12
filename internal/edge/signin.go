@@ -740,8 +740,9 @@ func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken, githubI
 	for _, org := range s.opts.Served.Owners() {
 		if ctx.Err() != nil {
 			out.Known = false
+			out.Unknown = append(out.Unknown, org)
 
-			break
+			continue
 		}
 		role, err := s.opts.OrgRoles.OrgRoleOf(ctx, token, org)
 		switch {
@@ -751,10 +752,12 @@ func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken, githubI
 			s.opts.Log.Warn("a person's role in an organisation could not be read from GitHub", "organisation", org,
 				"error", err)
 			out.Known = false
+			out.Unknown = append(out.Unknown, org)
 		case role == github.OrgAdmin:
 			out.Of = append(out.Of, org)
 		case role != github.OrgMember && role != github.OrgNotMember:
 			out.Known = false
+			out.Unknown = append(out.Unknown, org)
 		}
 	}
 

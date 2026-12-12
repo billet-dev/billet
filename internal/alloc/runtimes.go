@@ -91,7 +91,9 @@ func JobKeyOf(tier string, repo JobRepository, workflowRef, name string) JobKey 
 
 	key := repo.Name
 	if repo.IDs != (RepositoryIDs{}) {
-		key = "github:" + strconv.FormatInt(repo.IDs.RepositoryID, 10)
+		// THE OWNER'S ID TOO: a repository transferred keeps its id, and a reader of its new owner is shown
+		// none of what it ran under its old one (#519).
+		key = "github:" + strconv.FormatInt(repo.IDs.RepositoryID, 10) + "/" + strconv.FormatInt(repo.IDs.OwnerID, 10)
 		// ITS OWN WORKFLOW BY ITS PATH ALONE, so a rename keeps the job's history; a workflow
 		// another repository holds keeps its whole name.
 		if own := repo.Name + "/"; len(workflow) > len(own) && strings.EqualFold(workflow[:len(own)], own) {

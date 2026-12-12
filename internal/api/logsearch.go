@@ -317,7 +317,11 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 			ReceivedAt: h.ReceivedAt.UTC().Format(time.RFC3339)})
 	}
 
-	out.Lines, out.MatchesInexact = a.searchText(r.Context(), g, out.Lines)
+	var dropped bool
+	out.Lines, dropped = a.searchText(r.Context(), g, out.Lines)
+	// A COUNT A JOB ADMITTED BY ITS NAME ALONE CONTRIBUTED TO is no exact one: it may have been proved,
+	// since it was read, to a repository the caller does not see.
+	out.MatchesInexact = dropped || (found.Matches > 0 && nameAdmitted(jobs))
 	if r.Context().Err() != nil {
 		return
 	}
@@ -343,6 +347,17 @@ func (a *API) searchedJobs(ctx context.Context, g *webauth.Grant, q logSearchQue
 	}
 
 	return jobs, true
+}
+
+// nameAdmitted says whether any of the jobs searched was admitted by its recorded name alone.
+func nameAdmitted(jobs map[string]*alloc.JobFact) bool {
+	for _, f := range jobs {
+		if f.Admission.IDs == (alloc.RepositoryIDs{}) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // searchText reads back each line's text, a job at a time, from the node that ran it, the job's
