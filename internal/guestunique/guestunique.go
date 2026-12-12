@@ -954,21 +954,40 @@ func (b *Barrier) hostKeys(ctx context.Context) error {
 		}
 	}
 
-	// ONLY WHAT `ssh-keygen -A` MAKES: each type the server's defaults name, under
-	// /etc/ssh.
-	if err := b.run(ctx, "ssh-keygen", "-A"); err != nil {
-		return fmt.Errorf("make new SSH host keys: %w", err)
+	// EACH TYPE THE GOLDEN CARRIED BUT RSA, made one at a time where `ssh-keygen -A` would make it
+	// (#1986): an RSA key's prime search was most of identity's time (255 to 1357 ms on one CPU, against
+	// 4 ms for ECDSA and Ed25519), so it is made after the release, by billet-ssh-rsa-key.service, which
+	// the SSH server requires and orders itself after. No fork holds the golden's RSA key, and its server
+	// never answers without one of its own.
+	for _, private := range keys {
+		kind, ok := hostKeyType(private)
+
+		switch {
+		case !ok:
+			return fmt.Errorf("the SSH host key %s is of no type the barrier makes", filepath.Base(private))
+		case kind == "rsa":
+			continue
+		}
+
+		if err := b.run(ctx, "ssh-keygen", "-q", "-N", "", "-t", kind, "-f", private); err != nil {
+			return fmt.Errorf("make a new SSH host key %s: %w", filepath.Base(private), err)
+		}
 	}
 
-	// EVERY KEY THERE NOW, the types `ssh-keygen -A` added among them, and every one the
-	// image carried.
+	// EVERY KEY THERE NOW: each one the image carried, but its RSA key, which is proved gone until the
+	// release.
 	made, _, err := b.sshFiles()
 	if err != nil {
 		return err
 	}
 
 	for _, private := range keys {
-		if !slices.Contains(made, private) {
+		kind, _ := hostKeyType(private)
+
+		switch has := slices.Contains(made, private); {
+		case kind == "rsa" && has:
+			return fmt.Errorf("the SSH host key %s is there before the release", filepath.Base(private))
+		case kind != "rsa" && !has:
 			return fmt.Errorf("the SSH host key %s did not come back", filepath.Base(private))
 		}
 	}
@@ -1742,6 +1761,22 @@ type execStart struct {
 
 // sshdConfigDir is where the SSH server's configuration includes more of it from.
 const sshdConfigDir = "/etc/ssh/sshd_config.d"
+
+// hostKeyType is the type of the SSH host key at a private key's path, ssh_host_<type>_key, if it is
+// one `ssh-keygen -t` makes.
+func hostKeyType(private string) (string, bool) {
+	name, ok := strings.CutPrefix(filepath.Base(private), "ssh_host_")
+	if !ok {
+		return "", false
+	}
+
+	kind, ok := strings.CutSuffix(name, "_key")
+	if !ok || !slices.Contains([]string{"rsa", "ecdsa", "ed25519"}, kind) {
+		return "", false
+	}
+
+	return kind, true
+}
 
 // defaultHostKey reports whether a host key's path is one `ssh-keygen -A` makes.
 func defaultHostKey(p string) bool {

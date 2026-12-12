@@ -33,7 +33,7 @@ type aGuest struct {
 	setTo    []time.Time
 	hostname string
 	slept    time.Duration
-	// keyTypes is what `ssh-keygen -A` makes, and keygens how often it ran.
+	// keyTypes is what `ssh-keygen -t` makes, by its algorithm and type, and keygens how often it ran.
 	keyTypes []string
 	keygens  int
 	// state is what `systemctl is-system-running --wait` prints, and stateErr its error.
@@ -292,8 +292,8 @@ func newGuest(t *testing.T) *aGuest {
 	return g
 }
 
-// output is the guest's commands: `ssh-keygen -A` makes a key pair of each of its
-// types, new every time as the real one's are; `ssh-keygen -y` derives a public key
+// output is the guest's commands: `ssh-keygen -t` makes a key pair of the type asked where keyTypes
+// names it, new every time as the real one's are; `ssh-keygen -y` derives a public key
 // from a private one, which here holds it; and the boot's state is what the test set.
 func (g *aGuest) output(_ context.Context, bound time.Duration, name string, args ...string) (string, error) {
 	line := strings.Join(append([]string{name}, args...), " ")
@@ -306,13 +306,18 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 	g.mu.Unlock()
 
 	switch {
-	case line == "ssh-keygen -A":
+	case name == "ssh-keygen" && args[0] == "-q":
 		g.keygens++
+
+		kind, private := args[4], args[6]
 
 		for _, kt := range g.keyTypes {
 			algorithm, short, _ := strings.Cut(kt, ":")
+			if short != kind {
+				continue
+			}
+
 			key := fmt.Sprintf("%s FORK-%s-%d", algorithm, short, g.keygens)
-			private := g.b.path("/etc/ssh/ssh_host_" + short + "_key")
 
 			if err := os.WriteFile(private, []byte(key), 0o600); err != nil {
 				return "", err
@@ -467,23 +472,26 @@ func (g *aGuest) read(t *testing.T, path string) string {
 	return string(raw)
 }
 
-// remake makes `ssh-keygen -A` write the keys given, by type, each commented with the
-// fork's hostname.
+// remake makes `ssh-keygen -t` write the key given for the type asked, commented with the fork's
+// hostname, and nothing for a type keys does not name.
 func (g *aGuest) remake(t *testing.T, keys map[string]string) {
 	t.Helper()
 
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, name string, args ...string) (string, error) {
-		if strings.Join(append([]string{name}, args...), " ") != "ssh-keygen -A" {
+		if name != "ssh-keygen" || args[0] != "-q" {
 			return output(ctx, bound, name, args...)
 		}
 
-		for short, key := range keys {
-			private := g.b.path("/etc/ssh/ssh_host_" + short + "_key")
-			if err := errors.Join(os.WriteFile(private, []byte(key), 0o600),
-				os.WriteFile(private+".pub", []byte(key+" root@"+g.hostname), 0o644)); err != nil {
-				return "", err
-			}
+		key, ok := keys[args[4]]
+		if !ok {
+			return "", nil
+		}
+
+		private := args[6]
+		if err := errors.Join(os.WriteFile(private, []byte(key), 0o600),
+			os.WriteFile(private+".pub", []byte(key+" root@"+g.hostname), 0o644)); err != nil {
+			return "", err
 		}
 
 		return "", nil
@@ -596,6 +604,9 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 	}
 
 	keygen := func(short string) string { return "ssh-keygen -y -f " + g.b.path("/etc/ssh/ssh_host_"+short+"_key") }
+	make := func(short string) string {
+		return "ssh-keygen -q -N  -t " + short + " -f " + g.b.path("/etc/ssh/ssh_host_"+short+"_key")
+	}
 	show := func(unit string) string { return "systemctl show --property=ControlGroup --value " + unit }
 	again := func(unit string) []string {
 		return []string{show(unit), "systemctl restart " + unit, "systemctl is-active --quiet " + unit}
@@ -624,7 +635,7 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 
 	wantRan := slices.Concat(
 		layouts,
-		[]string{keygen("ecdsa"), keygen("ed25519"), "ssh-keygen -A", keygen("ecdsa"), keygen("ed25519")},
+		[]string{keygen("ecdsa"), keygen("ed25519"), make("ecdsa"), make("ed25519"), keygen("ecdsa"), keygen("ed25519")},
 		again("dbus.service"),
 		[]string{"systemctl daemon-reexec", busctl},
 		again("cron.service"), again("rsyslog.service"),
@@ -1642,27 +1653,62 @@ func TestAUnitWithNoCgroupOfSystemdsIsProvedEmpty(t *testing.T) {
 	}
 }
 
-// A KEY TYPE `ssh-keygen -A` ADDED IS PROVED TOO: its private half must be its
-// public's.
-func TestAKeyTypeAddedIsProvedToo(t *testing.T) {
+// A GOLDEN'S RSA HOST KEY IS GONE FROM ITS FORK, AND NOT MADE AGAIN BEFORE THE RELEASE (#1986): its
+// prime search was most of identity's time, and a unit of the image's makes the fork's own after the
+// release, before the SSH server starts. One there once the barrier made its keys is refused.
+func TestAGoldensRSAKeyIsGoneAndNotMadeBeforeTheRelease(t *testing.T) {
 	t.Parallel()
 
-	g := newGuest(t)
-	g.keyTypes = append(g.keyTypes, "ssh-rsa:rsa")
+	golden := func(t *testing.T) *aGuest {
+		t.Helper()
 
+		g := newGuest(t)
+		g.keyTypes = append(g.keyTypes, "ssh-rsa:rsa")
+
+		for path, body := range map[string]string{
+			"/etc/ssh/ssh_host_rsa_key":     "ssh-rsa GOLDEN-RSA",
+			"/etc/ssh/ssh_host_rsa_key.pub": "ssh-rsa GOLDEN-RSA root@billet-guest",
+		} {
+			if err := os.WriteFile(g.b.path(path), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return g
+	}
+
+	g := golden(t)
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("a golden carrying an RSA key: Prove refused %q", refusal)
+	}
+
+	for _, p := range []string{"/etc/ssh/ssh_host_rsa_key", "/etc/ssh/ssh_host_rsa_key.pub"} {
+		if _, err := os.Lstat(g.b.path(p)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is there after the barrier (%v), want it gone until the release", p, err)
+		}
+	}
+
+	if slices.ContainsFunc(g.ran, func(line string) bool { return strings.Contains(line, "-t rsa") }) {
+		t.Error("the barrier made an RSA key")
+	}
+
+	// AN RSA KEY THERE ONCE THE KEYS ARE MADE, by whatever made it, is refused.
+	g = golden(t)
 	output := g.b.output
-	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-		out, err := output(ctx, bound, cmd, args...)
-		if cmd == "ssh-keygen" && args[0] == "-y" && strings.HasSuffix(args[2], "ssh_host_rsa_key") {
-			return "ssh-rsa SOMETHING-ELSE\n", err
+	g.b.output = func(ctx context.Context, bound time.Duration, name string, args ...string) (string, error) {
+		out, err := output(ctx, bound, name, args...)
+		if name == "ssh-keygen" && args[0] == "-q" && args[4] == "ed25519" {
+			if werr := os.WriteFile(g.b.path("/etc/ssh/ssh_host_rsa_key"), []byte("ssh-rsa EARLY"), 0o600); werr != nil {
+				return "", werr
+			}
 		}
 
 		return out, err
 	}
 
 	if refusal := g.prove(t); refusal != guesthold.RefusedIdentity {
-		t.Errorf("an added key whose private half is not its public's: Prove = %q, want %q", refusal,
-			guesthold.RefusedIdentity)
+		t.Errorf("an RSA key made before the release: Prove = %q, want %q", refusal, guesthold.RefusedIdentity)
 	}
 }
 
@@ -1858,7 +1904,7 @@ func TestTheMarkIsTakenOnceTheIdentityIsTheForks(t *testing.T) {
 
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, name string, args ...string) (string, error) {
-		if strings.Join(append([]string{name}, args...), " ") == "ssh-keygen -A" {
+		if name == "ssh-keygen" && args[0] == "-q" && args[4] == "ed25519" {
 			if err := os.WriteFile(g.b.path("/proc/uptime"), []byte("1001.00 3900.00\n"), 0o644); err != nil {
 				return "", err
 			}

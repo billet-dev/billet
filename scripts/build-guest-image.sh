@@ -4337,6 +4337,31 @@ StandardError=journal+console
 WantedBy=multi-user.target
 UNIT
 
+	# A FORK'S RSA HOST KEY, MADE AFTER ITS RELEASE (#1986). Its barrier removes every host key the
+	# golden carried and makes the others at once, but an RSA key's prime search was most of the
+	# barrier's identity time (255 to 1357 ms on one CPU, against 4 ms for ECDSA and Ed25519), so this
+	# unit makes it, once none is there, which its hold starts once the fork is released. The SSH
+	# server requires it and starts after it, so it never answers without an RSA key of its own; the
+	# socket is left out on purpose, since the barrier restarts the socket and would otherwise wait
+	# for the key. A cold guest's key is the image's, and this does nothing.
+	install -m 0644 /dev/stdin "$rootfs/etc/systemd/system/billet-ssh-rsa-key.service" <<'UNIT'
+[Unit]
+Description=billet: make this guest's RSA SSH host key
+ConditionPathExists=!/etc/ssh/ssh_host_rsa_key
+Before=ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -q -N "" -t rsa -f /etc/ssh/ssh_host_rsa_key
+UNIT
+
+	install -d -m 0755 "$rootfs/etc/systemd/system/ssh.service.d"
+	install -m 0644 /dev/stdin "$rootfs/etc/systemd/system/ssh.service.d/billet-ssh-rsa-key.conf" <<'UNIT'
+[Unit]
+Requires=billet-ssh-rsa-key.service
+After=billet-ssh-rsa-key.service
+UNIT
+
 	echo "=== 5/6 boot configuration ==="
 	install -m 0644 /dev/stdin "$rootfs/etc/systemd/network/10-eth0.network" <<'NET'
 [Match]
