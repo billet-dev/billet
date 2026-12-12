@@ -48,6 +48,9 @@ func TestACreateAskingForAHostIsPlacedThereOrRefusedWhy(t *testing.T) {
 	register("other-store", "another-store", true, wsFingerprint)
 	register("other-print", wsStore, true, "sha256:another")
 	register("never-asked", wsStore, true, "")
+	// NOT ASKED, AND NEITHER HOLDING A COPY NOR OF THE STORE: could-not-tell all the same.
+	register("never-asked-no-copy", wsStore, true, "")
+	register("never-asked-elsewhere", "another-store", true, "")
 	// A HOST RUNNING NO WORKSPACES IS UNAVAILABLE, never no golden, whatever its store.
 	register("runs-none", "another-store", false, wsFingerprint)
 
@@ -89,6 +92,8 @@ func TestACreateAskingForAHostIsPlacedThereOrRefusedWhy(t *testing.T) {
 	refused("no-copy", HostNoGolden)
 	refused("other-print", HostNoGolden)
 	refused("never-asked", HostUnavailable)
+	refused("never-asked-no-copy", HostUnavailable)
+	refused("never-asked-elsewhere", HostUnavailable)
 	refused("runs-none", HostUnavailable)
 	refused("nobody", HostUnavailable)
 

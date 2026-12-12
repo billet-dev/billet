@@ -99,12 +99,13 @@ func (a *Allocator) judgeChoice(wp *preparedPlacement, golden workspace.Golden, 
 	switch {
 	case !found, !c.runs, n.wire < max(WorkspaceWireVersion, minWire), fork && !c.forks, !a.guestAdmits(c):
 		return HostUnavailable
+	// NOT ASKED ITS FINGERPRINT YET is could-not-tell, never a host without the golden, whatever
+	// else it lacks: it answers as a name that is none would.
+	case !ch.matching[host] && !ch.other[host]:
+		return HostUnavailable
 	case n.provider != golden.Provider, c.store != golden.StoreID, !golden.Shared && !ch.present[host],
 		ch.other[host]:
 		return HostNoGolden
-	// NOT ASKED ITS FINGERPRINT YET is could-not-tell, never a host without the golden.
-	case !ch.matching[host]:
-		return HostUnavailable
 	// THE RULE A PLACEMENT ANYWHERE READS, held here too, so this judgement admits nothing it
 	// refuses.
 	case !fits(n, c):
