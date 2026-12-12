@@ -46,6 +46,11 @@ func TestMain(m *testing.M) {
 		os.Exit(runAgentStandIn())
 	}
 
+	// A STAND-IN FOR A MICROVM'S AGENT RUNNING A SESSION.
+	if os.Getenv(asSessionEnv) != "" {
+		os.Exit(runSessionStandIn())
+	}
+
 	// THIS BINARY IS `billet guest` WHEN IT IS RUN AS IT: a MicroVM's engine execs
 	// /proc/self/exe guest browser ..., which in a root test is this binary.
 	if len(os.Args) > 1 && os.Args[1] == "guest" {
