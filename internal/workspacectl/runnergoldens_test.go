@@ -1193,3 +1193,77 @@ func TestABuildAtNoDiskIsFencedToNoWire(t *testing.T) {
 		t.Fatalf("the build was sent %+v, want one at no disk fenced to no wire", wire.asked)
 	}
 }
+
+// A RUNNER GOLDEN NO HOST OF ITS TIER CAN RESTORE ANY MORE IS BUILT AGAIN (#939), as when its builder's
+// host booted another kernel since its capture: once every host of the tier whose fingerprint for it is
+// recorded has another, the next pass asks a new build. A host whose fingerprint is unknown says nothing,
+// and one host whose fingerprint is the golden's keeps it.
+func TestARunnerGoldenNoHostCanRestoreIsBuiltAgain(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+
+	building := func(t *testing.T) []workspace.Golden {
+		t.Helper()
+
+		var out []workspace.Golden
+
+		for _, g := range h.runners(t, "runner:small") {
+			if g.State == workspace.GoldenBuilding {
+				out = append(out, g)
+			}
+		}
+
+		return out
+	}
+
+	h.pass(t)
+
+	first := building(t)
+	if len(first) != 1 {
+		t.Fatalf("the ledger holds %+v building, want one", first)
+	}
+
+	h.publish(t, first[0].ID)
+
+	published, err := h.a.Golden(ctx, first[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fingerprint := func(node, f string) {
+		t.Helper()
+
+		if err := h.a.RecordNodeFingerprint(ctx, node, h.epochs[node], published.FingerprintKey(), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// NO FINGERPRINT RECORDED: could not tell, so it is kept.
+	h.advance(time.Minute)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a golden no host's fingerprint was known for was built again: %+v", got)
+	}
+
+	// ONE HOST STILL RESTORES IT, another cannot: kept.
+	fingerprint(netHost, "sha256:another-kernel")
+	fingerprint(runnerPeer, netFingerprint)
+	h.advance(time.Minute)
+	h.pass(t)
+
+	if got := building(t); len(got) != 0 {
+		t.Fatalf("a golden one host still restores was built again: %+v", got)
+	}
+
+	// EVERY HOST WHOSE FINGERPRINT IS KNOWN HAS ANOTHER: built again.
+	fingerprint(runnerPeer, "sha256:another-kernel")
+	h.advance(time.Minute)
+	h.pass(t)
+
+	if got := building(t); len(got) != 1 {
+		t.Fatalf("a golden no host can restore any more was answered by %d builds, want one", len(got))
+	}
+}

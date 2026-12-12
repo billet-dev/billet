@@ -322,10 +322,12 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 		r.copy(ctx, t, current, view.stores)
 	}
 
-	// A CURRENT GOLDEN A NODE REPORTED STALE IS REPLACED, no oftener than runnerStaleEvery a tier, and
-	// after a replacement that failed only once the failure's wait has passed; it is restored meanwhile
-	// where it is not stale, and retired once its successor is published.
-	stale := current != nil && r.stale.Reported(current.ID) && !r.now().Before(r.staleUntil[t.Label])
+	// A CURRENT GOLDEN A NODE REPORTED STALE, OR ONE NO HOST OF ITS TIER CAN RESTORE ANY MORE, IS REPLACED,
+	// no oftener than runnerStaleEvery a tier, and after a replacement that failed only once the failure's
+	// wait has passed; it is restored meanwhile where it still can be, and retired once its successor is
+	// published.
+	unrestorable := current != nil && r.unrestorable(ctx, t, current)
+	stale := current != nil && (r.stale.Reported(current.ID) || unrestorable) && !r.now().Before(r.staleUntil[t.Label])
 
 	if (current != nil && !stale) || pending || r.now().Before(r.waitUntil[t.Label]) {
 		return errors.Join(errs...)
@@ -345,7 +347,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 		}
 
 		r.log.Info("asked a tier's runner golden's build", "tier", t.Label, "golden", g.ID, "node", g.Node,
-			"replacing_stale", stale)
+			"replacing_stale", stale, "no_host_restores_it", unrestorable)
 	case errors.Is(err, alloc.ErrNoCapacity), errors.Is(err, alloc.ErrAdmissionSealed):
 		// NO ROOM, OR A DEPLOYMENT SEALED FOR A DRAIN: asked again after the wait, which no failure grows.
 		r.waitUntil[t.Label] = r.now().Add(runnerRetryAfter)
@@ -430,6 +432,40 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 				"there meanwhile", "tier", t.Label, "golden", g.ID, "node", node, "error", err)
 		}
 	}
+}
+
+// unrestorable says whether no host of t can restore g any more (#939): every host of the tier whose
+// fingerprint for g is recorded under its current registration has another, and at least one does, as
+// when its builder's host booted another kernel since its capture. A launch names it nowhere then, so its
+// tier boots cold until it is built again. A host whose fingerprint is not recorded yet says nothing, and a
+// read that failed says nothing either: neither rebuilds it.
+func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *workspace.Golden) bool {
+	nodes, err := r.alloc.TierNodes(ctx, *t)
+	if err != nil {
+		return false
+	}
+
+	fingerprints, err := r.alloc.NodeFingerprints(ctx, g.FingerprintKey())
+	if err != nil {
+		return false
+	}
+
+	var known bool
+
+	for _, node := range nodes {
+		f, ok := fingerprints[node]
+		if !ok {
+			continue
+		}
+
+		if f == g.Evidence.Fingerprint {
+			return false
+		}
+
+		known = true
+	}
+
+	return known
 }
 
 // runnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size
