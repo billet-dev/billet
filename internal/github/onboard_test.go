@@ -1665,6 +1665,8 @@ func TestOnboardRequiresOrgAndLog(t *testing.T) {
 func TestOnboardAsksForPullRequestsReadWhenAsked(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.pullRequests = true
+	// INSTALLED WITH IT, as GitHub installs what the manifest asked.
+	fake.permissions[pullRequestsPermission] = pullRequestsReadLevel
 
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
@@ -1693,5 +1695,50 @@ func TestOnboardAsksForPullRequestsReadWhenAsked(t *testing.T) {
 
 	if n := b.getFailures.Load(); n != 0 {
 		t.Fatalf("%d of the browser's requests failed", n)
+	}
+}
+
+// PULL REQUESTS READ IS EXACTLY WHAT ONBOARDING ASKED (#1733): an App installed holding it though this run
+// did not ask for it fails onboarding, since the command said billet could not read code, and one
+// asked for it and installed without it fails too. billet check tolerates it either way.
+func TestOnboardHoldsPullRequestsReadToWhatItAsked(t *testing.T) {
+	for name, c := range map[string]struct {
+		asked, held bool
+	}{
+		"held, not asked": {held: true},
+		"asked, not held": {asked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeGitHub(t)
+			fake.pullRequests = c.asked
+
+			if c.held {
+				fake.permissions[pullRequestsPermission] = pullRequestsReadLevel
+			}
+
+			srv := httptest.NewServer(fake.handler())
+			defer srv.Close()
+
+			b := &browser{t: t, fake: fake, client: srv.Client()}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+
+			_, err := Onboard(ctx, OnboardOptions{
+				Target:       OrganizationTarget("acme"),
+				PullRequests: c.asked,
+				OpenBrowser:  b.open,
+				Log:          func(string, ...any) {},
+				Client:       srv.Client(),
+				InstallPoll:  20 * time.Millisecond,
+				apiBase:      srv.URL,
+				OnAppCreated: func(*App) error { return nil },
+			})
+			b.pending.Wait()
+
+			if err == nil || !strings.Contains(err.Error(), "permission mismatch") {
+				t.Fatalf("Onboard = %v, want the installation's pull requests read refused", err)
+			}
+		})
 	}
 }
