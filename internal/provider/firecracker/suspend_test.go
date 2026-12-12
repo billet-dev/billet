@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -1942,5 +1943,73 @@ func TestASuspensionAnswersTheHoldersItEndedWholeAtTheirBounds(t *testing.T) {
 	if err != nil || again.Ended == nil || again.Ended.Count() != guestcheckout.MaxHolders+2 {
 		t.Errorf("asked again once its jail is gone, it answers %v, ended %v; want all eight and two more", err,
 			again.Ended != nil)
+	}
+}
+
+// A SUSPENSION ITS GUEST REFUSED PARTWAY THROUGH ENDING ITS HOLDERS CARRIES WHAT IT ENDED (#1685): a fork
+// whose barrier says it is asked to, and the holders it ended come up as a suspension's ended holders,
+// beside those it was refused for; one older is never asked, since it would refuse the request whole.
+func TestARefusedSuspensionCarriesTheHoldersItsGuestEnded(t *testing.T) {
+	t.Parallel()
+
+	ended := []guestcheckout.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/runner"}}
+	left := []guestcheckout.Holder{{PID: 42, User: "runner", Command: "bash", Path: "/home/runner"}}
+
+	for name, c := range map[string]struct {
+		revision int
+		asks     bool
+	}{
+		"a fork that says it":  {guesthold.SaysEndedRevision, true},
+		"a fork older than it": {guesthold.SaysEndedRevision - 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, guest, _, _, _ := suspendTestHarness(t)
+			guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyHolders,
+				Holders: left}
+
+			if c.asks {
+				guest.suspendAnswer.Ended = ended
+			}
+
+			j := h.p.jailFor(theInstance)
+
+			res, err := resourcesOf(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			res.Unique.Barrier = c.revision
+
+			if err := h.p.writeResources(j, res); err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{}, EndHolders: true,
+			})
+			if !errors.Is(err, provider.ErrSuspendAborted) {
+				t.Fatalf("a refused suspension = %v, want ErrSuspendAborted", err)
+			}
+
+			asked := guest.asked()
+			if len(asked) == 0 || strings.HasSuffix(asked[0], " "+guestcheckout.RequestSaysEnded) != c.asks {
+				t.Fatalf("the guest was asked %q, want what it ended asked: %t", asked, c.asks)
+			}
+
+			refused, ok := errors.AsType[*provider.HoldersRefused](err)
+			if !ok || len(refused.Holders.Named) != 1 || refused.Holders.Named[0].PID != 42 {
+				t.Errorf("the refusal carries %+v, want the holder it was refused for", refused)
+			}
+
+			gone, ok := errors.AsType[*provider.HoldersEnded](err)
+			switch {
+			case c.asks && (!ok || len(gone.Holders.Named) != 1 || gone.Holders.Named[0].PID != 41):
+				t.Errorf("the refusal carries ended %+v (%t), want the holder its guest ended", gone, ok)
+			case !c.asks && ok:
+				t.Errorf("a fork never asked what it ended carries ended %+v", gone)
+			}
+		})
 	}
 }

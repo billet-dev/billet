@@ -449,7 +449,8 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 			return guestcheckout.Report{}, fmt.Errorf("record its barrier asked: %w", err)
 		}
 
-		return guestcheckout.Suspend(stream, req.Generation, req.EndHolders)
+		// WHAT A REFUSAL ENDED, ASKED OF A GUEST THAT SAYS IT (#1685): an older one refuses the request whole.
+		return guestcheckout.Suspend(stream, req.Generation, req.EndHolders, guesthold.SaysEnded(res.Unique.Barrier))
 	}, guestcheckout.SuspendBound)
 	if err != nil {
 		return abort(fmt.Errorf("the guest's barrier was not asked: %w", err))
@@ -462,6 +463,12 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 			guestStateWord(report.State), len(report.Holders)+report.HoldersMore)
 		if held := holdersOf(report); !held.Empty() {
 			cause = fmt.Errorf("%w: %w", cause, &provider.HoldersRefused{Holders: held})
+		}
+
+		// AND WHAT IT ENDED BEFORE IT WAS REFUSED (#1685), carried up as a suspension's ended holders are,
+		// since they may be gone whatever the suspension became.
+		if ended := endedOf(report); req.EndHolders && !ended.Empty() {
+			endedNow = &ended
 		}
 
 		// AN AGENT THAT DID NOT END IN TIME IS SAID SO (#1682), from the guest's closed set: the

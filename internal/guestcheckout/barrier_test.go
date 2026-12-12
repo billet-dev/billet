@@ -1777,7 +1777,7 @@ func TestAFreezeHeldKeepsTheBarrierBusy(t *testing.T) {
 	other, _ := serve(t, t.Context(), g.srv)
 	defer func() { _ = other.Close() }()
 
-	if got, err := Suspend(other, attemptA, false); err != nil || !reflect.DeepEqual(got, unsettled(WhyBusy)) {
+	if got, err := Suspend(other, attemptA, false, false); err != nil || !reflect.DeepEqual(got, unsettled(WhyBusy)) {
 		t.Errorf("a suspend while a freeze held = %+v, %v", got, err)
 	}
 
@@ -1932,6 +1932,80 @@ func TestAnOwnersStartIsRefusedWhileTheBarrierHoldsTheGuest(t *testing.T) {
 
 		if admitted != 0 {
 			t.Errorf("a %s while the barrier holds the guest was asked of the starter %d times", request, admitted)
+		}
+	}
+}
+
+// A SUSPEND REFUSED PARTWAY THROUGH ENDING ITS HOLDERS SAYS WHAT IT ENDED, TO A NODE THAT ASKED (#1685):
+// beside the holders it was refused for, read from its journal before the undo reset it, so the owner is
+// told which of their processes are gone; asked without RequestSaysEnded it says only the refusal, as an
+// older reader takes it.
+func TestARefusedSuspendSaysWhatItEndedWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	held := []Holder{{PID: 101, User: "runner", Command: "vim", Path: "/var/lib/billet/home/.claude"},
+		{PID: 102, User: "runner", Command: "less", Path: "/var/lib/billet/home/notes"}}
+
+	ask := func(t *testing.T, saysEnded bool) Report {
+		t.Helper()
+
+		g := newBarrierGuest(t)
+		g.home.holders, g.home.endErr = held, errors.New("one would not end")
+
+		return g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true, saysEnded: saysEnded})
+	}
+
+	got := ask(t, true)
+	if got.State != Unsettled || got.Why != WhyHolders || !reflect.DeepEqual(got.Ended, held) ||
+		!reflect.DeepEqual(got.Holders, held) {
+		t.Fatalf("a refused suspend asked what it ended = %+v, want the holders refused for and those ended", got)
+	}
+
+	if _, err := Encode(got); err != nil {
+		t.Errorf("a refusal naming what it ended does not encode: %v", err)
+	}
+
+	if got := ask(t, false); len(got.Ended) != 0 || got.EndedMore != 0 {
+		t.Errorf("a refused suspend not asked what it ended said %+v", got)
+	}
+}
+
+// A SUSPEND'S REQUEST TAKES RequestSaysEnded ONLY AFTER RequestEndHolders (#1685), and nothing past it.
+func TestSaysEndedFollowsEndHoldersAlone(t *testing.T) {
+	t.Parallel()
+
+	for line, ok := range map[string]bool{
+		RequestSuspend + " " + attemptA + " " + RequestEndHolders + " " + RequestSaysEnded:        true,
+		RequestSuspend + " " + attemptA + " " + RequestSaysEnded:                                  false,
+		RequestSuspend + " " + attemptA + " " + RequestSaysEnded + " " + RequestEndHolders:        false,
+		RequestSuspend + " " + attemptA + " " + RequestEndHolders + " " + RequestSaysEnded + " x": false,
+	} {
+		req, parsed := parseBarrierRequest(line)
+		if parsed != ok || (ok && (!req.endHolders || !req.saysEnded)) {
+			t.Errorf("%q parsed %t (%+v), want %t", line, parsed, req, ok)
+		}
+	}
+}
+
+// WHAT A REFUSAL ENDED IS READ ONLY BESIDE A HOLDERS REFUSAL, bounded as its holders are (#1685).
+func TestEndedHoldersAreReadOnlyBesideAHoldersRefusal(t *testing.T) {
+	t.Parallel()
+
+	one := []Holder{{PID: 101, User: "runner", Command: "vim", Path: "/var/lib/billet/home/.claude"}}
+
+	for name, c := range map[string]struct {
+		r  Report
+		ok bool
+	}{
+		"beside a holders refusal":   {Report{State: Unsettled, Why: WhyHolders, Ended: one}, true},
+		"beside a suspended answer":  {Report{State: Suspended, Ended: one}, false},
+		"beside another refusal":     {Report{State: Unsettled, Why: WhySync, Ended: one}, false},
+		"counted beyond fewer named": {Report{State: Unsettled, Why: WhyHolders, Ended: one, EndedMore: 1}, false},
+		"a count below zero":         {Report{State: Unsettled, Why: WhyHolders, EndedMore: -1}, false},
+		"a holder that is not one":   {Report{State: Unsettled, Why: WhyHolders, Ended: []Holder{{}}}, false},
+	} {
+		if err := c.r.Check(); (err == nil) != c.ok {
+			t.Errorf("%s: check = %v, want ok %t", name, err, c.ok)
 		}
 	}
 }

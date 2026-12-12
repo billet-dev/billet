@@ -642,6 +642,13 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 	}
 
 	if refusal, ok := r.holders(ctx, req.endHolders); !ok {
+		// WHAT IT ENDED BEFORE IT WAS REFUSED, said beside the refusal to a node that asked (#1685), read
+		// from the journal before the undo resets it: those processes may be gone whatever the suspend
+		// became.
+		if req.saysEnded && refusal.State == Unsettled && refusal.Why == WhyHolders {
+			refusal.Ended, refusal.EndedMore = slices.Clone(r.j.Ended), r.j.EndedMore
+		}
+
 		return r.refuse(ctx, refusal)
 	}
 
