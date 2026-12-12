@@ -582,7 +582,9 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if ws.Recovery != "" {
 		fmt.Fprintf(out, "  recovery:    %s\n", ws.Recovery)
 	}
-	if ws.StartWaiting != "" {
+	if ws.StartWaiting != "" && ws.State == string(workspace.StateCreating) {
+		fmt.Fprintf(out, "  waiting:     since %s: %s\n", ws.StartWaitingSince, ws.StartWaiting)
+	} else if ws.StartWaiting != "" {
 		fmt.Fprintf(out, "  waiting:     its host has not taken its resume since %s, and is asked again: %s\n",
 			ws.StartWaitingSince, ws.StartWaiting)
 	}

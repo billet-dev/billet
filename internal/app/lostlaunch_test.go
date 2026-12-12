@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,6 +122,16 @@ func TestALostLaunchIsSettledByItsHostNotEndedOnARefusal(t *testing.T) {
 				t.Fatalf("the lost launch's compute is %s (%v), want %s", got.Phase, err, tc.want)
 			}
 
+			// A HOLD IS SAID ON THE WORKSPACE, where its owner and an operator read it: only a hold, a VMM
+			// its host says runs, never a contradictory answer, which is asked again.
+			held := tc.found && tc.running
+			row := workspaceRow(t, a, ws.ID)
+			if waiting, since := row.WaitingStart(); held != (waiting != "" && since != "") {
+				t.Fatalf("the workspace says its start waits %q since %q, want it said only of a hold", waiting, since)
+			} else if held && !strings.Contains(waiting, "it is held, never stopped") {
+				t.Fatalf("the workspace says its start waits %q, want the hold said", waiting)
+			}
+
 			// HELD, ITS HOST IS ASKED AT ITS PACE, never at every pass.
 			if tc.want == workspace.PhaseLaunching {
 				finds := wire.count(nodeapi.CommandWorkspaceFind)
@@ -199,6 +210,18 @@ func TestAHeldLostLaunchIsSentAgainOnceItsRefusalPasses(t *testing.T) {
 	if got, err := a.WorkspaceCompute(t.Context(), workspaceRow(t, a, ws.ID).CurrentCompute); err != nil ||
 		got.Phase == workspace.PhaseGone {
 		t.Fatalf("the start sent again is %s (%v)", got.Phase, err)
+	}
+
+	// ITS HOLD WAS SAID, AND GOES ONCE THE START SENT AGAIN RUNS.
+	wire.mu.Lock()
+	wire.loseLaunch = false
+	wire.mu.Unlock()
+
+	clock.advance(time.Minute)
+	passes(t, ctl, 2)
+
+	if got := workspaceRow(t, a, ws.ID); got.State != workspace.StateRunning || got.StartWaiting != "" {
+		t.Fatalf("once its start ran the workspace is %s, still saying it waits %q", got.State, got.StartWaiting)
 	}
 }
 

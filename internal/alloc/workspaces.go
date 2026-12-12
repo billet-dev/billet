@@ -3383,9 +3383,9 @@ func boolInt(b bool) int64 {
 }
 
 // NoteStartWaiting records why workspace id's resume on its current compute, computeID, keeps
-// being answered not attempted by its host, and since when (#1687's follow-up), bounded: an
-// observation of a workspace still resuming on that compute, which moves no epoch
-// and decides nothing. A workspace that has moved on records nothing; a host that gave no reason
+// being answered not attempted by its host, or why its create's start, sent and its answer lost, is
+// held while its VMM runs (#1428), and since when (#1687's follow-up), bounded: an observation of a
+// workspace still resuming or creating on that compute, which moves no epoch and decides nothing. A workspace that has moved on records nothing; a host that gave no reason
 // is said so.
 func (a *Allocator) NoteStartWaiting(ctx context.Context, id, computeID, why string, since time.Time) error {
 	if why == "" {
