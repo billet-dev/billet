@@ -479,6 +479,18 @@ func (a *Agent) end(hook string) http.HandlerFunc {
 	}
 }
 
+// End ends the agent for good, as its own process's stop: it waits for a hook under way, ends the
+// session whatever it reached (within the session's own bound, whatever ctx allows), and takes no
+// hook after.
+func (a *Agent) End(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.phase, a.look = phaseEnded, nil
+
+	return a.stop(ctx)
+}
+
 // stop ends a session: the marker removed first, so nothing says a session runs once its
 // end began, then, once and if one was started, the session stopped within its bound.
 func (a *Agent) stop(ctx context.Context) error {
