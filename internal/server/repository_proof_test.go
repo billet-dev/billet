@@ -544,3 +544,68 @@ func TestOnlyTheBacklogsOwnSightOfARunHoldsItsPlace(t *testing.T) {
 		t.Error("the backlog waits at a run its own sight held for the reserve")
 	}
 }
+
+// A RUN REFUSED ITS CREDENTIAL WAITS BEHIND ITS INSTALLATION'S OTHERS (#519): two targets of one
+// installation, one whose token GitHub refuses the run records and one it serves; after the refusal's
+// pause the other's run is read, not the refused one again.
+func TestARunRefusedItsCredentialWaitsBehindItsInstallationsOthers(t *testing.T) {
+	t.Parallel()
+
+	tiers := []config.Tier{tier("billet-4vcpu-a"), tier("billet-4vcpu-b")}
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, tiers)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	now := time.Now()
+	at := func(ago time.Duration) string {
+		return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+	}
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		for _, row := range []struct {
+			lease, tier string
+			run         int64
+			ago         time.Duration
+		}{
+			{"a-703", "billet-4vcpu-a", 703, time.Minute},
+			{"b-801", "billet-4vcpu-b", 801, 2 * time.Minute},
+		} {
+			if _, err := tx.ExecContext(t.Context(), `INSERT INTO job_history
+				(lease_id, tier, queued_at, started_at, repo, github_run_id) VALUES ($1, $2, $3, $3, 'acme/api', $4)`,
+				row.lease, row.tier, at(row.ago), row.run); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	refused := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api",
+		err: errors.Join(ErrRunRecordRefused, ErrRunRecordCredentialRefused)}
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api"}
+	s := New(a, reader, tiers, "test", nil)
+	targets := map[string]Target{
+		"billet-4vcpu-a": {Config: config.GitHubTarget{Name: "acme", InstallationID: 22}, Provisioner: refused},
+		"billet-4vcpu-b": {Config: config.GitHubTarget{Name: "beta", InstallationID: 22}, Provisioner: reader},
+	}
+	sweep := newRepositoryProofSweep()
+
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now)
+	if got := reader.asked(); len(got) != 0 {
+		t.Fatalf("the installation's one read went to runs %v; want the newest, refused", got)
+	}
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(queueTimeRefused+repositoryProofEvery))
+	if got := refused.asked(); len(got) != 1 {
+		t.Errorf("the refused target was read for runs %v; want once, before the pause", got)
+	}
+	if got := reader.asked(); len(got) != 1 || got[0] != 801 {
+		t.Errorf("after the pause the other target was read for runs %v; want its run 801", got)
+	}
+}

@@ -17,7 +17,8 @@
 -- reader is admitted by.
 --
 -- The first index serves a run's page by its repository's id and run, and a
--- reader's jobs by their repository's id. The second holds the rows whose ids
+-- reader's jobs by their repository's id, and holds only proved rows (a query
+-- states repository_id > 0 to be planned through it), so it is built empty. The second holds the rows whose ids
 -- are not proved for the run they name, which the proof's sweep reads every few
 -- seconds, so a sweep with nothing to prove walks nothing: its predicate is the
 -- sweep's query's terms in their very words, and holds only a row the sweep can
@@ -25,6 +26,14 @@
 -- github_run_id alone, the run GitHub said its job started in (or, for a launch
 -- that started nothing, the run it was bought for); a completion contributes no
 -- run, since a pooled runner's assignment may not be the job it ran.
+--
+-- NOTHING IS WRITTEN TO A ROW HERE, but each ADD COLUMN reads the history once:
+-- job_history carries CHECK constraints, so SQLite checks every row on each.
+-- Measured on billet-testenv on 2026-12-12 through state.Open: 10.8 s more than a
+-- no-op migration's open for a million narrow rows, so a ledger reaches the 30 s
+-- startup budget at about 2.5 million rows; and 5.7 s in all for 209,287 rows
+-- padded until job_history alone was about a gibibyte, the size of the whole
+-- reference ledger that day (209,287 rows, 1.18 GiB).
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
@@ -42,7 +51,7 @@ ALTER TABLE job_history ADD COLUMN repository_run_id INTEGER NOT NULL DEFAULT 0 
 -- +billet:end
 
 -- +billet:statement
-CREATE INDEX job_history_repository_run ON job_history (repository_id, github_run_id, queued_at, lease_id)
+CREATE INDEX job_history_repository_run ON job_history (repository_id, github_run_id, queued_at, lease_id) WHERE repository_id > 0
 -- +billet:end
 
 -- +billet:statement

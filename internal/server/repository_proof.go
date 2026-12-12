@@ -223,6 +223,11 @@ func (s *Server) backOffRepositoryProof(sweep *repositoryProofSweep, w repositor
 			"tier", w.run.tier, "installation", w.installation, "after", queueTimeThrottled, "error", err)
 	case errors.Is(err, ErrRunRecordCredentialRefused):
 		sweep.paused[w.installation] = now.Add(queueTimeRefused)
+		// AND THE RUN BEHIND ITS INSTALLATION'S OTHERS: a token of one target may lack what
+		// another of the same installation holds, and the run refused first would otherwise be
+		// asked first again after every pause, so another target's run would never be read.
+		sweep.retries[w.run] = queueTimeRetry{wait: repositoryProofRetryMost,
+			after: now.Add(2 * queueTimeRefused)}
 		s.log.Warn("GitHub refused this App installation the run records; the App needs `actions: read`, "+
 			"and a revoked key or a suspended App is refused the same way; jobs' repositories stay unproved "+
 			"until it can read them", "tier", w.run.tier, "installation", w.installation, "after", queueTimeRefused,

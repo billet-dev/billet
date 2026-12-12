@@ -23,7 +23,7 @@ ALTER TABLE job_history ADD COLUMN repository_run_id bigint NOT NULL DEFAULT 0 C
 -- +billet:end
 
 -- +billet:statement
-CREATE INDEX job_history_repository_run ON job_history (repository_id, github_run_id, queued_at, lease_id);
+CREATE INDEX job_history_repository_run ON job_history (repository_id, github_run_id, queued_at, lease_id) WHERE repository_id > 0;
 -- +billet:end
 
 -- +billet:statement
