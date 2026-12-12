@@ -891,3 +891,82 @@ func TestARestoreSaysItsGuestsBarrierSteps(t *testing.T) {
 		})
 	}
 }
+
+// A RESTORE SAYS HOW LONG EACH PART OF ITS GUEST'S SLOW STEPS TOOK (#1986), asked only of a fork whose
+// barrier answers it, on its line beside the steps; a fork older than the answer, or one answering
+// nothing readable, is released and says none.
+func TestARestoreSaysItsGuestsBarrierParts(t *testing.T) {
+	t.Parallel()
+
+	answered := guesthold.Parts + " 2\nidentity/ssh-keys=481\nrestart/dbus.service=120"
+
+	for name, c := range map[string]struct {
+		revision int
+		asked    bool
+		// answer is the fork's answer; empty, the one above; "-", none at all.
+		answer string
+		want   string
+	}{
+		"a fork that answers it":       {revision: guesthold.PartsRevision, asked: true, want: "identity/ssh-keys=481 restart/dbus.service=120"},
+		"a fork older than the answer": {revision: guesthold.PartsRevision - 1, asked: false, want: "-"},
+		"a fork that hangs up":         {revision: guesthold.PartsRevision, asked: true, answer: "-", want: "-"},
+		"a fork that answers ill":      {revision: guesthold.PartsRevision, asked: true, answer: guesthold.Parts + " 1\nrestart/a b=1", want: "-"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf lockedBuffer
+
+			h := newHarness(t)
+			h.p.log = slog.New(slog.NewJSONHandler(&buf, nil))
+			publish(t, h, "gold-1", 0o444)
+
+			h.hold.mu.Lock()
+			h.hold.revision = c.revision
+			h.hold.parts = answered
+
+			switch c.answer {
+			case "":
+			case "-":
+				h.hold.parts = ""
+			default:
+				h.hold.parts = c.answer
+			}
+			h.hold.mu.Unlock()
+
+			if _, _, err := h.restoreWith(t, "gold-1"); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+
+			if asked := slices.Contains(h.hold.events(), "parts "+theInstance); asked != c.asked {
+				t.Fatalf("the fork was asked its parts: %t, want %t", asked, c.asked)
+			}
+
+			var said string
+
+			for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+				var rec map[string]any
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("a log line that is not JSON: %q", line)
+				}
+
+				if rec["msg"] == "restored a fork" {
+					v, ok := rec["guest_parts"].(string)
+					if !ok {
+						t.Fatalf("the line says guest_parts %v, want a string", rec["guest_parts"])
+					}
+
+					said = v
+				}
+			}
+
+			if said != c.want {
+				t.Fatalf("the line says guest_parts %q, want %q", said, c.want)
+			}
+
+			if !slices.Contains(h.hold.events(), "released "+theInstance) {
+				t.Fatalf("the fork was not released: %v", h.hold.events())
+			}
+		})
+	}
+}

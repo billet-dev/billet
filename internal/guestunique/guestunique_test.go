@@ -2782,3 +2782,90 @@ func TestABarrierTimesEachOfItsSteps(t *testing.T) {
 		t.Fatalf("a barrier refused at its first step timed %v, want none", steps)
 	}
 }
+
+// A BARRIER THAT PASSES SAYS HOW LONG EACH PART OF ITS SLOW STEPS TOOK (#1986): identity's parts in
+// their order, and restart's systemd re-exec and every unit it started again, each by its name, every
+// one a name the hold may say; one refused at its first step says none.
+func TestABarrierTimesTheBarriersPartsByUnit(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused: %s", refusal)
+	}
+
+	var identity, restart []string
+
+	for _, p := range g.b.Parts() {
+		if p.Took < 0 {
+			t.Fatalf("part %s/%s took %s", p.Step, p.Name, p.Took)
+		}
+
+		switch p.Step {
+		case "identity":
+			identity = append(identity, p.Name)
+		case "restart":
+			restart = append(restart, p.Name)
+		default:
+			t.Fatalf("a part of step %q, which is no slow step", p.Step)
+		}
+	}
+
+	if want := []string{"layouts", "machine-id", "hostname", "ssh-keys", "docker", "read-back"}; !slices.Equal(identity, want) {
+		t.Errorf("identity's parts were %v, want %v", identity, want)
+	}
+
+	// EVERY UNIT BY ITS OWN NAME, in the order restarted or ended, between systemd's re-exec and what came.
+	if want := []string{"dbus.service", "systemd-reexec", "cron.service", "rsyslog.service", "snapd.service",
+		"systemd-journald.service", "systemd-networkd.service", "systemd-timesyncd.service", "what-came",
+		"own-files"}; !slices.Equal(restart, want) {
+		t.Errorf("restart's parts were %v, want %v", restart, want)
+	}
+
+	// EACH PART ITS OWN SPAN, never the step's from its start: identity's parts add to no more than the
+	// step that holds them.
+	var parts, step time.Duration
+
+	for _, p := range g.b.Parts() {
+		if p.Step == "identity" {
+			parts += p.Took
+		}
+	}
+
+	for _, s := range g.b.Steps() {
+		if s.Name == "identity" {
+			step = s.Took
+		}
+	}
+
+	if parts > step {
+		t.Errorf("identity's parts add to %s, past the step's %s", parts, step)
+	}
+}
+
+// AND ONE REFUSED AT ITS FIRST STEP SAYS NO PART (#1986).
+func TestABarrierRefusedAtItsFirstStepTimesNoPart(t *testing.T) {
+	t.Parallel()
+
+	// A BARRIER THAT PASSED, then refused: what the pass timed is forgotten.
+	g := newGuest(t)
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused: %s", refusal)
+	}
+
+	if len(g.b.Parts()) == 0 {
+		t.Fatal("a passing barrier timed no part")
+	}
+
+	g.b.log = func() ([]Record, error) { return []Record{{Seq: 374, Message: "something else"}}, nil }
+
+	if _, refusal := g.b.Prove(t.Context(), g.clock, time.Now()); refusal != guesthold.RefusedReseed {
+		t.Fatalf("Prove = %q, want %q", refusal, guesthold.RefusedReseed)
+	}
+
+	if parts := g.b.Parts(); len(parts) != 0 {
+		t.Fatalf("a barrier refused at its first step timed %v, want none", parts)
+	}
+}
