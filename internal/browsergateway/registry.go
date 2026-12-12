@@ -12,6 +12,7 @@
 package browsergateway
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -52,8 +53,9 @@ type Registry struct {
 }
 
 type session struct {
-	rule  Rule
-	conns map[net.Conn]struct{}
+	rule Rule
+	// conns is each open connection's own cancel, which ends what it reaches out with too.
+	conns map[net.Conn]context.CancelFunc
 }
 
 // NewRegistry is a registry knowing no session.
@@ -84,13 +86,14 @@ func (r *Registry) Register(cred microvmegress.Credential, rule Rule) error {
 		return nil
 	}
 
-	r.sessions[key] = &session{rule: rule, conns: map[net.Conn]struct{}{}}
+	r.sessions[key] = &session{rule: rule, conns: map[net.Conn]context.CancelFunc{}}
 
 	return nil
 }
 
-// Forget makes the session cred names unknown and closes every connection it holds: whatever it
-// had open ends now, and nothing it opens after is admitted.
+// Forget makes the session cred names unknown and ends every connection it holds, and what each
+// reaches out with: whatever it had open ends now, a lookup or a dial under way included, and
+// nothing it opens after is admitted.
 func (r *Registry) Forget(cred microvmegress.Credential) {
 	key, err := cred.Digest()
 	if err != nil {
@@ -101,25 +104,34 @@ func (r *Registry) Forget(cred microvmegress.Credential) {
 	// as it ends.
 	r.mu.Lock()
 
-	var conns []net.Conn
+	var ends []func()
 
 	if s := r.sessions[key]; s != nil {
-		for c := range s.conns {
-			conns = append(conns, c)
+		for c, cancel := range s.conns {
+			ends = append(ends, func() {
+				cancel()
+				_ = c.Close()
+			})
 		}
 	}
 
 	delete(r.sessions, key)
 	r.mu.Unlock()
 
-	for _, c := range conns {
-		_ = c.Close()
+	// EACH ENDED AT ONCE, none waiting on another's close.
+	var wg sync.WaitGroup
+
+	for _, end := range ends {
+		wg.Go(end)
 	}
+
+	wg.Wait()
 }
 
-// claim admits conn as a connection of the session cred names, answering its rule and a release
-// to call when conn ends; an unknown session, or one at its bound, is refused.
-func (r *Registry) claim(cred microvmegress.Credential, conn net.Conn) (Rule, func(), error) {
+// claim admits conn as a connection of the session cred names, ended by cancel when the session is
+// forgotten, answering its rule and a release to call when conn ends; an unknown session, or one at
+// its bound, is refused.
+func (r *Registry) claim(cred microvmegress.Credential, conn net.Conn, cancel context.CancelFunc) (Rule, func(), error) {
 	key, err := cred.Digest()
 	if err != nil {
 		return Rule{}, nil, err
@@ -137,7 +149,7 @@ func (r *Registry) claim(cred microvmegress.Credential, conn net.Conn) (Rule, fu
 		return Rule{}, nil, errTooManyConns
 	}
 
-	s.conns[conn] = struct{}{}
+	s.conns[conn] = cancel
 
 	return s.rule, func() {
 		r.mu.Lock()

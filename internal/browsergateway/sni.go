@@ -8,7 +8,7 @@ import (
 )
 
 // maxClientHello bounds how much of a tunnel's first bytes are read for its server name: one TLS
-// record, at most 16 KiB of handshake, and its header.
+// record, at most 16 KiB of handshake, and its header (the connection's reader holds as much).
 const maxClientHello = 5 + 16384
 
 // The TLS words a ClientHello's server name is read through (RFC 8446, RFC 6066, and ECH's
@@ -133,6 +133,14 @@ func serverNameList(data []byte) (string, error) {
 
 	if !ok1 || !ok2 || typ != nameHost || len(l.b) != 0 || len(host) == 0 {
 		return "", errNoServerName
+	}
+
+	// ASCII ALONE, lower-cased as ASCII: a Unicode case mapping (U+212A KELVIN SIGN to "k") would
+	// make a name the origin never sees compare equal to a listed one.
+	for _, c := range host {
+		if c >= 0x80 {
+			return "", errNoServerName
+		}
 	}
 
 	return strings.ToLower(string(host)), nil

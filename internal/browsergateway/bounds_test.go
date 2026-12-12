@@ -34,7 +34,7 @@ func TestASessionHoldsAtMostItsBoundOfConnections(t *testing.T) {
 	for range maxConnsPerSession {
 		a, _ := net.Pipe()
 
-		_, release, err := reg.claim(cred, a)
+		_, release, err := reg.claim(cred, a, func() {})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -43,13 +43,13 @@ func TestASessionHoldsAtMostItsBoundOfConnections(t *testing.T) {
 	}
 
 	extra, _ := net.Pipe()
-	if _, _, err := reg.claim(cred, extra); !errors.Is(err, errTooManyConns) {
+	if _, _, err := reg.claim(cred, extra, func() {}); !errors.Is(err, errTooManyConns) {
 		t.Errorf("a connection past the bound: %v, want errTooManyConns", err)
 	}
 
 	releases[0]()
 
-	if _, _, err := reg.claim(cred, extra); err != nil {
+	if _, _, err := reg.claim(cred, extra, func() {}); err != nil {
 		t.Errorf("a connection once one was released: %v", err)
 	}
 }

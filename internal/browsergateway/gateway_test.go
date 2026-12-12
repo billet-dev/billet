@@ -60,19 +60,33 @@ func (n names) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, err
 // origin listens on.
 type rig struct {
 	t        *testing.T
+	stop     context.CancelFunc
+	served   chan struct{}
 	g        *Gateway
 	reg      *Registry
 	addr     string
 	resolved names
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T, opts ...func(*Gateway)) *rig {
+	t.Helper()
+
+	return newRigWith(t, nil, nil, opts...)
+}
+
+// newRigWith is newRig with its own resolver (nil: the rig's names) and denied prefixes, each opt
+// applied to the gateway before it serves.
+func newRigWith(t *testing.T, resolver Resolver, deny []netip.Prefix, opts ...func(*Gateway)) *rig {
 	t.Helper()
 
 	reg := NewRegistry()
 	r := &rig{t: t, reg: reg, resolved: names{}}
 
-	g, err := New(Config{Registry: reg, Resolver: r.resolved, Log: slog.New(slog.DiscardHandler)})
+	if resolver == nil {
+		resolver = r.resolved
+	}
+
+	g, err := New(Config{Registry: reg, Resolver: resolver, Deny: deny, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +94,10 @@ func newRig(t *testing.T) *rig {
 	r.g = g
 
 	g.reachable = func(a netip.Addr) bool { return a.Unmap() == netip.MustParseAddr("127.0.0.1") }
+
+	for _, opt := range opts {
+		opt(g)
+	}
 
 	l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{selfSigned(t, "gateway")},
 		MinVersion: tls.VersionTLS13})
@@ -95,6 +113,8 @@ func newRig(t *testing.T) *rig {
 
 		_ = g.Serve(ctx, l) //nolint:errcheck // what it serves is the test's to judge
 	}()
+
+	r.stop, r.served = cancel, done
 
 	t.Cleanup(func() {
 		cancel()
@@ -460,13 +480,13 @@ func itoa(p uint16) string { return strconvItoa(int(p)) }
 func TestAnAddressTheSessionMayNotReachIsRefusedWhereSomethingAnswers(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
+	// ONLY ANOTHER LOOPBACK ADDRESS IS REACHABLE: the origin's own is not.
+	r := newRig(t, func(g *Gateway) {
+		g.reachable = func(a netip.Addr) bool { return a.Unmap() == netip.MustParseAddr("127.0.0.2") }
+	})
 	port := tlsOrigin(t, "any.example")
 	r.resolved["unreachable.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 	r.resolved["bad_name.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
-
-	// ONLY ANOTHER LOOPBACK ADDRESS IS REACHABLE: the origin's own is not.
-	r.g.reachable = func(a netip.Addr) bool { return a.Unmap() == netip.MustParseAddr("127.0.0.2") }
 
 	cred := r.session(Rule{})
 

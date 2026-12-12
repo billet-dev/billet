@@ -4,24 +4,27 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/billet-dev/billet/internal/microvmegress"
 )
 
 // The gateway's bounds: how long a connection may take to name its session, to send a request's
-// head, to be idle between requests, and to name its tunnel's server; how long a name's lookup and
-// a dial may take; how long one plain request may hold its origin; and how many connections the
-// gateway holds at once.
+// head, to be idle between requests, and to name its tunnel's server; how long a name's lookup, one
+// dial and every dial of one request together may take; how long one plain request may hold its
+// origin; how long a tunnel may carry nothing either way (as the guest's forwarder holds it); the
+// most a request's or a response's head may hold; and how many connections the gateway holds at
+// once.
 const (
 	preambleWait = 10 * time.Second
 	headWait     = 30 * time.Second
@@ -29,7 +32,10 @@ const (
 	helloWait    = 10 * time.Second
 	lookupWait   = 5 * time.Second
 	dialWait     = 10 * time.Second
+	reachWait    = 20 * time.Second
 	exchangeWait = 10 * time.Minute
+	tunnelIdle   = 15 * time.Minute
+	maxHead      = 64 << 10
 	maxConns     = 8192
 )
 
@@ -57,10 +63,11 @@ type Config struct {
 type Gateway struct {
 	cfg   Config
 	slots chan struct{}
-	// reachable is whether a session may reach an address (admitted, against cfg.Deny), which a
-	// test replaces to reach its own loopback origins.
+	// reachable is whether a session may reach an address (admitted, against cfg.Deny), dial how
+	// the gateway reaches one, and idle how long a tunnel may carry nothing: what a test replaces.
 	reachable func(netip.Addr) bool
 	dial      func(ctx context.Context, address string) (net.Conn, error)
+	idle      time.Duration
 }
 
 // New is a gateway over cfg.
@@ -69,8 +76,10 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, errors.New("browsergateway: a gateway needs its registry, its resolver and its log")
 	}
 
-	g := &Gateway{cfg: cfg, slots: make(chan struct{}, maxConns)}
-	g.reachable = func(a netip.Addr) bool { return admitted(a, cfg.Deny) }
+	deny := unmapped(cfg.Deny)
+
+	g := &Gateway{cfg: cfg, slots: make(chan struct{}, maxConns), idle: tunnelIdle}
+	g.reachable = func(a netip.Addr) bool { return admitted(a, deny) }
 	g.dial = func(ctx context.Context, address string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: dialWait}).DialContext(ctx, "tcp", address)
 	}
@@ -78,8 +87,8 @@ func New(cfg Config) (*Gateway, error) {
 	return g, nil
 }
 
-// Serve serves l, a TLS listener under the gateway's own key, until ctx ends; a connection past
-// the gateway's bound is closed at once.
+// Serve serves l, a TLS listener under the gateway's own key, until ctx ends, which ends every
+// connection it holds too; a connection past the gateway's bound is closed at once.
 func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
@@ -87,19 +96,24 @@ func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
+	backoff := 5 * time.Millisecond
+
 	for {
 		conn, err := l.Accept()
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
 
-			if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
-				continue
-			}
+			// ANY OTHER FAILURE IS ASKED AGAIN, as a server does (descriptors run out, a peer resets),
+			// backing off up to a second.
+			time.Sleep(backoff)
+			backoff = min(2*backoff, time.Second)
 
-			return fmt.Errorf("browsergateway: accept: %w", err)
+			continue
 		}
+
+		backoff = 5 * time.Millisecond
 
 		select {
 		case g.slots <- struct{}{}:
@@ -130,11 +144,41 @@ const (
 	refusedLookup  refusal = "the name could not be resolved"
 	refusedDial    refusal = "no admitted address answered"
 	refusedHello   refusal = "the tunnel's server name is not the name it was opened for"
+	refusedOrigin  refusal = "the origin's answer is not one the gateway carries"
 )
 
 func (r refusal) Error() string { return string(r) }
 
-// handle is one connection: its session named, then its requests until one ends it.
+// capped reads at most n bytes from r before it answers an error: a head's bound, reset for each
+// head and lifted for its body.
+type capped struct {
+	r io.Reader
+	n int64
+}
+
+var errHeadTooLarge = errors.New("browsergateway: a head longer than the gateway reads")
+
+func (c *capped) Read(p []byte) (int, error) {
+	if c.n <= 0 {
+		return 0, errHeadTooLarge
+	}
+
+	if int64(len(p)) > c.n {
+		p = p[:c.n]
+	}
+
+	n, err := c.r.Read(p)
+	c.n -= int64(n)
+
+	return n, err
+}
+
+func (c *capped) head() { c.n = maxHead }
+func (c *capped) body() { c.n = math.MaxInt64 }
+
+// handle is one connection: its session named, then its requests until one ends it. Its context
+// ends with the gateway's, or when its session is forgotten, and either ends the connection and
+// anything it reaches out with.
 func (g *Gateway) handle(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 
@@ -148,14 +192,21 @@ func (g *Gateway) handle(ctx context.Context, conn net.Conn) {
 		return
 	}
 
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	// AN UNKNOWN SESSION IS ANSWERED NOTHING: no 407 ever asks the browser for a credential.
-	rule, release, err := g.cfg.Registry.claim(cred, conn)
+	rule, release, err := g.cfg.Registry.claim(cred, conn, cancel)
 	if err != nil {
 		return
 	}
 	defer release()
 
-	br := bufio.NewReader(conn)
+	stop := context.AfterFunc(cctx, func() { _ = conn.Close() })
+	defer stop()
+
+	in := &capped{r: conn}
+	br := bufio.NewReaderSize(in, maxClientHello+1024)
 
 	for first := true; ; first = false {
 		wait := idleWait
@@ -167,18 +218,22 @@ func (g *Gateway) handle(ctx context.Context, conn net.Conn) {
 			return
 		}
 
+		in.head()
+
 		req, err := http.ReadRequest(br)
 		if err != nil {
 			return
 		}
 
+		in.body()
+
 		if req.Method == http.MethodConnect {
-			g.connect(ctx, conn, br, req, rule)
+			g.connect(cctx, conn, br, req, rule)
 
 			return
 		}
 
-		if !g.plain(ctx, conn, req, rule) {
+		if !g.plain(cctx, conn, req, rule) {
 			return
 		}
 	}
@@ -191,15 +246,24 @@ type target struct {
 }
 
 // parseAuthority is an authority's host, lower case, and its port (def when it names none and def
-// is not zero).
+// is not zero); an IPv6 address in brackets may name no port.
 func parseAuthority(authority string, def uint16) (target, error) {
 	host, port, err := net.SplitHostPort(authority)
 	if err != nil {
-		if def == 0 || strings.Contains(authority, ":") {
+		bracketed := strings.HasPrefix(authority, "[") && strings.HasSuffix(authority, "]")
+
+		switch {
+		case def == 0:
 			return target{}, refusedForm
+		case bracketed:
+			host = authority[1 : len(authority)-1]
+		case strings.Contains(authority, ":"):
+			return target{}, refusedForm
+		default:
+			host = authority
 		}
 
-		host, port = authority, strconv.Itoa(int(def))
+		port = strconv.Itoa(int(def))
 	}
 
 	p, err := strconv.ParseUint(port, 10, 16)
@@ -214,7 +278,7 @@ func parseAuthority(authority string, def uint16) (target, error) {
 // the rule before anything is resolved, resolved by the gateway, and only the admitted addresses
 // kept. An address named literally is held as itself, and a listed session never names one.
 func (g *Gateway) judge(ctx context.Context, t target, rule Rule) ([]netip.AddrPort, error) {
-	if a, err := netip.ParseAddr(strings.Trim(t.host, "[]")); err == nil {
+	if a, err := netip.ParseAddr(t.host); err == nil {
 		if rule.listed() || !g.reachable(a) {
 			return nil, refusedAddress
 		}
@@ -249,16 +313,26 @@ func (g *Gateway) judge(ctx context.Context, t target, rule Rule) ([]netip.AddrP
 	return out, nil
 }
 
-// reach dials the first of addrs that answers: each the address judged, never a name.
-func (g *Gateway) reach(ctx context.Context, addrs []netip.AddrPort) (net.Conn, error) {
+// reach dials the first of addrs that answers, within one bound for them all: each the address
+// judged, never a name. What it answers is closed once ctx ends.
+func (g *Gateway) reach(ctx context.Context, addrs []netip.AddrPort) (net.Conn, func(), error) {
+	rctx, cancel := context.WithTimeout(ctx, reachWait)
+	defer cancel()
+
 	for _, ap := range addrs {
-		c, err := g.dial(ctx, ap.String())
+		c, err := g.dial(rctx, ap.String())
 		if err == nil {
-			return c, nil
+			stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+
+			return c, func() { stop(); _ = c.Close() }, nil
+		}
+
+		if rctx.Err() != nil {
+			break
 		}
 	}
 
-	return nil, refusedDial
+	return nil, nil, refusedDial
 }
 
 // refuse answers a refusal and logs its kind.
@@ -266,6 +340,13 @@ func (g *Gateway) refuse(conn net.Conn, why error) {
 	g.cfg.Log.Info("the gateway refused a session's request", "why", why.Error())
 
 	answer(conn, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+}
+
+// badGateway answers an origin's answer the gateway will not carry, and logs its kind.
+func (g *Gateway) badGateway(conn net.Conn, why error) {
+	g.cfg.Log.Info("the gateway refused an origin's answer", "why", why.Error())
+
+	answer(conn, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 }
 
 // answer writes a whole refusal within its bound. A connection that cannot take it is closed by
@@ -280,7 +361,7 @@ func answer(conn net.Conn, refusal string) {
 
 // connect carries a CONNECT tunnel: judged and dialled before it is answered; then, for a listed
 // session, held to its TLS server name being the name it was opened for; then carried unread both
-// ways until either end closes.
+// ways until either end closes or it carries nothing for its bound.
 func (g *Gateway) connect(ctx context.Context, conn net.Conn, br *bufio.Reader, req *http.Request, rule Rule) {
 	t, err := parseAuthority(req.Host, 0)
 	if err != nil {
@@ -296,13 +377,13 @@ func (g *Gateway) connect(ctx context.Context, conn net.Conn, br *bufio.Reader, 
 		return
 	}
 
-	origin, err := g.reach(ctx, addrs)
+	origin, done, err := g.reach(ctx, addrs)
 	if err != nil {
 		g.refuse(conn, err)
 
 		return
 	}
-	defer origin.Close()
+	defer done()
 
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
@@ -327,31 +408,61 @@ func (g *Gateway) connect(ctx context.Context, conn net.Conn, br *bufio.Reader, 
 		return
 	}
 
-	splice(conn, br, origin)
+	g.splice(conn, br, origin)
 }
 
-// splice carries a tunnel both ways, what br already holds first, until either end ends; then
-// both end.
-func splice(conn net.Conn, br *bufio.Reader, origin net.Conn) {
+// active is a writer that notes when it last carried a byte.
+type active struct {
+	w    io.Writer
+	last *atomic.Int64
+}
+
+func (a active) Write(p []byte) (int, error) {
+	a.last.Store(time.Now().UnixNano())
+
+	return a.w.Write(p)
+}
+
+// splice carries a tunnel both ways, what br already holds first, until either end ends or it has
+// carried nothing either way for the gateway's idle bound; then both end.
+func (g *Gateway) splice(conn net.Conn, br *bufio.Reader, origin net.Conn) {
+	var last atomic.Int64
+
+	last.Store(time.Now().UnixNano())
+
 	done := make(chan struct{}, 2)
 
 	// EITHER WAY'S END ENDS BOTH, whatever it was: a tunnel's copy has no error but its end.
 	go func() {
-		_, _ = io.Copy(origin, br) //nolint:errcheck // its end is the tunnel's
+		_, _ = io.Copy(active{origin, &last}, br) //nolint:errcheck // its end is the tunnel's
 		_ = origin.Close()
 		done <- struct{}{}
 	}()
 
 	go func() {
-		_, _ = io.Copy(conn, origin) //nolint:errcheck // its end is the tunnel's
+		_, _ = io.Copy(active{conn, &last}, origin) //nolint:errcheck // its end is the tunnel's
 		_ = conn.Close()
 		done <- struct{}{}
 	}()
 
-	<-done
-	_ = conn.Close()
-	_ = origin.Close()
-	<-done
+	tick := time.NewTicker(max(g.idle/15, 10*time.Millisecond))
+	defer tick.Stop()
+
+	for {
+		select {
+		case <-done:
+			_ = conn.Close()
+			_ = origin.Close()
+			<-done
+
+			return
+		case <-tick.C:
+			if time.Since(time.Unix(0, last.Load())) >= g.idle {
+				_ = conn.Close()
+				_ = origin.Close()
+			}
+		}
+	}
 }
 
 // hopHeaders are the headers one hop's alone, which the gateway never carries on: the proxy's
@@ -402,15 +513,16 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 		return false
 	}
 
-	origin, err := g.reach(ctx, addrs)
+	origin, done, err := g.reach(ctx, addrs)
 	if err != nil {
 		g.refuse(conn, err)
 
 		return false
 	}
-	defer origin.Close()
+	defer done()
 
-	if err := origin.SetDeadline(time.Now().Add(exchangeWait)); err != nil {
+	// THE BODY UNDER THE EXCHANGE'S BOUND, not its head's.
+	if origin.SetDeadline(time.Now().Add(exchangeWait)) != nil || conn.SetReadDeadline(time.Now().Add(exchangeWait)) != nil {
 		return false
 	}
 
@@ -429,20 +541,13 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 		return false
 	}
 
-	resp, err := http.ReadResponse(bufio.NewReader(origin), req)
+	resp, err := g.response(origin, req)
 	if err != nil {
-		g.refuse(conn, refusedDial)
+		g.badGateway(conn, err)
 
 		return false
 	}
 	defer resp.Body.Close()
-
-	// NEVER A 407 THE BROWSER WOULD ANSWER WITH A CREDENTIAL: an origin's is answered 502.
-	if resp.StatusCode == http.StatusProxyAuthRequired {
-		answer(conn, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-
-		return false
-	}
 
 	stripHop(resp.Header)
 
@@ -464,6 +569,39 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 	return !resp.Close
 }
 
+// response reads the origin's final answer to req: each head bounded, every interim answer (100
+// Continue, 103 Early Hints) passed over, and an answer the gateway never carries refused (a 101,
+// which a plain request never asks for, and a 407, which the browser would answer with a
+// credential).
+func (g *Gateway) response(origin net.Conn, req *http.Request) (*http.Response, error) {
+	in := &capped{r: origin}
+	br := bufio.NewReader(in)
+
+	for {
+		in.head()
+
+		resp, err := http.ReadResponse(br, req)
+		if err != nil {
+			return nil, refusedOrigin
+		}
+
+		switch {
+		case resp.StatusCode == http.StatusSwitchingProtocols, resp.StatusCode == http.StatusProxyAuthRequired:
+			_ = resp.Body.Close()
+
+			return nil, refusedOrigin
+		case resp.StatusCode >= 100 && resp.StatusCode < 200:
+			_ = resp.Body.Close()
+
+			continue
+		}
+
+		in.body()
+
+		return resp, nil
+	}
+}
+
 // bodyAllowed is whether resp may carry a body: none follows a 1xx, a 204 or a 304, or answers a
 // HEAD.
 func bodyAllowed(resp *http.Response) bool {
@@ -475,4 +613,20 @@ func bodyAllowed(resp *http.Response) bool {
 	}
 
 	return true
+}
+
+// unmapped is deny with every IPv4 prefix written in IPv6's mapped form written as itself, so an
+// address judged as itself is held to it.
+func unmapped(deny []netip.Prefix) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(deny))
+
+	for _, p := range deny {
+		if a := p.Addr(); a.Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
+		}
+
+		out = append(out, p.Masked())
+	}
+
+	return out
 }
