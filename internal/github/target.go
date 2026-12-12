@@ -313,8 +313,10 @@ func readAccount(ctx context.Context, client *http.Client, base string, tokens T
 		Login string `json:"login"`
 		Type  string `json:"type"`
 	}
+	// BOTH LOGINS IN ASCII BEFORE THEY ARE COMPARED WITHOUT CASE: strings.EqualFold folds Unicode, so
+	// the Kelvin sign would otherwise answer for a k.
 	if err := json.Unmarshal(body, &account); err != nil || !uniqueKeys(body) || account.ID <= 0 ||
-		!strings.EqualFold(account.Login, login) ||
+		!validName(account.Login+"/x") || !validName(login+"/x") || !strings.EqualFold(account.Login, login) ||
 		(account.Type != string(OwnerUser) && account.Type != string(OwnerOrganization)) {
 		return Account{}, fmt.Errorf("%w: GitHub's answer for account %s was not that account", errNoAnswer,
 			boundedText(login))

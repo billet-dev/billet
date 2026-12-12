@@ -19,10 +19,15 @@ type fakeFleet struct {
 	fleet api.Fleet
 	err   error
 	reads int
+	// during runs as the fleet is read.
+	during func()
 }
 
 func (f *fakeFleet) Fleet(context.Context) (api.Fleet, error) {
 	f.reads++
+	if f.during != nil {
+		f.during()
+	}
 
 	return f.fleet, f.err
 }
@@ -221,5 +226,21 @@ func TestAnOrganisationsOwnerSeesTheFleetWhereTheDeploymentOptsIn(t *testing.T) 
 	if code, _ := get(t, off, owner(webauth.OrgAdmin{Of: []string{"acme"}, Asked: true, Known: true}), fleetPattern,
 		fleetPattern); code != http.StatusForbidden {
 		t.Errorf("an owner where the deployment does not opt in: %d, want 403", code)
+	}
+}
+
+// A GRANT ENDED WHILE THE FLEET WAS READ IS TOLD SO (#519 phase 5d), whether the read then answered
+// or failed with it: never shown the fleet, and never told a read failed, which the app would
+// answer by keeping what it showed.
+func TestAFleetReadWhoseGrantEndedIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, readErr := range map[string]error{"answered": nil, "failed": context.Canceled} {
+		g := fleetPersonGrant(t, "583231")
+		f := &fakeFleet{err: readErr, during: g.End}
+		code, body := get(t, fleetAPI(t, f, 583231), g, fleetPattern, fleetPattern)
+		if code != http.StatusUnauthorized || codeOf(t, body) != api.CodeUnauthenticated {
+			t.Errorf("%s: %d %s; want 401", name, code, body)
+		}
 	}
 }

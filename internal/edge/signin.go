@@ -323,8 +323,15 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 
 	// PROVED AS OF BEFORE GITHUB WAS ASKED: an end another session learnt of while
 	// this one was being read must not be outrun by a later stamp.
-	s.startSession(w, r, p, scope, now.Add(s.opts.Lifetime), token, st.Return, now,
-		making{orgAdmin: s.orgAdminOf(ctx, token, user.ID)})
+	admin, err := s.orgAdminOf(ctx, token, user.ID)
+	if err != nil {
+		s.githubLost(ctx, user.ID, "github: the person's token was refused")
+		s.refuseSignIn(w, "what you may see could not be read from GitHub", err, github.ErrSignInAgain)
+
+		return
+	}
+
+	s.startSession(w, r, p, scope, now.Add(s.opts.Lifetime), token, st.Return, now, making{orgAdmin: admin})
 }
 
 // oidcStart sends a browser to a configured issuer to sign in, or for an issuer
@@ -716,11 +723,14 @@ const orgRolesBudget = 10 * time.Second
 // deployment serves whole (#519 phase 5d): the ones they own, and whether every answer came. An
 // answer that did not come, or did not say member or not, is could-not-tell, which refuses the
 // fleet and never widens it, and never ends the session: being an owner is not what the person
-// may see. Nothing is asked where OrgRoles is not set, nor of a person the deployment lists as a
-// fleet viewer, who sees it anyway.
-func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken, githubID int64) webauth.OrgAdmin {
+// may see. GitHub refusing the person's token is another matter, answered as
+// github.ErrSignInAgain with nothing of what was read, as the repositories' read answers it.
+// Nothing is asked where OrgRoles is not set, nor of a person the deployment lists as a fleet
+// viewer, who sees it anyway.
+func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken, githubID int64,
+) (webauth.OrgAdmin, error) {
 	if s.opts.OrgRoles == nil || (githubID > 0 && s.opts.FleetViewer != nil && s.opts.FleetViewer(githubID)) {
-		return webauth.OrgAdmin{}
+		return webauth.OrgAdmin{}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, orgRolesBudget)
@@ -735,6 +745,8 @@ func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken, githubI
 		}
 		role, err := s.opts.OrgRoles.OrgRoleOf(ctx, token, org)
 		switch {
+		case errors.Is(err, github.ErrSignInAgain):
+			return webauth.OrgAdmin{}, github.ErrSignInAgain
 		case err != nil:
 			s.opts.Log.Warn("a person's role in an organisation could not be read from GitHub", "organisation", org,
 				"error", err)
@@ -746,5 +758,5 @@ func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken, githubI
 		}
 	}
 
-	return out
+	return out, nil
 }

@@ -27,7 +27,8 @@ func TestAnOwnerCountsOnlyForTheOrganisationServed(t *testing.T) {
 	var proveErr error
 	roles := func(m github.Membership) *edgeOrgRoles {
 		return &edgeOrgRoles{members: fakeMemberships{m: m}, now: func() time.Time { return now },
-			proved: map[string]provedAccount{}, prove: func(_ context.Context, login string) (github.Account, error) {
+			proved: map[string]orgProof{}, flying: map[string]*orgProofCall{},
+			prove: func(_ context.Context, login string) (github.Account, error) {
 				proofs++
 				if proveErr != nil {
 					return github.Account{}, proveErr
@@ -56,9 +57,24 @@ func TestAnOwnerCountsOnlyForTheOrganisationServed(t *testing.T) {
 	}
 
 	proveErr = errors.New("the installation could not be read")
-	if role, err := roles(github.Membership{Role: github.OrgAdmin, OrgID: 42}).OrgRoleOf(t.Context(), tok,
-		"acme"); err == nil || role != github.OrgRoleUnknown {
+	failing := roles(github.Membership{Role: github.OrgAdmin, OrgID: 42})
+	if role, err := failing.OrgRoleOf(t.Context(), tok, "acme"); err == nil || role != github.OrgRoleUnknown {
 		t.Errorf("an owner whose organisation could not be proved: %d, %v; want could-not-tell", role, err)
+	}
+	// A FAILED PROOF IS ANSWERED AGAIN for its backoff, not made again at every recheck.
+	failed := proofs
+	if _, err := failing.OrgRoleOf(t.Context(), tok, "acme"); err == nil || proofs != failed {
+		t.Errorf("within the backoff: %v, %d proofs; want could-not-tell, nothing proved again", err, proofs-failed)
+	}
+	now = now.Add(time.Minute)
+	if _, err := failing.OrgRoleOf(t.Context(), tok, "acme"); err == nil || proofs != failed+1 {
+		t.Errorf("after the backoff: %v, %d proofs; want it proved again", err, proofs-failed)
+	}
+	proveErr = nil
+
+	// A LOGIN OUT OF ASCII is refused before anything is asked.
+	if role, err := owner.OrgRoleOf(t.Context(), tok, "\u212acme"); err == nil || role != github.OrgRoleUnknown {
+		t.Errorf("a login out of ASCII: %d, %v; want could-not-tell", role, err)
 	}
 
 	before := proofs

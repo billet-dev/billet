@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -11,9 +13,18 @@ import (
 	"github.com/billet-dev/billet/internal/github"
 )
 
-// orgAccountKept is how long a served organisation's account, proved through the deployment's
-// own installations, is trusted before it is proved again.
-const orgAccountKept = time.Hour
+// A served organisation's account, proved through the deployment's own installations, is trusted
+// for orgAccountKept; a proof that failed is answered as could-not-tell for orgProofBackoff
+// before it is tried again; and one proof runs for at most orgProofBudget, whoever waits on it.
+const (
+	orgAccountKept  = time.Hour
+	orgProofBackoff = time.Minute
+	orgProofBudget  = 30 * time.Second
+)
+
+// orgLogin is the shape of a login compared without case: ASCII alone, since strings.EqualFold
+// folds Unicode and the Kelvin sign would otherwise answer for a k.
+var orgLogin = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 // memberships is what a person's membership of an organisation is read through
 // (*github.UserAuth).
@@ -21,36 +32,68 @@ type memberships interface {
 	OrgMembership(ctx context.Context, t github.UserToken, org string) (github.Membership, error)
 }
 
-// edgeOrgRoles answers the edge whether a person owns an organisation the deployment serves
+// edgeOrgRoles answers the edge whether a person owns an organisation the deployment serves whole
 // (#519 phase 5d): GitHub's word on their membership, read with their own token, held to the
-// account the deployment's own installations prove is at that login, so an organisation that
-// took a served login after it was given up is never the one served.
+// account the deployment's own installations of that whole organisation prove is at the login, so
+// an organisation that took a served login after it was given up is never the one served, and an
+// installation on one repository never proves a whole organisation.
 type edgeOrgRoles struct {
 	members memberships
-	// prove is the account at a served login, proved through the targets that serve it
-	// (ResolveServedOwner).
+	// prove is the account at a served organisation's login, proved through the targets that
+	// serve it whole.
 	prove func(ctx context.Context, login string) (github.Account, error)
 	now   func() time.Time
 
 	mu     sync.Mutex
-	proved map[string]provedAccount
+	proved map[string]orgProof
+	flying map[string]*orgProofCall
 }
 
-type provedAccount struct {
-	id int64
-	at time.Time
+// orgProof is a proof's outcome: an account, or the failure kept until the backoff passes.
+type orgProof struct {
+	id  int64
+	err error
+	at  time.Time
+}
+
+// orgProofCall is a proof in flight, which every caller for its login waits on.
+type orgProofCall struct {
+	done  chan struct{}
+	proof orgProof
 }
 
 func newEdgeOrgRoles(cfg *config.Config, members memberships) *edgeOrgRoles {
-	return &edgeOrgRoles{members: members, now: time.Now, proved: map[string]provedAccount{},
+	return &edgeOrgRoles{members: members, now: time.Now, proved: map[string]orgProof{},
+		flying: map[string]*orgProofCall{},
 		prove: func(ctx context.Context, login string) (github.Account, error) {
-			return ResolveServedOwner(ctx, cfg, login)
+			return proveWholeOrganisation(ctx, cfg, login)
 		}}
 }
 
+// proveWholeOrganisation is the account at login as the installations of the targets serving that
+// organisation whole prove it, by ResolveServedOwner's rule; a repository target is never asked.
+func proveWholeOrganisation(ctx context.Context, cfg *config.Config, login string) (github.Account, error) {
+	var whole []config.GitHubTarget
+	for _, t := range cfg.GitHubTargets() {
+		if !t.IsRepository() && orgLogin.MatchString(t.Org) && strings.EqualFold(t.Org, login) {
+			whole = append(whole, t)
+		}
+	}
+	if len(whole) == 0 {
+		return github.Account{}, fmt.Errorf("no target serves the organisation %s whole", login)
+	}
+
+	return proveAccountAmong(ctx, cfg, login, whole)
+}
+
 // OrgRoleOf is the person's role in org: a member or not as GitHub says, an owner only of the
-// organisation proved to be the one served, and could-not-tell (an error) for anything else.
+// organisation proved to be the one served, and could-not-tell (an error) for anything else. A
+// token GitHub refuses is github.ErrSignInAgain, as the membership read answers it.
 func (o *edgeOrgRoles) OrgRoleOf(ctx context.Context, t github.UserToken, org string) (github.OrgRole, error) {
+	if !orgLogin.MatchString(org) {
+		return github.OrgRoleUnknown, fmt.Errorf("%q is not an organisation's login", org)
+	}
+
 	m, err := o.members.OrgMembership(ctx, t, org)
 	switch {
 	case err != nil:
@@ -71,30 +114,70 @@ func (o *edgeOrgRoles) OrgRoleOf(ctx context.Context, t github.UserToken, org st
 	return github.OrgAdmin, nil
 }
 
-// accountOf is GitHub's id for the account served at login, kept for orgAccountKept once proved.
-// A proof that failed is kept for nothing.
+// accountOf is GitHub's id for the account served whole at login: kept for orgAccountKept once
+// proved, a failure answered again for orgProofBackoff, and one proof at a time a login, made
+// under a bound of its own so a caller that gives up fails nobody waiting on it.
 func (o *edgeOrgRoles) accountOf(ctx context.Context, login string) (int64, error) {
 	key := strings.ToLower(login)
 	now := o.now()
 
 	o.mu.Lock()
-	p, ok := o.proved[key]
-	o.mu.Unlock()
-	if ok && now.Sub(p.at) >= 0 && now.Sub(p.at) < orgAccountKept {
-		return p.id, nil
-	}
+	if p, ok := o.proved[key]; ok && now.Sub(p.at) >= 0 {
+		switch {
+		case p.err == nil && now.Sub(p.at) < orgAccountKept:
+			o.mu.Unlock()
 
-	account, err := o.prove(ctx, login)
-	if err != nil {
-		return 0, err
+			return p.id, nil
+		case p.err != nil && now.Sub(p.at) < orgProofBackoff:
+			o.mu.Unlock()
+
+			return 0, p.err
+		}
 	}
-	if account.ID <= 0 {
-		return 0, fmt.Errorf("no account was proved at %s", login)
+	c, flying := o.flying[key]
+	if !flying {
+		c = &orgProofCall{done: make(chan struct{})}
+		o.flying[key] = c
+		go o.run(context.WithoutCancel(ctx), key, login, c)
 	}
+	o.mu.Unlock()
+
+	select {
+	case <-c.done:
+		return c.proof.id, c.proof.err
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+// run makes one proof for c, keeps its outcome, and then tells every caller waiting on it.
+func (o *edgeOrgRoles) run(ctx context.Context, key, login string, c *orgProofCall) {
+	ctx, cancel := context.WithTimeout(ctx, orgProofBudget)
+	defer cancel()
+
+	proof := orgProof{at: o.now()}
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				proof.err = fmt.Errorf("proving %s panicked: %v", login, p)
+			}
+		}()
+		account, err := o.prove(ctx, login)
+		switch {
+		case err != nil:
+			proof.err = err
+		case account.ID <= 0:
+			proof.err = errors.New("no account was proved at " + login)
+		default:
+			proof.id = account.ID
+		}
+	}()
 
 	o.mu.Lock()
-	o.proved[key] = provedAccount{id: account.ID, at: now}
+	o.proved[key] = proof
+	delete(o.flying, key)
 	o.mu.Unlock()
 
-	return account.ID, nil
+	c.proof = proof
+	close(c.done)
 }

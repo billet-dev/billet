@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -190,6 +191,13 @@ func (a *API) fleetRead(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 	}
 
 	f, err := a.fleet.read.Fleet(r.Context())
+	// A READ ENDED WITH ITS GRANT is the grant's end, never a failed read, which a client would
+	// answer by keeping what it showed.
+	if refusal := afterRead(r.Context(), g, a.now()); err != nil && refusal != nil {
+		a.writeRefusal(w, refusal)
+
+		return
+	}
 	if err != nil {
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the fleet could not be read; try again")
 
@@ -205,13 +213,22 @@ func (a *API) fleetRead(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		f.Stores = []FleetStore{}
 	}
 
-	// THE GRANT AGAIN, as the answer is written: one ended while the fleet was read (its ownership
-	// lost at a recheck) is told so, never shown it.
+	body, err := json.Marshal(f)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "internal", "the fleet could not be encoded")
+
+		return
+	}
+
+	// THE GRANT AGAIN, once the answer is encoded and before it is written: one ended while the
+	// fleet was read or encoded (its ownership lost at a recheck) is told so, never shown it.
 	if refusal := afterRead(r.Context(), g, a.now()); refusal != nil {
 		a.writeRefusal(w, refusal)
 
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, f)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	WriteBody(w, append(body, '\n'))
 }

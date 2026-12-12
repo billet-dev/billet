@@ -65,7 +65,7 @@ func TestAPersonsRoleInAnOrganisationIsThreeAnswers(t *testing.T) {
 				t.Errorf("role = %d, want %d", got, tc.want)
 			}
 			// THE ORGANISATION'S ID WITH AN ACTIVE ROLE, and none without one.
-			if active := got == OrgAdmin || got == OrgMember; active != (m.OrgID == 42) {
+			if active := got == OrgAdmin || got == OrgMember; (active && m.OrgID != 42) || (!active && m.OrgID != 0) {
 				t.Errorf("organisation id = %d with role %d", m.OrgID, got)
 			}
 		})
