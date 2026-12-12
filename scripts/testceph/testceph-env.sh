@@ -57,6 +57,32 @@ tc_names() {
 }
 tc_names || exit 1
 
+# THE BRIDGE AT BOOT (#1922): a oneshot unit of the cluster's own makes its bridge and address
+# before docker starts, so docker's restart policy brings the daemons back into a bridge they
+# can bind. Without it they crash-looped after ubuntu-01's reboot of 2026-12-11 until the bridge
+# was made by hand, and a client given the conf hung. The unit carries its own commands, from the
+# names above, so nothing at boot reads a checkout that may be gone.
+TC_UNIT=$TC_NAME-bridge.service
+tc_unit() {
+	cat <<UNIT
+# Written by scripts/testceph/testceph-boot.sh for $TC_NAME (#1701, #1922).
+[Unit]
+Description=$TC_NAME's bridge $TC_BRIDGE, made before docker starts the test cluster's containers
+Documentation=https://github.com/billet-dev/billet/tree/main/scripts/testceph
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'ip link show $TC_BRIDGE >/dev/null 2>&1 || ip link add $TC_BRIDGE type bridge'
+ExecStart=/bin/sh -c 'ip -4 addr show dev $TC_BRIDGE | grep -q "inet $TC_ADDR/" || ip addr add $TC_ADDR/${TC_NET#*/} dev $TC_BRIDGE'
+ExecStart=/bin/sh -c 'ip link set $TC_BRIDGE up'
+
+[Install]
+WantedBy=multi-user.target docker.service
+UNIT
+}
+
 # tc_bridge makes the cluster's bridge and address, once: after a reboot, before its
 # daemons can bind.
 tc_bridge() {
