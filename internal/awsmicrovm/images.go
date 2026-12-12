@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -381,7 +382,7 @@ func readImage(w wireVM) (Image, error) {
 
 	switch {
 	case !nameOK || !arnOK || !stateOK || !activeOK || !failedOK, !imageNameRe.MatchString(name),
-		!validImageARN(arn), imageName(arn) != name, !ImageState(state).known(),
+		!validImageARN(arn), !strings.HasSuffix(arn, ":microvm-image:"+name), !ImageState(state).known(),
 		active != "" && !validImageVersion(active), failed != "" && !validImageVersion(failed):
 		return Image{}, ErrBadAnswer
 	}
@@ -488,7 +489,7 @@ func (c *Client) GetImage(ctx context.Context, image string) (Image, error) {
 	}
 
 	var w wireVM
-	if err := c.call(ctx, http.MethodGet, "/microvm-images/"+imageName(image), nil, nil, &w); err != nil {
+	if err := c.call(ctx, http.MethodGet, imagePath(image), nil, nil, &w); err != nil {
 		return Image{}, err
 	}
 

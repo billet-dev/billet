@@ -231,7 +231,7 @@ func TestAnImageIsReadWithItsTags(t *testing.T) {
 	t.Parallel()
 
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/2025-09-09/microvm-images/billet-golden-1" {
+		if r.Method != http.MethodGet || r.URL.EscapedPath() != "/2025-09-09/microvm-images/arn%3Aaws%3Alambda%3Aus-west-2%3A111122223333%3Amicrovm-image%3Abillet-golden-1" {
 			t.Errorf("asked %s %s", r.Method, r.URL.Path)
 		}
 
