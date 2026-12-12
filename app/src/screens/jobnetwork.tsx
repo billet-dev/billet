@@ -5,10 +5,10 @@
 // listed tier's firewall and resolver refused is said whatever the host totalled. A host that did
 // not total the job's traffic by destination is said as one that did not, never as nothing sent.
 import { useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
 
-import { barsOf, floorBytes, networkOf, replyWords, shownRows, type DestinationRow, type Direction } from "../jobs/network";
-import { stripOf } from "../jobs/strip";
+import { barsOf, floorBytes, networkOf, replyWords, shownRows, type DestinationRow, type Direction, type Network } from "../jobs/network";
+import { stripOf, type Cut } from "../jobs/strip";
 import { bytesWords, grouped, type JobRecord, when } from "../jobs/words";
 import { Body, Chips, colors, Hint, ToolbarField } from "../ui/kit";
 import { StepStrip } from "../ui/strip";
@@ -25,18 +25,33 @@ export interface Axis {
   to: number;
 }
 
-// axisOf is the time the job's host measured it, from its series' first sample to its last, or,
-// without a series, from the job's start to its lease's end; null where neither is recorded, since
-// a time taken from the reader's clock would move every bar each time the page is read.
-export function axisOf(rec: JobRecord): Axis | null {
-  const span = (a: string | undefined, b: string | undefined): Axis | null => {
-    const from = Date.parse(a ?? "");
-    const to = Date.parse(b ?? "");
+// axisOf is the time the job's host measured it, from its series' first sample to its last,
+// widened to every bucket its connections opened in (a connection made while the VM booted opens
+// before the sampler's first read), all on the host's clock; with no series, the buckets' own
+// stretch; null where neither is recorded. Never the controller's clock or the reader's, which
+// would move every bar each time the page is read.
+export function axisOf(rec: JobRecord, net: Network): Axis | null {
+  let from = Date.parse(rec.usage?.series?.first ?? "");
+  let to = Date.parse(rec.usage?.series?.last ?? "");
+  if (Number.isNaN(from) || Number.isNaN(to) || !(to > from)) {
+    from = Infinity;
+    to = -Infinity;
+  }
+  if (net.state === "measured" && net.bucketSeconds > 0) {
+    for (const row of [...net.rows, ...(net.other ? [net.other] : [])]) {
+      for (const o of row.openings) {
+        from = Math.min(from, o.start * 1000);
+        to = Math.max(to, (o.start + net.bucketSeconds) * 1000);
+      }
+    }
+  }
 
-    return Number.isNaN(from) || Number.isNaN(to) || !(to > from) ? null : { from, to };
-  };
+  return Number.isFinite(from) && Number.isFinite(to) && to > from ? { from, to } : null;
+}
 
-  return span(rec.usage?.series?.first, rec.usage?.series?.last) ?? span(rec.started_at, rec.finished_at);
+// cutOf is what the VM's report says of its own end, for its steps' strip.
+export function cutOf(rec: JobRecord): Cut {
+  return { dropped: rec.guest?.report?.dropped.steps ?? 0, partial: rec.guest?.verdict === "partial" };
 }
 
 export function JobNetworkView({ rec }: { rec: JobRecord }) {
@@ -44,13 +59,17 @@ export function JobNetworkView({ rec }: { rec: JobRecord }) {
   const [typed, setTyped] = useState("");
   const [direction, setDirection] = useState<Direction>("received");
   const net = networkOf(rec);
-  const ended = rec.result !== "" || rec.conclusion !== "";
+  // THE LEASE'S END IS FINAL: a host sends its report as the job's VM is torn down, after GitHub's
+  // result may already have reached billet.
+  const leaseEnded = rec.conclusion !== "";
 
   return (
     <View style={styles.box}>
       <EgressView rec={rec} />
       {net.state === "none" ? (
-        <Body muted>{ended ? "No usage report was recorded for this job, so there is no traffic by destination to show." : "Its traffic by destination comes with its host's usage report, when the job ends."}</Body>
+        <Body muted>
+          {leaseEnded ? "No usage report was recorded for this job, so there is no traffic by destination to show." : "No traffic by destination yet: a host that totals flows sends it as the job's VM is torn down."}
+        </Body>
       ) : null}
       {net.state === "retired" ? <Body muted>{`This job's detail was retired at ${when(net.at)}, past the deployment's retention; any traffic by destination is no longer kept.`}</Body> : null}
       {net.state === "unmeasured" ? (
@@ -64,9 +83,9 @@ export function JobNetworkView({ rec }: { rec: JobRecord }) {
           other={net.other}
           incomplete={net.incomplete}
           bucketSeconds={net.bucketSeconds}
-          axis={axisOf(rec)}
+          axis={axisOf(rec, net)}
           steps={rec.guest?.report?.steps ?? []}
-          dropped={rec.guest?.report?.dropped.steps ?? 0}
+          cut={cutOf(rec)}
           search={search}
           typed={typed}
           setTyped={setTyped}
@@ -86,7 +105,7 @@ function Destinations({
   bucketSeconds,
   axis,
   steps,
-  dropped,
+  cut,
   search,
   typed,
   setTyped,
@@ -100,7 +119,7 @@ function Destinations({
   bucketSeconds: number;
   axis: Axis | null;
   steps: { name: string; at_s: number }[];
-  dropped: number;
+  cut: Cut;
   search: string;
   typed: string;
   setTyped: (v: string) => void;
@@ -112,8 +131,11 @@ function Destinations({
   const total = (k: Direction) => all.reduce((n, r) => n + r[k], 0) + (other?.[k] ?? 0);
   const amount = (n: number) => (incomplete ? `at least ${floorBytes(n)}` : bytesWords(n));
   const named = `${grouped(all.length)} named ${all.length === 1 ? "destination" : "destinations"}${other ? ", and other traffic" : ""}`;
-  // THE BARS ARE DRAWN ONLY WHERE THERE IS AN AXIS AND THE HOST SPLIT THE TRAFFIC BY WHEN IT OPENED.
+  // THE BARS ARE DRAWN ONLY WHERE THERE IS AN AXIS AND THE HOST SPLIT THE TRAFFIC BY WHEN IT OPENED;
+  // THE STEPS WHEREVER THERE IS AN AXIS.
   const timed = axis !== null && bucketSeconds > 0;
+  const { width } = useWindowDimensions();
+  const stacked = width < 720;
 
   return (
     <>
@@ -126,25 +148,29 @@ function Destinations({
       {incomplete ? <Body muted>Its host may have missed some connections, so the byte and connection totals are lower bounds, and the unanswered counts are what it observed.</Body> : null}
       {!timed ? (
         <Body muted>{bucketSeconds > 0 ? "The time its host measured the job is not recorded, so when its connections opened is not drawn." : "When its connections opened was not recorded by its host."}</Body>
-      ) : null}
+      ) : (
+        <Body muted>Each row's bars are across the time its host measured the job, widened to every stretch its connections opened in.</Body>
+      )}
       <View style={styles.toolbar}>
         <ToolbarField label="Search destinations" value={typed} onChange={setTyped} onApply={apply} placeholder="Address or name" width={220} />
         <Chips label="Bytes" options={directions} chosen={direction} onChoose={(v) => setDirection(v as Direction)} />
       </View>
-      {timed && steps.length > 0 ? (
+      {axis !== null && steps.length > 0 ? (
         <View style={styles.line}>
-          <View style={styles.left} />
-          <View style={styles.right}>
-            <StepStrip strip={stripOf(steps, axis.from, axis.to, dropped)} label="Its steps, by its VM's clock" />
+          {timed && !stacked ? <View style={styles.left} /> : null}
+          <View style={timed && !stacked ? styles.right : styles.full}>
+            <StepStrip strip={stripOf(steps, axis.from, axis.to, cut)} label="Its steps, by its VM's clock, laid on its host's time with no correction between the two" />
           </View>
         </View>
       ) : null}
       {rows.length === 0 ? <Body muted>{search ? "No destination matches." : "Its host saw no connection to name."}</Body> : null}
       <View role="list" aria-label="Destinations">
         {rows.map((r) => (
-          <DestinationView key={r.addr} row={r} direction={direction} bucketSeconds={bucketSeconds} axis={timed ? axis : null} />
+          <DestinationView key={r.addr} row={r} direction={direction} bucketSeconds={bucketSeconds} axis={timed ? axis : null} incomplete={incomplete} stacked={stacked} />
         ))}
-        {other && search.trim() === "" ? <DestinationView row={{ ...other, addr: "Every other destination" }} direction={direction} bucketSeconds={bucketSeconds} axis={timed ? axis : null} /> : null}
+        {other && search.trim() === "" ? (
+          <DestinationView row={{ ...other, addr: "Every other destination" }} direction={direction} bucketSeconds={bucketSeconds} axis={timed ? axis : null} incomplete={incomplete} stacked={stacked} />
+        ) : null}
       </View>
     </>
   );
@@ -165,24 +191,37 @@ export function countFacts(row: DestinationRow): string[] {
   return out;
 }
 
-function DestinationView({ row, direction, bucketSeconds, axis }: { row: DestinationRow; direction: Direction; bucketSeconds: number; axis: Axis | null }) {
+function DestinationView({
+  row,
+  direction,
+  bucketSeconds,
+  axis,
+  incomplete,
+  stacked,
+}: {
+  row: DestinationRow;
+  direction: Direction;
+  bucketSeconds: number;
+  axis: Axis | null;
+  incomplete: boolean;
+  stacked: boolean;
+}) {
   const bars = axis ? barsOf(row.openings, direction, bucketSeconds, axis.from, axis.to) : [];
+  const amount = (n: number) => (incomplete ? `at least ${floorBytes(n)}` : bytesWords(n));
+  // ONE COLUMN where there is no chart or no room: the labels take the row, the chart its own line.
+  const wide = axis !== null && !stacked;
 
   return (
-    <View role="listitem" aria-label={row.addr} style={styles.line}>
-      <View style={[styles.left, styles.who]}>
+    <View role="listitem" aria-label={row.addr} style={[styles.line, wide ? null : styles.stack]}>
+      <View style={[wide ? styles.left : styles.full, styles.who]}>
         <Text style={styles.addr}>{row.addr}</Text>
-        {row.names.length > 0 ? (
-          <Text style={styles.names} numberOfLines={2}>
-            {`the guest's resolver answered for ${row.names.join(", ")}`}
-          </Text>
-        ) : null}
+        {row.names.length > 0 ? <Text style={styles.names}>{`${row.names.join(", ")} (as the guest's resolver answered for it)`}</Text> : null}
         <Text style={styles.facts}>{countFacts(row).join("  ·  ")}</Text>
-        <Text style={styles.facts}>{`${bytesWords(row.received)} in  ·  ${bytesWords(row.sent)} out`}</Text>
+        <Text style={styles.facts}>{`${amount(row.received)} in  ·  ${amount(row.sent)} out`}</Text>
       </View>
-      <View style={styles.right}>
+      <View style={wide ? styles.right : styles.full}>
         {axis ? (
-          <View style={styles.spark} data-part="openings">
+          <View style={styles.spark} testID="openings" data-part="openings">
             {bars.map((b, i) => (
               <View key={i} style={[styles.bar, { left: `${b.from * 100}%`, width: `${(b.to - b.from) * 100}%`, height: `${b.height * 100}%` }]} />
             ))}
@@ -200,15 +239,14 @@ function EgressView({ rec }: { rec: JobRecord }) {
   if (!e || !e.listed) {
     return null;
   }
-  const atLeast = e.incomplete ? "at least " : "";
   const refused = (e.refused_names ?? []).slice(0, 5).map((r) => `${r.name} (${grouped(r.count)})`);
 
   return (
     <View style={styles.egress}>
       <Text style={styles.figure}>
-        {`Its tier lists the hosts it may reach: ${atLeast}${grouped(e.refused_queries)} of ${grouped(e.queries)} lookups refused, and ${atLeast}${grouped(e.denied_packets)} IPv4 and ${grouped(e.ipv6_packets)} IPv6 packets refused.`}
+        {`Its tier lists the hosts it may reach. Its resolver saw ${grouped(e.queries)} lookups and refused ${grouped(e.refused_queries)}; its firewall refused ${grouped(e.denied_packets)} IPv4 and ${grouped(e.ipv6_packets)} IPv6 packets.${e.incomplete ? " It did not see all of the job's traffic, so these are what it observed." : ""}`}
       </Text>
-      {refused.length > 0 ? <Text style={styles.names}>{`Names refused, as the guest asked for them: ${refused.join(", ")}`}</Text> : null}
+      {refused.length > 0 ? <Text style={styles.names}>{`Names refused, as the guest asked for them, with the times observed: ${refused.join(", ")}`}</Text> : null}
     </View>
   );
 }
@@ -223,6 +261,8 @@ const styles = StyleSheet.create({
   line: { flexDirection: "row", alignItems: "center", paddingVertical: space.s, borderBottomWidth: 1, borderBottomColor: colors.line },
   left: { width: "40%", paddingRight: space.m },
   right: { width: "60%" },
+  full: { width: "100%" },
+  stack: { flexDirection: "column", alignItems: "stretch", gap: space.xs },
   who: { gap: 2 },
   addr: { fontSize: type.body, color: colors.text, fontFamily: type.mono },
   names: { fontSize: type.small, color: colors.text2 },

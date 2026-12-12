@@ -16,7 +16,7 @@ import { Facts } from "../ui/strip";
 import { tabIds, Tabs, type Tab } from "../ui/tabs";
 import { space, type } from "../ui/theme";
 import { JobLogView } from "./joblog";
-import { JobNetworkView } from "./jobnetwork";
+import { cutOf, JobNetworkView } from "./jobnetwork";
 import { JobTerminalView } from "./jobterminal";
 import { JobUsageView } from "./jobusage";
 
@@ -60,7 +60,7 @@ export function JobScreen({ lease, api, ask, initial }: { lease: string; api: Ap
               reportedAt={rec.value.usage?.recorded_at ?? ""}
               ended={rec.value.result !== "" || rec.value.conclusion !== ""}
               steps={rec.value.guest?.report?.steps ?? []}
-              droppedSteps={rec.value.guest?.report?.dropped.steps ?? 0}
+              cut={cutOf(rec.value)}
             />
           }
           terminal={<JobTerminalView lease={lease} api={api} ask={ask} />}

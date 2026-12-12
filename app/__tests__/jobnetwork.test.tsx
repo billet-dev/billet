@@ -4,7 +4,7 @@ import { barsOf, networkOf, shownRows, type DestinationRow } from "../src/jobs/n
 import { stripOf } from "../src/jobs/strip";
 import type { JobRecord } from "../src/jobs/words";
 import { factsOf, JobView } from "../src/screens/jobscreen";
-import { axisOf, countFacts, JobNetworkView } from "../src/screens/jobnetwork";
+import { axisOf, countFacts, cutOf, JobNetworkView } from "../src/screens/jobnetwork";
 import { SeriesView } from "../src/screens/jobusage";
 import { aJobRecord } from "./fixtures";
 
@@ -98,7 +98,7 @@ describe("a job's steps across its time", () => {
   });
 
   it("places nothing on an axis with no length", () => {
-    expect(stripOf([{ name: "a", at_s: startS }], start, start)).toEqual({ segments: [], unplaced: 1, dropped: 0 });
+    expect(stripOf([{ name: "a", at_s: startS }], start, start)).toEqual({ segments: [], unplaced: 1, cut: { dropped: 0, partial: false } });
   });
 });
 
@@ -170,7 +170,7 @@ describe("a job's network", () => {
   it("shows each destination with its names and counts, and narrows by a search", async () => {
     await render(<JobNetworkView rec={aJobRecord({ usage: aUsage(someDestinations()), egress: names })} />);
     expect(screen.getByLabelText("140.82.112.3")).toBeTruthy();
-    expect(screen.getByText("the guest's resolver answered for github.com")).toBeTruthy();
+    expect(screen.getByText("github.com (as the guest's resolver answered for it)")).toBeTruthy();
     expect(screen.getByText("3 connections  ·  0 unanswered  ·  1 of 3 timed first replies slow, the slowest 1500 ms")).toBeTruthy();
     expect(screen.getByText("1 connection  ·  1 unanswered")).toBeTruthy();
     // THE OTHER ROW'S BYTES ARE IN THE TOTAL, and its count is named apart from the addresses.
@@ -241,7 +241,7 @@ describe("the usage tab's steps", () => {
         ]}
       />,
     );
-    expect(screen.getByLabelText("Its steps, by its VM's clock")).toBeTruthy();
+    expect(screen.getByLabelText("Its steps, by its VM\'s clock, laid on its host\'s time with no correction between the two")).toBeTruthy();
     // A QUARTER IN, the first mark is drawn where the series puts it, never at the strip's start.
     expect(screen.getByLabelText("checkout").props.style).toEqual(expect.arrayContaining([expect.objectContaining({ left: "25%", width: "25%" })]));
     expect(screen.getByLabelText("test").props.style).toEqual(expect.arrayContaining([expect.objectContaining({ left: "50%", width: "50%" })]));
@@ -260,7 +260,7 @@ describe("the usage tab's steps", () => {
           { name: "checkout", at_s: s0 + 30 },
           { name: "test", at_s: s0 + 60 },
         ]}
-        droppedSteps={2}
+        cut={{ dropped: 2, partial: false }}
       />,
     );
     expect(screen.getByLabelText("checkout")).toBeTruthy();
@@ -273,30 +273,37 @@ describe("the network tab's edges", () => {
   it("says a listed tier's refusals, IPv6 among them, whether or not its host totalled the traffic", async () => {
     const egress = { node: "epyc-1", recorded_at: "", listed: true, queries: 10, refused_queries: 2, denied_packets: 0, outside_resolver_packets: 0, ipv6_packets: 12, incomplete: true, refused_names: [{ name: "evil.example", count: 2 }] } as unknown as JobRecord["egress"];
     await render(<JobNetworkView rec={aJobRecord({ egress })} />);
-    expect(screen.getByText("Its tier lists the hosts it may reach: at least 2 of 10 lookups refused, and at least 0 IPv4 and 12 IPv6 packets refused.")).toBeTruthy();
-    expect(screen.getByText(/evil\.example \(2\)/)).toBeTruthy();
+    expect(
+      screen.getByText("Its tier lists the hosts it may reach. Its resolver saw 10 lookups and refused 2; its firewall refused 0 IPv4 and 12 IPv6 packets. It did not see all of the job's traffic, so these are what it observed."),
+    ).toBeTruthy();
+    expect(screen.getByText(/with the times observed: evil\.example \(2\)/)).toBeTruthy();
     expect(screen.getByText(/No usage report was recorded for this job/)).toBeTruthy();
   });
 
   it("says a running job's traffic comes later, and a retired job's detail as retired", async () => {
-    const { rerender } = await render(<JobNetworkView rec={aJobRecord({ result: "", conclusion: "" })} />);
-    expect(screen.getByText(/comes with its host's usage report, when the job ends/)).toBeTruthy();
+    // GITHUB'S RESULT CAN COME BEFORE THE REPORT, which the host sends as the VM is torn down.
+    const { rerender } = await render(<JobNetworkView rec={aJobRecord({ result: "succeeded", conclusion: "" })} />);
+    expect(screen.getByText(/No traffic by destination yet/)).toBeTruthy();
     await rerender(<JobNetworkView rec={aJobRecord({ detail_retired_at: "2026-12-09T00:00:00Z" })} />);
     expect(screen.getByText(/detail was retired at .*any traffic by destination is no longer kept/)).toBeTruthy();
   });
 
-  it("draws across the series' own time, else the lease's, and never the reader's clock", () => {
+  it("draws across the series' own time widened to every opening, the host's clock alone", () => {
     const series = { first: "2026-12-06T10:00:05Z", last: "2026-12-06T10:04:05Z" } as unknown as NonNullable<Usage["series"]>;
-    expect(axisOf(aJobRecord({ usage: { ...aUsage(null), series } }))).toEqual({ from: at("2026-12-06T10:00:05Z"), to: at("2026-12-06T10:04:05Z") });
-    expect(axisOf(aJobRecord())).toEqual({ from: start, to: at("2026-12-06T10:05:02Z") });
-    expect(axisOf(aJobRecord({ finished_at: "" }))).toBeNull();
+    const rec = (d: Destinations | null) => aJobRecord({ usage: { ...aUsage(d), series } });
+    const axis = (r: JobRecord) => axisOf(r, networkOf(r));
+    expect(axis(rec(null))).toEqual({ from: at("2026-12-06T10:00:05Z"), to: at("2026-12-06T10:04:05Z") });
+    // A CONNECTION OPENED AS THE VM BOOTED, before the sampler's first read, widens the axis to it.
+    expect(axis(rec(someDestinations()))).toEqual({ from: start, to: start + 300_000 });
+    // NO SERIES: the openings' own stretch, never the lease's times on the controller's clock.
+    expect(axis(aJobRecord({ usage: aUsage(someDestinations()) }))).toEqual({ from: start, to: start + 300_000 });
+    expect(axis(aJobRecord({ usage: aUsage(someDestinations({ opening_seconds: 0, openings: [] })) }))).toBeNull();
   });
 
   it("says when the openings or the time measured are not recorded, rather than drawing empty boxes", async () => {
-    const { rerender } = await render(<JobNetworkView rec={aJobRecord({ usage: aUsage(someDestinations({ opening_seconds: 0, openings: [] })) })} />);
+    await render(<JobNetworkView rec={aJobRecord({ usage: aUsage(someDestinations({ opening_seconds: 0, openings: [] })) })} />);
     expect(screen.getByText("When its connections opened was not recorded by its host.")).toBeTruthy();
-    await rerender(<JobNetworkView rec={aJobRecord({ finished_at: "", usage: aUsage(someDestinations()) })} />);
-    expect(screen.getByText(/The time its host measured the job is not recorded/)).toBeTruthy();
+    expect(screen.queryAllByTestId("openings")).toHaveLength(0);
   });
 
   it("counts a destination's replies only where they were counted, a zero among them", () => {
@@ -314,11 +321,22 @@ describe("the network tab's edges", () => {
       ],
       start,
       start + 300_000,
-      3,
+      { dropped: 3, partial: false },
     );
-    expect(strip.segments.map((s) => s.name)).toEqual(["a"]);
-    expect(strip.dropped).toBe(3);
+    // THE STEP BEFORE ENDS WHERE THE UNDRAWN ONE BEGAN, never stretched to the end.
+    expect(strip.segments).toEqual([{ name: "a", from: 0, to: 1 / 3, merged: 1 }]);
+    expect(strip.cut.dropped).toBe(3);
     expect(strip.unplaced).toBe(0);
+    const partial = stripOf(
+      [
+        { name: "a", at_s: startS },
+        { name: "b", at_s: startS + 100 },
+      ],
+      start,
+      start + 300_000,
+      { dropped: 0, partial: true },
+    );
+    expect(partial.segments.map((s) => s.name)).toEqual(["a"]);
   });
 
   it("says a step that ended exactly where the axis begins as outside it", () => {
@@ -345,12 +363,57 @@ describe("the network tab's edges", () => {
       start + 300_000,
     );
     expect(strip.unplaced).toBe(0);
-    expect(strip.segments.map((s) => s.name)).toEqual(["setup", "checkout", "build"]);
+    // ONE SEGMENT, COUNTED, where the two begun in one second would paint over each other.
+    expect(strip.segments).toEqual([
+      { name: "2 steps", from: 0, to: 0.5, merged: 2 },
+      { name: "build", from: 0.5, to: 1, merged: 1 },
+    ]);
   });
 
   it("says a shape and a start the ledger does not hold as not recorded", () => {
     const facts = Object.fromEntries(factsOf(aJobRecord({ started_at: "", vcpu: 0, memory_bytes: 0 })).map((f) => [f.label, f.value]));
     expect(facts.Started).toBe("not recorded");
     expect(facts.Runner).toBe("small");
+  });
+});
+
+describe("the network tab's second review", () => {
+  it("says a row's byte totals as lower bounds, rounded down, where its host may have missed connections", async () => {
+    await render(<JobNetworkView rec={aJobRecord({ usage: aUsage(someDestinations({ incomplete: true })) })} />);
+    // 9,000,000 BYTES ARE 8.58 MiB, so at least 8.5 and never 8.6.
+    expect(screen.getByText("at least 8.5 MiB in  ·  at least 1.9 KiB out")).toBeTruthy();
+  });
+
+  it("draws the steps and the bars on one axis, and the steps where the host did not split the openings", async () => {
+    const series = { first: "2026-12-06T10:00:02Z", last: "2026-12-06T10:05:02Z" } as unknown as NonNullable<Usage["series"]>;
+    const guest = { notice: "", verdict: "complete", why: "", channel: null, report: { steps: [{ name: "build", at_s: startS + 150 }], dropped: { steps: 0 } } } as unknown as JobRecord["guest"];
+    const { rerender } = await render(<JobNetworkView rec={aJobRecord({ usage: { ...aUsage(someDestinations()), series }, guest })} />);
+    // THE BUCKET AT 290 S OF 300 IS DRAWN AT 96.7%, the step at 150 S AT 50%, on the same axis.
+    expect(screen.getByLabelText("build").props.style).toEqual(expect.arrayContaining([expect.objectContaining({ left: "50%" })]));
+    expect(screen.getAllByTestId("openings")).toHaveLength(3);
+    await rerender(<JobNetworkView rec={aJobRecord({ usage: { ...aUsage(someDestinations({ opening_seconds: 0, openings: [] })), series }, guest })} />);
+    expect(screen.getByLabelText("build")).toBeTruthy();
+    expect(screen.queryAllByTestId("openings")).toHaveLength(0);
+  });
+
+  it("leaves a step begun at the axis's end outside it", () => {
+    const strip = stripOf(
+      [
+        { name: "a", at_s: startS },
+        { name: "late", at_s: startS + 300 },
+        { name: "later", at_s: startS + 310 },
+      ],
+      start,
+      start + 300_000,
+    );
+    expect(strip.segments.map((s) => s.name)).toEqual(["a"]);
+    expect(strip.unplaced).toBe(2);
+  });
+
+  it("reads a report's end from its dropped steps and its verdict", () => {
+    const guest = (verdict: string, dropped: number) => ({ notice: "", verdict, why: "", channel: null, report: { steps: [], dropped: { steps: dropped } } }) as unknown as JobRecord["guest"];
+    expect(cutOf(aJobRecord({ guest: guest("complete", 0) }))).toEqual({ dropped: 0, partial: false });
+    expect(cutOf(aJobRecord({ guest: guest("partial", 0) }))).toEqual({ dropped: 0, partial: true });
+    expect(cutOf(aJobRecord({ guest: guest("complete", 4) }))).toEqual({ dropped: 4, partial: false });
   });
 });
