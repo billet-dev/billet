@@ -121,7 +121,7 @@ func newChangesRepo(t *testing.T) (*changesRepo, WorkspaceTokens) {
 		if status != 0 {
 			w.WriteHeader(status)
 
-			if _, err := w.Write([]byte(body)); err != nil {
+			if _, err := w.Write([]byte(body)); err != nil && !pastTheBound(body) {
 				t.Errorf("write the comparison: %v", err)
 			}
 
@@ -144,7 +144,7 @@ func newChangesRepo(t *testing.T) (*changesRepo, WorkspaceTokens) {
 			t.Error(err)
 		}
 
-		if _, err := w.Write(out); err != nil {
+		if _, err := w.Write(out); err != nil && !pastTheBound(string(out)) {
 			t.Errorf("write the comparison: %v", err)
 		}
 	})
@@ -154,6 +154,12 @@ func newChangesRepo(t *testing.T) (*changesRepo, WorkspaceTokens) {
 
 	return c, NewWorkspaceTokensAt(srv.URL, OrganizationTarget("acme"), 7, 42, testAppKey())
 }
+
+// pastTheBound says a comparison's answer is longer than billet reads of one. The client stops at
+// its bound and closes the connection, which is what such a case tests, so the server's write of
+// the rest may meet a reset (#1987: 3 of 20 runs, `connection reset by peer`); a write of an
+// answer that fits must still succeed.
+func pastTheBound(body string) bool { return len(body) > maxCompareResponse }
 
 func (c *changesRepo) asked() []string {
 	c.mu.Lock()
