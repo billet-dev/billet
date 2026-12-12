@@ -72,8 +72,13 @@ tiers:
 		for i := range 12 {
 			lease := fmt.Sprintf("run-%d", i)
 			started := now.Add(-time.Duration(24+i) * time.Hour)
-			series, _, err := usage.EncodeSeriesGaps([]usage.Point{{}, {OffsetMillis: 3_602_000,
-				CPUUsage: int64(0.05 * 8 * 3_602_000_000)}}, started.Add(-time.Second), 512<<10)
+			// A POINT EVERY TEN SECONDS, as the control plane keeps a series past its first hour, so
+			// the whole intervals inside the run cover it.
+			var points []usage.Point
+			for off := int64(0); off <= 3_610_000; off += 10_000 {
+				points = append(points, usage.Point{OffsetMillis: off, CPUUsage: int64(0.05 * 8 * float64(off) * 1000)})
+			}
+			series, _, err := usage.EncodeSeriesGaps(points, started.Add(-time.Second), 512<<10)
 			if err != nil {
 				return err
 			}

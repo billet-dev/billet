@@ -82,9 +82,11 @@ type Record struct {
 	// Cache is what each cache did for the job, as the node observed it; an
 	// empty token was not observed.
 	Cache Cache `json:"cache"`
-	// DetailRetiredAt is when the job's series, destinations and guest report
-	// were deleted past the deployment's retention, empty while they are kept.
+	// DetailRetiredAt is when the job's destinations, egress report and guest
+	// report were deleted past the deployment's retention, empty while they are
+	// kept; SeriesRetiredAt when its series was, past its own (#519).
 	DetailRetiredAt string     `json:"detail_retired_at"`
+	SeriesRetiredAt string     `json:"series_retired_at"`
 	Usage           *UsageJSON `json:"usage"`
 	// EnergyEstimate is the energy cloudenergy's model gives a job on a bought
 	// shape that no host measured, null for every other job. It is never a
@@ -172,8 +174,8 @@ func Build(p Parts) Record {
 		Prediction: PredictionJSONOf(rec), PredictionUnavailable: rec.NotPredicted,
 		GitHubQueuedAt: rec.GitHubQueuedAt, GitHubScaleSetAssignedAt: rec.GitHubScaleSetAssignedAt,
 		GitHubRunnerAssignedAt: rec.GitHubRunnerAssignedAt, BoughtAt: rec.BoughtAt,
-		DetailRetiredAt: rec.DetailRetiredAt,
-		GitHubRunID:     rec.GitHubRunID, RunAttempt: rec.Job.RunAttempt,
+		DetailRetiredAt: rec.DetailRetiredAt, SeriesRetiredAt: rec.SeriesRetiredAt,
+		GitHubRunID: rec.GitHubRunID, RunAttempt: rec.Job.RunAttempt,
 		LaunchedAt: rec.LaunchedAt, RegisteredAt: rec.RegisteredAt,
 		CustodyAt: rec.CustodyAt, TeardownAt: rec.TeardownAt, QuarantinedAt: rec.QuarantinedAt,
 		RunnerID: rec.RunnerID, LaunchIncarnation: rec.LaunchIncarnation,

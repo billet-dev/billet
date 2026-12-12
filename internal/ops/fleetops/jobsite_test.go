@@ -882,11 +882,13 @@ func TestASiteCancelledAfterItsLastPageIsNotPutInPlace(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	writeFixedJobs(t, db, []fixedJob{siteJob("retired", time.Hour)})
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET detail_retired_at = ? WHERE lease_id = ?`,
-			fixedStamp(reportNow), "retired")
+		// BOTH RETIREMENTS (#519), the detail's and the series', so nothing of the job is left to retire
+		// and its page is read once.
+		_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET detail_retired_at = ?, series_retired_at = ?
+WHERE lease_id = ?`, fixedStamp(reportNow), fixedStamp(reportNow), "retired")
 		return err
 	}); err != nil {
-		t.Fatalf("retire the job's detail: %v", err)
+		t.Fatalf("retire the job's detail and series: %v", err)
 	}
 	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{waitTier})
 	if err != nil {

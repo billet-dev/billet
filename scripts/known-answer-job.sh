@@ -140,17 +140,24 @@ mkdir -p "$work"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq stress-ng fio curl
 
+# QUIET FOR THE WIDEST RECORDED INTERVAL AND TWO SECONDS MORE (a stamp's second and
+# the sampler's jitter) wherever a load starts or ends near a stamp: the control
+# plane keeps a job's series at a point every 5 seconds, or every second sample
+# where the node samples less often, at most 10 seconds apart (#519), and a
+# window's edge interval holds whatever ran in it. EVERY KIND waits the same before
+# and after its load, so the idle VM a CPU job is compared with spends the same. A
+# node sampling less often than every 10 seconds can leave a short load no whole
+# interval inside its window, which the checker answers as unmeasured, never as a
+# wrong number.
+quiet=12
+
 # THE IDLE, DISK AND NETWORK JOBS' WINDOWS HOLD NOTHING OF THEIR SETUP. Their
 # checks read the CPU, the writes or the received bytes between the two stamps, and a stamp is
 # cut to the second, so the window can open up to a second before the stamp
-# was taken: the setup's writes are flushed and two quiet seconds pass before
-# it is taken.
-case "$kind" in
-idle | disk | network)
-	sync
-	sleep 2
-	;;
-esac
+# was taken: the setup's writes are flushed and a recorded interval passes quiet
+# before it is taken.
+sync
+sleep "$quiet"
 load_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 case "$kind" in
 baseline) ;;
@@ -167,10 +174,10 @@ network)
 	# TO /dev/null, so the download writes nothing to the guest's disk, and with
 	# no retry, since a retried transfer reaches the guest more than once.
 	# Quiet for a sample interval at each end, inside the stamps, as for disk.
-	sleep 2
+	sleep "$quiet"
 	got=$(curl --fail --silent --show-error --location --output /dev/null \
 		--write-out '%{size_download}' "$url")
-	sleep 2
+	sleep "$quiet"
 	positive "the downloaded size" "$got"
 	if [ -n "${KA_NETWORK_BYTES:-}" ] && [ "$got" != "$KA_NETWORK_BYTES" ]; then
 		die "the body was $got bytes and $KA_NETWORK_BYTES were expected; the known answer is not known"
@@ -180,20 +187,18 @@ network)
 disk)
 	# QUIET FOR A SAMPLE INTERVAL AT EACH END OF THE LOAD, inside its stamps.
 	# The check bounds what the sample intervals at the window's edges hold, and
-	# an edge interval that holds nothing bounds it exactly; billet samples
-	# every second.
-	sleep 2
+	# an edge interval that holds nothing bounds it exactly; billet keeps a
+	# sample every 5 seconds.
+	sleep "$quiet"
 	fio --name=known-answer --filename="$work/fio.dat" --rw=write --bs=1M \
 		--size="$KA_DISK_BYTES" --direct=1 --ioengine=libaio --iodepth=16 --end_fsync=1
 	rm -f "$work/fio.dat"
-	sleep 2
+	sleep "$quiet"
 	;;
 esac
 load_finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # AND NOTHING OF WHAT FOLLOWS: the window closes a second after the stamp.
-case "$kind" in
-idle | disk | network) sleep 2 ;;
-esac
+sleep "$quiet"
 
 expected='{}'
 if [ -n "$expected_key" ]; then
