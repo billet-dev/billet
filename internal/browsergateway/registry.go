@@ -104,28 +104,22 @@ func (r *Registry) Forget(cred microvmegress.Credential) {
 	// as it ends.
 	r.mu.Lock()
 
-	var ends []func()
+	// EACH ENDED BY ITS OWN CANCEL, which closes the connection and what it reaches out with
+	// (handle's): one mechanism, at once, none waiting on another's close.
+	var ends []context.CancelFunc
 
 	if s := r.sessions[key]; s != nil {
-		for c, cancel := range s.conns {
-			ends = append(ends, func() {
-				cancel()
-				_ = c.Close()
-			})
+		for _, cancel := range s.conns {
+			ends = append(ends, cancel)
 		}
 	}
 
 	delete(r.sessions, key)
 	r.mu.Unlock()
 
-	// EACH ENDED AT ONCE, none waiting on another's close.
-	var wg sync.WaitGroup
-
-	for _, end := range ends {
-		wg.Go(end)
+	for _, cancel := range ends {
+		cancel()
 	}
-
-	wg.Wait()
 }
 
 // claim admits conn as a connection of the session cred names, ended by cancel when the session is

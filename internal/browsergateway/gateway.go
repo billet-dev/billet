@@ -335,15 +335,25 @@ func (g *Gateway) reach(ctx context.Context, addrs []netip.AddrPort) (net.Conn, 
 	return nil, nil, refusedDial
 }
 
-// refuse answers a refusal and logs its kind.
-func (g *Gateway) refuse(conn net.Conn, why error) {
+// refuse answers a refusal and logs its kind, unless ctx has ended: a forgotten session's
+// connection, or one the gateway's end closes, is written nothing more.
+func (g *Gateway) refuse(ctx context.Context, conn net.Conn, why error) {
+	if ctx.Err() != nil {
+		return
+	}
+
 	g.cfg.Log.Info("the gateway refused a session's request", "why", why.Error())
 
 	answer(conn, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 }
 
-// badGateway answers an origin's answer the gateway will not carry, and logs its kind.
-func (g *Gateway) badGateway(conn net.Conn, why error) {
+// badGateway answers an origin's answer the gateway will not carry, and logs its kind, unless ctx
+// has ended.
+func (g *Gateway) badGateway(ctx context.Context, conn net.Conn, why error) {
+	if ctx.Err() != nil {
+		return
+	}
+
 	g.cfg.Log.Info("the gateway refused an origin's answer", "why", why.Error())
 
 	answer(conn, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
@@ -365,21 +375,21 @@ func answer(conn net.Conn, refusal string) {
 func (g *Gateway) connect(ctx context.Context, conn net.Conn, br *bufio.Reader, req *http.Request, rule Rule) {
 	t, err := parseAuthority(req.Host, 0)
 	if err != nil {
-		g.refuse(conn, err)
+		g.refuse(ctx, conn, err)
 
 		return
 	}
 
 	addrs, err := g.judge(ctx, t, rule)
 	if err != nil {
-		g.refuse(conn, err)
+		g.refuse(ctx, conn, err)
 
 		return
 	}
 
 	origin, done, err := g.reach(ctx, addrs)
 	if err != nil {
-		g.refuse(conn, err)
+		g.refuse(ctx, conn, err)
 
 		return
 	}
@@ -494,28 +504,28 @@ func stripHop(h http.Header) {
 func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, rule Rule) bool {
 	if req.URL == nil || req.URL.Scheme != "http" || req.URL.Host == "" || req.URL.User != nil ||
 		req.Header.Get("Upgrade") != "" {
-		g.refuse(conn, refusedForm)
+		g.refuse(ctx, conn, refusedForm)
 
 		return false
 	}
 
 	t, err := parseAuthority(req.URL.Host, 80)
 	if err != nil {
-		g.refuse(conn, err)
+		g.refuse(ctx, conn, err)
 
 		return false
 	}
 
 	addrs, err := g.judge(ctx, t, rule)
 	if err != nil {
-		g.refuse(conn, err)
+		g.refuse(ctx, conn, err)
 
 		return false
 	}
 
 	origin, done, err := g.reach(ctx, addrs)
 	if err != nil {
-		g.refuse(conn, err)
+		g.refuse(ctx, conn, err)
 
 		return false
 	}
@@ -543,7 +553,7 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 
 	resp, err := g.response(origin, req)
 	if err != nil {
-		g.badGateway(conn, err)
+		g.badGateway(ctx, conn, err)
 
 		return false
 	}

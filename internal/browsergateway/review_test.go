@@ -125,7 +125,9 @@ func TestAnInterimAnswerIsPassedOverAndASwitchRefused(t *testing.T) {
 	r := newRig(t)
 	port := rawOrigin(t, func(c net.Conn, q *http.Request, _ string) {
 		if q.URL.Path == "/switch" {
-			_, _ = io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n") //nolint:errcheck // the test reads what arrived
+			// A WELL-FORMED ANSWER AFTER IT, which a gateway taking the 101 as interim would carry.
+			_, _ = io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n"+ //nolint:errcheck // the test reads what arrived
+				"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 
 			return
 		}

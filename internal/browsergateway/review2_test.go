@@ -48,7 +48,7 @@ func TestForgettingASessionClosesItsOriginsUnderWay(t *testing.T) {
 	cred := r.session(Rule{Hosts: []string{"listed.example"}})
 
 	c, _ := r.open(cred)
-	if _, err := io.WriteString(c, "GET http://listed.example:"+itoa(uint16(l.Addr().(*net.TCPAddr).Port))+"/ HTTP/1.1\r\n\r\n"); err != nil { //nolint:gosec // a port
+	if _, err := io.WriteString(c, "GET http://listed.example:"+itoa(uint16(l.Addr().(*net.TCPAddr).Port))+"/ HTTP/1.1\r\n\r\n"); err != nil { //nolint:errcheck // a port, of a TCP listener
 		t.Fatal(err)
 	}
 
@@ -111,4 +111,47 @@ func TestAnAuthorityIsAHostAndAPort(t *testing.T) {
 	if got, err := parseAuthority("a.example", 0); err == nil {
 		t.Errorf("a CONNECT's authority with no port: %+v, want refused", got)
 	}
+}
+
+// THE GATEWAY'S END ENDS A CONNECTION WAITING FOR ITS NEXT REQUEST: Serve returns at once, never
+// after the connection's own idle bound.
+func TestTheGatewaysEndEndsAnIdleConnection(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	cred := r.session(Rule{})
+
+	c, br := r.open(cred)
+	if _, err := io.WriteString(c, "GET"); err != nil { // a head begun, never ended
+		t.Fatal(err)
+	}
+
+	// THE SESSION'S CONNECTION IS CLAIMED before the gateway ends: an unclaimed one ends at once
+	// with no session to wait for.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		r.reg.mu.Lock()
+		claimed := 0
+		for _, s := range r.reg.sessions {
+			claimed += len(s.conns)
+		}
+		r.reg.mu.Unlock()
+
+		if claimed > 0 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the connection was never claimed")
+		}
+	}
+
+	r.stop()
+
+	select {
+	case <-r.served:
+	case <-time.After(5 * time.Second):
+		t.Error("Serve did not return with a connection waiting for its next request")
+	}
+
+	_ = br
 }

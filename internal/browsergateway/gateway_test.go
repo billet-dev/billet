@@ -222,7 +222,7 @@ func connect(t *testing.T, c net.Conn, br *bufio.Reader, authority string) int {
 // echoes is whether a TLS client naming name through the tunnel on c reaches an echo.
 // tlsClient is a TLS client naming name through the tunnel on c.
 func tlsClient(c net.Conn, br *bufio.Reader, name string) *tls.Conn {
-	return tls.Client(&bufferedConn{Conn: c, r: br}, &tls.Config{ServerName: name, InsecureSkipVerify: true}) //nolint:gosec // the test's own origin
+	return tls.Client(&bufferedConn{Conn: c, r: br}, &tls.Config{ServerName: name, InsecureSkipVerify: true})
 }
 
 func echoes(c net.Conn, br *bufio.Reader, name string) bool {
