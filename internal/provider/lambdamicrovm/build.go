@@ -356,8 +356,10 @@ func imageInput(b *build) awsmicrovm.ImageInput {
 		Artifact: "s3://" + b.Bucket + "/" + b.ArtifactKey, Architecture: "X86_64",
 		MinimumMemoryMiB: b.MemoryMiB, AllCapabilities: true, HooksPort: microvmimage.HooksPort,
 		RunTimeout: microvmimage.RunTimeout, ReadyTimeout: imageReady, ValidateTimeout: microvmimage.ValidateTimeout,
-		// THE DEPLOYMENT IT IS NAMED BY, which a reclaim proves an image its own by.
 		Description: "billet golden " + b.Deployment + " " + b.Name, ClientToken: b.Token,
+		// ITS OWNER, which a reclaim proves an image its own by (the image's read answers its tags,
+		// never its description).
+		Tags: ownerTags(b.Deployment),
 	}
 }
 

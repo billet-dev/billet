@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -43,6 +44,11 @@ type fakeImages struct {
 	other     bool
 	// readErr fails every read of a version.
 	readErr error
+	// tags are each image's, as created or planted; listErr fails a listing, and getImageErr an
+	// image's read.
+	tags        map[string]map[string]string
+	listErr     error
+	getImageErr map[string]error
 }
 
 type fakeVersion struct {
@@ -64,6 +70,7 @@ func (f *fakeImages) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (a
 	if _, ok := f.byToken[in.ClientToken]; !ok {
 		f.byToken[in.ClientToken] = arn
 		f.versions[arn] = &fakeVersion{state: awsmicrovm.VersionPending}
+		f.tags[arn] = in.Tags
 		f.inputs = append(f.inputs, in)
 		*f.order = append(*f.order, "create-image")
 
@@ -170,7 +177,8 @@ func newBuildRig(t *testing.T) *buildRig {
 
 	r := newRig(t)
 	br := &buildRig{rig: r, puts: map[string][]byte{}, chrome: true, billet: amd64Billet()}
-	br.images = &fakeImages{byToken: map[string]string{}, versions: map[string]*fakeVersion{}, order: &r.order}
+	br.images = &fakeImages{byToken: map[string]string{}, versions: map[string]*fakeVersion{}, order: &r.order,
+		tags: map[string]map[string]string{}, getImageErr: map[string]error{}}
 	r.l.images = br.images
 
 	var mu sync.Mutex
@@ -654,7 +662,7 @@ func TestABuildsEndAsksItsLostAnswerAgainAsRecorded(t *testing.T) {
 		t.Fatalf("a build whose image still builds, destroyed: %v %v, want requested", td, err)
 	}
 
-	if n := len(br.images.asked); n != 2 || br.images.asked[1] != br.images.asked[0] {
+	if n := len(br.images.asked); n != 2 || !reflect.DeepEqual(br.images.asked[1], br.images.asked[0]) {
 		t.Fatalf("its end asked %d creates, want the one replayed as first asked: %+v", n, br.images.asked)
 	}
 
