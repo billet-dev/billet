@@ -6,8 +6,9 @@ import (
 	"time"
 )
 
-// DefaultJobDetailRetention is how long a job's per-sample series, destinations
-// and guest report are kept when server.job_detail_retention is absent.
+// DefaultJobDetailRetention is how long a job's destinations, egress report and
+// guest report are kept when server.job_detail_retention is absent; its series
+// has a retention of its own (DefaultJobSeriesRetention).
 //
 // DAYS, NOT WEEKS. The three grew the reference controller's ledger by over
 // 100 MB a day from 2026-10-17 to 20, and the startup integrity scan reads the
@@ -15,6 +16,14 @@ import (
 // its 80 s bound (#572). Three days keeps a few days of investigation and the
 // ledger far inside that bound.
 const DefaultJobDetailRetention = 72 * time.Hour
+
+// DefaultJobSeriesRetention is how long a job's per-sample series is kept when
+// server.job_series_retention is absent (#519): a fortnight, the window the jobs
+// pages read, AT A FIFTH OF THE DENSITY a node samples, since the control plane
+// thins each series to a point every five seconds (every ten past its first hour)
+// as it records it. On the reference deployment three days of one-second series
+// were about 15.5 MB; a fortnight thinned is about the same.
+const DefaultJobSeriesRetention = 14 * 24 * time.Hour
 
 // minJobDetailRetention is the shortest retention accepted: a job's detail is
 // what an operator reads about a job that just ran.
@@ -35,6 +44,25 @@ func (s *ServerConfig) JobDetailRetentionDuration() (time.Duration, error) {
 	if d < minJobDetailRetention {
 		return 0, fmt.Errorf("server.job_detail_retention: %s is shorter than an hour, which would delete a job's "+
 			"series and guest report before anyone could read them; give at least \"1h\"", d)
+	}
+
+	return d, nil
+}
+
+// JobSeriesRetentionDuration parses server.job_series_retention, reporting the
+// default when unset.
+func (s *ServerConfig) JobSeriesRetentionDuration() (time.Duration, error) {
+	if s == nil || strings.TrimSpace(s.JobSeriesRetention) == "" {
+		return DefaultJobSeriesRetention, nil
+	}
+	raw := s.JobSeriesRetention
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, fmt.Errorf("server.job_series_retention: %q is not a duration such as \"336h\": %w", raw, err)
+	}
+	if d < minJobDetailRetention {
+		return 0, fmt.Errorf("server.job_series_retention: %s is shorter than an hour, which would delete a job's "+
+			"series before anyone could read it; give at least \"1h\"", d)
 	}
 
 	return d, nil

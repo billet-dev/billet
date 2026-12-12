@@ -52,6 +52,44 @@ func TestJobDetailRetentionDefaultsAndIsCheckedOnLoad(t *testing.T) {
 	}
 }
 
+// A JOB'S SERIES IS KEPT A FORTNIGHT UNLESS THE FILE SAYS OTHERWISE (#519), apart from its other detail,
+// anything from an hour up, and a value it cannot read or shorter than an hour is refused on load.
+func TestJobSeriesRetentionDefaultsAndIsCheckedOnLoad(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := Load(writeConfig(t, validConfig))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got, err := cfg.Server.JobSeriesRetentionDuration(); err != nil || got != 336*time.Hour {
+		t.Errorf("absent, the retention is %s (%v), want 336h", got, err)
+	}
+
+	cfg, err = Load(writeConfig(t, withServerKey("job_series_retention: 2h")))
+	if err != nil {
+		t.Fatalf("Load with 2h: %v", err)
+	}
+	if got, err := cfg.Server.JobSeriesRetentionDuration(); err != nil || got != 2*time.Hour {
+		t.Errorf("2h reads as %s (%v)", got, err)
+	}
+	if got, err := cfg.Server.JobDetailRetentionDuration(); err != nil || got != 72*time.Hour {
+		t.Errorf("the detail's retention beside it is %s (%v), want its own default", got, err)
+	}
+
+	for _, tc := range []struct {
+		value, says string
+	}{
+		{"59m", "shorter than an hour"},
+		{"14d", "not a duration"},
+	} {
+		_, err := Load(writeConfig(t, withServerKey("job_series_retention: "+tc.value)))
+		if err == nil || !strings.Contains(err.Error(), "server.job_series_retention") ||
+			!strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s loaded with %v, want refused as %q", tc.value, err, tc.says)
+		}
+	}
+}
+
 // A JOB'S TEST RESULTS HAVE THEIR OWN RETENTION AND A BOUND ON THEIR SIZE, each with a
 // default and checked when the file is read, in both directions.
 func TestTestResultsRetentionAndBoundAreCheckedOnLoad(t *testing.T) {

@@ -274,10 +274,14 @@ type ServerConfig struct {
 	// expiry arrives first as a SIGKILL — skipping the teardown and stranding exactly
 	// the compute the drain was protecting.
 	DrainTimeout string `yaml:"drain_timeout,omitempty"`
-	// JobDetailRetention is how long the ledger keeps a job's per-sample series,
-	// destinations and guest report; a job's usage summary is kept. A Go
-	// duration string, at least an hour; absent, 72 hours. See retention.go.
+	// JobDetailRetention is how long the ledger keeps a job's destinations, egress
+	// report and guest report; a job's usage summary is kept. A Go duration
+	// string, at least an hour; absent, 72 hours. See retention.go.
 	JobDetailRetention string `yaml:"job_detail_retention,omitempty"`
+	// JobSeriesRetention is how long the ledger keeps a job's per-sample series,
+	// thinned as it is recorded (#519). A Go duration string, at least an hour;
+	// absent, 336 hours. See retention.go.
+	JobSeriesRetention string `yaml:"job_series_retention,omitempty"`
 	// TestResultsRetention is how long the ledger keeps a job's test suites and
 	// cases, and TestResultsMaxBytes how much of them it keeps in all, the oldest
 	// deleted first. A Go duration string, at least an hour, and a byte size, at
@@ -762,6 +766,9 @@ func (c *Config) validateServer() []error {
 		errs = append(errs, err)
 	}
 	if _, err := c.Server.JobDetailRetentionDuration(); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := c.Server.JobSeriesRetentionDuration(); err != nil {
 		errs = append(errs, err)
 	}
 	if _, err := c.Server.TestResultsRetentionDuration(); err != nil {
