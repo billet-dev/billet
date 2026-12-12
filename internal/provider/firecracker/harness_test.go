@@ -1211,7 +1211,9 @@ type fakeHold struct {
 	slowReleasedAgain time.Duration
 	// whileProving runs as a guest has proved itself, before it answers, and
 	// silentUntilClosed makes it answer nothing until the node hangs up.
-	whileProving      func(instance string)
+	whileProving func(instance string)
+	// whileReleasing runs as a guest has been released, before it answers "released".
+	whileReleasing    func(instance string)
 	silentUntilClosed bool
 	// revision is the barrier's revision a guest's proof names, this billet's when 0: an
 	// older guest's is 1, which runs no receiver of secrets.
@@ -1519,7 +1521,7 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 		}
 
 		f.released[instance] = true
-		lose, slow := f.loseReleased, f.slowReleased
+		lose, slow, hook := f.loseReleased, f.slowReleased, f.whileReleasing
 		f.mu.Unlock()
 
 		if lose {
@@ -1527,6 +1529,10 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 		}
 
 		time.Sleep(slow)
+
+		if hook != nil {
+			hook(instance)
+		}
 
 		if _, err := io.WriteString(guest, guesthold.Released+"\n"); err != nil {
 			f.record("unanswered " + instance)
