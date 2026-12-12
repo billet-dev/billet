@@ -11,6 +11,7 @@ import {
   levelSteps,
   measured,
   peakOf,
+  peakStepOf,
   rateSteps,
   rateWords,
   spanWords,
@@ -111,7 +112,8 @@ export function SeriesView({
   // THINNED where fewer points are drawn than were kept, or where most of the kept intervals are wider
   // than the host's sampling: the control plane keeps a series a point every 5 seconds (#519), while
   // a gap the host did not see widens one interval alone.
-  const spacings = points.slice(1).map((p, i) => p.offset_ms - points[i]!.offset_ms);
+  // ONLY THE INTERVALS THE HOST SAW say its cadence: a missed tick widens one alone.
+  const spacings = points.slice(1).flatMap((p, i) => (p.gap === "" ? [p.offset_ms - points[i]!.offset_ms] : []));
   const wide = spacings.filter((d) => d > 1.5 * series.interval_ms).length;
   const thinned = points.length < series.samples || wide * 2 > spacings.length;
   const typical = [...spacings].sort((x, y) => x - y)[Math.floor(spacings.length / 2)] ?? 0;
@@ -136,6 +138,7 @@ export function SeriesView({
         span={span}
         shown={measured(series, "cpu")}
         stretch={stretch}
+        sampleMs={series.interval_ms}
         note="Its cgroup's CPU: its vCPUs and, for a microVM, the VMM's own threads, so it can sit above what was charged."
       />
       {/* A SERIES WITHOUT ITS ENERGY (a host whose series does not attribute it per sample) draws no
@@ -149,6 +152,7 @@ export function SeriesView({
           span={span}
           shown={measured(series, "energy")}
           stretch={stretch}
+          sampleMs={series.interval_ms}
           total={`${joulesWords(points[points.length - 1]!.energy_uj - points[0]!.energy_uj)} in all`}
           note="The job's active energy as its host attributed it, drawn as power: the job's share of what the host's energy source read over each interval, never the host's idle draw."
         />
@@ -174,6 +178,7 @@ export function SeriesView({
         span={span}
         shown={measured(series, "io")}
         stretch={stretch}
+        sampleMs={series.interval_ms}
         note="Written is what the job asked of its devices, each byte counted once at the top of its stack, and what was still in the host's page cache: not what reached the drive."
       />
       <Chart
@@ -187,6 +192,7 @@ export function SeriesView({
         span={span}
         shown={measured(series, "net")}
         stretch={stretch}
+        sampleMs={series.interval_ms}
         note="From the guest's side, as the host counted its interface."
       />
     </View>
@@ -208,6 +214,7 @@ function Chart({
   shown,
   note,
   stretch = "",
+  sampleMs = 0,
   level = false,
   total = "",
 }: {
@@ -218,6 +225,9 @@ function Chart({
   span: number;
   shown: boolean;
   note?: string;
+  // sampleMs is how often the host sampled: a rate's highest over a step longer than that is the
+  // step's mean, said with the step's own length, never a sample's peak.
+  sampleMs?: number;
   // stretch is how long each drawn step is when the series was thinned, so a rate's peak is the
   // highest mean over one; empty when every step is one interval.
   stretch?: string;
@@ -286,7 +296,7 @@ function Chart({
           return (
             <Text key={l.name} style={styles.figure}>
               <Text style={{ color: l.tone }}>■ </Text>
-              {`${l.name}: ${peak === null || peak === undefined ? "not seen" : `${level ? "highest sampled" : stretch ? `highest ${stretch} mean` : "peak"} ${unit(peak)}, average ${unit(average ?? 0)}${seenAll ? "" : " over the time seen"}`}`}
+              {`${l.name}: ${peak === null || peak === undefined ? "not seen" : `${level ? "highest sampled" : peakWords(peakStepOf(l.steps), sampleMs, stretch)} ${unit(peak)}, average ${unit(average ?? 0)}${seenAll ? "" : " over the time seen"}`}`}
             </Text>
           );
         })}
@@ -310,3 +320,16 @@ const styles = StyleSheet.create({
   figure: { fontSize: type.small, color: colors.text2 },
   note: { fontSize: type.small, color: colors.muted },
 });
+
+// peakWords says what a rate's highest is: a sample's peak where it is over one sampling interval, else
+// the mean over the step it is over, said with that step's own length (#519); stretch is the drawn
+// steps' length where the sampling is not known.
+function peakWords(top: Step | null, sampleMs: number, stretch: string): string {
+  if (top !== null && sampleMs > 0) {
+    const ms = top.to - top.from;
+
+    return ms > 1.5 * sampleMs ? `highest ${spanWords(ms, durationWords)} mean` : "peak";
+  }
+
+  return stretch ? `highest ${stretch} mean` : "peak";
+}
