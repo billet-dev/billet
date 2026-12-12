@@ -274,13 +274,6 @@ func imagePath(image string) string {
 	return "/microvm-images/" + strings.ReplaceAll(url.PathEscape(image), ":", "%3A")
 }
 
-// imageName is image's name, the rest of its ARN after its resource type.
-func imageName(image string) string {
-	_, name, _ := strings.Cut(image, ":microvm-image:")
-
-	return name
-}
-
 // describable says whether s is text a description may hold: UTF-8 with no control character.
 func describable(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)

@@ -369,7 +369,7 @@ func canonicalURI(u *url.URL, service string) string {
 
 	var b strings.Builder
 
-	for i := 0; i < len(path); i++ {
+	for i := range len(path) {
 		c := path[i]
 
 		switch {
