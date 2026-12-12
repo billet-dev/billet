@@ -138,27 +138,29 @@ func TestJobDetailPastTheRetentionGoesAndItsSummaryStays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetireJobDetail: %v", err)
 	}
-	if first.Jobs != 1 || first.Series != 1 || first.Destinations == 0 || first.GuestReports != 1 {
-		t.Errorf("the first batch of one retired %+v, want the oldest job's series, destinations and guest report",
+	if first.Jobs != 1 || first.Destinations == 0 || first.GuestReports != 1 {
+		t.Errorf("the first batch of one retired %+v, want the oldest job's destinations and guest report",
 			first)
 	}
-	if _, series, _, _, retired := detailOf(t, a, old.ID); !series || retired != "" {
-		t.Errorf("a batch of one took the newer of two old jobs (series kept %t, retired %q)", series, retired)
+	if _, _, destinations, _, retired := detailOf(t, a, old.ID); !destinations || retired != "" {
+		t.Errorf("a batch of one took the newer of two old jobs (destinations kept %t, retired %q)", destinations,
+			retired)
 	}
 
 	second, err := retire(t, a, cutoff, 10)
 	if err != nil {
 		t.Fatalf("RetireJobDetail: %v", err)
 	}
-	if second.Jobs != 1 || second.Series != 1 || second.GuestReports != 0 {
+	if second.Jobs != 1 || second.GuestReports != 0 {
 		t.Errorf("the second batch retired %+v, want the remaining old job alone", second)
 	}
 
+	// ITS SERIES IS NOT ITS DETAIL'S TO RETIRE (#519): it keeps a retention of its own.
 	for _, lease := range []*Lease{oldest, old} {
 		usage, series, destinations, guest, retired := detailOf(t, a, lease.ID)
-		if !usage || series || destinations || guest || retired == "" {
-			t.Errorf("an old job holds usage %t, series %t, destinations %t, guest %t, retired %q; want only its "+
-				"usage summary, and marked retired", usage, series, destinations, guest, retired)
+		if !usage || !series || destinations || guest || retired == "" {
+			t.Errorf("an old job holds usage %t, series %t, destinations %t, guest %t, retired %q; want its "+
+				"usage summary and its series, and marked retired", usage, series, destinations, guest, retired)
 		}
 	}
 	usage, series, destinations, guest, retired := detailOf(t, a, recent.ID)
@@ -170,6 +172,46 @@ func TestJobDetailPastTheRetentionGoesAndItsSummaryStays(t *testing.T) {
 	third, err := retire(t, a, cutoff, 10)
 	if err != nil || third != (RetiredJobDetail{}) {
 		t.Errorf("a batch with nothing older retired %+v (%v), want nothing", third, err)
+	}
+}
+
+// A JOB'S SERIES IS RETIRED PAST ITS OWN RETENTION, APART FROM ITS DETAIL (#519): the series of a finished
+// job recorded before the cutoff goes and its row says when, whatever its detail's retirement did; a
+// newer job's and an unfinished one's stay; and a pass with nothing older retires nothing.
+func TestAJobsSeriesIsRetiredApart(t *testing.T) {
+	now := time.Now().UTC()
+	a := retentionFleet(t, &now)
+
+	old := detailedJob(t, a, detail{usageAt: cutoff.Add(-time.Hour), guestAt: cutoff.Add(-time.Hour), finished: true})
+	running := detailedJob(t, a, detail{usageAt: cutoff.Add(-48 * time.Hour)})
+	recent := detailedJob(t, a, detail{usageAt: cutoff.Add(time.Hour), finished: true})
+
+	ids, err := a.JobsWithRetirableSeries(t.Context(), cutoff, 10)
+	if err != nil || len(ids) != 1 || ids[0] != old.ID {
+		t.Fatalf("the series past the retention: %v, %v; want the old finished job's alone", ids, err)
+	}
+
+	got, err := a.RetireJobSeries(t.Context(), ids)
+	if err != nil || got != (RetiredJobSeries{Jobs: 1, Series: 1}) {
+		t.Fatalf("RetireJobSeries: %+v, %v; want one job's series", got, err)
+	}
+
+	usage, series, destinations, guest, retired := detailOf(t, a, old.ID)
+	if !usage || series || !destinations || !guest || retired != "" {
+		t.Errorf("the old job holds usage %t, series %t, destinations %t, guest %t, detail retired %q; want all "+
+			"but its series, its detail unretired", usage, series, destinations, guest, retired)
+	}
+	if job, err := a.Job(t.Context(), old.ID); err != nil || job.SeriesRetiredAt == "" {
+		t.Errorf("the old job's row says its series retired at %q (%v); want when", job.SeriesRetiredAt, err)
+	}
+	for _, lease := range []*Lease{running, recent} {
+		if _, series, _, _, _ := detailOf(t, a, lease.ID); !series {
+			t.Errorf("job %s lost its series; a running or recent job keeps it", lease.ID)
+		}
+	}
+
+	if again, err := a.RetireJobSeries(t.Context(), ids); err != nil || again != (RetiredJobSeries{}) {
+		t.Errorf("retiring the same series again: %+v, %v; want nothing", again, err)
 	}
 }
 
@@ -198,8 +240,9 @@ func TestAJobIsRetiredWholeAndOnlyOnceItIsDone(t *testing.T) {
 		t.Errorf("a batch of two retired %+v, want both jobs whose usage and guest report arrived apart", got)
 	}
 	for _, lease := range []*Lease{apartA, apartB} {
-		if _, series, _, guest, retired := detailOf(t, a, lease.ID); series || guest || retired == "" {
-			t.Errorf("job %s keeps series %t, guest %t, retired %q", lease.ID, series, guest, retired)
+		if _, series, _, guest, retired := detailOf(t, a, lease.ID); !series || guest || retired == "" {
+			t.Errorf("job %s keeps series %t, guest %t, retired %q; want its series alone, its detail retired",
+				lease.ID, series, guest, retired)
 		}
 	}
 
@@ -298,7 +341,7 @@ func TestAJobWithDestinationsAndNoSeriesIsRetired(t *testing.T) {
 	}
 
 	got, err := retire(t, a, cutoff, 10)
-	if err != nil || got.Jobs != 1 || got.Destinations == 0 || got.Series != 0 {
+	if err != nil || got.Jobs != 1 || got.Destinations == 0 {
 		t.Fatalf("retired %+v (%v), want the job's destinations", got, err)
 	}
 	if usage, _, destinations, _, retired := detailOf(t, a, lease.ID); !usage || destinations || retired == "" {

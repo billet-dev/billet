@@ -68,10 +68,10 @@ func (q *Queries) DeleteRetiredJobGuestReports(ctx context.Context, stamp string
 
 const deleteRetiredJobSeries = `-- name: DeleteRetiredJobSeries :execrows
 DELETE FROM job_series
- WHERE lease_id IN (SELECT lease_id FROM job_history WHERE detail_retired_at = CAST($1 AS TEXT))
+ WHERE lease_id IN (SELECT lease_id FROM job_history WHERE series_retired_at = CAST($1 AS TEXT))
 `
 
-// The series of the jobs a batch stamped.
+// The series of the jobs a series batch stamped.
 func (q *Queries) DeleteRetiredJobSeries(ctx context.Context, stamp string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteRetiredJobSeries, stamp)
 	if err != nil {
@@ -100,9 +100,6 @@ const listRetirableJobDetail = `-- name: ListRetirableJobDetail :many
 
 SELECT c.lease_id
   FROM (
-      SELECT s.lease_id AS lease_id, u.recorded_at AS at
-        FROM job_series s JOIN job_usage u ON u.lease_id = s.lease_id
-      UNION ALL
       SELECT u.lease_id AS lease_id, u.recorded_at AS at
         FROM job_usage u WHERE u.destinations_incomplete IS NOT NULL
       UNION ALL
@@ -125,8 +122,9 @@ type ListRetirableJobDetailParams struct {
 	MaxRows int64
 }
 
-// Job detail retention: a job's series, destinations and guest report are kept
-// for a bounded time and then deleted, its usage summary kept (migration 63).
+// Job detail retention: a job's destinations, egress report and guest report are
+// kept for a bounded time and then deleted, its usage summary kept (migration
+// 63); its series has a retention of its own, stamped apart (migration 145).
 //
 // FOUND ON A READ, RETIRED IN A WRITE. The candidates are listed outside any
 // write transaction, since listing them reads every unretired job's detail;
@@ -136,11 +134,12 @@ type ListRetirableJobDetailParams struct {
 // marks a job whose detail it did not delete, and the writer slot is held for
 // key lookups and indexed deletes only.
 // At most max_rows finished, unretired jobs all of whose detail was recorded
-// before a moment, oldest first: a series or destinations, by when the job's
-// usage was recorded (they are written in its transaction), and a guest
-// report, by its own time.
+// before a moment, oldest first: destinations, by when the job's usage was
+// recorded (they are written in its transaction), and a guest or egress report,
+// by its own time. A SERIES IS NOT DETAIL HERE (#519): it is kept for its own
+// retention, and found by ListRetirableJobSeries.
 //
-// DISCOVERED FROM WHAT IS LEFT TO RETIRE, never from the history: job_series,
+// DISCOVERED FROM WHAT IS LEFT TO RETIRE, never from the history:
 // job_guest_reports and job_egress hold only unretired detail, and the usage rows that
 // still claim destinations are the partial index migration 63 adds, which a
 // retirement empties. So the read's work is the unretired detail, which the
@@ -153,6 +152,50 @@ type ListRetirableJobDetailParams struct {
 // could never be stamped.
 func (q *Queries) ListRetirableJobDetail(ctx context.Context, arg ListRetirableJobDetailParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listRetirableJobDetail, arg.Before, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var lease_id string
+		if err := rows.Scan(&lease_id); err != nil {
+			return nil, err
+		}
+		items = append(items, lease_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRetirableJobSeries = `-- name: ListRetirableJobSeries :many
+SELECT s.lease_id
+  FROM job_series s
+  JOIN job_usage u ON u.lease_id = s.lease_id
+  JOIN job_history h ON h.lease_id = s.lease_id
+ WHERE h.series_retired_at = '' AND COALESCE(h.finished_at, '') != ''
+   AND u.recorded_at < CAST($1 AS TEXT)
+ ORDER BY u.recorded_at, s.lease_id
+ LIMIT CAST($2 AS BIGINT)
+`
+
+type ListRetirableJobSeriesParams struct {
+	Before  string
+	MaxRows int64
+}
+
+// At most max_rows finished jobs whose series is unretired and was recorded,
+// with their usage, before a moment, oldest first (#519).
+//
+// DISCOVERED FROM WHAT IS LEFT TO RETIRE: job_series holds only unretired
+// series, which the retention bounds, never the deployment's history.
+func (q *Queries) ListRetirableJobSeries(ctx context.Context, arg ListRetirableJobSeriesParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRetirableJobSeries, arg.Before, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -202,6 +245,33 @@ type MarkJobDetailRetiredParams struct {
 // and the recursive list below cuts one off the front at each step.
 func (q *Queries) MarkJobDetailRetired(ctx context.Context, arg MarkJobDetailRetiredParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markJobDetailRetired, arg.Stamp, arg.Packed)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markJobSeriesRetired = `-- name: MarkJobSeriesRetired :execrows
+WITH RECURSIVE ids (id, rest) AS (
+    SELECT SUBSTR(CAST($2 AS TEXT), 1, 32), SUBSTR(CAST($2 AS TEXT), 33)
+    UNION ALL
+    SELECT SUBSTR(rest, 1, 32), SUBSTR(rest, 33) FROM ids WHERE rest != ''
+)
+UPDATE job_history
+   SET series_retired_at = CAST($1 AS TEXT)
+ WHERE lease_id IN (SELECT id FROM ids)
+   AND series_retired_at = '' AND COALESCE(finished_at, '') != ''
+`
+
+type MarkJobSeriesRetiredParams struct {
+	Stamp  string
+	Packed string
+}
+
+// Stamp the jobs a read listed whose series is still unretired and that are
+// finished, packed as MarkJobDetailRetired's list is, for its reason.
+func (q *Queries) MarkJobSeriesRetired(ctx context.Context, arg MarkJobSeriesRetiredParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markJobSeriesRetired, arg.Stamp, arg.Packed)
 	if err != nil {
 		return 0, err
 	}

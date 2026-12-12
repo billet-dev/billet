@@ -61,9 +61,11 @@ type Server struct {
 	prov  Provisioner
 	tiers []config.Tier
 	log   *slog.Logger
-	// detailRetention is how long a job's series, destinations and guest report
-	// are kept; zero is config.DefaultJobDetailRetention.
+	// detailRetention is how long a job's destinations, egress report and guest
+	// report are kept; zero is config.DefaultJobDetailRetention. seriesRetention is
+	// how long its series is (#519); zero is config.DefaultJobSeriesRetention.
 	detailRetention time.Duration
+	seriesRetention time.Duration
 	// testRetention and testBound are how long a job's test results are kept and how
 	// many bytes of them in all; zero is config's default for each.
 	testRetention time.Duration
@@ -295,6 +297,12 @@ func WithJobDetailRetention(d time.Duration) ControlPlaneOption {
 	return func(s *Server) { s.detailRetention = d }
 }
 
+// WithJobSeriesRetention is server.job_series_retention reaching the loop that
+// deletes series past it (#519).
+func WithJobSeriesRetention(d time.Duration) ControlPlaneOption {
+	return func(s *Server) { s.seriesRetention = d }
+}
+
 // WithRerunPacing sets how often the re-run loop looks for jobs to decide about,
 // and how long after a job's result its run waits, which is also when a run found
 // unfinished is read again.
@@ -397,6 +405,10 @@ func OptionsFromConfig(cfg *config.Config) ([]ControlPlaneOption, error) {
 	if err != nil {
 		return nil, err
 	}
+	seriesRetention, err := cfg.Server.JobSeriesRetentionDuration()
+	if err != nil {
+		return nil, err
+	}
 	testRetention, err := cfg.Server.TestResultsRetentionDuration()
 	if err != nil {
 		return nil, err
@@ -410,6 +422,7 @@ func OptionsFromConfig(cfg *config.Config) ([]ControlPlaneOption, error) {
 		WithDrainTimeout(drain),
 		WithAdmissionOrder(cfg.Server.Order()),
 		WithJobDetailRetention(retention),
+		WithJobSeriesRetention(seriesRetention),
 		WithTestResultsRetention(testRetention, int64(testBound)),
 	}, nil
 }

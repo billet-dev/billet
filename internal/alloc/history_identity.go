@@ -166,10 +166,14 @@ type JobRecord struct {
 	// ResultAt is when GitHub's result reached billet, on billet's clock; empty
 	// while the job has none.
 	ResultAt string
-	// DetailRetiredAt is when the job's series, destinations and guest report
-	// were deleted past their retention, empty while they are kept or for a job
-	// that never had them.
+	// DetailRetiredAt is when the job's destinations, egress report and guest
+	// report were deleted past their retention, empty while they are kept or for
+	// a job that never had them; before #519, its series with them.
 	DetailRetiredAt string
+	// SeriesRetiredAt is when the job's series was deleted past its own retention
+	// (#519), empty while it is kept, for a job that never had one, and for one
+	// whose series went with its detail before.
+	SeriesRetiredAt string
 	// GitHubRunID is the run of the job that started, which for a pooled runner
 	// may differ from RunID; zero is not recorded.
 	GitHubRunID int64
@@ -246,8 +250,8 @@ func (a *Allocator) Job(ctx context.Context, leaseID string) (JobRecord, error) 
 			GitHubQueuedAt: row.GithubQueuedAt, GitHubScaleSetAssignedAt: row.GithubScaleSetAssignedAt,
 			GitHubRunnerAssignedAt: row.GithubRunnerAssignedAt, GitHubFinishedAt: row.GithubFinishedAt,
 			BoughtAt:        row.BoughtAt,
-			DetailRetiredAt: row.DetailRetiredAt,
-			GitHubRunID:     row.GithubRunID, DisruptedAt: row.DisruptedAt,
+			DetailRetiredAt: row.DetailRetiredAt, SeriesRetiredAt: row.SeriesRetiredAt,
+			GitHubRunID: row.GithubRunID, DisruptedAt: row.DisruptedAt,
 			Caches: CacheObservation{
 				ImageCache: ImageCache(row.ImageCache), CacheGeneration: row.CacheGeneration,
 				ActionsCache: ActionsCache(row.ActionsCache),
