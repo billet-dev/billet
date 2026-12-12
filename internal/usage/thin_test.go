@@ -168,8 +168,11 @@ func TestAFallAtOneOffsetIsHeldAndASeriesIsNeverHalved(t *testing.T) {
 	for i := range points {
 		points[i].CPUUsage = int64(i) * 10
 	}
-	// 100 AND THEN 20 AT TWO SECONDS: the counter fell between two readings of one instant.
-	fell := append(append([]Point{}, points[:2]...), Point{OffsetMillis: 2000, CPUUsage: 100})
+	// 100 AND THEN 20 AT TWO SECONDS: the counter fell between two readings of one instant, and only
+	// the CPU's, so no other column's fall marks the same points.
+	dup := points[2]
+	dup.CPUUsage = 100
+	fell := append(append([]Point{}, points[:2]...), dup)
 	fell = append(fell, points[2:]...)
 
 	kept := map[int64]bool{}
@@ -200,5 +203,40 @@ func TestAFallAtOneOffsetIsHeldAndASeriesIsNeverHalved(t *testing.T) {
 	}
 	if _, err := ThinRecorded(SeriesCodecGaps, data, len(whole)-1); err == nil {
 		t.Error("a thinned series a byte past its bound was halved and kept; want it left as it came")
+	}
+}
+
+// A GAP'S MARK IS NO FALL (#519): a series whose sampler missed some reads, marked with more than one
+// cause, is thinned as any other; and a series of the codec with no gap column whose counter fell at
+// one offset is left as it came, since nothing else would say it fell.
+func TestAMarkIsNoFallAndACodecWithoutGapsKeepsItsFall(t *testing.T) {
+	t.Parallel()
+
+	points := secondly(5 * time.Minute)
+	for i := 3; i < len(points); i += 3 {
+		points[i].Gap = GapSeveral
+	}
+	if n := len(ThinByAge(points, RecordedEarly, RecordedLate, RecordedBoundary)); n > 70 {
+		t.Errorf("a series marked every third point with no fall kept %d points of %d; want about 61",
+			n, len(points))
+	}
+
+	plain := secondly(time.Minute)
+	dup := plain[20]
+	dup.CPUUsage = 1000
+	fell := append(append(append([]Point{}, plain[:20]...), dup), plain[20:]...)
+	data, _, err := EncodeSeries(fell, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ThinRecorded(SeriesCodec, data, 1<<20); err == nil {
+		t.Error("a codec-1 series whose counter fell at one offset was thinned; want it left as it came")
+	}
+	data, _, err = EncodeSeries(plain, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ThinRecorded(SeriesCodec, data, 1<<20); err != nil {
+		t.Errorf("a codec-1 series with no fall was not thinned: %v", err)
 	}
 }

@@ -2,6 +2,7 @@ package fleetops
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -213,6 +214,129 @@ func TestARetirementDuringARecordIsInTheRecord(t *testing.T) {
 func TestTwoRetirementsDuringTwoBuildsAreBothAnswered(t *testing.T) {
 	t.Parallel()
 
+	a, lease := retirableJob(t)
+
+	var builds int
+	var answered string
+
+	err := jobrecord.Consistently(t.Context(), a, lease, func() (string, error) {
+		builds++
+
+		rec, err := a.Job(t.Context(), lease)
+		if err != nil {
+			return jobrecord.UnreadMarker, err
+		}
+		answered = jobrecord.RetiredMarker(rec)
+
+		// EACH RETIREMENT COMMITS ONCE ITS BUILD HAS READ THE RECORD.
+		switch builds {
+		case 1:
+			err = retireDetail(t, a)
+		case 2:
+			err = retireSeries(t, a)
+		}
+
+		return answered, err
+	}, nil)
+	if err != nil {
+		t.Fatalf("Consistently: %v", err)
+	}
+
+	if builds != 3 || strings.HasPrefix(answered, "/") || strings.HasSuffix(answered, "/") || answered == "" {
+		t.Errorf("after %d builds the answer read %q; want three builds, the last reading both retirements", builds,
+			answered)
+	}
+}
+
+// A FAILED BUILD IS BUILT AGAIN ONLY WHERE A STAMP MOVED SINCE THE ROW IT READ (#519): a job retired before
+// the build read it fails once and answers its own error, and one retired after it read the row is built
+// again.
+func TestAFailedBuildIsBuiltAgainOnlyWhereAStampMoved(t *testing.T) {
+	t.Parallel()
+
+	sentinel := errors.New("a read after the row failed")
+
+	a, lease := retirableJob(t)
+	if err := retireDetail(t, a); err != nil {
+		t.Fatal(err)
+	}
+	builds := 0
+	err := jobrecord.Consistently(t.Context(), a, lease, func() (string, error) {
+		builds++
+		rec, err := a.Job(t.Context(), lease)
+		if err != nil {
+			return jobrecord.UnreadMarker, err
+		}
+
+		return jobrecord.RetiredMarker(rec), sentinel
+	}, nil)
+	if !errors.Is(err, sentinel) || builds != 1 {
+		t.Errorf("a job retired before its build failed answered %v after %d builds; want the build's own "+
+			"error after one", err, builds)
+	}
+
+	b, other := retirableJob(t)
+	builds = 0
+	err = jobrecord.Consistently(t.Context(), b, other, func() (string, error) {
+		builds++
+		rec, err := b.Job(t.Context(), other)
+		if err != nil {
+			return jobrecord.UnreadMarker, err
+		}
+		if builds > 1 {
+			return jobrecord.RetiredMarker(rec), nil
+		}
+		if err := retireDetail(t, b); err != nil {
+			return jobrecord.RetiredMarker(rec), err
+		}
+
+		return jobrecord.RetiredMarker(rec), sentinel
+	}, nil)
+	if err != nil || builds != 2 {
+		t.Errorf("a job retired after its build read it answered %v after %d builds; want nil after two", err,
+			builds)
+	}
+
+	// A ROW THE BUILD COULD NOT READ is a failure no retirement explains.
+	builds = 0
+	err = jobrecord.Consistently(t.Context(), b, other, func() (string, error) {
+		builds++
+
+		return jobrecord.UnreadMarker, sentinel
+	}, nil)
+	if !errors.Is(err, sentinel) || builds != 1 {
+		t.Errorf("a build that could not read the job's row answered %v after %d builds; want its own error "+
+			"after one", err, builds)
+	}
+}
+
+func retireDetail(t *testing.T, a *alloc.Allocator) error {
+	t.Helper()
+
+	ids, err := a.JobsWithRetirableDetail(t.Context(), time.Now().Add(time.Hour), 10)
+	if err == nil {
+		_, err = a.RetireJobDetail(t.Context(), ids)
+	}
+
+	return err
+}
+
+func retireSeries(t *testing.T, a *alloc.Allocator) error {
+	t.Helper()
+
+	ids, err := a.JobsWithRetirableSeries(t.Context(), time.Now().Add(time.Hour), 10)
+	if err == nil {
+		_, err = a.RetireJobSeries(t.Context(), ids)
+	}
+
+	return err
+}
+
+// retirableJob is an allocator over a ledger holding one ended job with a usage report, a series and
+// destinations, each retirable an hour from now, and its lease.
+func retirableJob(t *testing.T) (*alloc.Allocator, string) {
+	t.Helper()
+
 	stateDir := t.TempDir()
 	usage := &alloc.JobUsage{Source: alloc.UsageSourceHost, Unmeasured: []string{alloc.UsageEnergy},
 		Samples: 60, IntervalMillis: 1000, WindowMillis: 60_000,
@@ -245,39 +369,5 @@ func TestTwoRetirementsDuringTwoBuildsAreBothAnswered(t *testing.T) {
 		t.Fatalf("Release: %v", err)
 	}
 
-	var builds int
-	var answered string
-
-	err = jobrecord.Consistently(t.Context(), a, lease, func() (string, error) {
-		builds++
-
-		rec, err := a.Job(t.Context(), lease)
-		if err != nil {
-			return "", err
-		}
-		answered = jobrecord.RetiredMarker(rec)
-
-		// EACH RETIREMENT COMMITS ONCE ITS BUILD HAS READ THE RECORD.
-		var ids []string
-		switch builds {
-		case 1:
-			if ids, err = a.JobsWithRetirableDetail(t.Context(), time.Now().Add(time.Hour), 10); err == nil {
-				_, err = a.RetireJobDetail(t.Context(), ids)
-			}
-		case 2:
-			if ids, err = a.JobsWithRetirableSeries(t.Context(), time.Now().Add(time.Hour), 10); err == nil {
-				_, err = a.RetireJobSeries(t.Context(), ids)
-			}
-		}
-
-		return answered, err
-	}, nil)
-	if err != nil {
-		t.Fatalf("Consistently: %v", err)
-	}
-
-	if builds != 3 || strings.HasPrefix(answered, "/") || strings.HasSuffix(answered, "/") || answered == "" {
-		t.Errorf("after %d builds the answer read %q; want three builds, the last reading both retirements", builds,
-			answered)
-	}
+	return a, lease
 }

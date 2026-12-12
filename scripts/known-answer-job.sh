@@ -145,7 +145,10 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq stress-ng fio curl
 # plane keeps a job's series at a point every 5 seconds, or every second sample
 # where the node samples less often, at most 10 seconds apart (#519), and a
 # window's edge interval holds whatever ran in it. EVERY KIND waits the same before
-# and after its load, so the idle VM a CPU job is compared with spends the same.
+# and after its load, so the idle VM a CPU job is compared with spends the same. A
+# node sampling less often than every 10 seconds can leave a short load no whole
+# interval inside its window, which the checker answers as unmeasured, never as a
+# wrong number.
 quiet=12
 
 # THE IDLE, DISK AND NETWORK JOBS' WINDOWS HOLD NOTHING OF THEIR SETUP. Their

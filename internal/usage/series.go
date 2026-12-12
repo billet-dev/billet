@@ -277,19 +277,27 @@ const (
 // again finds the fall between the same two samples, never across a wider stretch
 // it would discard, and a codec with no gap column keeps the values that show it.
 func ThinByAge(points []Point, early, late, boundary time.Duration) []Point {
-	points = settle(points)
+	raw := points
+	points = settle(raw)
 	if len(points) <= 2 {
 		return points
 	}
 
-	// A FALL BY THE VALUES KEPT, OR BY THE MARK SETTLE LEFT where it collapsed two readings at one
-	// offset, the fall between them gone from the values.
+	// A FALL IS FOUND IN THE READINGS AS THEY CAME, never in a gap's mark, which a missed tick also
+	// leaves: settle collapses two readings at one offset into the second, the fall between them gone
+	// from the values, so each reading is followed to the settled point it became.
 	held := make([]bool, len(points))
-	for i := 1; i < len(points); i++ {
-		if falls(points[i-1], points[i]) || points[i].Gap == GapCounterFell || points[i].Gap == GapSeveral {
-			held[i-1], held[i] = true, true
-			if i+1 < len(points) {
-				held[i+1] = true
+	at := 0
+	for i := 1; i < len(raw); i++ {
+		if raw[i].OffsetMillis != raw[i-1].OffsetMillis {
+			at++
+		}
+
+		if falls(raw[i-1], raw[i]) {
+			for _, j := range []int{at - 1, at, at + 1} {
+				if j >= 0 && j < len(held) {
+					held[j] = true
+				}
 			}
 		}
 	}
@@ -350,6 +358,12 @@ func thinRecorded(codec int, data []byte, limit int) ([]byte, int, error) {
 			return nil, 0, err
 		}
 
+		// THIS CODEC HAS NO GAP COLUMN, so a fall between two readings at one offset is told only by
+		// the two readings: one collapsed away, nothing would say it.
+		if fallsAtOneOffset(points) {
+			return nil, 0, errors.New("usage: a counter fell at one offset of a series with no gap column")
+		}
+
 		return EncodeSeries(thin(points), limit)
 	case SeriesCodecClocked:
 		tl, err := DecodeSeriesAt(data)
@@ -368,6 +382,17 @@ func thinRecorded(codec int, data []byte, limit int) ([]byte, int, error) {
 	default:
 		return nil, 0, fmt.Errorf("usage: series codec %d is not one billet thins", codec)
 	}
+}
+
+// fallsAtOneOffset says a counter fell between two readings at one offset.
+func fallsAtOneOffset(points []Point) bool {
+	for i := 1; i < len(points); i++ {
+		if points[i].OffsetMillis == points[i-1].OffsetMillis && falls(points[i-1], points[i]) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // encode writes prefix, then the points' columns in the layout, and

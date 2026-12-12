@@ -251,7 +251,7 @@ func showJob(ctx context.Context, out io.Writer, a *alloc.Allocator,
 ) (string, error) {
 	rec, err := a.Job(ctx, leaseID)
 	if err != nil {
-		return "", err
+		return jobrecord.UnreadMarker, err
 	}
 	// A PREDICTION THAT CANNOT BE READ IS SAID, NOT FATAL: the record is the
 	// ledger's, and what the history would have predicted is a figure beside it.
@@ -260,7 +260,7 @@ func showJob(ctx context.Context, out io.Writer, a *alloc.Allocator,
 	}
 	measured, err := jobrecord.ReadUsage(ctx, a, leaseID)
 	if err != nil {
-		return "", err
+		return jobrecord.RetiredMarker(rec), err
 	}
 
 	guest := jobrecord.ReadGuest(ctx, a, leaseID)

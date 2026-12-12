@@ -46,10 +46,10 @@ func Read(ctx context.Context, a *alloc.Allocator, leaseID string, opts ReadOpti
 	var out Record
 
 	err := Consistently(ctx, a, leaseID, func() (string, error) {
-		r, err := build(ctx, a, leaseID, opts)
+		r, marker, err := build(ctx, a, leaseID, opts)
 		out = r
 
-		return retiredMarker(r.DetailRetiredAt, r.SeriesRetiredAt), err
+		return marker, err
 	}, opts.Between)
 	if err != nil {
 		return Record{}, err
@@ -58,14 +58,16 @@ func Read(ctx context.Context, a *alloc.Allocator, leaseID string, opts ReadOpti
 	return out, nil
 }
 
-// build reads every part of one job's record once.
-func build(ctx context.Context, a *alloc.Allocator, leaseID string, opts ReadOptions) (Record, error) {
+// build reads every part of one job's record once, and answers the retirement
+// marker of the job's row it read, whatever failed after it, or UnreadMarker.
+func build(ctx context.Context, a *alloc.Allocator, leaseID string, opts ReadOptions) (Record, string, error) {
 	rec, err := a.Job(ctx, leaseID)
 	if err != nil {
-		return Record{}, err
+		return Record{}, UnreadMarker, err
 	}
+	marker := RetiredMarker(rec)
 	if opts.Admit != nil && !opts.Admit(rec.Repo) {
-		return Record{}, ErrNotAdmitted
+		return Record{}, marker, ErrNotAdmitted
 	}
 
 	// A PREDICTION THAT CANNOT BE READ IS SAID, NOT FATAL, to an operator: the
@@ -78,25 +80,25 @@ func build(ctx context.Context, a *alloc.Allocator, leaseID string, opts ReadOpt
 	}
 	if err := alloc.PredictJob(&rec, priors); err != nil {
 		if opts.Strict && !errors.Is(err, errNoPriors) {
-			return Record{}, err
+			return Record{}, marker, err
 		}
 		rec.NotPredicted = err.Error()
 	}
 
 	measured, err := ReadUsage(ctx, a, leaseID)
 	if err != nil {
-		return Record{}, err
+		return Record{}, marker, err
 	}
 
 	parts, err := readParts(ctx, a, rec, measured, opts.Strict)
 	if err != nil {
-		return Record{}, err
+		return Record{}, marker, err
 	}
 	if opts.Window != nil {
 		parts.Window = WindowJSONOf(parts.Timeline, parts.Unaligned, *opts.Window)
 	}
 
-	return Build(parts), nil
+	return Build(parts), marker, nil
 }
 
 // readParts reads a job's guest report, egress, series and tests, in the order
@@ -158,10 +160,12 @@ func ReadUsage(ctx context.Context, a *alloc.Allocator, leaseID string) (*alloc.
 // meanwhile, the report is built once more, now with the marker, which is never
 // unset.
 //
-// A BUILD THAT FAILED is rebuilt too when the job is now retired: on PostgreSQL
-// a usage summary and its destinations are two reads at read committed, and a
-// retirement between them reads as a summary claiming rows it has not, which a
-// rebuild over the retired job does not.
+// A BUILD THAT FAILED is rebuilt too when a stamp moved since the row it read:
+// on PostgreSQL a usage summary and its destinations are two reads at read
+// committed, and a retirement between them reads as a summary claiming rows it
+// has not, which a rebuild over the retired job does not. So build answers the
+// marker of the row it read whatever failed after it, and UnreadMarker when the
+// row itself could not be read, a failure no retirement explains.
 func Consistently(ctx context.Context, a *alloc.Allocator, leaseID string, build func() (string, error),
 	between func(),
 ) error {
@@ -171,15 +175,12 @@ func Consistently(ctx context.Context, a *alloc.Allocator, leaseID string, build
 	}
 
 	// TWO RETIREMENTS, THE DETAIL'S AND THE SERIES' (#519), each of which may commit while the
-	// report is read, each written once: it is built again whenever either moved since the last read
-	// of the job's row, until the marker a build read is the one read after it, and never once both
-	// had. A build that failed is built again only where a stamp moved since that last read, so a
-	// failure with nothing moving never spends a turn; two stamps moving bound it to four builds.
-	seen, read := "", false
-
-	for range 3 {
-		both := retired != "" && !strings.HasPrefix(retired, "/") && !strings.HasSuffix(retired, "/")
-		if both || errors.Is(err, ErrNotAdmitted) {
+	// report is read, each written once: it is built again whenever either moved since the row its
+	// build read, and never once both had, so at most three builds.
+	for range 2 {
+		both := retired != "" && retired != UnreadMarker && !strings.HasPrefix(retired, "/") &&
+			!strings.HasSuffix(retired, "/")
+		if both || retired == UnreadMarker || errors.Is(err, ErrNotAdmitted) {
 			return err
 		}
 
@@ -192,12 +193,10 @@ func Consistently(ctx context.Context, a *alloc.Allocator, leaseID string, build
 			return readErr
 		}
 
-		now := RetiredMarker(again)
-		if now == retired || (err != nil && read && now == seen) || (err != nil && !read && now == "") {
+		if RetiredMarker(again) == retired {
 			return err
 		}
 
-		seen, read = now, true
 		retired, err = build()
 	}
 

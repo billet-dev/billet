@@ -165,20 +165,20 @@ func ReadSeries(ctx context.Context, a *alloc.Allocator, leaseID string, admit f
 	err := Consistently(ctx, a, leaseID, func() (string, error) {
 		rec, err := a.Job(ctx, leaseID)
 		if err != nil {
-			return "", err
+			return UnreadMarker, err
 		}
 		if !admit(rec.Repo) {
-			return "", ErrNotAdmitted
+			return RetiredMarker(rec), ErrNotAdmitted
 		}
 
 		measured, err := ReadUsage(ctx, a, leaseID)
 		if err != nil {
-			return "", err
+			return RetiredMarker(rec), err
 		}
 
 		tl, why, err := timeline(ctx, a, rec, measured)
 		if err != nil {
-			return "", err
+			return RetiredMarker(rec), err
 		}
 
 		out = SeriesOf(tl, readerWhy(why, rec), measured)
@@ -217,6 +217,10 @@ func SeriesGoneWithDetail(rec alloc.JobRecord) string {
 
 // RetiredMarker is the two retirements of a job's record, its detail's and its
 // series', in one string Consistently compares: empty while neither is.
+// UnreadMarker is the marker a build answers when it could not read the job's
+// row, so says nothing of what was retired.
+const UnreadMarker = "unread"
+
 func RetiredMarker(rec alloc.JobRecord) string {
 	return retiredMarker(rec.DetailRetiredAt, rec.SeriesRetiredAt)
 }
