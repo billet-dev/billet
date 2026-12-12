@@ -51,6 +51,11 @@ func (c *Requests) declaresSizes(ctx context.Context, repository string, reposit
 		return false, err
 	}
 
+	return declaresSizesAmong(published, repository, repositoryID)
+}
+
+// declaresSizesAmong is declaresSizes over published.
+func declaresSizesAmong(published []workspace.Golden, repository string, repositoryID int64) (bool, error) {
 	var own ownGoldens
 
 	for i := range published {

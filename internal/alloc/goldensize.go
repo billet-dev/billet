@@ -125,6 +125,11 @@ func (o *RepositoryGoldens) Choose(repository string, want GoldenSize) (*workspa
 		return o.newestOfShape(want.VCPU, want.Memory)
 	}
 
+	// A SHAPE DECIDED NOT KEPT takes the newest, whatever sizes the goldens offered declare.
+	if want.VCPU > 0 && want.Decided {
+		return o.newest.golden, nil
+	}
+
 	if want.Name != "" {
 		return o.named(repository, sizes, want.Name)
 	}
@@ -202,14 +207,11 @@ func (o *RepositoryGoldens) Starting() ([]workspace.Golden, goldenspec.Sizes, er
 	return out, of, nil
 }
 
-// LineageOf is the size the next golden of a workspace from g is chosen within: a repository's golden's
-// own shape, kept where it recorded sizes, and kept too where its repository declares sizes when the
-// next is chosen, though g was built before sizes; a base golden's, none.
+// LineageOf is the size the next golden of a workspace from g is chosen within: g's own shape, kept
+// where g recorded sizes (a base golden never does, sizes being a declaration's), and kept too where
+// its repository declares sizes when the next is chosen, a golden built before sizes and a base
+// golden among them.
 func LineageOf(g workspace.Golden) GoldenSize {
-	if g.Kind != workspace.GoldenRepository {
-		return GoldenSize{}
-	}
-
 	return GoldenSize{VCPU: g.VCPU, Memory: g.Memory, Kept: g.Sizes != ""}
 }
 
