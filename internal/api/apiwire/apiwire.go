@@ -62,11 +62,14 @@ type WorkspaceResponse struct {
 	// Recovery says why a workspace needs recovery, which its owner's or an operator's recovery, or a
 	// removal, ends.
 	Recovery string `json:"recovery"`
-	// StartWaiting is what its resume waits for, as its host keeps answering it not attempted
+	// StartWaiting is why its create's start, sent and its answer lost, is held while its VMM runs
+	// (#1428), or what its resume waits for, as its host keeps answering it not attempted
 	// (no room for its scratch, a host draining), once it has waited ten minutes (#1687's
-	// follow-up): asked again less often, never given up. Empty unless it is resuming now.
+	// follow-up): asked again less often, never given up. Empty unless it is creating or resuming
+	// now.
 	StartWaiting string `json:"start_waiting,omitempty"`
-	// StartWaitingSince is when its host began not attempting the resume StartWaiting names.
+	// StartWaitingSince is when the wait StartWaiting names began: the hold of a create's start, or
+	// its host's first not attempting a resume.
 	StartWaitingSince string `json:"start_waiting_since,omitempty"`
 	// TokenRefusal says why its running VMM has no repository token, so a push from it
 	// fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none

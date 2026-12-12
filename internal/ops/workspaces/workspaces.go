@@ -176,7 +176,9 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 		fmt.Fprintf(out, "  recovery:    %s\n", ws.Recovery)
 	}
 
-	if waiting, since := ws.WaitingStart(); waiting != "" {
+	if waiting, since := ws.WaitingStart(); waiting != "" && ws.State == workspace.StateCreating {
+		fmt.Fprintf(out, "  waiting:     since %s: %s\n", since, waiting)
+	} else if waiting != "" {
 		fmt.Fprintf(out, "  waiting:     its host has not taken its resume since %s, and is asked again: %s\n", since,
 			waiting)
 	}

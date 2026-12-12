@@ -360,8 +360,9 @@ type Workspace struct {
 	RecoveredAt string
 	// StartWaiting is its host's word on a resume it keeps not attempting, as it was when the resume
 	// had waited past its threshold, and StartWaitingSince when that run of refusals began (#1687's
-	// follow-up): both empty for a resume not waiting, cleared when a resume or a recovery begins
-	// and when the start runs. Its host's word, which decides nothing.
+	// follow-up); or why a create's start, sent and its answer lost, is held while its VMM runs, and
+	// since when (#1428): both empty for a start not waiting, cleared when a resume or a recovery
+	// begins and when the start runs. Billet's word, which decides nothing.
 	StartWaiting, StartWaitingSince string
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
@@ -463,10 +464,10 @@ func (ws *Workspace) HoldsConversation() bool {
 // discard, which only a saved checkout lets go ahead.
 func (ws *Workspace) GuardedRemoval() bool { return ws.Request == RequestDestroy && ws.RequestGuarded }
 
-// WaitingStart is what ws's resume waits for, as its host said, and since when (#1687's
-// follow-up), both empty unless it is resuming now.
+// WaitingStart is what ws's resume waits for, as its host said, or why its create's start is held
+// (#1428), and since when (#1687's follow-up), both empty unless it is resuming or creating now.
 func (ws *Workspace) WaitingStart() (string, string) {
-	if ws.StartWaiting == "" || ws.State != StateResuming {
+	if ws.StartWaiting == "" || (ws.State != StateResuming && ws.State != StateCreating) {
 		return "", ""
 	}
 
