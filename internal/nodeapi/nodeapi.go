@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 117
+	Version = 118
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1516,6 +1516,16 @@ const (
 	// runners. Its build is placed only on a node at it (alloc.DiskGoldenWireVersion), and its
 	// command sent only to one. MinVersion does not move.
 	VersionGoldenDisk = 117
+
+	// VersionStorageDenied is the version from which a resume refused because the operator's deny
+	// list covers the storage network its owner's home is reached on says which entry and which
+	// network (WorkspaceResult.StorageDenied, #1470), answered not attempted so it is asked again
+	// once the deny list is fixed, and the plane says what to change on the workspace.
+	//
+	// REPORTED BELOW IT, never refused: a plane below would refuse the whole answer, so the node
+	// leaves the field off, and the plane reads the resume as not attempted, its reason in its
+	// log. MinVersion does not move.
+	VersionStorageDenied = 118
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
