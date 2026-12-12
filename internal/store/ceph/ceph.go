@@ -149,6 +149,11 @@ type Client struct {
 	cacheRemovals  atomic.Uint64
 	claimsReported map[string]bool
 	claimOwner     string
+	// deployment is the deployment this client records its discards for and purges as (#1518),
+	// when it is given one apart from its owners (discardOwner).
+	deployment string
+	// discards is what this client knows of the cache pool's discard registry.
+	discards discardRegistry
 	// intentsHeld is what this pass's recovery could not tell of its claims' intents (#1443),
 	// which no new claim takes.
 	intentsHeld heldIntents
@@ -346,6 +351,12 @@ func WithMapOwner(owner string) Option {
 // the client, since a client finishes only the claims its own name tags.
 func WithClaimOwner(owner string) Option {
 	return func(c *Client) { c.claimOwner = strings.TrimSpace(owner) }
+}
+
+// WithDeployment names the deployment this client records its discards for and purges as
+// (#1518), for a client with no map or claim owner to say it; an operator's command is one.
+func WithDeployment(deployment string) Option {
+	return func(c *Client) { c.deployment = strings.TrimSpace(deployment) }
 }
 
 // WithTimeout bounds one invocation.

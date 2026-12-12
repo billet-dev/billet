@@ -1575,6 +1575,10 @@ func (c *Client) discardCacheVolume(ctx context.Context, handle string) error {
 			handle, err)
 	}
 
+	if err := c.recordDiscard(ctx, handle, c.discardOwner()); err != nil {
+		return err
+	}
+
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("trash", "mv", handle)...); err != nil && !isNoSuchFile(err) {
 		return fmt.Errorf("ceph: move cache volume %s to the trash: %w", handle, err)
 	}
@@ -1783,6 +1787,20 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 		failures  []error
 	)
 
+	// WHOSE EACH ENTRY IS (#1518): a registry that cannot be told holds the whole pass, so no
+	// entry of another deployment's is taken for nobody's.
+	records, notes, err := c.discardsForPurge(ctx)
+	if err != nil {
+		return 0, []error{err}
+	}
+
+	failures = append(failures, notes...)
+
+	listed := map[string]bool{}
+	for _, image := range images {
+		listed[image.ID] = true
+	}
+
 	// HELD ENTRIES ARE ASKED ABOUT AGAIN ONLY WHEN DUE, and an entry the trash no
 	// longer lists is forgotten.
 	c.trashHeldMu.Lock()
@@ -1810,6 +1828,18 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 			strings.HasPrefix(image.ID, "-") || strings.TrimSpace(image.ID) != image.ID {
 			failures = append(failures, fmt.Errorf("ceph: the trash holds %s under an unusable "+
 				"identity %q", image.Name, image.ID))
+
+			continue
+		}
+
+		// ANOTHER DEPLOYMENT'S DISCARD, BY ITS RECORD (#1518): never deleted, and its checkout
+		// never let go of here, said once.
+		if !c.purgesEntry(records, image.ID) {
+			if c.discardReportedOnce("foreign:" + image.ID) {
+				failures = append(failures, fmt.Errorf("ceph: the trash entry %s (%s) is %s's discard, not this "+
+					"deployment's, so it is left to that deployment's purge", image.Name, bounded(image.ID),
+					bounded(records[image.ID])))
+			}
 
 			continue
 		}
@@ -1974,6 +2004,12 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	gone, unproved := c.goneFromTrash(ctx, vanished, absent)
 	purged += gone
 	failures = append(failures, unproved...)
+
+	// THE REGISTRY BOUNDED (#1518): a record whose image is proved gone from the pool and the
+	// trash goes, an entry this pass deleted on the next pass, which no longer lists it.
+	if ctx.Err() == nil {
+		failures = append(failures, c.sweepDiscardRecords(ctx, records, listed)...)
+	}
 
 	if err := ctx.Err(); err != nil {
 		failures = append(failures, err)
@@ -2212,6 +2248,10 @@ func (c *Client) retireCacheImage(ctx context.Context, handle string) error {
 	if !c.isCacheVolume(handle) {
 		return fmt.Errorf("ceph: refusing to retire %s: only a writable cache volume billet "+
 			"named is retired", bounded(handle))
+	}
+
+	if err := c.recordDiscard(ctx, handle, c.discardOwner()); err != nil {
+		return err
 	}
 
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("trash", "mv", handle)...); err != nil {

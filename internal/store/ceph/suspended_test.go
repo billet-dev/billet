@@ -182,6 +182,11 @@ func (f *suspendFake) run(_ context.Context, _ string, args []string) ([]byte, e
 	defer f.mu.Unlock()
 
 	f.calls = append(f.calls, args)
+
+	if out, ok := registryCall(args); ok {
+		return out, nil
+	}
+
 	words, flags := fakeArgs(args)
 	verb := strings.Join(words[:min(2, len(words))], " ")
 

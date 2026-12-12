@@ -91,9 +91,18 @@ func (f *goldenFake) run(ctx context.Context, bin string, args []string) ([]byte
 	f.calls = append(f.calls, args)
 	f.bins = append(f.bins, bin)
 
+	if out, ok := registryCall(args); ok {
+		return out, nil
+	}
+
 	words := dropFlags(args)
 	if answer, ok := f.answer[goldenVerb(words)]; ok {
 		return answer(words)
+	}
+
+	// AN IMAGE'S ID, which a discard's record reads (#1518), unless the test answers it.
+	if goldenVerb(words) == "info" && len(words) > 1 {
+		return fmt.Appendf(nil, `{"id":%q}`, fakeImageID(words[len(words)-1])), nil
 	}
 
 	return nil, nil
@@ -331,17 +340,21 @@ func TestAReclaimRemovesItsFilesThenTheGenerationsThenTrashesTheDisk(t *testing.
 		t.Fatalf("ReclaimGolden: %v", err)
 	}
 
+	// THE DISCARD RECORDED BEFORE THE MOVE (#1518): the disk's id read, then the record written.
 	want := []string{"image-meta list", "status", "image-meta set", "ls", "image-meta list", "rm", "image-meta list", "rm",
-		"snap ls", "snap rm", "snap rm", "trash mv"}
+		"snap ls", "snap rm", "snap rm", "info", "image-meta set", "trash mv"}
 	if got := f.dataVerbs(); !slices.Equal(got, want) {
 		t.Fatalf("the reclaim ran %v, want %v", got, want)
 	}
 
-	// THE NAME RETIRED ON THE SHARE-LOCK IMAGE, before the move a purge may finish by it.
-	if retired := f.wordsOf("image-meta set"); len(retired) != 1 ||
+	// THE NAME RETIRED ON THE SHARE-LOCK IMAGE, before the move a purge may finish by it; then the
+	// discard recorded for its deployment by the disk's id (#1518).
+	if retired := f.wordsOf("image-meta set"); len(retired) != 2 ||
 		!slices.Equal(retired[0][2:], []string{goldenPool + goldenShareLockName, "billet.reclaimed." + testBuilder,
-			"dep-1"}) {
-		t.Errorf("the reclaim retired %v, want the builder's name on the share-lock image", retired)
+			"dep-1"}) || retired[1][2] != goldenPool+discardsImage ||
+		retired[1][3] != discardKey("dep-1", fakeImageID(goldenPool+"golden-"+testBuilder)) {
+		t.Errorf("the reclaim retired %v, want the builder's name on the share-lock image, then its discard recorded",
+			retired)
 	}
 
 	// ALL OF IT UNDER THE SHARE LOCK, so no share puts back what it removes.
