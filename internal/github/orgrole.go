@@ -45,11 +45,11 @@ func (u *UserAuth) OrgRoleOf(ctx context.Context, t UserToken, org string) (OrgR
 	}
 
 	body, err := u.get(ctx, t, u.api+"/user/memberships/orgs/"+url.PathEscape(org))
-	var refused *APIError
-	switch {
-	case errors.As(err, &refused) && refused.Status == http.StatusNotFound:
-		return OrgNotMember, nil
-	case err != nil:
+	if err != nil {
+		if refused, ok := errors.AsType[*APIError](err); ok && refused.Status == http.StatusNotFound {
+			return OrgNotMember, nil
+		}
+
 		return OrgRoleUnknown, err
 	}
 
