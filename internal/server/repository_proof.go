@@ -1,8 +1,10 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,8 +113,10 @@ type repositoryProofWork struct {
 	run          repositoryProofRun
 	installation string
 	reader       RunIdentities
-	// from is the cursor its page may be read again from to reach it.
-	from alloc.RepositoryProofCursor
+	// from is the cursor its page may be read again from to reach it, and oldest the
+	// place on its page of the run's oldest job there.
+	from   alloc.RepositoryProofCursor
+	oldest int
 }
 
 // repositoryProofBacklogFirst is how often a pass reads the backlog before the newest
@@ -145,10 +149,9 @@ func (s *Server) proveRepositoriesOnce(ctx context.Context, targets map[string]T
 	// stream of new runs never keeps an installation's slot from one behind them, on a page of their own
 	// or on theirs.
 	if sweep.passes%repositoryProofBacklogFirst == 0 {
-		work = append([]repositoryProofWork{}, backlog.work...)
-		for i := len(fresh) - 1; i >= 0; i-- {
-			work = append(work, fresh[i])
-		}
+		oldestFirst := slices.Clone(fresh)
+		slices.SortStableFunc(oldestFirst, func(a, b repositoryProofWork) int { return cmp.Compare(b.oldest, a.oldest) })
+		work = append(slices.Clone(backlog.work), oldestFirst...)
 	}
 
 	budgets := installationBudgets(targets)
@@ -164,11 +167,8 @@ func (s *Server) proveRepositoriesOnce(ctx context.Context, targets map[string]T
 		if now.Before(sweep.paused[w.installation]) {
 			continue
 		}
-		if read[w.installation] == repositoryProofRunsPerInstallation {
-			waiting[w.run] = true
-
-			continue
-		}
+		// THE RESERVE FIRST: a run held for it holds no place, even after this pass's read
+		// brought its installation down to it.
 		if remaining, limit, reset, low := inReserve(budgets[w.installation], now); low {
 			if !sweep.reserved[w.installation] {
 				sweep.reserved[w.installation] = true
@@ -179,6 +179,11 @@ func (s *Server) proveRepositoriesOnce(ctx context.Context, targets map[string]T
 			continue
 		}
 		delete(sweep.reserved, w.installation)
+		if read[w.installation] == repositoryProofRunsPerInstallation {
+			waiting[w.run] = true
+
+			continue
+		}
 		read[w.installation]++
 		attempted[w.run] = true
 		if err := s.proveRun(ctx, w); err != nil {
@@ -276,18 +281,21 @@ func (s *Server) gatherRepositoryProofWork(ctx context.Context, targets map[stri
 			return nil, from, false, false
 		}
 		var work []repositoryProofWork
-		// EACH PAGE'S RUNS ONCE; a run on both pages is deduplicated as runs are read.
-		seen := map[repositoryProofRun]bool{}
+		// EACH PAGE'S RUNS ONCE, at its newest job, knowing its oldest; a run on both pages is read
+		// once, since its second sight finds its installation's slot spent.
+		seen := map[repositoryProofRun]int{}
 		before := from
 		for i := range jobs {
 			job := &jobs[i]
 			target, ok := targets[job.Tier]
 			reader, isReader := target.Provisioner.(RunIdentities)
 			run := repositoryProofRun{tier: job.Tier, repository: job.Repository, run: job.RunID}
-			if ok && isReader && !seen[run] && !now.Before(sweep.retries[run].after) {
-				seen[run] = true
+			if at, dup := seen[run]; dup {
+				work[at].oldest = i
+			} else if ok && isReader && !now.Before(sweep.retries[run].after) {
+				seen[run] = len(work)
 				work = append(work, repositoryProofWork{run: run, installation: installationOf(target),
-					reader: reader, from: before})
+					reader: reader, from: before, oldest: i})
 			}
 			before = job.Cursor
 		}

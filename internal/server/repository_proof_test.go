@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -23,10 +24,10 @@ type runRecordReader struct {
 	mu   sync.Mutex
 	runs []int64
 	// repository is the repository its records name, err what it answers instead, and
-	// failRun a run whose read fails.
+	// failRuns the runs whose reads fail.
 	repository string
 	err        error
-	failRun    int64
+	failRuns   []int64
 }
 
 func (r *runRecordReader) RunIdentity(_ context.Context, owner, repository string, runID int64) (RunIdentity, error) {
@@ -37,7 +38,7 @@ func (r *runRecordReader) RunIdentity(_ context.Context, owner, repository strin
 	if r.err != nil {
 		return RunIdentity{}, r.err
 	}
-	if runID == r.failRun {
+	if slices.Contains(r.failRuns, runID) {
 		return RunIdentity{}, errors.New("connection reset")
 	}
 	if owner+"/"+repository != "acme/api" {
@@ -264,7 +265,7 @@ func TestTheBacklogResumesAtItsRunNoSlotReached(t *testing.T) {
 	t.Parallel()
 
 	p, _, _ := startedInRuns(t, 601)
-	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api", failRun: 601}
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api", failRuns: []int64{601}}
 	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
 	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
 	sweep := newRepositoryProofSweep()
@@ -283,6 +284,14 @@ func TestTheBacklogResumesAtItsRunNoSlotReached(t *testing.T) {
 func startedInThreeRuns(t *testing.T) *runnerlessPool {
 	t.Helper()
 
+	return startedInRunsOf(t, 611, 612, 613)
+}
+
+// startedInRunsOf is a pool whose three runners started jobs of acme/api's runs, assigned in the order
+// named.
+func startedInRunsOf(t *testing.T, runs ...int64) *runnerlessPool {
+	t.Helper()
+
 	p := newRunnerlessPool(t, job11, job12, job13)
 	var started []dispatch.Job
 	for i, request := range []int64{11, 12, 13} {
@@ -290,25 +299,25 @@ func startedInThreeRuns(t *testing.T) *runnerlessPool {
 		if err != nil {
 			t.Fatalf("the runner launched for %d: %v", request, err)
 		}
-		started = append(started, dispatch.Job{RequestID: request, RunID: 600 + request, JobID: runner.LeaseID,
+		started = append(started, dispatch.Job{RequestID: request, RunID: runs[i], JobID: runner.LeaseID,
 			RunnerID: int64(40 + i), RunnerName: runner.RunnerName, Owner: "acme", Repository: "api"})
 	}
 	if err := p.l.handle(t.Context(), &Message{MessageID: 2, Started: started,
 		Statistics: &Statistics{TotalAssignedJobs: len(started)}}); err != nil {
-		t.Fatalf("start three jobs of three runs: %v", err)
+		t.Fatalf("start three jobs: %v", err)
 	}
 
 	return p
 }
 
-// THE BACKLOG RESUMES INSIDE ITSELF (#519): with a page a job, the newest run's read failing and backed
-// off, the backlog's first run is read and the next pass resumes below it, at the third run, rather than
-// starting the backlog over.
+// THE BACKLOG RESUMES INSIDE ITSELF (#519): with a page a job and the two newest runs' reads failing and
+// backed off, the backlog's first run is read and the next pass resumes below it, at the third run; a
+// backlog started over would find only runs backed off.
 func TestTheBacklogResumesInsideItself(t *testing.T) {
 	t.Parallel()
 
 	p := startedInThreeRuns(t)
-	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api", failRun: 613}
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api", failRuns: []int64{613, 612}}
 	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
 	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
 	sweep := newRepositoryProofSweep()
@@ -317,7 +326,7 @@ func TestTheBacklogResumesInsideItself(t *testing.T) {
 
 	// PASS ONE: 613, the newest, fails; the backlog's 612 waits for the slot it spent.
 	s.proveRepositoriesOnce(t.Context(), targets, sweep, now)
-	// PASS TWO: 613 is backed off, so the backlog's 612 is read, and the backlog moves below it.
+	// PASS TWO: 613 is backed off, so the backlog's 612 is read, fails, and the backlog moves below it.
 	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(repositoryProofEvery))
 	// PASS THREE: the newest page is still 613, backed off; the backlog resumes at 611, below 612.
 	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(2*repositoryProofEvery))
@@ -350,7 +359,7 @@ func TestARunReadOnTheNewestPageHoldsNoPlaceOnTheBacklog(t *testing.T) {
 	t.Parallel()
 
 	p := startedInThreeRuns(t)
-	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api", failRun: 612}
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api", failRuns: []int64{612}}
 	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
 	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
 	sweep := newRepositoryProofSweep()
@@ -430,5 +439,23 @@ func TestAPausedInstallationHoldsNoOthersBacklog(t *testing.T) {
 	}
 	if got := reader.asked(); len(got) != 1 || got[0] != 801 {
 		t.Errorf("the other installation was read for runs %v; want its run 801 while the first waits", got)
+	}
+}
+
+// THE FOURTH PASS ORDERS THE NEWEST PAGE BY EACH RUN'S OLDEST JOB (#519): run 701's jobs are the newest
+// and the oldest, so it is read before run 702, whose one job is between them.
+func TestTheFourthPassOrdersRunsByTheirOldestJob(t *testing.T) {
+	t.Parallel()
+
+	p := startedInRunsOf(t, 701, 702, 701)
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api"}
+	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+	sweep := newRepositoryProofSweep()
+	sweep.passes = repositoryProofBacklogFirst - 1
+
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, time.Now())
+	if got := reader.asked(); len(got) != 1 || got[0] != 701 {
+		t.Errorf("the fourth pass read runs %v; want run 701, whose job is the oldest", got)
 	}
 }

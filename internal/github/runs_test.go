@@ -180,7 +180,11 @@ func TestARunsIdentityIsItsRepositorysIDs(t *testing.T) {
 
 	key, _ := testKeyPKCS1(t)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /app/installations/22/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+	// THE MINT IS REDIRECTED AND FOLLOWS IT, as every read's does; only the identity's own request does not.
+	mux.HandleFunc("POST /app/installations/22/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/app/installations/22/minted", http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("POST /app/installations/22/minted", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"installation-secret","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 	})

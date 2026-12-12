@@ -27,5 +27,5 @@ CREATE INDEX job_history_repository_run ON job_history (repository_id, github_ru
 -- +billet:end
 
 -- +billet:statement
-CREATE INDEX job_history_repository_unproved ON job_history (queued_at, lease_id) WHERE repository_run_id <> (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL AND finished_at IS NULL AND result = '' THEN run_id ELSE 0 END) AND (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL AND finished_at IS NULL AND result = '' THEN run_id ELSE 0 END) > 0 AND COALESCE(repo, '') <> '';
+CREATE INDEX job_history_repository_unproved ON job_history (queued_at, lease_id) WHERE repository_run_id <> github_run_id AND github_run_id > 0 AND COALESCE(repo, '') <> '';
 -- +billet:end
