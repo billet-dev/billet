@@ -780,6 +780,16 @@ func (j *edgeJobs) EarliestStart(ctx context.Context) (time.Time, bool, error) {
 	return j.a.EarliestJobStart(ctx)
 }
 
+// Admission is what one job's history is admitted by now.
+func (j *edgeJobs) Admission(ctx context.Context, lease string) (alloc.JobRepository, error) {
+	rec, err := j.a.Job(ctx, lease)
+	if err != nil {
+		return alloc.JobRepository{}, err
+	}
+
+	return rec.Repository(), nil
+}
+
 // Record is one job's record as a reader who is not an operator is shown it:
 // admitted on its repository before the rest is read, and strict, so a part the
 // ledger could not read refuses the request rather than being worded into it.

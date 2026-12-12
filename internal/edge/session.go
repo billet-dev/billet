@@ -1773,12 +1773,10 @@ func (s *Server) ReissueIssuer(route string) {
 	defer s.mu.Unlock()
 
 	for id, l := range s.live {
-		p := l.grant.Principal
-		if p.Kind != webauth.KindOIDC || p.Issuer != issuer.Verifier.Name() {
-			continue
-		}
 		l.mu.Lock()
-		s.rescopeIssuerLocked(id, l, issuer)
+		if p := l.grant.Principal; p.Kind == webauth.KindOIDC && p.Issuer == issuer.Verifier.Name() {
+			s.rescopeIssuerLocked(id, l, issuer)
+		}
 		l.mu.Unlock()
 	}
 }

@@ -572,6 +572,11 @@ func (a *API) job(w http.ResponseWriter, r *http.Request, g *webauth.Grant, leas
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
 
 		return
+	case err != nil && afterRead(r.Context(), g, a.now()) == refuseGrantEnded:
+		// A READ ITS GRANT'S END CANCELLED is of a job that no longer exists to the caller.
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+
+		return
 	case err != nil:
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the job could not be read; try again")
 
@@ -590,7 +595,7 @@ func (a *API) job(w http.ResponseWriter, r *http.Request, g *webauth.Grant, leas
 	}
 	// AUTHORISED ONCE MORE, ENCODED AND BEFORE A BYTE IS WRITTEN: a grant narrowed or ended while the
 	// record was read releases none of it.
-	if !a.mayStillAnswerJob(w, r, g, rec.Admission) {
+	if !a.mayStillAnswerJob(w, r, g, lease, rec.Admission) {
 		return
 	}
 

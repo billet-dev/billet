@@ -50,6 +50,8 @@ type fakeRecords struct {
 	// was proved in, where unset; permissionOf is every repository id a permission was read of.
 	named        int64
 	permissionOf []int64
+	// owners is the account each login names now, where a test sets it.
+	owners map[string]int64
 }
 
 func (f *fakeRecords) read(what string) {
@@ -101,7 +103,17 @@ func (f *fakeRecords) RepositoryIdentity(_ context.Context, owner, repository st
 	return billetgithub.VisibleRepository{FullName: owner + "/" + repository, ID: id, OwnerID: 10}, nil
 }
 
-func (f *fakeRecords) OwnerIdentity(context.Context, string) (int64, error) { return 10, nil }
+// OwnerIdentity is the account a login names now: owners, where set, else 9, mona's.
+func (f *fakeRecords) OwnerIdentity(_ context.Context, login string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if id, ok := f.owners[login]; ok {
+		return id, nil
+	}
+
+	return 9, nil
+}
 
 func (f *fakeRecords) RepositoryPermissionByID(_ context.Context, repositoryID int64, login string, _ int64,
 ) (string, error) {
@@ -878,5 +890,17 @@ func TestAPermissionIsAskedOnlyOfTheRepositoryTheJobRanIn(t *testing.T) {
 	_, err := attach(t.Context(), unproved, u.lease)
 	if err == nil || errors.Is(err, sshattach.ErrRefused) {
 		t.Errorf("a job never proved = %v; want could-not-tell, not a refusal and never an admission", err)
+	}
+}
+
+// A LOGIN'S KEYS ADMIT ONLY THE ACCOUNT THAT TRIGGERED THE JOB (#519): a login now naming another account,
+// its keys that account's, admits nobody.
+func TestALoginsKeysAdmitOnlyTheAccountThatTriggeredTheJob(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	c.records.owners = map[string]int64{"mona": 99}
+	if _, err := c.authority().Admit(t.Context(), c.lease); !errors.Is(err, sshattach.ErrRefused) {
+		t.Errorf("a login now naming another account = %v; want a refusal", err)
 	}
 }

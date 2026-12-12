@@ -90,6 +90,9 @@ type fakeJobs struct {
 	scopedExtra []alloc.JobFact
 	// readScopes is every scope the scoped reads were asked for, whole.
 	readScopes []alloc.ReadScope
+	// admissionNow is what a lease's job is admitted by once it was read, where a test sets it:
+	// its row as it is now.
+	admissionNow map[string]alloc.JobRepository
 	// seriesAdmission is what a lease's series is admitted by, where a test sets it, else
 	// provedJob of its seriesRepo.
 	seriesAdmission map[string]alloc.JobRepository
@@ -369,15 +372,15 @@ func (f *fakeJobs) Record(_ context.Context, lease string, admit func(alloc.JobR
 ) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.onRecordRead != nil {
+		f.onRecordRead()
+	}
 	r, ok := f.records[lease]
 	switch {
 	case f.err != nil:
 		return jobrecord.Record{}, f.err
 	case !ok:
 		return jobrecord.Record{}, alloc.ErrLeaseNotFound
-	}
-	if f.onRecordRead != nil {
-		f.onRecordRead()
 	}
 	// THE FAKE'S RECORDS ARE PROVED BY idsOf THEIR NAME, unless a test set what one is admitted by.
 	if r.Admission == (alloc.JobRepository{}) {
@@ -398,6 +401,28 @@ func (f *fakeJobs) seriesAdmissionOf(lease, repo string) alloc.JobRepository {
 	}
 
 	return provedJob(repo)
+}
+
+// Admission is what a lease's job is admitted by now: its record's, else its series'.
+func (f *fakeJobs) Admission(_ context.Context, lease string) (alloc.JobRepository, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if a, ok := f.admissionNow[lease]; ok {
+		return a, nil
+	}
+	if r, ok := f.records[lease]; ok {
+		if r.Admission == (alloc.JobRepository{}) {
+			return provedJob(r.Repository), nil
+		}
+
+		return r.Admission, nil
+	}
+	if repo, ok := f.seriesRepo[lease]; ok {
+		return f.seriesAdmissionOf(lease, repo), nil
+	}
+
+	return alloc.JobRepository{}, alloc.ErrLeaseNotFound
 }
 
 func (f *fakeJobs) reads() int {

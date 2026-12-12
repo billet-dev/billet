@@ -75,9 +75,20 @@ func (a *API) readScopeOf(g *webauth.Grant) alloc.ReadScope {
 // mayStillAnswerJob says a request may still be answered with a job's history once it is encoded, or
 // answers it: 404 where the grant ended or no longer admits the job (#519), its authority lost and the
 // job then one that does not exist to it, and 503 where the request alone ran out of time.
-func (a *API) mayStillAnswerJob(w http.ResponseWriter, r *http.Request, g *webauth.Grant,
+func (a *API) mayStillAnswerJob(w http.ResponseWriter, r *http.Request, g *webauth.Grant, lease string,
 	admission alloc.JobRepository,
 ) bool {
+	// A JOB ADMITTED BY ITS NAME ALONE IS ADMITTED BY ITS ROW AS IT IS NOW: its repository may have been
+	// proved since, to one the reader does not see.
+	if admission.IDs == (alloc.RepositoryIDs{}) {
+		now, err := a.jobs.Admission(r.Context(), lease)
+		if err != nil {
+			WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the job could not be read; try again")
+
+			return false
+		}
+		admission = now
+	}
 	refusal := afterRead(r.Context(), g, a.now())
 	switch {
 	case refusal == refuseGrantEnded || !a.admitJobs(g)(admission):

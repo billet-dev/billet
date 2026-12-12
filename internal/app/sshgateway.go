@@ -72,6 +72,7 @@ type gatewayLedger interface {
 type attachRecords interface {
 	billetgithub.AttachRecords
 	billetgithub.PermissionsByID
+	billetgithub.NameIdentities
 	server.RESTHeadroom
 }
 
@@ -311,9 +312,28 @@ func (g *gatewayAuthority) Admit(ctx context.Context, leaseID string) (sshattach
 
 	login := attempt.actor.Login
 
-	keys, err := keptRead(ctx, g, g.keysOf, "keys/"+login, maxAdmissions, keepFor(admissionFor, couldNotTellFor),
+	// THE LOGIN STILL THE TRIGGERING ACCOUNT'S once its keys are read (#519): keys are listed by
+	// login, which GitHub gives another account once it is renamed, and a key of whoever holds the
+	// login now admits nobody.
+	still := func(ctx context.Context) error {
+		id, err := attempt.records.OwnerIdentity(ctx, login)
+		switch {
+		case err != nil:
+			return fmt.Errorf("read which account %s names: %w", login, err)
+		case id != attempt.actor.ID:
+			return refused("the login %s now names another account than the one that triggered this job", login)
+		}
+
+		return nil
+	}
+
+	keys, err := keptRead(ctx, g, g.keysOf, "keys/"+login+"/"+strconv.FormatInt(attempt.actor.ID, 10), maxAdmissions,
+		keepFor(admissionFor, couldNotTellFor),
 		func(ctx context.Context) ([]string, error) {
 			keys, err := g.keys.Keys(ctx, login)
+			if err == nil {
+				err = still(ctx)
+			}
 
 			switch {
 			case errors.Is(err, billetgithub.ErrNoSuchUser):

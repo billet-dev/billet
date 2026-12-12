@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -422,5 +423,45 @@ func TestARunsPageAskedByOneRepositorysIDIsNotAnothersRun(t *testing.T) {
 	if code, body := get(t, newAPI(t, jobs), g, "/api/v1/runs/{run}", "/api/v1/runs/42?repository=acme/api"); code !=
 		http.StatusNotFound {
 		t.Errorf("another repository's run under the asked name = %d %s; want 404", code, body)
+	}
+}
+
+// A JOB ADMITTED BY ITS NAME IS ADMITTED BY ITS ROW AS IT IS ONCE ENCODED (#519): a fleet viewer reads a
+// job not proved, and once its record is read the ledger proves it another repository's, which the
+// viewer's grant does not hold, so nothing of it is released.
+func TestAJobAdmittedByNameIsAdmittedByItsRowOnceEncoded(t *testing.T) {
+	t.Parallel()
+
+	rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: lease(601), Tier: "small", Repo: "acme/api"}})
+	rec.Admission = unproved("acme/api")
+	// PROVED, ONCE IT WAS READ, TO A REPOSITORY THAT ONCE HELD THE NAME.
+	jobs := &fakeJobs{records: map[string]jobrecord.Record{lease(601): rec},
+		admissionNow: map[string]alloc.JobRepository{lease(601): {Name: "acme/api",
+			IDs: alloc.RepositoryIDs{RepositoryID: 111, OwnerID: 10}}}}
+	a, err := api.New(jobs, nil, nil, nil, func() time.Time { return now },
+		api.WithFleet(&fakeFleet{}, func(id int64) bool { return id == 77 }, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get(t, a, laterHolder(t, true), "/api/v1/jobs/{lease}", "/api/v1/jobs/"+lease(601)); code !=
+		http.StatusNotFound {
+		t.Errorf("a job proved another repository's while it was read = %d %s; want 404", code, body)
+	}
+}
+
+// A READ A REVOCATION CANCELLED IS OF A JOB THAT NO LONGER EXISTS TO ITS READER (#519): 404, never
+// could-not-tell; a read that failed with the grant still holding is 503.
+func TestAReadARevocationCancelledIsAJobThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+
+	ended := grantFor(t, "acme/api")
+	jobs := &fakeJobs{err: errors.New("context canceled"), onRecordRead: ended.End}
+	if code, _ := get(t, newAPI(t, jobs), ended, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+lease(602)); code !=
+		http.StatusNotFound {
+		t.Errorf("a read its grant's end cancelled = %d; want 404", code)
+	}
+	if code, _ := get(t, newAPI(t, &fakeJobs{err: errors.New("disk on fire")}), grantFor(t, "acme/api"),
+		"/api/v1/jobs/{lease}", "/api/v1/jobs/"+lease(602)); code != http.StatusServiceUnavailable {
+		t.Errorf("a read that failed with the grant holding = %d; want 503", code)
 	}
 }

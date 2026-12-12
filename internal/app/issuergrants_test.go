@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,39 +91,6 @@ func TestAnIssuersGrantIsResolvedThroughTheTargetServingEachName(t *testing.T) {
 	}
 }
 
-// A RESOLUTION'S GENERATION MOVES WHEN WHAT IT RESOLVED TO DOES, AND A STALE ONE IS BELIEVED NO LONGER
-// (#519): the same answer again keeps the generation, another moves it, and past its freshness the
-// grant is its names alone under a generation of its own.
-func TestAnIssuersResolutionIsBelievedWhileFresh(t *testing.T) {
-	t.Parallel()
-
-	g := newIssuerGrants(nil, slog.New(slog.DiscardHandler))
-	now := time.Now()
-	g.now = func() time.Time { return now }
-	names := webauth.NewScope(nil, []string{"acme/api"})
-	first := webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/api", ID: 501, OwnerID: 10}})
-
-	g.publish("corp", first)
-	_, gen := g.Of("corp", names)
-	g.publish("corp", first)
-	if _, again := g.Of("corp", names); again != gen {
-		t.Errorf("the same resolution again moved the generation %d to %d", gen, again)
-	}
-	g.publish("corp", webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/api", ID: 777, OwnerID: 10}}))
-	got, moved := g.Of("corp", names)
-	if moved == gen || !got.SeesIDs(777, 10) || got.SeesIDs(501, 10) {
-		t.Errorf("another resolution = %v, generation %d after %d; want the new id under a new generation",
-			got.RepositoryIDs(), moved, gen)
-	}
-
-	now = now.Add(issuerGrantsFresh + time.Second)
-	stale, staleGen := g.Of("corp", names)
-	if stale.SeesIDs(777, 10) || staleGen == moved {
-		t.Errorf("a stale resolution = %v, generation %d; want the names alone under a generation of its own",
-			stale.RepositoryIDs(), staleGen)
-	}
-}
-
 // A REPOSITORY IS RESOLVED THROUGH ITS OWN TARGET'S INSTALLATION FIRST (#519): a target of that
 // repository alone before one of its owner whole, whose installation may not hold it.
 func TestARepositoryIsResolvedThroughItsOwnTargetFirst(t *testing.T) {
@@ -139,20 +107,6 @@ func TestARepositoryIsResolvedThroughItsOwnTargetFirst(t *testing.T) {
 	got := g.resolve(t.Context(), "corp", webauth.NewScope(nil, []string{"acme/private"}))
 	if !got.SeesIDs(222, 10) || got.SeesIDs(111, 10) {
 		t.Errorf("acme/private resolved to %v; want its own target's answer", got.RepositoryIDs())
-	}
-}
-
-// TWO NAMES SWAPPING THEIR IDS IS ANOTHER RESOLUTION (#519): the sets of names and ids are the same, and
-// what each name names is not.
-func TestTwoNamesSwappingTheirIDsIsAnotherResolution(t *testing.T) {
-	t.Parallel()
-
-	g := newIssuerGrants(nil, slog.New(slog.DiscardHandler))
-	g.publish("corp", webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/old", ID: 501, OwnerID: 10},
-		{Name: "acme/new", ID: 502, OwnerID: 10}}))
-	if !g.publish("corp", webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/old", ID: 502, OwnerID: 10},
-		{Name: "acme/new", ID: 501, OwnerID: 10}})) {
-		t.Error("two names swapping their ids kept the generation")
 	}
 }
 
@@ -179,7 +133,128 @@ func TestAResolutionThatMovesIsToldToTheEdge(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("a resolution that moved was never told")
 	}
-	if s, _ := g.Of("corp", webauth.Scope{}); !s.SeesIDs(501, 10) {
+	if s, _ := g.Of("corp", webauth.NewScope(nil, []string{"acme/api"})); !s.SeesIDs(501, 10) {
 		t.Error("the published resolution is not what Of answers")
+	}
+}
+
+// EACH NAME'S ANSWER IS BELIEVED FOR ITS FRESHNESS FROM WHEN GITHUB GAVE IT (#519): the same answer again
+// keeps the generation, another moves it, a lookup that fails keeps the last answer until it is stale,
+// and a stale answer leaves the name without an id under a generation of its own.
+func TestEachNamesAnswerIsBelievedWhileFresh(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	now := time.Now()
+	g.now = func() time.Time { return now }
+	grant := webauth.NewScope(nil, []string{"acme/api"})
+
+	g.resolve(t.Context(), "corp", grant)
+	first, gen := g.Of("corp", grant)
+	g.resolve(t.Context(), "corp", grant)
+	if _, again := g.Of("corp", grant); again != gen || !first.SeesIDs(501, 10) {
+		t.Errorf("the same answer again = generation %d after %d", again, gen)
+	}
+
+	acme.repos["acme/api"] = billetgithub.VisibleRepository{FullName: "acme/api", ID: 777, OwnerID: 10}
+	g.resolve(t.Context(), "corp", grant)
+	moved, movedGen := g.Of("corp", grant)
+	if movedGen == gen || !moved.SeesIDs(777, 10) || moved.SeesIDs(501, 10) {
+		t.Errorf("another answer = %v under generation %d after %d; want the new id under a new one",
+			moved.RepositoryIDs(), movedGen, gen)
+	}
+
+	// A LOOKUP THAT FAILS KEEPS THE LAST ANSWER, believed from when GitHub gave it.
+	delete(acme.repos, "acme/api")
+	now = now.Add(issuerGrantsFresh - time.Minute)
+	g.resolve(t.Context(), "corp", grant)
+	if kept, _ := g.Of("corp", grant); !kept.SeesIDs(777, 10) {
+		t.Error("a lookup that failed dropped an answer still fresh")
+	}
+	now = now.Add(2 * time.Minute)
+	g.resolve(t.Context(), "corp", grant)
+	stale, staleGen := g.Of("corp", grant)
+	if stale.SeesIDs(777, 10) || staleGen == movedGen {
+		t.Errorf("a stale answer = %v under generation %d; want no id under a generation of its own",
+			stale.RepositoryIDs(), staleGen)
+	}
+}
+
+// TWO NAMES SWAPPING THEIR IDS IS ANOTHER RESOLUTION (#519): the sets of names and ids are the same, and
+// what each name names is not.
+func TestTwoNamesSwappingTheirIDsIsAnotherResolution(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/old": {FullName: "acme/old", ID: 501, OwnerID: 10}, "acme/new": {FullName: "acme/new", ID: 502, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	grant := webauth.NewScope(nil, []string{"acme/old", "acme/new"})
+	g.resolve(t.Context(), "corp", grant)
+	_, before := g.Of("corp", grant)
+
+	acme.repos["acme/old"] = billetgithub.VisibleRepository{FullName: "acme/old", ID: 502, OwnerID: 10}
+	acme.repos["acme/new"] = billetgithub.VisibleRepository{FullName: "acme/new", ID: 501, OwnerID: 10}
+	g.resolve(t.Context(), "corp", grant)
+	if _, after := g.Of("corp", grant); after == before {
+		t.Error("two names swapping their ids kept the generation")
+	}
+}
+
+// AN ANSWER GONE STALE IS TOLD TO THE EDGE WITHOUT A LOOKUP (#519): tell sees the grant in effect change
+// when its last answer expires, and tells the route once.
+func TestAnAnswerGoneStaleIsToldToTheEdge(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	now := time.Now()
+	g.now = func() time.Time { return now }
+	var told []string
+	g.notify = func(route string) { told = append(told, route) }
+	grants := map[string]webauth.Scope{"corp": webauth.NewScope(nil, []string{"acme/api"})}
+
+	g.resolve(t.Context(), "corp", grants["corp"])
+	g.tell(grants)
+	g.tell(grants)
+	now = now.Add(issuerGrantsFresh + time.Second)
+	g.tell(grants)
+	if len(told) != 2 {
+		t.Errorf("told %v; want the first resolution and its expiry, once each", told)
+	}
+}
+
+// THE WATCHER TELLS AN EXPIRY WITHOUT A LOOKUP (#519): once the grant's answer goes stale, run tells the
+// edge before its next lookup is due.
+func TestTheWatcherTellsAnExpiryWithoutALookup(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	var mu sync.Mutex
+	now := time.Now()
+	g.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	g.watchEvery = 10 * time.Millisecond
+	told := make(chan string, 4)
+	g.notify = func(route string) { told <- route }
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go g.run(ctx, map[string]webauth.Scope{"corp": webauth.NewScope(nil, []string{"acme/api"})})
+	<-told
+	mu.Lock()
+	now = now.Add(issuerGrantsFresh + time.Second)
+	mu.Unlock()
+	select {
+	case <-told:
+	case <-time.After(10 * time.Second):
+		t.Fatal("an answer gone stale was never told without a lookup")
 	}
 }

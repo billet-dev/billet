@@ -88,6 +88,10 @@ func (a *API) jobUsage(w http.ResponseWriter, r *http.Request, g *webauth.Grant,
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
 
 		return
+	case err != nil && afterRead(r.Context(), g, a.now()) == refuseGrantEnded:
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+
+		return
 	case err != nil:
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the job's usage could not be read; try again")
 
@@ -101,7 +105,7 @@ func (a *API) jobUsage(w http.ResponseWriter, r *http.Request, g *webauth.Grant,
 
 		return
 	}
-	if !a.mayStillAnswerJob(w, r, g, s.Admission) {
+	if !a.mayStillAnswerJob(w, r, g, lease, s.Admission) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

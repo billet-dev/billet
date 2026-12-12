@@ -46,6 +46,9 @@ type Jobs interface {
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
 	Record(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Record, error)
+	// Admission is what one job's history is admitted by now (#519), alloc.ErrLeaseNotFound for a
+	// lease never assigned a job.
+	Admission(ctx context.Context, lease string) (alloc.JobRepository, error)
 	// Facts is every job that started in [from, until), every repository's, newest start
 	// first, and whether the window held more than one read takes (alloc.JobFacts). It reads
 	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
