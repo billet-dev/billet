@@ -90,9 +90,9 @@ func TestASearchIsOfTheCallersJobsAlone(t *testing.T) {
 	}
 
 	s = mustSearch(t, a, searchPath+"?q=error&repository=acme/secret")
-	if specs := logs.searched(); len(specs[1].Leases) != 0 || s.Matches != 0 || len(s.Lines) != 0 {
-		t.Errorf("asked for acme/secret by name: the reader was asked for %v and answered %+v; want nothing",
-			specs[1].Leases, s)
+	if specs := logs.searched(); len(specs) != 1 || s.Matches != 0 || len(s.Lines) != 0 || s.Partial {
+		t.Errorf("asked for acme/secret by name: the reader was asked %d times and answered %+v; want it not "+
+			"asked again and nothing, whole", len(specs), s)
 	}
 }
 
@@ -102,7 +102,7 @@ func TestASearchIsOfTheCallersJobsAlone(t *testing.T) {
 func TestASearchPassesWhatWasAskedAndSaysItsBounds(t *testing.T) {
 	t.Parallel()
 
-	jobs := &fakeJobs{partial: true, facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}}
+	jobs := &fakeJobs{partial: true, scopedPartial: true, facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}}
 	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, searchCut: true,
 		indexed: []api.FoundLine{found(lease(1), 3), found(lease(1), 2), found(lease(1), 1)},
 		textOf:  map[string]map[int64]string{lease(1): {1: "a", 2: "b", 3: "c"}}}
@@ -133,9 +133,15 @@ func TestASearchPassesWhatWasAskedAndSaysItsBounds(t *testing.T) {
 		t.Errorf("the reader's cut answered whole")
 	}
 	logs.searchCut = false
-	s = mustSearch(t, searchAPI(t, &fakeJobs{partial: true, facts: jobs.facts}, logs), searchPath+"?q=error")
+	s = mustSearch(t, searchAPI(t, &fakeJobs{partial: true, scopedPartial: true, facts: jobs.facts}, logs), searchPath+"?q=error")
 	if !s.Partial {
-		t.Errorf("a window holding more jobs than one read takes answered whole")
+		t.Errorf("a window holding more of the reader's jobs than one read takes answered whole")
+	}
+	// A WINDOW CUT BY OTHERS' JOBS ALONE IS NOT THE READER'S PARTIAL: their own jobs are read again
+	// and were whole.
+	s = mustSearch(t, searchAPI(t, &fakeJobs{partial: true, facts: jobs.facts}, logs), searchPath+"?q=error")
+	if s.Partial {
+		t.Errorf("a window cut by others' jobs alone answered the reader partial")
 	}
 
 	many := make([]api.FoundLine, api.LogSearchMaxMatches)
@@ -404,4 +410,22 @@ func gotSearch(t *testing.T, a *api.API, target string) (int, []byte) {
 	t.Helper()
 
 	return get(t, a, grantFor(t, "acme/api"), searchPath, target)
+}
+
+// A SEARCH WITH NO JOB THE CALLER MAY SEE IS EMPTY AND WHOLE, and the index is not asked: whether
+// it is partial is never the index's word about other jobs' days.
+func TestASearchWithNoJobTheCallerMaySeeIsEmptyAndWhole(t *testing.T) {
+	t.Parallel()
+
+	jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "globex/secret", "small", time.Second, time.Minute)}}
+	logs := &fakeLogs{repo: map[string]string{lease(1): "globex/secret"}, searchCut: true}
+	a := searchAPI(t, jobs, logs)
+
+	s := mustSearch(t, a, searchPath+"?q=error")
+	if s.Partial || s.Matches != 0 || len(s.Lines) != 0 {
+		t.Errorf("answered %+v; want empty and whole", s)
+	}
+	if n := len(logs.searched()); n != 0 {
+		t.Errorf("the index was searched %d times for a caller who may see no job", n)
+	}
 }

@@ -68,7 +68,7 @@ export function CachesView({ caches }: { caches: JobCaches }) {
   if (caches.jobs === 0) {
     return (
       <Text style={styles.muted}>
-        {caches.partial ? "No job you may see is in the part of this window read; the window held more jobs than one read takes, so its oldest were left out." : "No job you may see started in this window."}
+        {caches.partial ? "No job you may see is in the part of this window read; the jobs you may see in it are more than one read takes, so their oldest were left out." : "No job you may see started in this window."}
       </Text>
     );
   }
@@ -76,7 +76,7 @@ export function CachesView({ caches }: { caches: JobCaches }) {
   return (
     <View style={styles.body}>
       <Text style={styles.muted}>
-        {`${grouped(caches.jobs)} jobs${caches.partial ? " · the window held more jobs than one read takes, so its oldest are left out" : ""}`}
+        {`${grouped(caches.jobs)} jobs${caches.partial ? " · the jobs you may see in it are more than one read takes, so their oldest are left out" : ""}`}
       </Text>
       <View style={styles.cards}>
         {kinds.map((c) => (

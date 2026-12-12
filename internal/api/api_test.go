@@ -71,6 +71,15 @@ type fakeJobs struct {
 	seriesRepo map[string]string
 	seriesErr  error
 	seriesRead int
+	// scopedPartial and scopedCountsPartial are what the scoped reads say of the caller's own
+	// jobs, scopedErr the scoped facts' failure, and scopesAsked every scope they were asked for.
+	scopedPartial       bool
+	scopedCountsPartial bool
+	scopedErr           error
+	scopesAsked         [][]string
+	// scopedExtra are jobs the scoped read finds that the shared read left out: the caller's
+	// older jobs a cut dropped.
+	scopedExtra []alloc.JobFact
 }
 
 func (f *fakeJobs) Series(_ context.Context, lease string, admit func(string) bool) (jobrecord.Series, error) {
@@ -141,6 +150,65 @@ func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 	}
 
 	return slices.Clone(f.facts), f.partial, nil
+}
+
+// inScope says repo is one of owners' or one of repos, without case, as the scoped reads ask.
+func inScope(repo string, owners, repos []string) bool {
+	owner, _, _ := strings.Cut(repo, "/")
+	for _, o := range owners {
+		if strings.EqualFold(o, owner) {
+			return true
+		}
+	}
+	for _, r := range repos {
+		if strings.EqualFold(r, repo) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// ScopedFacts answers the jobs of the window Facts would answer that are in the scope asked,
+// with scopedPartial, and records the scope.
+func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, owners, repos []string,
+) ([]alloc.JobFact, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.scopesAsked = append(f.scopesAsked, append(append([]string{}, owners...), repos...))
+	if f.scopedErr != nil {
+		return nil, false, f.scopedErr
+	}
+	facts := append(slices.Clone(f.facts), f.scopedExtra...)
+	if w, ok := f.windowsBy[until.UTC()]; ok {
+		facts = w.facts
+	}
+	var out []alloc.JobFact
+	for i := range facts {
+		if inScope(facts[i].Repo, owners, repos) {
+			out = append(out, facts[i])
+		}
+	}
+
+	return out, f.scopedPartial, nil
+}
+
+// ScopedCounts answers the counts in the scope asked, with scopedCountsPartial.
+func (f *fakeJobs) ScopedCounts(_ context.Context, from, until time.Time, owners, repos []string,
+) ([]alloc.JobStateCount, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.scopesAsked = append(f.scopesAsked, append(append([]string{}, owners...), repos...))
+	var out []alloc.JobStateCount
+	for _, c := range f.counts {
+		if inScope(c.Repo, owners, repos) {
+			out = append(out, c)
+		}
+	}
+
+	return out, f.scopedCountsPartial, nil
 }
 
 // fakeWindow is what Facts answers for one window, by its end, in place of facts, partial and

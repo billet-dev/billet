@@ -55,6 +55,12 @@ type Jobs interface {
 	// their state is worded from, and whether the window held more jobs than one count
 	// reads (alloc.CountJobStates). It reads nothing of ctx but its end, as Facts.
 	Counts(ctx context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error)
+	// ScopedFacts and ScopedCounts are Facts and Counts for the jobs of owners' every
+	// repository and of repos alone, each read to the same bound (alloc.ScopedJobFacts), so a
+	// person's figures and whether they are partial are their own jobs' when a shared read
+	// was cut.
+	ScopedFacts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobFact, bool, error)
+	ScopedCounts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobStateCount, bool, error)
 	// Series is one job's series (jobrecord.ReadSeries), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error

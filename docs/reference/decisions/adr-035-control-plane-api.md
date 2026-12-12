@@ -81,3 +81,8 @@ The list says where each job is (`state`: `waiting`, `running`, `finished` with 
 ## Amendment, 2026-12-11: the caches
 
 `GET /api/v1/jobs/caches` (#519) counts what each cache did for the jobs a person may see, from the statistics' shared read with each job's cache observations added to it, and scoped after it as the statistics are: a cache's outcomes are the node's own closed words, a job it said nothing of is not counted, and a share of warm restores is had only where there were restores. It is a person's, like the statistics, not the fleet's: what a cache did for a repository's jobs is as much that repository's as the jobs are. The fleet's viewers also see each host's last word about its cache store. Neither says how large a cache is: that is in the site's store, which only a site host reads.
+
+## Amendment, 2026-12-11: partial is the caller's own
+
+The statistics, the trends, the energy, the caches, the counts and a log search are counted from one shared read of a window, every repository's, bounded by rows; `partial` was that read's: a window that held more of the deployment's jobs than the bound said so to everyone, which told a person something of jobs they may not see, and could leave their own older jobs out for others' newer ones. Now a shared read that was cut is read again for the caller's scope alone, one owner's every repository or one repository at a time, each to the same bound, merged newest first and cut to it (`alloc.ScopedJobFacts`, `alloc.ScopedJobStateCounts`), and `partial`, and the window before's `partial` state, say only that the caller's own jobs passed it. A read that was whole is never read again, so the shared read stays one read a window for everyone while no window passes the bound.
+

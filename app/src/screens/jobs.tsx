@@ -294,7 +294,7 @@ function CountsStrip({ counts, byWorkflow }: { counts: Counts; byWorkflow: boole
       ))}
       {byWorkflow ? <Text style={styles.muted}>all workflows</Text> : null}
       <Hint about="the counts" align="end">
-        {`The jobs you may see that were assigned in the window, counted as of ${when(counts.until)} and shared by everyone for a minute.${counts.partial ? " The window held more jobs than one count reads, so each count is at least what it says." : ""}${byWorkflow ? " The counts are of every workflow; the list below is narrowed to one." : ""}`}
+        {`The jobs you may see that were assigned in the window, counted as of ${when(counts.until)} and shared by everyone for a minute.${counts.partial ? " The jobs you may see in the window are more than one count reads, so each count is at least what it says." : ""}${byWorkflow ? " The counts are of every workflow; the list below is narrowed to one." : ""}`}
       </Hint>
     </View>
   );

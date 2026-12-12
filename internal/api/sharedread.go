@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // windowRead is one read of a window, every repository's, never changed once read, since
@@ -164,4 +166,33 @@ func (s *sharedRead[T]) run(ctx context.Context, c *readCall[T], window string, 
 	}
 
 	c.read = windowRead[T]{value: value, partial: partial, since: since, until: until, readAt: readAt}
+}
+
+// ownRead is read as a caller may be told it: read itself while it holds the whole window, and
+// otherwise, the shared read having been cut by how many jobs every repository's window held,
+// the caller's own jobs read again to the same bound by fetch. Whether the answer is partial
+// is then whether their own jobs passed the bound, never whether another's did: another's job
+// is a job that does not exist (ADR-035).
+//
+// THE READ AGAIN TAKES ONE OF gate'S PLACES, the computing a shared read's callers share, so a
+// cut window read again by many people at once is a few reads at a time.
+func ownRead[T any](ctx context.Context, g *webauth.Grant, read windowRead[T], gate chan struct{},
+	fetch func(ctx context.Context, from, until time.Time, owners, repos []string) (T, bool, error),
+) (windowRead[T], error) {
+	if !read.partial {
+		return read, nil
+	}
+	select {
+	case gate <- struct{}{}:
+	case <-ctx.Done():
+		return windowRead[T]{}, ctx.Err()
+	}
+	defer func() { <-gate }()
+	scope := g.Scope()
+	value, partial, err := fetch(ctx, read.since, read.until, scope.Owners(), scope.Repositories())
+	if err != nil {
+		return windowRead[T]{}, err
+	}
+
+	return windowRead[T]{value: value, partial: partial, since: read.since, until: read.until, readAt: read.readAt}, nil
 }
