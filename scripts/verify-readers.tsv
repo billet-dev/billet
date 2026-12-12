@@ -155,3 +155,6 @@ deploy/billet-guest-disks.rules	internal/store/ebss3
 ansible_collections/billet_dev/billet/roles/	scripts
 ansible_collections/billet_dev/billet/playbooks/	scripts
 deploy/	scripts
+deploy/billet-gateway.service	internal/config
+deploy/billet-gateway.socket	internal/config
+deploy/gateway.yaml	internal/config
