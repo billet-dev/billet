@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -96,7 +97,7 @@ type RightsizeReport struct {
 // Since and Until in a report are not read: the API sets them.
 type Rightsizer interface {
 	Report(ctx context.Context, since, until time.Time) (RightsizeReport, error)
-	ScopedReport(ctx context.Context, since, until time.Time, owners, repos []string) (RightsizeReport, error)
+	ScopedReport(ctx context.Context, since, until time.Time, scope alloc.ReadScope) (RightsizeReport, error)
 }
 
 // ownReports keeps the callers' own reports for the shared span, by window and scope, so a
@@ -174,12 +175,15 @@ func (a *API) gatedRightsize(ctx context.Context, build func() (RightsizeReport,
 func (a *API) ownRightsize(ctx context.Context, g *webauth.Grant, window string, read windowRead[RightsizeReport],
 ) (windowRead[RightsizeReport], error) {
 	scope := g.Scope()
-	key := window + "\x00" + strings.Join(scope.Owners(), ",") + "\x00" + strings.Join(scope.Repositories(), ",")
+	// KEYED BY THE IDS AS WELL AS THE NAMES (#519): two grants naming one repository GitHub knows
+	// by two ids are two scopes.
+	key := window + "\x00" + strings.Join(scope.Owners(), ",") + "\x00" + strings.Join(scope.Repositories(), ",") +
+		"\x00" + fmt.Sprint(scope.OwnerIDs()) + "\x00" + fmt.Sprint(scope.RepositoryIDs())
 	if r, ok := a.ownRightsizes.get(key, a.now()); ok {
 		return r, nil
 	}
 	rep, err := a.gatedRightsize(ctx, func() (RightsizeReport, error) {
-		return a.rightsize.ScopedReport(ctx, read.since, read.until, scope.Owners(), scope.Repositories())
+		return a.rightsize.ScopedReport(ctx, read.since, read.until, readScopeOf(scope))
 	})
 	if err != nil {
 		return windowRead[RightsizeReport]{}, err

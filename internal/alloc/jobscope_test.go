@@ -52,7 +52,7 @@ func TestAScopedReadIsTheJobsOfItsScopeAlone(t *testing.T) {
 		"acme/", "acme/a/b")
 
 	facts, partial, err := a.ScopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
-		[]string{"ACME"}, []string{"globex/one", "acme/api"})
+		ReadScope{Owners: []string{"ACME"}, Repos: []string{"globex/one", "acme/api"}})
 	if err != nil {
 		t.Fatalf("ScopedJobFacts: %v", err)
 	}
@@ -60,13 +60,13 @@ func TestAScopedReadIsTheJobsOfItsScopeAlone(t *testing.T) {
 		t.Errorf("read %v (partial %t); want %v, newest first, each once", reposOf(facts), partial, want)
 	}
 
-	none, partial, err := a.ScopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour), nil, nil)
+	none, partial, err := a.ScopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour), ReadScope{})
 	if err != nil || partial || len(none) != 0 {
 		t.Errorf("an empty scope read %v, %t, %v; want nothing", reposOf(none), partial, err)
 	}
 
 	counts, partial, err := a.ScopedJobStateCounts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
-		nil, []string{"GLOBEX/ONE"})
+		ReadScope{Repos: []string{"GLOBEX/ONE"}})
 	if err != nil || partial || len(counts) != 1 || counts[0].Repo != "globex/one" || counts[0].Jobs != 1 {
 		t.Errorf("counts %+v, %t, %v; want globex/one's one job", counts, partial, err)
 	}
@@ -81,20 +81,20 @@ func TestAScopedReadIsPartialOnlyPastItsOwnBound(t *testing.T) {
 	scopedHistory(t, a, base, "acme/api", "acme/api", "acme/api", "globex/one", "globex/one", "globex/one")
 
 	facts, partial, err := a.scopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
-		[]string{"acme"}, nil, 3)
+		ReadScope{Owners: []string{"acme"}}, 3)
 	if err != nil || partial || len(facts) != 3 {
 		t.Errorf("acme's three jobs at a bound of three: %d, partial %t, %v; want three, whole", len(facts), partial, err)
 	}
 
 	facts, partial, err = a.scopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
-		[]string{"acme"}, nil, 2)
+		ReadScope{Owners: []string{"acme"}}, 2)
 	if err != nil || !partial || len(facts) != 2 || !facts[0].StartedAt.Equal(base.Add(2*time.Minute)) {
 		t.Errorf("acme's three jobs at a bound of two: %d, partial %t, %v; want the newest two, partial",
 			len(facts), partial, err)
 	}
 
 	facts, partial, err = a.scopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
-		[]string{"acme", "globex"}, nil, 4)
+		ReadScope{Owners: []string{"acme", "globex"}}, 4)
 	if err != nil || !partial || len(facts) != 4 {
 		t.Errorf("six jobs in scope at a bound of four: %d, partial %t, %v; want four, partial", len(facts), partial, err)
 	}
@@ -110,7 +110,7 @@ func TestAScopedReadHoldsOneBoundAcrossItsEntries(t *testing.T) {
 	scopedHistory(t, a, base, "acme/api", "globex/one", "acme/api", "globex/one")
 
 	facts, partial, err := a.scopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
-		nil, []string{"acme/api", "globex/one"}, 3)
+		ReadScope{Repos: []string{"acme/api", "globex/one"}}, 3)
 	var leases []string
 	for i := range facts {
 		leases = append(leases, facts[i].LeaseID)
@@ -122,12 +122,71 @@ func TestAScopedReadHoldsOneBoundAcrossItsEntries(t *testing.T) {
 	}
 
 	counts, partial, err := a.scopedJobStateCounts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
-		nil, []string{"acme/api", "globex/one"}, 3)
+		ReadScope{Repos: []string{"acme/api", "globex/one"}}, 3)
 	var total int64
 	for _, c := range counts {
 		total += c.Jobs
 	}
 	if err != nil || !partial || total != 3 || len(counts) != 2 {
 		t.Errorf("counts %+v, partial %t, %v; want three jobs in two groups, partial", counts, partial, err)
+	}
+}
+
+// A SCOPED READ BY GITHUB'S IDS FINDS A RENAMED REPOSITORY'S JOBS UNDER ITS OLD NAME (#519): a job
+// recorded as acme/old, proved to repository 501 of owner 10, is read for a scope naming acme/new by
+// that id, and for one holding owner 10 whole, once however many entries reach it; a job of another
+// repository that took the old name since is not.
+func TestAScopedReadByIDsFindsARenamedRepositorysJobs(t *testing.T) {
+	t.Parallel()
+
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 << 30}, nil)
+	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	scopedHistory(t, a, base, "acme/old", "acme/new", "acme/old")
+	exec(t, a,
+		`UPDATE job_history SET repository_id = 501, owner_id = 10, repository_run_id = 6
+		  WHERE repo = 'acme/old' AND started_at = '`+ts(base)+`'`,
+		`UPDATE job_history SET repository_id = 501, owner_id = 10, repository_run_id = 6 WHERE repo = 'acme/new'`,
+		// THE NAME'S LATER HOLDER, another repository.
+		`UPDATE job_history SET repository_id = 777, owner_id = 10, repository_run_id = 6
+		  WHERE repo = 'acme/old' AND started_at = '`+ts(base.Add(2*time.Minute))+`'`)
+
+	for name, scope := range map[string]ReadScope{
+		"the repository by its id and its new name": {Repos: []string{"acme/new"}, RepositoryIDs: []int64{501}},
+		"its owner by id": {OwnerIDs: []int64{10}},
+	} {
+		facts, partial, err := a.ScopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour), scope)
+		if err != nil || partial {
+			t.Fatalf("%s: %v, partial %v", name, err, partial)
+		}
+		var ids []RepositoryIDs
+		for _, f := range facts {
+			ids = append(ids, f.Admission.IDs)
+		}
+		count := 0
+		for _, id := range ids {
+			if id.RepositoryID == 501 {
+				count++
+			}
+		}
+		if count != 2 {
+			t.Errorf("%s: read %d of repository 501's jobs (%v); want both, its old name's and its new's, once each",
+				name, count, ids)
+		}
+	}
+
+	counts, _, err := a.ScopedJobStateCounts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
+		ReadScope{RepositoryIDs: []int64{501}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jobs int64
+	for _, c := range counts {
+		if c.Admission.IDs.RepositoryID != 501 {
+			t.Errorf("a count of repository 501's read has %+v", c.Admission)
+		}
+		jobs += c.Jobs
+	}
+	if jobs != 2 {
+		t.Errorf("counted %d of repository 501's jobs; want 2", jobs)
 	}
 }

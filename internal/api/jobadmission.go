@@ -21,3 +21,10 @@ func (a *API) admitJobs(g *webauth.Grant) func(alloc.JobRepository) bool {
 		return fleet && scope.Sees(j.Name)
 	}
 }
+
+// readScopeOf is what a scoped read of a grant's own jobs reads: its owners and repositories, by name
+// and by GitHub's ids (#519).
+func readScopeOf(s webauth.Scope) alloc.ReadScope {
+	return alloc.ReadScope{Owners: s.Owners(), Repos: s.Repositories(), OwnerIDs: s.OwnerIDs(),
+		RepositoryIDs: s.RepositoryIDs()}
+}

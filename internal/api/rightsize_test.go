@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 )
 
@@ -34,9 +35,9 @@ func (f *fakeRightsizer) Report(context.Context, time.Time, time.Time) (api.Righ
 	return provedReport(f.report), f.err
 }
 
-func (f *fakeRightsizer) ScopedReport(_ context.Context, _, _ time.Time, owners, repos []string,
+func (f *fakeRightsizer) ScopedReport(_ context.Context, _, _ time.Time, scope alloc.ReadScope,
 ) (api.RightsizeReport, error) {
-	f.scopes = append(f.scopes, append(append([]string{}, owners...), repos...))
+	f.scopes = append(f.scopes, append(append([]string{}, scope.Owners...), scope.Repos...))
 
 	return provedReport(f.scoped), f.scopedErr
 }

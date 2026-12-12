@@ -62,8 +62,8 @@ type Jobs interface {
 	// repository and of repos alone, each read to the same bound (alloc.ScopedJobFacts), so a
 	// person's figures and whether they are partial are their own jobs' when a shared read
 	// was cut.
-	ScopedFacts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobFact, bool, error)
-	ScopedCounts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobStateCount, bool, error)
+	ScopedFacts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobFact, bool, error)
+	ScopedCounts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobStateCount, bool, error)
 	// Series is one job's series (jobrecord.ReadSeries), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error

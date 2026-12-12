@@ -251,3 +251,25 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 		}
 	}
 }
+
+// A PERSON'S OWN JOBS ARE READ BY THE GRANT'S IDS AS WELL AS ITS NAMES (#519): a window whose shared read
+// was cut is read again for the grant alone, by its repository's name and GitHub's id for it, so a
+// repository renamed since its jobs ran is read whole.
+func TestAPersonsOwnJobsAreReadByTheGrantsIDs(t *testing.T) {
+	t.Parallel()
+
+	jobs := &fakeJobs{partial: true}
+	code, body := get(t, newAPI(t, jobs), laterHolder(t, false), "/api/v1/jobs/stats", "/api/v1/jobs/stats")
+	if code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
+	if len(jobs.readScopes) == 0 {
+		t.Fatal("a cut window was not read again for the grant")
+	}
+	got := jobs.readScopes[0]
+	if len(got.RepositoryIDs) != 1 || got.RepositoryIDs[0] != 222 || len(got.Repos) != 1 || got.Repos[0] != "acme/api" {
+		t.Errorf("the grant's own read asked for %+v; want acme/api by its name and by GitHub's id 222", got)
+	}
+}

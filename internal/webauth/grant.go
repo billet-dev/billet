@@ -217,6 +217,28 @@ func (s Scope) Owners() []string { return sortedKeys(s.owners) }
 // Repositories is the single repositories seen, sorted.
 func (s Scope) Repositories() []string { return sortedKeys(s.repositories) }
 
+// OwnerIDs is GitHub's ids for the owners seen whole, sorted.
+func (s Scope) OwnerIDs() []int64 {
+	out := make([]int64, 0, len(s.ownerIDs))
+	for id := range s.ownerIDs {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+
+	return out
+}
+
+// RepositoryIDs is GitHub's ids for the single repositories seen, sorted.
+func (s Scope) RepositoryIDs() []int64 {
+	out := make([]int64, 0, len(s.repositoryIDs))
+	for id := range s.repositoryIDs {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+
+	return out
+}
+
 // Within is the part of s the served scope covers: an owner only if it is served
 // whole, a repository only if its owner is served whole or it is served itself,
 // each with s's id for it. A grant can therefore never reach past what the

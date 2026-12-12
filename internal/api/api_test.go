@@ -86,6 +86,8 @@ type fakeJobs struct {
 	// scopedExtra are jobs the scoped read finds that the shared read left out: the caller's
 	// older jobs a cut dropped.
 	scopedExtra []alloc.JobFact
+	// readScopes is every scope the scoped reads were asked for, whole.
+	readScopes []alloc.ReadScope
 	// seriesAdmission is what a lease's series is admitted by, where a test sets it, else
 	// provedJob of its seriesRepo.
 	seriesAdmission map[string]alloc.JobRepository
@@ -182,8 +184,12 @@ func inScope(repo string, owners, repos []string) bool {
 
 // ScopedFacts answers the jobs of the window Facts would answer that are in the scope asked,
 // with scopedPartial, and records the scope.
-func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, owners, repos []string,
+func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, scope alloc.ReadScope,
 ) ([]alloc.JobFact, bool, error) {
+	owners, repos := scope.Owners, scope.Repos
+	f.mu.Lock()
+	f.readScopes = append(f.readScopes, scope)
+	f.mu.Unlock()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -206,8 +212,9 @@ func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, owners,
 }
 
 // ScopedCounts answers the counts in the scope asked, with scopedCountsPartial.
-func (f *fakeJobs) ScopedCounts(_ context.Context, from, until time.Time, owners, repos []string,
+func (f *fakeJobs) ScopedCounts(_ context.Context, from, until time.Time, scope alloc.ReadScope,
 ) ([]alloc.JobStateCount, bool, error) {
+	owners, repos := scope.Owners, scope.Repos
 	f.mu.Lock()
 	defer f.mu.Unlock()
 

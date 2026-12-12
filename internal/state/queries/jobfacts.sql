@@ -124,6 +124,80 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 
+-- name: ListJobFactsOfOwnerID :many
+-- ListJobFactsOfOwner for the owner GitHub knows by @owner_id (#519): the jobs whose
+-- recorded owner id it is, whatever name each was recorded under, so a repository
+-- renamed since its jobs ran is read whole. Each row's proved ids decide who is
+-- shown it; a row whose ids are not proved for its run is read and admitted to
+-- nobody by them. THE TERM owner_id > 0 IS job_history_owner_started's predicate,
+-- which SQLite takes the partial index for only where the query carries it.
+SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
+       h.workflow_ref, h.job_name,
+       CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
+            AS BIGINT) AS run_id,
+       h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
+       CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
+       COALESCE(u.unmeasured, '') AS unmeasured,
+       CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
+       CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
+       CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
+       CAST(COALESCE(u.guest_cpu_us, 0) AS BIGINT) AS guest_cpu_us,
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.oom_kills, 0) AS BIGINT) AS oom_kills,
+       CAST(COALESCE(u.cpu_some_us, 0) AS BIGINT) AS cpu_some_us,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache
+  FROM job_history h
+  LEFT JOIN job_usage u ON u.lease_id = h.lease_id
+ WHERE h.owner_id = CAST(@owner_id AS BIGINT) AND h.owner_id > 0
+   AND h.started_at IS NOT NULL
+   AND h.started_at >= CAST(@since AS TEXT)
+   AND h.started_at < CAST(@until AS TEXT)
+ ORDER BY h.started_at DESC, h.lease_id DESC
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListJobFactsOfRepositoryID :many
+-- ListJobFactsOfOwnerID for the repository GitHub knows by @repository_id, through
+-- job_history_repository_started.
+SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
+       h.workflow_ref, h.job_name,
+       CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
+            AS BIGINT) AS run_id,
+       h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
+       CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
+       COALESCE(u.unmeasured, '') AS unmeasured,
+       CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
+       CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
+       CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
+       CAST(COALESCE(u.guest_cpu_us, 0) AS BIGINT) AS guest_cpu_us,
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.oom_kills, 0) AS BIGINT) AS oom_kills,
+       CAST(COALESCE(u.cpu_some_us, 0) AS BIGINT) AS cpu_some_us,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache
+  FROM job_history h
+  LEFT JOIN job_usage u ON u.lease_id = h.lease_id
+ WHERE h.repository_id = CAST(@repository_id AS BIGINT) AND h.repository_id > 0
+   AND h.started_at IS NOT NULL
+   AND h.started_at >= CAST(@since AS TEXT)
+   AND h.started_at < CAST(@until AS TEXT)
+ ORDER BY h.started_at DESC, h.lease_id DESC
+ LIMIT CAST(@max_rows AS BIGINT);
+
 -- name: ListJobDetailPage :many
 -- One page of the per-sample detail still kept for the jobs that started in
 -- [@since, @before_at), newest start first: each job's series and its guest

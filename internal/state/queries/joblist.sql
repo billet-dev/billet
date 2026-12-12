@@ -174,3 +174,35 @@ SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo,
    AND LOWER(COALESCE(h.repo, '')) = CAST(@repo AS TEXT)
  ORDER BY h.queued_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListCountedJobsOfOwnerID :many
+-- ListCountedJobsOfOwner for the owner GitHub knows by @owner_id (#519), whatever
+-- name each job was recorded under, through job_history_owner_queued, whose
+-- predicate owner_id > 0 the query states.
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+  FROM job_history h
+ WHERE h.owner_id = CAST(@owner_id AS BIGINT) AND h.owner_id > 0
+   AND h.queued_at >= CAST(@since AS TEXT)
+   AND h.queued_at < CAST(@until AS TEXT)
+ ORDER BY h.queued_at DESC, h.lease_id DESC
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListCountedJobsOfRepositoryID :many
+-- ListCountedJobsOfOwnerID for the repository GitHub knows by @repository_id,
+-- through job_history_repository_queued.
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+  FROM job_history h
+ WHERE h.repository_id = CAST(@repository_id AS BIGINT) AND h.repository_id > 0
+   AND h.queued_at >= CAST(@since AS TEXT)
+   AND h.queued_at < CAST(@until AS TEXT)
+ ORDER BY h.queued_at DESC, h.lease_id DESC
+ LIMIT CAST(@max_rows AS BIGINT);
+
