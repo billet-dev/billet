@@ -71,6 +71,12 @@ type WorkspaceResponse struct {
 	// StartWaitingSince is when the wait StartWaiting names began: the hold of a create's start, or
 	// its host's first not attempting a resume.
 	StartWaitingSince string `json:"start_waiting_since,omitempty"`
+	// EgressClosed is that its node closed it because it cannot serve its network rules (#1484), in
+	// words: it reaches nothing until its node can serve them again, and is not ended for it. Empty
+	// unless it is running on the VMM its node said so of.
+	EgressClosed string `json:"egress_closed,omitempty"`
+	// EgressClosedSince is when its node first said so of that VMM.
+	EgressClosedSince string `json:"egress_closed_since,omitempty"`
 	// TokenRefusal says why its running VMM has no repository token, so a push from it
 	// fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none
 	// was refused.
@@ -450,6 +456,10 @@ type CreateWorkspaceRequest struct {
 	// refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any
 	// host with room.
 	Host string `json:"host,omitempty"`
+	// Size is the size of its repository's golden it starts from, by the name the repository's
+	// .billet/golden.yaml declares it by (#519); never beside a golden named. Empty is the first
+	// declared size that has a golden, or, where the repository declares none, its newest golden.
+	Size string `json:"size,omitempty"`
 }
 
 // The states a host a create may name is in (#519).
@@ -467,6 +477,20 @@ const (
 type HostChoicesResponse struct {
 	// Hosts are by name.
 	Hosts []HostChoice `json:"hosts"`
+	// Size is the size of the golden the hosts were judged for, by the name its repository declares it
+	// by (#519); absent where the repository declares none, or the golden is the base golden.
+	Size string `json:"size,omitempty"`
+	// Sizes are the sizes the repository declares that have a published golden, in its declaration's
+	// order: what a create's size may name. Absent where it declares none.
+	Sizes []GoldenSizeChoice `json:"sizes,omitempty"`
+}
+
+// GoldenSizeChoice is one size of a repository's goldens a create may ask for (#519), as its
+// .billet/golden.yaml declares it.
+type GoldenSizeChoice struct {
+	Name        string `json:"name"`
+	VCPU        int    `json:"vcpu"`
+	MemoryBytes int64  `json:"memory_bytes"`
 }
 
 // HostChoice is one host a create may name.

@@ -1998,6 +1998,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// workspace whose DHCP stopped is served again on the same look.
 	r.reconcileEgress(ctx, instances)
 	r.keepWorkspaces(ctx, instances)
+	r.reportWorkspaceEgress(ctx)
 	r.releaseUnchargedHomes(ctx, instances)
 
 	// A SPOOL A REMOVAL FAILED ON IS TRIED AGAIN HERE, not only at a registration a healthy

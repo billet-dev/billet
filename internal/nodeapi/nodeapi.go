@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 117
+	Version = 119
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1516,6 +1516,28 @@ const (
 	// runners. Its build is placed only on a node at it (alloc.DiskGoldenWireVersion), and its
 	// command sent only to one. MinVersion does not move.
 	VersionGoldenDisk = 117
+
+	// VersionStorageDenied is the version from which a resume refused because the operator's deny
+	// list covers the storage network its owner's home is reached on says which entry and which
+	// network (WorkspaceResult.StorageDenied, #1470), answered not attempted so it is asked again
+	// once the deny list is fixed, and the plane says what to change on the workspace.
+	//
+	// REPORTED BELOW IT, never refused: a plane below would refuse the whole answer, so the node
+	// leaves the field off, and the plane reads the resume as not attempted, its reason in its
+	// log. MinVersion does not move.
+	VersionStorageDenied = 118
+
+	// VersionWorkspaceEgress is the version from which a node says which of its workspaces its egress
+	// host closed because it cannot serve their network rules, with why, and which it serves
+	// (WorkspaceEgressRequest, POST /v1/nodes/{node}/workspace-egress, #1484), after every sweep, and
+	// the plane records the closure on each workspace for its compute, which its shows say. Its reasons
+	// (rules_unrestored, rules_unproved, record_unread) are this version's closed set, which the plane
+	// refuses a report outside of whole: a reason a later billet adds is carried only from a later
+	// version, below which its node leaves that compute out.
+	//
+	// REPORTED BELOW IT, never refused: a plane below has no such route and is not asked, so its
+	// workspaces' shows say nothing, and the node's log is the only word. MinVersion does not move.
+	VersionWorkspaceEgress = 119
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

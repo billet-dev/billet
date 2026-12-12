@@ -5,10 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/jobrecord"
@@ -34,6 +37,9 @@ var listParameters = []Parameter{
 	{Name: "workflow", Description: "only this workflow, owner/name/path for every ref or with @ref for one; " +
 		"its owner and name compared without case"},
 	{Name: "tier", Description: "only this tier"},
+	{Name: "state", Description: "only jobs in this state: waiting, running, finished or ended"},
+	{Name: "result", Description: "only finished jobs with this result from GitHub, such as succeeded, failed or cancelled; " +
+		"lowercase letters and underscores, at most 32"},
 	{Name: "since", Description: "only jobs billet was assigned at or after this time; default seven days before until",
 		Format: "date-time"},
 	{Name: "until", Description: "only jobs billet was assigned before this time; default now", Format: "date-time"},
@@ -137,8 +143,13 @@ type listQuery struct {
 	// workflow is the workflow without its ref, and ref its @ref, empty for
 	// every ref.
 	workflow, ref string
-	limit         int
-	after         alloc.JobCursor
+	// state is the state asked for and result GitHub's result, each empty for any.
+	state, result string
+	// bound is what a cursor is sealed to: every narrowing and the window as given, so
+	// a cursor carried to other filters is refused rather than skipping what they match.
+	bound string
+	limit int
+	after alloc.JobCursor
 }
 
 // cursorJSON is a cursor's content: where the scan stopped.
@@ -181,7 +192,7 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 			}
 
 			if len(out.Jobs) == q.limit || scanned == scanBudget {
-				out.NextCursor = a.encodeCursor(after)
+				out.NextCursor = a.encodeCursor(after, q.bound)
 				if i == len(rows)-1 && len(rows) < scanPage {
 					out.NextCursor = ""
 				}
@@ -199,11 +210,18 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 	}
 }
 
-// matches says a row is in the repository and workflow the caller asked for,
-// compared as GitHub compares names: the owner and name without case, a
-// workflow's path and ref exactly.
+// matches says a row is in the repository, workflow, state and result the
+// caller asked for, names compared as GitHub compares them: the owner and name
+// without case, a workflow's path and ref exactly. A state is the one the list
+// words a row with (jobState), a result GitHub's word exactly.
 func (q *listQuery) matches(row *alloc.JobSummary) bool {
 	if q.repository != "" && !strings.EqualFold(row.Repo, q.repository) {
+		return false
+	}
+	if q.state != "" && jobState(row) != q.state {
+		return false
+	}
+	if q.result != "" && row.Result != q.result {
 		return false
 	}
 	if q.workflow == "" {
@@ -238,13 +256,18 @@ func splitWorkflow(w string) (string, string, string, bool) {
 // readListQuery reads a list request. A parameter given at all and not
 // understood is refused, never read as none.
 func (a *API) readListQuery(r *http.Request) (listQuery, error) {
-	v := r.URL.Query()
+	// A QUERY THAT DOES NOT DECODE IS REFUSED: read leniently, a narrowing it could not decode
+	// would be dropped, and the list answered broader than asked.
+	v, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return listQuery{}, errors.New("the query does not decode")
+	}
 	for k, vals := range v {
 		if len(vals) != 1 {
 			return listQuery{}, errors.New("a parameter is given more than once")
 		}
 		if !knownListParameter(k) {
-			return listQuery{}, errors.New("a parameter this list does not take is given; it takes repository, workflow, tier, since, until, limit and cursor")
+			return listQuery{}, errors.New("a parameter this list does not take is given; it takes repository, workflow, tier, state, result, since, until, limit and cursor")
 		}
 	}
 
@@ -265,6 +288,22 @@ func (a *API) readListQuery(r *http.Request) (listQuery, error) {
 	}
 	if s, ok := given(v, "tier"); ok {
 		q.filter.Tier = s
+	}
+	if s, ok := given(v, "state"); ok {
+		if s != JobWaiting && s != JobRunning && s != JobFinished && s != JobEnded {
+			return listQuery{}, errors.New("state must be waiting, running, finished or ended")
+		}
+		q.state = s
+	}
+	if s, ok := given(v, "result"); ok {
+		if !resultWord(s) {
+			return listQuery{}, errors.New("result must be lowercase letters and underscores, at most 32")
+		}
+		// A RESULT IS A FINISHED JOB'S: asked beside another state, it matches nothing, so it is refused.
+		if q.state != "" && q.state != JobFinished {
+			return listQuery{}, errors.New("result is only a finished job's, so state must be finished or not given")
+		}
+		q.result = s
 	}
 
 	until := a.now().UTC()
@@ -296,8 +335,12 @@ func (a *API) readListQuery(r *http.Request) (listQuery, error) {
 		q.limit = n
 	}
 
+	_, sinceGiven := given(v, "since")
+	_, untilGiven := given(v, "until")
+	q.bound = q.binding(sinceGiven, untilGiven)
+
 	if s, ok := given(v, "cursor"); ok {
-		c, err := a.decodeCursor(s)
+		c, err := a.decodeCursor(s, q.bound)
 		if err != nil {
 			return listQuery{}, err
 		}
@@ -327,6 +370,63 @@ func knownListParameter(k string) bool {
 	return false
 }
 
+// binding is what a cursor is sealed to: every narrowing as matches compares it
+// (the repository and a workflow's owner and name folded as EqualFold folds them,
+// a workflow's path and ref, the tier, state and result exactly) and each end of
+// the window as the instant it names, or that it was not given, each field
+// prefixed by its length, so no two narrowings that match differently bind alike
+// and no two that match alike bind differently.
+func (q *listQuery) binding(sinceGiven, untilGiven bool) string {
+	workflow := ""
+	if owner, name, path, ok := splitWorkflow(q.workflow); ok {
+		workflow = folded(owner) + "/" + folded(name) + "/" + path
+	}
+	instant := func(given bool, t time.Time) string {
+		if !given {
+			return "-"
+		}
+
+		return t.UTC().Format(time.RFC3339Nano)
+	}
+	var b strings.Builder
+	for _, f := range []string{folded(q.repository), workflow, q.ref, q.filter.Tier, q.state, q.result,
+		instant(sinceGiven, q.filter.Since), instant(untilGiven, q.filter.Until)} {
+		fmt.Fprintf(&b, "%d:%s;", len(f), f)
+	}
+
+	return b.String()
+}
+
+// folded is s with each rune the least of those strings.EqualFold takes it for,
+// so two strings EqualFold matches are folded alike, and only those.
+func folded(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+
+	return b.String()
+}
+
+// resultWord says s is a word GitHub's results are written in: lowercase
+// letters and underscores, 1 to 32 of them.
+func resultWord(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for _, c := range s {
+		if (c < 'a' || c > 'z') && c != '_' {
+			return false
+		}
+	}
+
+	return true
+}
+
 // validRepository says s is owner/name.
 func validRepository(s string) bool {
 	owner, name, ok := strings.Cut(s, "/")
@@ -336,14 +436,17 @@ func validRepository(s string) bool {
 
 // errBadCursor is a cursor this list did not hand out, or handed out before the
 // control plane last started.
-var errBadCursor = errors.New("cursor is not one this list handed out; start the list again")
+var errBadCursor = errors.New("cursor is not one this list handed out for these filters; start the list again")
 
 // encodeCursor is a cursor as the list hands it out: sealed under this
 // process's key. SEALED, NOT SIGNED: a page whose scan ran out of budget names
 // the last row it read, which can be a job of a repository the caller may not
 // see, and its lease and time are not theirs to read. A cursor from before a
 // restart is refused, and the list is begun again.
-func (a *API) encodeCursor(c alloc.JobCursor) string {
+//
+// IT IS SEALED TO BOUND, the request's narrowing, as additional data: it is opened
+// only beside the same narrowing.
+func (a *API) encodeCursor(c alloc.JobCursor, bound string) string {
 	body, err := json.Marshal(cursorJSON{QueuedAt: c.QueuedAt, Lease: c.LeaseID})
 	if err != nil {
 		return ""
@@ -354,17 +457,17 @@ func (a *API) encodeCursor(c alloc.JobCursor) string {
 		return ""
 	}
 
-	return base64.RawURLEncoding.EncodeToString(a.cursors.Seal(nonce, nonce, body, nil))
+	return base64.RawURLEncoding.EncodeToString(a.cursors.Seal(nonce, nonce, body, []byte(bound)))
 }
 
-func (a *API) decodeCursor(s string) (alloc.JobCursor, error) {
+func (a *API) decodeCursor(s, bound string) (alloc.JobCursor, error) {
 	sealed, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil || len(sealed) > 512 || len(sealed) < a.cursors.NonceSize() {
 		return alloc.JobCursor{}, errBadCursor
 	}
 
 	n := a.cursors.NonceSize()
-	body, err := a.cursors.Open(nil, sealed[:n], sealed[n:], nil)
+	body, err := a.cursors.Open(nil, sealed[:n], sealed[n:], []byte(bound))
 	if err != nil {
 		return alloc.JobCursor{}, errBadCursor
 	}

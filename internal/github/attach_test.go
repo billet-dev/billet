@@ -110,7 +110,7 @@ func TestAnIncompleteWorkflowJobIsRefused(t *testing.T) {
 
 // The second attempt of run 31, as GitHub records one (fields measured 2026-11-30).
 const secondAttempt = `{"id":31,"run_attempt":2,"event":"push",
-	"head_repository":{"full_name":"acme/api"},"repository":{"full_name":"acme/api"},
+	"head_repository":{"full_name":"acme/api"},"repository":{"full_name":"acme/api","id":1428,"owner":{"id":3456}},
 	"actor":{"login":"pusher","id":7,"type":"User"},
 	"triggering_actor":{"login":"Mona","id":9,"type":"User"}}`
 

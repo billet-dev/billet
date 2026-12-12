@@ -11,6 +11,7 @@ import {
   levelSteps,
   measured,
   peakOf,
+  peakStepOf,
   rateSteps,
   rateWords,
   spanWords,
@@ -19,10 +20,12 @@ import {
   type Step,
   type UsageSeries,
 } from "../jobs/series";
+import { stripOf, type Cut } from "../jobs/strip";
 import { bytesWords, durationWords, grouped, joulesWords, when } from "../jobs/words";
 import { Body, colors, Hint, Loading, Refused } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
+import { StepStrip } from "../ui/strip";
 import { radius, space, type } from "../ui/theme";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
@@ -45,6 +48,8 @@ export function JobUsageView({
   memoryBytes,
   reportedAt,
   ended,
+  steps = [],
+  cut,
 }: {
   lease: string;
   api: Api;
@@ -53,6 +58,10 @@ export function JobUsageView({
   memoryBytes: number;
   reportedAt: string;
   ended: boolean;
+  // steps are the job's steps as its VM reported them, drawn above the charts on its VM's clock, and
+  // cut what its report says of its own end.
+  steps?: { name: string; at_s: number }[];
+  cut?: Cut;
 }) {
   // READ AGAIN WHEN THE JOB ENDS, so a live answer is never left standing for one that has ended.
   const [series, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}/usage", { params: { path: { lease } } })), [lease, reportedAt, ended]);
@@ -71,6 +80,8 @@ export function JobUsageView({
           memoryBytes={memoryBytes}
           ended={ended || reportedAt !== ""}
           stale={series.value.live && series.stale ? series.stale.message : ""}
+          steps={steps}
+          cut={cut}
         />
       );
   }
@@ -84,12 +95,16 @@ export function SeriesView({
   memoryBytes,
   ended = true,
   stale = "",
+  steps = [],
+  cut,
 }: {
   series: UsageSeries;
   vcpu: number;
   memoryBytes: number;
   ended?: boolean;
   stale?: string;
+  steps?: { name: string; at_s: number }[];
+  cut?: Cut;
 }) {
   const points = series.points ?? [];
   if (points.length < 2) {
@@ -108,8 +123,17 @@ export function SeriesView({
   const unseen = unseenAcross([cpu]);
   // THINNED, a step is a stretch of several samples, so its rate is that stretch's mean, never a
   // sample's.
-  const thinned = points.length < series.samples;
-  const stretch = thinned ? spanWords(span / (points.length - 1), durationWords) : "";
+  // THINNED where fewer points are drawn than were kept, or where most of the kept intervals are wider
+  // than the host's sampling: the control plane keeps a series a point every 5 seconds (#519), while
+  // a gap the host did not see widens one interval alone.
+  // ONLY THE INTERVALS THE HOST SAW say its cadence: a missed tick widens one alone.
+  const spacings = points.slice(1).flatMap((p, i) => (p.gap === "" ? [p.offset_ms - points[i]!.offset_ms] : []));
+  const wide = spacings.filter((d) => d > 1.5 * series.interval_ms).length;
+  const thinned = points.length < series.samples || wide * 2 > spacings.length;
+  const typical = [...spacings].sort((x, y) => x - y)[Math.floor(spacings.length / 2)] ?? 0;
+  const stretch = thinned ? spanWords(points.length < series.samples ? span / (points.length - 1) : typical, durationWords) : "";
+  // THE STEPS ARE ITS VM'S, laid on its host's axis from the series' first sample.
+  const first = Date.parse(series.started_at);
 
   return (
     <View style={styles.charts}>
@@ -121,6 +145,7 @@ export function SeriesView({
           {`${series.live ? `Still running: what the node running it has measured so far, read again every five seconds; the final series comes with its usage report.${stale ? ` The last read failed (${stale}), so this is the last answer.` : ""} ` : ""}Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${grouped(series.samples)} points kept${thinned ? `, drawn as ${grouped(points.length)}, each about ${stretch} with every total kept` : ""}.${unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}`}
         </Hint>
       </View>
+      {steps.length > 0 && !Number.isNaN(first) ? <StepStrip strip={stripOf(steps, first, first + span, cut)} label="Its steps, by its VM's clock, laid on its host's time with no correction between the two" /> : null}
 
       <Chart
         title="CPU"
@@ -130,6 +155,7 @@ export function SeriesView({
         span={span}
         shown={measured(series, "cpu")}
         stretch={stretch}
+        sampleMs={series.interval_ms}
         note="Its cgroup's CPU: its vCPUs and, for a microVM, the VMM's own threads, so it can sit above what was charged."
       />
       {/* A SERIES WITHOUT ITS ENERGY (a host whose series does not attribute it per sample) draws no
@@ -143,6 +169,7 @@ export function SeriesView({
           span={span}
           shown={measured(series, "energy")}
           stretch={stretch}
+          sampleMs={series.interval_ms}
           total={`${joulesWords(points[points.length - 1]!.energy_uj - points[0]!.energy_uj)} in all`}
           note="The job's active energy as its host attributed it, drawn as power: the job's share of what the host's energy source read over each interval, never the host's idle draw."
         />
@@ -168,6 +195,7 @@ export function SeriesView({
         span={span}
         shown={measured(series, "io")}
         stretch={stretch}
+        sampleMs={series.interval_ms}
         note="Written is what the job asked of its devices, each byte counted once at the top of its stack, and what was still in the host's page cache: not what reached the drive."
       />
       <Chart
@@ -181,6 +209,7 @@ export function SeriesView({
         span={span}
         shown={measured(series, "net")}
         stretch={stretch}
+        sampleMs={series.interval_ms}
         note="From the guest's side, as the host counted its interface."
       />
     </View>
@@ -202,6 +231,7 @@ function Chart({
   shown,
   note,
   stretch = "",
+  sampleMs = 0,
   level = false,
   total = "",
 }: {
@@ -212,6 +242,9 @@ function Chart({
   span: number;
   shown: boolean;
   note?: string;
+  // sampleMs is how often the host sampled: a rate's highest over a step longer than that is the
+  // step's mean, said with the step's own length, never a sample's peak.
+  sampleMs?: number;
   // stretch is how long each drawn step is when the series was thinned, so a rate's peak is the
   // highest mean over one; empty when every step is one interval.
   stretch?: string;
@@ -280,7 +313,7 @@ function Chart({
           return (
             <Text key={l.name} style={styles.figure}>
               <Text style={{ color: l.tone }}>■ </Text>
-              {`${l.name}: ${peak === null || peak === undefined ? "not seen" : `${level ? "highest sampled" : stretch ? `highest ${stretch} mean` : "peak"} ${unit(peak)}, average ${unit(average ?? 0)}${seenAll ? "" : " over the time seen"}`}`}
+              {`${l.name}: ${peak === null || peak === undefined ? "not seen" : `${level ? "highest sampled" : peakWords(peakStepOf(l.steps), sampleMs, stretch)} ${unit(peak)}, average ${unit(average ?? 0)}${seenAll ? "" : " over the time seen"}`}`}
             </Text>
           );
         })}
@@ -304,3 +337,16 @@ const styles = StyleSheet.create({
   figure: { fontSize: type.small, color: colors.text2 },
   note: { fontSize: type.small, color: colors.muted },
 });
+
+// peakWords says what a rate's highest is: a sample's peak where it is over one sampling interval, else
+// the mean over the step it is over, said with that step's own length (#519); stretch is the drawn
+// steps' length where the sampling is not known.
+function peakWords(top: Step | null, sampleMs: number, stretch: string): string {
+  if (top !== null && sampleMs > 0) {
+    const ms = top.to - top.from;
+
+    return ms > 1.25 * sampleMs ? `highest ${spanWords(ms, durationWords)} mean` : "peak";
+  }
+
+  return stretch ? `highest ${stretch} mean` : "peak";
+}

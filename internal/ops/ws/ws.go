@@ -214,6 +214,10 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 		"absent is the conversation's own workspace's)")
 	name := fs.String("name", "", "the workspace's name, a lowercase DNS label (required)")
 	golden := fs.String("golden", "", "the golden to start from; absent, the newest of the repository")
+	size := fs.String("size", "", "the size of the repository's golden to start from, by the name its "+
+		".billet/golden.yaml declares it by; not with --golden; absent, the first declared size with a golden")
+	host := fs.String("host", "", "the host to run it on, by its node name: placed there or refused, never "+
+		"elsewhere; absent, any host with room")
 	ref := fs.String("ref", "", "the branch, tag or whole commit the checkout is cloned at; absent, the "+
 		"repository's default branch, or with --resume the branch the conversation's workspace said it was on")
 	resume := fs.String("resume", "", "a conversation of yours, by its id, that the new workspace's agent "+
@@ -291,7 +295,8 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 	var ws apiwire.WorkspaceResponse
 	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces",
 		apiwire.CreateWorkspaceRequest{Repository: *repository, Name: *name, Golden: *golden, Ref: *ref,
-			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled, Prompt: prompt, PermissionMode: *mode},
+			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled, Prompt: prompt, PermissionMode: *mode,
+			Host: *host, Size: *size},
 		&ws); err != nil {
 		return err
 	}
@@ -587,6 +592,9 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	} else if ws.StartWaiting != "" {
 		fmt.Fprintf(out, "  waiting:     its host has not taken its resume since %s, and is asked again: %s\n",
 			ws.StartWaitingSince, ws.StartWaiting)
+	}
+	if ws.EgressClosed != "" {
+		fmt.Fprintf(out, "  egress:      since %s, %s\n", ws.EgressClosedSince, ws.EgressClosed)
 	}
 	if ws.TokenRefusal != "" {
 		fmt.Fprintf(out, "  repository token: none: %s\n", ws.TokenRefusal)

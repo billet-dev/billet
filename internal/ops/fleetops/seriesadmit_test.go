@@ -135,7 +135,7 @@ func TestARetiredJobsSeriesSaysItWasRetired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadSeries: %v", err)
 	}
-	if !strings.HasPrefix(s.Unavailable, "retired ") || !strings.Contains(s.Unavailable, "server.job_detail_retention") ||
+	if !strings.HasPrefix(s.Unavailable, "retired ") || !strings.Contains(s.Unavailable, "server.job_series_retention") ||
 		len(s.Points) != 0 {
 		t.Errorf("series = %+v; want it said as retired past the retention", s)
 	}

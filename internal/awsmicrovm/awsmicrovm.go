@@ -85,6 +85,10 @@ const (
 	// (measured 2026-12-05: a run naming INTERNET_EGRESS without it was refused, the
 	// refusal naming that connector); a grant names the connectors it may pass.
 	ActionPassConnector = "lambda:PassNetworkConnector"
+	// ActionSuspend and ActionResume are never asked: no principal of a deployment may hold
+	// them on its MicroVMs (ADR-057, amended 2026-12-08), so a node's grant denies them.
+	ActionSuspend = "lambda:SuspendMicrovm"
+	ActionResume  = "lambda:ResumeMicrovm"
 )
 
 // IAMActions is every action this client calls. ActionPassConnector is granted apart,
@@ -92,6 +96,17 @@ const (
 func IAMActions() []string {
 	return []string{ActionRun, ActionGet, ActionList, ActionTerminate, ActionToken}
 }
+
+// VMIAMActions are the actions IAM authorizes on the image a MicroVM runs from, with that
+// image's tags; ListIAMActions those it authorizes on no resource (AWS's Service
+// Authorization Reference for Lambda, read 2026-12-12; not measured).
+func VMIAMActions() []string { return []string{ActionRun, ActionGet, ActionTerminate, ActionToken} }
+
+// ListIAMActions are the run actions IAM authorizes on no resource.
+func ListIAMActions() []string { return []string{ActionList} }
+
+// NeverIAMActions are the actions a deployment's grant denies on its MicroVMs.
+func NeverIAMActions() []string { return []string{ActionSuspend, ActionResume} }
 
 // Endpoint is Lambda's regional endpoint.
 func Endpoint(region string) string {
@@ -304,8 +319,9 @@ func validImageARN(image string) bool {
 	return imageARNRe.MatchString(image) && len(image) <= 256 && printable(image)
 }
 
+// validImageVersion is a version a path can name: never one that is a dot segment.
 func validImageVersion(version string) bool {
-	return version != "" && len(version) <= 2048 && printable(version)
+	return version != "" && version != "." && version != ".." && len(version) <= 2048 && printable(version)
 }
 
 func (in RunInput) check() error {
@@ -436,18 +452,23 @@ var idRe = regexp.MustCompile(`^microvm-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 // ValidID says whether id is a MicroVM's id as Lambda writes one.
 func ValidID(id string) bool { return idRe.MatchString(id) }
 
-// endpointRe is a MicroVM's endpoint host as Lambda answers it (measured 2026-12-05 and
-// 2026-12-08 in us-west-2: "<uuid>.lambda-microvm.us-west-2.on.aws"); the region is
-// matched by the caller. Only the aws partition was measured: elsewhere an endpoint in
-// another shape makes a live MicroVM could-not-tell and is left empty on one ending.
-var endpointRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.lambda-microvm\.([a-z0-9-]+)\.on\.aws$`)
+// endpointRe is a MicroVM's endpoint host as Lambda answers it: one DNS label of Lambda's own,
+// under lambda-microvm in a region, on.aws. The label's shape is Lambda's to choose (a UUID
+// measured 2026-12-05, 28 lower-case letters and digits measured 2026-12-12), so it is held to a
+// label alone; where a token is sent is held by what follows it.
+var endpointRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.lambda-microvm\.([a-z0-9-]+)\.on\.aws$`)
 
 // imageARNRe is an image's ARN as the service's model writes it, with a partition, a
 // region and a 12-digit account.
 var imageARNRe = regexp.MustCompile(`^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:microvm-image:[^\s]+$`)
 
-// call sends one request and decodes a 2xx answer into out (nil for none).
+// call sends one request of the MicroVM API and decodes a 2xx answer into out (nil for none).
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, body any, out any) error {
+	return c.callAt(ctx, apiVersion, method, path, query, body, out)
+}
+
+// callAt is call for the API whose version path is version.
+func (c *Client) callAt(ctx context.Context, version, method, path string, query url.Values, body, out any) error {
 	var payload []byte
 
 	if body != nil {
@@ -459,7 +480,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 		payload = b
 	}
 
-	target := c.endpoint + apiVersion + path
+	target := c.endpoint + version + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}

@@ -207,11 +207,16 @@ type ReadOps interface {
 		arg ledgerdb.ListJobsForExportParams) ([]ledgerdb.ListJobsForExportRow, error)
 	ListOpenLeasesForHold(ctx context.Context, maxRows int64) ([]ledgerdb.ListOpenLeasesForHoldRow, error)
 	ListRetirableJobDetail(ctx context.Context, arg ledgerdb.ListRetirableJobDetailParams) ([]string, error)
+	ListRetirableJobSeries(ctx context.Context, arg ledgerdb.ListRetirableJobSeriesParams) ([]string, error)
 	ListJobsAwaitingQueueTime(ctx context.Context,
 		arg ledgerdb.ListJobsAwaitingQueueTimeParams) ([]ledgerdb.ListJobsAwaitingQueueTimeRow, error)
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
 	ListJobSummaries(ctx context.Context,
 		arg ledgerdb.ListJobSummariesParams) ([]ledgerdb.ListJobSummariesRow, error)
+	ListJobsAwaitingRepositoryProof(ctx context.Context,
+		arg ledgerdb.ListJobsAwaitingRepositoryProofParams) ([]ledgerdb.ListJobsAwaitingRepositoryProofRow, error)
+	ListRunJobSummaries(ctx context.Context,
+		arg ledgerdb.ListRunJobSummariesParams) ([]ledgerdb.ListRunJobSummariesRow, error)
 	CountJobStates(ctx context.Context, arg ledgerdb.CountJobStatesParams) ([]ledgerdb.CountJobStatesRow, error)
 	ListCountedJobsOfOwner(ctx context.Context, arg ledgerdb.ListCountedJobsOfOwnerParams) ([]ledgerdb.ListCountedJobsOfOwnerRow, error)
 	ListCountedJobsOfRepository(ctx context.Context, arg ledgerdb.ListCountedJobsOfRepositoryParams) ([]ledgerdb.ListCountedJobsOfRepositoryRow, error)
@@ -619,6 +624,7 @@ type WriteOps interface {
 	RecordJobAssignment(ctx context.Context, arg ledgerdb.RecordJobAssignmentParams) error
 	RecordJobResult(ctx context.Context, arg ledgerdb.RecordJobResultParams) error
 	RecordJobIdentity(ctx context.Context, arg ledgerdb.RecordJobIdentityParams) error
+	RecordRepositoryProof(ctx context.Context, arg ledgerdb.RecordRepositoryProofParams) (int64, error)
 	DecideStranded(ctx context.Context, arg ledgerdb.DecideStrandedParams) (int64, error)
 	DecideJobStranded(ctx context.Context, arg ledgerdb.DecideJobStrandedParams) (int64, error)
 	AskStrandedForTier(ctx context.Context, arg ledgerdb.AskStrandedForTierParams) error
@@ -666,6 +672,7 @@ type WriteOps interface {
 	EndHoldingLeaseHolds(ctx context.Context, arg ledgerdb.EndHoldingLeaseHoldsParams) (int64, error)
 	DeleteEndedLeaseHolds(ctx context.Context, before string) (int64, error)
 	MarkJobDetailRetired(ctx context.Context, arg ledgerdb.MarkJobDetailRetiredParams) (int64, error)
+	MarkJobSeriesRetired(ctx context.Context, arg ledgerdb.MarkJobSeriesRetiredParams) (int64, error)
 	DeleteRetiredJobSeries(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinations(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinationOpenings(ctx context.Context, stamp string) (int64, error)
@@ -768,6 +775,8 @@ type WriteOps interface {
 	SetWorkspaceSuspendRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceSuspendRefusalParams) (int64, error)
 	SetWorkspaceStartWaiting(ctx context.Context, arg ledgerdb.SetWorkspaceStartWaitingParams) (int64, error)
 	ClearWorkspaceStartWaiting(ctx context.Context, id string) (int64, error)
+	SetWorkspaceEgressClosed(ctx context.Context, arg ledgerdb.SetWorkspaceEgressClosedParams) (int64, error)
+	ClearWorkspaceEgressClosed(ctx context.Context, arg ledgerdb.ClearWorkspaceEgressClosedParams) (int64, error)
 	SetWorkspaceSuspendHolders(ctx context.Context, arg ledgerdb.SetWorkspaceSuspendHoldersParams) (int64, error)
 	RecoverWorkspace(ctx context.Context, arg ledgerdb.RecoverWorkspaceParams) (int64, error)
 	SetWorkspaceGenerationEndedHolders(ctx context.Context, arg ledgerdb.SetWorkspaceGenerationEndedHoldersParams) (int64, error)

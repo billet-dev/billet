@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -67,7 +68,7 @@ func TestTheConfiguredRetentionReachesTheControlPlane(t *testing.T) {
 		{"", config.DefaultJobDetailRetention},
 		{"168h", 168 * time.Hour},
 	} {
-		cfg := &config.Config{Server: &config.ServerConfig{JobDetailRetention: tc.key}}
+		cfg := &config.Config{Server: &config.ServerConfig{JobDetailRetention: tc.key, JobSeriesRetention: tc.key}}
 		opts, err := OptionsFromConfig(cfg)
 		if err != nil {
 			t.Fatalf("OptionsFromConfig(%q): %v", tc.key, err)
@@ -76,6 +77,36 @@ func TestTheConfiguredRetentionReachesTheControlPlane(t *testing.T) {
 		if s.detailRetention != tc.want {
 			t.Errorf("job_detail_retention %q reached the control plane as %s, want %s", tc.key,
 				s.detailRetention, tc.want)
+		}
+		if tc.key != "" && s.seriesRetention != tc.want {
+			t.Errorf("job_series_retention %q reached the control plane as %s, want %s", tc.key,
+				s.seriesRetention, tc.want)
+		}
+	}
+}
+
+// THE TWO RETENTIONS REACH THE CONTROL PLANE APART (#519), each its own key's or its own default.
+func TestTheTwoRetentionsReachTheControlPlaneApart(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		detail, series string
+		wantDetail     time.Duration
+		wantSeries     time.Duration
+	}{
+		{"2h", "5h", 2 * time.Hour, 5 * time.Hour},
+		{"", "", config.DefaultJobDetailRetention, config.DefaultJobSeriesRetention},
+	} {
+		cfg := &config.Config{Server: &config.ServerConfig{JobDetailRetention: tc.detail,
+			JobSeriesRetention: tc.series}}
+		opts, err := OptionsFromConfig(cfg)
+		if err != nil {
+			t.Fatalf("OptionsFromConfig: %v", err)
+		}
+		s := New(nil, nil, nil, "test", nil, opts...)
+		if s.detailRetention != tc.wantDetail || s.seriesRetention != tc.wantSeries {
+			t.Errorf("detail %q and series %q reached the control plane as %s and %s; want %s and %s", tc.detail,
+				tc.series, s.detailRetention, s.seriesRetention, tc.wantDetail, tc.wantSeries)
 		}
 	}
 }
@@ -101,16 +132,27 @@ func TestARetentionPassRetiresOnlyWhatIsPastIt(t *testing.T) {
 		t.Fatalf("Release: %v", err)
 	}
 
-	s := New(p.a, &fakeProvisioner{}, nil, "test", nil, WithJobDetailRetention(time.Hour))
+	s := New(p.a, &fakeProvisioner{}, nil, "test", nil, WithJobDetailRetention(time.Hour),
+		WithJobSeriesRetention(3*time.Hour))
 	s.retireJobDetailOnce(t.Context(), time.Now().Add(30*time.Minute))
 	if job, err := p.a.Job(t.Context(), lease.ID); err != nil || job.DetailRetiredAt != "" {
 		t.Fatalf("a pass inside the retention retired the job (%q, %v)", job.DetailRetiredAt, err)
 	}
 
+	// THE SERIES KEEPS ITS OWN RETENTION (#519): past the detail's, inside its own, it stays, whatever
+	// either pass does.
 	s.retireJobDetailOnce(t.Context(), time.Now().Add(2*time.Hour))
-	job, err := p.a.Job(t.Context(), lease.ID)
-	if err != nil || !strings.HasPrefix(job.DetailRetiredAt, "20") {
-		t.Errorf("a pass past the retention left the job's detail_retired_at %q (%v)", job.DetailRetiredAt, err)
+	s.retireJobSeriesOnce(t.Context(), time.Now().Add(2*time.Hour))
+	if _, err := p.a.LeaseUsageSeries(t.Context(), lease.ID); err != nil {
+		t.Fatalf("a pass inside the series' retention took the series: %v", err)
+	}
+
+	s.retirePass(t.Context(), time.Now().Add(4*time.Hour))
+	if _, err := p.a.LeaseUsageSeries(t.Context(), lease.ID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Errorf("a pass past the series' retention left the series: %v", err)
+	}
+	if job, err := p.a.Job(t.Context(), lease.ID); err != nil || !strings.HasPrefix(job.SeriesRetiredAt, "20") {
+		t.Errorf("a pass past the series' retention left series_retired_at %q (%v)", job.SeriesRetiredAt, err)
 	}
 }
 

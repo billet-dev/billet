@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,10 @@ type Lambda interface {
 	CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error)
 	GetImageVersion(ctx context.Context, image, version string) (awsmicrovm.ImageVersion, error)
 	DeleteImage(ctx context.Context, image string) error
+	ListImages(ctx context.Context, prefix string) ([]awsmicrovm.Image, error)
+	GetImage(ctx context.Context, image string) (awsmicrovm.Image, error)
+	List(ctx context.Context, image, version string) ([]awsmicrovm.MicroVM, error)
+	GetConnector(ctx context.Context, arn string) (awsmicrovm.Connector, error)
 }
 
 // Gateway is the node's end of the gateway's control channel; *browsergateway.Control is one.
@@ -67,8 +72,11 @@ type Config struct {
 	// through, every node of the deployment in it seeing them.
 	Region string
 	// Ingress and Egress are the network connectors every run names: the endpoint's ingress,
-	// and the deployment's egress connector, which reaches only the gateway.
+	// and the deployment's egress connector, which reaches only the gateway, a run naming the
+	// version of it proved before its record (proveConnector).
 	Ingress, Egress []string
+	// Network reads the egress connector's network from EC2, for its proof.
+	Network Network
 	// MaxDuration is every run's maximum, which Lambda ends it at.
 	MaxDuration time.Duration
 	// GatewayAddress is where a session's forwarder reaches the gateway.
@@ -115,6 +123,7 @@ var (
 	_ provider.GoldenFingerprinter = (*Provider)(nil)
 	_ provider.GoldenSharer        = (*Provider)(nil)
 	_ provider.GoldenFetcher       = (*Provider)(nil)
+	_ provider.GoldenReclaimer     = (*Provider)(nil)
 	_ provider.GoldenCapturer      = (*Provider)(nil)
 	_ provider.GoldenBuildHolder   = (*Provider)(nil)
 	_ provider.GoldenRemover       = (*Provider)(nil)
@@ -178,28 +187,39 @@ func (p *Provider) FetchGolden(ctx context.Context, _ string, want provider.Snap
 // its image is, which every node of the deployment acting there reads. The account is asked once
 // answered; could-not-tell is an error, never a store.
 func (p *Provider) StoreID(ctx context.Context) (string, error) {
+	account, err := p.accountID(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	return "lambda-microvm:" + account + ":" + p.cfg.Region, nil
+}
+
+// accountID is the account the node's credentials act in, asked once answered and held to an
+// account's id.
+func (p *Provider) accountID(ctx context.Context) (string, error) {
 	p.mu.Lock()
 	account := p.account
 	p.mu.Unlock()
 
-	if account == "" {
-		got, err := p.cfg.Account(ctx)
-		if err != nil {
-			return "", fmt.Errorf("lambdamicrovm: which account this node acts in: %w", err)
-		}
-
-		if len(got) != 12 || strings.Trim(got, "0123456789") != "" {
-			return "", errors.New("lambdamicrovm: the account this node acts in is not an account's id")
-		}
-
-		p.mu.Lock()
-		p.account = got
-		p.mu.Unlock()
-
-		account = got
+	if account != "" {
+		return account, nil
 	}
 
-	return "lambda-microvm:" + account + ":" + p.cfg.Region, nil
+	got, err := p.cfg.Account(ctx)
+	if err != nil {
+		return "", fmt.Errorf("lambdamicrovm: which account this node acts in: %w", err)
+	}
+
+	if len(got) != 12 || strings.Trim(got, "0123456789") != "" {
+		return "", errors.New("lambdamicrovm: the account this node acts in is not an account's id")
+	}
+
+	p.mu.Lock()
+	p.account = got
+	p.mu.Unlock()
+
+	return got, nil
 }
 
 // The bounds the provider holds itself to.
@@ -228,13 +248,16 @@ func New(cfg Config) (*Provider, error) {
 		return nil, errors.New("lambdamicrovm: no region")
 	case len(cfg.Egress) == 0:
 		return nil, errors.New("lambdamicrovm: no egress connector: a run without one would reach the internet around the gateway")
+	case slices.ContainsFunc(cfg.Egress, func(c string) bool { return !awsmicrovm.ValidConnector(c) }):
+		return nil, errors.New("lambdamicrovm: an egress connector is named by one connector's unqualified ARN")
 	case cfg.MaxDuration <= 0 || cfg.MaxDuration > config.LambdaMicroVMMaxLifetime:
 		return nil, fmt.Errorf("lambdamicrovm: a run's maximum of %s is not within Lambda's %s", cfg.MaxDuration,
 			config.LambdaMicroVMMaxLifetime)
 	case !cfg.GatewayAddress.IsValid() || cfg.GatewayAddress.Port() == 0:
 		return nil, errors.New("lambdamicrovm: no gateway address for a session's forwarder")
-	case cfg.Lambda == nil || cfg.Account == nil || cfg.Gateway == nil || cfg.Dial == nil:
-		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway, its dialer or its account")
+	case cfg.Lambda == nil || cfg.Account == nil || cfg.Gateway == nil || cfg.Dial == nil || cfg.Network == nil:
+		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway, its dialer, its account or " +
+			"its network's reader")
 	}
 
 	if cfg.Log == nil {
@@ -654,9 +677,10 @@ func runInput(r *record) awsmicrovm.RunInput {
 	}
 }
 
-// newRecord is a fresh run for spec of image at version: its token, its secret, its
-// credential, and the payload its guest proves its fork with.
-func (p *Provider) newRecord(spec provider.Spec, image, version string) (*record, error) {
+// newRecord is a fresh run for spec of image at version, naming egress, the egress connector's
+// version proved for it: its token, its secret, its credential, and the payload its guest proves
+// its fork with.
+func (p *Provider) newRecord(spec provider.Spec, image, version, egress string) (*record, error) {
 	token, err := newToken()
 	if err != nil {
 		return nil, err
@@ -696,7 +720,7 @@ func (p *Provider) newRecord(spec provider.Spec, image, version string) (*record
 	return &record{
 		Schema: recordSchema, Name: spec.Name, Session: spec.Browser.SessionID, Token: token,
 		Image: image, ImageVersion: version, MaxSeconds: int64(p.cfg.MaxDuration / time.Second),
-		Ingress: p.cfg.Ingress, Egress: p.cfg.Egress, Payload: string(payload), Hosts: hosts,
+		Ingress: p.cfg.Ingress, Egress: []string{egress}, Payload: string(payload), Hosts: hosts,
 		Secret: hex.EncodeToString(secret[:]), Credential: hex.EncodeToString(cred.Reveal()),
 	}, nil
 }

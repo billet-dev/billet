@@ -29,6 +29,7 @@ import (
 	"github.com/billet-dev/billet/internal/microvmbridge"
 	"github.com/billet-dev/billet/internal/microvmegress"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/ec2"
 	"github.com/billet-dev/billet/internal/provider/lambdamicrovm"
 	"github.com/billet-dev/billet/internal/relay/mux"
 )
@@ -51,8 +52,44 @@ type e2eLambda struct {
 	// asked; loseCreate loses the next create's answer after it made one.
 	created    []string
 	tokens     map[string]string
+	tags       map[string]map[string]string
+	artifacts  map[string]string
 	creates    []string
 	loseCreate bool
+}
+
+const e2eConnector = "arn:aws:lambda:us-west-2:111122223333:network-connector:nc-sessions"
+
+// GetConnector answers the deployment's connector, active, in the e2e network's one subnet and group.
+func (l *e2eLambda) GetConnector(_ context.Context, arn string) (awsmicrovm.Connector, error) {
+	return awsmicrovm.Connector{ARN: e2eConnector, Version: 1, VersionARN: e2eConnector + ":1",
+		State: awsmicrovm.ConnectorActive, Protocol: "IPv4", Subnets: []string{"subnet-a"},
+		Groups: []string{"sg-a"}}, nil
+}
+
+// e2eNetwork is the connector's network as the proof admits it: a VPC with DNS off, its group
+// letting out TCP to the gateway alone.
+type e2eNetwork struct{}
+
+func (e2eNetwork) SubnetVPCs(_ context.Context, ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, id := range ids {
+		out[id] = "vpc-a"
+	}
+
+	return out, nil
+}
+
+func (e2eNetwork) DNSSupport(context.Context, string) (bool, error) { return false, nil }
+
+func (e2eNetwork) Egress(_ context.Context, groups []string) (map[string][]ec2.EgressRule, error) {
+	out := map[string][]ec2.EgressRule{}
+	for _, g := range groups {
+		out[g] = []ec2.EgressRule{{Protocol: "tcp", FromPort: 3128, ToPort: 3128, HasPorts: true,
+			CIDRs: []string{"203.0.113.10/32"}}}
+	}
+
+	return out, nil
 }
 
 type e2eVM struct {
@@ -68,21 +105,22 @@ func (l *e2eLambda) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (aw
 	arn := "arn:aws:lambda:us-west-2:111122223333:microvm-image:" + in.Name
 	l.creates = append(l.creates, in.ClientToken)
 
-	// A NAME IS ONE IMAGE: asked again under another token, it is a conflict, never the same image.
-	if token, ok := l.tokens[arn]; ok && token != in.ClientToken {
-		return awsmicrovm.ImageVersion{}, errors.New("ConflictException: the image exists")
+	// A NAME HELD IS A CONFLICT, under its own token or another, in flight or built (measured
+	// 2026-12-12): never the first answer again.
+	if _, ok := l.images[arn]; ok {
+		return awsmicrovm.ImageVersion{}, awsmicrovm.ErrConflict
 	}
 
-	if _, ok := l.images[arn]; !ok {
-		l.images[arn] = 0
-		l.tokens[arn] = in.ClientToken
-		l.created = append(l.created, arn)
+	l.images[arn] = 0
+	l.tokens[arn] = in.ClientToken
+	l.tags[arn] = in.Tags
+	l.artifacts[arn] = in.Artifact
+	l.created = append(l.created, arn)
 
-		if l.loseCreate {
-			l.loseCreate = false
+	if l.loseCreate {
+		l.loseCreate = false
 
-			return awsmicrovm.ImageVersion{}, errors.New("an answer lost on the way back")
-		}
+		return awsmicrovm.ImageVersion{}, errors.New("an answer lost on the way back")
 	}
 
 	return awsmicrovm.ImageVersion{Image: arn, Version: "1.0", State: awsmicrovm.VersionPending}, nil
@@ -105,10 +143,36 @@ func (l *e2eLambda) GetImageVersion(_ context.Context, image, version string) (a
 		state = awsmicrovm.VersionSuccessful
 	}
 
-	return awsmicrovm.ImageVersion{Image: image, Version: version, State: state}, nil
+	return awsmicrovm.ImageVersion{Image: image, Version: version, State: state, Artifact: l.artifacts[image]}, nil
 }
 
 func (l *e2eLambda) DeleteImage(context.Context, string) error { return nil }
+
+// ListImages, GetImage and List are the reclaim's, which this deployment's one golden never asks.
+func (l *e2eLambda) ListImages(context.Context, string) ([]awsmicrovm.Image, error) { return nil, nil }
+
+// GetImage answers an image made, building until its version's second read, with its tags.
+func (l *e2eLambda) GetImage(_ context.Context, arn string) (awsmicrovm.Image, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	reads, ok := l.images[arn]
+	if !ok {
+		return awsmicrovm.Image{}, awsmicrovm.ErrNotFound
+	}
+
+	img := awsmicrovm.Image{ARN: arn, Name: arn[strings.LastIndex(arn, ":")+1:], State: awsmicrovm.ImageCreating,
+		Tags: l.tags[arn]}
+	if reads > 1 {
+		img.State, img.Active = awsmicrovm.ImageCreated, "1.0"
+	}
+
+	return img, nil
+}
+
+func (l *e2eLambda) List(context.Context, string, string) ([]awsmicrovm.MicroVM, error) {
+	return nil, nil
+}
 
 func (l *e2eLambda) Run(_ context.Context, in awsmicrovm.RunInput) (awsmicrovm.MicroVM, error) {
 	l.mu.Lock()
@@ -305,7 +369,8 @@ func lambdaGoldenSession(t *testing.T, loseCreate bool) {
 
 	engines := newSessionEngines(t)
 	lambda := &e2eLambda{t: t, engines: engines, images: map[string]int{}, imageOf: map[string]string{},
-		vms: map[string]*e2eVM{}, byToken: map[string]string{}, tokens: map[string]string{}, loseCreate: loseCreate}
+		vms: map[string]*e2eVM{}, byToken: map[string]string{}, tokens: map[string]string{}, tags: map[string]map[string]string{}, artifacts: map[string]string{},
+		loseCreate: loseCreate}
 	gw := &e2eGateway{held: map[browsergateway.Digest][]string{}}
 
 	var (
@@ -317,7 +382,8 @@ func lambdaGoldenSession(t *testing.T, loseCreate bool) {
 		t.Helper()
 
 		p, err := lambdamicrovm.New(lambdamicrovm.Config{
-			StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{"egress"},
+			StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{e2eConnector},
+			Network:     e2eNetwork{},
 			MaxDuration: config.LambdaMicroVMMaxLifetime, GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"),
 			Lambda: lambda, Gateway: gw, Log: testLogger(t),
 			Account: func(context.Context) (string, error) { return "111122223333", nil },

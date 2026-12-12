@@ -373,6 +373,10 @@ func (stubStore) RecordLeaseUsage(context.Context, string, int64, alloc.JobUsage
 func (stubStore) RecordCacheObservation(context.Context, string, int64, alloc.CacheObservation) error {
 	return nil
 }
+func (stubStore) RecordWorkspaceEgress(context.Context, string, alloc.WorkspaceEgressReport) error {
+	return nil
+}
+
 func (stubStore) RecordCacheStoreState(context.Context, string, string, alloc.CacheStoreReport) error {
 	return nil
 }

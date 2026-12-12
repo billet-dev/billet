@@ -1084,6 +1084,33 @@ func TestTheActionsAreWhatIsCalled(t *testing.T) {
 		t.Errorf("IAMActions() = %v", got)
 	}
 
+	// THE SPLIT A GRANT IS WRITTEN FROM IS THE WHOLE, each action once, and the denied pair is
+	// none of it.
+	split := append(VMIAMActions(), ListIAMActions()...)
+	slices.Sort(split)
+	whole := slices.Clone(want)
+	slices.Sort(whole)
+
+	if !slices.Equal(split, whole) {
+		t.Errorf("VMIAMActions and ListIAMActions are %v, want %v", split, whole)
+	}
+
+	if never := NeverIAMActions(); !slices.Equal(never, []string{"lambda:SuspendMicrovm", "lambda:ResumeMicrovm"}) {
+		t.Errorf("NeverIAMActions() = %v", never)
+	}
+
+	images := slices.Concat(ImageReadIAMActions(), ImageListIAMActions(), ImageCreateIAMActions(),
+		ImageTagIAMActions(), ImageDeleteIAMActions())
+	slices.Sort(images)
+	all := ImageIAMActions()
+	slices.Sort(all)
+
+	if !slices.Equal(images, all) || slices.Contains(all, ActionUpdateImage) ||
+		slices.Contains(all, ActionDeleteImageVersion) {
+		t.Errorf("the image actions are %v, split %v: want one set, without an update or a version's delete",
+			all, images)
+	}
+
 	if Endpoint("us-west-2") != "https://lambda.us-west-2.amazonaws.com" {
 		t.Errorf("Endpoint = %s", Endpoint("us-west-2"))
 	}
@@ -1110,5 +1137,31 @@ func TestTheClientRendersOnlyItsEndpoint(t *testing.T) {
 
 	if !strings.Contains(logged.String(), `"client":"`+want+`"`) {
 		t.Errorf("logged %s", logged.String())
+	}
+}
+
+// AN ENDPOINT'S LABEL IS LAMBDA'S TO CHOOSE: a UUID (measured 2026-12-05) and 28 lower-case letters
+// and digits (measured 2026-12-12) are each a MicroVM's endpoint; anything but one label under
+// lambda-microvm in the client's region, on.aws, is not.
+func TestAnEndpointIsOneLabelUnderLambdaMicroVM(t *testing.T) {
+	t.Parallel()
+
+	for host, want := range map[string]bool{
+		testEndpoint: true,
+		"abcdefghijklmnopqrstuvwxyz23.lambda-microvm.us-west-2.on.aws": true,
+		"a.b.lambda-microvm.us-west-2.on.aws":                          false,
+		"evil.example.com":                                             false,
+		"abc.lambda-microvm.us-west-2.on.aws.example.com":              false,
+		"-abc.lambda-microvm.us-west-2.on.aws":                         false,
+		"ABC.lambda-microvm.us-west-2.on.aws":                          false,
+		".lambda-microvm.us-west-2.on.aws":                             false,
+		strings.Repeat("a", 64) + ".lambda-microvm.us-west-2.on.aws":   false,
+		strings.Repeat("a", 63) + ".lambda-microvm.us-west-2.on.aws":   true,
+		"abc.lambda-microvm.us-west-2.evil.on.aws":                     false,
+	} {
+		sub := endpointRe.FindStringSubmatch(host)
+		if got := len(sub) == 2 && sub[1] == "us-west-2"; got != want {
+			t.Errorf("%s read as an endpoint: %v, want %v", host, got, want)
+		}
 	}
 }

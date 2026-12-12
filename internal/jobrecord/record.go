@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/usage"
@@ -48,6 +49,11 @@ type Record struct {
 	AssignedAt  string `json:"assigned_at"`
 	StartedAt   string `json:"started_at"`
 	FinishedAt  string `json:"finished_at"`
+	// WaitMillis is the job's queue wait and RunMillis how long it ran, by the
+	// rules the job list counts them by (alloc.JobRecord.Wait and Duration), each
+	// null where an end is not recorded, never zero.
+	WaitMillis *int64 `json:"wait_ms"`
+	RunMillis  *int64 `json:"run_ms"`
 	// GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are
 	// GitHub's clock; BoughtAt is when billet bought the lease, on billet's.
 	GitHubQueuedAt           string `json:"github_queued_at"`
@@ -82,9 +88,11 @@ type Record struct {
 	// Cache is what each cache did for the job, as the node observed it; an
 	// empty token was not observed.
 	Cache Cache `json:"cache"`
-	// DetailRetiredAt is when the job's series, destinations and guest report
-	// were deleted past the deployment's retention, empty while they are kept.
+	// DetailRetiredAt is when the job's destinations, egress report and guest
+	// report were deleted past the deployment's retention, empty while they are
+	// kept; SeriesRetiredAt when its series was, past its own (#519).
 	DetailRetiredAt string     `json:"detail_retired_at"`
+	SeriesRetiredAt string     `json:"series_retired_at"`
 	Usage           *UsageJSON `json:"usage"`
 	// EnergyEstimate is the energy cloudenergy's model gives a job on a bought
 	// shape that no host measured, null for every other job. It is never a
@@ -172,8 +180,8 @@ func Build(p Parts) Record {
 		Prediction: PredictionJSONOf(rec), PredictionUnavailable: rec.NotPredicted,
 		GitHubQueuedAt: rec.GitHubQueuedAt, GitHubScaleSetAssignedAt: rec.GitHubScaleSetAssignedAt,
 		GitHubRunnerAssignedAt: rec.GitHubRunnerAssignedAt, BoughtAt: rec.BoughtAt,
-		DetailRetiredAt: rec.DetailRetiredAt,
-		GitHubRunID:     rec.GitHubRunID, RunAttempt: rec.Job.RunAttempt,
+		DetailRetiredAt: rec.DetailRetiredAt, SeriesRetiredAt: rec.SeriesRetiredAt,
+		GitHubRunID: rec.GitHubRunID, RunAttempt: rec.Job.RunAttempt,
 		LaunchedAt: rec.LaunchedAt, RegisteredAt: rec.RegisteredAt,
 		CustodyAt: rec.CustodyAt, TeardownAt: rec.TeardownAt, QuarantinedAt: rec.QuarantinedAt,
 		RunnerID: rec.RunnerID, LaunchIncarnation: rec.LaunchIncarnation,
@@ -187,6 +195,7 @@ func Build(p Parts) Record {
 			Npm: string(rec.Caches.Npm),
 		},
 	}
+	out.WaitMillis, out.RunMillis = millis(rec.Wait()), millis(rec.Duration())
 	out.EnergyEstimate = EnergyEstimateJSONOf(RecordEnergyEstimate(rec, u))
 	out.EgressUnreadable = p.Egress.Unreadable
 	if r := p.Egress.Row; r != nil {
@@ -203,6 +212,16 @@ func Build(p Parts) Record {
 	}
 
 	return out
+}
+
+// millis is a duration in milliseconds, or nil when it was not measured.
+func millis(d time.Duration, ok bool) *int64 {
+	if !ok {
+		return nil
+	}
+	ms := d.Milliseconds()
+
+	return &ms
 }
 
 // Encode writes the record as an indented JSON object and a newline, which is

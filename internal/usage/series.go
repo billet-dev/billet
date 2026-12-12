@@ -256,6 +256,145 @@ func Thin(points []Point, most int) []Point {
 	}
 }
 
+// The spacing a series is kept at once the control plane records it (#519): a
+// point every RecordedEarly within RecordedBoundary of its first sample, and every
+// RecordedLate after, so a deployment keeps a fortnight of series in about the
+// bytes three days of one-second samples took.
+const (
+	RecordedEarly    = 5 * time.Second
+	RecordedLate     = 10 * time.Second
+	RecordedBoundary = time.Hour
+)
+
+// ThinByAge is points settled and then thinned by their offsets: a point is kept
+// when it is at least early past the last point kept while its offset is within
+// boundary of the first sample, and late past it beyond, the first and the last
+// always kept, each kept point holding the gaps of the points dropped before it,
+// so every column's total is kept. MemoryCurrent, a level, is the kept point's.
+//
+// A COUNTER THAT FELL IS KEPT WHERE IT FELL: the point before a fall, the point
+// it fell into and the one after are all kept, so a reader settling the series
+// again finds the fall between the same two samples, never across a wider stretch
+// it would discard, and a codec with no gap column keeps the values that show it.
+func ThinByAge(points []Point, early, late, boundary time.Duration) []Point {
+	raw := points
+	points = settle(raw)
+	if len(points) <= 2 {
+		return points
+	}
+
+	// A FALL IS FOUND IN THE READINGS AS THEY CAME, never in a gap's mark, which a missed tick also
+	// leaves: settle collapses two readings at one offset into the second, the fall between them gone
+	// from the values, so each reading is followed to the settled point it became.
+	held := make([]bool, len(points))
+	at := 0
+	for i := 1; i < len(raw); i++ {
+		if raw[i].OffsetMillis != raw[i-1].OffsetMillis {
+			at++
+		}
+
+		if falls(raw[i-1], raw[i]) {
+			for _, j := range []int{at - 1, at, at + 1} {
+				if j >= 0 && j < len(held) {
+					held[j] = true
+				}
+			}
+		}
+	}
+
+	out := make([]Point, 0, len(points))
+	gap := GapNone
+	last := int64(0)
+
+	for i, p := range points {
+		gap = joinGaps(gap, p.Gap)
+
+		step := early
+		if p.OffsetMillis >= boundary.Milliseconds() {
+			step = late
+		}
+
+		if i != 0 && i != len(points)-1 && !held[i] && p.OffsetMillis-last < step.Milliseconds() {
+			continue
+		}
+
+		p.Gap = gap
+		gap = GapNone
+		last = p.OffsetMillis
+		out = append(out, p)
+	}
+
+	return out
+}
+
+// ThinRecorded is data, a series of codec, decoded, thinned by age to the
+// spacing it is kept at (RecordedEarly, RecordedLate, RecordedBoundary) and
+// encoded in codec again within limit; a codec it does not know, a series that
+// does not decode, or one whose thinned points do not fit limit whole, which
+// halving would drop held points of, is an error, which leaves the series as it
+// came.
+func ThinRecorded(codec int, data []byte, limit int) ([]byte, error) {
+	out, stride, err := thinRecorded(codec, data, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	if stride != 1 {
+		return nil, errors.New("usage: the thinned series does not fit its bound whole")
+	}
+
+	return out, nil
+}
+
+func thinRecorded(codec int, data []byte, limit int) ([]byte, int, error) {
+	thin := func(points []Point) []Point {
+		return ThinByAge(points, RecordedEarly, RecordedLate, RecordedBoundary)
+	}
+
+	switch codec {
+	case SeriesCodec:
+		points, err := DecodeSeries(data)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		// THIS CODEC HAS NO GAP COLUMN, so a fall between two readings at one offset is told only by
+		// the two readings: one collapsed away, nothing would say it.
+		if fallsAtOneOffset(points) {
+			return nil, 0, errors.New("usage: a counter fell at one offset of a series with no gap column")
+		}
+
+		return EncodeSeries(thin(points), limit)
+	case SeriesCodecClocked:
+		tl, err := DecodeSeriesAt(data)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		return EncodeSeriesAt(thin(tl.Points), tl.First, limit)
+	case SeriesCodecGaps:
+		tl, err := DecodeSeriesGaps(data)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		return EncodeSeriesGaps(thin(tl.Points), tl.First, limit)
+	default:
+		return nil, 0, fmt.Errorf("usage: series codec %d is not one billet thins", codec)
+	}
+}
+
+// fallsAtOneOffset says a counter fell between two readings at one offset.
+func fallsAtOneOffset(points []Point) bool {
+	for i := 1; i < len(points); i++ {
+		if points[i].OffsetMillis == points[i-1].OffsetMillis && falls(points[i-1], points[i]) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // encode writes prefix, then the points' columns in the layout, and
 // compresses the whole.
 func encode(prefix []byte, points []Point, l layout) ([]byte, error) {

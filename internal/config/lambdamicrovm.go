@@ -53,6 +53,13 @@ func IngressConnector(region string) string {
 	return "arn:aws:lambda:" + region + ":aws:network-connector:aws-network-connector:HTTP_INGRESS"
 }
 
+// InternetEgressConnector is Lambda's managed connector to the internet, in region, which a run
+// naming no egress connector of its own has (AWS's documentation, read 2026-12-05): a way around
+// the gateway that no session's run names, and that a node's grant denies passing.
+func InternetEgressConnector(region string) string {
+	return "arn:aws:lambda:" + region + ":aws:network-connector:aws-network-connector:INTERNET_EGRESS"
+}
+
 // checkLambdaMicroVMBlock refuses what a run or the gateway's control channel could not use.
 func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 	var errs []error

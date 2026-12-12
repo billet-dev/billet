@@ -544,7 +544,7 @@ SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(run_id, 0) AS run_id
        sticky_cache, git_cache, bazel_cache, go_cache, npm_cache, launched_at, registered_at,
        runner_id, custody_at, teardown_at, quarantined_at, launch_incarnation,
        holder_incarnation, head_sha, head_branch, run_attempt, rerun_decision, rerun_decided_at, rerun_attempt,
-       result_at
+       result_at, series_retired_at, repository_id, owner_id, repository_run_id
   FROM job_history WHERE lease_id = @lease_id;
 
 -- name: ListJobsOfRun :many
@@ -608,3 +608,47 @@ SELECT lease_id, tier, COALESCE(repo, '') AS repo, workflow_ref, job_name, githu
    AND (github_job_id != '' OR COALESCE(request_id, 0) > 0 OR started_at IS NOT NULL)
  ORDER BY queued_at, lease_id
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListJobsAwaitingRepositoryProof :many
+-- A page of the jobs assigned in [@since, @upto] whose repository's ids are not
+-- proved for the run they name now (#519), newest assignment first, after the
+-- cursor (@after_queued_at, @after_lease), the last row of the page before.
+--
+-- A ROW'S RUN IS ITS POSITIVE github_run_id ALONE, the run GitHub said its job
+-- started in (or, for a launch that started nothing, the run it was bought for). A
+-- completion contributes no run: a pooled runner's completion may name a job of
+-- another run than the one it was assigned, so run_id names nothing to read. Its
+-- ids are proved only for the run repository_run_id names, so a row whose run is
+-- recorded after its proof is listed again. A row with no repository or no run is
+-- not listed.
+--
+-- THE FIRST THREE TERMS BELOW ARE job_history_repository_unproved's predicate IN
+-- THEIR VERY WORDS, which SQLite takes a partial index for only where the query
+-- carries them, so a sweep with nothing to prove walks no row.
+SELECT lease_id, tier, COALESCE(repo, '') AS repo,
+       CAST(github_run_id AS BIGINT) AS run, queued_at
+  FROM job_history
+ WHERE repository_run_id <> github_run_id AND github_run_id > 0 AND COALESCE(repo, '') <> ''
+   AND queued_at >= CAST(@since AS TEXT)
+   AND queued_at <= CAST(@upto AS TEXT)
+   AND NOT (queued_at = CAST(@after_queued_at AS TEXT) AND lease_id >= CAST(@after_lease AS TEXT))
+ ORDER BY queued_at DESC, lease_id DESC
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: RecordRepositoryProof :execrows
+-- Record GitHub's ids for the repository of every job of one run under one
+-- repository name (#519), as the run's record read under that name gave them,
+-- and the run they were read from.
+--
+-- THE NAME IS COMPARED EXACTLY, as the row recorded it and the read asked it: a
+-- row of another spelling is another read. A row whose github_run_id is the run
+-- read is the run's, and only one not proved for it already is written, so a run's
+-- late job never rewrites its proved siblings. The run's index is the seek.
+UPDATE job_history
+   SET repository_id     = CAST(@repository_id AS BIGINT),
+       owner_id          = CAST(@owner_id AS BIGINT),
+       repository_run_id = CAST(@run_id AS BIGINT)
+ WHERE github_run_id = CAST(@run_id AS BIGINT)
+   AND COALESCE(repo, '') = CAST(@repo AS TEXT)
+   AND repository_run_id <> CAST(@run_id AS BIGINT);
+

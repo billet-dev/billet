@@ -1,0 +1,257 @@
+package awspolicy
+
+import (
+	"strings"
+	"testing"
+)
+
+const (
+	mvmEgress = "arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0"
+	mvmRole   = "arn:aws:iam::123456789012:role/billet-microvm-build"
+)
+
+func microVMInputs(owner string) Inputs {
+	return Inputs{
+		Region: "us-west-2", NoCompute: true, Owner: owner,
+		LambdaMicroVM: &LambdaMicroVM{
+			Account: "123456789012", EgressConnector: mvmEgress,
+			Build: &LambdaMicroVMBuild{Role: mvmRole, Bucket: "billet-artifacts"},
+		},
+	}
+}
+
+// A LAMBDA-MICROVM NODE'S GRANT, WHOLE: its MicroVMs' every action on its deployment's own golden
+// images by their owner tag, the images' reads and listings, the two connectors a run names and
+// never Lambda's own to the internet, no suspend or resume, an image's create and tagging only under
+// the owner tag alone and its delete only of one carrying it, the code artifacts, and its build role
+// passed to Lambda alone. Nothing of EC2's.
+func TestALambdaMicroVMNodesGrantIsItsDeploymentsImages(t *testing.T) {
+	t.Parallel()
+
+	p, err := microVMInputs("dep-1").Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	samePolicy(t, "lambda-microvm node", p, `{"Version":"2012-10-17","Statement":[
+{"Sid":"BilletMicroVMList","Effect":"Allow","Action":["lambda:ListMicrovms","lambda:ListMicrovmImages"],
+ "Resource":["*"]},
+{"Sid":"BilletMicroVMImageRead","Effect":"Allow",
+ "Action":["lambda:GetMicrovmImage","lambda:GetMicrovmImageVersion"],
+ "Resource":["arn:aws:lambda:us-west-2:123456789012:microvm-image:billet-*"]},
+{"Sid":"BilletMicroVMRun","Effect":"Allow",
+ "Action":["lambda:RunMicrovm","lambda:GetMicrovm","lambda:TerminateMicrovm","lambda:CreateMicrovmAuthToken"],
+ "Resource":["arn:aws:lambda:us-west-2:123456789012:microvm-image:billet-*"],
+ "Condition":{"StringEquals":{"aws:ResourceTag/sh.billet.owner":"dep-1"}}},
+{"Sid":"BilletMicroVMPassConnectors","Effect":"Allow","Action":["lambda:PassNetworkConnector"],
+ "Resource":["arn:aws:lambda:us-west-2:aws:network-connector:aws-network-connector:HTTP_INGRESS",
+  "arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0",
+  "arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0:*"]},
+{"Sid":"BilletMicroVMConnectorRead","Effect":"Allow","Action":["lambda:GetNetworkConnector"],
+ "Resource":["arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0",
+  "arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0:*"]},
+{"Sid":"BilletMicroVMNetworkRead","Effect":"Allow",
+ "Action":["ec2:DescribeSubnets","ec2:DescribeVpcAttribute","ec2:DescribeSecurityGroups"],"Resource":["*"]},
+{"Sid":"BilletMicroVMDenyInternetEgress","Effect":"Deny","Action":["lambda:PassNetworkConnector"],
+ "Resource":["arn:aws:lambda:*:aws:network-connector:aws-network-connector:INTERNET_EGRESS"]},
+{"Sid":"BilletMicroVMDenySuspend","Effect":"Deny","Action":["lambda:SuspendMicrovm","lambda:ResumeMicrovm"],
+ "Resource":["*"]},
+{"Sid":"BilletMicroVMImageCreate","Effect":"Allow","Action":["lambda:CreateMicrovmImage"],"Resource":["*"],
+ "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1"},
+  "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]}}},
+{"Sid":"BilletMicroVMImageTag","Effect":"Allow","Action":["lambda:TagResource"],
+ "Resource":["*"],
+ "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1"},
+  "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]},
+  "Null":{"aws:ResourceTag/sh.billet.owner":"true"}}},
+{"Sid":"BilletMicroVMImageTagOwn","Effect":"Allow","Action":["lambda:TagResource"],
+ "Resource":["*"],
+ "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1","aws:ResourceTag/sh.billet.owner":"dep-1"},
+  "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]}}},
+{"Sid":"BilletMicroVMImageDelete","Effect":"Allow","Action":["lambda:DeleteMicrovmImage"],
+ "Resource":["arn:aws:lambda:us-west-2:123456789012:microvm-image:billet-*"],
+ "Condition":{"StringEquals":{"aws:ResourceTag/sh.billet.owner":"dep-1"}}},
+{"Sid":"BilletMicroVMArtifacts","Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
+ "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/dep-1/billet-*"]},
+{"Sid":"BilletMicroVMPassBuildRole","Effect":"Allow","Action":["iam:PassRole"],
+ "Resource":["arn:aws:iam::123456789012:role/billet-microvm-build"],
+ "Condition":{"StringEquals":{"iam:PassedToService":"lambda.amazonaws.com"}}}]}`)
+}
+
+// ACCOUNT-WIDE, EACH OWNER CONDITION IS THE TAG'S PRESENCE, and the tagging's still asks that the
+// image carry none yet.
+func TestALambdaMicroVMGrantAccountWideAsksTheOwnerTagsPresence(t *testing.T) {
+	t.Parallel()
+
+	p, err := microVMInputs("").Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	for _, sid := range []string{"BilletMicroVMRun", "BilletMicroVMImageDelete"} {
+		if keys := nullKeys(t, stmt(t, p, sid)); len(keys) != 1 || keys[0] != "aws:ResourceTag/sh.billet.owner" {
+			t.Errorf("%s asks %v, want the owner tag present", sid, keys)
+		}
+	}
+
+	if keys := nullKeys(t, stmt(t, p, "BilletMicroVMImageCreate")); len(keys) != 1 ||
+		keys[0] != "aws:RequestTag/sh.billet.owner" {
+		t.Errorf("the create asks %v, want its owner tag present", keys)
+	}
+
+	tag := stmt(t, p, "BilletMicroVMImageTag")
+	null, ok := tag.Condition["Null"].(map[string]any)
+	if !ok || len(null) != 2 || null["aws:RequestTag/sh.billet.owner"] != "false" ||
+		null["aws:ResourceTag/sh.billet.owner"] != "true" {
+		t.Errorf("the tagging asks %v, want the request's owner tag present and the image's absent", tag.Condition)
+	}
+
+	own := stmt(t, p, "BilletMicroVMImageTagOwn")
+	ownNull, ok := own.Condition["Null"].(map[string]any)
+	only, onlyOK := own.Condition["ForAllValues:StringEquals"].(map[string]any)
+
+	if !ok || !onlyOK || len(own.Condition) != 2 || len(ownNull) != 2 || ownNull["aws:RequestTag/sh.billet.owner"] != "false" ||
+		ownNull["aws:ResourceTag/sh.billet.owner"] != "false" || len(only) != 1 {
+		t.Errorf("the retagging asks %v, want the request's and the image's owner tags present and the owner "+
+			"key alone", own.Condition)
+	}
+
+	if r := stmt(t, p, "BilletMicroVMArtifacts").Resource; len(r) != 1 ||
+		r[0] != "arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*" {
+		t.Errorf("the artifacts account-wide are %v, want every deployment's", r)
+	}
+}
+
+// A NODE THAT BUILDS NOTHING HOLDS NO IMAGE WRITE, NO ARTIFACT AND NO ROLE.
+func TestALambdaMicroVMNodeWithoutABuildHoldsNoImageWrite(t *testing.T) {
+	t.Parallel()
+
+	in := microVMInputs("dep-1")
+	in.LambdaMicroVM.Build = nil
+
+	p, err := in.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	for _, s := range p.Statement {
+		if s.Effect != "Allow" {
+			continue
+		}
+
+		for _, a := range s.Action {
+			if strings.Contains(a, "Create") && a != "lambda:CreateMicrovmAuthToken" ||
+				strings.Contains(a, "Delete") || strings.Contains(a, "Tag") || strings.HasPrefix(a, "s3:") ||
+				strings.HasPrefix(a, "iam:") {
+				t.Errorf("a node that builds nothing holds %s in %s", a, s.Sid)
+			}
+		}
+	}
+
+	if len(p.Statement) != 8 {
+		// THE SIX RUN STATEMENTS.
+		t.Errorf("the grant is %v, want its eight run and proof statements alone", sids(p))
+	}
+}
+
+// THE BUILD ROLE READS THE CODE ARTIFACTS AND NOTHING ELSE.
+func TestALambdaMicroVMBuildRoleReadsTheArtifactsAlone(t *testing.T) {
+	t.Parallel()
+
+	p, err := Inputs{Region: "us-west-2", NoCompute: true,
+		LambdaMicroVMBuildRole: &LambdaMicroVMBuildRole{Bucket: "billet-artifacts"}}.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	samePolicy(t, "lambda-microvm build role", p, `{"Version":"2012-10-17","Statement":[
+{"Sid":"BilletMicroVMBuildArtifacts","Effect":"Allow","Action":["s3:GetObject"],
+ "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*"]}]}`)
+}
+
+// WHAT A LAMBDA-MICROVM GRANT REFUSES, each by the clause that names it.
+func TestALambdaMicroVMGrantRefusesWhatItCannotScope(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		edit  func(*Inputs)
+		claim string
+	}{
+		{"launches", func(in *Inputs) { in.NoCompute = false }, "NoCompute"},
+		{"both principals", func(in *Inputs) {
+			in.LambdaMicroVMBuildRole = &LambdaMicroVMBuildRole{Bucket: "b"}
+		}, "two principals"},
+		{"another partition", func(in *Inputs) { in.Partition = "aws-cn" }, "aws partition alone"},
+		{"a region of another partition", func(in *Inputs) { in.Region = "cn-north-1" }, "region in the aws partition"},
+		{"no region", func(in *Inputs) { in.Region = "" }, "region in the aws partition"},
+		{"no account", func(in *Inputs) { in.LambdaMicroVM.Account = "" }, "12-digit"},
+		{"an account with a wildcard", func(in *Inputs) { in.LambdaMicroVM.Account = "12345678901*" }, "12-digit"},
+		{"lambda's internet egress", func(in *Inputs) {
+			in.LambdaMicroVM.EgressConnector = "arn:aws:lambda:us-west-2:aws:network-connector:" +
+				"aws-network-connector:INTERNET_EGRESS"
+		}, "way around the gateway"},
+		{"a connector in another region", func(in *Inputs) {
+			in.LambdaMicroVM.EgressConnector = strings.Replace(mvmEgress, "us-west-2", "us-east-1", 1)
+		}, "the egress connector"},
+		{"a connector with a wildcard", func(in *Inputs) {
+			in.LambdaMicroVM.EgressConnector = "arn:aws:lambda:us-west-2:123456789012:network-connector:*"
+		}, "wildcard"},
+		{"a build role that is no role", func(in *Inputs) {
+			in.LambdaMicroVM.Build.Role = "arn:aws:iam::123456789012:user/someone"
+		}, "the build role"},
+		{"no artifact bucket", func(in *Inputs) { in.LambdaMicroVM.Build.Bucket = "" }, "artifact bucket"},
+		{"an artifact bucket with a wildcard", func(in *Inputs) { in.LambdaMicroVM.Build.Bucket = "b*" }, "wildcard"},
+		{"a deployment with a wildcard", func(in *Inputs) { in.Owner = "dep-*" }, "wildcard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := microVMInputs("dep-1")
+			tc.edit(&in)
+
+			if _, err := in.Build(); err == nil || !strings.Contains(err.Error(), tc.claim) {
+				t.Errorf("Build: %v, want a refusal naming %q", err, tc.claim)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name, region, bucket, claim string
+	}{
+		{"no bucket", "us-west-2", "", "artifact bucket"},
+		{"a wildcard", "us-west-2", "b*", "wildcard"},
+		{"no region", "", "b", "region in the aws partition"},
+	} {
+		t.Run("build role/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := Inputs{Region: tc.region, NoCompute: true,
+				LambdaMicroVMBuildRole: &LambdaMicroVMBuildRole{Bucket: tc.bucket}}.Build()
+			if err == nil || !strings.Contains(err.Error(), tc.claim) {
+				t.Errorf("Build: %v, want a refusal naming %q", err, tc.claim)
+			}
+		})
+	}
+}
+
+// A CONDITION NAMED TWICE IS REFUSED, never one of the two narrowed away; operators' keys are
+// otherwise put together.
+func TestMergingConditionsRefusesAKeyNamedTwice(t *testing.T) {
+	t.Parallel()
+
+	got, err := mergeConditions(map[string]any{"Null": map[string]any{"a": "false"}},
+		map[string]any{"Null": map[string]any{"b": "true"}, "StringEquals": map[string]any{"c": "d"}})
+	if null, ok := got["Null"].(map[string]any); err != nil || !ok || len(null) != 2 || len(got) != 2 {
+		t.Errorf("mergeConditions: %v %v, want both Null keys and the StringEquals", got, err)
+	}
+
+	if _, err := mergeConditions(map[string]any{"Null": map[string]any{"a": "false"}},
+		map[string]any{"Null": map[string]any{"a": "true"}}); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("mergeConditions of a key named twice: %v, want it refused", err)
+	}
+
+	if _, err := mergeConditions(map[string]any{"Null": "x"}, nil); err == nil {
+		t.Error("mergeConditions of an operator holding no keys was not refused")
+	}
+}

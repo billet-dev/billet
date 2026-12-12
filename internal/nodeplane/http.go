@@ -20,6 +20,7 @@ import (
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/server"
+	"github.com/billet-dev/billet/internal/usage"
 	"github.com/billet-dev/billet/internal/wirecert"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -121,6 +122,9 @@ type LeaseStore interface {
 	// RecordCacheStoreState keeps what a node's breaker says about its site's store,
 	// under the registration in force.
 	RecordCacheStoreState(ctx context.Context, node, incarnation string, report alloc.CacheStoreReport) error
+	// RecordWorkspaceEgress keeps which of a node's workspaces it closed and which it serves (#1484),
+	// each only for a compute the ledger charges that node.
+	RecordWorkspaceEgress(ctx context.Context, node string, report alloc.WorkspaceEgressReport) error
 	// RecordLeaseUsage keeps what the host measured a lease's job do, fenced on
 	// the epoch; the ledger keeps the first report.
 	RecordLeaseUsage(ctx context.Context, leaseID string, epoch int64,
@@ -473,6 +477,9 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	// process's word on its store would be taken as its replacement's.
 	mux.HandleFunc("POST /v1/nodes/{node}/cache-store", h.forNewWork(h.cacheStore))
 	mux.HandleFunc("POST /v1/nodes/{node}/memory", h.forNewWork(h.nodeMemory))
+	// forNewWork, BECAUSE A SUPERSEDED PROCESS'S WORD ON ITS WORKSPACES' RULES would be taken as its
+	// replacement's (#1484).
+	mux.HandleFunc("POST /v1/nodes/{node}/workspace-egress", h.forNewWork(h.workspaceEgress))
 	mux.HandleFunc("POST /v1/nodes/{node}/upgrade-claim", h.forNewWork(h.upgradeClaim))
 
 	if h.routes != nil {
@@ -1992,6 +1999,53 @@ func (h *handler) cacheStore(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// workspaceEgress keeps which of a node's workspaces its egress host closed, and why, and which it
+// serves (#1484): an observation each workspace's show says, which decides nothing. A report that is not
+// one is refused whole.
+func (h *handler) workspaceEgress(w http.ResponseWriter, r *http.Request) {
+	var req nodeapi.WorkspaceEgressRequest
+	if !decode(w, r, &req) {
+		return
+	}
+
+	// ONLY THE PROCESS REGISTERED HERE NOW, never one this plane has not seen since it started: a
+	// superseded process's word that a workspace is served would clear what its replacement said. Checked
+	// before the write, not inside it: a report that passed just before a replacement registered can land
+	// after the replacement's, and the next sweep's says it again.
+	if err := h.plane.HoldsRegistration(r.PathValue("node"), r.Header.Get(nodeapi.HeaderIncarnation)); err != nil {
+		writeStoreErr(w, err)
+
+		return
+	}
+
+	report := alloc.WorkspaceEgressReport{Closed: make(map[string]workspace.EgressClosedWhy, len(req.Closed)),
+		Served: req.Served}
+
+	for _, c := range req.Closed {
+		if _, twice := report.Closed[c.Compute]; twice {
+			writeErr(w, http.StatusBadRequest, nodeapi.CodeRefused, "a workspace egress report names a compute twice")
+
+			return
+		}
+
+		report.Closed[c.Compute] = workspace.EgressClosedWhy(c.Reason)
+	}
+
+	if err := report.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, nodeapi.CodeRefused, err.Error())
+
+		return
+	}
+
+	if err := h.store.RecordWorkspaceEgress(r.Context(), r.PathValue("node"), report); err != nil {
+		writeStoreErr(w, err)
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // leaseUsage keeps what the host measured a lease's job do.
 //
 // VALIDATED AT THE BOUNDARY, like a cache observation, so a report this
@@ -2050,6 +2104,13 @@ func (h *handler) leaseUsage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// THINNED AS IT IS RECORDED (#519), to the spacing the ledger keeps a fortnight of
+	// series at; a series that does not thin is kept as it came, its decoder's word for
+	// whoever reads it.
+	if req.Series != nil {
+		req.Series = thinned(r.Context(), req.Series)
+	}
+
 	if err := h.store.RecordLeaseUsage(r.Context(), r.PathValue("lease"), req.Epoch,
 		req.Usage, req.Series); err != nil {
 		writeStoreErr(w, err)
@@ -2058,6 +2119,42 @@ func (h *handler) leaseUsage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// thinSlots bounds the usage series the plane thins at once (#519): each decode inflates up to the
+// series' bound and holds its points, and completions arrive together.
+var thinSlots = make(chan struct{}, 4)
+
+// thinWait is how long a report waits for a slot before its series is kept as it came: a node sends a
+// report once, within a short bound, so a report is never refused for the plane being busy.
+const thinWait = 250 * time.Millisecond
+
+// thinned is series thinned as it is recorded (#519), or series as it came where no slot freed within
+// thinWait, the request ended, or it does not thin.
+func thinned(ctx context.Context, series *alloc.UsageSeries) *alloc.UsageSeries {
+	wait := time.NewTimer(thinWait)
+	defer wait.Stop()
+
+	select {
+	case thinSlots <- struct{}{}:
+	case <-wait.C:
+		return series
+	case <-ctx.Done():
+		return series
+	}
+
+	defer func() { <-thinSlots }()
+
+	if ctx.Err() != nil {
+		return series
+	}
+
+	data, err := usage.ThinRecorded(series.Codec, series.Data, alloc.MaxUsageSeriesBytes)
+	if err != nil {
+		return series
+	}
+
+	return &alloc.UsageSeries{Codec: series.Codec, Data: data}
 }
 
 // guestReport keeps what the agent inside a lease's guest told the node, the

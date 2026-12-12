@@ -69,12 +69,13 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 		"scope by tag presence instead of the deployment id — only safe when this is "+
 			"the single billet deployment in the account")
 	account := fs.String("account", "",
-		"the 12-digit AWS account id the project and its log group live in (codebuild "+
-			"only) — `aws sts get-caller-identity --query Account --output text`")
+		"the 12-digit AWS account id the project and its log group live in (codebuild), or "+
+			"a lambda-microvm node's golden images do — `aws sts get-caller-identity --query "+
+			"Account --output text`")
 	buildRole := fs.Bool("build-role", false,
-		"print the policy for the BUILD's own service role instead of the node's "+
-			"(codebuild only) — the role a build runs AS, so every permission in it is "+
-			"one the workflow holds")
+		"print the policy for the BUILD's own service role instead of the node's: a codebuild "+
+			"project's, the role a build runs AS, so every permission in it is one the workflow "+
+			"holds; or node.lambda_microvm.build.role, which Lambda builds a golden's image AS")
 	controllerSweep := fs.Bool("controller-sweep", false,
 		"print the policy the CONTROL PLANE's role needs to sweep staged runner "+
 			"registrations a dead node left under this node's parameter path (codebuild "+
@@ -185,6 +186,16 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 		}
 
 		return printMetalCacheIAM(env, cfg, *kmsKeyARN, *deployment, *accountWide)
+	}
+
+	// A LAMBDA-MICROVM NODE IS ITS OWN PRINCIPAL AGAIN (ADR-057): its MicroVMs are held to its
+	// deployment by its golden images' owner tag, which IAM authorizes their every action on.
+	if cfg.Node.Provider == config.ProviderLambdaMicroVM {
+		return printLambdaMicroVMIAM(env, cfg, lambdaMicroVMIAMFlags{
+			account: *account, deployment: *deployment, accountWide: *accountWide, build: *buildRole,
+			ec2OrCodeBuildFlags: *builder || *payloadBucket != "" || *builderSubnet != "" || *builderGroup != "" ||
+				*roleARN != "" || len(kmsKeys) > 0 || *controllerSweep || *withoutHomes,
+		})
 	}
 
 	if cfg.Node.Provider.RunsOnHost() {

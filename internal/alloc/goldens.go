@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -62,6 +63,10 @@ type GoldenBuildRequest struct {
 	// Rebuild is the rebuild the application's declaration opted in to (#1588),
 	// goldenspec.Rebuild's canonical encoding; only with an application, and empty for none.
 	Rebuild string
+	// Sizes is the sizes the application's declaration declares (#519), goldenspec.Sizes's
+	// canonical encoding; only with an application, the build's own shape one of them, and empty
+	// for none.
+	Sizes string
 	// Tier is the label of the tier a runner golden is its runners' (#939): required of a runner
 	// golden, judged by the tier as this allocator's own configuration holds it, whose image and shape
 	// the golden must have and whose builder is placed only where the tier could run; refused of every
@@ -119,8 +124,140 @@ func (a *Allocator) RequestGoldenBuild(ctx context.Context, req GoldenBuildReque
 func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildRequest,
 	within func(tx *sql.Tx, golden workspace.Golden) error,
 ) (workspace.Golden, workspace.Compute, error) {
+	var all func(tx *sql.Tx, goldens []workspace.Golden) error
+	if within != nil {
+		all = func(tx *sql.Tx, goldens []workspace.Golden) error { return within(tx, goldens[0]) }
+	}
+
+	goldens, computes, err := a.requestGoldenBuilds(ctx, []GoldenBuildRequest{req}, all)
+	if err != nil {
+		return workspace.Golden{}, workspace.Compute{}, err
+	}
+
+	return goldens[0], computes[0], nil
+}
+
+// RequestGoldenBuilds is RequestGoldenBuild of each of reqs, ALL IN ONE TRANSACTION (#519): a
+// repository's sizes are recorded together or not at all, so one refused for room leaves nothing to
+// lose and nothing half done, and the whole is asked again.
+func (a *Allocator) RequestGoldenBuilds(ctx context.Context, reqs []GoldenBuildRequest) ([]workspace.Golden, error) {
+	goldens, _, err := a.requestGoldenBuilds(ctx, reqs, nil)
+
+	return goldens, err
+}
+
+// requestGoldenBuilds places and records a build of each of reqs in one transaction, each placed
+// with the ones before it charged, then runs within, whose error takes them all back.
+func (a *Allocator) requestGoldenBuilds(ctx context.Context, reqs []GoldenBuildRequest,
+	within func(tx *sql.Tx, goldens []workspace.Golden) error,
+) ([]workspace.Golden, []workspace.Compute, error) {
+	if len(reqs) == 0 {
+		return nil, nil, fmt.Errorf("%w: no golden build was asked for", ErrWorkspaceRefused)
+	}
+
+	prepared := make([]preparedBuild, len(reqs))
+
+	for i := range reqs {
+		p, err := a.prepareGoldenBuild(reqs[i])
+		if err != nil {
+			return nil, nil, err
+		}
+
+		prepared[i] = p
+	}
+
+	var (
+		goldens  []workspace.Golden
+		computes []workspace.Compute
+	)
+
+	// THE LARGEST PLACED FIRST (#519), so a smaller size never takes the one host a larger one fits
+	// on while another would hold it; AND THE ORDER ASKED where that finds no room, since shapes of two
+	// dimensions may fit only so. Either is one transaction, answered in the order asked.
+	place := func(order []int) error {
+		return a.db.Tx(ctx, func(tx *sql.Tx) error {
+			if err := refuseIfSealed(ctx, tx); err != nil {
+				return err
+			}
+
+			// A TRANSACTION RUN AGAIN starts its lists again.
+			goldens, computes = make([]workspace.Golden, len(prepared)), make([]workspace.Compute, len(prepared))
+
+			for _, i := range order {
+				g, c, err := a.placeGoldenBuildTx(ctx, tx, &prepared[i])
+				if err != nil {
+					return err
+				}
+
+				goldens[i], computes[i] = g, c
+			}
+
+			if within == nil {
+				return nil
+			}
+
+			return within(tx, goldens)
+		})
+	}
+
+	largest := largestFirst(prepared)
+
+	err := place(largest)
+	if asked := askedOrder(len(prepared)); errors.Is(err, ErrNoCapacity) && !slices.Equal(largest, asked) {
+		err = place(asked)
+	}
+
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return goldens, computes, nil
+}
+
+// largestFirst is the indices of prepared, the most vCPU first, then the most memory, two the same
+// in the order asked.
+func largestFirst(prepared []preparedBuild) []int {
+	order := make([]int, len(prepared))
+	for i := range order {
+		order[i] = i
+	}
+
+	slices.SortStableFunc(order, func(x, y int) int {
+		px, py := &prepared[x].req, &prepared[y].req
+		if c := cmp.Compare(py.VCPU, px.VCPU); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(py.Memory, px.Memory)
+	})
+
+	return order
+}
+
+// askedOrder is the indices 0 to n-1.
+func askedOrder(n int) []int {
+	order := make([]int, n)
+	for i := range order {
+		order[i] = i
+	}
+
+	return order
+}
+
+// preparedBuild is a golden build held to every rule a transaction need not read: its request, with
+// the scope its kind gives it, a runner golden's tier, the oldest wire its builder is placed at, and
+// its network's encoding.
+type preparedBuild struct {
+	req        GoldenBuildRequest
+	runnerTier config.Tier
+	minWire    int64
+	network    string
+}
+
+// prepareGoldenBuild holds req to every rule a golden build is held to before anything is read.
+func (a *Allocator) prepareGoldenBuild(req GoldenBuildRequest) (preparedBuild, error) {
 	if strings.TrimSpace(req.Image) == "" || strings.TrimSpace(req.Image) != req.Image {
-		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden names the image it boots, "+
+		return preparedBuild{}, fmt.Errorf("%w: a golden names the image it boots, "+
 			"unpadded", ErrWorkspaceRefused)
 	}
 
@@ -130,46 +267,46 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 	switch req.Kind {
 	case workspace.GoldenRepository:
 		if err := config.CheckRepository(req.Scope); err != nil {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: the golden's scope: %w",
+			return preparedBuild{}, fmt.Errorf("%w: the golden's scope: %w",
 				ErrWorkspaceRefused, err)
 		}
 
 		// THE REPOSITORY BY ITS ID, which every workspace restored from the golden is
 		// compared with: a name can be renamed and given to another repository.
 		if req.RepositoryID <= 0 {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden's repository is named by "+
+			return preparedBuild{}, fmt.Errorf("%w: a golden's repository is named by "+
 				"GitHub's id, read through the target's workspaces App", ErrWorkspaceRefused)
 		}
 	case workspace.GoldenBrowser:
 		// A BROWSER GOLDEN IS NO REPOSITORY'S: its scope is its image's, which its capture
 		// records and no repository's scope can equal.
 		if req.Scope != "" || req.RepositoryID != 0 {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a browser golden names no repository",
+			return preparedBuild{}, fmt.Errorf("%w: a browser golden names no repository",
 				ErrWorkspaceRefused)
 		}
 
 		// A SCOPE A NODE CAN RECORD, or the build's capture is refused for ever while its
 		// builder stays charged.
 		if !config.BrowserImageScoped(req.Image) {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a browser golden's image is at most %d "+
+			return preparedBuild{}, fmt.Errorf("%w: a browser golden's image is at most %d "+
 				"bytes of printable ASCII", ErrWorkspaceRefused, config.MaxBrowserImage)
 		}
 
 		req.Scope = workspace.BrowserScope(req.Image)
 
 		if req.Network != nil {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a browser golden declares no "+
+			return preparedBuild{}, fmt.Errorf("%w: a browser golden declares no "+
 				"workspace's network", ErrWorkspaceRefused)
 		}
 
 		if req.Application != "" || req.ApplicationCommit != "" || req.ApplicationDigest != "" {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a browser golden is built from no "+
+			return preparedBuild{}, fmt.Errorf("%w: a browser golden is built from no "+
 				"application", ErrWorkspaceRefused)
 		}
 	case workspace.GoldenRunner:
 		t, err := a.checkRunnerGolden(req)
 		if err != nil {
-			return workspace.Golden{}, workspace.Compute{}, err
+			return preparedBuild{}, err
 		}
 
 		runnerTier = t
@@ -180,41 +317,41 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 		// golden's can equal; and it is built from no application, since what a repository
 		// declares runs in each workspace's own guest.
 		if req.Scope != "" || req.RepositoryID != 0 {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a base golden names no repository",
+			return preparedBuild{}, fmt.Errorf("%w: a base golden names no repository",
 				ErrWorkspaceRefused)
 		}
 
 		if req.Application != "" || req.ApplicationCommit != "" || req.ApplicationDigest != "" {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a base golden is built from no "+
+			return preparedBuild{}, fmt.Errorf("%w: a base golden is built from no "+
 				"repository's declaration", ErrWorkspaceRefused)
 		}
 
 		// A SCOPE A NODE CAN RECORD, by a browser golden's bound, whose longer prefix leaves
 		// room for this one's.
 		if !config.BrowserImageScoped(req.Image) {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a base golden's image is at most %d "+
+			return preparedBuild{}, fmt.Errorf("%w: a base golden's image is at most %d "+
 				"bytes of printable ASCII", ErrWorkspaceRefused, config.MaxBrowserImage)
 		}
 
 		req.Scope = workspace.BaseScope(req.Image)
 	default:
-		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden of kind %q, which billet does "+
+		return preparedBuild{}, fmt.Errorf("%w: a golden of kind %q, which billet does "+
 			"not build", ErrWorkspaceRefused, req.Kind)
 	}
 
 	if strings.TrimSpace(req.RequestedBy) == "" {
-		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden build names who asked for it",
+		return preparedBuild{}, fmt.Errorf("%w: a golden build names who asked for it",
 			ErrWorkspaceRefused)
 	}
 
 	if req.Tier != "" && req.Kind != workspace.GoldenRunner {
-		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: only a runner golden is its tier's",
+		return preparedBuild{}, fmt.Errorf("%w: only a runner golden is its tier's",
 			ErrWorkspaceRefused)
 	}
 
 	application, err := checkApplication(req)
 	if err != nil {
-		return workspace.Golden{}, workspace.Compute{}, err
+		return preparedBuild{}, err
 	}
 
 	// THE OLDEST WIRE ITS BUILD IS PLACED AT: an application's on a host that refuses it what a
@@ -233,10 +370,10 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 	// A RUNNER GOLDEN'S ROOT SIZE, ON A HOST THAT BUILDS AT IT (#1895), and no other kind's.
 	switch {
 	case req.Disk < 0:
-		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden's root size cannot be %s",
+		return preparedBuild{}, fmt.Errorf("%w: a golden's root size cannot be %s",
 			ErrWorkspaceRefused, req.Disk)
 	case req.Disk > 0 && req.Kind != workspace.GoldenRunner:
-		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: only a runner golden is built at a root "+
+		return preparedBuild{}, fmt.Errorf("%w: only a runner golden is built at a root "+
 			"size of its own", ErrWorkspaceRefused)
 	case req.Disk > 0:
 		minWire = max(minWire, DiskGoldenWireVersion)
@@ -246,152 +383,144 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 
 	if req.Network != nil {
 		if err := req.Network.Check(); err != nil {
-			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: the golden's network: %w",
+			return preparedBuild{}, fmt.Errorf("%w: the golden's network: %w",
 				ErrWorkspaceRefused, err)
 		}
 
 		var err error
 		if network, err = req.Network.Encode(); err != nil {
-			return workspace.Golden{}, workspace.Compute{}, err
+			return preparedBuild{}, err
 		}
 	}
+
+	return preparedBuild{req: req, runnerTier: runnerTier, minWire: minWire, network: network}, nil
+}
+
+// placeGoldenBuildTx places p's builder, charged, and records its golden building, in tx.
+func (a *Allocator) placeGoldenBuildTx(ctx context.Context, tx *sql.Tx, p *preparedBuild,
+) (workspace.Golden, workspace.Compute, error) {
+	q := state.WriteQueries(tx)
 
 	var golden workspace.Golden
 
 	var compute workspace.Compute
 
-	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := refuseIfSealed(ctx, tx); err != nil {
-			return err
+	var chosen workspaceCaps
+
+	var provider config.ProviderKind
+
+	// A RUNNER GOLDEN'S BUILDER ONLY WHERE ITS TIER COULD RUN (#939), by the rule a lease of it is
+	// placed by: a golden built where the tier never runs is a copy every fork fetches first.
+	var serves map[string]bool
+
+	if p.req.Kind == workspace.GoldenRunner {
+		eligible, err := a.eligibleNodes(ctx, tx, p.runnerTier)
+		if err != nil {
+			return workspace.Golden{}, workspace.Compute{}, err
 		}
 
-		q := state.WriteQueries(tx)
+		serves = make(map[string]bool, len(eligible))
+		for _, n := range eligible {
+			serves[n.name] = true
+		}
+	}
 
-		var chosen workspaceCaps
-
-		var provider config.ProviderKind
-
-		// A RUNNER GOLDEN'S BUILDER ONLY WHERE ITS TIER COULD RUN (#939), by the rule a lease of it is
-		// placed by: a golden built where the tier never runs is a copy every fork fetches first.
-		var serves map[string]bool
-
-		if req.Kind == workspace.GoldenRunner {
-			eligible, err := a.eligibleNodes(ctx, tx, runnerTier)
-			if err != nil {
-				return err
+	node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, p.req.VCPU, p.req.Memory,
+		func(n nodeRow, c workspaceCaps) bool {
+			if serves != nil && !serves[n.name] {
+				return false
 			}
 
-			serves = make(map[string]bool, len(eligible))
-			for _, n := range eligible {
-				serves[n.name] = true
-			}
-		}
-
-		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, req.VCPU, req.Memory,
-			func(n nodeRow, c workspaceCaps) bool {
-				if serves != nil && !serves[n.name] {
-					return false
-				}
-
-				// AN APPLICATION ONLY WHERE ONE IS BUILT (#518): a host below the wire would
-				// build the image alone. A BROWSER GOLDEN ONLY AT A SITE ITS SESSIONS RUN AT
-				// (server.browsers.sites): one built elsewhere is kept in a store no session there
-				// restores from. ONLY ON A HOST THAT REFUSES ITS OWN ADDRESS where that is required
-				// (#1511), as everything a person or a repository drives there is.
-				// ONLY A BROWSER GOLDEN WHERE THE GUESTS RUN ELSEWHERE (lambda-microvm,
-				// ADR-057): its node runs sessions and no workspace.
-				return c.builds && c.store != "" && c.wire >= minWire && a.ownAddressAdmits(c) &&
-					(req.Kind != workspace.GoldenBrowser || a.browserSiteOffered(n.site)) &&
-					(n.provider.RunsOnHost() || req.Kind == workspace.GoldenBrowser)
-			})
-		if err != nil {
-			return err
-		}
-
-		if !ok {
-			at := ""
-			if minWire > 0 {
-				at = fmt.Sprintf(" at wire %d or newer", minWire)
-			}
-
-			if req.Kind == workspace.GoldenBrowser {
-				at += a.browserSiteWords()
-			}
-
-			if req.Kind == workspace.GoldenRunner {
-				at += fmt.Sprintf(" that tier %s could run on", req.Tier)
-			}
-
-			at += a.ownAddressWords()
-
-			return fmt.Errorf("%w for a golden build: no host that builds goldens%s has %d vCPU and %s free",
-				ErrNoCapacity, at, req.VCPU, req.Memory)
-		}
-
-		caps, err := readWorkspaceCaps(ctx, tx)
-		if err != nil {
-			return err
-		}
-
-		chosen = caps[node]
-
-		registered, err := q.ReadNodeProvider(ctx, node)
-		if err != nil {
-			return fmt.Errorf("alloc: read node %s's provider: %w", node, err)
-		}
-
-		provider = config.ProviderKind(registered)
-
-		goldenID, err := newLeaseID()
-		if err != nil {
-			return err
-		}
-
-		computeID, err := newLeaseID()
-		if err != nil {
-			return err
-		}
-
-		now := ts(a.now())
-
-		golden = workspace.Golden{
-			ID: goldenID, Kind: req.Kind, Scope: req.Scope, RepositoryID: req.RepositoryID, Image: req.Image,
-			VCPU:     req.VCPU,
-			Memory:   req.Memory,
-			Provider: provider, BuilderCompute: computeID, Node: node, StoreID: chosen.store,
-			Snapshot: goldenID, State: workspace.GoldenBuilding, RequestedBy: req.RequestedBy, CreatedAt: now,
-			Network: network, Application: req.Application, ApplicationCommit: req.ApplicationCommit,
-			ApplicationDigest: req.ApplicationDigest, Rebuild: req.Rebuild, RootDisk: req.Disk,
-		}
-
-		if err := q.InsertGolden(ctx, ledgerdb.InsertGoldenParams{
-			ID: golden.ID, Scope: golden.Scope, Image: golden.Image, Vcpu: int64(golden.VCPU),
-			Memory: int64(golden.Memory), Provider: string(golden.Provider), BuilderCompute: computeID,
-			Node: node, StoreID: golden.StoreID, Snapshot: golden.Snapshot, RequestedBy: golden.RequestedBy,
-			CreatedAt: now, RepositoryID: golden.RepositoryID, Kind: string(golden.Kind), Network: golden.Network,
-			Application: golden.Application, ApplicationCommit: golden.ApplicationCommit,
-			ApplicationDigest: golden.ApplicationDigest, Rebuild: golden.Rebuild, RootBytes: int64(golden.RootDisk),
-		}); err != nil {
-			return fmt.Errorf("alloc: record golden of %s: %w", req.Scope, err)
-		}
-
-		compute = workspace.Compute{
-			ID: computeID, Kind: workspace.KindGoldenBuild, GoldenID: goldenID, Node: node, Site: site,
-			Provider: provider, StoreID: chosen.store, VCPU: cost.vcpu, Memory: cost.memory,
-			Phase: workspace.PhasePlaced, CreatedAt: now,
-		}
-
-		if err := insertComputeTx(ctx, q, compute); err != nil {
-			return err
-		}
-
-		if within == nil {
-			return nil
-		}
-
-		return within(tx, golden)
-	})
+			// AN APPLICATION ONLY WHERE ONE IS BUILT (#518): a host below the wire would
+			// build the image alone. A BROWSER GOLDEN ONLY AT A SITE ITS SESSIONS RUN AT
+			// (server.browsers.sites): one built elsewhere is kept in a store no session there
+			// restores from. ONLY ON A HOST THAT REFUSES ITS OWN ADDRESS where that is required
+			// (#1511), as everything a person or a repository drives there is.
+			// ONLY A BROWSER GOLDEN WHERE THE GUESTS RUN ELSEWHERE (lambda-microvm,
+			// ADR-057): its node runs sessions and no workspace.
+			return c.builds && c.store != "" && c.wire >= p.minWire && a.ownAddressAdmits(c) &&
+				(p.req.Kind != workspace.GoldenBrowser || a.browserSiteOffered(n.site)) &&
+				(n.provider.RunsOnHost() || p.req.Kind == workspace.GoldenBrowser)
+		})
 	if err != nil {
+		return workspace.Golden{}, workspace.Compute{}, err
+	}
+
+	if !ok {
+		at := ""
+		if p.minWire > 0 {
+			at = fmt.Sprintf(" at wire %d or newer", p.minWire)
+		}
+
+		if p.req.Kind == workspace.GoldenBrowser {
+			at += a.browserSiteWords()
+		}
+
+		if p.req.Kind == workspace.GoldenRunner {
+			at += fmt.Sprintf(" that tier %s could run on", p.req.Tier)
+		}
+
+		at += a.ownAddressWords()
+
+		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w for a golden build: no host that builds goldens%s has %d vCPU and %s free",
+			ErrNoCapacity, at, p.req.VCPU, p.req.Memory)
+	}
+
+	caps, err := readWorkspaceCaps(ctx, tx)
+	if err != nil {
+		return workspace.Golden{}, workspace.Compute{}, err
+	}
+
+	chosen = caps[node]
+
+	registered, err := q.ReadNodeProvider(ctx, node)
+	if err != nil {
+		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("alloc: read node %s's provider: %w", node, err)
+	}
+
+	provider = config.ProviderKind(registered)
+
+	goldenID, err := newLeaseID()
+	if err != nil {
+		return workspace.Golden{}, workspace.Compute{}, err
+	}
+
+	computeID, err := newLeaseID()
+	if err != nil {
+		return workspace.Golden{}, workspace.Compute{}, err
+	}
+
+	now := ts(a.now())
+
+	golden = workspace.Golden{
+		ID: goldenID, Kind: p.req.Kind, Scope: p.req.Scope, RepositoryID: p.req.RepositoryID, Image: p.req.Image,
+		VCPU:     p.req.VCPU,
+		Memory:   p.req.Memory,
+		Provider: provider, BuilderCompute: computeID, Node: node, StoreID: chosen.store,
+		Snapshot: goldenID, State: workspace.GoldenBuilding, RequestedBy: p.req.RequestedBy, CreatedAt: now,
+		Network: p.network, Application: p.req.Application, ApplicationCommit: p.req.ApplicationCommit,
+		ApplicationDigest: p.req.ApplicationDigest, Rebuild: p.req.Rebuild, Sizes: p.req.Sizes, RootDisk: p.req.Disk,
+	}
+
+	if err := q.InsertGolden(ctx, ledgerdb.InsertGoldenParams{
+		ID: golden.ID, Scope: golden.Scope, Image: golden.Image, Vcpu: int64(golden.VCPU),
+		Memory: int64(golden.Memory), Provider: string(golden.Provider), BuilderCompute: computeID,
+		Node: node, StoreID: golden.StoreID, Snapshot: golden.Snapshot, RequestedBy: golden.RequestedBy,
+		CreatedAt: now, RepositoryID: golden.RepositoryID, Kind: string(golden.Kind), Network: golden.Network,
+		Application: golden.Application, ApplicationCommit: golden.ApplicationCommit,
+		ApplicationDigest: golden.ApplicationDigest, Rebuild: golden.Rebuild, RootBytes: int64(golden.RootDisk),
+		Sizes: golden.Sizes,
+	}); err != nil {
+		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("alloc: record golden of %s: %w", p.req.Scope, err)
+	}
+
+	compute = workspace.Compute{
+		ID: computeID, Kind: workspace.KindGoldenBuild, GoldenID: goldenID, Node: node, Site: site,
+		Provider: provider, StoreID: chosen.store, VCPU: cost.vcpu, Memory: cost.memory,
+		Phase: workspace.PhasePlaced, CreatedAt: now,
+	}
+
+	if err := insertComputeTx(ctx, q, compute); err != nil {
 		return workspace.Golden{}, workspace.Compute{}, err
 	}
 
@@ -409,6 +538,11 @@ var digestRule = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // digest it was read with; nil, none at all, is a golden of its image alone.
 func checkApplication(req GoldenBuildRequest) (*goldenspec.Spec, error) {
 	if req.Application == "" && req.ApplicationCommit == "" && req.ApplicationDigest == "" {
+		if req.Sizes != "" {
+			return nil, fmt.Errorf("%w: a golden's sizes are its declaration's, and it names none",
+				ErrWorkspaceRefused)
+		}
+
 		if req.Rebuild != "" {
 			return nil, fmt.Errorf("%w: a golden's rebuild is its declaration's, and it names none",
 				ErrWorkspaceRefused)
@@ -422,6 +556,20 @@ func checkApplication(req GoldenBuildRequest) (*goldenspec.Spec, error) {
 	if req.Rebuild != "" {
 		if _, err := goldenspec.DecodeRebuild([]byte(req.Rebuild)); err != nil {
 			return nil, fmt.Errorf("%w: the golden's rebuild: %w", ErrWorkspaceRefused, err)
+		}
+	}
+
+	// SIZES RECORDED READ BACK, AND THE BUILD IS ONE OF THEM (#519): a golden's size is the declared
+	// one of its shape, so a shape no size declares would be a golden of no size.
+	if req.Sizes != "" {
+		sizes, err := goldenspec.DecodeSizes([]byte(req.Sizes))
+		if err != nil {
+			return nil, fmt.Errorf("%w: the golden's sizes: %w", ErrWorkspaceRefused, err)
+		}
+
+		if _, ok := sizes.Shaped(req.VCPU, req.Memory); !ok {
+			return nil, fmt.Errorf("%w: a golden of %d vCPU and %s is none of the sizes its declaration declares",
+				ErrWorkspaceRefused, req.VCPU, req.Memory)
 		}
 	}
 
@@ -1158,7 +1306,7 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		RequestedBy: r.RequestedBy, CreatedAt: r.CreatedAt, PublishedAt: r.PublishedAt,
 		RetiredAt: r.RetiredAt, RemovedAt: r.RemovedAt, Detail: r.Detail, Network: r.Network,
 		Application: r.Application, ApplicationCommit: r.ApplicationCommit, ApplicationDigest: r.ApplicationDigest,
-		Rebuild: r.Rebuild, Components: components, BarrierRevision: int(r.BarrierRevision),
+		Rebuild: r.Rebuild, Sizes: r.Sizes, Components: components, BarrierRevision: int(r.BarrierRevision),
 		RootDisk: config.ByteSize(r.RootBytes),
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,

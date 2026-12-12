@@ -504,6 +504,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One of GitHub's workflow runs: its jobs the caller may see, attempt by attempt */
+        get: operations["getRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schedules": {
         parameters: {
             query?: never;
@@ -1740,6 +1757,23 @@ export interface components {
             /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC. */
             window: string;
         };
+        /** @description RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest start of its jobs, empty while none started; RunMillis is from that to the latest of its results reaching billet, null while any of its jobs has no run by the list's rule (a start and a result, in order) or the run is partial, so an attempt still running, or one some of whose jobs are not shown, is never given a length. */
+        "api.RunAttempt": {
+            /** Format: int64 */
+            attempt: number;
+            jobs: components["schemas"]["api.JobSummary"][] | null;
+            run_ms: number | null;
+            started_at: string;
+        };
+        /** @description RunJobs is one of GitHub's workflow runs as the caller may see it (#519): the jobs that started in it, attempt by attempt, each as the list shows a job. */
+        "api.RunJobs": {
+            attempts: components["schemas"]["api.RunAttempt"][] | null;
+            /** @description Partial says the caller may see more of the run's jobs than one answer holds, or a read could not tell, so its newest are left out, every count is at least what it says, and no attempt is given a length. */
+            partial: boolean;
+            repository: string;
+            /** Format: int64 */
+            run: number;
+        };
         /** @description ScopeResponse is the organisations seen whole and the single repositories seen, each lower-cased. */
         "api.ScopeResponse": {
             owners: string[] | null;
@@ -2002,6 +2036,8 @@ export interface components {
             repository?: string;
             /** @description Resume is a conversation of the asker's, by its id, that the new workspace's agent resumes rather than beginning a new one (#1037); none of their open workspaces may still hold it. An empty repository is the one its workspace was of, and an empty ref the branch that workspace's guest last said its checkout was on. Given empty, it is refused: an unset variable is never a new conversation. */
             resume?: string | null;
+            /** @description Size is the size of its repository's golden it starts from, by the name the repository's .billet/golden.yaml declares it by (#519); never beside a golden named. Empty is the first declared size that has a golden, or, where the repository declares none, its newest golden. */
+            size?: string;
         };
         /** @description ForkWorkspaceRequest asks for a fork of a running workspace. */
         "apiwire.ForkWorkspaceRequest": {
@@ -2074,6 +2110,14 @@ export interface components {
             /** @description State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled. */
             state: string;
         };
+        /** @description GoldenSizeChoice is one size of a repository's goldens a create may ask for (#519), as its .billet/golden.yaml declares it. */
+        "apiwire.GoldenSizeChoice": {
+            /** Format: int64 */
+            memory_bytes: number;
+            name: string;
+            /** Format: int64 */
+            vcpu: number;
+        };
         /** @description HostChoice is one host a create may name. */
         "apiwire.HostChoice": {
             free_memory_bytes?: number | null;
@@ -2088,6 +2132,10 @@ export interface components {
         "apiwire.HostChoicesResponse": {
             /** @description Hosts are by name. */
             hosts: components["schemas"]["apiwire.HostChoice"][] | null;
+            /** @description Size is the size of the golden the hosts were judged for, by the name its repository declares it by (#519); absent where the repository declares none, or the golden is the base golden. */
+            size?: string;
+            /** @description Sizes are the sizes the repository declares that have a published golden, in its declaration's order: what a create's size may name. Absent where it declares none. */
+            sizes?: components["schemas"]["apiwire.GoldenSizeChoice"][] | null;
         };
         /** @description NewerGolden is a repository's newest golden, newer than the one a workspace was restored from (#1588). */
         "apiwire.NewerGolden": {
@@ -2346,6 +2394,10 @@ export interface components {
             conversation_resumed: boolean;
             created_at: string;
             destroyed_at: string;
+            /** @description EgressClosed is that its node closed it because it cannot serve its network rules (#1484), in words: it reaches nothing until its node can serve them again, and is not ended for it. Empty unless it is running on the VMM its node said so of. */
+            egress_closed?: string;
+            /** @description EgressClosedSince is when its node first said so of that VMM. */
+            egress_closed_since?: string;
             forked_from: string;
             /** @description Golden is the golden snapshot it was restored from. */
             golden: string;
@@ -2748,7 +2800,7 @@ export interface components {
             cache: components["schemas"]["jobrecord.Cache"];
             conclusion: string;
             custody_at: string;
-            /** @description DetailRetiredAt is when the job's series, destinations and guest report were deleted past the deployment's retention, empty while they are kept. */
+            /** @description DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519). */
             detail_retired_at: string;
             disrupted_at: string;
             disruption: string;
@@ -2812,11 +2864,13 @@ export interface components {
             run_attempt: number;
             /** Format: int64 */
             run_id: number;
+            run_ms: number | null;
             /**
              * Format: int64
              * @description RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.
              */
             runner_id: number;
+            series_retired_at: string;
             started_at: string;
             teardown_at: string;
             /** @description Tests is the test suites and cases the job's own VM reported. */
@@ -2825,6 +2879,8 @@ export interface components {
             usage: components["schemas"]["jobrecord.UsageJSON"] | null;
             /** Format: int64 */
             vcpu: number;
+            /** @description WaitMillis is the job's queue wait and RunMillis how long it ran, by the rules the job list counts them by (alloc.JobRecord.Wait and Duration), each null where an end is not recorded, never zero. */
+            wait_ms: number | null;
             /** @description Window is present only when a window was asked for. */
             window?: components["schemas"]["jobrecord.WindowJSON"] | null;
             workflow_ref: string;
@@ -2837,7 +2893,7 @@ export interface components {
             cache: components["schemas"]["jobrecord.Cache"];
             conclusion: string;
             custody_at: string;
-            /** @description DetailRetiredAt is when the job's series, destinations and guest report were deleted past the deployment's retention, empty while they are kept. */
+            /** @description DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519). */
             detail_retired_at: string;
             disrupted_at: string;
             disruption: string;
@@ -2892,11 +2948,13 @@ export interface components {
              * @description RunAttempt is which attempt of that run the job was, from GitHub's REST record; zero is not recorded, never a first attempt.
              */
             run_attempt: number;
+            run_ms: number | null;
             /**
              * Format: int64
              * @description RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.
              */
             runner_id: number;
+            series_retired_at: string;
             started_at: string;
             teardown_at: string;
             /** @description Tests is the test suites and cases the job's own VM reported. */
@@ -2905,6 +2963,8 @@ export interface components {
             usage: components["schemas"]["jobrecord.UsageJSON"] | null;
             /** Format: int64 */
             vcpu: number;
+            /** @description WaitMillis is the job's queue wait and RunMillis how long it ran, by the rules the job list counts them by (alloc.JobRecord.Wait and Duration), each null where an end is not recorded, never zero. */
+            wait_ms: number | null;
             workflow_ref: string;
         };
         /** @description SeriesJSON is the series' account of its own sampling in a JSON record: its first and last sample on the host's clock, how many samples it holds, how long it did not see in all, and each interval it did not see, the first MaxGapsListed of them, with GapsMore the count past those. */
@@ -4937,6 +4997,10 @@ export interface operations {
                 workflow?: string;
                 /** @description only this tier */
                 tier?: string;
+                /** @description only jobs in this state: waiting, running, finished or ended */
+                state?: string;
+                /** @description only finished jobs with this result from GitHub, such as succeeded, failed or cancelled; lowercase letters and underscores, at most 32 */
+                result?: string;
                 /** @description only jobs billet was assigned at or after this time; default seven days before until */
                 since?: string;
                 /** @description only jobs billet was assigned before this time; default now */
@@ -5073,7 +5137,7 @@ export interface operations {
     getJobCounts: {
         parameters: {
             query?: {
-                /** @description the jobs assigned in the last 24h, 7d or 30d; default 7d */
+                /** @description the jobs assigned in the last 1h, 6h, 24h, 7d or 30d; default 7d */
                 window?: string;
                 /** @description only this repository, owner/name, compared without case */
                 repository?: string;
@@ -5912,6 +5976,76 @@ export interface operations {
             };
             /** @description this control plane does not offer what was asked */
             501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getRun: {
+        parameters: {
+            query: {
+                /** @description the run's repository, owner/name, compared without case */
+                repository: string;
+            };
+            header?: never;
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One of GitHub's workflow runs: its jobs the caller may see, attempt by attempt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.RunJobs"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7168,6 +7302,8 @@ export interface operations {
                 repository: string;
                 /** @description the golden the create names; empty is the one it would start from */
                 golden?: string;
+                /** @description the size of the repository's golden the create asks for, by the name its .billet/golden.yaml declares it by; not with golden; empty is the size it would start from */
+                size?: string;
                 /** @description true when the create gives its agent a task, which needs a newer host */
                 task?: string;
             };

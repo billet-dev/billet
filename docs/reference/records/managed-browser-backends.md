@@ -172,6 +172,69 @@ Measured 2026-12-12 between 06:45 and 06:46 UTC in `us-west-2`, with the aws CLI
 
 So a lost answer is asked again with the same token, a run's state is read only with Get and never from a run's answer, and a run that ended is followed by one of a new token. Not measured: how long a token is remembered past about 30 s, and whether the same token with another payload alone is refused.
 
+## Images, measured before their reclaim (#1031's build)
+
+Measured 2026-12-12 between 13:52 and 14:46 UTC in `us-west-2`, with the aws CLI and billet's own client from the development Mac. Four images were used, each Amazon Linux 2023 running `sleep infinity`, or one whose Dockerfile fails, at a 1 GB minimum, plus one MicroVM. The CLI's answers, the account and tags replaced, are in `internal/awsmicrovm/testdata/images/`.
+
+| Asked | Answered |
+|---|---|
+| An image's create asked again under its token, the same request, while its version builds | `ConflictException`: "The request conflicts with the current state of the resource" |
+| The same, with other tags | `ConflictException` |
+| The same, after its version built | `ConflictException`, never the first answer |
+| A create of a name already held, under a new token | `ConflictException` |
+| `GetMicrovmImage` naming an image by its name | `ValidationException`: "Invalid ARN format"; by its ARN, the image |
+| A create naming a build role that does not exist | accepted (`CREATING`); its version `FAILED`, the image `CREATE_FAILED` |
+| A build whose Dockerfile fails | the version `FAILED`, the image `CREATE_FAILED`, `latestFailedImageVersion` 1.0 |
+| An image's every first version (four images) | 1.0 |
+| A building image's version 1.0, read by its ARN | `IN_PROGRESS` while the image read `CREATING` |
+| A version's read | its `codeArtifact`'s URI, base image, build role and description beside its state; the URI as it was sent, for a key of one segment (`ok.zip`; billet's keys have three, not measured) |
+| An image deleted | `DELETING` within a second, then `ResourceNotFoundException` by 61 s, image and version alike; never `DELETED` |
+| An image deleted while its version builds | `ValidationException`: "Cannot delete MicroVM image in its current state"; the build went on, built about 160 s later |
+| An image deleted while a MicroVM of it runs | `ValidationException`: "Cannot delete microvm image with running microvms"; the MicroVM, the image and the version unchanged |
+| `ListMicrovms` by image and version, right after a run's answer | the new MicroVM, listed at once (`PENDING`) |
+| `ListMicrovmImages`' name filter | a substring, case-sensitive (`i-a` matched `woei282-i-a`; `WOEI282-I` matched nothing) |
+| `GetMicrovmImage`'s version fields and tags | strings, and the image's own tags as a map, no `aws:` tag among them |
+| An image created naming no egress connector | its version names AWS's `INTERNET_EGRESS` connector |
+
+So an image's name is its identity: a create's lost answer is recovered from the image its name holds, read by its ARN, never from its token. billet's client names an image by its ARN, every colon escaped, and its signer encodes such a path once more for every service but S3, as botocore does. Lambda itself refuses to delete an image while it builds or while a MicroVM runs from it. billet's own client, built with those changes, listed and read the probe's images and their versions. The probe's own first run waited past its builds, its waits matching no state; it was stopped and resumed from the images it had made, and nothing more was made.
+
+## The egress connector's proof, measured before it was built (#1031's build)
+
+Measured 2026-12-12 between 16:42 and 16:48 UTC in `us-west-2`, with the aws CLI (its `--debug` log keeping each answer as sent) from the development Mac, in a VPC made for it with DNS support off, two subnets, a session group whose one egress rule was TCP 3128 to a /32, a group left at its default egress with a rule naming the first group, and one VPC egress connector in both subnets with the first group. The answers are kept, with the account and every resource id replaced, under `internal/awsmicrovm/testdata/connectors` and `internal/provider/ec2/testdata/network`.
+
+| Asked | Answered |
+|---|---|
+| A connector's create, until it settled | `PENDING` for about four minutes, then `ACTIVE` |
+| `GetNetworkConnector` (lambda-core) | at `https://lambda.<region>.amazonaws.com/2026-04-04/network-connectors/<the ARN, one escaped segment>`, signed for `lambda`, as a MicroVM's call is |
+| The same, unqualified | `Arn`, `LatestVersion` and `LatestVersionArn` (the ARN and `:1`), `State`, and `Configuration` holding `VpcEgressConfiguration` alone, with its `SubnetIds`, `SecurityGroupIds` and `NetworkProtocol` `IPv4`; no `Version`, though the API reference documents one |
+| The same, by a version's qualified ARN | `Version` and `VersionArn`, no `LatestVersion` |
+| A connector that does not exist | 404, the type `ResourceNotFoundException` in the `x-amzn-ErrorType` header, as a MicroVM's refusal |
+| `DescribeVpcAttribute` `enableDnsSupport` | `false` for the connector's VPC, `true` for the account's default VPC |
+| `DescribeSecurityGroups`, the session group | one egress rule: `tcp` 3128 to 3128, one `cidrIp` the /32, no group or prefix list |
+| The same, the group left at its default | its default (`-1`, no ports, `0.0.0.0/0`) beside a `tcp` 3128 rule naming the other group, by group id with the account |
+| The connector deleted | `ResourceNotFoundException` at once, its interfaces gone from the VPC by the next look; the tagging API listed it for between one and twenty minutes more |
+
+So the provider proves the connector before each session's run is recorded (`proveConnector`): it learns the latest version from the unqualified read, then reads that version by its qualified ARN and proves its own configuration, `ACTIVE`, its subnets in one VPC, that VPC's DNS support off, and its groups' egress, taken together, TCP to the gateway's own /32 (or /128) and port and nothing else, never a group or a prefix list; the run names that version's qualified ARN, and a run recorded but not yet sent proves it again before it is. A read that fails refuses the run as could-not-tell, never as a proof. The proof is each run's at its start; a group changed while a session runs is not seen until the next run. Whether a run takes a version's qualified ARN, and whether a grant on the unqualified ARN passes it, was not asked; the backend's real test asks both, and the node's grant passes the versions too.
+
+## billet's own stack against Lambda, measured with its real test (#1031's build)
+
+Measured 2026-12-12 between 18:17 and 19:07 UTC in `us-west-2`: `TestRealLambdaMicroVMRunsASessionHeldToItsHosts` (`internal/e2e`, the real plane, wire and node, the lambda-microvm provider built by `app.NewProvider`) on a t4g.small in a VPC made for it with DNS support off, beside `billet gateway serve` running as an account of its own, the node's instance role holding exactly the grant `awspolicy` generates (in its account-wide mode, since the test mints its deployment's identity as it starts), the build role exactly `--build-role`'s, one VPC egress connector whose group let out TCP to the host's /32 and port alone. Where a run of it needed what billet does not yet do, the deviation was the test's alone, never committed, and is said below. Refusals were read from CloudTrail, since billet's client quotes none of AWS's text.
+
+| Asked | Answered |
+|---|---|
+| A golden image's create under the generated grant, its tagging granted on `billet-*` images | 403: CloudTrail named `lambda:TagResource` on resource `*`, a create's dependent tagging asked on no image's ARN; granted on `*` under the same conditions, it was taken |
+| The same create, naming no egress connector | 403: CloudTrail named `lambda:PassNetworkConnector` on Lambda's `INTERNET_EGRESS` connector, refused by the grant's explicit deny |
+| The same create, naming the deployment's egress connector | taken; its version `FAILED`, "An unknown error occurred.", and no build log written, the build role allowed to write one |
+| The same code artifact and hooks, its image naming no connector, under the operator's own session | `SUCCESSFUL`, its Dockerfile run whole and its log written. Inferred, not measured: a build's network is its image's egress connector's, and through the gateway's connector it has none; the two builds also differed in their principal (the node's role, the operator's session) and in DNS (the connector's VPC has none) |
+| `GetMicrovm` of a session's MicroVM | its endpoint a label of 28 lower-case letters and digits under `lambda-microvm.us-west-2.on.aws` (a UUID on 2026-12-05), which billet's client then refused as an answer not Lambda's |
+| A session from a golden built with Lambda's egress (both deviations: the test's binary naming no connector on its image, and its node role without the deny), its run naming the connector | the MicroVM ran, proved its fork, joined its bridge, was registered at the gateway and answered CDP from Chrome; a listed host answered `net::ERR_CONNECTION_RESET`, and an unlisted one was not reached, which says nothing of the list where nothing was reached |
+| The gateway's port, captured on its host through those runs, the run naming the connector's version or the connector itself | no packet: the session's connections never reached the gateway, though both groups admitted them |
+| A session's MicroVM's own output | none in CloudWatch; an image's build and its `/validate` hook write a log group of the image's name, a run nothing |
+| The connector's network interfaces | two, type `lambda`, made by its operator role at the connector's create, in the session subnets with the session group, shown by their ids and not by a listing filtered by the VPC or the subnets |
+| The connector deleted | its interfaces gone 39 s later, then the group, subnets and VPC deletable |
+
+So a golden's image cannot be built by the node: through the deployment's connector its build reaches nothing, and the node's grant refuses Lambda's own egress, which the build needs; images are to be created by a principal of their own that may pass `INTERNET_EGRESS` and runs nothing, the node keeping its deny. billet's client now holds a MicroVM's endpoint to one DNS label under `lambda-microvm` in its region, and the grant tags on `*`. Why a session's connections never reached the gateway is not known: the image's `/validate` log shows the engine's relay closing a connection for want of its forwarder (`why=absent`), which a session's would answer as a reset, and a session's MicroVM shows nothing of its own.
+
 ## Lambda MicroVMs for billet's builds (#1031's question 9, now #1564)
 
 - **Docker runs in one**, with `additionalOsCapabilities: ALL`: dockerd started once `iptables` was there, `hello-world` ran in 1.7 s with its pull, and a `--privileged` container had every capability. dockerd could not enable the cgroup controllers for its containers (`cgroup.subtree_control` is absent), so a job's containers would have no CPU or memory limits of their own.
@@ -242,3 +305,38 @@ The client-token measurement (2026-12-12) made its own, each named `woei282-t-*`
 | 06:42 | IAM role `woei282-t-mvm-build` (inline policy: the artifact's read) | 06:46 |
 | 06:42 | MicroVM image `woei282-t` (version 1.0, built in under three minutes) | 06:46, gone from the listing at 06:47 |
 | 06:45 | Ten MicroVMs, each terminated by the probe within a minute | 06:45 to 06:46 |
+
+The image measurement (2026-12-12) made its own, each named `woei282-i-*`, tagged the same, recorded as made and deleted by exact name. Afterwards no MicroVM, image, log group, bucket or role of it remained, by tag (only the INACTIVE ECS cluster `woei282` of 12-07, already recorded) and by each service's own listing, at 14:46 UTC.
+
+| Made (UTC, 2026-12-12) | What | Deleted (UTC) |
+|---|---|---|
+| 13:51 | S3 bucket `woei282-i-mvm-<account>` (two code artifacts) | 14:45 |
+| 13:51 | IAM role `woei282-i-mvm-build` (inline policy: the artifacts' read) | 14:45 |
+| 13:52 | MicroVM image `woei282-i-f` (its build failed) | asked 14:06, gone by 14:08 |
+| 13:52 | MicroVM image `woei282-i-a` | 14:45, gone by 14:46 |
+| 14:05 | MicroVM image `woei282-i-r` (a role that does not exist; its build failed) | 14:45, gone by 14:46 |
+| 14:21 | MicroVM image `woei282-i-d` (its delete refused while it built) | 14:45, gone by 14:46 |
+| 14:36 | One MicroVM of `woei282-i-a`, terminated by the probe | 14:37 |
+
+The connector measurement (2026-12-12) made its own, each named `woei282-g-*`, tagged the same, recorded as made and deleted by exact id. Afterwards Lambda listed no connector, and nothing of it remained by tag (only the INACTIVE ECS cluster `woei282` of 12-07, already recorded) at 17:07 UTC.
+
+| Made (UTC, 2026-12-12) | What | Deleted (UTC) |
+|---|---|---|
+| 16:42 | VPC `woei282-g` (DNS support off), its two subnets | 16:47 |
+| 16:42 | Security groups `woei282-g-sess` and `woei282-g-bad` | 16:47 |
+| 16:42 | IAM role `woei282-g-connector-op` (inline policy: the connector's interfaces) | 16:47 |
+| 16:42 | Network connector `woei282-g` (`ACTIVE` at 16:46) | 16:47, its interfaces gone by 16:47 |
+
+The real test's measurement (2026-12-12) made its own, each named `woei282-g2-*` (or, made by the test, `billet-<builder>`), tagged `billet-session=woei282` where AWS takes a tag, recorded as made and deleted by exact id; the host's SSH was admitted from the operator's address alone. Afterwards Lambda listed no image or connector, EC2 no instance, volume or VPC of it, S3 no bucket, IAM no role, and CloudWatch no log group of it, at 19:07 UTC; the tagging API listed the terminated instance, its volume and the connector a while longer.
+
+| Made (UTC, 2026-12-12) | What | Deleted (UTC) |
+|---|---|---|
+| 18:17 | VPC `woei282-g2` (DNS support off), its internet gateway, route table and three subnets | 19:05 to 19:06, the session subnets once the connector's interfaces were gone |
+| 18:17 | Security groups `woei282-g2-host` and `woei282-g2-sess` | 19:05 and 19:06 |
+| 18:17 | S3 bucket `woei282-g2-art-<account>` (the golden's code artifacts) | 19:05 |
+| 18:17 | IAM roles `woei282-g2-connector-op`, `woei282-g2-build` and `woei282-g2-node` (with its instance profile) | 19:05 |
+| 18:17 | Network connector `woei282-g2` | 19:05, its interfaces gone by 19:06 |
+| 18:18 | Key pair, Elastic IP, and the t4g.small `woei282-g2-host` | 19:05 |
+| 18:26 to 19:00 | Six images `billet-<builder>` made by the test, and one MicroVM of each of four, each terminated by the test's cleanup | each by the test's cleanup, the last by 19:05 |
+| 18:36 | MicroVM image `woei282-g2-v-net` (the network's measurement) | 19:05 |
+| 18:56 to 19:00 | Five CloudWatch log groups the images' builds made | 19:06 |

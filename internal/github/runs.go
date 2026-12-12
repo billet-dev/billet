@@ -144,6 +144,77 @@ func (c *runnerGroupPolicyClient) WorkflowRun(
 	return run, nil
 }
 
+// RunIdentities reads which repository a run belongs to, by GitHub's ids (#519).
+type RunIdentities interface {
+	RunIdentity(ctx context.Context, owner, repository string, runID int64) (RunIdentity, error)
+}
+
+// RunIdentity is the part of GitHub's record of a run that says whose it is: the run,
+// the repository's full name, and GitHub's ids for the repository and its owner,
+// which never change and are never given to another. Measured on 2026-12-12 on the
+// test organization: the run's record carries both ids, a job's carries neither, and
+// a run asked under another repository's name answers 404.
+type RunIdentity struct {
+	ID           int64
+	Repository   string
+	RepositoryID int64
+	OwnerID      int64
+}
+
+// RunIdentity reads whose a run is, asked by its id under a repository's name, and
+// FOLLOWS NO REDIRECT: a run a renamed repository's old name redirects to is not
+// proved by an answer from wherever the redirect pointed, so the redirect is the
+// answer, which proves nothing. Every field is required and every id positive.
+func (c *runnerGroupPolicyClient) RunIdentity(
+	ctx context.Context, owner, repository string, runID int64,
+) (RunIdentity, error) {
+	if !c.configured() {
+		return RunIdentity{}, ErrRunEvidenceUnavailable
+	}
+	if runID <= 0 {
+		return RunIdentity{}, fmt.Errorf("github: a workflow run needs a positive id, not %d", runID)
+	}
+	endpoint, err := repositoryEndpoint(c.base, owner, repository)
+	if err != nil {
+		return RunIdentity{}, err
+	}
+
+	var body struct {
+		ID         *int64 `json:"id"`
+		Repository *struct {
+			FullName *string `json:"full_name"`
+			ID       *int64  `json:"id"`
+			Owner    *struct {
+				ID *int64 `json:"id"`
+			} `json:"owner"`
+		} `json:"repository"`
+	}
+	// THE TOKEN IS MINTED AS EVERY READ'S IS; only the identity's own request follows no redirect.
+	token, err := c.installationToken(ctx)
+	if err != nil {
+		return RunIdentity{}, err
+	}
+	raw, err := c.get(withoutRedirects(ctx), token, endpoint+"/actions/runs/"+strconv.FormatInt(runID, 10),
+		"read workflow run identity")
+	if err != nil {
+		return RunIdentity{}, err
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return RunIdentity{}, fmt.Errorf("github: decode read workflow run identity: %w", err)
+	}
+	if body.ID == nil || body.Repository == nil || body.Repository.FullName == nil || body.Repository.ID == nil ||
+		*body.Repository.ID <= 0 || body.Repository.Owner == nil || body.Repository.Owner.ID == nil ||
+		*body.Repository.Owner.ID <= 0 {
+		return RunIdentity{}, errors.New("github: the workflow run's identity was incomplete")
+	}
+	if *body.ID != runID {
+		return RunIdentity{}, fmt.Errorf("github: asked for workflow run %d and was answered with %d", runID, *body.ID)
+	}
+
+	return RunIdentity{ID: *body.ID, Repository: *body.Repository.FullName, RepositoryID: *body.Repository.ID,
+		OwnerID: *body.Repository.Owner.ID}, nil
+}
+
 // DefaultBranch reads a repository's current default branch.
 //
 // UNCACHED ON PURPOSE: a default branch can be renamed, and a publication

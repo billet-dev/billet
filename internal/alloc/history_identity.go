@@ -166,10 +166,21 @@ type JobRecord struct {
 	// ResultAt is when GitHub's result reached billet, on billet's clock; empty
 	// while the job has none.
 	ResultAt string
-	// DetailRetiredAt is when the job's series, destinations and guest report
-	// were deleted past their retention, empty while they are kept or for a job
-	// that never had them.
+	// DetailRetiredAt is when the job's destinations, egress report and guest
+	// report were deleted past their retention, empty while they are kept or for
+	// a job that never had them; before #519, its series with them.
 	DetailRetiredAt string
+	// SeriesRetiredAt is when the job's series was deleted past its own retention
+	// (#519), empty while it is kept, for a job that never had one, and for one
+	// whose series went with its detail before.
+	SeriesRetiredAt string
+	// RepositoryID and OwnerID are GitHub's ids for the job's repository and its
+	// owner, read from the record of the run RepositoryRunID names (#519); zero is
+	// unrecorded, and they prove the job's repository only while RepositoryRunID is
+	// the run the job names now (ProvedRepository).
+	RepositoryID    int64
+	OwnerID         int64
+	RepositoryRunID int64
 	// GitHubRunID is the run of the job that started, which for a pooled runner
 	// may differ from RunID; zero is not recorded.
 	GitHubRunID int64
@@ -214,11 +225,19 @@ func (r JobRecord) Runtime() (time.Duration, bool) {
 }
 
 // Duration is how long the job ran, from GitHub starting it to GitHub's result
-// reaching billet, as `billet jobs stats` takes it (JobFact.Duration), and false
-// while either is not recorded. The lease's teardown is not in it.
+// reaching billet, by the rule every report counts it by (JobFact.Duration), and
+// false while either is not recorded or the two are out of order. The lease's
+// teardown is not in it.
 func (r JobRecord) Duration() (time.Duration, bool) {
-	return between(parseStamp(r.StartedAt), parseStamp(r.ResultAt))
+	f := JobFact{StartedAt: parseStamp(r.StartedAt), ResultAt: parseStamp(r.ResultAt)}
+
+	return f.Duration()
 }
+
+// Wait is the job's queue wait by the rule every report counts it by
+// (JobWait.Wait): from GitHub queueing it to its start, false when either end is
+// not recorded.
+func (r JobRecord) Wait() (time.Duration, bool) { return r.Waited().Wait() }
 
 // Job reads one lease's history row. A lease that was never assigned a job is
 // ErrLeaseNotFound.
@@ -246,8 +265,9 @@ func (a *Allocator) Job(ctx context.Context, leaseID string) (JobRecord, error) 
 			GitHubQueuedAt: row.GithubQueuedAt, GitHubScaleSetAssignedAt: row.GithubScaleSetAssignedAt,
 			GitHubRunnerAssignedAt: row.GithubRunnerAssignedAt, GitHubFinishedAt: row.GithubFinishedAt,
 			BoughtAt:        row.BoughtAt,
-			DetailRetiredAt: row.DetailRetiredAt,
-			GitHubRunID:     row.GithubRunID, DisruptedAt: row.DisruptedAt,
+			DetailRetiredAt: row.DetailRetiredAt, SeriesRetiredAt: row.SeriesRetiredAt,
+			RepositoryID: row.RepositoryID, OwnerID: row.OwnerID, RepositoryRunID: row.RepositoryRunID,
+			GitHubRunID: row.GithubRunID, DisruptedAt: row.DisruptedAt,
 			Caches: CacheObservation{
 				ImageCache: ImageCache(row.ImageCache), CacheGeneration: row.CacheGeneration,
 				ActionsCache: ActionsCache(row.ActionsCache),

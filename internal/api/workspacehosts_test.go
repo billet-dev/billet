@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/goldenspec"
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
@@ -22,6 +23,7 @@ type hostingWorkspaces struct {
 
 	off     bool
 	choices []alloc.HostChoice
+	sizes   goldenspec.Sizes
 	err     error
 	asked   []string
 	// during runs as the choices are read.
@@ -30,19 +32,28 @@ type hostingWorkspaces struct {
 
 func (h *hostingWorkspaces) HostChoicesOffered() bool { return !h.off }
 
-func (h *hostingWorkspaces) HostChoices(_ context.Context, o api.WorkspaceOwner, repository, golden string,
+func (h *hostingWorkspaces) HostChoices(_ context.Context, o api.WorkspaceOwner, repository, golden, size string,
 	task bool,
-) ([]alloc.HostChoice, error) {
+) (alloc.HostChoiceSet, error) {
 	h.mu.Lock()
-	h.asked = append(h.asked, o.Login+" "+repository+" "+golden+" "+map[bool]string{true: "task", false: "plain"}[task])
-	during, err, choices := h.during, h.err, h.choices
+	asked := o.Login + " " + repository + " " + golden + " " + map[bool]string{true: "task", false: "plain"}[task]
+	if size != "" {
+		asked += " size=" + size
+	}
+	h.asked = append(h.asked, asked)
+	during, err, choices, sizes := h.during, h.err, h.choices, h.sizes
 	h.mu.Unlock()
 
 	if during != nil {
 		during()
 	}
 
-	return choices, err
+	set := alloc.HostChoiceSet{Hosts: choices, Sizes: sizes, Size: size}
+	if size == "" && len(sizes) > 0 {
+		set.Size = sizes[0].Name
+	}
+
+	return set, err
 }
 
 func (h *hostingWorkspaces) calls() []string {
@@ -119,7 +130,8 @@ func TestTheHostChoicesShowFiguresOnlyToTheFleet(t *testing.T) {
 	}
 
 	for _, bad := range []string{"?repository=api", "?repository=acme/api&golden=nope", "?repository=acme/api&task=yes",
-		"?repository=acme/api&extra=1"} {
+		"?repository=acme/api&extra=1", "?repository=acme/api&size=" + strings.Repeat("s", 33),
+		"?repository=acme/api&size=a%20b", "?repository=acme/api&size=large&golden=" + strings.Repeat("cd", 16)} {
 		if code, _ := send(t, plain, me, http.MethodGet, hostsPath, hostsPath+bad, ""); code != http.StatusBadRequest {
 			t.Errorf("%s: %d", bad, code)
 		}
@@ -136,6 +148,33 @@ func TestTheHostChoicesShowFiguresOnlyToTheFleet(t *testing.T) {
 	_, other := send(t, off, me, http.MethodGet, hostsPath, hostsPath+"?repository=globex/x", "")
 	if !bytes.Equal(seen, other) || !strings.Contains(string(seen), "not_offered") {
 		t.Errorf("no workspaces: %s for a repository seen, %s for another's; want one not_offered", seen, other)
+	}
+}
+
+// THE HOST CHOICES ARE JUDGED FOR THE SIZE ASKED FOR, AND SAY THE SIZES A CREATE MAY ASK FOR (#519):
+// the backend is asked the size, and its sizes are answered by name and shape, in its order.
+func TestTheHostChoicesSayTheSizes(t *testing.T) {
+	t.Parallel()
+
+	h := &hostingWorkspaces{fakeWorkspaces: backend(), choices: []alloc.HostChoice{{Name: "ubuntu-01"}},
+		sizes: goldenspec.Sizes{{Name: "small", VCPU: 2, Memory: 4 * config.GiB},
+			{Name: "large", VCPU: 8, Memory: 16 * config.GiB}}}
+	a := workspacesAPI(t, h)
+
+	code, body := send(t, a, person(t, ""), http.MethodGet, hostsPath, hostsPath+"?repository=acme/api&size=large", "")
+	var out api.HostChoicesResponse
+	if code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Size != "large" || len(out.Sizes) != 2 || out.Sizes[1].Name != "large" || out.Sizes[1].VCPU != 8 ||
+		out.Sizes[1].MemoryBytes != int64(16*config.GiB) {
+		t.Errorf("the sizes answered: %s", body)
+	}
+	if got := h.calls(); len(got) != 1 || got[0] != "octocat acme/api  plain size=large" {
+		t.Errorf("the backend was asked %q", got)
 	}
 }
 

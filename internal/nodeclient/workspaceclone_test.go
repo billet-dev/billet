@@ -342,3 +342,35 @@ func TestASuspendAbortedForItsVMMsEndIsNoAbortBelowItsWire(t *testing.T) {
 		t.Errorf("at the wire answered %+v, want aborted and said ended", at.Workspace)
 	}
 }
+
+// deniedCompute answers every workspace command as a resume its deny list refused, not attempted.
+type deniedCompute struct{ workspaceCompute }
+
+func (deniedCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	return nodeapi.CommandResult{Error: "egress: the deny list's 10.20.0.0/16 covers 10.20.0.0/24",
+		Workspace: &nodeapi.WorkspaceResult{NotAttempted: true,
+			StorageDenied: &nodeapi.StorageDenial{Deny: "10.20.0.0/16", Storage: "10.20.0.0/24"}}}
+}
+
+// WHICH DENY ENTRY COVERS A HOME'S STORAGE IS SAID ONLY ON THE WIRE THAT CARRIES IT (#1470): a plane
+// below it would refuse the whole answer, so it hears the resume not attempted, its reason in its error.
+func TestAStorageDenialIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "r1", Kind: nodeapi.CommandWorkspaceResume,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), deniedCompute{}, cmd, false, nodeapi.VersionStorageDenied-1)
+	if below.Workspace == nil || !below.Workspace.NotAttempted || below.Workspace.StorageDenied != nil ||
+		!strings.Contains(below.Error, "covers 10.20.0.0/24") {
+		t.Errorf("below the wire answered %+v (%s), want not attempted with its reason in the error alone",
+			below.Workspace, below.Error)
+	}
+
+	at := execute(t.Context(), deniedCompute{}, cmd, false, nodeapi.VersionStorageDenied)
+	if at.Workspace == nil || at.Workspace.StorageDenied == nil {
+		t.Errorf("at the wire answered %+v, want the denial said", at.Workspace)
+	}
+}

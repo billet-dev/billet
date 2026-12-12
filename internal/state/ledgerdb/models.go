@@ -279,6 +279,7 @@ type Golden struct {
 	BarrierRevision   int64
 	Rebuild           string
 	RootBytes         int64
+	Sizes             string
 }
 
 type GoldenCopy struct {
@@ -594,6 +595,9 @@ type Workspace struct {
 	StartWaiting        string
 	StartWaitingSince   string
 	SuspendRefusal      string
+	EgressClosed        string
+	EgressClosedSince   string
+	EgressClosedCompute string
 }
 
 type WorkspaceCompute struct {

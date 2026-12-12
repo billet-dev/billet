@@ -38,6 +38,9 @@ var Schema []byte
 type Jobs interface {
 	// List is one page of ListJobs.
 	List(ctx context.Context, f alloc.JobFilter, after alloc.JobCursor, limit int) ([]alloc.JobSummary, error)
+	// RunJobs is at most limit of the jobs that started in one run of one repository,
+	// compared without case, oldest first (alloc.ListRunJobs).
+	RunJobs(ctx context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error)
 	// Record is one job's record (jobrecord.Read), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
@@ -173,6 +176,10 @@ func baseRoutes() []Route {
 				"served whole as GitHub said at the sign-in or the last recheck (503 access_untold when it " +
 				"could not say)", Response: Fleet{},
 			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/runs/{run}", OperationID: "getRun",
+			Summary:  "One of GitHub's workflow runs: its jobs the caller may see, attempt by attempt",
+			Response: RunJobs{}, PathParameter: "run", Parameters: runParameters,
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}", OperationID: "getJob", Summary: "One job's record",
 			Response: jobrecord.Record{}, PathParameter: "lease", Withheld: jobrecord.WithheldFromReaders,
 			Refusals: []int{http.StatusNotFound}},
@@ -191,6 +198,8 @@ func baseRoutes() []Route {
 			Response: HostChoicesResponse{},
 			Parameters: []Parameter{{Name: "repository", Description: "owner/name", Required: true},
 				{Name: "golden", Description: "the golden the create names; empty is the one it would start from"},
+				{Name: "size", Description: "the size of the repository's golden the create asks for, by the name " +
+					"its .billet/golden.yaml declares it by; not with golden; empty is the size it would start from"},
 				{Name: "task", Description: "true when the create gives its agent a task, which needs a newer host"}},
 			Refusals: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict,
 				http.StatusNotImplemented, http.StatusTooManyRequests}, SessionOnly: true},
@@ -587,6 +596,9 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/fleet", jobs(func(w http.ResponseWriter, r *http.Request) { a.fleetRead(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.job(w, r, grant, r.PathValue("lease"))
+	}))
+	handle("GET /api/v1/runs/{run}", jobs(func(w http.ResponseWriter, r *http.Request) {
+		a.runJobs(w, r, grant, r.PathValue("run"))
 	}))
 
 	on := func(h func(http.ResponseWriter, *http.Request, *webauth.Grant)) func(http.ResponseWriter, *http.Request) {

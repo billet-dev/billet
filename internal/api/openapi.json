@@ -2702,6 +2702,79 @@
         ],
         "type": "object"
       },
+      "api.RunAttempt": {
+        "additionalProperties": false,
+        "description": "RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest start of its jobs, empty while none started; RunMillis is from that to the latest of its results reaching billet, null while any of its jobs has no run by the list's rule (a start and a result, in order) or the run is partial, so an attempt still running, or one some of whose jobs are not shown, is never given a length.",
+        "properties": {
+          "attempt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/api.JobSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "run_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt",
+          "jobs",
+          "run_ms",
+          "started_at"
+        ],
+        "type": "object"
+      },
+      "api.RunJobs": {
+        "additionalProperties": false,
+        "description": "RunJobs is one of GitHub's workflow runs as the caller may see it (#519): the jobs that started in it, attempt by attempt, each as the list shows a job.",
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/api.RunAttempt"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "partial": {
+            "description": "Partial says the caller may see more of the run's jobs than one answer holds, or a read could not tell, so its newest are left out, every count is at least what it says, and no attempt is given a length.",
+            "type": "boolean"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "run": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempts",
+          "partial",
+          "repository",
+          "run"
+        ],
+        "type": "object"
+      },
       "api.ScopeResponse": {
         "additionalProperties": false,
         "description": "ScopeResponse is the organisations seen whole and the single repositories seen, each lower-cased.",
@@ -3525,6 +3598,10 @@
               }
             ],
             "description": "Resume is a conversation of the asker's, by its id, that the new workspace's agent resumes rather than beginning a new one (#1037); none of their open workspaces may still hold it. An empty repository is the one its workspace was of, and an empty ref the branch that workspace's guest last said its checkout was on. Given empty, it is refused: an unset variable is never a new conversation."
+          },
+          "size": {
+            "description": "Size is the size of its repository's golden it starts from, by the name the repository's .billet/golden.yaml declares it by (#519); never beside a golden named. Empty is the first declared size that has a golden, or, where the repository declares none, its newest golden.",
+            "type": "string"
           }
         },
         "required": [
@@ -3739,6 +3816,29 @@
         ],
         "type": "object"
       },
+      "apiwire.GoldenSizeChoice": {
+        "additionalProperties": false,
+        "description": "GoldenSizeChoice is one size of a repository's goldens a create may ask for (#519), as its .billet/golden.yaml declares it.",
+        "properties": {
+          "memory_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "vcpu": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "memory_bytes",
+          "name",
+          "vcpu"
+        ],
+        "type": "object"
+      },
       "apiwire.HostChoice": {
         "additionalProperties": false,
         "description": "HostChoice is one host a create may name.",
@@ -3789,6 +3889,20 @@
             "description": "Hosts are by name.",
             "items": {
               "$ref": "#/components/schemas/apiwire.HostChoice"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "Size is the size of the golden the hosts were judged for, by the name its repository declares it by (#519); absent where the repository declares none, or the golden is the base golden.",
+            "type": "string"
+          },
+          "sizes": {
+            "description": "Sizes are the sizes the repository declares that have a published golden, in its declaration's order: what a create's size may name. Absent where it declares none.",
+            "items": {
+              "$ref": "#/components/schemas/apiwire.GoldenSizeChoice"
             },
             "type": [
               "array",
@@ -4626,6 +4740,14 @@
             "type": "string"
           },
           "destroyed_at": {
+            "type": "string"
+          },
+          "egress_closed": {
+            "description": "EgressClosed is that its node closed it because it cannot serve its network rules (#1484), in words: it reaches nothing until its node can serve them again, and is not ended for it. Empty unless it is running on the VMM its node said so of.",
+            "type": "string"
+          },
+          "egress_closed_since": {
+            "description": "EgressClosedSince is when its node first said so of that VMM.",
             "type": "string"
           },
           "forked_from": {
@@ -5888,7 +6010,7 @@
             "type": "string"
           },
           "detail_retired_at": {
-            "description": "DetailRetiredAt is when the job's series, destinations and guest report were deleted past the deployment's retention, empty while they are kept.",
+            "description": "DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519).",
             "type": "string"
           },
           "disrupted_at": {
@@ -6049,10 +6171,24 @@
             "format": "int64",
             "type": "integer"
           },
+          "run_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "runner_id": {
             "description": "RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.",
             "format": "int64",
             "type": "integer"
+          },
+          "series_retired_at": {
+            "type": "string"
           },
           "started_at": {
             "type": "string"
@@ -6084,6 +6220,18 @@
           "vcpu": {
             "format": "int64",
             "type": "integer"
+          },
+          "wait_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WaitMillis is the job's queue wait and RunMillis how long it ran, by the rules the job list counts them by (alloc.JobRecord.Wait and Duration), each null where an end is not recorded, never zero."
           },
           "window": {
             "anyOf": [
@@ -6142,13 +6290,16 @@
           "result",
           "run_attempt",
           "run_id",
+          "run_ms",
           "runner_id",
+          "series_retired_at",
           "started_at",
           "teardown_at",
           "tests",
           "tier",
           "usage",
           "vcpu",
+          "wait_ms",
           "workflow_ref"
         ],
         "type": "object"
@@ -6178,7 +6329,7 @@
             "type": "string"
           },
           "detail_retired_at": {
-            "description": "DetailRetiredAt is when the job's series, destinations and guest report were deleted past the deployment's retention, empty while they are kept.",
+            "description": "DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519).",
             "type": "string"
           },
           "disrupted_at": {
@@ -6324,10 +6475,24 @@
             "format": "int64",
             "type": "integer"
           },
+          "run_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "runner_id": {
             "description": "RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.",
             "format": "int64",
             "type": "integer"
+          },
+          "series_retired_at": {
+            "type": "string"
           },
           "started_at": {
             "type": "string"
@@ -6359,6 +6524,18 @@
           "vcpu": {
             "format": "int64",
             "type": "integer"
+          },
+          "wait_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WaitMillis is the job's queue wait and RunMillis how long it ran, by the rules the job list counts them by (alloc.JobRecord.Wait and Duration), each null where an end is not recorded, never zero."
           },
           "workflow_ref": {
             "type": "string"
@@ -6402,13 +6579,16 @@
           "rerun_decision",
           "result",
           "run_attempt",
+          "run_ms",
           "runner_id",
+          "series_retired_at",
           "started_at",
           "teardown_at",
           "tests",
           "tier",
           "usage",
           "vcpu",
+          "wait_ms",
           "workflow_ref"
         ],
         "type": "object"
@@ -9357,6 +9537,24 @@
             }
           },
           {
+            "description": "only jobs in this state: waiting, running, finished or ended",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only finished jobs with this result from GitHub, such as succeeded, failed or cancelled; lowercase letters and underscores, at most 32",
+            "in": "query",
+            "name": "result",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "only jobs billet was assigned at or after this time; default seven days before until",
             "in": "query",
             "name": "since",
@@ -9553,7 +9751,7 @@
         "operationId": "getJobCounts",
         "parameters": [
           {
-            "description": "the jobs assigned in the last 24h, 7d or 30d; default 7d",
+            "description": "the jobs assigned in the last 1h, 6h, 24h, 7d or 30d; default 7d",
             "in": "query",
             "name": "window",
             "required": false,
@@ -10675,6 +10873,93 @@
           }
         },
         "summary": "The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it"
+      }
+    },
+    "/api/v1/runs/{run}": {
+      "get": {
+        "operationId": "getRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the run's repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.RunJobs"
+                }
+              }
+            },
+            "description": "One of GitHub's workflow runs: its jobs the caller may see, attempt by attempt"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "One of GitHub's workflow runs: its jobs the caller may see, attempt by attempt"
       }
     },
     "/api/v1/schedules": {
@@ -12124,6 +12409,15 @@
             "description": "the golden the create names; empty is the one it would start from",
             "in": "query",
             "name": "golden",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the size of the repository's golden the create asks for, by the name its .billet/golden.yaml declares it by; not with golden; empty is the size it would start from",
+            "in": "query",
+            "name": "size",
             "required": false,
             "schema": {
               "type": "string"

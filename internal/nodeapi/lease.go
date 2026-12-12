@@ -85,6 +85,22 @@ type CacheObservationRequest struct {
 	NpmCache string `json:"npm_cache,omitempty"`
 }
 
+// WorkspaceEgressRequest says which of a node's workspaces its egress host closed because it cannot
+// serve their network rules, each with a closed reason, and which it serves, by compute id
+// (VersionWorkspaceEgress, #1484). A compute in neither is one it says nothing of; a node that cannot
+// say sends nothing. It carries no words of the host's, which are the node's to log.
+type WorkspaceEgressRequest struct {
+	Closed []WorkspaceEgressClosed `json:"closed,omitempty"`
+	Served []string                `json:"served,omitempty"`
+}
+
+// WorkspaceEgressClosed is one workspace compute its node closed, and why: rules_unrestored,
+// rules_unproved or record_unread.
+type WorkspaceEgressClosed struct {
+	Compute string `json:"compute"`
+	Reason  string `json:"reason"`
+}
+
 // CacheStoreRequest says what a node's breaker is doing about its site's store
 // (VersionCacheBreaker). Since is RFC 3339 on the node's clock. It carries no words of
 // the store's, which are the node's to log.

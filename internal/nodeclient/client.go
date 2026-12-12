@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -1699,6 +1700,26 @@ func (c *Client) ReportCacheStore(ctx context.Context, report alloc.CacheStoreRe
 		Store: report.Store, State: string(report.State), Since: report.Since.UTC().Format(time.RFC3339),
 		Failures: report.Failures, Reason: string(report.Reason),
 	}, nil)
+}
+
+// ReportWorkspaceEgress tells the control plane which of this node's workspaces its egress host closed,
+// and why, and which it serves (#1484). A plane below VersionWorkspaceEgress has no such route and is
+// not asked, so its workspaces' shows say nothing; before a registration there is no wire to ask, so
+// it is the next sweep's to say.
+func (c *Client) ReportWorkspaceEgress(ctx context.Context, report alloc.WorkspaceEgressReport) error {
+	switch wire := c.WireVersion(); {
+	case wire == 0:
+		return errUnregistered
+	case wire < nodeapi.VersionWorkspaceEgress:
+		return nil
+	}
+
+	req := nodeapi.WorkspaceEgressRequest{Served: report.Served}
+	for _, id := range slices.Sorted(maps.Keys(report.Closed)) {
+		req.Closed = append(req.Closed, nodeapi.WorkspaceEgressClosed{Compute: id, Reason: string(report.Closed[id])})
+	}
+
+	return c.do(ctx, http.MethodPost, c.nodePath("/workspace-egress"), req, nil)
 }
 
 // ReportMemory tells the control plane what this guarded node's host has available

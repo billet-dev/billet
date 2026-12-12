@@ -125,3 +125,30 @@ func TestAWaitingResumeIsShown(t *testing.T) {
 		t.Errorf("a resume waiting on nothing is shown as %q", out.String())
 	}
 }
+
+// A WORKSPACE ITS NODE CLOSED IS SHOWN SO, AND SINCE WHEN (#1484), and one whose answer names no
+// closure shows no such line.
+func TestAWorkspaceItsNodeClosedIsShown(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	if err := printWorkspace(&out, apiwire.WorkspaceResponse{ID: "w", Name: "n", State: "running",
+		EgressClosed: "closed by its node", EgressClosedSince: "2026-12-12T09:00:00Z"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(out.String(), "egress:      since 2026-12-12T09:00:00Z, closed by its node") {
+		t.Errorf("a workspace its node closed is shown as %q", out.String())
+	}
+
+	out.Reset()
+
+	if err := printWorkspace(&out, apiwire.WorkspaceResponse{ID: "w", Name: "n", State: "running"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(out.String(), "egress:") {
+		t.Errorf("a workspace nothing closed is shown as %q", out.String())
+	}
+}

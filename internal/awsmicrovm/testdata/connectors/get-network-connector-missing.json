@@ -1,0 +1,3 @@
+{
+  "Message": "Network connector not found: arn:aws:lambda:us-west-2:111122223333:network-connector:nc-00000000-0000-0000-0000-000000000001"
+}

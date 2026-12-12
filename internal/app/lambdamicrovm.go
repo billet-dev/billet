@@ -20,6 +20,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/imageaccept"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/provider/ec2"
 	"github.com/billet-dev/billet/internal/provider/lambdamicrovm"
 	"github.com/billet-dev/billet/internal/regularfile"
 )
@@ -53,8 +54,15 @@ func newLambdaMicroVM(cfg *config.Config, deployment string, account func(contex
 		return nil, fmt.Errorf("billet: node.lambda_microvm.build.artifact_bucket: %w", err)
 	}
 
+	// THE CONNECTOR'S NETWORK, read from EC2 with the node's own credential for its proof (ADR-057).
+	network, err := ec2.NewReader(deployment, b.Region, "", ec2.WithCredentials(awscreds.Default()))
+	if err != nil {
+		return nil, fmt.Errorf("billet: node.lambda_microvm.region: %w", err)
+	}
+
 	return lambdamicrovm.New(lambdamicrovm.Config{
 		StateDir: cfg.Node.StateDir, Region: b.Region, Ingress: []string{config.IngressConnector(b.Region)},
+		Network: network,
 		// LAMBDA'S WHOLE EIGHT HOURS, which the allocator places a session to (fitsBackendLife).
 		Egress: []string{b.EgressConnector}, MaxDuration: config.LambdaMicroVMMaxLifetime, GatewayAddress: addr,
 		Lambda:  awsmicrovm.New(b.Region, "", awscreds.Default(), nil),

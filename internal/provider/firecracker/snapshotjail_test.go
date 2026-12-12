@@ -721,7 +721,9 @@ func carries(e provider.SnapshotEvidence, names ...string) bool {
 func TestARestoreSaysHowLongEachPhaseTook(t *testing.T) {
 	t.Parallel()
 
-	const proving, releasing = 60 * time.Millisecond, 40 * time.Millisecond
+	// LONG ENOUGH THAT A LOADED HOST'S OWN WORK IN THE OTHER PHASES STAYS BELOW THEM: the gate's parallel
+	// suites once took 54 ms over a restore's preparation, past a 40 ms release.
+	const proving, releasing = 400 * time.Millisecond, 300 * time.Millisecond
 
 	var buf lockedBuffer
 
