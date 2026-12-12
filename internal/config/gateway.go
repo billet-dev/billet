@@ -23,8 +23,8 @@ type GatewayConfig struct {
 	// gateway is socket-activated, else made here.
 	ControlSocket string `yaml:"control_socket"`
 	// NodeUID is the one account whose sessions the control socket takes: the node's, root's when
-	// the node runs as root.
-	NodeUID int `yaml:"node_uid"`
+	// the node runs as root. It is written out, never left to mean root by its absence.
+	NodeUID *int `yaml:"node_uid"`
 	// Resolvers are the public resolvers every name a session asks for is resolved by, as IP
 	// literals and ports, never the host's own stub.
 	Resolvers []string `yaml:"resolvers"`
@@ -74,7 +74,10 @@ func (c *GatewayConfig) Validate() error {
 		}
 	}
 
-	if c.NodeUID < 0 {
+	switch {
+	case c.NodeUID == nil:
+		return errors.New("node_uid names no account: write it out, 0 for a node run as root")
+	case *c.NodeUID < 0:
 		return errors.New("node_uid is not an account")
 	}
 
@@ -83,8 +86,15 @@ func (c *GatewayConfig) Validate() error {
 	}
 
 	for _, r := range c.Resolvers {
-		if ap, err := netip.ParseAddrPort(r); err != nil || ap.Port() == 0 {
+		ap, err := netip.ParseAddrPort(r)
+		if err != nil || ap.Port() == 0 {
 			return fmt.Errorf("resolver %q is not an IP address and a port", r)
+		}
+
+		// A PUBLIC RESOLVER, never the host's stub, a link-local or a private one (a VPC's at its
+		// base plus two among them, which answers what a security group cannot govern, ADR-057).
+		if !publicResolver(ap.Addr()) {
+			return fmt.Errorf("resolver %q is not a public address", r)
 		}
 	}
 
@@ -95,4 +105,15 @@ func (c *GatewayConfig) Validate() error {
 	}
 
 	return nil
+}
+
+// sharedAddressSpace is RFC 6598's, a carrier's, which netip calls neither private nor loopback.
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+// publicResolver is whether a is a resolver's address on the public internet: global unicast, not
+// private, not shared, and not loopback or link-local (each a host's or a cloud's own resolver).
+func publicResolver(a netip.Addr) bool {
+	a = a.Unmap()
+
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !sharedAddressSpace.Contains(a) && a.Zone() == ""
 }

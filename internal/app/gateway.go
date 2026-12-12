@@ -41,21 +41,36 @@ const maxGatewayKey = 8 << 10
 
 // ServeGateway runs `billet gateway serve`: the deployment's gateway for managed browser sessions
 // (ADR-057), its sessions' TLS listener under its own key and its nodes' control socket, until ctx
-// ends.
+// ends. It runs as an account of its own, never root's or the node's, since its nodes trust its
+// socket by its account and every session's traffic passes through it.
 func ServeGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger) error {
+	switch uid := os.Geteuid(); {
+	case uid == 0:
+		return errors.New("billet gateway serve: it runs as an account of its own, never root's")
+	case cfg.NodeUID != nil && uid == *cfg.NodeUID:
+		return errors.New("billet gateway serve: it runs as an account of its own, never the node's it admits")
+	}
+
+	return serveGateway(ctx, cfg, log)
+}
+
+// serveGateway is ServeGateway past its account's check, which a test, the gateway and the node at
+// once, is let past.
+func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger) error {
+	if cfg.NodeUID == nil {
+		return errors.New("billet gateway serve: node_uid names no account")
+	}
+
+	nodeUID := *cfg.NodeUID
+
 	cert, identity, err := gatewayKey(cfg.StateDir)
 	if err != nil {
 		return err
 	}
 
-	deny := make([]netip.Prefix, 0, len(cfg.Deny))
-	for _, d := range cfg.Deny {
-		p, err := netip.ParsePrefix(d)
-		if err != nil {
-			return fmt.Errorf("billet gateway: deny %q: %w", d, err)
-		}
-
-		deny = append(deny, p)
+	deny, err := gatewayDeny(cfg)
+	if err != nil {
+		return err
 	}
 
 	resolvers := make([]netip.AddrPort, 0, len(cfg.Resolvers))
@@ -89,7 +104,7 @@ func ServeGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 
 	log.Info("the gateway serves", "listen", cfg.Listen, "control", cfg.ControlSocket, "identity", fmt.Sprintf("%x", identity))
 
-	cs := &browsergateway.ControlServer{Registry: reg, Identity: identity, Admit: func(uid int) bool { return uid == cfg.NodeUID }, Log: log}
+	cs := &browsergateway.ControlServer{Registry: reg, Identity: identity, Admit: func(uid int) bool { return uid == nodeUID }, Log: log}
 
 	// EITHER'S END ENDS BOTH: a gateway that cannot take a node's registrations serves no session.
 	ctx, cancel := context.WithCancel(ctx)
@@ -117,11 +132,29 @@ func gatewayKey(dir string) (tls.Certificate, [32]byte, error) {
 		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: its state directory: %w", err)
 	}
 
+	// ITS OWN DIRECTORY, writable by no other account: one that could remove its key could have
+	// every session's grant pin a key the gateway no longer holds.
+	switch info, err := os.Lstat(dir); {
+	case err != nil:
+		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: its state directory: %w", err)
+	case !info.IsDir() || info.Mode().Perm()&0o022 != 0:
+		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: %s may be changed by another account", dir)
+	default:
+		if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
+			return tls.Certificate{}, identity, fmt.Errorf("billet gateway: %s is not this account's", dir)
+		}
+	}
+
 	path := filepath.Join(dir, gatewayKeyName)
 
 	key, err := readGatewayKey(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		key, err = makeGatewayKey(dir)
+
+		// TWO STARTS AT ONCE: the one whose key landed second reads the one that did.
+		if errors.Is(err, fs.ErrExist) {
+			key, err = readGatewayKey(path)
+		}
 	}
 
 	if err != nil {
@@ -228,10 +261,10 @@ func gatewayControlListener(ctx context.Context, path string) (*net.UnixListener
 		}
 
 		ul, ok := l.(*net.UnixListener)
-		if !ok {
+		if !ok || ul.Addr().Network() != "unix" || ul.Addr().String() != path {
 			_ = l.Close()
 
-			return nil, errors.New("billet gateway: systemd handed it a socket that is not a Unix one")
+			return nil, fmt.Errorf("billet gateway: systemd handed it a socket that is not a Unix stream at %s", path)
 		}
 
 		return ul, nil
@@ -239,13 +272,13 @@ func gatewayControlListener(ctx context.Context, path string) (*net.UnixListener
 
 	// A STALE SOCKET OF ITS OWN, AND NOTHING ELSE, is removed: a file that is not a socket, or one
 	// another account holds, is left and refuses the start.
-	if info, err := os.Lstat(path); err == nil {
+	if info, err := os.Lstat(path); err == nil { //nolint:gosec // the control socket its operator configured
 		st, ok := info.Sys().(*syscall.Stat_t)
 		if info.Mode()&fs.ModeSocket == 0 || !ok || int(st.Uid) != os.Geteuid() {
 			return nil, fmt.Errorf("billet gateway: %s holds something that is not its own socket", path)
 		}
 
-		if err := os.Remove(path); err != nil {
+		if err := os.Remove(path); err != nil { //nolint:gosec // the control socket its operator configured
 			return nil, fmt.Errorf("billet gateway: remove its stale socket: %w", err)
 		}
 	}
@@ -255,11 +288,19 @@ func gatewayControlListener(ctx context.Context, path string) (*net.UnixListener
 		return nil, fmt.Errorf("billet gateway: listen on %s: %w", path, err)
 	}
 
+	// ANY ACCOUNT MAY CONNECT, whatever the umask: the kernel's word on its peer is the gate.
+	if err := os.Chmod(path, 0o666); err != nil { //nolint:gosec // the control socket its operator configured
+		_ = l.Close()
+
+		return nil, fmt.Errorf("billet gateway: open its socket to its nodes: %w", err)
+	}
+
 	return l.(*net.UnixListener), nil //nolint:errcheck // a unix listen answers a *net.UnixListener
 }
 
 // gatewayResolver resolves through resolvers alone, never the host's stub: each lookup's queries go
-// to the next of them in turn.
+// to the next of them in turn. Go's resolver still reads the host's /etc/hosts first, which the
+// gateway's unit gives it empty; a name is asked fully qualified, so no search domain applies.
 func gatewayResolver(resolvers []netip.AddrPort) *net.Resolver {
 	var next atomic.Uint64
 
@@ -271,4 +312,28 @@ func gatewayResolver(resolvers []netip.AddrPort) *net.Resolver {
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, ap.String())
 		},
 	}
+}
+
+// gatewayDeny is what no session reaches: the prefixes cfg denies, and always the gateway's own
+// address, whatever it names, so no session reaches the gateway back.
+func gatewayDeny(cfg *config.GatewayConfig) ([]netip.Prefix, error) {
+	listen, err := netip.ParseAddrPort(cfg.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("billet gateway: listen %q: %w", cfg.Listen, err)
+	}
+
+	own := listen.Addr().Unmap()
+	deny := make([]netip.Prefix, 0, len(cfg.Deny)+1)
+	deny = append(deny, netip.PrefixFrom(own, own.BitLen()))
+
+	for _, d := range cfg.Deny {
+		p, err := netip.ParsePrefix(d)
+		if err != nil {
+			return nil, fmt.Errorf("billet gateway: deny %q: %w", d, err)
+		}
+
+		deny = append(deny, p)
+	}
+
+	return deny, nil
 }

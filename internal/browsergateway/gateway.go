@@ -320,7 +320,8 @@ func (g *Gateway) judge(ctx context.Context, t target, rule Rule) ([]netip.AddrP
 	lctx, cancel := context.WithTimeout(ctx, lookupWait)
 	defer cancel()
 
-	addrs, err := g.cfg.Resolver.LookupNetIP(lctx, "ip", t.host)
+	// FULLY QUALIFIED, so no search domain of the host's makes it a name the rule never judged.
+	addrs, err := g.cfg.Resolver.LookupNetIP(lctx, "ip", t.host+".")
 	if err != nil {
 		return nil, refusedLookup
 	}
