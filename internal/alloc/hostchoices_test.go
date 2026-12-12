@@ -267,3 +267,48 @@ func TestTheHostChoicesTakeTheNewestPublishedAndRefuseAnUnreadableTime(t *testin
 		t.Errorf("every time unreadable: %v; want the read refused", err)
 	}
 }
+
+// A GOLDEN NAMED IS READ ITSELF, whatever another golden's record says; A BASE GOLDEN CARRYING A
+// REPOSITORY'S ID IS NONE, an older base that may be used chosen over it, as a create chooses (#519).
+func TestTheHostChoicesReadANamedGoldenItselfAndAUsableBase(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newWorkspaceAllocator(t)
+	first := publishedGolden(t, a, epoch)
+	second := publishedGoldenOf(t, a, epoch, "img@g2")
+
+	exec := func(stmt string) {
+		t.Helper()
+
+		if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), stmt)
+
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+
+	// ANOTHER GOLDEN'S UNREADABLE TIME refuses a default choice, never a golden named.
+	exec(`UPDATE goldens SET published_at = 'not a time' WHERE id = '` + second.ID + `'`)
+	if id, err := chosen(t, a, ChoiceRequest{Repository: "acme/test", RepositoryID: 7777, Golden: first.ID}); err != nil ||
+		id != first.ID {
+		t.Errorf("a golden named beside one whose time does not read: %s, %v; want %s", id, err, first.ID)
+	}
+
+	// THE BASE: an older one that may be used, and a newer one recorded with a repository's id.
+	b, bEpoch := newWorkspaceAllocator(t)
+	usable := publishedBaseGolden(t, b, bEpoch)
+	marked := publishedBaseGolden(t, b, bEpoch)
+	if err := b.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE goldens SET repository_id = 7777, published_at = '2099-01-01T00:00:00Z' WHERE id = '`+marked.ID+`'`)
+
+		return err
+	}); err != nil {
+		t.Fatalf("record a base golden with a repository's id: %v", err)
+	}
+	if id, err := chosen(t, b, ChoiceRequest{Repository: "acme/none", RepositoryID: 8888, BaseImage: wsImage}); err != nil ||
+		id != usable.ID {
+		t.Errorf("the base chosen: %s, %v; want %s, the one that may be used", id, err, usable.ID)
+	}
+}

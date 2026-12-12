@@ -1180,8 +1180,10 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID == repositoryID &&
 			strings.EqualFold(g.Scope, repository):
 			err = own.offer(g)
+		// A BASE GOLDEN CARRYING A REPOSITORY'S ID is none, as the allocator holds a create to: one
+		// so recorded is never chosen over a base golden that may be used.
 		case g.Kind == workspace.GoldenBase && c.cfg.BaseImage != "" && g.Image == c.cfg.BaseImage &&
-			g.Scope == workspace.BaseScope(g.Image):
+			g.Scope == workspace.BaseScope(g.Image) && g.RepositoryID == 0:
 			err = base.offer(g)
 		}
 

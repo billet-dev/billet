@@ -185,6 +185,24 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (wo
 		return workspace.Golden{}, 0, ErrNoChoiceGolden
 	}
 
+	// A GOLDEN NAMED IS READ ITSELF, as a create naming it reads it, and taken only when it is a
+	// published golden of the repository by its name and GitHub's id: no other golden's record decides
+	// it.
+	if req.Golden != "" {
+		g, err := readGoldenTx(ctx, q, req.Golden)
+		switch {
+		case errors.Is(err, ErrGoldenNotFound):
+			return workspace.Golden{}, 0, ErrNoChoiceGolden
+		case err != nil:
+			return workspace.Golden{}, 0, err
+		case g.State != workspace.GoldenPublished || g.Kind != workspace.GoldenRepository ||
+			g.RepositoryID != req.RepositoryID || !strings.EqualFold(g.Scope, req.Repository):
+			return workspace.Golden{}, 0, ErrNoChoiceGolden
+		}
+
+		return g, choiceWire(WorkspaceWireVersion, req), nil
+	}
+
 	rows, err := q.ListPublishedGoldens(ctx)
 	if err != nil {
 		return workspace.Golden{}, 0, fmt.Errorf("alloc: list published goldens: %w", err)
@@ -198,11 +216,6 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (wo
 		switch {
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID == req.RepositoryID &&
 			strings.EqualFold(g.Scope, req.Repository):
-			if req.Golden != "" && g.ID == req.Golden {
-				// A GOLDEN NAMED IS THE REPOSITORY'S OWN BY BOTH, and nothing else's: chosen whatever is
-				// newer, as a create naming it is.
-				return g, choiceWire(WorkspaceWireVersion, req), nil
-			}
 			err = own.offer(g)
 		case g.Kind == workspace.GoldenBase && req.BaseImage != "" && g.Image == req.BaseImage &&
 			g.Scope == workspace.BaseScope(g.Image) && g.RepositoryID == 0:
@@ -215,8 +228,6 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (wo
 	}
 
 	switch {
-	case req.Golden != "":
-		return workspace.Golden{}, 0, ErrNoChoiceGolden
 	case own.golden != nil:
 		return *own.golden, choiceWire(WorkspaceWireVersion, req), nil
 	case base.golden != nil:

@@ -225,28 +225,35 @@ describe("a new workspace", () => {
   });
 
   it("forgets the host chosen for a changed golden or a task begun, and keeps it for whitespace and a task reworded", async () => {
-    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={async () => someHosts} />);
+    const create = jest.fn();
+    await render(<NewWorkspaceView onCreate={create} busy={false} refusal={null} hostsFor={async () => someHosts} />);
     await typeIn();
 
     const choose = async () => {
       await fireEvent.press(screen.getByRole("button", { name: /^Find hosts/ }));
       await fireEvent.press(await screen.findByRole("button", { name: "ubuntu-01" }));
     };
-    const kept = () => screen.queryByRole("button", { name: "ubuntu-01" }) !== null;
+    // KEPT IS A CREATE THAT STILL ASKS FOR THE HOST CHOSEN; forgotten, one Create cannot make.
+    const createsOn = async (): Promise<string | undefined> => {
+      create.mockClear();
+      await fireEvent.press(screen.getByRole("button", { name: "Create" }));
+
+      return create.mock.calls.length === 0 ? undefined : (create.mock.calls[0][0] as { host?: string }).host;
+    };
 
     await choose();
     await fireEvent.changeText(screen.getByLabelText("Repository"), " acme/web ");
-    expect(kept()).toBe(true);
+    expect(await createsOn()).toBe("ubuntu-01");
 
     await fireEvent.changeText(screen.getByLabelText("Golden (optional)"), "g-1");
-    expect(kept()).toBe(false);
+    expect(await createsOn()).toBeUndefined();
 
     await choose();
     await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix it.");
-    expect(kept()).toBe(false);
+    expect(await createsOn()).toBeUndefined();
 
     await choose();
     await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix it properly.");
-    expect(kept()).toBe(true);
+    expect(await createsOn()).toBe("ubuntu-01");
   });
 });

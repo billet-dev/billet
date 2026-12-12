@@ -43,6 +43,17 @@ type edgeWorkspaces struct {
 	// agentTask asks a running workspace's guest for its owner's task for its agent (#1623), its
 	// owner already proved; nil is a control plane that serves no node wire.
 	agentTask func(ctx context.Context, ws workspace.Workspace, task api.Task) (string, error)
+	// repoIDs keeps repositories' GitHub ids for the host choices (#519), within an hourly budget.
+	repoIDs repositoryIDs
+}
+
+// clock is now's time, the wall's where now is not set.
+func (e *edgeWorkspaces) clock() time.Time {
+	if e.now == nil {
+		return time.Now()
+	}
+
+	return e.now()
 }
 
 var (
@@ -267,11 +278,14 @@ func (e *edgeWorkspaces) HostChoicesOffered() bool { return e.req.Configured() }
 func (e *edgeWorkspaces) HostChoices(ctx context.Context, _ api.WorkspaceOwner, repository, golden string,
 	task bool,
 ) ([]alloc.HostChoice, error) {
-	// GITHUB'S ID FOR THE REPOSITORY NOW, as a create's proof reads it: a golden of a repository whose
-	// name another took is never chosen. One no workspaces App reaches is one no create could start
-	// in; anything else GitHub could not answer is could-not-tell.
-	id, err := e.req.RepositoryID(ctx, repository)
+	// GITHUB'S ID FOR THE REPOSITORY, as a create's proof reads it, kept a few minutes for everyone
+	// and read within an hourly budget: a golden of a repository whose name another took is never
+	// chosen. Two Apps that could answer is could-not-tell; one no workspaces App reaches is one no
+	// create could start in; anything else GitHub could not answer is could-not-tell.
+	id, err := e.repoIDs.of(ctx, repository, e.clock(), e.req.RepositoryID)
 	switch {
+	case errors.Is(err, ErrWorkspacesAppAmbiguous):
+		return nil, err
 	case errors.Is(err, github.ErrNotCovered), errors.Is(err, github.ErrOutsideTarget),
 		errors.Is(err, ErrNoWorkspacesApp), errors.Is(err, workspacectl.ErrNoWriteProof):
 		return nil, api.ErrNoGoldenToChoose
