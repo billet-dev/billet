@@ -463,6 +463,13 @@ func pathTaken(marker string, owner uint32, chrome string) (bool, error) {
 // directory outside (itself named without a link) as the path resolves, neither set-ID nor
 // carrying a file capability: a file a link out of Chrome's directory may lead to.
 func plainRoots(path string, owner uint32, outside string) error {
+	// WHERE IT LEADS IS JUDGED BEFORE WHOSE ITS PATH IS: a target inside Chrome's own directory is
+	// refused as that whatever the walk has taken of the directory yet, so its refusal never turns
+	// on the order the walk reads the directory in.
+	if resolved, _, err := walkPath(path); err == nil && (resolved == outside || strings.HasPrefix(resolved, outside+"/")) {
+		return fmt.Errorf("%q leads into Chrome's own directory", path)
+	}
+
 	resolved, info, ok, err := rootsAlone(path, owner)
 
 	switch {
