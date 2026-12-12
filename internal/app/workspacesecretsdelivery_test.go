@@ -1747,3 +1747,90 @@ func TestASetDeliveredBesideATokenIsNoLongerOwed(t *testing.T) {
 			n-proofs)
 	}
 }
+
+// A REMOVAL THAT KEEPS FAILING NEVER SKIPS A RUNNING GUEST'S DUE MINT (#1419), as it skips no due proof
+// (#1380): the mint is asked in the very sweep whose removal failed. A pass sweeps the renewals twice,
+// and the second finds the failed removal paced, so a mint asked only there still comes within the
+// pass; between the two sweeps the pass asks the guest's node whether its VMM is there, so a token
+// handed over before that question was minted in the first sweep.
+func TestARemovalThatKeepsFailingNeverSkipsADueMint(t *testing.T) {
+	t.Parallel()
+
+	f := secretsController(t)
+	ws := runningWorkspace(t, f.ctl, f.a)
+
+	f.wire.mu.Lock()
+	f.wire.deliverFails = true
+	f.wire.mu.Unlock()
+
+	// REFUSED AT ITS RENEWAL: its removal is owed, and fails.
+	f.access.set(fmt.Errorf("github: proved acme/web: %w", github.ErrNoWriteAccess))
+	f.clock.advance(time.Hour - github.RepositoryTokenRenewal + time.Second)
+	passes(t, f.ctl, 1)
+
+	f.access.set(nil)
+
+	f.wire.mu.Lock()
+	mark := len(f.wire.asked)
+	f.wire.mu.Unlock()
+
+	attempts, _, _ := f.access.counts()
+
+	// PAST THE REFUSAL'S WAIT, THE MINT AND THE REMOVAL ARE BOTH DUE, and the removal's failure is
+	// answered beside the pass's.
+	f.clock.advance(github.RepositoryTokenRenewal + time.Second)
+
+	if err := f.ctl.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "secrets from its guest") {
+		t.Fatalf("the pass answered %v, want the removal's failure among it", err)
+	}
+
+	if n, _, _ := f.access.counts(); n <= attempts {
+		t.Fatal("a running guest whose removal kept failing was minted no token when its renewal was due")
+	}
+
+	tokenAt, findAt, removalAt := -1, -1, -1
+
+	f.wire.mu.Lock()
+	for i, c := range f.wire.asked[mark:] {
+		if c.Workspace.Compute != ws.CurrentCompute && c.Workspace.Workspace != ws.ID {
+			continue
+		}
+
+		switch c.Kind {
+		case nodeapi.CommandWorkspaceFind:
+			if findAt < 0 {
+				findAt = i
+			}
+		case nodeapi.CommandWorkspaceDeliver:
+			// A REMOVAL IS A DELIVER OF AN EMPTY SET ALONE; the set that rides a token is the owner's.
+			token, emptySet := false, false
+
+			for _, d := range c.Workspace.Deliveries {
+				switch {
+				case d.Kind == nodeapi.DeliveryRepositoryToken:
+					token = true
+				case d.Kind == nodeapi.DeliveryWorkspaceSecrets && d.Secrets != nil && len(d.Secrets.Entries) == 0:
+					emptySet = true
+				}
+			}
+
+			switch {
+			case token && tokenAt < 0:
+				tokenAt = i
+			case !token && emptySet && removalAt < 0:
+				removalAt = i
+			}
+		}
+	}
+	f.wire.mu.Unlock()
+
+	if removalAt < 0 || findAt < 0 || tokenAt < 0 {
+		t.Fatalf("the pass sent a removal at %d, a token at %d and a find at %d; this proves nothing without all "+
+			"three", removalAt, tokenAt, findAt)
+	}
+
+	if removalAt >= tokenAt || tokenAt >= findAt {
+		t.Errorf("the removal was sent at %d and the token handed over at %d, the pass's find at %d: want the "+
+			"removal, then the mint, both in the first sweep", removalAt, tokenAt, findAt)
+	}
+}
