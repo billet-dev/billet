@@ -153,6 +153,15 @@ func TestTheHostChoicesAreASessionsAndSettledAgainstItsGrant(t *testing.T) {
 		t.Errorf("a token: %d %s, asked %q", code, body, h.calls())
 	}
 
+	// AN ISSUER'S BEARER, which carries neither a session nor billet's own token, is refused alike.
+	bearer := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "octocat", SubjectID: "1001"}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+	t.Cleanup(bearer.End)
+	if code, body := send(t, a, bearer, http.MethodGet, hostsPath, hostsPath+"?repository=acme/api", ""); code !=
+		http.StatusForbidden || !strings.Contains(string(body), "signed-in session") || len(h.calls()) != 0 {
+		t.Errorf("a bearer that is no session: %d %s, asked %q", code, body, h.calls())
+	}
+
 	// A TOKEN IS REFUSED THE SAME WHERE THE DEPLOYMENT OFFERS NO CHOICES.
 	off := workspacesAPI(t, &hostingWorkspaces{fakeWorkspaces: backend(), off: true})
 	if code, _ := send(t, off, token, http.MethodGet, hostsPath, hostsPath+"?repository=acme/api", ""); code !=
@@ -182,5 +191,23 @@ func TestTheHostChoicesAreASessionsAndSettledAgainstItsGrant(t *testing.T) {
 			http.StatusUnauthorized {
 			t.Errorf("%s with the grant ended meanwhile: %d %s; want 401", name, code, body)
 		}
+	}
+}
+
+// THE DOCUMENT OFFERS THE HOST CHOICES THE SESSION SCHEME ALONE, as the route answers a session alone.
+func TestTheHostChoicesAreDocumentedAsASessions(t *testing.T) {
+	t.Parallel()
+
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Security []map[string][]string `json:"security"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(api.Schema, &doc); err != nil {
+		t.Fatal(err)
+	}
+	got := doc.Paths[hostsPath]["get"].Security
+	if len(got) != 1 || len(got[0]) != 1 || got[0]["session"] == nil {
+		t.Errorf("GET %s offers %v; want the session scheme alone", hostsPath, got)
 	}
 }

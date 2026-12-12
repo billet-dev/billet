@@ -197,25 +197,56 @@ describe("a new workspace", () => {
     const hostsFor = jest.fn(() => new Promise<HostChoices>((resolve) => answers.push(resolve)));
     await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={hostsFor} />);
 
-    // A, THEN B, THEN A AGAIN, the first A's answer arriving while the second A's is awaited.
+    // A, THEN B, THEN A AGAIN: the first A's answer, arriving before A is asked again, is dropped by
+    // the edit alone.
     await typeIn("acme/web");
     await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
     await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/api");
     await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
-    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
 
     const first = answers[0];
-    const second = answers[1];
-    if (first === undefined || second === undefined) {
-      throw new Error("the hosts were not asked twice");
+    if (first === undefined) {
+      throw new Error("the hosts were not asked");
     }
     await act(async () => {
       first({ hosts: [{ name: "stale", state: "room" }] });
     });
     expect(screen.queryByRole("button", { name: "stale" })).toBeNull();
+
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    const second = answers[1];
+    if (second === undefined) {
+      throw new Error("the hosts were not asked again");
+    }
     await act(async () => {
       second({ hosts: [{ name: "fresh", state: "room" }] });
     });
     expect(screen.getByRole("button", { name: "fresh" })).toBeTruthy();
+  });
+
+  it("forgets the host chosen for a changed golden or a task begun, and keeps it for whitespace and a task reworded", async () => {
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={async () => someHosts} />);
+    await typeIn();
+
+    const choose = async () => {
+      await fireEvent.press(screen.getByRole("button", { name: /^Find hosts/ }));
+      await fireEvent.press(await screen.findByRole("button", { name: "ubuntu-01" }));
+    };
+    const kept = () => screen.queryByRole("button", { name: "ubuntu-01" }) !== null;
+
+    await choose();
+    await fireEvent.changeText(screen.getByLabelText("Repository"), " acme/web ");
+    expect(kept()).toBe(true);
+
+    await fireEvent.changeText(screen.getByLabelText("Golden (optional)"), "g-1");
+    expect(kept()).toBe(false);
+
+    await choose();
+    await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix it.");
+    expect(kept()).toBe(false);
+
+    await choose();
+    await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix it properly.");
+    expect(kept()).toBe(true);
   });
 });

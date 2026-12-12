@@ -61,8 +61,9 @@ var (
 func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	o := a.workspaces
 
-	// A TOKEN IS REFUSED FIRST, whatever the deployment offers.
-	if g.IsToken() {
+	// ONLY A SESSION IS SHOWN THE CHOICES, refused first whatever the deployment offers: a token,
+	// billet's own or an issuer's, carries no repository it sees.
+	if g.Principal.SessionID == "" {
 		a.writeRefusal(w, refuseHostsToToken)
 
 		return

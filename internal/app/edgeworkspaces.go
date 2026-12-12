@@ -267,8 +267,20 @@ func (e *edgeWorkspaces) HostChoicesOffered() bool { return e.req.Configured() }
 func (e *edgeWorkspaces) HostChoices(ctx context.Context, _ api.WorkspaceOwner, repository, golden string,
 	task bool,
 ) ([]alloc.HostChoice, error) {
-	choices, err := e.a.HostChoices(ctx, alloc.ChoiceRequest{Repository: repository, Golden: golden,
-		BaseImage: e.req.BaseImage(), Task: task})
+	// GITHUB'S ID FOR THE REPOSITORY NOW, as a create's proof reads it: a golden of a repository whose
+	// name another took is never chosen. One no workspaces App reaches is one no create could start
+	// in; anything else GitHub could not answer is could-not-tell.
+	id, err := e.req.RepositoryID(ctx, repository)
+	switch {
+	case errors.Is(err, github.ErrNotCovered), errors.Is(err, github.ErrOutsideTarget),
+		errors.Is(err, ErrNoWorkspacesApp), errors.Is(err, workspacectl.ErrNoWriteProof):
+		return nil, api.ErrNoGoldenToChoose
+	case err != nil:
+		return nil, err
+	}
+
+	choices, err := e.a.HostChoices(ctx, alloc.ChoiceRequest{Repository: repository, RepositoryID: id,
+		Golden: golden, BaseImage: e.req.BaseImage(), Task: task})
 	if errors.Is(err, alloc.ErrNoChoiceGolden) {
 		return nil, api.ErrNoGoldenToChoose
 	}
