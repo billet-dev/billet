@@ -45,9 +45,9 @@ func TestImagesAreListedByTheirPrefixPageByPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(got) != 2 || got[0].Name != "billet-a" || got[1].Name != "billet-c" || !got[1].State.Building() ||
-		got[0].Active != "1.0" {
-		t.Errorf("listed %+v, want billet-a and billet-c, once each", got)
+	if len(got) != 2 || got[0].Name != "billet-a" || got[1].Name != "billet-c" ||
+		got[0].ARN != "arn:aws:lambda:us-west-2:111122223333:microvm-image:billet-a" {
+		t.Errorf("listed %+v, want billet-a and billet-c, once each, by name and ARN", got)
 	}
 
 	if strings.Join(asked, ",") != ",p2" {
@@ -55,17 +55,18 @@ func TestImagesAreListedByTheirPrefixPageByPage(t *testing.T) {
 	}
 }
 
-// A LISTING THAT IS NOT WHOLE IS AN ERROR, NEVER A SHORT LIST: an answer naming what the filter
-// could not match, an ARN of another name, a state the model does not name, a page repeating
-// itself, and a pager that does not advance.
+// A LISTING THAT IS NOT WHOLE IS AN ERROR, NEVER A SHORT LIST: an item with no ARN, an ARN of another
+// name, a page repeating itself, and a pager that does not advance.
 func TestAnImageListingThatIsNotWholeIsAnError(t *testing.T) {
 	t.Parallel()
 
 	for name, pages := range map[string][]string{
 		"an item with no arn": {`{"items":[{"name":"x-billet-a","state":"CREATED"}]}`},
 		"another's arn":       {`{"items":[{"name":"billet-a","imageArn":"arn:aws:lambda:us-west-2:111122223333:microvm-image:billet-b","state":"CREATED"}]}`},
-		"unknown state":       {`{"items":[` + imageItem("billet-a", "MELTED") + `]}`},
 		"no items":            {`{"nextToken":null}`},
+		"a kept image's arn that is no arn": {
+			`{"items":[{"name":"billet-a","imageArn":"anything:microvm-image:billet-a","state":"CREATED"}]}`,
+		},
 		"twice on a page": {
 			`{"items":[` + imageItem("billet-a", "CREATED") + `,` + imageItem("billet-a", "CREATED") + `]}`,
 		},
@@ -119,13 +120,35 @@ func TestAStrangersImageNeverStopsAListing(t *testing.T) {
 
 	c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"items":[`+imageItem("billet-a", "CREATED")+ //nolint:errcheck // the client's reading is the assertion
-			`,{"name":"BILLET-UPPER","imageArn":"arn:aws:lambda:us-west-2:111122223333:microvm-image:other","state":"MELTED"}`+
-			`,{"name":"x-billet-`+strings.Repeat("y", 100)+`","imageArn":"anything","state":7}]}`)
+			`,{"name":"BILLET-UPPER","imageArn":"arn:aws:lambda:us-west-2:111122223333:microvm-image:BILLET-UPPER","state":"MELTED"}`+
+			`,{"name":"x-billet-`+strings.Repeat("y", 100)+`","imageArn":"anything:microvm-image:x-billet-`+
+			strings.Repeat("y", 100)+`","state":7}`+
+			`,`+imageItem("billet-melted", "MELTED")+`]}`)
+	})
+
+	got, err := c.ListImages(t.Context(), "billet-")
+	if err != nil || len(got) != 2 || got[0].Name != "billet-a" || got[1].Name != "billet-melted" {
+		t.Errorf("listed %+v, %v; want billet-a and billet-melted, whatever its state", got, err)
+	}
+}
+
+// A PAGE OF ONLY STRANGERS, WITH MORE TO COME, IS A PAGE THAT ADVANCED.
+func TestAPageOfOnlyStrangersAdvances(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("nextToken") {
+		case "":
+			_, _ = io.WriteString(w, `{"items":[`+imageItem("x-billet-1", "CREATED")+`,`+ //nolint:errcheck // the client's reading is the assertion
+				imageItem("x-billet-2", "CREATED")+`],"nextToken":"p2"}`)
+		default:
+			_, _ = io.WriteString(w, `{"items":[`+imageItem("billet-a", "CREATED")+`]}`) //nolint:errcheck // as above
+		}
 	})
 
 	got, err := c.ListImages(t.Context(), "billet-")
 	if err != nil || len(got) != 1 || got[0].Name != "billet-a" {
-		t.Errorf("listed %+v, %v; want billet-a alone", got, err)
+		t.Errorf("listed %+v, %v; want billet-a past a page of strangers", got, err)
 	}
 }
 

@@ -374,8 +374,9 @@ func readImage(w wireVM) (Image, error) {
 }
 
 // ListImages lists the account's images whose name begins with prefix, in pages, as Lambda's
-// nameFilter (which matches a name containing it) then narrowed here; their tags are GetImage's
-// alone. As List, it errors rather than answers short, and an image listed twice is kept once.
+// nameFilter (which matches a name containing it) then narrowed here, each by its name and ARN
+// alone: its state, versions and tags are GetImage's. As List, it errors rather than answers short,
+// and an image listed twice is kept once.
 func (c *Client) ListImages(ctx context.Context, prefix string) ([]Image, error) {
 	if prefix == "" || len(prefix) > 64 || strings.ContainsFunc(prefix, unicode.IsSpace) || !printable(prefix) {
 		return nil, errors.New("awsmicrovm: images are listed by a name's prefix")
@@ -413,13 +414,14 @@ func (c *Client) ListImages(ctx context.Context, prefix string) ([]Image, error)
 		fresh := 0
 
 		for _, w := range items {
-			// AN IMAGE NOT BEGINNING WITH THE PREFIX IS ANOTHER'S, which the account may hold in any
-			// shape: it is counted for the pager by its ARN and held to nothing else, so a stranger's
-			// image never stops a listing; one kept is held whole.
+			// EVERY ITEM IS A NAME AND AN ARN THAT ENDS IN IT, which no real image fails and nothing
+			// else is asked of: an image's state, versions and tags are GetImage's, read again, so an
+			// image in a shape billet does not know, a stranger's or one named billet-, never stops a
+			// listing. One not beginning with the prefix is counted for the pager alone.
 			name, nameOK := w.text("name")
 			arn, arnOK := w.text("imageArn")
 
-			if !nameOK || !arnOK || name == "" || arn == "" || onPage[arn] {
+			if !nameOK || !arnOK || name == "" || !strings.HasSuffix(arn, ":microvm-image:"+name) || onPage[arn] {
 				return nil, ErrBadAnswer
 			}
 
@@ -436,12 +438,11 @@ func (c *Client) ListImages(ctx context.Context, prefix string) ([]Image, error)
 				continue
 			}
 
-			img, err := readImage(w)
-			if err != nil {
-				return nil, err
+			if !validImageARN(arn) {
+				return nil, ErrBadAnswer
 			}
 
-			all = append(all, img)
+			all = append(all, Image{ARN: arn, Name: name})
 		}
 
 		if token == "" {

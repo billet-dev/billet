@@ -42,9 +42,15 @@ func (p *Provider) GoldenDisks(ctx context.Context) ([]provider.GoldenDisk, erro
 
 		disk := provider.GoldenDisk{Builder: builder, Disk: true, Shared: true}
 
-		if img, err := p.cfg.Lambda.GetImage(ctx, listed.ARN); err == nil {
+		img, err := p.cfg.Lambda.GetImage(ctx, listed.ARN)
+
+		switch {
+		case err == nil && (img.State == awsmicrovm.ImageDeleted || img.State == awsmicrovm.ImageDeleting):
+			// GOING ALREADY: no golden to reclaim, and no pass asks it again.
+			continue
+		case err == nil:
 			disk.Deployment, disk.Read = img.Tags[OwnerTagKey], true
-		} else {
+		default:
 			p.cfg.Log.Warn("could not read a golden image's owner; it is left alone", "image", listed.Name,
 				"error", err)
 		}
@@ -109,10 +115,11 @@ func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 	switch {
 	case err != nil:
 		return fmt.Errorf("lambdamicrovm: read %s's image: %w", name, err)
+	case img.State == awsmicrovm.ImageDeleted:
+		// DELETED DELETES NOTHING, whatever its tags still say.
+		return nil
 	case img.Tags[OwnerTagKey] != p.cfg.Build.Deployment:
 		return fmt.Errorf("lambdamicrovm: %s's image does not carry this deployment's owner tag", name)
-	case img.State == awsmicrovm.ImageDeleted:
-		return nil
 	case img.State.Building(), img.State == awsmicrovm.ImageDeleting:
 		return fmt.Errorf("%w: %s's image is %s", provider.ErrGoldenInUse, name, img.State)
 	case img.State != awsmicrovm.ImageCreated && img.State != awsmicrovm.ImageCreateFailed && img.State != awsmicrovm.ImageDeleteFailed:
@@ -147,7 +154,8 @@ func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 		return fmt.Errorf("lambdamicrovm: %s's image names no version whose MicroVMs could be checked", name)
 	}
 
-	if err := p.cfg.Lambda.DeleteImage(ctx, arn); err != nil && !errors.Is(err, awsmicrovm.ErrNotFound) {
+	// A DELETE ANSWERED NOTFOUND IS COULD-NOT-TELL, as a read is: the listing just named the image.
+	if err := p.cfg.Lambda.DeleteImage(ctx, arn); err != nil {
 		return fmt.Errorf("lambdamicrovm: delete %s's image: %w", name, err)
 	}
 
