@@ -39,17 +39,18 @@ var defaultMicroVMLayout = microvmLayout{
 
 // The agent's own bounds and limits: how often it reaps orphans besides on SIGCHLD; the
 // descriptors every process it starts may hold (the relay and the forwarder each hold up to six
-// a connection, measured by reading Go's splice); the engine's headroom; and how much of the
-// guest's memory the browser's launches may hold.
+// a connection, read from Go's splice); how long its hooks' server has to close; the engine's
+// headroom; the memory held back for the agent, the kernel and what neither cgroup counts; and the
+// least memory a session's launches are worth starting with.
 const (
-	agentReapEvery   = time.Second
-	agentNoFile      = 65536
-	agentEnginePids  = 64
-	agentEngineBytes = 256 << 20
-	agentLaunchPids  = 400
-	agentLaunchShare = 3 // quarters of the guest's memory
-	agentPage        = 4096
-	microvmAgentStop = time.Minute
+	agentReapEvery     = time.Second
+	agentNoFile        = 65536
+	agentHooksClose    = 5 * time.Second
+	agentEnginePids    = 64
+	agentEngineBytes   = 256 << 20
+	agentLaunchPids    = 400
+	agentReserveBytes  = 192 << 20
+	agentLaunchesFloor = 256 << 20
 )
 
 // agentMicroVM is `billet guest microvm agent`: billet's agent in a Lambda MicroVM's guest, its
@@ -96,27 +97,39 @@ func agentMicroVM(ctx context.Context, env cli.Env, hooksAddr, bridgeAddr, dir s
 	agent := guestmicrovm.NewAgent(guestmicrovm.KernelSource(), dir, session, log)
 	srv := agent.Server(hooksAddr)
 
+	// THE REAPER OUTLIVES THE STOP, which may leave orphans of its own.
+	reapCtx, endReap := context.WithCancel(context.WithoutCancel(ctx))
+	defer endReap()
+
+	go reapAsInit(reapCtx, session.procs, log)
+
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-
-	go reapAsInit(ctx, session.procs, log)
 
 	served := make(chan error, 1)
 
 	go func() { served <- srv.ListenAndServe() }()
 
+	var serveErr error
+
 	select {
 	case <-ctx.Done():
 	case err := <-served:
 		if !errors.Is(err, http.ErrServerClosed) {
-			log.Error("the hooks stopped serving", "error", err)
+			serveErr = fmt.Errorf("billet guest microvm agent: the hooks stopped serving: %w", err)
 		}
 	}
 
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), microvmAgentStop)
+	// NO HOOK IS TAKEN FROM HERE, and a hook under way ends with the session: the agent's end waits
+	// for it under the agent's own lock, then stops the session within the session's own bound.
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentHooksClose)
 	defer cancel()
 
-	return errors.Join(srv.Shutdown(stopCtx), session.Stop(stopCtx))
+	if err := srv.Shutdown(closeCtx); err != nil {
+		_ = srv.Close()
+	}
+
+	return errors.Join(serveErr, agent.End(context.WithoutCancel(ctx)))
 }
 
 // reapAsInit reaps the orphans the kernel hands PID 1, on every SIGCHLD and every agentReapEvery
@@ -162,8 +175,10 @@ func holdNoFile(n uint64) error {
 	return nil
 }
 
-// agentLimits are the session's limits on a guest whose memory meminfo says: the launches three
-// quarters of it, a page multiple, and the engine its own headroom beside.
+// agentLimits are the session's limits on a guest whose memory meminfo says, every limit within
+// it: the engine's headroom, the forwarder's leaf and the agent's reserve held back, the launches
+// the rest, a multiple of the kernel's page; a guest whose launches would be worth less than their
+// floor starts no session.
 func agentLimits(meminfo string) (guestcgroup.Limits, error) {
 	f, err := os.Open(meminfo)
 	if err != nil {
@@ -190,8 +205,10 @@ func agentLimits(meminfo string) (guestcgroup.Limits, error) {
 			break
 		}
 
-		launches := kb * 1024 * agentLaunchShare / 4 / agentPage * agentPage
-		if launches <= agentEngineBytes {
+		page := int64(os.Getpagesize())
+
+		launches := (kb*1024 - agentReserveBytes - forwarderMemoryBytes - agentEngineBytes) / page * page
+		if launches < agentLaunchesFloor {
 			return guestcgroup.Limits{}, fmt.Errorf("billet guest microvm agent: %d kB is too little memory for a session", kb)
 		}
 

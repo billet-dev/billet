@@ -2,6 +2,7 @@ package guest
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,23 +51,25 @@ func TestASessionsLimitsAreTheGuestsMemorys(t *testing.T) {
 		return p
 	}
 
-	lim, err := agentLimits(meminfo("MemTotal:        2097152 kB\nMemFree:  1 kB\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	page := int64(os.Getpagesize())
 
-	if want := int64(2097152 * 1024 * 3 / 4); lim.MemoryBytes != want || lim.MemoryBytes%agentPage != 0 ||
-		lim.Pids != agentLaunchPids || lim.EnginePids != agentEnginePids || lim.EngineMemoryBytes != agentEngineBytes {
-		t.Errorf("2 GiB of memory: %+v", lim)
-	}
+	// EVERY LIMIT WITHIN THE GUEST'S MEMORY, at ADR-057's sizes and an odd one: the launches, the
+	// engine's headroom, the forwarder's leaf and the agent's reserve together never past it.
+	for _, kb := range []int64{1048576, 2097152, 2000001} {
+		lim, err := agentLimits(meminfo(fmt.Sprintf("MemTotal:        %d kB\nMemFree:  1 kB\n", kb)))
+		if err != nil {
+			t.Fatalf("%d kB: %v", kb, err)
+		}
 
-	odd, err := agentLimits(meminfo("MemTotal:        2000001 kB\n"))
-	if err != nil || odd.MemoryBytes%agentPage != 0 {
-		t.Errorf("an odd amount: %+v, %v; want a page multiple", odd, err)
+		total := lim.MemoryBytes + lim.EngineMemoryBytes + forwarderMemoryBytes + agentReserveBytes
+		if total > kb*1024 || lim.MemoryBytes%page != 0 || lim.MemoryBytes < agentLaunchesFloor ||
+			lim.Pids != agentLaunchPids || lim.EnginePids != agentEnginePids || lim.EngineMemoryBytes != agentEngineBytes {
+			t.Errorf("%d kB: %+v, %d bytes of limits", kb, lim, total)
+		}
 	}
 
 	for why, text := range map[string]string{
-		"too little memory": "MemTotal:     262144 kB\n",
+		"too little memory": "MemTotal:     786432 kB\n",
 		"no MemTotal":       "MemFree:  1 kB\n",
 		"another unit":      "MemTotal:  2 GB\n",
 		"not a number":      "MemTotal:  two kB\n",

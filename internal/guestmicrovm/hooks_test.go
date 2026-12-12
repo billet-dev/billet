@@ -883,3 +883,32 @@ func TestAHookIsAPost(t *testing.T) {
 		t.Errorf("GET /ready = %d, look %+v", rec.Code, h.a.look)
 	}
 }
+
+// THE AGENT'S OWN END ENDS THE SESSION AND TAKES NO HOOK AFTER: a started session is stopped once,
+// its marker removed first, whatever the context it was asked with allows, and a hook after it is
+// refused as one after an end.
+func TestTheAgentsEndEndsTheSessionForGood(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.restore()
+	h.call(t, "run", runBody(t, h.payload()))
+
+	spent, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := h.a.End(spent); err != nil || h.s.stops != 1 || len(h.s.markedAtStop) != 1 || h.s.markedAtStop[0] {
+		t.Errorf("the end: %v, stopped %d times, marked at its stop %v", err, h.s.stops, h.s.markedAtStop)
+	}
+
+	if err := h.a.End(t.Context()); err != nil || h.s.stops != 1 {
+		t.Errorf("a second end: %v, stopped %d times", err, h.s.stops)
+	}
+
+	for _, after := range []string{"ready", "validate", "run"} {
+		if code := h.call(t, after, runBody(t, h.payload())); code != http.StatusConflict {
+			t.Errorf("/%s after the end = %d", after, code)
+		}
+	}
+}

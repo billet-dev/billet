@@ -38,7 +38,50 @@ func runReaperStandIn() int {
 		}
 	}
 
+	if err := holdNoFile(agentNoFile); err != nil {
+		fmt.Println("limit:", err)
+
+		return 2
+	}
+
 	procs := &procSet{}
+
+	// A REAPER SPINNING while many children end at once: none is taken for an orphan before its
+	// start records it, so every one's own wait answers its status.
+	spin, stopSpin := make(chan struct{}), make(chan struct{})
+
+	go func() {
+		defer close(spin)
+
+		for {
+			select {
+			case <-stopSpin:
+				return
+			default:
+				_, _ = procs.reap() //nolint:errcheck // the waits below are the check
+			}
+		}
+	}()
+
+	lost := 0
+
+	for range 100 {
+		quick := exec.Command("/bin/true") //nolint:noctx // the stand-in's own short process
+		if err := procs.start(quick); err != nil {
+			fmt.Println("start:", err)
+
+			return 2
+		}
+
+		if err := procs.wait(quick); err != nil {
+			lost++
+		}
+	}
+
+	close(stopSpin)
+	<-spin
+
+	fmt.Println("quick children lost:", lost)
 
 	//nolint:noctx // the stand-in's own short processes
 	owned := exec.Command("/bin/sh", "-c", "sleep 0.5; exit 7")
@@ -54,6 +97,14 @@ func runReaperStandIn() int {
 	}
 
 	_ = procs.wait(maker) //nolint:errcheck // its status is not the test's
+
+	// WHAT EVERY PROCESS IT STARTS INHERITS: the descriptors' limit it holds.
+	limits, _ := os.ReadFile(fmt.Sprintf("/proc/%d/limits", owned.Process.Pid)) //nolint:errcheck // an unread one fails the check
+	for _, line := range strings.Split(string(limits), "\n") {
+		if strings.HasPrefix(line, "Max open files") {
+			fmt.Println("child's open files:", strings.Join(strings.Fields(line)[3:5], " "))
+		}
+	}
 
 	reaped := 0
 
@@ -134,7 +185,9 @@ func TestTheAgentAsPID1ReapsOrphansAndNeverItsOwn(t *testing.T) {
 		said[k] = v
 	}
 
-	for key, want := range map[string]string{"reaped": "1", "owned status": "7", "zombies left": "0"} {
+	for key, want := range map[string]string{
+		"reaped": "1", "owned status": "7", "zombies left": "0", "quick children lost": "0", "child's open files": "65536 65536",
+	} {
 		if said[key] != want {
 			t.Errorf("%s: %q, want %q\n%s", key, said[key], want, out)
 		}
