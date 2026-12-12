@@ -388,24 +388,65 @@ func (a *Allocator) placeWorkspaceCompute(
 	ctx context.Context, tx querier, vcpu int, memory config.ByteSize,
 	keep func(n nodeRow, caps workspaceCaps) bool,
 ) (string, string, placementCost, bool, error) {
+	wp, err := a.workspacePlacer(ctx, tx, vcpu, memory, keep)
+	if err != nil {
+		return "", "", placementCost{}, false, err
+	}
+
+	target, cost, ok := wp.p.next(wp.shape)
+	if !ok {
+		return "", "", placementCost{}, false, nil
+	}
+
+	return target, wp.p.siteOf(target), cost, true, nil
+}
+
+// preparedPlacement is the placer a workspace compute of one shape is placed by, its fleet
+// measured once, over the hosts keep admitted: what a placement spends, and what a judgement
+// of one host's room (roomOn) reads without spending it.
+type preparedPlacement struct {
+	p     *placer
+	shape config.Tier
+	caps  map[string]workspaceCaps
+}
+
+// roomOn says whether node is among the hosts admitted and has room for one more of the shape,
+// its floors and the deployment's ceiling held back, as a placement would find it.
+func (wp *preparedPlacement) roomOn(node string) bool {
+	for _, n := range wp.p.order {
+		if n.name == node {
+			return wp.p.roomFor(node, wp.shape) > 0
+		}
+	}
+
+	return false
+}
+
+// workspacePlacer measures the fleet once and prepares the placer for a workspace compute of
+// vcpu and memory over every host that holds workspace computes, at a wire that carries the
+// commands, admitting the guest's OS, that keep admits.
+func (a *Allocator) workspacePlacer(
+	ctx context.Context, tx querier, vcpu int, memory config.ByteSize,
+	keep func(n nodeRow, caps workspaceCaps) bool,
+) (*preparedPlacement, error) {
 	if vcpu <= 0 || memory <= 0 {
-		return "", "", placementCost{}, false, fmt.Errorf("alloc: a workspace compute of %d vCPU and %s "+
+		return nil, fmt.Errorf("alloc: a workspace compute of %d vCPU and %s "+
 			"cannot be placed; both must be positive", vcpu, memory)
 	}
 
 	free, err := a.fleetResources(ctx, tx)
 	if err != nil {
-		return "", "", placementCost{}, false, err
+		return nil, err
 	}
 
 	floors, err := a.reserveFloors(ctx, tx, "", free, placementCost{})
 	if err != nil {
-		return "", "", placementCost{}, false, err
+		return nil, err
 	}
 
 	caps, err := readWorkspaceCaps(ctx, tx)
 	if err != nil {
-		return "", "", placementCost{}, false, err
+		return nil, err
 	}
 
 	shape := workspaceShape(vcpu, memory)
@@ -449,10 +490,5 @@ func (a *Allocator) placeWorkspaceCompute(
 	p.deploymentVCPU = max(a.limits.MaxVCPU-p.committed.VCPU-floors.vcpu, 0)
 	p.deploymentMemory = max(a.limits.MaxMemory-p.committed.Memory-floors.memory, 0)
 
-	target, cost, ok := p.next(shape)
-	if !ok {
-		return "", "", placementCost{}, false, nil
-	}
-
-	return target, p.siteOf(target), cost, true, nil
+	return &preparedPlacement{p: p, shape: shape, caps: caps}, nil
 }

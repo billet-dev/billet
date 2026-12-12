@@ -14,6 +14,13 @@ const (
 	// every other conflict or could-not-tell by these words.
 	CodeUnsavedWork    = "unsaved_work"
 	CodeCheckoutUnread = "checkout_unread"
+	// CodeHostFull, CodeHostNoGolden and CodeHostUnavailable are a create refused on the host it
+	// asked for (#519), a closed set: a host that could run the workspace's golden with no room
+	// for it now; one that runs workspaces and cannot restore this golden; and every other host,
+	// a name that is none among them, so a refusal says nothing the host choices do not show.
+	CodeHostFull        = "host_full"
+	CodeHostNoGolden    = "host_no_golden"
+	CodeHostUnavailable = "host_unavailable"
 )
 
 // NoSuchRoute is the API's words for a path it serves nothing at: a client tells
@@ -433,6 +440,10 @@ type CreateWorkspaceRequest struct {
 	// PermissionMode is how the agent asks for a tool's permission while it runs the task:
 	// auto (the default), acceptEdits or bypassPermissions; only beside Prompt.
 	PermissionMode string `json:"permission_mode,omitempty"`
+	// Host is the host the workspace is placed on, by its node name (#519): placed there or
+	// refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any
+	// host with room.
+	Host string `json:"host,omitempty"`
 }
 
 // RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770).
