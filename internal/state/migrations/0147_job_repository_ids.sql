@@ -17,8 +17,9 @@
 -- reader is admitted by.
 --
 -- The first index serves a run's page by its repository's id and run, and a
--- reader's jobs by their repository's id, and holds only proved rows (a query
--- states repository_id > 0 to be planned through it), so it is built empty. The second holds the rows whose ids
+-- reader's jobs by their repository's id, and holds only rows with a recorded
+-- repository id (a query states repository_id > 0 to be planned through it, and
+-- checks a row's run binding apart), so it is built empty. The second holds the rows whose ids
 -- are not proved for the run they name, which the proof's sweep reads every few
 -- seconds, so a sweep with nothing to prove walks nothing: its predicate is the
 -- sweep's query's terms in their very words, and holds only a row the sweep can

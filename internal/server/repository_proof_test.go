@@ -545,10 +545,11 @@ func TestOnlyTheBacklogsOwnSightOfARunHoldsItsPlace(t *testing.T) {
 	}
 }
 
-// A RUN REFUSED ITS CREDENTIAL WAITS BEHIND ITS INSTALLATION'S OTHERS (#519): two targets of one
-// installation, one whose token GitHub refuses the run records and one it serves; after the refusal's
-// pause the other's run is read, not the refused one again.
-func TestARunRefusedItsCredentialWaitsBehindItsInstallationsOthers(t *testing.T) {
+// A TARGET REFUSED ITS CREDENTIAL WAITS BEHIND ITS INSTALLATION'S OTHERS (#519): two targets of one
+// installation, one whose token GitHub refuses the run records and one it serves; the refused target's
+// two runs are newer, yet after the refusal's pause the other's run is read, and once the refused target's
+// own pause ends and its token is served its runs are read again.
+func TestATargetRefusedItsCredentialWaitsBehindItsInstallationsOthers(t *testing.T) {
 	t.Parallel()
 
 	tiers := []config.Tier{tier("billet-4vcpu-a"), tier("billet-4vcpu-b")}
@@ -572,8 +573,9 @@ func TestARunRefusedItsCredentialWaitsBehindItsInstallationsOthers(t *testing.T)
 			run         int64
 			ago         time.Duration
 		}{
-			{"a-703", "billet-4vcpu-a", 703, time.Minute},
-			{"b-801", "billet-4vcpu-b", 801, 2 * time.Minute},
+			{"a-704", "billet-4vcpu-a", 704, time.Minute},
+			{"a-703", "billet-4vcpu-a", 703, 2 * time.Minute},
+			{"b-801", "billet-4vcpu-b", 801, 3 * time.Minute},
 		} {
 			if _, err := tx.ExecContext(t.Context(), `INSERT INTO job_history
 				(lease_id, tier, queued_at, started_at, repo, github_run_id) VALUES ($1, $2, $3, $3, 'acme/api', $4)`,
@@ -598,14 +600,23 @@ func TestARunRefusedItsCredentialWaitsBehindItsInstallationsOthers(t *testing.T)
 	sweep := newRepositoryProofSweep()
 
 	s.proveRepositoriesOnce(t.Context(), targets, sweep, now)
-	if got := reader.asked(); len(got) != 0 {
-		t.Fatalf("the installation's one read went to runs %v; want the newest, refused", got)
+	if got := refused.asked(); len(got) != 1 || got[0] != 704 {
+		t.Fatalf("the installation's one read went to runs %v; want the newest, 704, refused", got)
 	}
 	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(queueTimeRefused+repositoryProofEvery))
 	if got := refused.asked(); len(got) != 1 {
-		t.Errorf("the refused target was read for runs %v; want once, before the pause", got)
+		t.Errorf("the refused target was read again for runs %v within its pause", got)
 	}
 	if got := reader.asked(); len(got) != 1 || got[0] != 801 {
-		t.Errorf("after the pause the other target was read for runs %v; want its run 801", got)
+		t.Errorf("after the installation's pause the other target was read for runs %v; want its run 801", got)
+	}
+
+	// ITS TOKEN SERVED AGAIN, the refused target's runs are read once its own pause ends.
+	refused.mu.Lock()
+	refused.err = nil
+	refused.mu.Unlock()
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(2*queueTimeRefused+repositoryProofEvery))
+	if got := refused.asked(); len(got) != 2 {
+		t.Errorf("after its own pause the refused target was read for runs %v; want one more", got)
 	}
 }

@@ -166,7 +166,7 @@ func (s *Server) proveRepositoriesOnce(ctx context.Context, targets map[string]T
 		if ctx.Err() != nil {
 			break
 		}
-		if now.Before(sweep.paused[w.installation]) {
+		if now.Before(sweep.paused[w.installation]) || now.Before(sweep.paused[refusedTarget(w.run.tier)]) {
 			continue
 		}
 		// THE RESERVE FIRST: a run held for it holds no place, even after this pass's read
@@ -223,11 +223,10 @@ func (s *Server) backOffRepositoryProof(sweep *repositoryProofSweep, w repositor
 			"tier", w.run.tier, "installation", w.installation, "after", queueTimeThrottled, "error", err)
 	case errors.Is(err, ErrRunRecordCredentialRefused):
 		sweep.paused[w.installation] = now.Add(queueTimeRefused)
-		// AND THE RUN BEHIND ITS INSTALLATION'S OTHERS: a token of one target may lack what
-		// another of the same installation holds, and the run refused first would otherwise be
-		// asked first again after every pause, so another target's run would never be read.
-		sweep.retries[w.run] = queueTimeRetry{wait: repositoryProofRetryMost,
-			after: now.Add(2 * queueTimeRefused)}
+		// AND ITS TARGET TWICE AS LONG: a token of one target may lack what another of the same
+		// installation holds, and the refused target's runs would otherwise take the first read
+		// after every pause, so another target's runs would never be read.
+		sweep.paused[refusedTarget(w.run.tier)] = now.Add(2 * queueTimeRefused)
 		s.log.Warn("GitHub refused this App installation the run records; the App needs `actions: read`, "+
 			"and a revoked key or a suspended App is refused the same way; jobs' repositories stay unproved "+
 			"until it can read them", "tier", w.run.tier, "installation", w.installation, "after", queueTimeRefused,
@@ -242,6 +241,10 @@ func (s *Server) backOffRepositoryProof(sweep *repositoryProofSweep, w repositor
 			"error", err)
 	}
 }
+
+// refusedTarget is the key a tier's target is paused under in a sweep's pauses, apart
+// from any installation's.
+func refusedTarget(tier string) string { return "refused tier " + tier }
 
 // errRunElsewhere is a run's record naming a repository other than the one it was
 // read under, which proves nothing of the jobs recorded under that name.
