@@ -397,6 +397,16 @@ SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectur
  WHERE live = 1 AND drained = 0
  ORDER BY name;
 
+-- name: ListGoldenHolderHosts :many
+-- Every host not decommissioned that said it runs workspaces, in contact or not, draining,
+-- cordoned or neither, with its provider and golden store: the hosts whose word decides whether
+-- no host can restore a golden any more (#1928), since one of its own fingerprint keeps it
+-- whether or not it takes work now.
+SELECT name, provider, golden_store
+  FROM nodes
+ WHERE decommissioned_at = '' AND runs_workspaces = 1
+ ORDER BY name;
+
 -- name: ListCordonedWorkspaceNodes :many
 -- The hosts out of placement for an operator's cordon alone (#1673): in contact, not
 -- decommissioned, and with no pool release asked for or sealed, so the cordon is the only

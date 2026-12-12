@@ -504,6 +504,46 @@ func (q *Queries) ListCordonedWorkspaceNodes(ctx context.Context) ([]ListCordone
 	return items, nil
 }
 
+const listGoldenHolderHosts = `-- name: ListGoldenHolderHosts :many
+SELECT name, provider, golden_store
+  FROM nodes
+ WHERE decommissioned_at = '' AND runs_workspaces = 1
+ ORDER BY name
+`
+
+type ListGoldenHolderHostsRow struct {
+	Name        string
+	Provider    string
+	GoldenStore string
+}
+
+// Every host not decommissioned that said it runs workspaces, in contact or not, draining,
+// cordoned or neither, with its provider and golden store: the hosts whose word decides whether
+// no host can restore a golden any more (#1928), since one of its own fingerprint keeps it
+// whether or not it takes work now.
+func (q *Queries) ListGoldenHolderHosts(ctx context.Context) ([]ListGoldenHolderHostsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listGoldenHolderHosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGoldenHolderHostsRow
+	for rows.Next() {
+		var i ListGoldenHolderHostsRow
+		if err := rows.Scan(&i.Name, &i.Provider, &i.GoldenStore); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIdleWorkspaces = `-- name: ListIdleWorkspaces :many
 SELECT id, owner, organisation, repository, name, last_activity_at, created_at
   FROM workspaces
