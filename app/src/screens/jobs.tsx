@@ -141,8 +141,14 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
   // APPLIED AS IT IS GIVEN: a field when it is submitted or left, a window or a status as it is
   // pressed; filters the list already shows are not asked for again, and a custom range that is
   // none is said and asks nothing.
-  const applyFilters = (next: Filters) => {
+  const applyFilters = (next: Filters, keep?: Span) => {
     const filters = { ...next, repository: next.repository.trim(), workflow: next.workflow.trim(), tier: next.tier.trim() };
+    if (keep) {
+      if (!sameFilters(filters, asked.filters)) {
+        setAsked({ filters, ...keep });
+      }
+      return;
+    }
     const span = spanOf(filters, now());
     if (typeof span === "string") {
       setRangeWhy(filters.from === "" && filters.to === "" ? "" : span);
@@ -159,13 +165,16 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
     setDraft({ ...draft, ...change });
     applyFilters({ ...draft, ...change });
   };
-  // narrow changes what the list shows by a chip or a count, from what it shows now, whatever a
-  // range being typed says.
+  // narrow changes what the list shows by a chip or a count, from what it shows now, over the very
+  // window it shows (never one moved on to now), whatever a range being typed says, which keeps
+  // its own word.
   const narrow = (change: Partial<Filters>) => {
     setDraft({ ...draft, ...change });
-    applyFilters({ ...asked.filters, ...change });
+    const shown = (more ?? (first.state === "ok" ? first.value : null))?.window ?? { since: asked.since, until: asked.until };
+    applyFilters({ ...asked.filters, ...change }, shown);
   };
-  const shownRange = asked.filters.range === "custom" ? "your range" : `the last ${asked.filters.range}`;
+  const shownRange = asked.filters.range === "custom" ? `your range, ${asked.filters.from} to ${asked.filters.to}` : `the last ${asked.filters.range}`;
+  const rangeTyped = draft.range !== asked.filters.range || (draft.range === "custom" && (draft.from !== asked.filters.from || draft.to !== asked.filters.to));
   const filtered = asked.filters.repository !== "" || asked.filters.workflow !== "" || asked.filters.tier !== "" || asked.filters.state !== "";
 
   const pages: Pages | null = more ?? (first.state === "ok" ? first.value : null);
@@ -269,7 +278,7 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
         </Hint>
       </View>
       {rangeWhy !== "" ? <Text style={styles.why}>{rangeWhy}</Text> : null}
-      {draft.range !== asked.filters.range ? <Text style={styles.muted}>{`Showing ${shownRange} until the range is entered.`}</Text> : null}
+      {rangeTyped ? <Text style={styles.muted}>{`Showing ${shownRange} until the range is entered.`}</Text> : null}
       <FilterChips filters={asked.filters} onClear={(change) => narrow(change)} />
 
       {custom ? <Text style={styles.muted}>The counts are kept for the last hour, six hours, day, week and month, not for a range of your own.</Text> : null}
@@ -302,11 +311,11 @@ const rangeChoices = [...presets.map((p) => ({ value: p.value, title: p.title })
 // it counts: none where they are more than one (a result not known may be several of GitHub's
 // words), since the list takes one.
 export function statusFilterOf(c: Counts, kind: StatusKind): { state: string; result: string } | null {
-  const pairs = new Set((c.states ?? []).filter((s) => jobStatus(s.state, s.result) === kind).map((s) => `${s.state}\u0000${s.state === "finished" ? s.result : ""}`));
+  const pairs = new Set((c.states ?? []).filter((s) => jobStatus(s.state, s.result) === kind).map((s) => JSON.stringify([s.state, s.state === "finished" ? s.result : ""])));
   if (pairs.size !== 1) {
     return null;
   }
-  const [state, result] = [...pairs][0]!.split("\u0000") as [string, string];
+  const [state, result] = JSON.parse([...pairs][0]!) as [string, string];
 
   // A RESULT THE LIST CANNOT BE ASKED FOR (GitHub's word as the ledger keeps it verbatim, padded or
   // cased) offers no filter rather than one refused.

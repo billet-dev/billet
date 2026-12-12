@@ -96,8 +96,20 @@ export function dotWords(d: Dot, metric: Metric): string {
 
 const h = 140;
 
+// dotLeft is where a dot is drawn across a plot width pixels wide, moved aside by its place among
+// those at its spot and held inside the plot, so each whole dot can be pressed; a plot not yet
+// measured draws it at its share.
+export function dotLeft(d: Dot, width: number): string | number {
+  if (width <= 0) {
+    return `${d.x * 100}%`;
+  }
+
+  return Math.min(Math.max(d.x * width + d.stacked * 9, 4), width - 4);
+}
+
 export function JobsChart({ jobs, since, until }: { jobs: Job[]; since: string; until: string }) {
   const [metric, setMetric] = useState<Metric>("run");
+  const [width, setWidth] = useState(0);
   const { dots, top, missing, outside } = dotsOf(jobs, metric, since, until);
   const name = metrics.find((m) => m.value === metric)!.title.toLowerCase();
 
@@ -110,9 +122,9 @@ export function JobsChart({ jobs, since, until }: { jobs: Job[]; since: string; 
         </Hint>
       </View>
       {dots.length === 0 ? (
-        <Body muted>{`No job loaded has its ${name} recorded.`}</Body>
+        <Body muted>{missing === jobs.length ? `No job loaded has its ${name} recorded.` : "No job loaded falls in the window drawn."}</Body>
       ) : (
-        <View style={styles.plot} accessibilityLabel={`The jobs loaded by their ${name}`}>
+        <View style={styles.plot} accessibilityLabel={`The jobs loaded by their ${name}`} testID="chart" onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
           <Text style={styles.top}>{figureWords(top, metric)}</Text>
           {dots.map((d) => (
             <Link key={d.job.lease} href={`/jobs/${d.job.lease}`} asChild>
@@ -122,7 +134,7 @@ export function JobsChart({ jobs, since, until }: { jobs: Job[]; since: string; 
                 data-part="dot"
                 style={StyleSheet.flatten([
                   styles.dot,
-                  { left: `${d.x * 100}%`, bottom: `${d.y * 100}%`, marginLeft: -4 + d.stacked * 9, backgroundColor: toneOf(jobStatus(d.job.state, d.job.result)) },
+                  { left: dotLeft(d, width), bottom: `${d.y * 100}%`, backgroundColor: toneOf(jobStatus(d.job.state, d.job.result)) },
                 ])}
               />
             </Link>

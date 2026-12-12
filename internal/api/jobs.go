@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/jobrecord"
@@ -333,10 +335,9 @@ func (a *API) readListQuery(r *http.Request) (listQuery, error) {
 		q.limit = n
 	}
 
-	givenSince, _ := given(v, "since")
-	givenUntil, _ := given(v, "until")
-	q.bound = strings.Join([]string{strings.ToLower(q.repository), q.workflow, q.ref, q.filter.Tier, q.state, q.result,
-		givenSince, givenUntil}, "\x00")
+	_, sinceGiven := given(v, "since")
+	_, untilGiven := given(v, "until")
+	q.bound = q.binding(sinceGiven, untilGiven)
 
 	if s, ok := given(v, "cursor"); ok {
 		c, err := a.decodeCursor(s, q.bound)
@@ -367,6 +368,48 @@ func knownListParameter(k string) bool {
 	}
 
 	return false
+}
+
+// binding is what a cursor is sealed to: every narrowing as matches compares it
+// (the repository and a workflow's owner and name folded as EqualFold folds them,
+// a workflow's path and ref, the tier, state and result exactly) and each end of
+// the window as the instant it names, or that it was not given, each field
+// prefixed by its length, so no two narrowings that match differently bind alike
+// and no two that match alike bind differently.
+func (q *listQuery) binding(sinceGiven, untilGiven bool) string {
+	workflow := ""
+	if owner, name, path, ok := splitWorkflow(q.workflow); ok {
+		workflow = folded(owner) + "/" + folded(name) + "/" + path
+	}
+	instant := func(given bool, t time.Time) string {
+		if !given {
+			return "-"
+		}
+
+		return t.UTC().Format(time.RFC3339Nano)
+	}
+	var b strings.Builder
+	for _, f := range []string{folded(q.repository), workflow, q.ref, q.filter.Tier, q.state, q.result,
+		instant(sinceGiven, q.filter.Since), instant(untilGiven, q.filter.Until)} {
+		fmt.Fprintf(&b, "%d:%s;", len(f), f)
+	}
+
+	return b.String()
+}
+
+// folded is s with each rune the least of those strings.EqualFold takes it for,
+// so two strings EqualFold matches are folded alike, and only those.
+func folded(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+
+	return b.String()
 }
 
 // resultWord says s is a word GitHub's results are written in: lowercase
@@ -400,8 +443,9 @@ var errBadCursor = errors.New("cursor is not one this list handed out for these 
 // the last row it read, which can be a job of a repository the caller may not
 // see, and its lease and time are not theirs to read. A cursor from before a
 // restart is refused, and the list is begun again.
-// encodeCursor seals c to bound, the request's narrowing, as additional data: it is
-// opened only beside the same narrowing.
+//
+// IT IS SEALED TO BOUND, the request's narrowing, as additional data: it is opened
+// only beside the same narrowing.
 func (a *API) encodeCursor(c alloc.JobCursor, bound string) string {
 	body, err := json.Marshal(cursorJSON{QueuedAt: c.QueuedAt, Lease: c.LeaseID})
 	if err != nil {

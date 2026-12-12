@@ -4,7 +4,7 @@ import { answer, newApi } from "../src/api/client";
 import { customSpan, localTime, presetSpan, twice, type Clock } from "../src/jobs/range";
 import { countsPeriod, livePeriod } from "../src/screens/jobs";
 import { filterChips, JobsScreen, statusFilterOf, type Counts, type Filters } from "../src/screens/jobs";
-import { dotsOf, figureOf } from "../src/screens/jobschart";
+import { dotLeft, dotsOf, figureOf } from "../src/screens/jobschart";
 import { aJob } from "./fixtures";
 
 const now = new Date("2026-12-07T12:00:00Z");
@@ -68,12 +68,19 @@ describe("a list's window", () => {
     expect(twice(new Date("2026-11-01T08:30:00Z"), la)).toBe(true);
     expect(twice(new Date("2026-11-01T07:30:00Z"), la)).toBe(false);
     expect(twice(new Date("2026-11-01T10:30:00Z"), la)).toBe(false);
-    // NO CLOCK CHANGE in the browser's own zone here, so a range there is answered, and one read on
-    // Los Angeles' clock at the instant it repeats is refused.
-    expect(typeof customSpan("2026-11-01 01:30", "2026-11-02")).toBe("object");
+    // A DAY WITH NO CLOCK CHANGE is answered, and one read on Los Angeles' clock at the instant it
+    // repeats is refused.
+    expect(typeof customSpan("2026-11-02 01:30", "2026-11-03")).toBe("object");
     const typed = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     expect(customSpan(typed(new Date("2026-11-01T08:30:00Z")), "2026-11-03", la)).toMatch(/^That time happens twice/);
     expect(customSpan("2026-10-30", typed(new Date("2026-11-01T08:30:00Z")), la)).toMatch(/^That time happens twice/);
+  });
+
+  it("knows a time that repeats after a rollback of two hours", () => {
+    const t0 = Date.UTC(2026, 2, 29, 1, 30);
+    // A ZONE WHOSE CLOCK READS 01:30 AT t0 AND AGAIN TWO HOURS LATER, and nowhere between.
+    const troll: Clock = (d) => (d.getTime() === t0 || d.getTime() === t0 + 7_200_000 ? [29, 1, 30] : [0, 0, d.getTime() / 60_000]);
+    expect(twice(new Date(t0), troll)).toBe(true);
   });
 
   it("is a custom range only where its end is after its start", () => {
@@ -94,6 +101,9 @@ describe("a list's status filter", () => {
     // A RESULT KEPT VERBATIM THAT THE LIST CANNOT BE ASKED FOR offers no filter.
     const padded: Counts = { ...someCounts, states: [{ state: "finished", result: " succeeded ", jobs: 1 }] };
     expect(statusFilterOf(padded, "unknown")).toBeNull();
+    // A RESULT WITH A VALID WORD BEFORE A NUL is that whole result, never its prefix.
+    const cut: Counts = { ...someCounts, states: [{ state: "finished", result: "skipped\u0000x", jobs: 1 }] };
+    expect(statusFilterOf(cut, "unknown")).toBeNull();
   });
 
   it("says each active filter on a chip, with what clears it", () => {
@@ -123,6 +133,15 @@ describe("the jobs chart", () => {
       [lease(1), 0, 0.25],
       [lease(2), 0.5, 1],
     ]);
+  });
+
+  it("holds a dot moved aside inside the plot, and draws it at its share before the plot is measured", () => {
+    const dot = (x: number, stacked: number) => ({ job: aJob(), x, y: 0, value: 1, stacked });
+    expect(dotLeft(dot(0.5, 0), 320)).toBe(160);
+    expect(dotLeft(dot(0.5, 2), 320)).toBe(178);
+    expect(dotLeft(dot(0.99, 1), 320)).toBe(316);
+    expect(dotLeft(dot(0, 0), 320)).toBe(4);
+    expect(dotLeft(dot(0.25, 3), 0)).toBe("25%");
   });
 
   it("moves aside each dot drawn at a spot another holds, so every one can be pressed", () => {
@@ -252,5 +271,54 @@ describe("the jobs list's window and filters", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it("narrows over the window it shows, while a range is being typed, never one moved on to now", async () => {
+    let t = now;
+    const cp = aControlPlane(oneJob);
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => t} />);
+    await screen.findByText("5 jobs");
+    await fireEvent.press(screen.getByRole("button", { name: "Custom" }));
+    t = new Date(now.getTime() + 10 * 60_000);
+    await fireEvent.press(screen.getByRole("button", { name: "Show only the jobs failed" }));
+    await screen.findByText("status failed  ×");
+    const last = cp.lists[cp.lists.length - 1]!;
+    expect([last.searchParams.get("state"), last.searchParams.get("since"), last.searchParams.get("until")]).toEqual(["finished", "2026-11-30T12:00:00Z", "2026-12-07T12:00:00Z"]);
+    expect(screen.getByText("Showing the last 7d until the range is entered.")).toBeTruthy();
+  });
+
+  it("keeps a typed range's refusal, and says the range still shown, when a chip is let go", async () => {
+    const cp = aControlPlane(oneJob);
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("5 jobs");
+    // A STATUS FIRST, since a range of one's own has no counts to press.
+    await fireEvent.press(screen.getByRole("button", { name: "Show only the jobs failed" }));
+    await screen.findByText("status failed  ×");
+    await fireEvent.press(screen.getByRole("button", { name: "Custom" }));
+    await fireEvent.changeText(screen.getByLabelText("From"), "2026-12-01");
+    await fireEvent.changeText(screen.getByLabelText("To"), "2026-12-02");
+    await fireEvent(screen.getByLabelText("To"), "submitEditing");
+    await screen.findByText(/not for a range of your own/);
+    await fireEvent.changeText(screen.getByLabelText("To"), "2026-11-30");
+    await fireEvent(screen.getByLabelText("To"), "submitEditing");
+    expect(await screen.findByText("A range's end must be after its start.")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Stop filtering by status failed" }));
+    expect(screen.getByText("A range's end must be after its start.")).toBeTruthy();
+    expect(screen.getByText("Showing your range, 2026-12-01 to 2026-12-02 until the range is entered.")).toBeTruthy();
+  });
+
+  it("says a chart with every job outside its window as that, not as figures missing", async () => {
+    const cp = aControlPlane({ jobs: [aJob({ lease: lease(1), job_name: "build", queued_at: "2026-10-01T00:00:00Z" })], next_cursor: "" });
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    expect(await screen.findByText("No job loaded falls in the window drawn.")).toBeTruthy();
+  });
+
+  it("draws a dot inside the plot once the plot is measured", async () => {
+    const cp = aControlPlane(oneJob);
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("5 jobs");
+    await fireEvent(screen.getByTestId("chart"), "layout", { nativeEvent: { layout: { width: 320, height: 140, x: 0, y: 0 } } });
+    // ASSIGNED 162 HOURS INTO THE WEEK DRAWN.
+    expect(screen.getByLabelText(/^build, succeeded, assigned /).props.style.left).toBeCloseTo((162 / 168) * 320, 6);
   });
 });

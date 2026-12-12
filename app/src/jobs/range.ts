@@ -56,12 +56,13 @@ export type Clock = (d: Date) => [number, number, number];
 
 const browserClock: Clock = (d) => [d.getDate(), d.getHours(), d.getMinutes()];
 
-// twice says a wall-clock time happens twice, as the clocks go back: an hour or half an hour
-// after the earlier, the same day and time read again, which a typed time cannot choose between.
+// twice says a wall-clock time happens twice, as the clocks go back: within the three hours after
+// the earlier (a rollback is half an hour, an hour, or, in a few zones, two), the same day and time
+// read again, which a typed time cannot choose between.
 export function twice(t: Date, clock: Clock = browserClock): boolean {
   const at = clock(t);
 
-  return [30, 60].some((minutes) => clock(new Date(t.getTime() + minutes * 60_000)).every((v, i) => v === at[i]));
+  return [30, 60, 90, 120, 150, 180].some((minutes) => clock(new Date(t.getTime() + minutes * 60_000)).every((v, i) => v === at[i]));
 }
 
 // customSpan is a range of the person's own, or why it is not one; clock is the zone's wall clock,

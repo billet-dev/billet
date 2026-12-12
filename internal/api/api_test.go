@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -696,11 +697,27 @@ func TestACursorIsItsFilters(t *testing.T) {
 	if next == "" {
 		t.Fatal("no cursor")
 	}
-	for _, query := range []string{"state=waiting&limit=1" + window, "result=failed&tier=large&limit=1" + window,
-		"result=failed&limit=1&since=" + now.Add(-2*time.Hour).Format(time.RFC3339), "limit=1" + window} {
+	// ONE FIELD CHANGED A CASE, so each part of the binding is held on its own.
+	since, until := "&since="+now.Add(-time.Hour).Format(time.RFC3339), "&until="+now.Format(time.RFC3339)
+	for _, query := range []string{
+		"result=failed&state=finished&limit=1" + window,
+		"result=succeeded&limit=1" + window,
+		"result=failed&tier=large&limit=1" + window,
+		"result=failed&repository=acme/api&limit=1" + window,
+		"result=failed&limit=1&since=" + now.Add(-2*time.Hour).Format(time.RFC3339) + until,
+		"result=failed&limit=1" + since + "&until=" + now.Add(time.Minute).Format(time.RFC3339),
+		"result=failed&limit=1" + since,
+		"limit=1" + window,
+	} {
 		if code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+query+"&cursor="+next); code != http.StatusBadRequest {
 			t.Errorf("%s: a cursor carried to other filters answered %d %s; want it refused", query, code, body)
 		}
+	}
+	// THE SAME NARROWING SPELLED ANOTHER WAY keeps it: an instant with its fraction, in another zone.
+	same := "result=failed&limit=1&since=" + now.Add(-time.Hour).Format("2006-01-02T15:04:05.000Z07:00") +
+		"&until=" + url.QueryEscape(now.In(time.FixedZone("x", 3600)).Format(time.RFC3339))
+	if code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+same+"&cursor="+next); code != http.StatusOK {
+		t.Errorf("the same window spelled another way refused its cursor: %d %s", code, body)
 	}
 	code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?result=failed&limit=5"+window+"&cursor="+next)
 	got, _ := leasesOf(t, body)
@@ -841,5 +858,23 @@ func TestAJobIsAnsweredOnlyToWhoMaySeeIt(t *testing.T) {
 			t.Errorf("%s: %d %s after %d reads past admission; want %d %s after none", name, code, body,
 				tc.jobs.reads()-before, tc.status, tc.code)
 		}
+	}
+}
+
+// A REPOSITORY IS BOUND AS IT IS MATCHED: case folded as EqualFold folds it, so a cursor follows a
+// repository spelled in another case and no other.
+func TestACursorFollowsItsRepositoryInAnyCase(t *testing.T) {
+	t.Parallel()
+
+	rows := []alloc.JobSummary{row(1, "acme/api", 1), row(2, "acme/api", 2), row(3, "acme/api", 3)}
+	a := newAPI(t, &fakeJobs{rows: rows})
+	g := grantFor(t, "acme/api")
+	_, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?repository=acme/api&limit=1")
+	_, next := leasesOf(t, body)
+	if code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?repository=ACME/Api&limit=1&cursor="+next); code != http.StatusOK {
+		t.Errorf("the repository in another case refused its cursor: %d %s", code, body)
+	}
+	if code, _ := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?repository=acme/apı&limit=1&cursor="+next); code != http.StatusBadRequest {
+		t.Errorf("a repository EqualFold does not match took the cursor: %d", code)
 	}
 }
