@@ -105,10 +105,15 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		return nil, fmt.Errorf("lambdamicrovm: %s's record is another session's", spec.Name)
 	}
 
-	if found && r.ID == "" {
-		if err := p.replay(ctx, r); err != nil {
+	// A RUN BEING RELEASED IS SETTLED BELOW, never proved again first; one refused at its replay
+	// is released there, and a new run proved afresh follows it.
+	if found && r.ID == "" && !r.Releasing {
+		released, err := p.replay(ctx, r)
+		if err != nil {
 			return nil, err
 		}
+
+		found = !released
 	}
 
 	if found {
@@ -174,8 +179,9 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 // now. A version refused now is a run that may already exist (its first send's answer was lost):
 // it is released, never resumed, through settle, which records it releasing before anything else,
 // learns its MicroVM by its token and ends it, so a later launch settles it again rather than
-// finishing it. A proof that could not tell sends nothing.
-func (p *Provider) replay(ctx context.Context, r *record) error {
+// finishing it; once it is settled, replay answers it released, and the launch proves a new run.
+// A proof that could not tell sends nothing.
+func (p *Provider) replay(ctx context.Context, r *record) (bool, error) {
 	var proof error
 
 	if len(r.Egress) != 1 {
@@ -186,16 +192,17 @@ func (p *Provider) replay(ctx context.Context, r *record) error {
 
 	switch {
 	case proof == nil:
-		return p.learnID(ctx, r)
+		return false, p.learnID(ctx, r)
 	case !errors.Is(proof, ErrConnectorRefused):
-		return proof
+		return false, proof
 	}
 
 	if err := p.settle(ctx, r); err != nil {
-		return errors.Join(proof, fmt.Errorf("lambdamicrovm: release %s's run on a refused connector: %w", r.Name, err))
+		return false, errors.Join(proof,
+			fmt.Errorf("lambdamicrovm: release %s's run on a refused connector: %w", r.Name, err))
 	}
 
-	return proof
+	return true, nil
 }
 
 // finish hands r's session its grant over its bridge, once, and registers it at the gateway,

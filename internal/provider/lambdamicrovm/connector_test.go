@@ -346,7 +346,8 @@ func TestARecordedRunWhoseConnectorIsRefusedNowIsReleased(t *testing.T) {
 }
 
 // A RECORDED RUN REFUSED AND ENDED IS FORGOTTEN: nothing of it is resumed, whether its connector
-// is refused now or the record names other than one.
+// is refused now or the record names other than one, and the new run proved after it is refused
+// too while the connector's latest version is.
 func TestARecordedRunRefusedIsForgotten(t *testing.T) {
 	t.Parallel()
 
@@ -356,7 +357,7 @@ func TestARecordedRunRefusedIsForgotten(t *testing.T) {
 		dns    bool
 	}{
 		{"its connector refused now", []string{testConnector + ":3"}, true},
-		{"two connectors recorded", []string{testConnector + ":3", testConnector + ":4"}, false},
+		{"two connectors recorded", []string{testConnector + ":3", testConnector + ":4"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -485,4 +486,75 @@ func TestTheGatewaysPrefixIsItsAddresss(t *testing.T) {
 func version(versionARN string, subnets, groups []string) awsmicrovm.Connector {
 	return awsmicrovm.Connector{ARN: testConnector, Version: 3, VersionARN: versionARN,
 		State: awsmicrovm.ConnectorActive, Subnets: subnets, Groups: groups}
+}
+
+// A RECORDED RUN WHOSE VERSION IS NO LONGER ACTIVE IS RELEASED, AND A NEW RUN OF THE LATEST FOLLOWS:
+// a connector's update leaves the session started on the version proved now, not failed.
+func TestARecordedRunOfAVersionNoLongerActiveIsFollowedByOneOfTheLatest(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-updated", nil)
+	r.unsent(t, spec, testConnector+":3")
+
+	old := version(testConnector+":3", []string{"subnet-a"}, []string{"sg-a"})
+	old.State = "INACTIVE"
+	r.l.versions = map[string]awsmicrovm.Connector{testConnector + ":3": old}
+	r.l.latest = 4
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatalf("the launch: %v", err)
+	}
+
+	if got := r.egressOf(t, spec.Name); len(got) != 1 || got[0] != testConnector+":4" {
+		t.Errorf("the new run named %v, want the latest %s:4", got, testConnector)
+	}
+
+	r.l.mu.Lock()
+	ended := 0
+
+	for _, vm := range r.l.vms {
+		if vm.state == awsmicrovm.StateTerminating || vm.state == awsmicrovm.StateTerminated {
+			ended++
+		}
+	}
+
+	runs := r.l.runs
+	r.l.mu.Unlock()
+
+	if ended != 1 || runs != 2 {
+		t.Errorf("%d of %d runs ended, want the recorded one ended and a new one run", ended, runs)
+	}
+
+	// SETTLED ONCE: the released run is not asked to end again by the same launch.
+	if n := strings.Count(strings.Join(r.order, " "), "terminate"); n != 1 {
+		t.Errorf("the launch asked %d terminates, want one", n)
+	}
+}
+
+// A RUN BEING RELEASED IS SETTLED WITHOUT A PROOF FIRST: a network that cannot be read keeps it
+// from nothing, however the launch after it ends.
+func TestARunBeingReleasedIsSettledWithoutAProof(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-releasing", nil)
+	r.unsent(t, spec, testConnector+":3")
+
+	rec := mustRecord(t, r.p, spec.Name)
+	rec.Releasing = true
+
+	if err := r.p.rs.put(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	r.network().err = errors.New("throttled")
+
+	if _, err := r.launch(t, spec); err == nil {
+		t.Fatal("a launch whose new run could not be proved started")
+	}
+
+	if _, found, err := r.p.rs.get(spec.Name); found || err != nil {
+		t.Errorf("the run being released: %v %v, want it settled and gone", found, err)
+	}
 }
