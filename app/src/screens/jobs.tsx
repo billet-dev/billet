@@ -309,7 +309,7 @@ export function windowWords(window: string): string {
 const stackFrom = 760;
 
 // countWords is how a run's count of each kind is said.
-const countWords: Record<StatusKind, string> = {
+export const countWords: Record<StatusKind, string> = {
   waiting: "waiting",
   running: "running",
   busy: "busy",
@@ -322,6 +322,11 @@ const countWords: Record<StatusKind, string> = {
   off: "off",
   unknown: "with a result not known",
 };
+
+// runPath is a run's page in the app, by its repository and GitHub's number for it.
+export function runPath(repository: string, run: number): string {
+  return `/runs/${run}?repository=${encodeURIComponent(repository)}`;
+}
 
 // runWords names a run and its attempt. Jobs whose attempt is not recorded are one group, which
 // may hold more than one attempt, and is never read as the first.
@@ -476,7 +481,7 @@ function HeaderRow() {
   );
 }
 
-function JobRow({ job, top, stacked, now }: { job: Job; top: number; stacked: boolean; now: Date }) {
+export function JobRow({ job, top, stacked, now }: { job: Job; top: number; stacked: boolean; now: Date }) {
   const workflow = workflowOf(job.workflow_ref);
   const kind: StatusKind = jobStatus(job.state, job.result);
   const where = commitWords(job.head_sha, job.head_branch);
@@ -578,6 +583,11 @@ function RunGroup({ run, top, stacked, now }: { run: Run; top: number; stacked: 
           ))}
         </View>
         {url ? <OutLink href={url}>{runWords(run.run, run.attempt)}</OutLink> : null}
+        {run.run > 0 && run.repository !== "" ? (
+          <Link href={runPath(run.repository, run.run)} style={styles.link}>
+            Its page
+          </Link>
+        ) : null}
       </View>
       <View style={styles.table}>
         {run.jobs.map((job) => (

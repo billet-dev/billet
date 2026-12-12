@@ -32,10 +32,12 @@ func stamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.0000
 // fakeJobs is the ledger as the API reads it: rows in memory, listed as
 // ListJobs lists them, and records by lease.
 type fakeJobs struct {
-	mu      sync.Mutex
-	rows    []alloc.JobSummary
-	records map[string]jobrecord.Record
-	err     error
+	// runPartial is what RunJobs says of a run's size.
+	runPartial bool
+	mu         sync.Mutex
+	rows       []alloc.JobSummary
+	records    map[string]jobrecord.Record
+	err        error
 	// read counts the records read past their admission, listed the pages read.
 	read, listed int
 	// facts are the jobs Facts answers, partial whether it says the window held more,
@@ -294,6 +296,26 @@ func (f *fakeJobs) List(_ context.Context, flt alloc.JobFilter, after alloc.JobC
 	}
 
 	return out, nil
+}
+
+// RunJobs is the rows whose run is run, oldest assignment first, every repository's,
+// partial as the fake is told.
+func (f *fakeJobs) RunJobs(_ context.Context, run int64) ([]alloc.JobSummary, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, false, f.err
+	}
+
+	var out []alloc.JobSummary
+	for i := range f.rows {
+		if f.rows[i].GitHubRunID == run {
+			out = append(out, f.rows[i])
+		}
+	}
+	slices.SortFunc(out, func(a, b alloc.JobSummary) int { return strings.Compare(a.QueuedAt, b.QueuedAt) })
+
+	return out, f.runPartial, nil
 }
 
 // Record admits the job on its repository before counting it read, as
@@ -798,5 +820,84 @@ func TestAJobIsAnsweredOnlyToWhoMaySeeIt(t *testing.T) {
 			t.Errorf("%s: %d %s after %d reads past admission; want %d %s after none", name, code, body,
 				tc.jobs.reads()-before, tc.status, tc.code)
 		}
+	}
+}
+
+// A RUN IS ITS JOBS THE CALLER MAY SEE IN THE REPOSITORY ASKED FOR (#519), attempt by attempt, the newest
+// first and the one not recorded last; each attempt's start is its earliest and its length runs to its
+// latest result, null while any of its jobs has none; a run of nothing they may see does not exist.
+func TestARunIsItsJobsTheCallerMaySee(t *testing.T) {
+	t.Parallel()
+
+	at := func(minutes int) string { return stamp(now.Add(-time.Duration(minutes) * time.Minute)) }
+	job := func(n int, repo string, attempt int64, started, result int) alloc.JobSummary {
+		r := row(n, repo, 60-n)
+		r.GitHubRunID, r.RunAttempt = 77, attempt
+		if started > 0 {
+			r.StartedAt = at(started)
+		}
+		if result > 0 {
+			r.ResultAt, r.Result = at(result), "succeeded"
+		}
+
+		return r
+	}
+	rows := []alloc.JobSummary{
+		job(1, "acme/api", 1, 40, 32), job(2, "acme/api", 1, 45, 30),
+		job(3, "acme/api", 2, 20, 10), job(4, "acme/api", 2, 15, 0),
+		job(5, "acme/api", 0, 0, 0), job(6, "acme/secret", 2, 20, 10), job(7, "Acme/API", 1, 48, 35),
+	}
+	other := row(8, "acme/api", 1)
+	other.GitHubRunID = 78
+	a := newAPI(t, &fakeJobs{rows: append(rows, other)})
+	g := grantFor(t, "acme/api", "Acme/API")
+
+	code, body := get(t, a, g, "/api/v1/runs/{run}", "/api/v1/runs/77?repository=ACME/api")
+	var got api.RunJobs
+	if err := json.Unmarshal(body, &got); err != nil || code != http.StatusOK {
+		t.Fatalf("%d %v %s", code, err, body)
+	}
+	var shape []string
+	for _, at := range got.Attempts {
+		var leases []string
+		for _, j := range at.Jobs {
+			leases = append(leases, j.Lease[30:])
+		}
+		run := "null"
+		if at.RunMillis != nil {
+			run = fmt.Sprint(*at.RunMillis / 60_000)
+		}
+		shape = append(shape, fmt.Sprintf("%d:%s:%s", at.Attempt, strings.Join(leases, ","), run))
+	}
+	// ATTEMPT 2 IS STILL RUNNING (job 4 has no result), so it has no length; attempt 1 ran from its
+	// earliest start, job 7's 48 minutes ago though it was assigned after job 1, to its latest result,
+	// 30 minutes ago; the secret repository's job is not shown.
+	want := []string{"2:03,04:null", "1:01,02,07:18", "0:05:null"}
+	if !slices.Equal(shape, want) || got.Attempts[1].StartedAt != at(48) {
+		t.Errorf("attempts %v, attempt 1 started %s; want %v from %s", shape, got.Attempts[1].StartedAt, want, at(48))
+	}
+
+	for path, wantCode := range map[string]int{
+		"/api/v1/runs/77?repository=acme/secret":  http.StatusNotFound,
+		"/api/v1/runs/78?repository=acme/web":     http.StatusNotFound,
+		"/api/v1/runs/077?repository=acme/api":    http.StatusNotFound,
+		"/api/v1/runs/-1?repository=acme/api":     http.StatusNotFound,
+		"/api/v1/runs/77":                         http.StatusBadRequest,
+		"/api/v1/runs/77?repository=acme":         http.StatusBadRequest,
+		"/api/v1/runs/77?repository=acme/api&x=1": http.StatusBadRequest,
+		"/api/v1/runs/77?repository=%ZZ":          http.StatusBadRequest,
+	} {
+		if code, body := get(t, a, g, "/api/v1/runs/{run}", path); code != wantCode {
+			t.Errorf("%s: %d %s; want %d", path, code, body, wantCode)
+		}
+	}
+	if code, _ := get(t, newAPI(t, &fakeJobs{err: errors.New("disk on fire")}), g, "/api/v1/runs/{run}",
+		"/api/v1/runs/77?repository=acme/api"); code != http.StatusServiceUnavailable {
+		t.Errorf("a run the ledger could not read answered %d; want 503", code)
+	}
+	partial := newAPI(t, &fakeJobs{rows: rows, runPartial: true})
+	_, body = get(t, partial, g, "/api/v1/runs/{run}", "/api/v1/runs/77?repository=acme/api")
+	if err := json.Unmarshal(body, &got); err != nil || !got.Partial {
+		t.Errorf("a run held past its bound is not said partial: %s", body)
 	}
 }

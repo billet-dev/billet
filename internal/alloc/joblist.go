@@ -142,6 +142,46 @@ func (a *Allocator) ListJobs(ctx context.Context, f JobFilter, after JobCursor, 
 	return out, err
 }
 
+// MaxRunJobs is how many of one run's jobs a read answers: past it, the run's
+// newest are left out and the read says so. GitHub runs at most 256 jobs of a
+// matrix, and a run's every attempt is read together.
+const MaxRunJobs = 1000
+
+// ListRunJobs reads the jobs of one of GitHub's workflow runs, every attempt's,
+// oldest assignment first, and whether the run held more than MaxRunJobs, whose
+// newest are then left out. The run is the one that started (ListRunJobSummaries).
+func (a *Allocator) ListRunJobs(ctx context.Context, runID int64) ([]JobSummary, bool, error) {
+	if runID <= 0 {
+		return nil, false, fmt.Errorf("alloc: run %d is not one GitHub numbers", runID)
+	}
+
+	var out []JobSummary
+
+	more := false
+	err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ListRunJobSummaries(ctx, ledgerdb.ListRunJobSummariesParams{
+			RunID: runID, MaxRows: MaxRunJobs + 1,
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: list the jobs of run %d: %w", runID, err)
+		}
+
+		more = len(rows) > MaxRunJobs
+		out = make([]JobSummary, 0, min(len(rows), MaxRunJobs))
+		for i := range rows[:min(len(rows), MaxRunJobs)] {
+			row := ledgerdb.ListJobSummariesRow(rows[i])
+			out = append(out, jobSummaryOf(&row))
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+
+	return out, more, nil
+}
+
 func jobSummaryOf(r *ledgerdb.ListJobSummariesRow) JobSummary {
 	s := JobSummary{
 		LeaseID: r.LeaseID, Tier: r.Tier, Node: r.Node, Repo: r.Repo, WorkflowRef: r.WorkflowRef,

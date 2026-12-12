@@ -3,6 +3,7 @@
 // did to it, what its host measured, and what its own VM reported, which is shown under the
 // guest's own label and decides nothing. A lease the person may not see is answered by the API
 // as one that does not exist, and said in its words.
+import { Link } from "expo-router";
 import { useId, useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -16,6 +17,7 @@ import { Facts } from "../ui/strip";
 import { tabIds, Tabs, type Tab } from "../ui/tabs";
 import { space, type } from "../ui/theme";
 import { JobLogView } from "./joblog";
+import { runPath } from "./jobs";
 import { cutOf, JobNetworkView } from "./jobnetwork";
 import { JobTerminalView } from "./jobterminal";
 import { JobUsageView } from "./jobusage";
@@ -185,6 +187,11 @@ export function JobView({
           {rec.result ? `GitHub's result: ${rec.result}` : rec.conclusion ? "Its lease ended with no result from GitHub recorded" : "No result from GitHub yet"}
         </Text>
         <Facts items={facts} />
+        {rec.github_run_id > 0 && rec.repository !== "" ? (
+          <Link href={runPath(rec.repository, rec.github_run_id)} style={styles.runLink}>
+            Every job of its run
+          </Link>
+        ) : null}
         {run ? <OutLink href={run}>{`Run ${rec.github_run_id}${rec.run_attempt > 0 ? `, attempt ${rec.run_attempt}` : ""} on GitHub`}</OutLink> : null}
       </View>
 
@@ -424,6 +431,7 @@ const styles = StyleSheet.create({
   titleLine: { flexDirection: "row", alignItems: "center", gap: space.s },
   facts: { gap: space.xs },
   result: { fontSize: type.body, fontWeight: "600", color: colors.text },
+  runLink: { fontSize: type.body, color: colors.accent },
   panel: { gap: space.m },
   hidden: { display: "none" },
   // A suite's name is a path a 168px label would wrap, so it takes the row's spare width.

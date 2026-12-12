@@ -1,6 +1,39 @@
 -- The jobs a list shows: the control plane's API (ADR-035) pages through them,
 -- newest first.
 
+-- name: ListRunJobSummaries :many
+-- The jobs of one of GitHub's workflow runs, as the list shows each (#519): its
+-- every attempt's, oldest assignment first, at most @max_rows, the caller asking
+-- one past its bound to know whether the run held more.
+--
+-- THE RUN IS THE ONE THAT STARTED, as ListJobsOfRun reads it: github_run_id, and
+-- run_id only for a row with none, a job still waiting. A pooled runner launched
+-- for one run's job may be given another run's, and is then that other run's.
+-- The two arms are separate so each is served by its own index. The caller
+-- compares the repository in Go, as it decides who may see each row.
+SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
+       COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
+       COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
+       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at, h.vcpu, h.memory,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache,
+       CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
+       COALESCE(u.unmeasured, '') AS unmeasured,
+       CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
+       CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
+       CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.instance_type
+  FROM job_history h
+  LEFT JOIN job_usage u ON u.lease_id = h.lease_id
+ WHERE h.github_run_id = @run_id OR (h.github_run_id = 0 AND h.run_id = @run_id)
+ ORDER BY h.queued_at, h.lease_id
+ LIMIT CAST(@max_rows AS BIGINT);
+
 -- name: ListJobSummaries :many
 -- One page of the jobs billet was assigned in [@since, @until), newest
 -- assignment first, at or before @upto and after the cursor (@after_queued_at,

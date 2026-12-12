@@ -2702,6 +2702,79 @@
         ],
         "type": "object"
       },
+      "api.RunAttempt": {
+        "additionalProperties": false,
+        "description": "RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest start of its jobs, empty while none started; RunMillis is from that to the latest of its results reaching billet, null while any of its jobs has no start or no result, so an attempt still running is never given a length.",
+        "properties": {
+          "attempt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/api.JobSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "run_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt",
+          "jobs",
+          "run_ms",
+          "started_at"
+        ],
+        "type": "object"
+      },
+      "api.RunJobs": {
+        "additionalProperties": false,
+        "description": "RunJobs is one of GitHub's workflow runs as the caller may see it (#519): its jobs, attempt by attempt, each as the list shows a job.",
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/api.RunAttempt"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "partial": {
+            "description": "Partial says the run held more jobs than one read answers, so its newest are left out of every attempt.",
+            "type": "boolean"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "run": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempts",
+          "partial",
+          "repository",
+          "run"
+        ],
+        "type": "object"
+      },
       "api.ScopeResponse": {
         "additionalProperties": false,
         "description": "ScopeResponse is the organisations seen whole and the single repositories seen, each lower-cased.",
@@ -10774,6 +10847,93 @@
           }
         },
         "summary": "The lines of the logs of the jobs the caller may see that started in a window which hold a query's terms, newest first, each with its text read from the node that ran it"
+      }
+    },
+    "/api/v1/runs/{run}": {
+      "get": {
+        "operationId": "getRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the run's repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.RunJobs"
+                }
+              }
+            },
+            "description": "One of GitHub's workflow runs: its jobs the caller may see, attempt by attempt"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "One of GitHub's workflow runs: its jobs the caller may see, attempt by attempt"
       }
     },
     "/api/v1/schedules": {
