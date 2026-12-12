@@ -1,0 +1,129 @@
+package lambdamicrovm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
+	"strconv"
+
+	"github.com/billet-dev/billet/internal/awsmicrovm"
+	"github.com/billet-dev/billet/internal/provider/ec2"
+)
+
+// Network is what the node reads of the deployment's egress connector's network from EC2;
+// ec2.Reader is one.
+type Network interface {
+	SubnetVPCs(ctx context.Context, ids []string) (map[string]string, error)
+	DNSSupport(ctx context.Context, vpc string) (bool, error)
+	Egress(ctx context.Context, groups []string) (map[string][]ec2.EgressRule, error)
+}
+
+// ErrConnectorRefused is a connector whose network would let a session past the gateway, or that
+// cannot carry one: a proof that it may not be run, never could-not-tell.
+var ErrConnectorRefused = errors.New("lambdamicrovm: the egress connector is refused")
+
+// proveConnector proves the deployment's egress connector before a session's run is recorded
+// (ADR-057), and answers the qualified ARN of the version it proved, which the run names, since an
+// unqualified one follows the connector's latest version. The connector is ACTIVE, its interfaces
+// are in one VPC, that VPC's DNS support is off (a security group does not govern the VPC's
+// resolver, measured), and its groups together let out nothing but TCP to the gateway's own
+// address and port: a /32 (or a /128), never another group or a prefix list. A read that fails is
+// could-not-tell and refuses the run as well, never answered as a proof.
+func (p *Provider) proveConnector(ctx context.Context) (string, error) {
+	if len(p.cfg.Egress) != 1 {
+		return "", fmt.Errorf("%w: a run names exactly one egress connector, and %d are configured",
+			ErrConnectorRefused, len(p.cfg.Egress))
+	}
+
+	c, err := p.cfg.Lambda.GetConnector(ctx, p.cfg.Egress[0])
+	if err != nil {
+		return "", fmt.Errorf("lambdamicrovm: read the egress connector: %w", err)
+	}
+
+	if c.State != awsmicrovm.ConnectorActive {
+		return "", fmt.Errorf("lambdamicrovm: the egress connector is %s, not %s", c.State, awsmicrovm.ConnectorActive)
+	}
+
+	vpcs, err := p.cfg.Network.SubnetVPCs(ctx, c.Subnets)
+	if err != nil {
+		return "", fmt.Errorf("lambdamicrovm: read the egress connector's subnets: %w", err)
+	}
+
+	var vpc string
+
+	for _, v := range vpcs {
+		switch {
+		case vpc == "":
+			vpc = v
+		case v != vpc:
+			return "", fmt.Errorf("%w: its subnets are in more than one VPC", ErrConnectorRefused)
+		}
+	}
+
+	dns, err := p.cfg.Network.DNSSupport(ctx, vpc)
+	if err != nil {
+		return "", fmt.Errorf("lambdamicrovm: read the egress connector's VPC: %w", err)
+	}
+
+	if dns {
+		return "", fmt.Errorf("%w: its VPC %s answers DNS, a way out no security group governs", ErrConnectorRefused,
+			vpc)
+	}
+
+	rules, err := p.cfg.Network.Egress(ctx, c.Groups)
+	if err != nil {
+		return "", fmt.Errorf("lambdamicrovm: read the egress connector's security groups: %w", err)
+	}
+
+	if err := judgeEgress(rules, p.cfg.GatewayAddress); err != nil {
+		return "", err
+	}
+
+	return c.VersionARN, nil
+}
+
+// judgeEgress refuses groups whose egress, taken together, reaches anything but gateway by TCP, or
+// that reach nothing at all.
+func judgeEgress(rules map[string][]ec2.EgressRule, gateway netip.AddrPort) error {
+	addr := gateway.Addr().Unmap()
+	want := netip.PrefixFrom(addr, addr.BitLen()).String()
+	port := int(gateway.Port())
+
+	reaches := false
+
+	for _, group := range slices.Sorted(maps.Keys(rules)) {
+		for _, r := range rules[group] {
+			refuse := func(why string) error {
+				return fmt.Errorf("%w: security group %s lets out %s", ErrConnectorRefused, group, why)
+			}
+
+			switch {
+			case r.Protocol != "tcp" && r.Protocol != "6":
+				return refuse("protocol " + strconv.Quote(r.Protocol) + ", not TCP alone")
+			case !r.HasPorts || r.FromPort != port || r.ToPort != port:
+				return refuse("ports other than the gateway's " + strconv.Itoa(port))
+			case len(r.Groups) != 0:
+				return refuse("to another group, which names no address of its own")
+			case len(r.PrefixLists) != 0:
+				return refuse("to a prefix list")
+			}
+
+			for _, cidr := range slices.Concat(r.CIDRs, r.IPv6CIDRs) {
+				if cidr != want {
+					return refuse("to " + cidr + ", not the gateway's " + want)
+				}
+
+				reaches = true
+			}
+		}
+	}
+
+	if !reaches {
+		return fmt.Errorf("%w: its security groups let out nothing to the gateway at %s", ErrConnectorRefused, gateway)
+	}
+
+	return nil
+}

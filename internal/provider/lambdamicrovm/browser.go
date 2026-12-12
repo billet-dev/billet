@@ -26,6 +26,12 @@ func (p *Provider) BrowserReady(ctx context.Context) error {
 		return fmt.Errorf("%w: the gateway does not answer: %w", provider.ErrWorkspaceNotReady, err)
 	}
 
+	// THE CONNECTOR, PROVED HERE TOO, so a refused one is said before a session asks for it; each
+	// session's run proves it again.
+	if _, err := p.proveConnector(ctx); err != nil {
+		return fmt.Errorf("%w: %w", provider.ErrWorkspaceNotReady, err)
+	}
+
 	return nil
 }
 
@@ -132,10 +138,19 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		}
 	}
 
+	// THE CONNECTOR PROVED FOR THIS RUN, its version named, before the run is recorded: a record is
+	// asked again as it is, so what it names is decided here once.
+	egress, err := p.proveConnector(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	r, err = p.newRecord(spec, image, version)
 	if err != nil {
 		return nil, err
 	}
+
+	r.Egress = []string{egress}
 
 	// RECORDED BEFORE IT IS SENT: from here the run may exist, and only its token finds it.
 	if err := p.rs.put(r); err != nil {

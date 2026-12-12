@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<DescribeVpcAttributeResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>00000000-0000-0000-0000-000000000000</requestId><vpcId>vpc-00000000000000001</vpcId><enableDnsSupport><value>false</value></enableDnsSupport></DescribeVpcAttributeResponse>

@@ -59,8 +59,11 @@ func TestARunNamesOnlyAGoldenOfThisBackend(t *testing.T) {
 // replayed answer the first one; a token in flight answers ErrConflict; another request's
 // parameters under a token answer ErrValidation. Each MicroVM it makes serves a real bridge.
 type fakeLambda struct {
-	t  *testing.T
-	mu sync.Mutex
+	// connector, when set, is the connector's read; connectorErr its refusal.
+	connector    *awsmicrovm.Connector
+	connectorErr error
+	t            *testing.T
+	mu           sync.Mutex
 	// byToken is each token's MicroVM, and runs every run's input as asked.
 	byToken map[string]string
 	inputs  map[string]awsmicrovm.RunInput
@@ -98,6 +101,23 @@ type fakeVM struct {
 	granted  chan microvmegress.Grant
 	grants   int
 	runAfter int
+}
+
+// GetConnector answers the deployment's connector as the proof admits it, or what a test set.
+func (l *fakeLambda) GetConnector(_ context.Context, arn string) (awsmicrovm.Connector, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.connectorErr != nil {
+		return awsmicrovm.Connector{}, l.connectorErr
+	}
+
+	if l.connector != nil {
+		return *l.connector, nil
+	}
+
+	return awsmicrovm.Connector{ARN: arn, Version: 3, VersionARN: arn + ":3", State: awsmicrovm.ConnectorActive,
+		Protocol: "IPv4", Subnets: []string{"subnet-a", "subnet-b"}, Groups: []string{"sg-a"}}, nil
 }
 
 func newFakeLambda(t *testing.T, order *[]string) *fakeLambda {
@@ -346,7 +366,8 @@ func newRig(t *testing.T) *rig {
 	r.g = &fakeGateway{held: map[browsergateway.Digest][]string{}, order: &r.order, identity: sha256.Sum256([]byte("gw"))}
 
 	p, err := New(Config{
-		StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{"egress"},
+		StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{testConnector},
+		Network:        newFakeNetwork(),
 		MaxDuration:    time.Hour,
 		GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"), Lambda: r.l, Gateway: r.g,
 		Account: func(context.Context) (string, error) { return "111122223333", nil },

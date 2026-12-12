@@ -47,6 +47,7 @@ type Lambda interface {
 	ListImages(ctx context.Context, prefix string) ([]awsmicrovm.Image, error)
 	GetImage(ctx context.Context, image string) (awsmicrovm.Image, error)
 	List(ctx context.Context, image, version string) ([]awsmicrovm.MicroVM, error)
+	GetConnector(ctx context.Context, arn string) (awsmicrovm.Connector, error)
 }
 
 // Gateway is the node's end of the gateway's control channel; *browsergateway.Control is one.
@@ -70,8 +71,11 @@ type Config struct {
 	// through, every node of the deployment in it seeing them.
 	Region string
 	// Ingress and Egress are the network connectors every run names: the endpoint's ingress,
-	// and the deployment's egress connector, which reaches only the gateway.
+	// and the deployment's egress connector, which reaches only the gateway, a run naming the
+	// version of it proved before its record (proveConnector).
 	Ingress, Egress []string
+	// Network reads the egress connector's network from EC2, for its proof.
+	Network Network
 	// MaxDuration is every run's maximum, which Lambda ends it at.
 	MaxDuration time.Duration
 	// GatewayAddress is where a session's forwarder reaches the gateway.
@@ -248,8 +252,9 @@ func New(cfg Config) (*Provider, error) {
 			config.LambdaMicroVMMaxLifetime)
 	case !cfg.GatewayAddress.IsValid() || cfg.GatewayAddress.Port() == 0:
 		return nil, errors.New("lambdamicrovm: no gateway address for a session's forwarder")
-	case cfg.Lambda == nil || cfg.Account == nil || cfg.Gateway == nil || cfg.Dial == nil:
-		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway, its dialer or its account")
+	case cfg.Lambda == nil || cfg.Account == nil || cfg.Gateway == nil || cfg.Dial == nil || cfg.Network == nil:
+		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway, its dialer, its account or " +
+			"its network's reader")
 	}
 
 	if cfg.Log == nil {
