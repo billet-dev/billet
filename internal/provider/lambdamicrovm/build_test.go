@@ -32,6 +32,10 @@ type fakeImages struct {
 	beforeCreate func(token string)
 	order        *[]string
 	inputs       []awsmicrovm.ImageInput
+	// asked is every create, a replay's among them.
+	asked []awsmicrovm.ImageInput
+	// deleted marks every version deleted.
+	deleted bool
 }
 
 type fakeVersion struct {
@@ -47,6 +51,7 @@ func (f *fakeImages) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (a
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	f.asked = append(f.asked, in)
 	arn := "arn:aws:lambda:us-west-2:111122223333:microvm-image:" + in.Name
 
 	if _, ok := f.byToken[in.ClientToken]; !ok {
@@ -73,6 +78,10 @@ func (f *fakeImages) GetImageVersion(_ context.Context, image, version string) (
 	v, ok := f.versions[image]
 	if !ok || version != "1.0" {
 		return awsmicrovm.ImageVersion{}, awsmicrovm.ErrNotFound
+	}
+
+	if f.deleted {
+		v.state = awsmicrovm.VersionDeleted
 	}
 
 	if v.state == awsmicrovm.VersionPending || v.state == awsmicrovm.VersionInProgress {
@@ -125,13 +134,15 @@ type buildRig struct {
 	images *fakeImages
 	puts   map[string][]byte
 	chrome bool
+	putErr error
+	billet []byte
 }
 
 func newBuildRig(t *testing.T) *buildRig {
 	t.Helper()
 
 	r := newRig(t)
-	br := &buildRig{rig: r, puts: map[string][]byte{}, chrome: true}
+	br := &buildRig{rig: r, puts: map[string][]byte{}, chrome: true, billet: amd64Billet()}
 	br.images = &fakeImages{byToken: map[string]string{}, versions: map[string]*fakeVersion{}, order: &r.order}
 	r.l.images = br.images
 
@@ -144,12 +155,16 @@ func newBuildRig(t *testing.T) *buildRig {
 			mu.Lock()
 			defer mu.Unlock()
 
+			if br.putErr != nil {
+				return br.putErr
+			}
+
 			br.puts[key] = body
 			r.order = append(r.order, "put")
 
 			return nil
 		},
-		Billet:         func() ([]byte, error) { return amd64Billet(), nil },
+		Billet:         func() ([]byte, error) { return br.billet, nil },
 		ChromeAccepted: func() bool { return br.chrome },
 	}
 
@@ -173,8 +188,9 @@ func TestAGoldenBuildIsRecordedBeforeItsImageIsAsked(t *testing.T) {
 	br := newBuildRig(t)
 	br.images.beforeCreate = func(token string) {
 		b, found, err := br.p.bs.get(testBuilder)
-		if err != nil || !found || b.Token != token {
-			t.Errorf("an image was asked before its build's record named its token: %+v %v %v", b, found, err)
+		if err != nil || !found || b.Token != token || !b.Put {
+			t.Errorf("an image was asked before its build's record named its token and its put: %+v %v %v",
+				b, found, err)
 		}
 	}
 
@@ -203,6 +219,25 @@ func TestAGoldenBuildIsRecordedBeforeItsImageIsAsked(t *testing.T) {
 	}
 
 	in := br.images.inputs[0]
+	if in.BaseImage != "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1" ||
+		in.BuildRole != "arn:aws:iam::111122223333:role/billet-build" {
+		t.Errorf("the image was asked of base %q and role %q", in.BaseImage, in.BuildRole)
+	}
+
+	// A BUILDING BUILD IS RUNNING AND LISTED, and asked again it asks nothing.
+	if got, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || !got.Running {
+		t.Errorf("a building build is found %+v %v %v, want running", got, found, err)
+	}
+
+	listed, err := br.p.List(t.Context())
+	if err != nil || len(listed) != 1 || listed[0].Name != testBuilder {
+		t.Errorf("a building build is listed as %v (%v)", listed, err)
+	}
+
+	if _, err := br.launchBuild(t); err != nil || len(br.images.asked) != 1 {
+		t.Errorf("a build launched again asked %d creates (%v), want none more", len(br.images.asked), err)
+	}
+
 	if !in.AllCapabilities || in.MinimumMemoryMiB != 1024 || in.HooksPort != microvmimage.HooksPort ||
 		in.RunTimeout != microvmimage.RunTimeout || in.ValidateTimeout != microvmimage.ValidateTimeout ||
 		in.Artifact != "s3://artifacts/"+b.ArtifactKey || in.Name != testBuilder {
@@ -360,6 +395,62 @@ func TestALostBuildAnswerIsAskedAgainWithItsToken(t *testing.T) {
 	}
 }
 
+// AN ARTIFACT PUT IS NEVER PUT AGAIN, whatever the billet is since: its image may already read it.
+func TestAnArtifactPutIsNeverPutAgain(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.loseCreate = true
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a build whose answer was lost answered started")
+	}
+
+	b, _, err := br.p.bs.get(testBuilder)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recorded := b.ArtifactSHA
+	br.billet = append(amd64Billet(), 0)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if b, _, err = br.p.bs.get(testBuilder); err != nil || b.ArtifactSHA != recorded {
+		t.Fatalf("the build's artifact was recorded again: %+v %v", b, err)
+	}
+
+	if got := strings.Count(strings.Join(br.order, " "), "put"); got != 1 {
+		t.Errorf("the artifact was put %d times, want once", got)
+	}
+}
+
+// A RECORD NAMING AN IMAGE IT NEVER PUT THE ARTIFACT OF IS NOT ONE BILLET WROTE.
+func TestARecordNamingAnImageItNeverPutIsRefused(t *testing.T) {
+	t.Parallel()
+
+	token, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b := build{
+		Schema: recordSchema, Name: testBuilder, Token: token, Deployment: "d",
+		BaseImage: "base", BuildRole: "role", Bucket: "bucket", ArtifactKey: "key", MemoryMiB: 1024,
+		ArtifactSHA: strings.Repeat("0", 64), Put: true, Image: "image", Version: "1.0",
+	}
+	if err := b.check(); err != nil {
+		t.Fatalf("a whole record: %v", err)
+	}
+
+	b.Put = false
+	if err := b.check(); err == nil {
+		t.Error("a record naming an image it never put was taken")
+	}
+}
+
 // A BUILD IS REFUSED BEFORE ANYTHING IS ASKED: an application's, one without Chrome accepted, and
 // one on a node configured for none.
 func TestABuildIsRefusedBeforeAnythingIsAsked(t *testing.T) {
@@ -389,5 +480,145 @@ func TestABuildIsRefusedBeforeAnythingIsAsked(t *testing.T) {
 				t.Errorf("%s left a record: %v", name, err)
 			}
 		})
+	}
+}
+
+// A BUILD WHOSE ARTIFACT WAS NEVER PUT ASKED LAMBDA NOTHING, and its end forgets it asking nothing.
+func TestABuildNeverPutEndsAskingNothing(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.putErr = errors.New("the bucket refused")
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a build whose artifact was refused started")
+	}
+
+	if b, found, err := br.p.bs.get(testBuilder); err != nil || !found || b.Put || b.ArtifactSHA == "" {
+		t.Fatalf("a build whose put failed is recorded %+v %v %v, want its digest and not put", b, found, err)
+	}
+
+	br.order = nil
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("a build never put, destroyed: %v %v, want stopped", td, err)
+	}
+
+	if len(br.order) != 0 || len(br.images.asked) != 0 {
+		t.Errorf("a build never put asked %v and %d creates at its end", br.order, len(br.images.asked))
+	}
+
+	if _, found, err := br.p.Find(t.Context(), testBuilder); found || err != nil {
+		t.Errorf("a settled build: %v %v, want absent", found, err)
+	}
+}
+
+// A BILLET REPLACED BEFORE ITS ARTIFACT WAS PUT IS THE NEXT ARTIFACT, its digest recorded again; once
+// put, the bucket's bytes are the record's.
+func TestABilletReplacedBeforeItsPutIsTheNextArtifact(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.putErr = errors.New("the bucket refused")
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a build whose artifact was refused started")
+	}
+
+	br.putErr = nil
+	br.billet = append(amd64Billet(), 0)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatalf("a build retried with a new billet: %v", err)
+	}
+
+	b, _, err := br.p.bs.get(testBuilder)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if sum := sha256.Sum256(br.puts[b.ArtifactKey]); hex.EncodeToString(sum[:]) != b.ArtifactSHA {
+		t.Error("the artifact put is not the one the build recorded")
+	}
+}
+
+// AN ANSWER LOST IS ASKED AGAIN AT THE BUILD'S END, under its token and the request its record holds
+// whatever the node's configuration says since, and the image it names is judged.
+func TestABuildsEndAsksItsLostAnswerAgainAsRecorded(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.loseCreate = true
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a build whose answer was lost answered started")
+	}
+
+	br.p.cfg.Build.BaseImage = "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-2"
+	br.p.cfg.Build.Bucket = "other"
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err == nil || td != provider.TeardownRequested {
+		t.Fatalf("a build whose image still builds, destroyed: %v %v, want requested", td, err)
+	}
+
+	if n := len(br.images.asked); n != 2 || br.images.asked[1] != br.images.asked[0] {
+		t.Fatalf("its end asked %d creates, want the one replayed as first asked: %+v", n, br.images.asked)
+	}
+
+	if len(br.images.inputs) != 1 {
+		t.Errorf("%d images made, want one", len(br.images.inputs))
+	}
+
+	b, _, err := br.p.bs.get(testBuilder)
+	if err != nil || b.Image == "" {
+		t.Fatalf("the replay's answer was not recorded: %+v %v", b, err)
+	}
+}
+
+// A VERSION AWS SAYS IS DELETED IS GONE, and its build's end settles.
+func TestADeletedBuildSettles(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	br.images.deleted = true
+	br.order = nil
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("a deleted build's end: %v %v, want stopped", td, err)
+	}
+
+	if len(br.order) != 0 {
+		t.Errorf("a deleted build's end asked %v", br.order)
+	}
+}
+
+// A CAPTURE NEEDS NO BUILD CONFIGURATION: its evidence is its record's.
+func TestACaptureIsItsRecordsWithoutConfiguration(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+		t.Fatal(err)
+	}
+
+	br.p.cfg.Build = nil
+
+	ev, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1")
+	if err != nil || ev.Deployment != "deployment-1" {
+		t.Errorf("a capture without a build configured: %+v %v", ev, err)
 	}
 }

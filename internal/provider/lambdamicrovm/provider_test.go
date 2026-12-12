@@ -698,6 +698,11 @@ func TestADialReachesTheEngineOnlyThroughItsSessionsBridge(t *testing.T) {
 			t.Fatalf("dial %d: %v", port, err)
 		}
 
+		// A NET.CONN TAKING A DEADLINE, which the node's engine calls refuse to run without.
+		if c, ok := s.(net.Conn); !ok || c.SetDeadline(time.Now().Add(time.Minute)) != nil {
+			t.Errorf("port %d's stream takes no deadline", port)
+		}
+
 		if _, err := s.Write([]byte("ping")); err != nil {
 			t.Fatal(err)
 		}

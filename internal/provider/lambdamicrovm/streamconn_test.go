@@ -80,6 +80,66 @@ func TestAPassedDeadlineEndsAStreamsReadAsATimeout(t *testing.T) {
 	}
 }
 
+// A TIMER THAT FIRES FOR A SETTING SINCE SUPERSEDED ENDS NOTHING, a cleared deadline's among them.
+func TestAStaleDeadlinesTimerEndsNothing(t *testing.T) {
+	t.Parallel()
+
+	answer := make(chan struct{})
+	c := silentStream(t, answer)
+
+	if err := c.SetDeadline(time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	c.mu.Lock()
+	first := c.armed
+	c.mu.Unlock()
+
+	if err := c.SetDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE FIRST SETTING'S TIMER, as if it fired just as it was stopped.
+	c.expire(first)
+	close(answer)
+
+	got := make([]byte, 3)
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != "ok\n" {
+		t.Errorf("a stale timer ended the stream: %q %v", got, err)
+	}
+}
+
+// THE EARLIER OF A READ AND A WRITE DEADLINE ENDS A READ THAT WAITS.
+func TestTheEarlierDeadlineEndsAWait(t *testing.T) {
+	t.Parallel()
+
+	c := silentStream(t, make(chan struct{}))
+
+	if err := c.SetReadDeadline(time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("a read past the earlier deadline answered %v, want a timeout", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the earlier deadline ended nothing")
+	}
+}
+
 // A DEADLINE MOVED OR CLEARED BEFORE IT PASSES ENDS NOTHING: the engine's answer is read.
 func TestADeadlineMovedBeforeItPassesEndsNothing(t *testing.T) {
 	t.Parallel()

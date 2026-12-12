@@ -52,15 +52,24 @@ const (
 	artifactPrefix = "billet-microvm-images/"
 )
 
-// build is what the node knows of one golden build, written before its image is asked for and
-// removed once the build is settled.
+// build is what the node knows of one golden build, written before anything of it is asked and
+// removed once the build is settled. It holds the image's request whole (its deployment, base,
+// role and artifact's place), so a create asked again under its token is the same request whatever
+// the node's configuration says since.
 type build struct {
 	Schema      int    `json:"schema"`
 	Name        string `json:"name"`
 	Token       string `json:"token"`
+	Deployment  string `json:"deployment"`
+	BaseImage   string `json:"base_image"`
+	BuildRole   string `json:"build_role"`
+	Bucket      string `json:"bucket"`
 	ArtifactKey string `json:"artifact_key"`
-	ArtifactSHA string `json:"artifact_sha256"`
 	MemoryMiB   int    `json:"memory_mib"`
+	// ArtifactSHA is the artifact's digest, recorded before it is put; Put is true once it was,
+	// and only then is the image asked for, so a build not put asked Lambda nothing.
+	ArtifactSHA string `json:"artifact_sha256,omitempty"`
+	Put         bool   `json:"put,omitempty"`
 	// Image and Version are what Lambda answered, empty until it did.
 	Image   string `json:"image,omitempty"`
 	Version string `json:"version,omitempty"`
@@ -74,9 +83,12 @@ func (b *build) check() error {
 		return errNoName
 	case !tokenRe.MatchString(b.Token):
 		return errors.New("lambdamicrovm: a build record's token is not one billet made")
-	case b.ArtifactKey == "" || len(b.ArtifactSHA) != 64 || b.MemoryMiB < 512:
+	case b.Deployment == "" || b.BaseImage == "" || b.BuildRole == "" || b.Bucket == "" || b.ArtifactKey == "" ||
+		b.MemoryMiB < 512:
 		return errors.New("lambdamicrovm: a build record names no build whole")
-	case (b.Image == "") != (b.Version == ""):
+	case b.ArtifactSHA != "" && len(b.ArtifactSHA) != 64, b.Put && b.ArtifactSHA == "":
+		return errors.New("lambdamicrovm: a build record names no artifact it put")
+	case (b.Image == "") != (b.Version == ""), b.Image != "" && !b.Put:
 		return errors.New("lambdamicrovm: a build record names half an image")
 	}
 
@@ -190,16 +202,10 @@ func (p *Provider) launchBuild(ctx context.Context, spec provider.Spec) (*provid
 	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
 }
 
-// newBuild records spec's build before anything of it is asked: its token, its artifact's key and
-// digest, its memory.
+// newBuild records spec's build before anything of it is asked: its token and its image's request.
 func (p *Provider) newBuild(spec provider.Spec) (*build, error) {
 	if !p.cfg.Build.ChromeAccepted() {
 		return nil, microvmimage.ErrNoChrome
-	}
-
-	artifact, err := p.artifact()
-	if err != nil {
-		return nil, err
 	}
 
 	token, err := newToken()
@@ -207,11 +213,11 @@ func (p *Provider) newBuild(spec provider.Spec) (*build, error) {
 		return nil, err
 	}
 
-	sum := sha256.Sum256(artifact)
-
+	c := p.cfg.Build
 	b := &build{
-		Schema: recordSchema, Name: spec.Name, Token: token, ArtifactKey: artifactPrefix + spec.Name + ".zip",
-		ArtifactSHA: hex.EncodeToString(sum[:]), MemoryMiB: buildMemoryMiB,
+		Schema: recordSchema, Name: spec.Name, Token: token, Deployment: c.Deployment, BaseImage: c.BaseImage,
+		BuildRole: c.BuildRole, Bucket: c.Bucket, ArtifactKey: artifactPrefix + spec.Name + ".zip",
+		MemoryMiB: buildMemoryMiB,
 	}
 
 	if err := p.bs.put(b); err != nil {
@@ -231,23 +237,40 @@ func (p *Provider) artifact() ([]byte, error) {
 	return microvmimage.Context(microvmimage.Options{Billet: billet, ChromeAccepted: p.cfg.Build.ChromeAccepted()})
 }
 
-// startBuild puts b's artifact, the same bytes its record names, and asks its image under its
-// token, recording what Lambda answered.
+// startBuild puts b's artifact, unless its record says it was, and asks its image under its token,
+// recording what Lambda answered. Until it is put the artifact is made again, its digest recorded
+// before it is put; once it is, the bytes in the bucket are the ones the record names.
 func (p *Provider) startBuild(ctx context.Context, b *build) error {
-	artifact, err := p.artifact()
-	if err != nil {
-		return err
+	if !b.Put {
+		artifact, err := p.artifact()
+		if err != nil {
+			return err
+		}
+
+		sum := sha256.Sum256(artifact)
+		b.ArtifactSHA = hex.EncodeToString(sum[:])
+
+		if err := p.bs.put(b); err != nil {
+			return err
+		}
+
+		if err := p.cfg.Build.Put(ctx, b.ArtifactKey, artifact); err != nil {
+			return fmt.Errorf("lambdamicrovm: put %s's artifact: %w", b.Name, err)
+		}
+
+		b.Put = true
+
+		if err := p.bs.put(b); err != nil {
+			return err
+		}
 	}
 
-	if sum := sha256.Sum256(artifact); hex.EncodeToString(sum[:]) != b.ArtifactSHA {
-		return fmt.Errorf("lambdamicrovm: %s's artifact is no longer the one its build recorded", b.Name)
-	}
+	return p.askImage(ctx, b)
+}
 
-	if err := p.cfg.Build.Put(ctx, b.ArtifactKey, artifact); err != nil {
-		return fmt.Errorf("lambdamicrovm: put %s's artifact: %w", b.Name, err)
-	}
-
-	v, err := p.cfg.Lambda.CreateImage(ctx, p.imageInput(b))
+// askImage asks b's image under its token, the request its record holds, and records the answer.
+func (p *Provider) askImage(ctx context.Context, b *build) error {
+	v, err := p.cfg.Lambda.CreateImage(ctx, imageInput(b))
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: ask %s's image: %w", b.Name, err)
 	}
@@ -257,14 +280,14 @@ func (p *Provider) startBuild(ctx context.Context, b *build) error {
 	return p.bs.put(b)
 }
 
-func (p *Provider) imageInput(b *build) awsmicrovm.ImageInput {
+func imageInput(b *build) awsmicrovm.ImageInput {
 	return awsmicrovm.ImageInput{
-		Name: b.Name, BaseImage: p.cfg.Build.BaseImage, BuildRole: p.cfg.Build.BuildRole,
-		Artifact: "s3://" + p.cfg.Build.Bucket + "/" + b.ArtifactKey, Architecture: "X86_64",
+		Name: b.Name, BaseImage: b.BaseImage, BuildRole: b.BuildRole,
+		Artifact: "s3://" + b.Bucket + "/" + b.ArtifactKey, Architecture: "X86_64",
 		MinimumMemoryMiB: b.MemoryMiB, AllCapabilities: true, HooksPort: microvmimage.HooksPort,
 		RunTimeout: microvmimage.RunTimeout, ReadyTimeout: imageReady, ValidateTimeout: microvmimage.ValidateTimeout,
 		// THE DEPLOYMENT IT IS NAMED BY, which a reclaim proves an image its own by.
-		Description: "billet golden " + p.cfg.Build.Deployment + " " + b.Name, ClientToken: b.Token,
+		Description: "billet golden " + b.Deployment + " " + b.Name, ClientToken: b.Token,
 	}
 }
 
@@ -294,12 +317,24 @@ func (p *Provider) buildInstance(ctx context.Context, b *build) (*provider.Insta
 	}
 }
 
-// destroyBuild settles name's build: one still building is never stopped (Lambda cancels no
-// build), one that built keeps its image, which is the golden, and one that failed has its image
-// deleted; only then is its record removed.
+// destroyBuild settles name's build: one whose artifact was never put asked Lambda nothing and is
+// forgotten; one whose image's answer was lost asks it again under its token, which names that
+// image for good; one still building is never stopped (Lambda cancels no build), one that built
+// keeps its image, which is the golden, one that failed has its image deleted, and one AWS says
+// is deleted is gone. Only then is its record removed.
 func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardown, error) {
+	if !b.Put {
+		if err := p.bs.remove(b.Name); err != nil {
+			return provider.TeardownRequested, err
+		}
+
+		return provider.TeardownStopped, nil
+	}
+
 	if b.Image == "" {
-		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: %s's image was asked and not answered", b.Name)
+		if err := p.askImage(ctx, b); err != nil {
+			return provider.TeardownRequested, err
+		}
 	}
 
 	v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
@@ -308,7 +343,7 @@ func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardow
 	}
 
 	switch v.State {
-	case awsmicrovm.VersionSuccessful:
+	case awsmicrovm.VersionSuccessful, awsmicrovm.VersionDeleted:
 	case awsmicrovm.VersionFailed:
 		if err := p.cfg.Lambda.DeleteImage(ctx, b.Image); err != nil && !errors.Is(err, awsmicrovm.ErrNotFound) {
 			return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: delete %s's failed image: %w", b.Name, err)
@@ -398,7 +433,7 @@ func (p *Provider) Capture(ctx context.Context, instance, _ string, scope string
 	identity := sha256.Sum256([]byte(disk))
 
 	return provider.SnapshotEvidence{
-		Deployment: p.cfg.Build.Deployment, Builder: builder, Scope: scope, Disk: disk, Fingerprint: Fingerprint,
+		Deployment: b.Deployment, Builder: builder, Scope: scope, Disk: disk, Fingerprint: Fingerprint,
 		Record: b.ArtifactSHA, State: hex.EncodeToString(identity[:]), Memory: fmt.Sprintf("%dMiB", b.MemoryMiB),
 	}, nil
 }
