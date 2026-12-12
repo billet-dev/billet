@@ -68,6 +68,9 @@ type Gateway struct {
 	reachable func(netip.Addr) bool
 	dial      func(ctx context.Context, address string) (net.Conn, error)
 	idle      time.Duration
+	// head is how long a request's head may take, and exchange how long a plain request's body and
+	// its answer may: what a test shortens.
+	head, exchange time.Duration
 }
 
 // New is a gateway over cfg.
@@ -78,7 +81,7 @@ func New(cfg Config) (*Gateway, error) {
 
 	deny := unmapped(cfg.Deny)
 
-	g := &Gateway{cfg: cfg, slots: make(chan struct{}, maxConns), idle: tunnelIdle}
+	g := &Gateway{cfg: cfg, slots: make(chan struct{}, maxConns), idle: tunnelIdle, head: headWait, exchange: exchangeWait}
 	g.reachable = func(a netip.Addr) bool { return admitted(a, deny) }
 	g.dial = func(ctx context.Context, address string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: dialWait}).DialContext(ctx, "tcp", address)
@@ -151,6 +154,9 @@ func (r refusal) Error() string { return string(r) }
 
 // capped reads at most n bytes from r before it answers an error: a head's bound, reset for each
 // head and lifted for its body.
+//
+// Its own refusal past the bound is its clear word; without it the slice below would read nothing
+// and bufio would refuse the head as making no progress, so no test tells the two apart.
 type capped struct {
 	r io.Reader
 	n int64
@@ -211,7 +217,7 @@ func (g *Gateway) handle(ctx context.Context, conn net.Conn) {
 	for first := true; ; first = false {
 		wait := idleWait
 		if first {
-			wait = headWait
+			wait = g.head
 		}
 
 		if err := conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
@@ -532,7 +538,7 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 	defer done()
 
 	// THE BODY UNDER THE EXCHANGE'S BOUND, not its head's.
-	if origin.SetDeadline(time.Now().Add(exchangeWait)) != nil || conn.SetReadDeadline(time.Now().Add(exchangeWait)) != nil {
+	if origin.SetDeadline(time.Now().Add(g.exchange)) != nil || conn.SetReadDeadline(time.Now().Add(g.exchange)) != nil {
 		return false
 	}
 
@@ -568,7 +574,7 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 	// is kept by the browser's own request.
 	resp.Close = !keep || untilEOF
 
-	if err := conn.SetWriteDeadline(time.Now().Add(exchangeWait)); err != nil {
+	if err := conn.SetWriteDeadline(time.Now().Add(g.exchange)); err != nil {
 		return false
 	}
 

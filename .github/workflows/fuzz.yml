@@ -58,6 +58,7 @@ jobs:
           - { package: ./internal/microvmegress, fuzz: FuzzAPreambleReadsBackItsCredential }
           - { package: ./internal/microvmegress, fuzz: FuzzParseGrant }
           - { package: ./internal/microvmegress, fuzz: FuzzReadGrant }
+          - { package: ./internal/browsergateway, fuzz: FuzzServerName }
     steps:
       - uses: actions/checkout@v6
 

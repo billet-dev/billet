@@ -71,7 +71,9 @@ func TestForgettingASessionClosesItsOriginsUnderWay(t *testing.T) {
 func TestATunnelThatKeepsCarryingIsKept(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t, func(g *Gateway) { g.idle = 300 * time.Millisecond })
+	// AN IDLE BOUND OF SECONDS, carried over every 200 ms for longer than it: one stall of a
+	// scheduler under -race never makes the tunnel idle.
+	r := newRig(t, func(g *Gateway) { g.idle = 2 * time.Second })
 	port := tlsOrigin(t, "listed.example")
 	r.resolved["listed.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 
@@ -82,7 +84,7 @@ func TestATunnelThatKeepsCarryingIsKept(t *testing.T) {
 
 	tunnel := tlsClient(c, br, "listed.example")
 
-	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		if !echoesOn(tunnel) {
 			t.Fatal("a tunnel still carrying was ended")
 		}
@@ -154,4 +156,40 @@ func TestTheGatewaysEndEndsAnIdleConnection(t *testing.T) {
 	}
 
 	_ = br
+}
+
+// A PLAIN REQUEST'S BODY IS READ UNDER ITS EXCHANGE'S BOUND, NOT ITS HEAD'S: a body that arrives
+// after the head's bound has passed, within the exchange's, reaches its origin.
+func TestAPlainRequestsBodyIsReadUnderItsExchangesBound(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, func(g *Gateway) { g.head, g.exchange = 300*time.Millisecond, 10*time.Second })
+
+	got := make(chan string, 1)
+	port := rawOrigin(t, func(c net.Conn, _ *http.Request, body string) {
+		got <- body
+
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") //nolint:errcheck // the test reads what arrived
+	})
+	r.resolved["listed.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+
+	c, _ := r.open(r.session(Rule{Hosts: []string{"listed.example"}}))
+	if _, err := io.WriteString(c, "POST http://listed.example:"+port+"/ HTTP/1.1\r\nContent-Length: 5\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(time.Second) // past the head's bound
+
+	if _, err := io.WriteString(c, "hello"); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case body := <-got:
+		if body != "hello" {
+			t.Errorf("the body reached its origin as %q", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a body sent after the head's bound never reached its origin")
+	}
 }
