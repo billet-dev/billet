@@ -56,7 +56,7 @@ func TestADeclarationGivesItsGoldenWhatItDeclares(t *testing.T) {
 	req := appRequest()
 	req.RepositoryID = netRepoID
 
-	admitted, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "v1")
+	admitted, _, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "v1")
 	if err != nil {
 		t.Fatalf("admitDeclaration: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestARequestsNetworkReplacesTheDeclarations(t *testing.T) {
 	req.RepositoryID = netRepoID
 	req.Network = &workspace.Network{Allow: []string{"registry.npmjs.org"}}
 
-	admitted, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "")
+	admitted, _, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "")
 	if err != nil {
 		t.Fatalf("admitDeclaration: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestABuildsListTakesANodesWholeBound(t *testing.T) {
 	req := appRequest()
 	req.RepositoryID = netRepoID
 
-	admitted, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "v1")
+	admitted, _, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "v1")
 	if err != nil {
 		t.Fatalf("a build listing %d hosts within the ceiling was refused: %v", len(names), err)
 	}

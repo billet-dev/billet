@@ -2002,6 +2002,8 @@ export interface components {
             repository?: string;
             /** @description Resume is a conversation of the asker's, by its id, that the new workspace's agent resumes rather than beginning a new one (#1037); none of their open workspaces may still hold it. An empty repository is the one its workspace was of, and an empty ref the branch that workspace's guest last said its checkout was on. Given empty, it is refused: an unset variable is never a new conversation. */
             resume?: string | null;
+            /** @description Size is the size of its repository's golden it starts from, by the name the repository's .billet/golden.yaml declares it by (#519); never beside a golden named. Empty is the first declared size that has a golden, or, where the repository declares none, its newest golden. */
+            size?: string;
         };
         /** @description ForkWorkspaceRequest asks for a fork of a running workspace. */
         "apiwire.ForkWorkspaceRequest": {
@@ -2074,6 +2076,14 @@ export interface components {
             /** @description State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled. */
             state: string;
         };
+        /** @description GoldenSizeChoice is one size of a repository's goldens a create may ask for (#519), as its .billet/golden.yaml declares it. */
+        "apiwire.GoldenSizeChoice": {
+            /** Format: int64 */
+            memory_bytes: number;
+            name: string;
+            /** Format: int64 */
+            vcpu: number;
+        };
         /** @description HostChoice is one host a create may name. */
         "apiwire.HostChoice": {
             free_memory_bytes?: number | null;
@@ -2088,6 +2098,10 @@ export interface components {
         "apiwire.HostChoicesResponse": {
             /** @description Hosts are by name. */
             hosts: components["schemas"]["apiwire.HostChoice"][] | null;
+            /** @description Size is the size of the golden the hosts were judged for, by the name its repository declares it by (#519); absent where the repository declares none, or the golden is the base golden. */
+            size?: string;
+            /** @description Sizes are the sizes the repository declares that have a published golden, in its declaration's order: what a create's size may name. Absent where it declares none. */
+            sizes?: components["schemas"]["apiwire.GoldenSizeChoice"][] | null;
         };
         /** @description NewerGolden is a repository's newest golden, newer than the one a workspace was restored from (#1588). */
         "apiwire.NewerGolden": {
@@ -7168,6 +7182,8 @@ export interface operations {
                 repository: string;
                 /** @description the golden the create names; empty is the one it would start from */
                 golden?: string;
+                /** @description the size of the repository's golden the create asks for, by the name its .billet/golden.yaml declares it by; not with golden; empty is the size it would start from */
+                size?: string;
                 /** @description true when the create gives its agent a task, which needs a newer host */
                 task?: string;
             };

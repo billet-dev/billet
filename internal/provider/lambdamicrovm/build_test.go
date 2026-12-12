@@ -820,7 +820,7 @@ func TestAnImageGoingIsUnfit(t *testing.T) {
 	}
 }
 
-// AN ANSWER NAMING ANOTHER IMAGE IS NEVER RECORDED, since a delete names an image by its name.
+// AN ANSWER NAMING ANOTHER IMAGE IS NEVER RECORDED, since a delete names the image the answer names.
 func TestAnAnswerNamingAnotherImageIsRefused(t *testing.T) {
 	t.Parallel()
 

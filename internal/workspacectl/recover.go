@@ -64,7 +64,42 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		c.noteRecoveryDiscarded(ws)
 	}
 
-	golden, err := c.newestGoldenIn(ctx, ws.Repository, ws.RepositoryID, store)
+	// ITS SHAPE IS ITS GOLDEN'S, A REPOSITORY'S OR A BASE GOLDEN IT WAS RECOVERED ONTO (#519), and whether it
+	// is kept is decided once, over every store, never by what one store's goldens declare, and from the
+	// same read of the ledger the golden is chosen from: a recovery never changes its shape.
+	want := sizeWant{Decided: true}
+	if from, ferr := c.alloc.Golden(ctx, ws.GoldenID); ferr == nil {
+		want.VCPU, want.Memory = from.VCPU, from.Memory
+		want.Kept = from.Kind == workspace.GoldenRepository && from.Sizes != ""
+	} else if !errors.Is(ferr, alloc.ErrGoldenNotFound) {
+		return ferr
+	}
+
+	published, err := c.alloc.PublishedGoldens(ctx)
+	if err != nil {
+		return err
+	}
+
+	declared, err := declaresSizesAmong(published, ws.Repository, ws.RepositoryID)
+	if err != nil {
+		return err
+	}
+
+	// A SHAPE NOT ESTABLISHED WHERE SIZES ARE DECLARED is refused, never answered with any size.
+	if declared && want.VCPU <= 0 {
+		return c.refuseRecovery(ctx, ws, "its size cannot be read, its golden's record being gone, and "+
+			ws.Repository+" declares sizes, so no golden of it can be chosen; build one and create the workspace again")
+	}
+
+	want.Kept = want.Kept || declared
+
+	golden, err := c.newestGoldenAmong(published, ws.Repository, ws.RepositoryID, store, want)
+	if errors.Is(err, errShapeKept) {
+		return c.refuseRecovery(ctx, ws, fmt.Sprintf("no golden of %s of its size (%d vCPU and %s), nor a base "+
+			"golden of it, is published in the store its checkout is in (%s); build the size there, then recover "+
+			"it again", ws.Repository, want.VCPU, want.Memory, store))
+	}
+
 	if errors.Is(err, ErrNoGolden) {
 		return c.refuseRecovery(ctx, ws, "no golden of "+ws.Repository+", nor a base golden, is published in the store "+
 			"its checkout is in ("+store+"); build one, then recover it again")

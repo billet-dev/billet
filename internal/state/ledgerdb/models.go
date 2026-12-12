@@ -279,6 +279,7 @@ type Golden struct {
 	BarrierRevision   int64
 	Rebuild           string
 	RootBytes         int64
+	Sizes             string
 }
 
 type GoldenCopy struct {

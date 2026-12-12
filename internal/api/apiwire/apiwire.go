@@ -450,6 +450,10 @@ type CreateWorkspaceRequest struct {
 	// refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any
 	// host with room.
 	Host string `json:"host,omitempty"`
+	// Size is the size of its repository's golden it starts from, by the name the repository's
+	// .billet/golden.yaml declares it by (#519); never beside a golden named. Empty is the first
+	// declared size that has a golden, or, where the repository declares none, its newest golden.
+	Size string `json:"size,omitempty"`
 }
 
 // The states a host a create may name is in (#519).
@@ -467,6 +471,20 @@ const (
 type HostChoicesResponse struct {
 	// Hosts are by name.
 	Hosts []HostChoice `json:"hosts"`
+	// Size is the size of the golden the hosts were judged for, by the name its repository declares it
+	// by (#519); absent where the repository declares none, or the golden is the base golden.
+	Size string `json:"size,omitempty"`
+	// Sizes are the sizes the repository declares that have a published golden, in its declaration's
+	// order: what a create's size may name. Absent where it declares none.
+	Sizes []GoldenSizeChoice `json:"sizes,omitempty"`
+}
+
+// GoldenSizeChoice is one size of a repository's goldens a create may ask for (#519), as its
+// .billet/golden.yaml declares it.
+type GoldenSizeChoice struct {
+	Name        string `json:"name"`
+	VCPU        int    `json:"vcpu"`
+	MemoryBytes int64  `json:"memory_bytes"`
 }
 
 // HostChoice is one host a create may name.
