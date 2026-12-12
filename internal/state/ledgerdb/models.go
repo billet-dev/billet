@@ -593,6 +593,7 @@ type Workspace struct {
 	RecoveredAt         string
 	StartWaiting        string
 	StartWaitingSince   string
+	SuspendRefusal      string
 }
 
 type WorkspaceCompute struct {

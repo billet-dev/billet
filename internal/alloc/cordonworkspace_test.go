@@ -196,3 +196,55 @@ func TestAResumeLeavesAPoolHostWhoseReleaseIsAskedOutOfPlacement(t *testing.T) {
 		t.Errorf("a resumed pool host whose release is asked reads drained %d, want still out of placement", got)
 	}
 }
+
+// A CORDONED HOST IS JUDGED ON ITS OWN WORD AS ANY IS (#1430): one running workspaces that says it does
+// not suspend answers an outstanding suspend; one running none now holds it.
+func TestACordonedHostAnswersASuspendOnlyOnItsOwnWord(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		runs     bool
+		answered bool
+	}{
+		{"running workspaces, not suspending", true, true},
+		{"running none now", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+
+			a, epoch := newWorkspaceAllocator(t)
+			keyed(t, a)
+			ws, _ := runningWorkspace(t, a, publishedGolden(t, a, epoch), "cordoned")
+
+			if err := a.RequestWorkspace(ctx, ws.ID, workspace.RequestSuspend, "octocat"); err != nil {
+				t.Fatalf("RequestWorkspace suspend: %v", err)
+			}
+
+			if err := a.CordonNode(ctx, wsHost, "ops@example"); err != nil {
+				t.Fatalf("CordonNode: %v", err)
+			}
+
+			reg := testRegistration(wsHost, config.ProviderFirecracker)
+			reg.VCPU, reg.Memory = 8, 16*config.GiB
+			reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
+			reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = tc.runs, true, wsStore
+
+			if _, err := a.RegisterNode(ctx, reg); err != nil {
+				t.Fatalf("RegisterNode: %v", err)
+			}
+
+			_, err := a.BeginSuspend(ctx, ws.ID, wsOf(t, a, ws.ID).Epoch)
+			if answered := errors.Is(err, ErrHostCannot); answered != tc.answered {
+				t.Fatalf("BeginSuspend on a cordoned host = %v, want answered %t", err, tc.answered)
+			}
+
+			got := wsOf(t, a, ws.ID)
+			if tc.answered && (got.Request != workspace.RequestNone || got.SuspendRefusal != workspace.SuspendHostCannot) {
+				t.Fatalf("the suspend is request %q, refusal %q, want answered", got.Request, got.SuspendRefusal)
+			}
+
+			if !tc.answered && (got.Request != workspace.RequestSuspend || got.SuspendRefusal != "") {
+				t.Fatalf("the suspend is request %q, refusal %q, want held", got.Request, got.SuspendRefusal)
+			}
+		})
+	}
+}

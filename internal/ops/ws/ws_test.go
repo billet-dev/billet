@@ -105,6 +105,9 @@ type fakeEdge struct {
 	// readRecovery why a start was ended.
 	readRemovalRefusal string
 	readRecovery       string
+	// readSuspendRefusal is why a read answers its last suspend was answered without being carried
+	// out (#1430).
+	readSuspendRefusal string
 	// readHolders is what a read answers its last suspension's refused holders with, and
 	// readEnded those it ended (#514 (d)); suspendBodies is each suspend's body as it came.
 	readHolders, readEnded *apiwire.WorkspaceHolders
@@ -260,7 +263,7 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 		e.mu.Lock()
 		id, poll, pad := e.answerID, e.pollID, e.padRead
 		readState, readStorage, readRequest := e.readState, e.readStorage, e.readRequest
-		removalRefusal, recovery := e.readRemovalRefusal, e.readRecovery
+		removalRefusal, recovery, suspendRefusal := e.readRemovalRefusal, e.readRecovery, e.readSuspendRefusal
 		holders, ended := e.readHolders, e.readEnded
 		if len(e.readStates) > 0 {
 			readState = e.readStates[0]
@@ -307,7 +310,8 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 		}
 		writeJSON(w, http.StatusOK, apiwire.WorkspaceResponse{ID: id, Name: "feature-one", State: state,
 			Storage: readStorage, Request: readRequest, RemovalRefusal: removalRefusal, Recovery: recovery,
-			Agent: agent, SuspendHolders: holders, SuspendEnded: ended})
+			SuspendRefusal: suspendRefusal,
+			Agent:          agent, SuspendHolders: holders, SuspendEnded: ended})
 	})
 	mux.HandleFunc("POST /api/v1/workspaces/{id}/agent/start", func(w http.ResponseWriter, r *http.Request) {
 		if !e.authorised(w, r) {
@@ -3118,5 +3122,25 @@ func TestASuspensionRefusedForNoHoldersIsSaidSo(t *testing.T) {
 	err := Run(t.Context(), env, []string{"suspend", strings.Repeat("1", 32), "--wait", "--timeout", "5s"})
 	if err == nil || !strings.Contains(err.Error(), "the suspension was refused and undone; it runs on") {
 		t.Errorf("a wait on a suspension refused for no holders = %v", err)
+	}
+}
+
+// A SUSPEND ANSWERED WITHOUT BEING CARRIED OUT IS SAID WITH WHY TO ONE WAITING (#1430).
+func TestASuspendAnsweredUncarriedIsSaidWithWhy(t *testing.T) {
+	t.Parallel()
+
+	e := newFakeEdge(t)
+	e.readSuspendRefusal = workspace.SuspendHostCannot.Describe()
+	out := &syncBuffer{}
+	env := testEnv(t, out, nil)
+
+	if err := saveCredentials(configDir(t, env), &credentials{Server: e.srv.URL, LoginID: "one",
+		AccessToken: "bat_first", AccessExpiresAt: time.Now().Add(time.Hour), RefreshToken: "brt_first"}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := Run(t.Context(), env, []string{"suspend", strings.Repeat("1", 32), "--wait", "--timeout", "5s"})
+	if err == nil || !strings.Contains(err.Error(), "was not suspended: its host no longer suspends a workspace") {
+		t.Errorf("a wait on a suspend its host could not carry out = %v", err)
 	}
 }
