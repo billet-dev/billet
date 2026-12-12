@@ -297,6 +297,12 @@ func (f *claimFake) trashVerb(args []string) ([]byte, error) {
 
 			return nil, exitError(2, "rbd: error: image does not exist in trash")
 		}
+		// A HALF-LANDED RESTORE OF THIS ID TO THIS NAME IS FINISHED BY THE SAME RESTORE AGAIN.
+		if f.pool[name] == id {
+			delete(f.trash, id)
+
+			return nil, nil
+		}
 		if _, ok := f.pool[name]; ok {
 			return nil, exitError(17, "rbd: error: an image with the same name already exists")
 		}
@@ -323,6 +329,14 @@ func (f *claimFake) trashVerb(args []string) ([]byte, error) {
 			}
 
 			return nil, exitError(2, "rbd: error opening image: (2) No such file or directory")
+		}
+
+		// THE ID STILL IN THE TRASH, a restore half landed: the move drops the name and answers ESTALE
+		// (measured on billet-testceph, Ceph 20.2.0, 2026-12-12).
+		if _, half := f.trash[id]; half {
+			delete(f.pool, name)
+
+			return nil, exitError(116, "(116) Stale file handle")
 		}
 
 		delete(f.pool, name)

@@ -755,6 +755,24 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 			}
 
 			return c.forgetClaimIntent(ctx, id)
+		case inPool && trashed == intent.From:
+			// HALF LANDED: a restore killed after it named the image in the pool and before it took its
+			// entry out of the trash. A move of the name then answers ESTALE and drops the name; the
+			// same restore again, by its id to its name, finishes it (both measured on billet-testceph,
+			// Ceph 20.2.0, 2026-12-12).
+			err := c.rbdCmdWithin(ctx, PurgeTimeout, "trash", "restore", "-p", c.cfg.CachePool, "--image-id", id,
+				"--image", intent.Claim)
+			if err != nil {
+				return fmt.Errorf("ceph: finish the half-landed restore of the claim %s: %w", handle, err)
+			}
+
+			c.intentKeys.markRestored(id)
+
+			if err := c.markClaim(ctx, handle, id, intent); err != nil {
+				return err
+			}
+
+			return c.finishTrashClaim(ctx, intent.Claim, id)
 		case inPool:
 			// LANDED, AND NO MARK OF THIS CLIENT'S SENT YET: marked now, then finished.
 			if err := c.markClaim(ctx, handle, id, intent); err != nil {

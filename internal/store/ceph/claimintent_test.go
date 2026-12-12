@@ -392,6 +392,10 @@ func TestAClaimKilledAtEachStepIsFinishedByItsIntent(t *testing.T) {
 		"restoring, landed": {step: stepRestoring, want: finished, stage: func(f *claimFake, claim string) {
 			f.pool[claim] = claimID
 		}},
+		"restoring, half landed": {step: stepRestoring, want: finished, stage: func(f *claimFake, claim string) {
+			f.pool[claim] = claimID
+			f.trash[claimID] = claimBuilder
+		}},
 		"restoring, landed since the listing": {step: stepRestoring, want: finished,
 			stage: func(f *claimFake, _ string) {
 				f.trash[claimID] = claimBuilder
