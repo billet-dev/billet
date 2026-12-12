@@ -1,0 +1,18 @@
+{
+    "items": [
+        {
+            "imageArn": "arn:aws:lambda:us-west-2:111122223333:microvm-image:woei282-i-a",
+            "name": "woei282-i-a",
+            "state": "CREATED",
+            "latestActiveImageVersion": "1.0",
+            "createdAt": "2026-12-12T05:52:11.078000-08:00"
+        },
+        {
+            "imageArn": "arn:aws:lambda:us-west-2:111122223333:microvm-image:woei282-i-f",
+            "name": "woei282-i-f",
+            "state": "CREATE_FAILED",
+            "latestFailedImageVersion": "1.0",
+            "createdAt": "2026-12-12T05:52:10.298000-08:00"
+        }
+    ]
+}

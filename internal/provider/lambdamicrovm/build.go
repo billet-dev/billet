@@ -333,8 +333,17 @@ func (p *Provider) putArtifact(ctx context.Context, b *build, artifact []byte) e
 }
 
 // askImage asks b's image under its token, the request its record holds, and records the answer.
+//
+// A CREATE ASKED AGAIN IS NEVER ANSWERED AS IT WAS FIRST: Lambda answers ConflictException to an
+// image's name asked again, under the same token with the same request in flight and after its
+// build alike, and under a new token (measured 2026-12-12). So a conflict is answered by the image
+// of the name itself, read by its ARN and taken only when its owner tag is this build's deployment.
 func (p *Provider) askImage(ctx context.Context, b *build) error {
 	v, err := p.cfg.Lambda.CreateImage(ctx, imageInput(b))
+	if errors.Is(err, awsmicrovm.ErrConflict) {
+		v, err = p.existingImage(ctx, b)
+	}
+
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: ask %s's image: %w", b.Name, err)
 	}
@@ -349,6 +358,52 @@ func (p *Provider) askImage(ctx context.Context, b *build) error {
 
 	return p.bs.put(b)
 }
+
+// existingImage is b's image as Lambda holds it, its name having been asked before: read by its
+// ARN (its base image's partition, the node's region and account), taken only when its owner tag
+// is b's deployment, its version its latest active or failed one, or, still building, its first,
+// 1.0 (every image's first version was, measured 2026-12-12), each read before it is answered.
+// A NotFound is could-not-tell: the conflict just said the name is held.
+func (p *Provider) existingImage(ctx context.Context, b *build) (awsmicrovm.ImageVersion, error) {
+	account, err := p.accountID(ctx)
+	if err != nil {
+		return awsmicrovm.ImageVersion{}, err
+	}
+
+	partition, _, ok := strings.Cut(strings.TrimPrefix(b.BaseImage, "arn:"), ":")
+	if !ok || !strings.HasPrefix(b.BaseImage, "arn:") || partition == "" {
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("lambdamicrovm: %s's base image names no partition", b.Name)
+	}
+
+	arn := "arn:" + partition + ":lambda:" + p.cfg.Region + ":" + account + ":microvm-image:" + b.Name
+
+	img, err := p.cfg.Lambda.GetImage(ctx, arn)
+	if err != nil {
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("read the image its name holds: %w", err)
+	}
+
+	if img.Tags[OwnerTagKey] != b.Deployment {
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("the image %s's name holds does not carry its deployment's owner tag", b.Name)
+	}
+
+	version := firstVersion
+
+	switch {
+	case img.Active != "":
+		version = img.Active
+	case img.Failed != "":
+		version = img.Failed
+	}
+
+	if _, err := p.cfg.Lambda.GetImageVersion(ctx, arn, version); err != nil {
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("read version %s of the image its name holds: %w", version, err)
+	}
+
+	return awsmicrovm.ImageVersion{Image: arn, Version: version}, nil
+}
+
+// firstVersion is an image's first version, as every image's was (measured 2026-12-12, four images).
+const firstVersion = "1.0"
 
 func imageInput(b *build) awsmicrovm.ImageInput {
 	return awsmicrovm.ImageInput{
