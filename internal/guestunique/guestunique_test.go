@@ -599,7 +599,7 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 	}
 
 	keygen := func(short string) string { return "ssh-keygen -y -f " + g.b.path("/etc/ssh/ssh_host_"+short+"_key") }
-	make := func(short string) string {
+	generate := func(short string) string {
 		return "ssh-keygen -q -N  -t " + short + " -f " + g.b.path("/etc/ssh/ssh_host_"+short+"_key")
 	}
 	show := func(unit string) string { return "systemctl show --property=ControlGroup --value " + unit }
@@ -630,7 +630,7 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 
 	wantRan := slices.Concat(
 		layouts,
-		[]string{keygen("ecdsa"), keygen("ed25519"), make("ecdsa"), make("ed25519"), keygen("ecdsa"), keygen("ed25519")},
+		[]string{keygen("ecdsa"), keygen("ed25519"), generate("ecdsa"), generate("ed25519"), keygen("ecdsa"), keygen("ed25519")},
 		again("dbus.service"),
 		[]string{"systemctl daemon-reexec", busctl},
 		again("cron.service"), again("rsyslog.service"),
