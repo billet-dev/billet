@@ -3,7 +3,11 @@
 # never production's. Everything it holds is under TC_ROOT, its daemons are containers named
 # TC_NAME-*, and its monitor binds TC_ADDR on a bridge of its own. A rehearsal names another
 # TC_NAME, TC_ROOT and TC_BRIDGE, so nothing it does reaches this cluster.
-TC_IMAGE=${TC_IMAGE:-quay.io/ceph/ceph:v20.2.0}
+# THE IMAGE BY ITS DIGEST, so a recreate cannot move to whatever a tag names by then: Ceph
+# 20.2.3 (06c2f9c35b67055a8a6fb99d1be236b3c4832ace, tentacle), the image every daemon of the
+# reference host's test cluster runs, and its production cephadm's (read 2026-12-12: `ceph
+# versions`, and `docker image inspect`'s RepoDigests of the quay.io/ceph/ceph:v20 it ran).
+TC_IMAGE=${TC_IMAGE:-quay.io/ceph/ceph@sha256:d195020de02512030118e772cef7859e92904e91eb4cb21acb503f8b94118137}
 TC_NAME=${TC_NAME:-billet-testceph}
 TC_ROOT=${TC_ROOT:-/var/tmp/$TC_NAME}
 TC_BRIDGE=${TC_BRIDGE:-btestceph0}
