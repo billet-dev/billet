@@ -63,12 +63,31 @@ func TestALambdaMicroVMNodesProviderIsBuiltAsTheCLIBuildsIt(t *testing.T) {
 	stop := runProviderKeeper(t.Context(), p)
 	stop()
 
-	// A NODE OF IT BUILDS BROWSER GOLDENS THROUGH ITS REGION'S STORE, AND SAYS IT RUNS BROWSERS ONLY ONCE
-	// ITS GATEWAY ANSWERS, as the registration reads its capability.
-	c := NodeWorkspaceCapability(t.Context(), p, slog.New(slog.DiscardHandler))
-	if c == nil || !c.Builds || c.Store != "lambda-microvm:us-west-2" || c.Browsers || c.Runs {
+	// A NODE OF IT BUILDS BROWSER GOLDENS THROUGH ITS ACCOUNT'S AND REGION'S STORE, AND SAYS IT RUNS
+	// BROWSERS ONLY ONCE ITS GATEWAY ANSWERS, as the registration reads its capability; one that cannot
+	// tell its account says nothing.
+	cfg := lambdaMicroVMNodeConfig(t, me.Username)
+
+	known, err := newLambdaMicroVM(cfg, "deployment", func(context.Context) (string, error) { return "111122223333", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := NodeWorkspaceCapability(t.Context(), known, slog.New(slog.DiscardHandler))
+	if c == nil || !c.Builds || c.Store != "lambda-microvm:111122223333:us-west-2" || c.Browsers || c.Runs {
 		t.Errorf("a lambda-microvm node whose gateway answers nothing says %+v, want it builds through its "+
-			"region's store and runs nothing", c)
+			"account's and region's store and runs nothing", c)
+	}
+
+	unknown, err := newLambdaMicroVM(cfg, "deployment", func(context.Context) (string, error) {
+		return "", errors.New("no credentials")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if c := NodeWorkspaceCapability(t.Context(), unknown, slog.New(slog.DiscardHandler)); c != nil {
+		t.Errorf("a node that cannot tell its account says %+v", c)
 	}
 
 	if _, err := NewProvider(lambdaMicroVMNodeConfig(t, "root"), "deployment"); err == nil ||

@@ -91,6 +91,10 @@ type ImageInput struct {
 
 var imageNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
+// Check refuses an image's first version CreateImage would refuse before sending it, so a caller
+// recording the request before it is sent records only one that can be.
+func (in ImageInput) Check() error { return in.check(true) }
+
 func (in ImageInput) check(first bool) error {
 	switch {
 	case first && !imageNameRe.MatchString(in.Name):

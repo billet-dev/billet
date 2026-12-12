@@ -53,8 +53,16 @@ func (p *Provider) LaunchBrowser(
 		return nil, err
 	}
 
+	if want.Fingerprint != Fingerprint {
+		return nil, fmt.Errorf("lambdamicrovm: a golden of fingerprint %q is no image this backend runs", want.Fingerprint)
+	}
+
 	unlock := p.lock(spec.Name)
 	defer unlock()
+
+	if _, built, err := p.bs.get(spec.Name); err != nil || built {
+		return nil, errors.Join(err, fmt.Errorf("lambdamicrovm: %s names a golden build, never a session", spec.Name))
+	}
 
 	r, err := p.runFor(ctx, spec, image, version)
 	if err != nil {

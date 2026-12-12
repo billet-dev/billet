@@ -47,6 +47,9 @@ type e2eLambda struct {
 	byToken map[string]string
 	runs    []awsmicrovm.RunInput
 	granted int
+	// created is every image made; loseCreate loses the next create's answer after it made one.
+	created    []string
+	loseCreate bool
 }
 
 type e2eVM struct {
@@ -62,6 +65,13 @@ func (l *e2eLambda) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (aw
 	arn := "arn:aws:lambda:us-west-2:111122223333:microvm-image:" + in.Name
 	if _, ok := l.images[arn]; !ok {
 		l.images[arn] = 0
+		l.created = append(l.created, arn)
+
+		if l.loseCreate {
+			l.loseCreate = false
+
+			return awsmicrovm.ImageVersion{}, errors.New("an answer lost on the way back")
+		}
 	}
 
 	return awsmicrovm.ImageVersion{Image: arn, Version: "1.0", State: awsmicrovm.VersionPending}, nil
@@ -270,9 +280,21 @@ func e2eAmd64Billet() []byte {
 // egress registered at the gateway: the real plane, wire and node, the lambda-microvm backend over a
 // fake Lambda and gateway, the session's engine reached through a real bridge (ADR-057).
 func TestABrowserGoldenBuiltAsAnImageRunsASessionInAMicroVM(t *testing.T) {
+	lambdaGoldenSession(t, false)
+}
+
+// A GOLDEN BUILD WHOSE IMAGE'S ANSWER WAS LOST IS ASKED AGAIN BY ITS HOLD, under its token, through the
+// node: one image is made, and the golden it is runs the session.
+func TestALambdaGoldenBuildWhoseAnswerWasLostIsResumed(t *testing.T) {
+	lambdaGoldenSession(t, true)
+}
+
+func lambdaGoldenSession(t *testing.T, loseCreate bool) {
+	t.Helper()
+
 	engines := newSessionEngines(t)
 	lambda := &e2eLambda{t: t, engines: engines, images: map[string]int{}, imageOf: map[string]string{},
-		vms: map[string]*e2eVM{}, byToken: map[string]string{}}
+		vms: map[string]*e2eVM{}, byToken: map[string]string{}, loseCreate: loseCreate}
 	gw := &e2eGateway{held: map[browsergateway.Digest][]string{}}
 
 	var (
@@ -287,6 +309,7 @@ func TestABrowserGoldenBuiltAsAnImageRunsASessionInAMicroVM(t *testing.T) {
 			StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{"egress"},
 			MaxDuration: config.LambdaMicroVMMaxLifetime, GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"),
 			Lambda: lambda, Gateway: gw, Log: testLogger(t),
+			Account: func(context.Context) (string, error) { return "111122223333", nil },
 			Dial: func(ctx context.Context, url string, _ awsmicrovm.Token, class microvmbridge.Class,
 				secret [microvmbridge.SecretSize]byte,
 			) (*mux.Session, error) {
@@ -348,6 +371,19 @@ func TestABrowserGoldenBuiltAsAnImageRunsASessionInAMicroVM(t *testing.T) {
 		t.Errorf("%d code artifacts were put, want the golden's one", artifacts)
 	}
 
+	// ITS BUILDER IS SETTLED BEFORE IT IS PUBLISHED, its image kept.
+	if listed, err := s.provider.List(t.Context()); err != nil || len(listed) != 0 {
+		t.Errorf("the node lists %v (%v) once its golden is published, want nothing", listed, err)
+	}
+
+	lambda.mu.Lock()
+	created := lambda.created
+	lambda.mu.Unlock()
+
+	if len(created) != 1 {
+		t.Fatalf("%d images were made, want the golden's one", len(created))
+	}
+
 	app := anApplication(t, s)
 
 	sess, err := s.scheduler.Browsers().Start(t.Context(), browserctl.StartRequest{ApplicationID: app.ID})
@@ -362,7 +398,7 @@ func TestABrowserGoldenBuiltAsAnImageRunsASessionInAMicroVM(t *testing.T) {
 	lambda.mu.Unlock()
 
 	// ONE MICROVM, OF THE GOLDEN'S IMAGE, ITS SESSION GRANTED AND REGISTERED AT THE GATEWAY.
-	if len(runs) != 1 || !strings.Contains(runs[0].Image, ":microvm-image:") || runs[0].ImageVersion != "1.0" {
+	if len(runs) != 1 || runs[0].Image != created[0] || runs[0].ImageVersion != "1.0" {
 		t.Fatalf("the session ran %+v, want one MicroVM of the golden's image", runs)
 	}
 

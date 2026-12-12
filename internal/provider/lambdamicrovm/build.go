@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -80,6 +81,9 @@ type build struct {
 	// Image and Version are what Lambda answered, empty until it did.
 	Image   string `json:"image,omitempty"`
 	Version string `json:"version,omitempty"`
+	// Failed is a version seen FAILED, recorded before its image's delete is asked: the build is
+	// over, and only its image's storage is left.
+	Failed bool `json:"failed,omitempty"`
 }
 
 func (b *build) check() error {
@@ -95,7 +99,7 @@ func (b *build) check() error {
 	case b.ArtifactSHA != "" && len(b.ArtifactSHA) != 64, (b.ArtifactSHA == "") != (b.ArtifactKey == ""),
 		b.Put && b.ArtifactSHA == "":
 		return errors.New("lambdamicrovm: a build record names no artifact it put")
-	case (b.Image == "") != (b.Version == ""), b.Image != "" && !b.Put:
+	case (b.Image == "") != (b.Version == ""), b.Image != "" && !b.Put, b.Failed && b.Image == "":
 		return errors.New("lambdamicrovm: a build record names half an image")
 	}
 
@@ -189,6 +193,10 @@ func (p *Provider) launchBuild(ctx context.Context, spec provider.Spec) (*provid
 	unlock := p.lock(spec.Name)
 	defer unlock()
 
+	if _, run, err := p.rs.get(spec.Name); err != nil || run {
+		return nil, errors.Join(err, fmt.Errorf("lambdamicrovm: %s names a session's run, never a build", spec.Name))
+	}
+
 	b, found, err := p.bs.get(spec.Name)
 	if err != nil {
 		return nil, err
@@ -202,6 +210,12 @@ func (p *Provider) launchBuild(ctx context.Context, spec provider.Spec) (*provid
 
 	if b.Image == "" {
 		if err := p.startBuild(ctx, b); err != nil {
+			// A BUILD NOT PUT ASKED LAMBDA NOTHING, so it is forgotten and its launch started
+			// nothing; one put is asked again by its hold, under its token.
+			if !b.Put {
+				err = errors.Join(err, p.bs.remove(b.Name))
+			}
+
 			return nil, err
 		}
 	}
@@ -224,6 +238,15 @@ func (p *Provider) newBuild(spec provider.Spec) (*build, error) {
 	b := &build{
 		Schema: recordSchema, Name: spec.Name, Token: token, Deployment: c.Deployment, BaseImage: c.BaseImage,
 		BuildRole: c.BuildRole, Bucket: c.Bucket, MemoryMiB: buildMemoryMiB,
+	}
+
+	// A REQUEST LAMBDA'S CLIENT WOULD REFUSE IS NEVER RECORDED, since a record is asked again until
+	// it is answered: its artifact's key as a digest's would name it.
+	probe := *b
+	probe.ArtifactKey = artifactPrefix + b.Name + "/" + strings.Repeat("0", 64) + ".zip"
+
+	if err := imageInput(&probe).Check(); err != nil {
+		return nil, fmt.Errorf("lambdamicrovm: %s's image could never be asked: %w", spec.Name, err)
 	}
 
 	if err := p.bs.put(b); err != nil {
@@ -308,6 +331,12 @@ func (p *Provider) askImage(ctx context.Context, b *build) error {
 		return fmt.Errorf("lambdamicrovm: ask %s's image: %w", b.Name, err)
 	}
 
+	// THE ANSWER NAMES THIS BUILD'S IMAGE, since its delete names it by its name: an answer naming
+	// another is never recorded.
+	if !strings.HasSuffix(v.Image, ":microvm-image:"+b.Name) || v.Version == "" {
+		return fmt.Errorf("lambdamicrovm: %s's image was answered as another's", b.Name)
+	}
+
 	b.Image, b.Version = v.Image, v.Version
 
 	return p.bs.put(b)
@@ -324,11 +353,15 @@ func imageInput(b *build) awsmicrovm.ImageInput {
 	}
 }
 
-// buildInstance answers b's build as an instance: running while its version builds or has built,
-// ended once it failed; could-not-tell, a version not answered, is there and not running.
+// buildInstance answers b's build as an instance: running while it is asked and not answered (its
+// hold asks it again) and while its version builds or has built, ended once it failed or its image
+// is going; could-not-tell, a version not answered, is there and not running.
 func (p *Provider) buildInstance(ctx context.Context, b *build) (*provider.Instance, error) {
-	if b.Image == "" {
-		return &provider.Instance{ID: b.Name, Name: b.Name}, nil
+	switch {
+	case b.Failed:
+		return &provider.Instance{ID: b.Name, Name: b.Name, Terminal: true, Ended: true}, nil
+	case b.Image == "":
+		return &provider.Instance{ID: b.Name, Name: b.Name, Running: true}, nil
 	}
 
 	v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
@@ -343,7 +376,8 @@ func (p *Provider) buildInstance(ctx context.Context, b *build) (*provider.Insta
 	switch v.State {
 	case awsmicrovm.VersionPending, awsmicrovm.VersionInProgress, awsmicrovm.VersionSuccessful:
 		return &provider.Instance{ID: b.Name, Name: b.Name, Running: true}, nil
-	case awsmicrovm.VersionFailed, awsmicrovm.VersionDeleted:
+	case awsmicrovm.VersionFailed, awsmicrovm.VersionDeleting, awsmicrovm.VersionDeleted,
+		awsmicrovm.VersionDeleteFailed:
 		return &provider.Instance{ID: b.Name, Name: b.Name, Terminal: true, Ended: true}, nil
 	default:
 		return &provider.Instance{ID: b.Name, Name: b.Name}, nil
@@ -370,22 +404,37 @@ func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardow
 		}
 	}
 
-	v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
-	if err != nil {
-		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: read %s's image: %w", b.Name, err)
-	}
-
-	switch v.State {
-	case awsmicrovm.VersionSuccessful, awsmicrovm.VersionDeleted:
-	case awsmicrovm.VersionFailed:
-		if err := p.cfg.Lambda.DeleteImage(ctx, b.Image); err != nil && !errors.Is(err, awsmicrovm.ErrNotFound) {
-			return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: delete %s's failed image: %w", b.Name, err)
+	if !b.Failed {
+		v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
+		if err != nil {
+			return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: read %s's image: %w", b.Name, err)
 		}
-	default:
-		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: %s's image is %s, and its build is not stopped",
-			b.Name, v.State)
+
+		switch v.State {
+		case awsmicrovm.VersionSuccessful, awsmicrovm.VersionDeleted:
+			return p.forgetBuild(b)
+		case awsmicrovm.VersionFailed:
+			b.Failed = true
+
+			if err := p.bs.put(b); err != nil {
+				return provider.TeardownRequested, err
+			}
+		default:
+			return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: %s's image is %s, and its build is not stopped",
+				b.Name, v.State)
+		}
 	}
 
+	// A FAILED BUILD IS OVER: what is left is its image's storage, deleted by its name, a NotFound
+	// once FAILED was seen being that image gone.
+	if err := p.cfg.Lambda.DeleteImage(ctx, b.Image); err != nil && !errors.Is(err, awsmicrovm.ErrNotFound) {
+		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: delete %s's failed image: %w", b.Name, err)
+	}
+
+	return p.forgetBuild(b)
+}
+
+func (p *Provider) forgetBuild(b *build) (provider.Teardown, error) {
 	if err := p.bs.remove(b.Name); err != nil {
 		return provider.TeardownRequested, err
 	}
@@ -396,17 +445,16 @@ func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardow
 // GoldenHold answers where instance's build is: not yet while its version builds, held once it
 // built, unfit once it failed (AWS's reason is never quoted).
 func (p *Provider) GoldenHold(ctx context.Context, instance string) (provider.GoldenHold, error) {
-	b, found, err := p.bs.get(instance)
+	unlock := p.lock(instance)
+	defer unlock()
+
+	b, err := p.answeredBuild(ctx, instance)
 	if err != nil {
 		return provider.GoldenHold{}, err
 	}
 
-	if !found {
-		return provider.GoldenHold{}, fmt.Errorf("lambdamicrovm: %s is no golden build of this node's", instance)
-	}
-
-	if b.Image == "" {
-		return provider.GoldenHold{State: provider.HoldNotYet}, nil
+	if b.Failed {
+		return provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild}, nil
 	}
 
 	v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
@@ -417,11 +465,40 @@ func (p *Provider) GoldenHold(ctx context.Context, instance string) (provider.Go
 	switch v.State {
 	case awsmicrovm.VersionSuccessful:
 		return provider.GoldenHold{State: provider.HoldHeld}, nil
-	case awsmicrovm.VersionFailed:
+	case awsmicrovm.VersionFailed, awsmicrovm.VersionDeleting, awsmicrovm.VersionDeleted,
+		awsmicrovm.VersionDeleteFailed:
 		return provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild}, nil
 	default:
 		return provider.GoldenHold{State: provider.HoldNotYet}, nil
 	}
+}
+
+// answeredBuild reads instance's build, asking its image again under its token where it was asked
+// and not answered (its launch's answer lost or refused partway): the node never asks a build's
+// launch again once it is found running, only its hold or its capture, so they resume it. Its
+// caller holds the name's lock.
+func (p *Provider) answeredBuild(ctx context.Context, instance string) (*build, error) {
+	b, found, err := p.bs.get(instance)
+	if err != nil {
+		return nil, err
+	}
+
+	if !found {
+		return nil, fmt.Errorf("lambdamicrovm: %s is no golden build of this node's", instance)
+	}
+
+	if b.Image == "" && !b.Failed {
+		if p.cfg.Build == nil {
+			return nil, fmt.Errorf("lambdamicrovm: %s's build is not answered, and this node is configured for none",
+				instance)
+		}
+
+		if err := p.startBuild(ctx, b); err != nil {
+			return nil, err
+		}
+	}
+
+	return b, nil
 }
 
 // PushBuildToken refuses: a browser golden reads no repository.
@@ -439,13 +516,16 @@ func (p *Provider) CaptureApplication(context.Context, string, string, string, p
 // Capture is instance's golden: its image's version, built, named in the evidence every session's
 // run reads (its disk), beside what it was built from (its record, the artifact's digest).
 func (p *Provider) Capture(ctx context.Context, instance, _ string, scope string) (provider.SnapshotEvidence, error) {
-	b, found, err := p.bs.get(instance)
+	unlock := p.lock(instance)
+	defer unlock()
+
+	b, err := p.answeredBuild(ctx, instance)
 	if err != nil {
 		return provider.SnapshotEvidence{}, err
 	}
 
-	if !found || b.Image == "" {
-		return provider.SnapshotEvidence{}, fmt.Errorf("lambdamicrovm: %s is no golden build with an image", instance)
+	if b.Failed {
+		return provider.SnapshotEvidence{}, fmt.Errorf("lambdamicrovm: %s's build failed", instance)
 	}
 
 	v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
@@ -471,5 +551,6 @@ func (p *Provider) Capture(ctx context.Context, instance, _ string, scope string
 	}, nil
 }
 
-// RemoveGolden removes nothing: this node keeps no copy of a golden, whose image is the store's.
+// RemoveGolden removes nothing: this node keeps no copy of a golden, whose image is the store's,
+// and the plane places no session on a copy it removed. Deleting the image is the reclaim's.
 func (p *Provider) RemoveGolden(context.Context, string, provider.SnapshotEvidence) error { return nil }

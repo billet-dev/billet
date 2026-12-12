@@ -36,6 +36,12 @@ type fakeImages struct {
 	asked []awsmicrovm.ImageInput
 	// deleted marks every version deleted.
 	deleted bool
+	// deleteErr refuses the next delete; gone answers NotFound for an image once deleted; state
+	// answers every version in it once built; other answers a create naming another image.
+	deleteErr error
+	gone      bool
+	state     awsmicrovm.ImageVersionState
+	other     bool
 }
 
 type fakeVersion struct {
@@ -67,6 +73,10 @@ func (f *fakeImages) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (a
 		}
 	}
 
+	if f.other {
+		return awsmicrovm.ImageVersion{Image: f.byToken[in.ClientToken] + "-other", Version: "1.0"}, nil
+	}
+
 	return awsmicrovm.ImageVersion{Image: f.byToken[in.ClientToken], Version: "1.0", State: awsmicrovm.VersionPending}, nil
 }
 
@@ -76,7 +86,7 @@ func (f *fakeImages) GetImageVersion(_ context.Context, image, version string) (
 	defer f.mu.Unlock()
 
 	v, ok := f.versions[image]
-	if !ok || version != "1.0" {
+	if !ok || version != "1.0" || (f.gone && v.state == awsmicrovm.VersionDeleted) {
 		return awsmicrovm.ImageVersion{}, awsmicrovm.ErrNotFound
 	}
 
@@ -90,6 +100,8 @@ func (f *fakeImages) GetImageVersion(_ context.Context, image, version string) (
 		switch {
 		case v.reads < 2:
 			v.state = awsmicrovm.VersionInProgress
+		case f.state != "":
+			v.state = f.state
 		case f.fails:
 			v.state = awsmicrovm.VersionFailed
 		default:
@@ -103,6 +115,17 @@ func (f *fakeImages) GetImageVersion(_ context.Context, image, version string) (
 func (f *fakeImages) DeleteImage(_ context.Context, image string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if err := f.deleteErr; err != nil {
+		f.deleteErr = nil
+		*f.order = append(*f.order, "delete-refused")
+
+		return err
+	}
+
+	if v, ok := f.versions[image]; ok && f.gone && v.state == awsmicrovm.VersionDeleted {
+		return awsmicrovm.ErrNotFound
+	}
 
 	if v, ok := f.versions[image]; ok {
 		v.state = awsmicrovm.VersionDeleted
@@ -405,17 +428,22 @@ func TestALostBuildAnswerIsAskedAgainWithItsToken(t *testing.T) {
 		t.Fatal("a build whose answer was lost answered started")
 	}
 
+	// ASKED AND RESUMABLE: the node finds it running, and asks its hold, never its launch again.
 	inst, found, err := br.p.Find(t.Context(), testBuilder)
-	if err != nil || !found || inst.Running {
-		t.Fatalf("a build whose answer was lost: %+v %v %v, want there and not running", inst, found, err)
+	if err != nil || !found || !inst.Running {
+		t.Fatalf("a build whose answer was lost: %+v %v %v, want there and running", inst, found, err)
 	}
 
-	if _, err := br.launchBuild(t); err != nil {
-		t.Fatal(err)
+	if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil || hold.State != provider.HoldNotYet {
+		t.Fatalf("its hold: %+v %v, want not yet, its image asked again", hold, err)
 	}
 
-	if n := len(br.images.inputs); n != 1 {
-		t.Errorf("%d images made, want one", n)
+	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Image == "" {
+		t.Fatalf("the hold's answer was not recorded: %+v %v", b, err)
+	}
+
+	if n, asked := len(br.images.inputs), len(br.images.asked); n != 1 || asked != 2 {
+		t.Errorf("%d images made in %d creates, want one in two", n, asked)
 	}
 }
 
@@ -438,7 +466,7 @@ func TestAnArtifactPutIsNeverPutAgain(t *testing.T) {
 	recorded := b.ArtifactSHA
 	br.billet = append(amd64Billet(), 0)
 
-	if _, err := br.launchBuild(t); err != nil {
+	if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
 		t.Fatal(err)
 	}
 
@@ -518,8 +546,16 @@ func TestABuildNeverPutEndsAskingNothing(t *testing.T) {
 		t.Fatal("a build whose artifact was refused started")
 	}
 
-	if b, found, err := br.p.bs.get(testBuilder); err != nil || !found || b.Put || b.ArtifactSHA == "" {
-		t.Fatalf("a build whose put failed is recorded %+v %v %v, want its digest and not put", b, found, err)
+	// ITS LAUNCH STARTED NOTHING, which the node reads as absence.
+	if _, found, err := br.p.Find(t.Context(), testBuilder); found || err != nil {
+		t.Fatalf("a build whose put failed is found %v %v, want absent", found, err)
+	}
+
+	// A RECORD A CRASH LEFT BEFORE ITS PUT is forgotten by its end, asking nothing.
+	br.putErr = nil
+
+	if _, err := br.p.newBuild(provider.Spec{Name: testBuilder}); err != nil {
+		t.Fatal(err)
 	}
 
 	br.order = nil
@@ -675,12 +711,13 @@ func TestAPutThatLandedIsTakenOnlyOnItsBytes(t *testing.T) {
 		t.Fatal("a build whose put's answer was lost answered started")
 	}
 
-	ob, _, err := other.p.bs.get(testBuilder)
-	if err != nil {
-		t.Fatal(err)
+	if len(other.puts) != 1 {
+		t.Fatalf("%d artifacts put, want the one whose answer was lost", len(other.puts))
 	}
 
-	other.puts[ob.ArtifactKey] = []byte("another artifact")
+	for key := range other.puts {
+		other.puts[key] = []byte("another artifact")
+	}
 
 	if _, err := other.launchBuild(t); err == nil {
 		t.Fatal("a key holding another artifact was taken as the build's")
@@ -688,5 +725,184 @@ func TestAPutThatLandedIsTakenOnlyOnItsBytes(t *testing.T) {
 
 	if len(other.images.asked) != 0 {
 		t.Errorf("a build whose key holds another artifact asked %d images", len(other.images.asked))
+	}
+}
+
+// A FAILED BUILD IS RECORDED FAILED BEFORE ITS IMAGE'S DELETE, which alone is asked again: a delete
+// refused, then the image gone, settles it.
+func TestAFailedBuildsDeleteIsAskedAgainUntilItsImageIsGone(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.fails = true
+	br.images.gone = true
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	br.images.deleteErr = errors.New("throttled")
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err == nil || td != provider.TeardownRequested {
+		t.Fatalf("a failed build whose delete was refused: %v %v, want requested", td, err)
+	}
+
+	b, _, err := br.p.bs.get(testBuilder)
+	if err != nil || !b.Failed {
+		t.Fatalf("a failed build is recorded %+v %v, want failed", b, err)
+	}
+
+	if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil || hold.State != provider.HoldUnfit {
+		t.Errorf("a failed build's hold: %+v %v, want unfit", hold, err)
+	}
+
+	if inst, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || !inst.Ended {
+		t.Errorf("a failed build: %+v %v %v, want ended", inst, found, err)
+	}
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("a failed build's delete asked again: %v %v, want stopped", td, err)
+	}
+
+	// ONCE DELETED, ITS IMAGE IS GONE, and a record a crash kept after it is ended and unfit by its
+	// own word, asking nothing, and settles on that NotFound.
+	if err := br.p.bs.put(b); err != nil {
+		t.Fatal(err)
+	}
+
+	if inst, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || !inst.Ended {
+		t.Errorf("a failed build whose image is gone: %+v %v %v, want ended", inst, found, err)
+	}
+
+	if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil || hold.State != provider.HoldUnfit {
+		t.Errorf("a failed build whose image is gone holds %+v %v, want unfit", hold, err)
+	}
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+		t.Errorf("a failed build whose image is gone: %v %v, want stopped", td, err)
+	}
+}
+
+// AN IMAGE GOING WHILE ITS BUILD IS HELD IS UNFIT, never a build still to come.
+func TestAnImageGoingIsUnfit(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []awsmicrovm.ImageVersionState{
+		awsmicrovm.VersionDeleting, awsmicrovm.VersionDeleted, awsmicrovm.VersionDeleteFailed,
+	} {
+		br := newBuildRig(t)
+		br.images.state = state
+
+		if _, err := br.launchBuild(t); err != nil {
+			t.Fatal(err)
+		}
+
+		var hold provider.GoldenHold
+
+		for range 2 {
+			var err error
+			if hold, err = br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if hold.State != provider.HoldUnfit {
+			t.Errorf("a build whose image is %s holds %+v, want unfit", state, hold)
+		}
+	}
+}
+
+// AN ANSWER NAMING ANOTHER IMAGE IS NEVER RECORDED, since a delete names an image by its name.
+func TestAnAnswerNamingAnotherImageIsRefused(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.other = true
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("an answer naming another image was taken")
+	}
+
+	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Image != "" {
+		t.Errorf("the build is recorded %+v %v, want no image", b, err)
+	}
+}
+
+// A NAME IS A BUILD'S OR A SESSION'S, never both.
+func TestANameIsABuildsOrASessions(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := browserSpec(t, testBuilder, nil)
+	if _, err := br.p.LaunchBrowser(t.Context(), spec, testGolden, testEvidence); err == nil {
+		t.Error("a session was launched under a build's name")
+	}
+
+	session := newBuildRig(t)
+	sspec := browserSpec(t, "billet-ws-name", nil)
+
+	if _, err := session.launch(t, sspec); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := session.p.Launch(t.Context(), provider.Spec{Name: sspec.Name, Workload: provider.WorkloadGoldenBuild,
+		Trust: provider.TrustTrusted}); err == nil {
+		t.Error("a build was launched under a session's name")
+	}
+}
+
+// A REQUEST LAMBDA'S CLIENT WOULD REFUSE IS NEVER RECORDED.
+func TestARequestThatCouldNeverBeAskedIsNeverRecorded(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.p.cfg.Build.BuildRole = "not an arn"
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a request that could never be asked was launched")
+	}
+
+	if _, found, err := br.p.bs.get(testBuilder); found || err != nil {
+		t.Errorf("it was recorded: %v %v", found, err)
+	}
+}
+
+// A BROWSER GOLDEN'S CAPTURE, WHICH THE PLANE ASKS AFTER ITS LAUNCH AND NEVER ITS HOLD, RESUMES A BUILD
+// WHOSE ANSWER WAS LOST, and captures it once built.
+func TestACaptureResumesABuildWhoseAnswerWasLost(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.loseCreate = true
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a build whose answer was lost answered started")
+	}
+
+	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err == nil {
+		t.Fatal("a build still building was captured")
+	}
+
+	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Image == "" {
+		t.Fatalf("the capture did not ask the build's image again: %+v %v", b, err)
+	}
+
+	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err != nil {
+		t.Errorf("a resumed build, built: %v", err)
+	}
+
+	if n := len(br.images.inputs); n != 1 {
+		t.Errorf("%d images made, want one", n)
 	}
 }

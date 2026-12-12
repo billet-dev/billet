@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"os"
 	"os/user"
 	"slices"
 	"strconv"
@@ -16,17 +15,21 @@ import (
 	"github.com/billet-dev/billet/internal/archivestore"
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/awsmicrovm"
+	"github.com/billet-dev/billet/internal/awssts"
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/imageaccept"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/lambdamicrovm"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // newLambdaMicroVM is a lambda-microvm node's provider: Lambda in its region with the node's own
 // credential, the deployment's gateway over its control socket, held to the gateway's account
 // (looked up by name, the account the package makes), and the bridge over the endpoint's TLS.
-func newLambdaMicroVM(cfg *config.Config, deployment string) (provider.Provider, error) {
+func newLambdaMicroVM(cfg *config.Config, deployment string, account func(context.Context) (string, error)) (
+	provider.Provider, error,
+) {
 	b := cfg.Node.LambdaMicroVM
 	if b == nil {
 		return nil, errors.New("billet: node.lambda_microvm is missing; the provider is lambda-microvm")
@@ -58,14 +61,18 @@ func newLambdaMicroVM(cfg *config.Config, deployment string) (provider.Provider,
 		Gateway: browsergateway.NewControl(b.Gateway.ControlSocket, uid),
 		// NO TIMEOUT ON THE CLIENT: a bridge connection lives as long as its session; its dial
 		// is bounded by its context, and its hello by the bridge's own wait.
-		Dial: lambdamicrovm.BridgeDialer(&http.Client{}),
-		Log:  slog.Default(),
+		Dial:    lambdamicrovm.BridgeDialer(&http.Client{}),
+		Account: account,
+		Log:     slog.Default(),
 		Build: &lambdamicrovm.BuildConfig{
 			Deployment: deployment, BaseImage: b.Build.BaseImage, BuildRole: b.Build.Role, Bucket: b.Build.Bucket,
 			Put: artifactPut(artifacts.Put),
 			Get: artifacts.Get,
-			// READ AT EACH BUILD, so a billet the operator replaced is the one the next image runs.
-			Billet:         func() ([]byte, error) { return os.ReadFile(b.Build.Billet) },
+			// READ AT EACH BUILD, so a billet the operator replaced is the one the next image runs:
+			// a regular file, bounded, never a FIFO or a device.
+			Billet: func() ([]byte, error) {
+				return regularfile.ReadFile(b.Build.Billet, maxImageBillet, regularfile.Options{})
+			},
 			ChromeAccepted: func() bool { return chromeAccepted(cfg, deployment) },
 		},
 	})
@@ -84,6 +91,18 @@ func artifactPut(put func(context.Context, string, []byte) error) func(context.C
 	}
 }
 
+// stsAccount answers the account the node's credentials act in, as STS says.
+func stsAccount(region string) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		id, err := awssts.New(region, "", awscreds.Default(), nil).Whoami(ctx)
+
+		return id.Account, err
+	}
+}
+
+// maxImageBillet bounds the billet an image's artifact carries, several times the binary's size.
+const maxImageBillet = 512 << 20
+
 // chromeAccepted says whether google-chrome is accepted for this node: by its own images.accept,
 // or by its control plane's, as its registration recorded it for this deployment (#584).
 func chromeAccepted(cfg *config.Config, deployment string) bool {
@@ -92,8 +111,15 @@ func chromeAccepted(cfg *config.Config, deployment string) bool {
 	}
 
 	rec, ok, err := imageaccept.Read(cfg.Node.StateDir)
+	if err != nil {
+		// REFUSED, AND SAID: a record that cannot be read accepts nothing.
+		slog.Default().Warn("could not read the image acceptance this node's control plane recorded; "+
+			"no browser golden is built until it reads", "error", err)
 
-	return err == nil && ok && rec.Accepts(deployment, string(config.ComponentGoogleChrome))
+		return false
+	}
+
+	return ok && rec.Accepts(deployment, string(config.ComponentGoogleChrome))
 }
 
 // gatewayUID is account's uid, which must not be root's.

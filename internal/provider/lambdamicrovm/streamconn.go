@@ -23,6 +23,7 @@ type streamConn struct {
 	timer   *time.Timer
 	armed   uint64
 	expired bool
+	closed  bool
 }
 
 var _ net.Conn = (*streamConn)(nil)
@@ -57,11 +58,16 @@ func (c *streamConn) mapped(err error) error {
 	return err
 }
 
+// Close ends the stream, and with it every deadline: a timer firing as it closes is superseded,
+// and no deadline is armed after it.
 func (c *streamConn) Close() error {
 	c.mu.Lock()
 	if c.timer != nil {
 		c.timer.Stop()
 	}
+
+	c.armed++
+	c.closed = true
 	c.mu.Unlock()
 
 	return c.Stream.Close()
@@ -79,7 +85,10 @@ func (c *streamConn) set(read, write *time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.expired {
+	switch {
+	case c.closed:
+		return net.ErrClosed
+	case c.expired:
 		return os.ErrDeadlineExceeded
 	}
 

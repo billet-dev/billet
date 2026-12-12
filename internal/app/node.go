@@ -964,7 +964,7 @@ func NewProvider(cfg *config.Config, deployment string) (provider.Provider, erro
 		return ec2.New(deployment, ec2Config, ec2.WithLogger(slog.Default()))
 
 	case config.ProviderLambdaMicroVM:
-		return newLambdaMicroVM(cfg, deployment)
+		return newLambdaMicroVM(cfg, deployment, stsAccount(cfg.Node.LambdaMicroVM.Region))
 
 	case config.ProviderCodeBuild:
 		if cfg.Node.CodeBuild == nil {

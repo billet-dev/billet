@@ -36,7 +36,24 @@ const testImage = "arn:aws:lambda:us-west-2:111122223333:microvm-image:browser"
 // image and version a launch runs are the evidence's disk, never the golden's name.
 const testGolden = "golden-0123"
 
-var testEvidence = provider.SnapshotEvidence{Disk: testImage + "@1.0"}
+var testEvidence = provider.SnapshotEvidence{Disk: testImage + "@1.0", Fingerprint: Fingerprint}
+
+// A RUN NAMES ONLY A GOLDEN OF THIS BACKEND'S FINGERPRINT.
+func TestARunNamesOnlyAGoldenOfThisBackend(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	other := testEvidence
+	other.Fingerprint = "firecracker/x86_64"
+
+	if _, err := r.p.LaunchBrowser(t.Context(), browserSpec(t, "billet-ws-other", nil), testGolden, other); err == nil {
+		t.Error("a golden of another backend was run")
+	}
+
+	if len(r.order) != 0 {
+		t.Errorf("a golden of another backend asked %v", r.order)
+	}
+}
 
 // fakeLambda is Lambda as measured on 2026-12-12: a token names its MicroVM for good, its
 // replayed answer the first one; a token in flight answers ErrConflict; another request's
@@ -331,6 +348,7 @@ func newRig(t *testing.T) *rig {
 		StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{"egress"},
 		MaxDuration:    time.Hour,
 		GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"), Lambda: r.l, Gateway: r.g,
+		Account: func(context.Context) (string, error) { return "111122223333", nil },
 		Dial: func(ctx context.Context, url string, _ awsmicrovm.Token, class microvmbridge.Class,
 			secret [microvmbridge.SecretSize]byte,
 		) (*mux.Session, error) {
@@ -1400,4 +1418,42 @@ func (l *fakeLambda) DeleteImage(ctx context.Context, image string) error {
 	}
 
 	return l.images.DeleteImage(ctx, image)
+}
+
+// THE STORE IS THE NODE'S ACCOUNT AND REGION, the account asked once answered and held to an
+// account's id; could-not-tell is no store.
+func TestTheStoreIsTheAccountAndRegion(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	var asked int
+
+	r.p.cfg.Account = func(context.Context) (string, error) {
+		asked++
+
+		return "111122223333", nil
+	}
+
+	for range 2 {
+		if id, err := r.p.StoreID(t.Context()); err != nil || id != "lambda-microvm:111122223333:us-west-2" {
+			t.Errorf("the store: %q %v", id, err)
+		}
+	}
+
+	if asked != 1 {
+		t.Errorf("the account was asked %d times, want once", asked)
+	}
+
+	for name, answer := range map[string]func(context.Context) (string, error){
+		"not an id":      func(context.Context) (string, error) { return "arn:aws:iam::111122223333:root", nil },
+		"could not tell": func(context.Context) (string, error) { return "", errors.New("no credentials") },
+	} {
+		other := newRig(t)
+		other.p.cfg.Account = answer
+
+		if id, err := other.p.StoreID(t.Context()); err == nil {
+			t.Errorf("an account %s is the store %q", name, id)
+		}
+	}
 }

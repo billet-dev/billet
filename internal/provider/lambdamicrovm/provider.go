@@ -76,6 +76,9 @@ type Config struct {
 
 	Lambda  Lambda
 	Gateway Gateway
+	// Account answers the AWS account the node's credentials act in, whose images it reads: a
+	// MicroVM image is its account's alone.
+	Account func(ctx context.Context) (string, error)
 	Dial    Dialer
 	Log     *slog.Logger
 	// Now is the node's clock, which a run's payload carries to its guest.
@@ -92,6 +95,8 @@ type Provider struct {
 
 	mu    sync.Mutex
 	conns map[string]map[microvmbridge.Class]*mux.Session
+	// account is the node's account, once Account answered it.
+	account string
 	// ends ends each held connection's context; dialing holds a name's dials of a class.
 	ends    map[*mux.Session]context.CancelFunc
 	dialing map[string]*sync.Mutex
@@ -169,10 +174,32 @@ func (p *Provider) FetchGolden(ctx context.Context, _ string, want provider.Snap
 	return nil
 }
 
-// StoreID is the store a golden of this backend is shared through: its region, where its image
-// is, which every node of the deployment there reads.
-func (p *Provider) StoreID(context.Context) (string, error) {
-	return "lambda-microvm:" + p.cfg.Region, nil
+// StoreID is the store a golden of this backend is shared through: its account and region, where
+// its image is, which every node of the deployment acting there reads. The account is asked once
+// answered; could-not-tell is an error, never a store.
+func (p *Provider) StoreID(ctx context.Context) (string, error) {
+	p.mu.Lock()
+	account := p.account
+	p.mu.Unlock()
+
+	if account == "" {
+		got, err := p.cfg.Account(ctx)
+		if err != nil {
+			return "", fmt.Errorf("lambdamicrovm: which account this node acts in: %w", err)
+		}
+
+		if len(got) != 12 || strings.Trim(got, "0123456789") != "" {
+			return "", errors.New("lambdamicrovm: the account this node acts in is not an account's id")
+		}
+
+		p.mu.Lock()
+		p.account = got
+		p.mu.Unlock()
+
+		account = got
+	}
+
+	return "lambda-microvm:" + account + ":" + p.cfg.Region, nil
 }
 
 // The bounds the provider holds itself to.
@@ -206,8 +233,8 @@ func New(cfg Config) (*Provider, error) {
 			config.LambdaMicroVMMaxLifetime)
 	case !cfg.GatewayAddress.IsValid() || cfg.GatewayAddress.Port() == 0:
 		return nil, errors.New("lambdamicrovm: no gateway address for a session's forwarder")
-	case cfg.Lambda == nil || cfg.Gateway == nil || cfg.Dial == nil:
-		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway or its dialer")
+	case cfg.Lambda == nil || cfg.Account == nil || cfg.Gateway == nil || cfg.Dial == nil:
+		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway, its dialer or its account")
 	}
 
 	if cfg.Log == nil {

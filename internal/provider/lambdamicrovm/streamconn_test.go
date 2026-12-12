@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,9 +14,13 @@ import (
 )
 
 // silentStream is an engine that reads what it is sent and answers nothing until told, then
-// one line.
-func silentStream(t *testing.T, answer <-chan struct{}) *streamConn {
+// one line; told at the test's end whatever the test did.
+func silentStream(t *testing.T, answer chan struct{}) *streamConn {
 	t.Helper()
+
+	var once sync.Once
+
+	t.Cleanup(func() { once.Do(func() { close(answer) }) })
 
 	a, b := net.Pipe()
 	opener := mux.Open(t.Context(), a, mux.Options{})
@@ -101,7 +106,7 @@ func TestAStaleDeadlinesTimerEndsNothing(t *testing.T) {
 
 	// THE FIRST SETTING'S TIMER, as if it fired just as it was stopped.
 	c.expire(first)
-	close(answer)
+	answer <- struct{}{}
 
 	got := make([]byte, 3)
 	if _, err := io.ReadFull(c, got); err != nil || string(got) != "ok\n" {
@@ -151,7 +156,7 @@ func TestADeadlineMovedBeforeItPassesEndsNothing(t *testing.T) {
 			answer := make(chan struct{})
 			c := silentStream(t, answer)
 
-			if err := c.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			if err := c.SetDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
 
@@ -159,13 +164,47 @@ func TestADeadlineMovedBeforeItPassesEndsNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			time.Sleep(300 * time.Millisecond)
-			close(answer)
+			// PAST THE FIRST DEADLINE, which a stream it still ended would show.
+			time.Sleep(time.Second)
+			answer <- struct{}{}
 
 			got := make([]byte, 3)
 			if _, err := io.ReadFull(c, got); err != nil || string(got) != "ok\n" {
 				t.Errorf("the answer after a deadline %s: %q %v", name, got, err)
 			}
 		})
+	}
+}
+
+// A STREAM CLOSED TAKES NO DEADLINE, and a timer firing as it closed ends nothing more.
+func TestAClosedStreamTakesNoDeadline(t *testing.T) {
+	t.Parallel()
+
+	c := silentStream(t, make(chan struct{}))
+
+	if err := c.SetDeadline(time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	c.mu.Lock()
+	armed := c.armed
+	c.mu.Unlock()
+
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	c.expire(armed)
+
+	c.mu.Lock()
+	expired := c.expired
+	c.mu.Unlock()
+
+	if expired {
+		t.Error("a timer firing as its stream closed marked it expired")
+	}
+
+	if err := c.SetDeadline(time.Now().Add(time.Hour)); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("a closed stream took a deadline: %v", err)
 	}
 }
