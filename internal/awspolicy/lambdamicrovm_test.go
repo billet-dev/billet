@@ -100,8 +100,14 @@ func TestALambdaMicroVMGrantAccountWideAsksTheOwnerTagsPresence(t *testing.T) {
 		t.Errorf("the tagging asks %v, want the request's owner tag present and the image's absent", tag.Condition)
 	}
 
-	if keys := nullKeys(t, stmt(t, p, "BilletMicroVMImageTagOwn")); len(keys) != 2 {
-		t.Errorf("the retagging asks %v, want the request's and the image's owner tags present", keys)
+	own := stmt(t, p, "BilletMicroVMImageTagOwn")
+	ownNull, ok := own.Condition["Null"].(map[string]any)
+	only, onlyOK := own.Condition["ForAllValues:StringEquals"].(map[string]any)
+
+	if !ok || !onlyOK || len(own.Condition) != 2 || len(ownNull) != 2 || ownNull["aws:RequestTag/sh.billet.owner"] != "false" ||
+		ownNull["aws:ResourceTag/sh.billet.owner"] != "false" || len(only) != 1 {
+		t.Errorf("the retagging asks %v, want the request's and the image's owner tags present and the owner "+
+			"key alone", own.Condition)
 	}
 
 	if r := stmt(t, p, "BilletMicroVMArtifacts").Resource; len(r) != 1 ||
@@ -220,5 +226,26 @@ func TestALambdaMicroVMGrantRefusesWhatItCannotScope(t *testing.T) {
 				t.Errorf("Build: %v, want a refusal naming %q", err, tc.claim)
 			}
 		})
+	}
+}
+
+// A CONDITION NAMED TWICE IS REFUSED, never one of the two narrowed away; operators' keys are
+// otherwise put together.
+func TestMergingConditionsRefusesAKeyNamedTwice(t *testing.T) {
+	t.Parallel()
+
+	got, err := mergeConditions(map[string]any{"Null": map[string]any{"a": "false"}},
+		map[string]any{"Null": map[string]any{"b": "true"}, "StringEquals": map[string]any{"c": "d"}})
+	if null, ok := got["Null"].(map[string]any); err != nil || !ok || len(null) != 2 || len(got) != 2 {
+		t.Errorf("mergeConditions: %v %v, want both Null keys and the StringEquals", got, err)
+	}
+
+	if _, err := mergeConditions(map[string]any{"Null": map[string]any{"a": "false"}},
+		map[string]any{"Null": map[string]any{"a": "true"}}); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("mergeConditions of a key named twice: %v, want it refused", err)
+	}
+
+	if _, err := mergeConditions(map[string]any{"Null": "x"}, nil); err == nil {
+		t.Error("mergeConditions of an operator holding no keys was not refused")
 	}
 }

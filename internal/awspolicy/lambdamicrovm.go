@@ -163,8 +163,15 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 	// tags it: an image carrying another deployment's tag is never retagged as this one's and then
 	// deleted. An image carrying no owner tag at all, which billet never makes, may be (IAM offers
 	// no condition that says a tag is the create's own, read 2026-12-12).
-	untagged := mergeConditions(asked(), map[string]any{"Null": map[string]any{ownerKey: "true"}})
-	own := mergeConditions(asked(), ownerTagCondition(ownerKey, owner))
+	untagged, err := mergeConditions(asked(), map[string]any{"Null": map[string]any{ownerKey: "true"}})
+	if err != nil {
+		return nil, err
+	}
+
+	own, err := mergeConditions(asked(), ownerTagCondition(ownerKey, owner))
+	if err != nil {
+		return nil, err
+	}
 
 	deployment := owner
 	if deployment == "" {
@@ -231,17 +238,17 @@ func lambdaMicroVMBuildRoleStatement(partition, region string, r LambdaMicroVMBu
 	}, nil
 }
 
-// mergeConditions is a and b as one condition block, each operator's keys together.
-func mergeConditions(a, b map[string]any) map[string]any {
+// mergeConditions is a and b as one condition block, each operator's keys together. A key both
+// name under one operator is refused rather than one of them winning, since the one that lost
+// would be a condition narrowed away unseen.
+func mergeConditions(a, b map[string]any) (map[string]any, error) {
 	out := map[string]any{}
 
 	for _, c := range []map[string]any{a, b} {
 		for op, kv := range c {
 			inner, ok := kv.(map[string]any)
 			if !ok {
-				out[op] = kv
-
-				continue
+				return nil, fmt.Errorf("awspolicy: condition operator %s holds no keys", op)
 			}
 
 			merged, ok := out[op].(map[string]any)
@@ -251,10 +258,14 @@ func mergeConditions(a, b map[string]any) map[string]any {
 			}
 
 			for k, v := range inner {
+				if _, twice := merged[k]; twice {
+					return nil, fmt.Errorf("awspolicy: condition %s %s named twice", op, k)
+				}
+
 				merged[k] = v
 			}
 		}
 	}
 
-	return out
+	return out, nil
 }

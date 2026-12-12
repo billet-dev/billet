@@ -1329,9 +1329,19 @@ func ownArtifact(t *testing.T, br *buildRig) string {
 func TestAnImageOfTheNameBuiltFromAnotherArtifactIsNeverAdopted(t *testing.T) {
 	t.Parallel()
 
+	// THE SAME BYTES UNDER ANOTHER DEPLOYMENT'S KEY are another artifact too: the key compared is
+	// the whole one, its deployment's segment among it.
+	other := newBuildRig(t)
+	otherARN := other.images.plant(testBuilder, ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	other.images.artifactOf[otherARN] = strings.Replace(ownArtifact(t, other), "/deployment-1/", "/deployment-2/", 1)
+
+	if _, err := other.launchBuild(t); err == nil {
+		t.Error("a build whose name holds an image of its bytes under another deployment's key was launched")
+	}
+
 	br := newBuildRig(t)
 	arn := br.images.plant(testBuilder, ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
-	br.images.artifactOf[arn] = "s3://artifacts/billet-microvm-images/" + testBuilder + "/another.zip"
+	br.images.artifactOf[arn] = "s3://artifacts/" + artifactPrefix + "deployment-1/" + testBuilder + "/another.zip"
 
 	if _, err := br.launchBuild(t); err == nil {
 		t.Fatal("a build whose name holds an image of another artifact was launched")
