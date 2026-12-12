@@ -4,7 +4,8 @@
 # against a recovery directory of the test's own: a previous configuration naming no
 # server, or not read at all, is never validated as a ledger (validation asked
 # `billet.previous check` for a server the host never had, and failed with the
-# executable hidden); a previous configuration naming a server has its snapshot
+# executable hidden), nor is one naming a PostgreSQL server, whose ledger is no directory
+# (#1628); a previous configuration naming a SQLite server has its snapshot
 # validated as a server alone, by the spelling it uses for its directory. Every case
 # puts the server directory back as it was. The tasks between the two, which hide the
 # executable and fence the ledger, are the host's and are never run here.
@@ -58,6 +59,10 @@
         - name: config-not-read
           config: ""
           existed: false
+          validates: false
+        - name: server-postgres
+          config: "server:\n  identity_dir: /var/lib/billet/server\n  state:\n    backend: postgres\n    dsn_file: /etc/billet/dsn\nnode:\n  name: node-1\n"
+          existed: true
           validates: false
         - name: server
           config: "server:\n  state_dir: /var/lib/billet/server\ngithub:\n  organization: o\nnode:\n  name: node-1\n"
