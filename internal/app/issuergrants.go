@@ -42,25 +42,28 @@ type issuerGrants struct {
 	notify func(route string)
 
 	mu sync.Mutex
-	// observed is each route's names as GitHub last answered them; bindings each route's bindings of
-	// names to ids as last in effect, and gens their generation, which moves whenever they change;
-	// told the generation each route was last told to the edge at.
-	observed map[string]map[string]observation
+	// owners and repositories are GitHub's answers, one table for every route since which name is
+	// which account or repository is GitHub's fact and no route's: each name bound to one id and each
+	// id to one name, as GitHub binds them now (bindOwner, bindRepository).
+	owners       map[string]binding
+	repositories map[string]binding
+	// bindings is each route's bindings of names to ids as last in effect, and gens their generation,
+	// which moves whenever they change; told the generation each route was last told to the edge at.
 	bindings map[string]string
 	gens     map[string]uint64
 	told     map[string]uint64
 }
 
-// observation is GitHub's ids for one name, and when GitHub gave them.
-type observation struct {
+// binding is GitHub's ids for one name (an owner's, ownerID zero), and when GitHub gave them.
+type binding struct {
 	id, ownerID int64
 	at          time.Time
 }
 
 func newIssuerGrants(targets []server.Target, log *slog.Logger) *issuerGrants {
 	return &issuerGrants{targets: targets, log: log, now: time.Now, watchEvery: issuerGrantsWatch,
-		observed: map[string]map[string]observation{}, bindings: map[string]string{}, gens: map[string]uint64{},
-		told: map[string]uint64{}}
+		owners: map[string]binding{}, repositories: map[string]binding{}, bindings: map[string]string{},
+		gens: map[string]uint64{}, told: map[string]uint64{}}
 }
 
 // Of is route's grant as GitHub's answers fresh now resolve it, and its generation, which differs
@@ -74,19 +77,19 @@ func (g *issuerGrants) Of(route string, grant webauth.Scope) (webauth.Scope, uin
 
 // effectiveLocked is Of with g.mu held.
 func (g *issuerGrants) effectiveLocked(route string, grant webauth.Scope) (webauth.Scope, uint64) {
-	obs, now := g.observed[route], g.now()
-	fresh := func(key string) (observation, bool) {
-		o, ok := obs[key]
+	now := g.now()
+	fresh := func(table map[string]binding, name string) (binding, bool) {
+		b, ok := table[strings.ToLower(name)]
 
-		return o, ok && now.Sub(o.at) <= issuerGrantsFresh
+		return b, ok && now.Sub(b.at) <= issuerGrantsFresh
 	}
 
 	names := grant.Owners()
 	owners := make([]webauth.Owner, 0, len(names))
 	for _, o := range names {
 		owner := webauth.Owner{Name: o}
-		if seen, ok := fresh(ownerKey(o)); ok {
-			owner.ID = seen.id
+		if b, ok := fresh(g.owners, o); ok {
+			owner.ID = b.id
 		}
 		owners = append(owners, owner)
 	}
@@ -94,8 +97,8 @@ func (g *issuerGrants) effectiveLocked(route string, grant webauth.Scope) (webau
 	repos := make([]webauth.Repository, 0, len(full))
 	for _, r := range full {
 		repo := webauth.Repository{Name: r}
-		if seen, ok := fresh(repositoryKey(r)); ok {
-			repo.ID, repo.OwnerID = seen.id, seen.ownerID
+		if b, ok := fresh(g.repositories, r); ok {
+			repo.ID, repo.OwnerID = b.id, b.ownerID
 		}
 		repos = append(repos, repo)
 	}
@@ -135,48 +138,63 @@ func sortedIDs(m map[int64]string) []int64 {
 	return out
 }
 
-func ownerKey(name string) string      { return "o:" + strings.ToLower(name) }
-func repositoryKey(name string) string { return "r:" + strings.ToLower(name) }
+// loginOf is a repository's full name's owner, lower-cased.
+func loginOf(repository string) string {
+	owner, _, _ := strings.Cut(strings.ToLower(repository), "/")
 
-// observe records GitHub's answer for one of route's names, as of now.
-func (g *issuerGrants) observe(route, key string, id, ownerID int64) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	if g.observed[route] == nil {
-		g.observed[route] = map[string]observation{}
-	}
-	g.observed[route][key] = observation{id: id, ownerID: ownerID, at: g.now()}
+	return owner
 }
 
-// observeRepository records GitHub's answer for repository, owner's, and, in the same critical section
-// so nothing reads one without the other, drops every answer of every route it contradicts: GitHub
-// gives each name one id and each id one name now, so an answer binding the repository's name, its
-// id, its owner's name or its owner's id otherwise is not GitHub's now.
-func (g *issuerGrants) observeRepository(route, repository, owner string, id, ownerID int64) {
+// bindOwner records GitHub's answer that the login owner is the account id, as of at. GITHUB GIVES
+// EACH LOGIN ONE ACCOUNT AND EACH ACCOUNT ONE LOGIN NOW, so every binding it contradicts goes, whatever
+// route asked for it: another account under that login, that account under another login, and any
+// repository bound to that login under another account or to that account under another login.
+// g.mu is held.
+func (g *issuerGrants) bindOwner(owner string, id int64, at time.Time) {
+	owner = strings.ToLower(owner)
+	for name, b := range g.owners {
+		if name != owner && b.id == id {
+			delete(g.owners, name)
+		}
+	}
+	for name, b := range g.repositories {
+		if (loginOf(name) == owner) != (b.ownerID == id) {
+			delete(g.repositories, name)
+		}
+	}
+	g.owners[owner] = binding{id: id, at: at}
+}
+
+// bindRepository records GitHub's answer that the repository named full is the repository id, its
+// owner's account ownerID, as of at. GITHUB GIVES EACH NAME ONE REPOSITORY AND EACH REPOSITORY ONE
+// NAME NOW, so another repository under that name and that repository under another name go; and the
+// answer says its owner's login is that account now, which bindOwner holds every route to. g.mu is
+// held.
+func (g *issuerGrants) bindRepository(full string, id, ownerID int64, at time.Time) {
+	full = strings.ToLower(full)
+	for name, b := range g.repositories {
+		if name != full && b.id == id {
+			delete(g.repositories, name)
+		}
+	}
+	g.bindOwner(loginOf(full), ownerID, at)
+	g.repositories[full] = binding{id: id, ownerID: ownerID, at: at}
+}
+
+// observeOwner and observeRepository record GitHub's answer for a name as of now, each in one critical
+// section, so nothing reads an answer without what it contradicts gone.
+func (g *issuerGrants) observeOwner(owner string, id int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if g.observed[route] == nil {
-		g.observed[route] = map[string]observation{}
-	}
-	g.observed[route][repositoryKey(repository)] = observation{id: id, ownerID: ownerID, at: g.now()}
+	g.bindOwner(owner, id, g.now())
+}
 
-	name, ownerName, under := repositoryKey(repository), ownerKey(owner), repositoryKey(owner+"/")
-	for _, obs := range g.observed {
-		for key, o := range obs {
-			isOwner := strings.HasPrefix(key, "o:")
-			switch {
-			case key == name && o.id != id, // the repository's name, another repository's now
-				!isOwner && key != name && o.id == id,                              // the repository's id under another name
-				key == ownerName && o.id != ownerID,                                // the owner's name, another account's now
-				isOwner && key != ownerName && o.id == ownerID,                     // the owner's id under another login
-				strings.HasPrefix(key, under) && o.ownerID != ownerID,              // its owner's name under another id
-				!isOwner && !strings.HasPrefix(key, under) && o.ownerID == ownerID: // its owner's id, another name
-				delete(obs, key)
-			}
-		}
-	}
+func (g *issuerGrants) observeRepository(full string, id, ownerID int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.bindRepository(full, id, ownerID, g.now())
 }
 
 // tell tells notify of each route whose grant in effect changed since it was last told.
@@ -253,7 +271,7 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 
 			continue
 		}
-		g.observe(route, ownerKey(o), id, 0)
+		g.observeOwner(o, id)
 	}
 
 	for _, r := range grant.Repositories() {
@@ -271,7 +289,7 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 
 			continue
 		}
-		g.observeRepository(route, r, owner, got.ID, got.OwnerID)
+		g.observeRepository(r, got.ID, got.OwnerID)
 	}
 
 	s, _ := g.Of(route, grant)
