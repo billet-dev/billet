@@ -27,7 +27,7 @@ type JobTrends struct {
 	Until  string `json:"until"`
 	// BucketMillis is each bucket's length; the first starts at Since.
 	BucketMillis int64 `json:"bucket_ms"`
-	// Partial says the window held more jobs than one read takes, so its oldest are left out.
+	// Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out.
 	Partial bool `json:"partial"`
 	// Total is the whole window, as one bucket starting at Since.
 	Total   TrendBucket   `json:"total"`
@@ -77,6 +77,16 @@ func (a *API) jobTrends(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		return
 	case err != nil:
 		a.writeRefusal(w, refuseStatsUnreadable)
+
+		return
+	}
+
+	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
+	// figures nor whether they are partial say anything of another's jobs.
+	if read, err = ownRead(r.Context(), g, read, a.jobs.ScopedFacts); err != nil {
+		if r.Context().Err() == nil {
+			a.writeRefusal(w, refuseStatsUnreadable)
+		}
 
 		return
 	}

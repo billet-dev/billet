@@ -92,3 +92,22 @@ SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT
          LIMIT CAST(@max_rows AS BIGINT)) w
  GROUP BY w.repo, w.tier, w.result, w.concluded, w.started
  ORDER BY w.repo, w.tier, w.result, w.concluded, w.started;
+
+-- name: CountScopedJobStates :many
+-- CountJobStates for one part of a person's scope, bounded by the same rows, as
+-- ListScopedJobFacts is for the statistics: one owner's every repository (@whole 0, @prefix
+-- 'owner/') or one repository (@whole 1), compared without case. Read only when the shared
+-- count was cut, so a person's counts, and whether they are partial, are their own jobs'.
+SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM (SELECT COALESCE(h.repo, '') AS repo, h.tier, h.result,
+               CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+               CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+          FROM job_history h
+         WHERE h.queued_at >= CAST(@since AS TEXT)
+           AND h.queued_at < CAST(@until AS TEXT)
+           AND substr(LOWER(COALESCE(h.repo, '')), 1, CAST(@prefix_len AS BIGINT)) = CAST(@prefix AS TEXT)
+           AND (CAST(@whole AS BIGINT) = 0 OR length(COALESCE(h.repo, '')) = CAST(@prefix_len AS BIGINT))
+         ORDER BY h.queued_at DESC, h.lease_id DESC
+         LIMIT CAST(@max_rows AS BIGINT)) w
+ GROUP BY w.repo, w.tier, w.result, w.concluded, w.started
+ ORDER BY w.repo, w.tier, w.result, w.concluded, w.started;

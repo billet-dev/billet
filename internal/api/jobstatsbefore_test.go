@@ -147,13 +147,17 @@ func TestTheWindowBeforeSaysWhyItDoesNotCompare(t *testing.T) {
 		jobs *fakeJobs
 		want string
 	}{
-		{"partial", &fakeJobs{partial: true, earliest: now.Add(-3 * week)}, api.BeforePartial},
-		{"this window partial", &fakeJobs{earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{
+		{"partial", &fakeJobs{partial: true, scopedPartial: true, earliest: now.Add(-3 * week)}, api.BeforePartial},
+		{"this window partial", &fakeJobs{scopedPartial: true, earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{
 			now.UTC(): {facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}, partial: true},
 		}}, api.BeforePartial},
-		{"the window before partial", &fakeJobs{earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{
+		{"the window before partial", &fakeJobs{scopedPartial: true, earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{
 			now.Add(-week).UTC(): {partial: true},
 		}}, api.BeforePartial},
+		// CUT BY OTHERS' JOBS ALONE: the caller's own were whole, so the windows compare.
+		{"the window before cut by others alone", &fakeJobs{earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{
+			now.Add(-week).UTC(): {partial: true},
+		}}, api.BeforeCompared},
 		{"the window before failed", &fakeJobs{earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{
 			now.Add(-week).UTC(): {err: errors.New("the ledger is gone")},
 		}}, api.BeforeUnreadable},

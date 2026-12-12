@@ -245,6 +245,16 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		return
 	}
 
+	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
+	// figures nor whether they are partial say anything of another's jobs.
+	if read, err = ownRead(r.Context(), g, read, a.jobs.ScopedFacts); err != nil {
+		if r.Context().Err() == nil {
+			a.writeRefusal(w, refuseLogSearchUnreadable)
+		}
+
+		return
+	}
+
 	jobs, ok := a.searchedJobs(r.Context(), g, q, read)
 	if !ok {
 		return

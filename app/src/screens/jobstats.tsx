@@ -138,7 +138,7 @@ export function compareWords(b: StatsBefore | null | undefined, window: string):
     case "partial":
       return {
         short: "not compared",
-        long: "This window or the one before held more jobs than one read takes, so one lost its oldest jobs and a change between them would be the bound's.",
+        long: "The jobs you may see in this window or the one before are more than one read takes, so one lost its oldest and a change between them would be the bound's.",
       };
     case "unrecorded":
       return {
@@ -243,7 +243,7 @@ function StatsView({ stats, asked, again }: { stats: JobStats; asked: Asked; aga
         {stats.partial ? (
           <>
             <Text style={styles.notCompared}>partial</Text>
-            <Hint about="a partial window">The window held more jobs than one read takes, so its oldest are left out of every figure.</Hint>
+            <Hint about="a partial window">The jobs you may see in this window are more than one read takes, so their oldest are left out of every figure.</Hint>
           </>
         ) : null}
       </View>

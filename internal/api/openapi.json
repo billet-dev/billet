@@ -1343,7 +1343,7 @@
             "type": "integer"
           },
           "partial": {
-            "description": "Partial says the window held more jobs than one read takes, so its oldest are left out.",
+            "description": "Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out.",
             "type": "boolean"
           },
           "repositories": {
@@ -1387,7 +1387,7 @@
             "type": "integer"
           },
           "partial": {
-            "description": "Partial says the window held more jobs than one read takes, every repository's together, so its oldest may not be counted: every count is then at most the true one.",
+            "description": "Partial says the jobs the caller may see in the window are more than one read takes, so their oldest may not be counted: every count is then at most the true one.",
             "type": "boolean"
           },
           "since": {
@@ -1449,7 +1449,7 @@
             ]
           },
           "partial": {
-            "description": "Partial says the window held more jobs than one read takes, so its oldest are left out.",
+            "description": "Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out.",
             "type": "boolean"
           },
           "repositories": {
@@ -1706,7 +1706,7 @@
             ]
           },
           "partial": {
-            "description": "Partial says the window held more jobs than one read takes, so its oldest are left out of every figure.",
+            "description": "Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out of every figure.",
             "type": "boolean"
           },
           "since": {
@@ -1940,7 +1940,7 @@
             ]
           },
           "partial": {
-            "description": "Partial says the window held more jobs than one read takes, so its oldest are left out.",
+            "description": "Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out.",
             "type": "boolean"
           },
           "since": {

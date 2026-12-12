@@ -85,6 +85,81 @@ func (q *Queries) CountJobStates(ctx context.Context, arg CountJobStatesParams) 
 	return items, nil
 }
 
+const countScopedJobStates = `-- name: CountScopedJobStates :many
+SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM (SELECT COALESCE(h.repo, '') AS repo, h.tier, h.result,
+               CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+               CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+          FROM job_history h
+         WHERE h.queued_at >= CAST($1 AS TEXT)
+           AND h.queued_at < CAST($2 AS TEXT)
+           AND substr(LOWER(COALESCE(h.repo, '')), 1, CAST($3 AS BIGINT)) = CAST($4 AS TEXT)
+           AND (CAST($5 AS BIGINT) = 0 OR length(COALESCE(h.repo, '')) = CAST($3 AS BIGINT))
+         ORDER BY h.queued_at DESC, h.lease_id DESC
+         LIMIT CAST($6 AS BIGINT)) w
+ GROUP BY w.repo, w.tier, w.result, w.concluded, w.started
+ ORDER BY w.repo, w.tier, w.result, w.concluded, w.started
+`
+
+type CountScopedJobStatesParams struct {
+	Since     string
+	Until     string
+	PrefixLen int64
+	Prefix    string
+	Whole     int64
+	MaxRows   int64
+}
+
+type CountScopedJobStatesRow struct {
+	Repo      string
+	Tier      string
+	Result    string
+	Concluded int64
+	Started   int64
+	Jobs      int64
+}
+
+// CountJobStates for one part of a person's scope, bounded by the same rows, as
+// ListScopedJobFacts is for the statistics: one owner's every repository (@whole 0, @prefix
+// 'owner/') or one repository (@whole 1), compared without case. Read only when the shared
+// count was cut, so a person's counts, and whether they are partial, are their own jobs'.
+func (q *Queries) CountScopedJobStates(ctx context.Context, arg CountScopedJobStatesParams) ([]CountScopedJobStatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, countScopedJobStates,
+		arg.Since,
+		arg.Until,
+		arg.PrefixLen,
+		arg.Prefix,
+		arg.Whole,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountScopedJobStatesRow
+	for rows.Next() {
+		var i CountScopedJobStatesRow
+		if err := rows.Scan(
+			&i.Repo,
+			&i.Tier,
+			&i.Result,
+			&i.Concluded,
+			&i.Started,
+			&i.Jobs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listJobSummaries = `-- name: ListJobSummaries :many
 
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,

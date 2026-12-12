@@ -126,7 +126,7 @@ export function EnergyView({ energy }: { energy: JobEnergy }) {
   return (
     <View style={styles.body}>
       <Text style={styles.cover}>
-        {`${stretchWords(energy.since, new Date(energy.until).getTime() - new Date(energy.since).getTime(), energy.window)} · ${grouped(total.jobs)} jobs${energy.partial ? " · the window held more jobs than one read takes, so its oldest are left out" : ""}`}
+        {`${stretchWords(energy.since, new Date(energy.until).getTime() - new Date(energy.since).getTime(), energy.window)} · ${grouped(total.jobs)} jobs${energy.partial ? " · the jobs you may see in it are more than one read takes, so their oldest are left out" : ""}`}
       </Text>
 
       <View style={styles.tiles}>

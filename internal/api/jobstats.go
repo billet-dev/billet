@@ -59,7 +59,7 @@ type JobStats struct {
 	Window string `json:"window"`
 	Since  string `json:"since"`
 	Until  string `json:"until"`
-	// Partial says the window held more jobs than one read takes, so its oldest are left
+	// Partial says the jobs you may see in the window are more than one read takes, so their oldest are left
 	// out of every figure.
 	Partial bool        `json:"partial"`
 	Tiers   []TierStats `json:"tiers"`
@@ -78,7 +78,7 @@ const (
 	// BeforeCompared: both windows are whole, and the ledger was recording jobs before the
 	// window before began; Tiers holds its figures.
 	BeforeCompared = "compared"
-	// BeforePartial: this window or the one before held more jobs than one read takes, so one
+	// BeforePartial: the jobs the caller may see in this window or the one before are more than one read takes, so one
 	// lost its oldest and a change between them would be the bound's.
 	BeforePartial = "partial"
 	// BeforeUnrecorded: the ledger records no job that started before the window before
@@ -300,6 +300,16 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		return
 	}
 
+	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
+	// figures nor whether they are partial say anything of another's jobs.
+	if read, err = ownRead(r.Context(), g, read, a.jobs.ScopedFacts); err != nil {
+		if r.Context().Err() == nil {
+			a.writeRefusal(w, refuseStatsUnreadable)
+		}
+
+		return
+	}
+
 	// NO WAIT WHERE IT CANNOT COMPARE: a partial window is said partial whatever the one before.
 	var got *beforeAnswer
 	if q.compare && !read.partial {
@@ -316,6 +326,21 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 			return
 		}
 		grace.Stop()
+	}
+	// THE WINDOW BEFORE THE SAME: one cut by every repository's jobs is read again as the
+	// caller's own, into this request's copy alone.
+	if got != nil && got.err == nil && got.read.partial {
+		scope := g.Scope()
+		facts, partial, err := a.jobs.ScopedFacts(r.Context(), got.read.since, got.read.until, scope.Owners(),
+			scope.Repositories())
+		switch {
+		case r.Context().Err() != nil:
+			return
+		case err != nil:
+			got.err = err
+		default:
+			got.read.value.facts, got.read.partial = facts, partial
+		}
 	}
 
 	// A FEW AT ONCE: each request walks the whole shared read, and a person may send all thirty

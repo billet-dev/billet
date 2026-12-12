@@ -275,7 +275,7 @@ func TestStatisticsThatCouldNotBeReadAreAskedAgain(t *testing.T) {
 func TestStatisticsNarrowToWhatWasAskedFor(t *testing.T) {
 	t.Parallel()
 
-	jobs := &fakeJobs{partial: true, facts: []alloc.JobFact{fact(1, "acme/api", "small", 0, time.Minute),
+	jobs := &fakeJobs{partial: true, scopedPartial: true, facts: []alloc.JobFact{fact(1, "acme/api", "small", 0, time.Minute),
 		fact(2, "acme/api", "large", 0, time.Minute), fact(3, "acme/web", "small", 0, time.Minute)}}
 	a, _ := statsAPI(t, jobs)
 	code, body := get(t, a, grantFor(t, "acme/api", "acme/web"), "/api/v1/jobs/stats",
