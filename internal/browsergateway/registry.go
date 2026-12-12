@@ -1,0 +1,260 @@
+// Package browsergateway is the deployment's gateway for managed browser sessions (ADR-057,
+// #1031): the one place a Lambda MicroVM's session reaches out through. Each connection opens with
+// a preamble naming a session by its proxy credential (microvmegress), which the gateway knows
+// only once the session's node registered it; what follows is a browser's proxy traffic, an HTTP
+// CONNECT or a plain request in absolute form, each judged alone: its name held to the session's
+// list of allowed hosts before anything is resolved, resolved by the gateway itself, and admitted
+// only to a public address that is none of the deployment's own nor any it denies, dialled as the
+// address judged and never resolved again. A listed session's tunnel is admitted only once its
+// TLS server name is the name it was opened for (#1641). The gateway answers a refusal 403, never
+// 407, so nothing ever asks the browser for a credential; and forgetting a session closes every
+// connection it opened. A leaf: the standard library and microvmegress.
+package browsergateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/billet-dev/billet/internal/microvmegress"
+)
+
+// Rule is what a session may reach: Hosts, the exact names its list allows (lower case, never a
+// wildcard or an address), or every public host when Hosts is nil.
+type Rule struct {
+	Hosts []string
+}
+
+// listed is whether the rule holds the session to a list.
+func (r Rule) listed() bool { return r.Hosts != nil }
+
+// allows is whether the rule admits name, a host name as a request named it.
+func (r Rule) allows(name string) bool {
+	return !r.listed() || slices.Contains(r.Hosts, name)
+}
+
+// ErrRule is a rule the gateway will not register: a list naming nothing, or a name that is not
+// one exact lower-case host name.
+var ErrRule = errors.New("browsergateway: not a session's rule")
+
+// maxConnsPerSession bounds the connections one session holds open at once.
+const maxConnsPerSession = 256
+
+// Digest is a session's proxy credential's SHA-256 (microvmegress.Credential.Digest): what the
+// gateway knows a session by, holding no credential of any session's.
+type Digest [sha256.Size]byte
+
+// Registry is the sessions the gateway knows, by their credentials' digests, each held by the
+// registrant (a node, by its name) that registered it, and each one's open connections, which
+// forgetting it closes.
+type Registry struct {
+	mu       sync.Mutex
+	sessions map[Digest]*session
+}
+
+type session struct {
+	registrant string
+	rule       Rule
+	// conns is each open connection's own cancel, which ends what it reaches out with too.
+	conns map[net.Conn]context.CancelFunc
+}
+
+// NewRegistry is a registry knowing no session.
+func NewRegistry() *Registry {
+	return &Registry{sessions: map[Digest]*session{}}
+}
+
+// ErrRegistrant is a registration another registrant holds, or one with no registrant: a node
+// registers, replaces and forgets only its own sessions.
+var ErrRegistrant = errors.New("browsergateway: a session another registrant holds")
+
+// Register makes the session d names known as registrant's, with rule. Registering it again with
+// another rule replaces it and ends every connection the session holds, so none carries on under
+// the rule it no longer has; with the same rule it changes nothing.
+func (r *Registry) Register(registrant string, d Digest, rule Rule) error {
+	if registrant == "" {
+		return fmt.Errorf("%w: no registrant", ErrRegistrant)
+	}
+
+	if err := checkRule(rule); err != nil {
+		return err
+	}
+
+	rule.Hosts = slices.Clone(rule.Hosts)
+
+	ends, err := r.register(registrant, d, rule)
+
+	// ENDED OUTSIDE THE LOCK, which each connection's release takes.
+	for _, cancel := range ends {
+		cancel()
+	}
+
+	return err
+}
+
+// register is Register under the lock, answering the cancels of the connections a changed rule
+// ends.
+func (r *Registry) register(registrant string, d Digest, rule Rule) ([]context.CancelFunc, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	s, ok := r.sessions[d]
+
+	switch {
+	case !ok:
+		r.sessions[d] = &session{registrant: registrant, rule: rule, conns: map[net.Conn]context.CancelFunc{}}
+
+		return nil, nil
+	case s.registrant != registrant:
+		return nil, ErrRegistrant
+	case slices.Equal(s.rule.Hosts, rule.Hosts) && (s.rule.Hosts == nil) == (rule.Hosts == nil):
+		return nil, nil
+	}
+
+	s.rule = rule
+
+	ends := make([]context.CancelFunc, 0, len(s.conns))
+	for _, cancel := range s.conns {
+		ends = append(ends, cancel)
+	}
+
+	return ends, nil
+}
+
+// Registered is every session registrant holds, in its digests' order: what a node reads back
+// after its own restart, to forget what it no longer runs (a gateway's restart leaves it empty, and
+// the node registers again what it runs).
+func (r *Registry) Registered(registrant string) []Digest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var out []Digest
+
+	for d, s := range r.sessions {
+		if s.registrant == registrant {
+			out = append(out, d)
+		}
+	}
+
+	slices.SortFunc(out, func(a, b Digest) int { return bytes.Compare(a[:], b[:]) })
+
+	return out
+}
+
+// Forget makes registrant's session d names unknown and ends every connection it holds, and what
+// each reaches out with: whatever it had open ends now, a lookup or a dial under way included, and
+// nothing it opens after is admitted. A session another registrant holds is left as it is.
+func (r *Registry) Forget(registrant string, d Digest) {
+	// THE CONNECTIONS TAKEN UNDER THE LOCK, closed outside it: each one's own release takes the lock
+	// as it ends.
+	r.mu.Lock()
+
+	if s := r.sessions[d]; s == nil || s.registrant != registrant {
+		r.mu.Unlock()
+
+		return
+	}
+
+	// EACH ENDED BY ITS OWN CANCEL, which closes the connection and what it reaches out with
+	// (handle's): one mechanism, at once, none waiting on another's close.
+	var ends []context.CancelFunc
+
+	if s := r.sessions[d]; s != nil {
+		for _, cancel := range s.conns {
+			ends = append(ends, cancel)
+		}
+	}
+
+	delete(r.sessions, d)
+	r.mu.Unlock()
+
+	for _, cancel := range ends {
+		cancel()
+	}
+}
+
+// claim admits conn as a connection of the session cred names, ended by cancel when the session is
+// forgotten, answering its rule and a release to call when conn ends; an unknown session, or one at
+// its bound, is refused.
+func (r *Registry) claim(cred microvmegress.Credential, conn net.Conn, cancel context.CancelFunc) (Rule, func(), error) {
+	sum, err := cred.Digest()
+	if err != nil {
+		return Rule{}, nil, err
+	}
+
+	key := Digest(sum)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	s, ok := r.sessions[key]
+
+	switch {
+	case !ok:
+		return Rule{}, nil, errUnknownSession
+	case len(s.conns) >= maxConnsPerSession:
+		return Rule{}, nil, errTooManyConns
+	}
+
+	s.conns[conn] = cancel
+
+	return s.rule, func() {
+		r.mu.Lock()
+		delete(s.conns, conn)
+		r.mu.Unlock()
+	}, nil
+}
+
+var (
+	errUnknownSession = errors.New("browsergateway: no session the gateway knows")
+	errTooManyConns   = errors.New("browsergateway: the session holds as many connections as it may")
+)
+
+// checkRule refuses a rule that is not one: a list naming nothing (nil is every public host, never
+// an empty list), or a name that is not one exact, lower-case host name.
+func checkRule(r Rule) error {
+	if r.Hosts == nil {
+		return nil
+	}
+
+	if len(r.Hosts) == 0 {
+		return fmt.Errorf("%w: a list naming no host", ErrRule)
+	}
+
+	for _, h := range r.Hosts {
+		if !hostName(h) {
+			return fmt.Errorf("%w: a name that is not one exact host name", ErrRule)
+		}
+	}
+
+	return nil
+}
+
+// hostName is whether h is a lower-case DNS name of letters, digits and hyphens, dot-separated,
+// with no trailing dot: what a list of allowed hosts holds (application's grammar narrows it
+// further; this is the gateway's own floor).
+func hostName(h string) bool {
+	if h == "" || len(h) > 253 || strings.HasSuffix(h, ".") {
+		return false
+	}
+
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+
+		for _, c := range label {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+
+	return true
+}
