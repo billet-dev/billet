@@ -26,7 +26,11 @@ type WorkflowRun struct {
 	HeadBranch     string
 	HeadRepository string
 	Repository     string
-	PullRequests   []RunPullRequest
+	// RepositoryID and OwnerID are GitHub's ids for the run's repository and its
+	// owner, which a job's history is bound to (#519).
+	RepositoryID int64
+	OwnerID      int64
+	PullRequests []RunPullRequest
 	// Path is the run's top-level workflow, `.github/workflows/x.yml`.
 	Path    string
 	HeadSHA string

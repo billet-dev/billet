@@ -39,7 +39,7 @@ func runEvidenceServer(t *testing.T, run, repository string) (*runnerGroupPolicy
 }
 
 const pullRequestRun = `{"id":31,"event":"pull_request","head_branch":"feature",
-	"head_repository":{"full_name":"acme/api"},"repository":{"full_name":"acme/api"},
+	"head_repository":{"full_name":"acme/api"},"repository":{"full_name":"acme/api","id":1428,"owner":{"id":3456}},
 	"pull_requests":[{"number":7,"base":{"ref":"main"}}],
 	"path":".github/workflows/ci.yml","head_sha":"abc123",
 	"referenced_workflows":[{"path":"acme/api/.github/workflows/build.yml@refs/heads/main","sha":"def456"}]}`
@@ -57,6 +57,7 @@ func TestAWorkflowRunIsReadAsGitHubRecordsIt(t *testing.T) {
 	}
 	if run.ID != 31 || run.Event != "pull_request" || run.HeadBranch != "feature" ||
 		run.HeadRepository != "acme/api" || run.Repository != "acme/api" ||
+		run.RepositoryID != 1428 || run.OwnerID != 3456 ||
 		len(run.PullRequests) != 1 || run.PullRequests[0] != (RunPullRequest{Number: 7, Base: "main"}) ||
 		run.Path != ".github/workflows/ci.yml" || run.HeadSHA != "abc123" ||
 		len(run.ReferencedWorkflows) != 1 || run.ReferencedWorkflows[0] != (ReferencedWorkflow{
@@ -83,6 +84,12 @@ func TestAnIncompleteWorkflowRunIsRefused(t *testing.T) {
 		"a reusable workflow with no commit": strings.Replace(pullRequestRun, `,"sha":"def456"`, "", 1),
 		"a pull request with no base": strings.Replace(pullRequestRun,
 			`,"base":{"ref":"main"}`, "", 1),
+		// GITHUB'S IDS ARE REQUIRED (#519): a run's repository is proved by them, never by its name.
+		"no repository id":    strings.Replace(pullRequestRun, `"id":1428,`, "", 1),
+		"a repository id 0":   strings.Replace(pullRequestRun, `"id":1428,`, `"id":0,`, 1),
+		"no owner":            strings.Replace(pullRequestRun, `,"owner":{"id":3456}`, "", 1),
+		"no owner id":         strings.Replace(pullRequestRun, `"owner":{"id":3456}`, `"owner":{}`, 1),
+		"a negative owner id": strings.Replace(pullRequestRun, `"owner":{"id":3456}`, `"owner":{"id":-1}`, 1),
 	} {
 		c, _ := runEvidenceServer(t, body, `{}`)
 		if run, err := c.WorkflowRun(t.Context(), "acme", "api", 31); err == nil {

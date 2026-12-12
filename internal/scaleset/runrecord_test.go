@@ -66,6 +66,14 @@ func TestARunRecordReadGitHubWillRefuseAgainIsSettled(t *testing.T) {
 			case !errors.Is(err, tc.err):
 				t.Errorf("%s, reading %s: %v no longer carries GitHub's answer", tc.name, read, err)
 			}
+			// A RATE LIMIT IS THE INSTALLATION'S (#519), which a background reader pauses whole; nothing
+			// else is.
+			var answer *billetgithub.APIError
+			limited := errors.As(tc.err, &answer) && answer.RateLimited
+			if errors.Is(err, server.ErrRunRecordThrottled) != limited {
+				t.Errorf("%s, reading %s: throttled %v; want %v", tc.name, read,
+					errors.Is(err, server.ErrRunRecordThrottled), limited)
+			}
 		}
 	}
 

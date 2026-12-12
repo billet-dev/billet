@@ -29,6 +29,7 @@ func (c *Client) WorkflowRun(
 	out := server.WorkflowRun{
 		ID: run.ID, Event: run.Event, HeadBranch: run.HeadBranch,
 		HeadRepository: run.HeadRepository, Repository: run.Repository,
+		RepositoryID: run.RepositoryID, OwnerID: run.OwnerID,
 		Path: run.Path, HeadSHA: run.HeadSHA,
 	}
 	for _, pr := range run.PullRequests {
@@ -71,6 +72,10 @@ func runRecordError(err error) error {
 		answer.Status == http.StatusPermanentRedirect)
 	if refused || errors.Is(err, billetgithub.ErrRunEvidenceUnavailable) {
 		return fmt.Errorf("scaleset: %w: %w", server.ErrRunRecordRefused, err)
+	}
+	// A RATE LIMIT IS THE INSTALLATION'S, which a background reader pauses whole.
+	if ok && answer.RateLimited {
+		return fmt.Errorf("scaleset: %w: %w", server.ErrRunRecordThrottled, err)
 	}
 
 	return fmt.Errorf("scaleset: %w", err)

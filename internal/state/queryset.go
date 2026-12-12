@@ -213,6 +213,8 @@ type ReadOps interface {
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
 	ListJobSummaries(ctx context.Context,
 		arg ledgerdb.ListJobSummariesParams) ([]ledgerdb.ListJobSummariesRow, error)
+	ListJobsAwaitingRepositoryProof(ctx context.Context,
+		arg ledgerdb.ListJobsAwaitingRepositoryProofParams) ([]ledgerdb.ListJobsAwaitingRepositoryProofRow, error)
 	ListRunJobSummaries(ctx context.Context,
 		arg ledgerdb.ListRunJobSummariesParams) ([]ledgerdb.ListRunJobSummariesRow, error)
 	CountJobStates(ctx context.Context, arg ledgerdb.CountJobStatesParams) ([]ledgerdb.CountJobStatesRow, error)
@@ -622,6 +624,7 @@ type WriteOps interface {
 	RecordJobAssignment(ctx context.Context, arg ledgerdb.RecordJobAssignmentParams) error
 	RecordJobResult(ctx context.Context, arg ledgerdb.RecordJobResultParams) error
 	RecordJobIdentity(ctx context.Context, arg ledgerdb.RecordJobIdentityParams) error
+	RecordRepositoryProof(ctx context.Context, arg ledgerdb.RecordRepositoryProofParams) (int64, error)
 	DecideStranded(ctx context.Context, arg ledgerdb.DecideStrandedParams) (int64, error)
 	DecideJobStranded(ctx context.Context, arg ledgerdb.DecideJobStrandedParams) (int64, error)
 	AskStrandedForTier(ctx context.Context, arg ledgerdb.AskStrandedForTierParams) error

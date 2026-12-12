@@ -37,8 +37,14 @@ type WorkflowRun struct {
 	// HeadRepository is the full name of the repository the head commit lives
 	// in, which differs from the run's repository for a fork's pull request.
 	HeadRepository string
-	// Repository is the full name of the repository the run belongs to.
-	Repository string
+	// Repository is the full name of the repository the run belongs to, and
+	// RepositoryID and OwnerID GitHub's ids for it and its owner, which never
+	// change and are never given to another (#519): measured on 2026-12-12 on
+	// the test organization, the run's record carries both, and a job's carries
+	// neither.
+	Repository   string
+	RepositoryID int64
+	OwnerID      int64
 	// PullRequests are the same-repository pull requests GitHub associated
 	// with the run, each with its base branch. GitHub leaves this empty for a
 	// fork's pull request.
@@ -92,6 +98,10 @@ func (c *runnerGroupPolicyClient) WorkflowRun(
 		} `json:"head_repository"`
 		Repository *struct {
 			FullName *string `json:"full_name"`
+			ID       *int64  `json:"id"`
+			Owner    *struct {
+				ID *int64 `json:"id"`
+			} `json:"owner"`
 		} `json:"repository"`
 		PullRequests *[]struct {
 			Number *int64 `json:"number"`
@@ -113,7 +123,9 @@ func (c *runnerGroupPolicyClient) WorkflowRun(
 
 	if body.ID == nil || body.Event == nil || body.HeadBranch == nil ||
 		body.HeadRepository == nil || body.HeadRepository.FullName == nil ||
-		body.Repository == nil || body.Repository.FullName == nil || body.PullRequests == nil ||
+		body.Repository == nil || body.Repository.FullName == nil || body.Repository.ID == nil ||
+		*body.Repository.ID <= 0 || body.Repository.Owner == nil || body.Repository.Owner.ID == nil ||
+		*body.Repository.Owner.ID <= 0 || body.PullRequests == nil ||
 		body.Path == nil || body.HeadSHA == nil {
 		return WorkflowRun{}, errors.New("github: the workflow run response was incomplete")
 	}
@@ -125,6 +137,7 @@ func (c *runnerGroupPolicyClient) WorkflowRun(
 	run := WorkflowRun{
 		ID: *body.ID, Event: *body.Event, HeadBranch: *body.HeadBranch,
 		HeadRepository: *body.HeadRepository.FullName, Repository: *body.Repository.FullName,
+		RepositoryID: *body.Repository.ID, OwnerID: *body.Repository.Owner.ID,
 		Path: *body.Path, HeadSHA: *body.HeadSHA,
 	}
 	for _, called := range body.ReferencedWorkflows {
