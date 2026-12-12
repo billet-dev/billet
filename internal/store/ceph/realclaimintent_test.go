@@ -183,15 +183,25 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 					killedUnlanded++
 				}
 
-				// FINISHED BY THE PURGE PASSES AFTER IT, as a node runs them: at most three. The pool is a
-				// throwaway cluster's, whose trash holds nothing of anyone else's while the lock is held.
-				for pass := range 3 {
+				// FINISHED BY THE PURGE PASSES AFTER IT, as a node runs them, 15 s apart, at most eight: a
+				// killed rbd leaves its exclusive lock and its watch to its dead client until the OSDs time
+				// the watch out (about 30 s, measured 2026-12-12), and billet breaks no lock by
+				// blocklisting, so a pass until then answers its bound. The pool is a throwaway cluster's,
+				// whose trash holds nothing of anyone else's while the lock is held.
+				started := time.Now()
+
+				for pass := range 8 {
 					if done(t, bin, c, id, claim) {
 						break
 					}
 
+					if pass > 0 {
+						time.Sleep(15 * time.Second)
+					}
+
 					n, err := c.PurgeTrash(t.Context())
-					t.Logf("purge pass %d: %d purged, %v", pass+1, n, err)
+					t.Logf("purge pass %d at %s: %d purged, %v", pass+1, time.Since(started).Round(time.Second), n,
+						err)
 				}
 
 				if !done(t, bin, c, id, claim) {
