@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -41,6 +42,9 @@ const maxStartWord = 128
 // the engine, holds a connection to the digest); an engine started without it serves nothing, so
 // one started at /ready, before anything was proved, cannot.
 var startWord = regexp.MustCompile(`^(session [0-9a-f]{64}|validate)\n$`)
+
+// microvmValidateWord is the start word of /validate's one start of Chrome.
+const microvmValidateWord = "validate\n"
 
 // microvmServe is a MicroVM's engine's start as the agent names it.
 type microvmServe struct {
@@ -84,8 +88,15 @@ func serveMicroVM(ctx context.Context, env cli.Env, o microvmServe) error {
 		return err
 	}
 
-	if err := readStartWord(fdStart); err != nil {
+	validating, err := readStartWord(fdStart)
+	if err != nil {
 		return err
+	}
+
+	// A VALIDATION'S CHROME COMES UP ON PAGES NOT YET FETCHED, so it is given longer.
+	var firstStart time.Duration
+	if validating {
+		firstStart = microvmPrefetchStart
 	}
 
 	ls, err := handedListeners([4]uintptr{fdControl, fdCDP, fdView, fdInput})
@@ -98,6 +109,7 @@ func serveMicroVM(ctx context.Context, env cli.Env, o microvmServe) error {
 
 	return guestbrowser.ServeOn(ctx, guestbrowser.NewEngine(guestbrowser.Config{
 		Chrome:       o.chrome,
+		FirstStart:   firstStart,
 		Xvfb:         o.xvfb,
 		User:         defaultBrowserUser,
 		State:        o.state,
@@ -151,13 +163,18 @@ func narrowMicroVM(env cli.Env, o microvmServe) error {
 // errNoStartWord is an engine the agent did not start for a session or a validation.
 var errNoStartWord = errors.New("billet guest browser serve: the agent's start word is not one it writes")
 
-// readStartWord reads the agent's start word from fd, a pipe, whole, to its end, and holds it to
-// the one form the agent writes. Its error never quotes what it read.
-func readStartWord(fd uintptr) error {
+// microvmPrefetchStart is the bound a validation's Chrome is given to come up (guestbrowser's
+// Config.FirstStart): its first start on a restore whose pages are not yet fetched took about 31 s.
+const microvmPrefetchStart = 3 * time.Minute
+
+// readStartWord reads the agent's start word from fd, a pipe, whole, to its end, holds it to the
+// one form the agent writes, and says whether it is a validation's. Its error never quotes what it
+// read.
+func readStartWord(fd uintptr) (bool, error) {
 	var st unix.Stat_t
 
 	if err := unix.Fstat(int(fd), &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFIFO {
-		return fmt.Errorf("%w: descriptor %d is no pipe", errNoStartWord, fd)
+		return false, fmt.Errorf("%w: descriptor %d is no pipe", errNoStartWord, fd)
 	}
 
 	f := os.NewFile(fd, "start")
@@ -165,14 +182,14 @@ func readStartWord(fd uintptr) error {
 
 	word, err := io.ReadAll(io.LimitReader(f, maxStartWord+1))
 	if err != nil {
-		return fmt.Errorf("%w: it could not be read: %w", errNoStartWord, err)
+		return false, fmt.Errorf("%w: it could not be read: %w", errNoStartWord, err)
 	}
 
 	if len(word) > maxStartWord || !startWord.Match(word) {
-		return errNoStartWord
+		return false, errNoStartWord
 	}
 
-	return nil
+	return string(word) == microvmValidateWord, nil
 }
 
 // handedListeners are the four listeners the agent handed the engine at fds (control, CDP, view,

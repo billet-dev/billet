@@ -44,6 +44,9 @@ type microvmLayout struct {
 	// MachineID is where the fork's own machine id is written, DmesgRestrict the kernel's
 	// setting that keeps the kernel's log from every account but root's.
 	MachineID, DmesgRestrict string
+	// Scratch are the directories every account may write, where a validation removes what the
+	// browser's account made.
+	Scratch []string
 	// Chrome and Xvfb are the programs the engine runs, which the session proves root's before it
 	// starts the engine (the engine, in its namespace, cannot), Marker the proof that Chrome's path
 	// was taken, and Fonts the font directories the engine and Chrome read, proved the same way.
@@ -155,18 +158,155 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 
 	copy(digest[:], raw)
 
+	if _, err := m.begin(ctx, s.MachineID, "session "+hex.EncodeToString(digest[:])+"\n"); err != nil {
+		return err
+	}
+
+	m.openBridge(digest)
+
+	return nil
+}
+
+// Validate is /validate's one start of Chrome, on a fork its agent proved, so that what a start
+// touches is fetched before a session's restore needs it (ADR-057): the session begun as a run's
+// is, the engine started for a validation (its first start given longer), one launch started
+// with the default identity, learning, and stopped unsaved; then the session stopped whole, its
+// subtree proved empty, and everything the browser's account made removed. No bridge is served
+// and no forwarder started: nothing reaches a validation, and it reaches nothing.
+func (m *microvmSession) Validate(ctx context.Context, v guestmicrovm.Validation) error {
+	m.mu.Lock()
+
+	if m.started || m.stopped {
+		m.mu.Unlock()
+
+		return errSessionUsed
+	}
+
+	m.started = true
+
+	browser, err := m.begin(ctx, v.MachineID, microvmValidateWord)
+	m.mu.Unlock()
+
+	if err == nil {
+		err = m.prefetch(ctx)
+	}
+
+	// ENDED WHOLE, AND ONLY THEN SCRUBBED: once its subtree is proved empty, nothing of the
+	// browser's account runs to make anything again.
+	stopErr := m.Stop(context.WithoutCancel(ctx))
+	if stopErr == nil && browser.UID != 0 {
+		stopErr = m.scrubBrowser(browser.UID)
+	}
+
+	return errors.Join(err, stopErr)
+}
+
+// prefetch starts one launch with the default identity, learning, and stops it unsaved.
+func (m *microvmSession) prefetch(ctx context.Context) error {
+	control := filepath.Join(m.layout.Sockets, string(microvmbridge.StreamControl))
+
+	dial := func() (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "unix", control) }
+
+	conn, err := dial()
+	if err != nil {
+		return fmt.Errorf("billet guest microvm: reach the engine to validate: %w", err)
+	}
+
+	started, err := guestbrowser.StartLearning(ctx, conn, guestbrowser.DefaultIdentity(), nil, 0)
+	_ = conn.Close()
+
+	if err != nil {
+		return fmt.Errorf("billet guest microvm: the validation's start of Chrome: %w", err)
+	}
+
+	conn, err = dial()
+	if err != nil {
+		return fmt.Errorf("billet guest microvm: reach the engine to stop the validation's Chrome: %w", err)
+	}
+
+	_, err = guestbrowser.Stop(ctx, conn, started.Launch, false, io.Discard)
+	_ = conn.Close()
+
+	if err != nil {
+		return fmt.Errorf("billet guest microvm: stop the validation's Chrome: %w", err)
+	}
+
+	return nil
+}
+
+// scrubBrowser removes everything the browser's account uid made where it may write: the whole
+// of the session's browser directory, and each name it owns in the scratch directories. It runs
+// only once nothing of the account runs, so nothing it removes is made again meanwhile; each name
+// is judged without following a link, and a link it made is removed as itself.
+func (m *microvmSession) scrubBrowser(uid uint32) error {
+	var errs []error
+
+	entries, err := os.ReadDir(m.layout.BrowserDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, fmt.Errorf("billet guest microvm: read the browser's directory: %w", err))
+	}
+
+	for _, e := range entries {
+		errs = append(errs, os.RemoveAll(filepath.Join(m.layout.BrowserDir, e.Name())))
+	}
+
+	for _, dir := range m.layout.Scratch {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("billet guest microvm: read %s: %w", dir, err))
+			}
+
+			continue
+		}
+
+		for _, e := range entries {
+			path := filepath.Join(dir, e.Name())
+
+			info, err := os.Lstat(path)
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, err)
+				}
+
+				continue
+			}
+
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid == uid {
+				errs = append(errs, os.RemoveAll(path))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// begin is a session's start up to its engine serving, for a run's session or a validation alike:
+// the directories proved and made, the machine id written, the kernel's log kept root's, root's
+// own paths proved, the subtree delegated, and the engine started with word and serving. It
+// answers the browser's account.
+func (m *microvmSession) begin(ctx context.Context, machineID, word string) (guestmicrovm.Account, error) {
 	engine, err := lookupAccount(microvmEngineUser)
 	if err != nil {
-		return err
+		return guestmicrovm.Account{}, err
 	}
 
 	browser, err := lookupAccount(defaultBrowserUser)
 	if err != nil {
-		return err
+		return guestmicrovm.Account{}, err
 	}
 
 	m.engineGID = engine.GID
 
+	if err := m.beginAs(ctx, machineID, word, engine, browser); err != nil {
+		return browser, err
+	}
+
+	return browser, nil
+}
+
+// beginAs is begin for the engine's and the browser's accounts.
+func (m *microvmSession) beginAs(ctx context.Context, machineID, word string, engine, browser guestmicrovm.Account) error {
 	// THE DIRECTORIES THE SESSION MAKES ITS OWN UNDER, AND WRITES IN, each proved, as root, before
 	// anything is made under it, as far as it is there, and again whole once the layout is made.
 	dirs := m.layout.rootDirs()
@@ -175,7 +315,7 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 		return err
 	}
 
-	if err := m.writeMachineID(s.MachineID); err != nil {
+	if err := m.writeMachineID(machineID); err != nil {
 		return err
 	}
 
@@ -216,7 +356,7 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 
 	m.subtree = subtree
 
-	if err := m.startEngine(ctx, engine, browser, listeners, "session "+hex.EncodeToString(digest[:])+"\n"); err != nil {
+	if err := m.startEngine(ctx, engine, browser, listeners, word); err != nil {
 		return err
 	}
 
@@ -226,13 +366,7 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 
 	// ANSWERED ONLY ONCE THE ENGINE SERVES, so a node is never told a session started whose
 	// engine ended or never answered.
-	if err := m.awaitEngine(ctx); err != nil {
-		return err
-	}
-
-	m.openBridge(digest)
-
-	return nil
+	return m.awaitEngine(ctx)
 }
 
 // awaitEngine waits, within ctx, for the engine to answer on its control socket that it serves,

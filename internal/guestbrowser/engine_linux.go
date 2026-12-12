@@ -863,7 +863,7 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 
 	var v version
 
-	vctx, vcancel := context.WithTimeout(ctx, versionBound)
+	vctx, vcancel := context.WithTimeout(ctx, e.firstStart(versionBound))
 	defer vcancel()
 
 	if err := b.cdp.Call(vctx, "", "Browser.getVersion", nil, &v); err != nil {
@@ -1323,6 +1323,10 @@ func reapExited() {
 
 // readPortFile reads Chrome's DevToolsActivePort, which names its loopback port and the
 // browser target's path, once Chrome has written it.
+// firstStart is the bound d a launch's Chrome is given to come up, or the engine's FirstStart
+// where that is longer.
+func (e *Engine) firstStart(d time.Duration) time.Duration { return max(d, e.cfg.FirstStart) }
+
 func (e *Engine) readPortFile(ctx context.Context, b *browser) error {
 	// IN A MICROVM THE PROFILE IS THE BROWSER ACCOUNT'S, which the engine cannot read, and no
 	// helper runs beside Chrome: Chrome's DevTools endpoint is found another way there.
@@ -1330,7 +1334,7 @@ func (e *Engine) readPortFile(ctx context.Context, b *browser) error {
 		return errNoPortFile
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, portFileBound)
+	ctx, cancel := context.WithTimeout(ctx, e.firstStart(portFileBound))
 	defer cancel()
 
 	for {

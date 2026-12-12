@@ -1,11 +1,19 @@
 package guestbrowser
 
-import "log/slog"
+import (
+	"log/slog"
+	"time"
+)
 
 // Config is what the engine runs with.
 type Config struct {
 	// Chrome is the browser binary, Google Chrome's own (not its wrapper script).
 	Chrome string
+	// FirstStart, when longer, is the bound a launch's Chrome is given to show its DevTools
+	// endpoint and to answer its version, in place of the engine's own (10 s and 30 s): a MicroVM
+	// image's validation starts Chrome on a restore whose pages are not yet fetched, which took
+	// about 31 s (ADR-057's record, 2026-12-07).
+	FirstStart time.Duration
 	// Xvfb is the virtual display a headful launch draws on.
 	Xvfb string
 	// User is the account Chrome and Xvfb run as: never root, so Chrome's sandbox is its

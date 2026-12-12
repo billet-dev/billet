@@ -47,6 +47,8 @@ type sessionStandIn struct {
 	// Untrusted makes the layout's parent a directory any account may write, which the session's
 	// proof of root's paths refuses.
 	Untrusted bool
+	// Validate runs a validation in place of a session's start and stop.
+	Validate bool
 }
 
 // testMachineID is the machine id the stand-in's session is started with.
@@ -137,7 +139,7 @@ func runSessionStandIn() int {
 		DmesgRestrict: filepath.Join(a.Root, "dmesg_restrict"), CgroupMount: cgroups, AgentLeaf: "billet-agent",
 		Subtree: "billet-browser", ForwarderLeaf: "billet-egress",
 		Chrome: filepath.Join(programs, "chrome", "chrome"), Xvfb: filepath.Join(programs, "Xvfb"),
-		Marker: filepath.Join(a.Root, "run", "browser-path"),
+		Marker: filepath.Join(a.Root, "run", "browser-path"), Scratch: []string{filepath.Join(a.Root, "scratch")},
 		// FONTS OF ITS OWN, root's: a host's fonts are no guest's to prove.
 		Fonts: []string{filepath.Join(programs, "fonts"), filepath.Join(programs, "no-fonts")},
 	}, a.Bin, testLimits, l, os.Stderr, slog.New(slog.NewTextHandler(os.Stderr, nil)))
@@ -145,6 +147,10 @@ func runSessionStandIn() int {
 		fmt.Println("stand-in:", err)
 
 		return 2
+	}
+
+	if a.Validate {
+		return validateStandIn(s, a.Root, cgroups)
 	}
 
 	stop := make(chan os.Signal, 1)
@@ -167,6 +173,70 @@ func runSessionStandIn() int {
 
 	_, err = os.Stat(filepath.Join(cgroups, "billet-egress"))
 	fmt.Println("forwarder leaf gone:", errors.Is(err, os.ErrNotExist))
+
+	return 0
+}
+
+// validateStandIn runs s's validation with what a Chrome would leave in its scratch directory
+// beforehand, a file and a link of the browser's account's and a file of root's, and says what
+// became of each, of the session's subtree and of its machine id.
+func validateStandIn(s *microvmSession, root, cgroups string) int {
+	browser, err := lookupAccount(defaultBrowserUser)
+	if err != nil {
+		fmt.Println("stand-in:", err)
+
+		return 2
+	}
+
+	scratch := filepath.Join(root, "scratch")
+	if err := os.Mkdir(scratch, 0o777); err != nil || os.Chmod(scratch, 0o1777) != nil {
+		fmt.Println("stand-in: the scratch directory:", err)
+
+		return 2
+	}
+
+	theirs, link, ours := filepath.Join(scratch, "chrome-leftover"), filepath.Join(scratch, "chrome-link"),
+		filepath.Join(scratch, "root-file")
+
+	for _, f := range []string{theirs, ours} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			fmt.Println("stand-in: a scratch file:", err)
+
+			return 2
+		}
+	}
+
+	if err := os.Symlink(ours, link); err != nil || os.Lchown(link, int(browser.UID), int(browser.GID)) != nil ||
+		os.Chown(theirs, int(browser.UID), int(browser.GID)) != nil {
+		fmt.Println("stand-in: the browser's leftovers:", err)
+
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	fmt.Println("validate:", errText(s.Validate(ctx, guestmicrovm.Validation{MachineID: testMachineID})))
+
+	exists := func(p string) bool {
+		_, err := os.Lstat(p)
+
+		return !errors.Is(err, os.ErrNotExist)
+	}
+
+	fmt.Println("browser's file gone:", !exists(theirs))
+	fmt.Println("browser's link gone:", !exists(link))
+	fmt.Println("root's file kept:", exists(ours))
+
+	entries, err := os.ReadDir(filepath.Join(root, "browser"))
+	fmt.Println("browser's directory empty:", err == nil && len(entries) == 0)
+
+	fmt.Println("subtree gone:", !exists(filepath.Join(cgroups, "billet-browser")))
+
+	id, _ := os.ReadFile(filepath.Join(root, "machine-id")) //nolint:errcheck // an unread one says so
+	fmt.Println("machine id:", strings.TrimSpace(string(id)))
+
+	fmt.Println("a second validation:", errText(s.Validate(ctx, guestmicrovm.Validation{MachineID: testMachineID})))
 
 	return 0
 }
@@ -243,6 +313,13 @@ func startSessionStandIn(t *testing.T, engine string, without ...string) *sessio
 // startSessionStandInWith is startSessionStandIn, its layout's parent any account's to write when
 // untrusted.
 func startSessionStandInWith(t *testing.T, engine string, untrusted bool, without ...string) *sessionRun {
+	t.Helper()
+
+	return startSessionStandInAs(t, engine, sessionStandIn{Untrusted: untrusted}, without...)
+}
+
+// startSessionStandInAs is startSessionStandIn with the stand-in's own choices as as names them.
+func startSessionStandInAs(t *testing.T, engine string, as sessionStandIn, without ...string) *sessionRun {
 	t.Helper()
 
 	self, err := os.Executable()
@@ -341,8 +418,10 @@ func startSessionStandInWith(t *testing.T, engine string, untrusted bool, withou
 		}
 	}
 
-	standIn, err := json.Marshal(sessionStandIn{Passwd: passwd, Group: group, Bin: engine, Root: root,
-		Digest: hex.EncodeToString(digest[:]), HostCgroupNS: host, Untrusted: untrusted})
+	as.Passwd, as.Group, as.Bin, as.Root, as.Digest, as.HostCgroupNS = passwd, group, engine, root,
+		hex.EncodeToString(digest[:]), host
+
+	standIn, err := json.Marshal(as)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -796,4 +875,35 @@ func TestAMicroVMSessionWhosePathsAreNotRootsStartsNoEngine(t *testing.T) {
 	}
 
 	r.stop()
+}
+
+// A VALIDATION THAT CANNOT START CHROME STILL ENDS WHOLE AND LEAVES NOTHING OF THE BROWSER'S: the
+// session begun as a run's is (its machine id written, its engine started), Chrome's learning
+// start refused by a stand-in Chrome that is no browser, and then the session stopped, its subtree
+// removed, the browser's directory emptied and every name the browser's account made in a scratch
+// directory removed, a link as itself, while root's file is kept; a second validation starts
+// nothing. (Real Chrome's validation is the image's test's.)
+func TestAMicroVMValidationThatCannotStartChromeEndsWholeAndScrubs(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which makes the session's namespaces and delegates its subtree")
+	}
+
+	r := startSessionStandInAs(t, "", sessionStandIn{Validate: true})
+
+	if got := r.next("validate"); !strings.Contains(got, "the validation's start of Chrome") {
+		t.Errorf("a validation with no browser: %q, want its start of Chrome refused\n%s", got, r.log())
+	}
+
+	for key, want := range map[string]string{
+		"browser's file gone": "true", "browser's link gone": "true", "root's file kept": "true",
+		"browser's directory empty": "true", "subtree gone": "true", "machine id": testMachineID,
+	} {
+		if got := r.next(key); got != want {
+			t.Errorf("%s: %q, want %q\n%s", key, got, want, r.log())
+		}
+	}
+
+	if got := r.next("a second validation"); !strings.Contains(got, errSessionUsed.Error()) {
+		t.Errorf("a second validation: %q, want it refused as a session used", got)
+	}
 }

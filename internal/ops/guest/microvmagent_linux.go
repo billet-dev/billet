@@ -31,6 +31,7 @@ var defaultMicroVMLayout = microvmLayout{
 	Policy:        "/etc/opt/chrome/policies/managed",
 	Egress:        "/run/billet/egress",
 	MachineID:     "/etc/machine-id",
+	Scratch:       []string{"/tmp", "/var/tmp", "/dev/shm"},
 	Chrome:        defaultBrowserChrome,
 	Xvfb:          defaultBrowserXvfb,
 	Marker:        "/run/billet/browser-path",

@@ -43,9 +43,10 @@ func TestTheAgentsStartWordIsOneItWrites(t *testing.T) {
 
 	digest := strings.Repeat("ab", 32)
 
-	for _, ok := range []string{"session " + digest + "\n", "validate\n"} {
-		if err := readStartWord(dupFD(t, wordPipe(t, ok))); err != nil {
-			t.Errorf("%q: %v", ok, err)
+	// EACH AS WHAT IT IS: a validation's word alone asks a validation's longer first start.
+	for ok, validating := range map[string]bool{"session " + digest + "\n": false, "validate\n": true} {
+		if got, err := readStartWord(dupFD(t, wordPipe(t, ok))); err != nil || got != validating {
+			t.Errorf("%q: a validation %t, %v; want %t", ok, got, err, validating)
 		}
 	}
 
@@ -59,7 +60,7 @@ func TestTheAgentsStartWordIsOneItWrites(t *testing.T) {
 		"past its bound":           "validate\n" + strings.Repeat("x", maxStartWord),
 		"a secret-looking mistake": "session " + digest + " extra\n",
 	} {
-		err := readStartWord(dupFD(t, wordPipe(t, word)))
+		_, err := readStartWord(dupFD(t, wordPipe(t, word)))
 		if !errors.Is(err, errNoStartWord) {
 			t.Errorf("%s: %v, want errNoStartWord", why, err)
 
@@ -84,7 +85,7 @@ func TestTheAgentsStartWordIsOneItWrites(t *testing.T) {
 
 	t.Cleanup(func() { _ = f.Close() })
 
-	if err := readStartWord(dupFD(t, f)); !errors.Is(err, errNoStartWord) || !strings.Contains(err.Error(), "no pipe") {
+	if _, err := readStartWord(dupFD(t, f)); !errors.Is(err, errNoStartWord) || !strings.Contains(err.Error(), "no pipe") {
 		t.Errorf("a file for a pipe: %v, want errNoStartWord", err)
 	}
 }
