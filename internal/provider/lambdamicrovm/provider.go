@@ -386,7 +386,15 @@ func (p *Provider) settle(ctx context.Context, r *record) error {
 		}
 	}
 
-	return p.rs.remove(r.Name)
+	if err := p.rs.remove(r.Name); err != nil {
+		return err
+	}
+
+	p.mu.Lock()
+	delete(p.said, r.Name)
+	p.mu.Unlock()
+
+	return nil
 }
 
 // terminate asks Lambda to end id and waits for its TERMINATED, the only proof it is gone.

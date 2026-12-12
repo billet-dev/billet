@@ -1248,6 +1248,10 @@ func TestAReleaseTheGatewayWasToldOfStaysReleased(t *testing.T) {
 	if now := mustRecord(t, r.p, spec.Name); now.Token == old.Token || now.Releasing {
 		t.Errorf("a launch over a release under way handed back the released run: %+v", now)
 	}
+
+	if st := r.l.vms[old.ID].state; st != awsmicrovm.StateTerminated {
+		t.Errorf("the released run's MicroVM is %s, want it ended before the new run", st)
+	}
 }
 
 // AWS'S NOT FOUND IS SAID ONCE A RUN, never at every listing.
@@ -1293,3 +1297,48 @@ func (h countingHandler) Handle(_ context.Context, r slog.Record) error {
 
 func (h countingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h countingHandler) WithGroup(string) slog.Handler      { return h }
+
+// A RUN REPLACED WHOLE BETWEEN FIND'S READ AND ITS MARK IS ANSWERED BY THE RECORD READ AGAIN: a
+// relaunch that finished and let go of the name before the mark took it is the run answered, and
+// its record is never marked ended for the old one's end.
+func TestARunReplacedBeforeItsMarkIsNeverMarkedEnded(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-swapped", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	old := mustRecord(t, r.p, spec.Name)
+	r.l.vms[old.ID].state = awsmicrovm.StateTerminated
+
+	fresh, err := r.p.newRecord(spec, testImage, "1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fresh.ID = "microvm-eeeeeeee-0000-0000-0000-000000000000"
+
+	r.l.onGet = func(id string) {
+		if id != old.ID {
+			return
+		}
+
+		r.l.onGet = nil
+
+		if err := r.p.rs.put(fresh); err != nil {
+			t.Error(err)
+		}
+	}
+
+	inst, found, err := r.p.Find(t.Context(), spec.Name)
+	if err != nil || !found || inst.Ended {
+		t.Errorf("a run replaced before its mark: %+v %v %v, want there and not ended", inst, found, err)
+	}
+
+	if now := mustRecord(t, r.p, spec.Name); now.Ended {
+		t.Error("the new run's record was marked ended for the old run's end")
+	}
+}
