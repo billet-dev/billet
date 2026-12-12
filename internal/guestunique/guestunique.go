@@ -32,6 +32,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -105,6 +106,10 @@ type Record = kmsg.Record
 type Barrier struct {
 	// root is the guest's filesystem, "/" in a guest.
 	root string
+
+	// steps is how long each step of the last Prove took (#1910), on this guest's monotonic clock.
+	stepsMu sync.Mutex
+	steps   []guesthold.StepTime
 	// heldSeq is the kernel log's last record when the hold began, and held whether
 	// one was read: a reseed proved is a record after it.
 	heldSeq uint64
@@ -323,9 +328,17 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	ctx, cancel := context.WithTimeout(ctx, barrierBound)
 	defer cancel()
 
+	// EACH STEP TIMED ON THIS GUEST'S MONOTONIC CLOCK, from the end of the one before (#1910): the
+	// guest's word to its node of where the barrier's time goes, which decides nothing.
+	b.resetSteps()
+
+	lap := time.Now()
+
 	if !b.reseeded(ctx) {
 		return guesthold.Identity{}, guesthold.RefusedReseed
 	}
+
+	b.step("reseed", &lap)
 
 	names, stack, why := b.judge(ctx)
 	if why != "" {
@@ -348,12 +361,16 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 		return guesthold.Identity{}, guesthold.RefusedIdentity
 	}
 
+	b.step("judge", &lap)
+
 	id, err := b.regenerate(ctx)
 	if err != nil {
 		b.logger.Warn("could not make this fork's identity its own", "error", err)
 
 		return guesthold.Identity{}, guesthold.RefusedIdentity
 	}
+
+	b.step("identity", &lap)
 
 	// THE MARK ONCE THE IDENTITY IS THE FORK'S: a process started before it, the golden's
 	// or one a socket or timer started while the identity was still the golden's, read
@@ -395,6 +412,8 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 		return guesthold.Identity{}, guesthold.RefusedServices
 	}
 
+	b.step("restart", &lap)
+
 	if !b.clockCurrent(host, received) {
 		return guesthold.Identity{}, guesthold.RefusedClock
 	}
@@ -421,6 +440,8 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 
 		return guesthold.Identity{}, guesthold.RefusedServices
 	}
+
+	b.step("sweep", &lap)
 
 	// THE IDENTITY AS IT NOW IS, after every service started again: what is recorded is
 	// what the fork holds, and each part of it proved again where it is kept.
@@ -468,6 +489,8 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 		return guesthold.Identity{}, guesthold.RefusedServices
 	}
 
+	b.step("reprove", &lap)
+
 	if err := writeFile(b.path(MarkerPath), id.String()+"\n", 0o644); err != nil {
 		b.logger.Warn("could not mark this fork unique", "error", err)
 
@@ -490,7 +513,37 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 		return guesthold.Identity{}, guesthold.RefusedServices
 	}
 
+	b.step("finish", &lap)
+
 	return id, ""
+}
+
+// step records that the barrier's step name ended now, timed from *lap, and starts the next there.
+func (b *Barrier) step(name string, lap *time.Time) {
+	now := time.Now()
+
+	b.stepsMu.Lock()
+	b.steps = append(b.steps, guesthold.StepTime{Name: name, Took: now.Sub(*lap)})
+	b.stepsMu.Unlock()
+
+	*lap = now
+}
+
+// resetSteps forgets what an earlier Prove timed.
+func (b *Barrier) resetSteps() {
+	b.stepsMu.Lock()
+	defer b.stepsMu.Unlock()
+
+	b.steps = nil
+}
+
+// Steps is how long each step of the last Prove took (#1910), the ones it reached, in order: the
+// guest's word, answered at its hold.
+func (b *Barrier) Steps() []guesthold.StepTime {
+	b.stepsMu.Lock()
+	defer b.stepsMu.Unlock()
+
+	return slices.Clone(b.steps)
 }
 
 // unknownServices is what runs that the barrier does not know: every service is started

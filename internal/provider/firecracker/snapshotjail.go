@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -359,6 +360,10 @@ func (p *Provider) restoreInto(
 
 	proved := time.Now()
 
+	// HOW LONG EACH STEP OF ITS BARRIER TOOK, as the guest timed it (#1910), asked while it is still
+	// held and only of a guest whose barrier answers it: the guest's word, said on the line below.
+	steps := p.barrierSteps(ctx, spec.Name, revision)
+
 	// READ AGAIN rather than taken from res, under the lease's lock the start holds, so
 	// nothing recorded since the claim is written back over.
 	recorded, err := claimedResources(j, res)
@@ -424,9 +429,24 @@ func (p *Provider) restoreInto(
 	p.log.Info("restored a fork", "instance", spec.Name, "workload", spec.Workload, "forked", spec.Forked,
 		"load_ms", loaded.Sub(begun).Milliseconds(),
 		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", prepared.Sub(proved).Milliseconds(),
-		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds())
+		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds(),
+		"guest_steps", guestSteps(steps))
 
 	return &Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
+}
+
+// guestSteps is a fork's barrier steps as its guest said them, "name=ms" each, or "-" for none.
+func guestSteps(steps []guesthold.StepTime) string {
+	if len(steps) == 0 {
+		return "-"
+	}
+
+	words := make([]string, 0, len(steps))
+	for _, s := range steps {
+		words = append(words, s.Name+"="+strconv.FormatInt(s.Took.Milliseconds(), 10))
+	}
+
+	return strings.Join(words, " ")
 }
 
 // checkCompatibility refuses a snapshot whose record does not match this host, or

@@ -261,6 +261,41 @@ func (p *Provider) askHold(
 	}
 }
 
+// stepsBound bounds asking a proved fork how long its barrier's steps took (#1910): a diagnostic,
+// so short, and a fork never waits on it for its release longer than this.
+const stepsBound = 2 * time.Second
+
+// barrierSteps asks a proved fork whose barrier revision answers it how long each step of its
+// barrier took (#1910), the guest's own word, logged and deciding nothing: one that cannot be
+// asked, or answers nothing readable, is said and nothing else.
+func (p *Provider) barrierSteps(ctx context.Context, instance string, revision int) []guesthold.StepTime {
+	if revision < guesthold.StepsRevision {
+		return nil
+	}
+
+	var steps []guesthold.StepTime
+
+	err := p.askOnce(ctx, instance, stepsBound, func(stream io.Reader) error {
+		rw, ok := stream.(io.ReadWriter)
+		if !ok {
+			return errors.New("the guest's stream cannot be written")
+		}
+
+		var err error
+
+		steps, err = guesthold.AskSteps(rw)
+
+		return err
+	})
+	if err != nil {
+		p.log.Info("a fork did not say how long its barrier's steps took", "instance", instance, "error", err)
+
+		return nil
+	}
+
+	return steps
+}
+
 // askOnce is one connection to a guest's hold, its exchange bounded by per.
 func (p *Provider) askOnce(ctx context.Context, instance string, per time.Duration, exchange func(io.Reader) error) error {
 	stream, err := p.dialHold(ctx, instance)

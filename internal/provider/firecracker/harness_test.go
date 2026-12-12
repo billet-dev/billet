@@ -1237,6 +1237,9 @@ type fakeHold struct {
 	// says is the revision a guest answers when asked its revision at its hold (#1321); zero,
 	// it hangs up, as a guest whose billet predates the question does.
 	says int
+	// steps is the line a proved guest answers when asked its barrier's steps (#1910); empty, it hangs
+	// up, as a guest whose billet predates the question does.
+	steps string
 	// quietWhilePaused, set, says whether instance's guest is paused now, and a dial to a paused
 	// one waits until its caller gives up, as a real one does: its vCPUs run nothing, so its
 	// vsock accepts no connection (#1434). Unset, a paused guest answers as a running one.
@@ -1436,6 +1439,23 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 
 			if says > 0 {
 				if _, err := io.WriteString(guest, guesthold.Revision+" "+strconv.Itoa(says)+"\n"); err != nil {
+					f.record("unanswered " + instance)
+				}
+			}
+
+			return
+		}
+
+		// ITS BARRIER'S STEPS, answered where it says some, and the guest still held (#1910).
+		if err == nil && line == guesthold.Steps {
+			f.mu.Lock()
+			steps := f.steps
+			f.mu.Unlock()
+
+			f.record("steps " + instance)
+
+			if steps != "" {
+				if _, err := io.WriteString(guest, steps+"\n"); err != nil {
 					f.record("unanswered " + instance)
 				}
 			}
