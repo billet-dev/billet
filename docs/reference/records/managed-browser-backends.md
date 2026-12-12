@@ -156,6 +156,22 @@ Measured on 2026-12-12 in the development AWS account, us-west-2, before the pro
 - **A run's own output reached no log.** With `--logging` naming the image's log group and an execution role that may write to it, nothing a run wrote reached CloudWatch; the image's build and its validation's did, once its build role could write them.
 - **An image's last version is deleted with the image.** `DeleteMicrovmImageVersion` refused it: *This is the last version. Please delete the entire image*.
 
+## Client tokens, listing and the end of a run, measured before its provider (#1031's build)
+
+Measured 2026-12-12 between 06:45 and 06:46 UTC in `us-west-2`, with the aws CLI from the development Mac, against one image of Amazon Linux 2023 that ran `sleep infinity` with no hooks, at a 1 GB minimum; ten MicroVMs, each with a 600 s maximum and an idle policy that never suspends, and none of them with a connector. n=1 for each answer unless said.
+
+| Asked | Answered |
+|---|---|
+| A run's client token asked again after its answer | the same MicroVM, answered with the first answer's state (`PENDING`) |
+| The same token asked twice at once | one answer of the MicroVM, and `ConflictException`: "MicroVM creation in progress for this clientToken" |
+| The same token with another maximum (900 s for 600 s) | `ValidationException`: "The provided clientToken was used with different request parameters" |
+| The same token asked about 30 s after its MicroVM was `TERMINATED` | the old MicroVM's id with the cached `PENDING`, and no new MicroVM (Get: `TERMINATED`) |
+| `ListMicrovms` by image and version, and Get, right after a run's answer | listed about 0.6 s after the answer, and read about 0.9 s after (6 of 6) |
+| Get after `TerminateMicrovm` | `TERMINATING` at 0.89 to 0.96 s and `TERMINATED` at 1.61 to 1.77 s (n=8); the listing then said `TERMINATED` |
+| A run naming no connector | accepted, and ran |
+
+So a lost answer is asked again with the same token, a run's state is read only with Get and never from a run's answer, and a run that ended is followed by one of a new token. Not measured: how long a token is remembered past about 30 s, and whether the same token with another payload alone is refused.
+
 ## Lambda MicroVMs for billet's builds (#1031's question 9, now #1564)
 
 - **Docker runs in one**, with `additionalOsCapabilities: ALL`: dockerd started once `iptables` was there, `hello-world` ran in 1.7 s with its pull, and a `--privileged` container had every capability. dockerd could not enable the cgroup controllers for its containers (`cgroup.subtree_control` is absent), so a job's containers would have no CPU or memory limits of their own.
@@ -217,3 +233,12 @@ The measurement of billet's own image (2026-12-12) made its own, each named `woe
 | 03:11 to 03:17 | MicroVM image `woei282-e` (versions 1.0 and 2.0) and its log group | 03:33 to 03:44 |
 | 03:27 | IAM role `woei282-e-mvm-exec` (its runs' logs alone) | 03:34 |
 | 03:25 to 03:33 | Four MicroVMs, each terminated by the run that made it | each within its run |
+
+The client-token measurement (2026-12-12) made its own, each named `woei282-t-*`, tagged the same, recorded as made and deleted by exact name; afterwards no MicroVM, image, log group, bucket or role of it remained (each service's own listing, 06:47 UTC; the tag search then listed only Phase A's ECS cluster `woei282`, which ECS keeps visible as `INACTIVE` after its deletion on 2026-12-05, with no instance and no task).
+
+| Made (UTC, 2026-12-12) | What | Deleted (UTC) |
+|---|---|---|
+| 06:42 | S3 bucket `woei282-t-mvm-<account>` (the code artifact) | 06:46 |
+| 06:42 | IAM role `woei282-t-mvm-build` (inline policy: the artifact's read) | 06:46 |
+| 06:42 | MicroVM image `woei282-t` (version 1.0, built in under three minutes) | 06:46, gone from the listing at 06:47 |
+| 06:45 | Ten MicroVMs, each terminated by the probe within a minute | 06:45 to 06:46 |

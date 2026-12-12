@@ -259,6 +259,9 @@ type HookPayload struct{ v *string }
 // NewHookPayload holds s as a run hook's payload.
 func NewHookPayload(s string) HookPayload { return HookPayload{v: &s} }
 
+// Reveal is the payload's value, for what must read what a run sends, as a fake Lambda does.
+func (h HookPayload) Reveal() string { return h.reveal() }
+
 func (h HookPayload) reveal() string {
 	if h.v == nil {
 		return ""
@@ -291,11 +294,25 @@ func (in RunInput) LogValue() slog.Value { return slog.StringValue(in.String()) 
 // payload.
 func (in RunInput) MarshalJSON() ([]byte, error) { return json.Marshal(in.String()) }
 
+// ValidImage says whether image, an image's ARN, and version are what a run may name: what
+// RunInput's check holds them to, so a caller can refuse a run before it records one.
+func ValidImage(image, version string) bool {
+	return validImageARN(image) && validImageVersion(version)
+}
+
+func validImageARN(image string) bool {
+	return imageARNRe.MatchString(image) && len(image) <= 256 && printable(image)
+}
+
+func validImageVersion(version string) bool {
+	return version != "" && len(version) <= 2048 && printable(version)
+}
+
 func (in RunInput) check() error {
 	switch {
-	case !imageARNRe.MatchString(in.Image) || len(in.Image) > 256 || !printable(in.Image):
+	case !validImageARN(in.Image):
 		return errors.New("awsmicrovm: a run names its image by its ARN, of at most 256 bytes")
-	case in.ImageVersion == "" || len(in.ImageVersion) > 2048 || !printable(in.ImageVersion):
+	case !validImageVersion(in.ImageVersion):
 		return errors.New("awsmicrovm: a run names its image version")
 	case in.ClientToken == "" || len(in.ClientToken) > MaxClientToken || !utf8.ValidString(in.ClientToken):
 		return fmt.Errorf("awsmicrovm: a run carries a client token of 1 to %d bytes", MaxClientToken)

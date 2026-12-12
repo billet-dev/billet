@@ -1,6 +1,6 @@
 # internal/provider
 
-The compute contract and its six backends: docker, firecracker, tart, ec2, codebuild, and simulated (for billet's own test harness, refused in a config). Load `billet-providers-local` or `billet-providers-aws` before changing a backend, and `billet-add-provider` to add one.
+The compute contract and its seven backends: docker, firecracker, tart, ec2, codebuild, lambdamicrovm (an application's browser sessions alone, in Lambda MicroVMs), and simulated (for billet's own test harness, refused in a config). Load `billet-providers-local` or `billet-providers-aws` before changing a backend, and `billet-add-provider` to add one.
 
 - A provider is below the scheduler: the `provider` depguard rule refuses `server`, `node` and `cmd`, and `store` is its sibling, never its dependency.
 - `List` errors rather than answering short, because reconciliation frees every lease absent from it.

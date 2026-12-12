@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -17,6 +19,59 @@ const LambdaMicroVMMaxLifetime = 8 * time.Hour
 type LambdaMicroVMConfig struct {
 	// Region is the AWS region its MicroVMs run in, which every request is signed for.
 	Region string `yaml:"region"`
+	// EgressConnector is the deployment's egress network connector, its ARN: every run names
+	// it, so a session reaches only the gateway (ADR-057).
+	EgressConnector string `yaml:"egress_connector"`
+	// Gateway is the deployment's browser gateway.
+	Gateway LambdaMicroVMGateway `yaml:"gateway"`
+}
+
+// LambdaMicroVMGateway is how a node reaches the deployment's browser gateway: the address
+// sessions' forwarders reach it at, its control socket and the account it runs as, which the
+// node holds the socket to (browsergateway.Control).
+type LambdaMicroVMGateway struct {
+	Address       string `yaml:"address"`
+	ControlSocket string `yaml:"control_socket"`
+	Account       string `yaml:"account"`
+}
+
+// IngressConnector is the managed connector a MicroVM's HTTPS endpoint is reached through, in
+// region.
+func IngressConnector(region string) string {
+	return "arn:aws:lambda:" + region + ":aws:network-connector:aws-network-connector:HTTP_INGRESS"
+}
+
+// checkLambdaMicroVMBlock refuses what a run or the gateway's control channel could not use.
+func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
+	var errs []error
+
+	if err := checkLambdaMicroVMRegion(b.Region); err != nil {
+		errs = append(errs, err)
+	}
+
+	if c := b.EgressConnector; !strings.HasPrefix(c, "arn:aws:lambda:"+strings.TrimSpace(b.Region)+":") ||
+		!strings.Contains(c, ":network-connector:") || strings.ContainsAny(c, " \t\r\n") {
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.egress_connector %q is not a network connector's ARN "+
+			"in node.lambda_microvm.region: every run names the deployment's own, so it reaches only the gateway", c))
+	}
+
+	if ap, err := netip.ParseAddrPort(b.Gateway.Address); err != nil || ap.Port() == 0 ||
+		!ap.Addr().Unmap().IsGlobalUnicast() || ap.Addr().Zone() != "" {
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.address %q is not a host's unicast IP address "+
+			"and a port (never loopback, link-local or multicast), "+
+			"which a session's forwarder dials by its literal", b.Gateway.Address))
+	}
+
+	if s := b.Gateway.ControlSocket; s == "" || !filepath.IsAbs(s) || filepath.Clean(s) != s {
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.control_socket %q is not an absolute, clean path", s))
+	}
+
+	if a := b.Gateway.Account; a == "" || a == "root" || strings.ContainsAny(a, ":/ \t\r\n") {
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.account %q names no account of the gateway's "+
+			"own: a node trusts its socket by it, so never root's", a))
+	}
+
+	return errs
 }
 
 // validateLambdaMicroVM holds node.lambda_microvm to its provider: required when the
@@ -40,8 +95,8 @@ func (c *Config) validateLambdaMicroVM() []error {
 
 	if c.Node.LambdaMicroVM == nil {
 		errs = append(errs, errors.New("node.lambda_microvm is required when provider is lambda-microvm"))
-	} else if err := checkLambdaMicroVMRegion(c.Node.LambdaMicroVM.Region); err != nil {
-		errs = append(errs, err)
+	} else {
+		errs = append(errs, checkLambdaMicroVMBlock(c.Node.LambdaMicroVM)...)
 	}
 
 	// WHAT IT MAY HOLD, BECAUSE THERE IS NOTHING TO MEASURE: its sessions run in a region,

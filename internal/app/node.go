@@ -467,6 +467,12 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	stopOwnAddress := runOwnAddressProbe(context.WithoutCancel(ctx), p)
 	defer stopOwnAddress()
 
+	// THE GATEWAY HELD TO THIS NODE'S SESSIONS (ADR-057), on a loop of its own, not ended by the
+	// signal either: a drain goes on serving the sessions that run, whose egress a gateway that
+	// restarted carries again only once they are registered again.
+	stopKeeper := runProviderKeeper(context.WithoutCancel(ctx), p)
+	defer stopKeeper()
+
 	// EACH WORKSPACE OWNER'S HOME (#513), where node.ceph.homes or node.efs_homes says this node
 	// reaches it: the control plane provisions every one (#1157).
 	homes, err := NodeHomes(cfg)
@@ -956,6 +962,9 @@ func NewProvider(cfg *config.Config, deployment string) (provider.Provider, erro
 		ec2Config.NodeName = cfg.Node.Name
 
 		return ec2.New(deployment, ec2Config, ec2.WithLogger(slog.Default()))
+
+	case config.ProviderLambdaMicroVM:
+		return newLambdaMicroVM(cfg)
 
 	case config.ProviderCodeBuild:
 		if cfg.Node.CodeBuild == nil {
