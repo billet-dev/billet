@@ -105,7 +105,8 @@ const Covers = "Covers the jobs GitHub started on a runner of this deployment in
 	"job's newest run, and only runs on it count, since a run on another shape says nothing about this one. " +
 	"A canceled run, a run with no result and a run billet's own infrastructure disrupted are left out. A run " +
 	"is measured when the host's per-sample series covers at least 90% of it, from GitHub starting it to its " +
-	"result, which is kept for server.job_detail_retention. CPU busy is the job's cgroup CPU over that window " +
+	"result, and the whole recorded intervals inside it cover as much, so a run of a few intervals is not; the " +
+	"series is kept for server.job_series_retention. CPU busy is the job's cgroup CPU over those intervals " +
 	"(the guest's vCPUs and its VMM's threads) over the charged vCPUs, so the VMM can take it past 100%, and a " +
 	"smaller tier is sized by that CPU in whole cores. Only runs at the newest run's charged shape count. " +
 	"Memory is what the job's own VM reported as the most it used, MemTotal less MemAvailable, over the memory " +
@@ -392,6 +393,30 @@ func rightsizeRunReported(f *alloc.JobFact) bool {
 // rightsizeRunOf is one reported run's figures from its detail: its host series over
 // the job's window, and the report from its own VM, read only once the series has
 // measured the run. A row the ledger cannot read back stops the report.
+// runCores is the cores a run used, read from its series between from and to, and whether the series
+// measures it: covering at least rightsizeCoverage of it, and its whole recorded intervals inside it
+// covering as much (#519), which hold none of what its edges share with the time around it. A series
+// is kept a point every few seconds, so a run a few intervals long, whose edges could be busy or idle
+// for all the series can tell, is not measured, never spread thin.
+func runCores(tl usage.Timeline, from, to time.Time) (float64, bool) {
+	w := tl.Window(from, to)
+	if w.Span <= 0 || float64(w.Covered) < rightsizeCoverage*float64(w.Span) {
+		return 0, false
+	}
+
+	inner, _ := tl.SampleSpans(from, to)
+	if inner == nil || float64(inner.To.Sub(inner.From)) < rightsizeCoverage*float64(w.Span) {
+		return 0, false
+	}
+
+	in := tl.Window(inner.From, inner.To)
+	if in.Covered <= 0 {
+		return 0, false
+	}
+
+	return float64(in.CPUMicros) / float64(in.Covered.Microseconds()), true
+}
+
 func rightsizeRunOf(f *alloc.JobFact, d *alloc.JobDetail) (rightsizeRun, int, error) {
 	series, err := d.Series()
 	switch {
@@ -407,13 +432,12 @@ func rightsizeRunOf(f *alloc.JobFact, d *alloc.JobDetail) (rightsizeRun, int, er
 	if err != nil {
 		return rightsizeRun{}, runNoSeries, nil //nolint:nilerr // A series that cannot be read is a run not measured, counted as such.
 	}
-	w := tl.Window(f.StartedAt, f.ResultAt)
-	if w.Span <= 0 || float64(w.Covered) < rightsizeCoverage*float64(w.Span) {
+	cores, measured := runCores(tl, f.StartedAt, f.ResultAt)
+	if !measured {
 		return rightsizeRun{}, runUncovered, nil
 	}
 	u := f.Usage
 
-	cores := float64(w.CPUMicros) / float64(w.Covered.Microseconds())
 	run := rightsizeRun{busy: cores / float64(f.VCPU), cores: cores}
 	if u.Measured(alloc.UsageMemory) {
 		run.host, run.hostPeak = true, u.MemoryPeakBytes

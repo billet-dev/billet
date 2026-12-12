@@ -85,6 +85,32 @@ func TestTheConfiguredRetentionReachesTheControlPlane(t *testing.T) {
 	}
 }
 
+// THE TWO RETENTIONS REACH THE CONTROL PLANE APART (#519), each its own key's or its own default.
+func TestTheTwoRetentionsReachTheControlPlaneApart(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		detail, series string
+		wantDetail     time.Duration
+		wantSeries     time.Duration
+	}{
+		{"2h", "5h", 2 * time.Hour, 5 * time.Hour},
+		{"", "", config.DefaultJobDetailRetention, config.DefaultJobSeriesRetention},
+	} {
+		cfg := &config.Config{Server: &config.ServerConfig{JobDetailRetention: tc.detail,
+			JobSeriesRetention: tc.series}}
+		opts, err := OptionsFromConfig(cfg)
+		if err != nil {
+			t.Fatalf("OptionsFromConfig: %v", err)
+		}
+		s := New(nil, nil, nil, "test", nil, opts...)
+		if s.detailRetention != tc.wantDetail || s.seriesRetention != tc.wantSeries {
+			t.Errorf("detail %q and series %q reached the control plane as %s and %s; want %s and %s", tc.detail,
+				tc.series, s.detailRetention, s.seriesRetention, tc.wantDetail, tc.wantSeries)
+		}
+	}
+}
+
 // A PASS RETIRES THE DETAIL OF A JOB RECORDED LONGER AGO THAN THE RETENTION,
 // and leaves a job inside it alone.
 func TestARetentionPassRetiresOnlyWhatIsPastIt(t *testing.T) {

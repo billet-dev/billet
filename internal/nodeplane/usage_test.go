@@ -8,10 +8,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	billetusage "github.com/billet-dev/billet/internal/usage"
 )
 
 func aUsage() alloc.JobUsage {
@@ -55,6 +57,48 @@ func TestAUsageReportCrossesTheNodeWire(t *testing.T) {
 		got.series == nil || !reflect.DeepEqual(*got.series, *series) {
 		t.Fatalf("the ledger was asked to record %+v, want %+v with %+v for l1 at epoch 7",
 			got, usage, series)
+	}
+}
+
+// A SERIES IS RECORDED THINNED, IN ITS OWN CODEC (#519): ten minutes sampled each second reach the ledger
+// as a point every five seconds, its start, its last point and so every total kept.
+func TestASeriesIsRecordedThinned(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{}
+	_, base := serve(t, store)
+	c := dial(t, base)
+
+	points := make([]billetusage.Point, 0, 601)
+	for i := range 601 {
+		v := int64(i)
+		points = append(points, billetusage.Point{OffsetMillis: v * 1000, CPUUsage: v * 1000, MemoryCurrent: 1 << 20})
+	}
+	first := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	data, _, err := billetusage.EncodeSeriesGaps(points, first, alloc.MaxUsageSeriesBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.RecordLeaseUsage(t.Context(), "l1", 7, aUsage(),
+		&alloc.UsageSeries{Codec: alloc.UsageSeriesCodecGaps, Data: data}); err != nil {
+		t.Fatalf("RecordLeaseUsage: %v", err)
+	}
+
+	store.mu.Lock()
+	got := store.usages[0].series
+	store.mu.Unlock()
+
+	if got == nil || got.Codec != alloc.UsageSeriesCodecGaps {
+		t.Fatalf("the ledger was asked to record the series %+v; want it in its own codec", got)
+	}
+	tl, err := billetusage.DecodeSeriesGaps(got.Data)
+	if err != nil {
+		t.Fatalf("decode the recorded series: %v", err)
+	}
+	if !tl.First.Equal(first) || len(tl.Points) != 121 || tl.Points[120] != points[600] {
+		t.Errorf("recorded %d points from %s, the last %+v; want 121, every five seconds, from %s, ending %+v",
+			len(tl.Points), tl.First, tl.Points[len(tl.Points)-1], first, points[600])
 	}
 }
 

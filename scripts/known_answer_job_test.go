@@ -240,17 +240,17 @@ func TestTheKnownAnswerJobWritesWhatItRan(t *testing.T) {
 		before, after []string
 	}{
 		{kindBaseline, nil, "expected {}", nil, nil},
-		{kindIdle, []string{"sleep 60"}, `expected {"cpu_seconds":0}`, []string{"sync", "sleep 2"}, []string{"sleep 2"}},
+		{kindIdle, []string{"sleep 60"}, `expected {"cpu_seconds":0}`, []string{"sync", "sleep 7"}, []string{"sleep 7"}},
 		{kindCPU, []string{"stress-ng --cpu 4 --cpu-method matrixprod --timeout 60s --metrics-brief"},
 			`expected {"cpu_seconds":240}`, nil, nil},
 		{kindMemory, []string{"stress-ng --vm 1 --vm-bytes 2147483648 --vm-keep --timeout 60s --metrics-brief"},
 			`expected {"memory_peak_bytes":2147483648}`, nil, nil},
-		{kindNetwork, []string{"sleep 2", "curl --fail --silent --show-error --location --output /dev/null " +
-			"--write-out %{size_download} https://objects.example/known?bytes=104857600", "sleep 2"},
-			`expected {"net_rx_bytes":104857600}`, []string{"sync", "sleep 2"}, []string{"sleep 2"}},
-		{kindDisk, []string{"sleep 2", "fio --name=known-answer --filename=RUNNER_TEMP/known-answer-work/fio.dat " +
-			"--rw=write --bs=1M --size=2147483648 --direct=1 --ioengine=libaio --iodepth=16 --end_fsync=1", "sleep 2"},
-			`expected {"disk_write_bytes":2147483648}`, []string{"sync", "sleep 2"}, []string{"sleep 2"}},
+		{kindNetwork, []string{"sleep 7", "curl --fail --silent --show-error --location --output /dev/null " +
+			"--write-out %{size_download} https://objects.example/known?bytes=104857600", "sleep 7"},
+			`expected {"net_rx_bytes":104857600}`, []string{"sync", "sleep 7"}, []string{"sleep 7"}},
+		{kindDisk, []string{"sleep 7", "fio --name=known-answer --filename=RUNNER_TEMP/known-answer-work/fio.dat " +
+			"--rw=write --bs=1M --size=2147483648 --direct=1 --ioengine=libaio --iodepth=16 --end_fsync=1", "sleep 7"},
+			`expected {"disk_write_bytes":2147483648}`, []string{"sync", "sleep 7"}, []string{"sleep 7"}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			t.Parallel()

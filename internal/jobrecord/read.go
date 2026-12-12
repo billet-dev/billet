@@ -169,19 +169,28 @@ func Consistently(ctx context.Context, a *alloc.Allocator, leaseID string, build
 	if between != nil {
 		between()
 	}
+
 	// TWO RETIREMENTS, THE DETAIL'S AND THE SERIES' (#519), each of which may commit while the
-	// report is read: it is built again whenever either moved, and never once both had.
-	both := retired != "" && !strings.HasPrefix(retired, "/") && !strings.HasSuffix(retired, "/")
-	if !both && !errors.Is(err, ErrNotAdmitted) {
+	// report is read, each written once: it is built again whenever either moved, until the marker
+	// a build read is the one read after it, so at most three builds, and never once both had.
+	for range 2 {
+		both := retired != "" && !strings.HasPrefix(retired, "/") && !strings.HasSuffix(retired, "/")
+		if both || errors.Is(err, ErrNotAdmitted) {
+			return err
+		}
+
 		again, readErr := a.Job(ctx, leaseID)
+
 		switch {
 		case readErr != nil && err != nil:
 			return err
 		case readErr != nil:
 			return readErr
-		case RetiredMarker(again) != retired:
-			_, err = build()
+		case RetiredMarker(again) == retired:
+			return err
 		}
+
+		retired, err = build()
 	}
 
 	return err

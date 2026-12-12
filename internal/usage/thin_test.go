@@ -104,8 +104,21 @@ func TestARecordedSeriesIsThinnedInItsCodec(t *testing.T) {
 		}
 
 		out, err := ThinRecorded(codec, raw, 1<<20)
-		if err != nil || len(out) >= len(raw) {
-			t.Errorf("codec %d thinned to %d bytes of %d (%v); want fewer", codec, len(out), len(raw), err)
+		if err != nil {
+			t.Fatalf("codec %d: %v", codec, err)
+		}
+
+		var kept []Point
+		if codec == SeriesCodec {
+			kept, err = DecodeSeries(out)
+		} else {
+			var tl Timeline
+			tl, err = DecodeSeriesAt(out)
+			kept = tl.Points
+		}
+		if err != nil || len(kept) != 121 || kept[120] != points[600] {
+			t.Errorf("codec %d thinned to %d points ending %+v (%v); want 121 ending %+v", codec, len(kept),
+				kept[len(kept)-1], err, points[600])
 		}
 	}
 
@@ -114,5 +127,30 @@ func TestARecordedSeriesIsThinnedInItsCodec(t *testing.T) {
 	}
 	if _, err := ThinRecorded(99, data, 1<<20); err == nil {
 		t.Error("an unknown codec was thinned")
+	}
+}
+
+// A COUNTER THAT FELL IS KEPT WHERE IT FELL (#519): the sample before the fall, the one it fell into and the
+// one after are kept, so a reader settling the series again marks the same two intervals, and no wider one.
+func TestAFallIsKeptWhereItFell(t *testing.T) {
+	t.Parallel()
+
+	points := secondly(30 * time.Second)
+	for i := 3; i < len(points); i++ {
+		points[i].CPUUsage -= 10
+	}
+
+	kept := map[int64]bool{}
+	for _, p := range ThinByAge(points, RecordedEarly, RecordedLate, RecordedBoundary) {
+		kept[p.OffsetMillis] = true
+	}
+
+	for _, at := range []int64{2000, 3000, 4000} {
+		if !kept[at] {
+			t.Errorf("the point at %d ms, around the fall, was dropped; kept %v", at, kept)
+		}
+	}
+	if kept[1000] || kept[6000] {
+		t.Errorf("points away from the fall were kept: %v", kept)
 	}
 }

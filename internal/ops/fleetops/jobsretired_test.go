@@ -8,6 +8,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/jobrecord"
 	"github.com/billet-dev/billet/internal/state"
 )
 
@@ -203,5 +204,80 @@ func TestARetirementDuringARecordIsInTheRecord(t *testing.T) {
 	if record.SeriesRetiredAt == "" || !strings.HasPrefix(record.Usage.SeriesUnavailable, "retired ") {
 		t.Errorf("a record read across a retirement says series_retired_at %q and series_unavailable %q; "+
 			"want both to say retired", record.SeriesRetiredAt, record.Usage.SeriesUnavailable)
+	}
+}
+
+// TWO RETIREMENTS COMMITTED DURING TWO BUILDS ARE BOTH IN WHAT IS ANSWERED (#519): the detail's after
+// the first build read the record, the series' after the second, and the answer is the third build's,
+// which read both, never the second's, which read only the first.
+func TestTwoRetirementsDuringTwoBuildsAreBothAnswered(t *testing.T) {
+	t.Parallel()
+
+	stateDir := t.TempDir()
+	usage := &alloc.JobUsage{Source: alloc.UsageSourceHost, Unmeasured: []string{alloc.UsageEnergy},
+		Samples: 60, IntervalMillis: 1000, WindowMillis: 60_000,
+		Destinations: &alloc.JobDestinations{Destinations: []alloc.JobDestination{
+			{Addr: "140.82.112.3", SentBytes: 1, ReceivedBytes: 2, Connections: 1}}}}
+	lease := seedJob(t, stateDir, jobSeed{requestID: 80, job: &forgedJob, usage: usage,
+		series: &alloc.UsageSeries{Codec: alloc.UsageSeriesCodec, Data: []byte{0, 1, 2}}})
+	seedLedger(t, stateDir)
+
+	db, err := state.Open(t.Context(), stateDir)
+	if err != nil {
+		t.Fatalf("open the ledger: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close the ledger: %v", err)
+		}
+	})
+	tier := config.Tier{Label: "billet-2vcpu", Provider: config.ProviderDocker, GuestOS: config.GuestLinux,
+		VCPU: 2, Memory: 8 * config.GiB, Image: "ubuntu:24.04"}
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier})
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+	held, err := a.Lease(t.Context(), lease)
+	if err != nil {
+		t.Fatalf("Lease: %v", err)
+	}
+	if err := a.Release(t.Context(), held.ID, held.Epoch, alloc.PhaseDone); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	var builds int
+	var answered string
+
+	err = jobrecord.Consistently(t.Context(), a, lease, func() (string, error) {
+		builds++
+
+		rec, err := a.Job(t.Context(), lease)
+		if err != nil {
+			return "", err
+		}
+		answered = jobrecord.RetiredMarker(rec)
+
+		// EACH RETIREMENT COMMITS ONCE ITS BUILD HAS READ THE RECORD.
+		var ids []string
+		switch builds {
+		case 1:
+			if ids, err = a.JobsWithRetirableDetail(t.Context(), time.Now().Add(time.Hour), 10); err == nil {
+				_, err = a.RetireJobDetail(t.Context(), ids)
+			}
+		case 2:
+			if ids, err = a.JobsWithRetirableSeries(t.Context(), time.Now().Add(time.Hour), 10); err == nil {
+				_, err = a.RetireJobSeries(t.Context(), ids)
+			}
+		}
+
+		return answered, err
+	}, nil)
+	if err != nil {
+		t.Fatalf("Consistently: %v", err)
+	}
+
+	if builds != 3 || strings.HasPrefix(answered, "/") || strings.HasSuffix(answered, "/") || answered == "" {
+		t.Errorf("after %d builds the answer read %q; want three builds, the last reading both retirements", builds,
+			answered)
 	}
 }

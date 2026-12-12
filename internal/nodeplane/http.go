@@ -2055,7 +2055,21 @@ func (h *handler) leaseUsage(w http.ResponseWriter, r *http.Request) {
 	// series at; a series that does not thin is kept as it came, its decoder's word for
 	// whoever reads it.
 	if req.Series != nil {
-		if thinned, err := usage.ThinRecorded(req.Series.Codec, req.Series.Data, alloc.MaxUsageSeriesBytes); err == nil {
+		// AT MOST thinSlots AT ONCE, a decode being up to MaxUsageSeriesBytes inflated: a request
+		// that ends while it waits is answered as one that ended.
+		select {
+		case thinSlots <- struct{}{}:
+		case <-r.Context().Done():
+			writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable, "the request ended before its "+
+				"series could be recorded")
+
+			return
+		}
+
+		thinned, err := usage.ThinRecorded(req.Series.Codec, req.Series.Data, alloc.MaxUsageSeriesBytes)
+		<-thinSlots
+
+		if err == nil {
 			req.Series = &alloc.UsageSeries{Codec: req.Series.Codec, Data: thinned}
 		}
 	}
@@ -2069,6 +2083,10 @@ func (h *handler) leaseUsage(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// thinSlots bounds the usage series the plane thins at once (#519): each decode inflates up to the
+// series' bound and holds its points, and completions arrive together.
+var thinSlots = make(chan struct{}, 4)
 
 // guestReport keeps what the agent inside a lease's guest told the node, the
 // guest's own unverified view, which nothing on the control plane decides from.

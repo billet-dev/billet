@@ -108,8 +108,9 @@ export function SeriesView({
   const unseen = unseenAcross([cpu]);
   // THINNED, a step is a stretch of several samples, so its rate is that stretch's mean, never a
   // sample's.
-  const thinned = points.length < series.samples;
-  const stretch = thinned ? spanWords(span / (points.length - 1), durationWords) : "";
+  const spacing = span / (points.length - 1);
+  const thinned = points.length < series.samples || spacing > 1.5 * series.interval_ms;
+  const stretch = thinned ? spanWords(spacing, durationWords) : "";
 
   return (
     <View style={styles.charts}>

@@ -271,10 +271,25 @@ const (
 // boundary of the first sample, and late past it beyond, the first and the last
 // always kept, each kept point holding the gaps of the points dropped before it,
 // so every column's total is kept. MemoryCurrent, a level, is the kept point's.
+//
+// A COUNTER THAT FELL IS KEPT WHERE IT FELL: the point before a fall, the point
+// it fell into and the one after are all kept, so a reader settling the series
+// again finds the fall between the same two samples, never across a wider stretch
+// it would discard, and a codec with no gap column keeps the values that show it.
 func ThinByAge(points []Point, early, late, boundary time.Duration) []Point {
 	points = settle(points)
 	if len(points) <= 2 {
 		return points
+	}
+
+	held := make([]bool, len(points))
+	for i := 1; i < len(points); i++ {
+		if falls(points[i-1], points[i]) {
+			held[i-1], held[i] = true, true
+			if i+1 < len(points) {
+				held[i+1] = true
+			}
+		}
 	}
 
 	out := make([]Point, 0, len(points))
@@ -289,7 +304,7 @@ func ThinByAge(points []Point, early, late, boundary time.Duration) []Point {
 			step = late
 		}
 
-		if i != 0 && i != len(points)-1 && p.OffsetMillis-last < step.Milliseconds() {
+		if i != 0 && i != len(points)-1 && !held[i] && p.OffsetMillis-last < step.Milliseconds() {
 			continue
 		}
 
