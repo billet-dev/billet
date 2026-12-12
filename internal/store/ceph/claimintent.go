@@ -70,6 +70,9 @@ type intentKeys struct {
 	// moved are the ids whose move back answered success and whose intent could be neither
 	// forgotten nor recorded returned: this process never moves them again.
 	moved map[string]bool
+	// restored are the ids whose restore this process saw exit 0: a restore of one id succeeds
+	// once, so the claim it made is this client's whatever name it carries.
+	restored map[string]bool
 }
 
 // next is the sequence of the next write for id, after every one known, and remembers its key.
@@ -124,6 +127,26 @@ func (k *intentKeys) markMoved(id string) {
 	}
 
 	k.moved[id] = true
+}
+
+// markRestored records that this process's restore of id answered success.
+func (k *intentKeys) markRestored(id string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.restored == nil {
+		k.restored = map[string]bool{}
+	}
+
+	k.restored[id] = true
+}
+
+// wasRestored says whether this process's restore of id answered success.
+func (k *intentKeys) wasRestored(id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	return k.restored[id]
 }
 
 // wasMoved says whether this process moved id back with no intent left saying so.
@@ -256,6 +279,7 @@ func (c *Client) forgetClaimIntent(ctx context.Context, id string) error {
 
 	c.intentKeys.mu.Lock()
 	delete(c.intentKeys.moved, id)
+	delete(c.intentKeys.restored, id)
 	c.intentKeys.mu.Unlock()
 
 	return nil

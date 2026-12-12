@@ -444,6 +444,11 @@ func TestAClaimKilledAtEachStepIsFinishedByItsIntent(t *testing.T) {
 			stage: func(f *claimFake, claim string) {
 				f.pool[claim] = claimID
 			}},
+		"in the pool and the trash at once": {step: stepReturning, want: person, stage: func(f *claimFake, claim string) {
+			f.pool[claim] = claimID
+			f.trash[claimID] = claim
+			delete(f.snaps, claimID)
+		}},
 		"restoring a returned claim, in the pool since the listing": {step: stepRestoring, want: person,
 			from: func(c *Client) string { return c.trashClaimName(claimID, claimBuilder) },
 			stage: func(f *claimFake, claim string) {
@@ -550,7 +555,36 @@ func TestThePurgesDeleteDoesNotForgetAHeldIntent(t *testing.T) {
 		t.Fatalf("PurgeTrash = %v, want the intent said for a person", err)
 	}
 
-	if intentsLeft(f) != 2 {
-		t.Fatalf("%d intents left, want the held intent kept whole", intentsLeft(f))
+	if !f.ran("trash", "rm") || len(f.trash) != 0 || intentsLeft(f) != 2 {
+		t.Fatalf("trash rm ran %t, trash %v, %d intents left; want the entry deleted and its held intent kept whole",
+			f.ran("trash", "rm"), f.trash, intentsLeft(f))
+	}
+}
+
+// A RESTORE THIS PROCESS SAW SUCCEED IS ITS OWN, under whatever name (#1443): a returned claim re-claimed
+// under its own name, whose mark could not be read, is finished by the same process's next pass, not
+// left as a person's restore.
+func TestARestoreThisProcessSawSucceedIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFake()
+	c := claimClient(t, f, claimOwner)
+	claim := c.trashClaimName(claimID, claimBuilder)
+	f.trash[claimID] = claim
+	f.snaps[claimID] = map[string]string{claimGen: "user"}
+	f.metaListFailures = claimMarkReads
+
+	if settled, err := c.settleCarriedGenerations(t.Context(), claim, claimID); err == nil || settled {
+		t.Fatalf("settleCarriedGenerations = %t, %v, want its mark unread", settled, err)
+	}
+
+	if f.pool[claim] != claimID || marksWritten(f) != 0 {
+		t.Fatalf("pool %v, %d marks; want the claim restored and unmarked", f.pool, marksWritten(f))
+	}
+
+	if errs := c.finishOwnTrashClaims(t.Context()); len(errs) != 0 || f.trash[claimID] != claim ||
+		len(f.snaps[claimID]) != 0 || intentsLeft(f) != 0 {
+		t.Fatalf("recovery = %v, trash %v, %d intents; want the process's own restore finished", errs, f.trash,
+			intentsLeft(f))
 	}
 }

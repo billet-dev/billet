@@ -308,6 +308,8 @@ func (c *Client) settleCarriedGenerations(ctx context.Context, name, id string) 
 		return false, fmt.Errorf("ceph: claim %s (%s/%s) from the trash: %w", name, pool, id, err)
 	}
 
+	c.intentKeys.markRestored(id)
+
 	// MARKED BEFORE ANYTHING ELSE, AT MOST ONE WRITE, with a bound of its own after the restore's.
 	// A write that answered an error is never sent again: it may land late, after a later unmark,
 	// and a marked claim a person restores from the trash would be taken for this client's. It is
@@ -735,11 +737,23 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 		switch {
 		// A RETURNED CLAIM OF THIS CLIENT'S RESTORED UNDER ITS OWN NAME: a person's `trash restore`
 		// with no name puts it there too, by the same id, so its being in the pool proves nothing.
-		case inPool && intent.From == intent.Claim:
+		// UNLESS THIS PROCESS SAW ITS OWN RESTORE ANSWER SUCCESS, which only one restore of the id can.
+		case inPool && intent.From == intent.Claim && !c.intentKeys.wasRestored(id):
 			return fmt.Errorf("ceph: the claim %s, restored from the trash under its own name, may be this "+
 				"client's restore or a person's, so it is %w", handle, errClaimForAPerson)
 		case !inPool && trashed == "":
-			// GONE FROM BOTH: the restore by its id can never land now, and nothing of it is here.
+			// GONE FROM BOTH: the restore by its id can never land now, and nothing of it is here, by a
+			// listing of the pool taken after the trash's.
+			names, err := c.cacheImages(ctx)
+			if err != nil {
+				return err
+			}
+
+			if slices.Contains(names, intent.Claim) {
+				return fmt.Errorf("ceph: the claim %s came into the pool after its listing; the next pass judges it",
+					handle)
+			}
+
 			return c.forgetClaimIntent(ctx, id)
 		case inPool:
 			// LANDED, AND NO MARK OF THIS CLIENT'S SENT YET: marked now, then finished.
@@ -762,6 +776,8 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 			case err != nil:
 				return fmt.Errorf("ceph: restore again the claim %s its intent names: %w", handle, err)
 			}
+
+			c.intentKeys.markRestored(id)
 
 			if err := c.markClaim(ctx, handle, id, intent); err != nil {
 				return err
@@ -810,6 +826,12 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 		if inPool && c.intentKeys.wasMoved(id) {
 			return fmt.Errorf("ceph: the claim %s, moved back by this process, is in the pool again, a person's "+
 				"restore, so it is %w", handle, errClaimForAPerson)
+		}
+
+		// IN THE POOL AND THE TRASH AT ONCE, a move half done: moving it again only fails, every pass.
+		if inPool && trashed == intent.Claim {
+			return fmt.Errorf("ceph: the claim %s is listed in the pool and the trash at once, so it is %w", handle,
+				errClaimForAPerson)
 		}
 	}
 

@@ -79,28 +79,37 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 	for _, step := range []struct {
 		name  string
 		match func(args []string) bool
+		// landed says, from the pool after the kill, whether the killed step was applied anyway.
+		landed func(inPool bool, meta string) bool
 	}{
-		{"its restore", func(args []string) bool { return slices.Contains(args, "restore") }},
+		{"its restore", func(args []string) bool { return slices.Contains(args, "restore") },
+			func(inPool bool, _ string) bool { return inPool }},
 		{"its unmark", func(args []string) bool {
 			return slices.Contains(args, "remove") && slices.Contains(args, claimActiveKey)
-		}},
-		{"its return", func(args []string) bool { return slices.Contains(args, "mv") }},
+		}, func(inPool bool, meta string) bool { return inPool && !strings.Contains(meta, claimActiveKey) }},
+		{"its return", func(args []string) bool { return slices.Contains(args, "mv") },
+			func(inPool bool, _ string) bool { return !inPool }},
 	} {
-		// AT LEAST ONE DELAY OF EACH STEP KILLS ITS RBD, or the run proves nothing of a kill.
-		killedOnce := false
+		// EACH STEP KILLED BOTH BEFORE IT LANDED AND AFTER, by a signal, or the run proves nothing of
+		// recovery from one of them.
+		var killedLanded, killedUnlanded int
 
 		t.Cleanup(func() {
-			if !killedOnce {
-				t.Errorf("no delay killed %s before it answered; lengthen the delays", step.name)
+			t.Logf("%s: killed after it landed %d times, before %d", step.name, killedLanded, killedUnlanded)
+
+			if killedLanded == 0 || killedUnlanded == 0 {
+				t.Errorf("%s was killed after it landed %d times and before %d; retune the delays to its timing",
+					step.name, killedLanded, killedUnlanded)
 			}
 		})
 
 		for _, delay := range []time.Duration{
-			time.Millisecond, 20 * time.Millisecond, 60 * time.Millisecond, 120 * time.Millisecond,
-			300 * time.Millisecond,
+			time.Millisecond, 20 * time.Millisecond, 60 * time.Millisecond, 100 * time.Millisecond,
+			140 * time.Millisecond, 180 * time.Millisecond, 240 * time.Millisecond, 320 * time.Millisecond,
+			450 * time.Millisecond,
 		} {
 			t.Run(fmt.Sprintf("%s killed at %s", step.name, delay), func(t *testing.T) {
-				var killed atomic.Bool
+				var killed, bySignal atomic.Bool
 
 				run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
 					if !step.match(args) || killed.Swap(true) {
@@ -113,8 +122,11 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 					out, err := execRunner(kctx, bin, args)
 					t.Logf("rbd %v under %s: %v", args[len(args)-3:], delay, err)
 
-					if err != nil && errors.Is(kctx.Err(), context.DeadlineExceeded) {
-						killedOnce = true
+					// KILLED AT ITS DEADLINE, by the error itself: runRBD answers an rbd that exited on its
+					// own with its exit status whatever the clock says, and one that never started reached
+					// nothing.
+					if errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrNotStarted) {
+						bySignal.Store(true)
 					}
 
 					return out, err
@@ -164,6 +176,13 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 				}
 
 				t.Logf("after the kill: the claim in the pool %t, its metadata %q", inPool, meta)
+
+				switch landed := step.landed(inPool, meta); {
+				case bySignal.Load() && landed:
+					killedLanded++
+				case bySignal.Load():
+					killedUnlanded++
+				}
 
 				// FINISHED BY THE PASSES AFTER IT: at most three, as a node's purge would ask.
 				for pass := range 3 {
