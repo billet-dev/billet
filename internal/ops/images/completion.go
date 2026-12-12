@@ -119,7 +119,7 @@ func (p completionPlan) names() []string {
 // The seams a completion runs through, so a test can drive it without a loop
 // device, a cluster or a microVM.
 var (
-	newCompletionProvider = app.NewProvider
+	newCompletionProvider = app.NewProbeProvider
 
 	// attachLoop exposes a file as a block device, and returns it with the detach.
 	attachLoop = attachLoopDevice
@@ -424,7 +424,8 @@ func runCompletion(
 	root string, isCompletionRoot bool, device string, plan completionPlan, wait time.Duration,
 ) (map[string]string, bool, error) {
 	// THE PROBE'S IDENTITY, so the node's sweep leaves the microVM alone.
-	prov, err := newCompletionProvider(cfg, probeDeployment(deployment))
+	// THE PROBE'S OWN IDENTITY, its root disks' discards recorded for the node's deployment (#1518).
+	prov, err := newCompletionProvider(cfg, probeDeployment(deployment), deployment)
 	if err != nil {
 		return nil, true, err
 	}

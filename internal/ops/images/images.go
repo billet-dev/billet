@@ -879,7 +879,9 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	// A separate identity puts the probe outside what that sweep will touch: a jail
 	// whose owner marker is another billet's is "not ours to report and emphatically
 	// not ours to destroy". This command cleans up its own, below and on the way out.
-	prov, err := app.NewProvider(cfg, probeDeployment(deployment))
+	// THE PROBE'S OWN IDENTITY, which the node's sweep leaves, its root disks' discards recorded
+	// for the node's deployment, whose purge deletes them (#1518).
+	prov, err := app.NewProbeProvider(cfg, probeDeployment(deployment), deployment)
 	if err != nil {
 		return err
 	}

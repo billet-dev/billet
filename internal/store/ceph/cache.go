@@ -1788,18 +1788,15 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	)
 
 	// WHOSE EACH ENTRY IS (#1518): a registry that cannot be told holds the whole pass, so no
-	// entry of another deployment's is taken for nobody's.
+	// entry of another deployment's is taken for nobody's. READ AFTER THE TRASH IS LISTED, AND
+	// THIS MUST NOT MOVE: a discard records before its move, so every entry the listing holds
+	// was recorded before this read, and none listed can look recorded by nobody.
 	records, notes, err := c.discardsForPurge(ctx)
 	if err != nil {
 		return 0, []error{err}
 	}
 
 	failures = append(failures, notes...)
-
-	listed := map[string]bool{}
-	for _, image := range images {
-		listed[image.ID] = true
-	}
 
 	// HELD ENTRIES ARE ASKED ABOUT AGAIN ONLY WHEN DUE, and an entry the trash no
 	// longer lists is forgotten.
@@ -1838,7 +1835,7 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 			if c.discardReportedOnce("foreign:" + image.ID) {
 				failures = append(failures, fmt.Errorf("ceph: the trash entry %s (%s) is %s's discard, not this "+
 					"deployment's, so it is left to that deployment's purge", image.Name, bounded(image.ID),
-					bounded(records[image.ID])))
+					bounded(records[image.ID].Deployment)))
 			}
 
 			continue
@@ -2008,7 +2005,7 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	// THE REGISTRY BOUNDED (#1518): a record whose image is proved gone from the pool and the
 	// trash goes, an entry this pass deleted on the next pass, which no longer lists it.
 	if ctx.Err() == nil {
-		failures = append(failures, c.sweepDiscardRecords(ctx, records, listed)...)
+		failures = append(failures, c.sweepDiscardRecords(ctx, records)...)
 	}
 
 	if err := ctx.Err(); err != nil {

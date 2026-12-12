@@ -93,8 +93,10 @@ func TestARealPoolsTwoDeploymentsEachPurgeOnlyTheirOwnDiscards(t *testing.T) {
 		ctx := context.WithoutCancel(t.Context())
 
 		for _, key := range []string{discardKey(depA, idA), discardKey(depB, idB)} {
-			// GONE ALREADY IS FINE: the sweep may have taken it.
-			_, _ = realRBD(ctx, bin, cfg, "image-meta", "remove", registry, key)
+			// GONE ALREADY IS FINE: the sweep may have taken it. Anything else is said.
+			if out, err := realRBD(ctx, bin, cfg, "image-meta", "remove", registry, key); err != nil {
+				t.Logf("cleanup: remove %s from %s: %v: %s", key, registry, err, out)
+			}
 		}
 
 		if registryBefore {
@@ -134,7 +136,7 @@ func TestARealPoolsTwoDeploymentsEachPurgeOnlyTheirOwnDiscards(t *testing.T) {
 		})
 	}
 
-	records := func() map[string]string {
+	records := func() map[string]discardRecord {
 		records, _, err := a.readDiscards(t.Context())
 		if err != nil {
 			t.Fatalf("read the registry: %v", err)
@@ -143,7 +145,7 @@ func TestARealPoolsTwoDeploymentsEachPurgeOnlyTheirOwnDiscards(t *testing.T) {
 		return records
 	}
 
-	if got := records(); got[idA] != depA || got[idB] != depB {
+	if got := records(); got[idA].Deployment != depA || got[idB].Deployment != depB {
 		t.Fatalf("the registry records %v, want %s for %s and %s for %s", got, depA, idA, depB, idB)
 	}
 
@@ -171,7 +173,9 @@ func TestARealPoolsTwoDeploymentsEachPurgeOnlyTheirOwnDiscards(t *testing.T) {
 		t.Fatal("dep-b's purge left its own discard")
 	}
 
-	// THE RECORDS GO ON THE NEXT PASS, which no longer lists the entries the last one deleted.
+	// THE RECORDS GO ON A LATER PASS, once the sweep's age has passed: the client's clock moved on
+	// past it, the entries the last pass deleted no longer listed.
+	a.clock = func() time.Time { return time.Now().Add(discardSweepAge + time.Minute) }
 	deadline := time.Now().Add(2 * time.Minute)
 
 	for {

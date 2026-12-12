@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // WHOSE DISCARD A TRASH ENTRY IS, RECORDED BY ITS IMAGE ID (#1518). A purge deleted every trash
@@ -36,6 +38,18 @@ var discardDeployment = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // discardSweepMax is how many records a pass asks about whose image the trash no longer lists.
 const discardSweepMax = 64
+
+// discardSweepAge is how old a record must be before a sweep asks about it: a discard recorded
+// since is one whose move may still be on its way, which a listing does not yet show.
+const discardSweepAge = time.Hour
+
+// discardRecord is one discard as the registry holds it: whose it is, the image's name when it
+// was discarded, and when (zero when its value does not say, and then it is never swept).
+type discardRecord struct {
+	Deployment string
+	Name       string
+	At         time.Time
+}
 
 // errDiscardsMissing is the registry not there.
 var errDiscardsMissing = errors.New("ceph: the cache pool holds no discard registry")
@@ -99,9 +113,9 @@ func (c *Client) recordDiscard(ctx context.Context, handle, deployment string) e
 	}
 
 	value, err := json.Marshal(struct {
-		Name string `json:"name"`
-		At   string `json:"at"`
-	}{Name: handle, At: c.now().UTC().Format("2006-01-02T15:04:05Z")})
+		Name string    `json:"name"`
+		At   time.Time `json:"at"`
+	}{Name: handle, At: c.now().UTC().Truncate(time.Second)})
 	if err != nil {
 		return err
 	}
@@ -129,10 +143,10 @@ func (c *Client) recordDiscard(ctx context.Context, handle, deployment string) e
 	return nil
 }
 
-// readDiscards reads every record, by image id, the deployment recorded for it; a key under the
-// prefix that does not read as one is returned apart. The registry not there is
-// errDiscardsMissing, by rbd's exit status alone; an answer that cannot be read whole is an error.
-func (c *Client) readDiscards(ctx context.Context) (map[string]string, []string, error) {
+// readDiscards reads every record, by image id; a key under the prefix that does not read as one
+// is returned apart. The registry not there is errDiscardsMissing, by rbd's exit status alone;
+// an answer that cannot be read whole is an error.
+func (c *Client) readDiscards(ctx context.Context) (map[string]discardRecord, []string, error) {
 	out, err := c.rbdCmd(ctx, true, "image-meta", "list", c.discardsHandle())
 	if exitedWith(err, enoent) {
 		return nil, nil, errDiscardsMissing
@@ -150,7 +164,7 @@ func (c *Client) readDiscards(ctx context.Context) (map[string]string, []string,
 		}
 	}
 
-	records := map[string]string{}
+	records := map[string]discardRecord{}
 
 	var unread []string
 
@@ -167,7 +181,18 @@ func (c *Client) readDiscards(ctx context.Context) (map[string]string, []string,
 			continue
 		}
 
-		records[id] = deployment
+		record := discardRecord{Deployment: deployment}
+
+		// ITS NAME AND TIME, read only to sweep it: a value that does not say leaves it unswept.
+		var value struct {
+			Name string    `json:"name"`
+			At   time.Time `json:"at"`
+		}
+		if json.Unmarshal([]byte(meta[key]), &value) == nil {
+			record.Name, record.At = value.Name, value.At
+		}
+
+		records[id] = record
 	}
 
 	return records, unread, nil
@@ -175,7 +200,7 @@ func (c *Client) readDiscards(ctx context.Context) (map[string]string, []string,
 
 // discardsForPurge reads the registry for a purge pass: the records by image id, or an error
 // that holds the pass. Missing is no records only while this client has recorded nothing.
-func (c *Client) discardsForPurge(ctx context.Context) (map[string]string, []error, error) {
+func (c *Client) discardsForPurge(ctx context.Context) (map[string]discardRecord, []error, error) {
 	records, unread, err := c.readDiscards(ctx)
 
 	switch {
@@ -183,7 +208,19 @@ func (c *Client) discardsForPurge(ctx context.Context) (map[string]string, []err
 		return nil, nil, fmt.Errorf("%w, though this client has recorded a discard in it, so whose each "+
 			"trash entry is cannot be told; nothing is purged this pass", err)
 	case errors.Is(err, errDiscardsMissing):
-		return map[string]string{}, nil, nil
+		// MISSING ONLY ONCE THE POOL DOES NOT LIST IT: rbd answers ENOENT for an image it cannot
+		// open too, and a registry that is there but cannot be opened is could-not-tell.
+		names, listErr := c.cacheImages(ctx)
+		switch {
+		case listErr != nil:
+			return nil, nil, fmt.Errorf("%w, and the pool could not be listed to prove it gone: %w; nothing is "+
+				"purged this pass", err, listErr)
+		case slices.Contains(names, discardsImage):
+			return nil, nil, fmt.Errorf("ceph: the pool lists %s, which cannot be opened, so whose each trash "+
+				"entry is cannot be told; nothing is purged this pass", c.discardsHandle())
+		}
+
+		return map[string]discardRecord{}, nil, nil
 	case err != nil:
 		return nil, nil, fmt.Errorf("%w; nothing is purged this pass", err)
 	}
@@ -204,15 +241,15 @@ func (c *Client) discardsForPurge(ctx context.Context) (map[string]string, []err
 // purgesEntry says whether this client's purge may delete the trash entry id, by records: one
 // recorded for its own deployment, or recorded by nobody. A client that knows no deployment of
 // its own deletes only what nobody recorded.
-func (c *Client) purgesEntry(records map[string]string, id string) bool {
-	deployment, recorded := records[id]
+func (c *Client) purgesEntry(records map[string]discardRecord, id string) bool {
+	record, recorded := records[id]
 	if !recorded {
 		return true
 	}
 
 	own := c.discardOwner()
 
-	return own != "" && deployment == own
+	return own != "" && record.Deployment == own
 }
 
 // discardReportedOnce says whether key is said now: true the first time, for this client.
@@ -233,38 +270,57 @@ func (c *Client) discardReportedOnce(key string) bool {
 	return true
 }
 
-// sweepDiscardRecords removes the records whose image id is proved gone from the pool and the
-// trash: `rbd info` by the id answering ENOENT by its exit status, asked only of ids the trash
-// listing listed did not hold, at most discardSweepMax a pass. Any other answer keeps the record.
-// Records of any deployment are swept: one whose image is gone protects nothing.
-func (c *Client) sweepDiscardRecords(ctx context.Context, records map[string]string, listed map[string]bool) []error {
-	var (
-		failures []error
-		asked    int
-	)
+// sweepDiscardRecords removes the records whose image is proved gone from the pool and the trash,
+// at most discardSweepMax a pass. Proof is every one of: the record is older than discardSweepAge
+// (so no move of it is still on its way); the trash listing taken after the pass's deletions
+// does not hold its id, nor the pool listing its name; and `rbd info` by its id answers ENOENT by
+// its exit status, which alone it gives for an image it cannot open as well as one that is gone.
+// A listing that cannot be read sweeps nothing; any other answer keeps the record. Records of any
+// deployment are swept: one whose image is gone protects nothing.
+func (c *Client) sweepDiscardRecords(ctx context.Context, records map[string]discardRecord) []error {
+	now := c.now()
 
-	for id, deployment := range records {
-		if listed[id] {
+	var candidates []string
+
+	for id, record := range records {
+		if !record.At.IsZero() && now.Sub(record.At) >= discardSweepAge {
+			candidates = append(candidates, id)
+		}
+	}
+
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	entries, err := c.trashEntries(ctx)
+	if err != nil {
+		return []error{fmt.Errorf("ceph: list the trash to sweep the discard registry: %w", err)}
+	}
+
+	names, err := c.cacheImages(ctx)
+	if err != nil {
+		return []error{fmt.Errorf("ceph: list the pool to sweep the discard registry: %w", err)}
+	}
+
+	var failures []error
+
+	slices.Sort(candidates)
+
+	for _, id := range candidates[:min(len(candidates), discardSweepMax)] {
+		record := records[id]
+		_, name, _ := strings.Cut(record.Name, "/")
+
+		if slices.ContainsFunc(entries, func(e cacheTrashImage) bool { return e.ID == id }) ||
+			(name != "" && slices.Contains(names, name)) {
 			continue
 		}
 
-		if asked == discardSweepMax {
-			break
-		}
-
-		asked++
-
-		_, err := c.rbdCmd(ctx, true, "info", "-p", c.cfg.CachePool, "--image-id", id)
-
-		switch {
-		case err == nil:
-			continue
-		case !exitedWith(err, enoent):
+		if _, err := c.rbdCmd(ctx, true, "info", "-p", c.cfg.CachePool, "--image-id", id); !exitedWith(err, enoent) {
 			continue
 		}
 
 		if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "remove", c.discardsHandle(),
-			discardKey(deployment, id))...); err != nil && !exitedWith(err, enoent) {
+			discardKey(record.Deployment, id))...); err != nil && !exitedWith(err, enoent) {
 			failures = append(failures, fmt.Errorf("ceph: remove the discard record of %s, whose image is gone: %w",
 				bounded(id), err))
 		}

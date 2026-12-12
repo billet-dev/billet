@@ -37,8 +37,9 @@ type claimFake struct {
 	// discardWriteFailures answers that many writes of the discard registry with an error that
 	// did not land (#1518).
 	discardWriteFailures int
-	// discardsUnread answers every listing of the discard registry with an error.
-	discardsUnread bool
+	// discardsUnread answers every listing of the discard registry with an error, and
+	// discardsUnopened with ENOENT while the pool lists it.
+	discardsUnread, discardsUnopened bool
 	// idUnread are image ids whose `info --image-id` answers an error other than ENOENT.
 	idUnread map[string]bool
 	// movePending are trash ids whose move into the trash is left pending: `trash rm` answers 117
@@ -211,6 +212,10 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 			return nil, nil
 		case "list":
 			// A KEYRING ROUTINELY UNFOUND FIRST, so prose naming ENOENT is no proof of a missing image.
+			if id == f.pool[discardsImage] && f.discardsUnopened {
+				return nil, exitError(2, "rbd: error opening image .discards: (2) No such file or directory")
+			}
+
 			if id == f.pool[discardsImage] && f.discardsUnread {
 				return nil, exitError(110, "rbd: failed to list metadata: (110) Connection timed out")
 			}

@@ -1,10 +1,18 @@
 package ceph
 
 import (
-	"errors"
+	"context"
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The discards of two deployments and of nobody, each a root disk in the trash under its id.
@@ -15,10 +23,10 @@ const (
 )
 
 // discardClient is a client of deployment over f, or of none when deployment is empty.
-func discardClient(t *testing.T, f *claimFake, deployment string) *Client {
+func discardClient(t *testing.T, f *claimFake, deployment string, more ...Option) *Client {
 	t.Helper()
 
-	opts := []Option{WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(f.run)}
+	opts := append([]Option{WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(f.run)}, more...)
 	if deployment != "" {
 		opts = append(opts, WithDeployment(deployment))
 	}
@@ -31,8 +39,14 @@ func discardClient(t *testing.T, f *claimFake, deployment string) *Client {
 	return c
 }
 
-// putDiscard records in f that deployment discarded the image id.
+// putDiscard records in f that deployment discarded the image id two hours ago, old enough to
+// sweep.
 func putDiscard(f *claimFake, deployment, id string) {
+	putDiscardAt(f, deployment, id, time.Now().Add(-2*time.Hour))
+}
+
+// putDiscardAt records in f that deployment discarded the image id at.
+func putDiscardAt(f *claimFake, deployment, id string, at time.Time) {
 	if _, ok := f.pool[discardsImage]; !ok {
 		f.pool[discardsImage] = "discards-0"
 	}
@@ -41,7 +55,12 @@ func putDiscard(f *claimFake, deployment, id string) {
 		f.meta["discards-0"] = map[string]string{}
 	}
 
-	f.meta["discards-0"][discardKey(deployment, id)] = "{}"
+	value, err := json.Marshal(map[string]any{"name": "billet-cache/discarded-" + id, "at": at.UTC()})
+	if err != nil {
+		panic(err)
+	}
+
+	f.meta["discards-0"][discardKey(deployment, id)] = string(value)
 }
 
 // threeDiscards is a fake whose trash holds a discard of dep-a, one of dep-b and one recorded by
@@ -69,11 +88,44 @@ func TestAPurgeDeletesOnlyItsOwnDeploymentsDiscards(t *testing.T) {
 	t.Parallel()
 
 	f := threeDiscards()
-	a := discardClient(t, f, "dep-a")
+
+	// ANOTHER DEPLOYMENT'S TRASHED CHECKOUT, MAPPED ON THIS HOST, which a purge lets go of before it
+	// deletes one of its own: never asked about here.
+	const checkout, checkoutName = "d1d1d1d1d1d1d1", "workspace-0123456789abcdef0123456789abcdef"
+	f.trash[checkout] = checkoutName
+	putDiscard(f, "dep-b", checkout)
+
+	sysfs := t.TempDir()
+	device := filepath.Join(sysfs, "bus", "rbd", "devices", "3")
+	if err := os.MkdirAll(device, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for attr, value := range map[string]string{
+		"pool": "billet-cache", "pool_ns": "", "name": checkoutName, "current_snap": "-", "client_id": "client4242",
+		"image_id": checkout,
+	} {
+		if err := os.WriteFile(filepath.Join(device, attr), []byte(value+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// HOLDING THE WORKSPACES' LOCK, as a node's client does, so a release would be carried out.
+	a := discardClient(t, f, "dep-a", withSysfs(sysfs), WithWorkspaceVolumeLock(func(context.Context, string) (func(), error) {
+		return func() {}, nil
+	}))
 
 	_, err := a.PurgeTrash(t.Context())
-	if _, ok := f.trash[discardB]; !ok || len(f.trash) != 1 {
-		t.Fatalf("dep-a's purge left the trash %v, want only dep-b's discard", f.trash)
+	if _, ok := f.trash[discardB]; !ok || f.trash[checkout] == "" || len(f.trash) != 2 {
+		t.Fatalf("dep-a's purge left the trash %v, want only dep-b's discards", f.trash)
+	}
+
+	if slices.ContainsFunc(f.calls, func(call []string) bool {
+		return slices.Contains(call, "device") || slices.ContainsFunc(call, func(a string) bool {
+			return strings.Contains(a, checkoutName)
+		})
+	}) {
+		t.Fatalf("dep-a's purge asked about dep-b's checkout or its mapping: %v", f.calls)
 	}
 
 	if err == nil || !strings.Contains(err.Error(), `"dep-b"'s discard`) {
@@ -83,6 +135,8 @@ func TestAPurgeDeletesOnlyItsOwnDeploymentsDiscards(t *testing.T) {
 	if _, err := a.PurgeTrash(t.Context()); err != nil && strings.Contains(err.Error(), `"dep-b"'s discard`) {
 		t.Fatalf("dep-a's next purge said dep-b's discard again: %v", err)
 	}
+
+	delete(f.trash, checkout)
 
 	if _, err := discardClient(t, f, "dep-b").PurgeTrash(t.Context()); err != nil || len(f.trash) != 0 {
 		t.Fatalf("dep-b's purge = %v, trash %v, want its own discard deleted", err, f.trash)
@@ -105,15 +159,28 @@ func TestAPurgeHoldsWhenTheDiscardRegistryCannotBeTold(t *testing.T) {
 	for name, stage := range map[string]func(f *claimFake, c *Client){
 		"unreadable": func(f *claimFake, _ *Client) { f.discardsUnread = true },
 		"missing after a record": func(f *claimFake, c *Client) {
+			// A DISCARD OF ITS OWN RECORDED FIRST, then the registry gone.
+			const disk = "billet-dddddddddddddddddddddddddddddddd"
+			f.pool[disk] = "d0d0d0d0d0d0d0"
+
+			if err := c.removeClone(t.Context(), disk); err != nil {
+				t.Fatalf("removeClone = %v", err)
+			}
+
 			delete(f.pool, discardsImage)
-			c.discards.recorded.Store(true)
+		},
+		"listed but not opened": func(f *claimFake, _ *Client) {
+			// THE POOL LISTS IT, its metadata answering ENOENT: could-not-tell, never missing.
+			f.discardsUnopened = true
 		},
 	} {
 		f := threeDiscards()
 		c := discardClient(t, f, "dep-a")
 		stage(f, c)
 
-		if _, err := c.PurgeTrash(t.Context()); err == nil || len(f.trash) != 3 || f.ran("trash", "rm") {
+		trashed := len(f.trash)
+
+		if _, err := c.PurgeTrash(t.Context()); err == nil || len(f.trash) != trashed || f.ran("trash", "rm") {
 			t.Errorf("%s: PurgeTrash = %v, trash %v; want nothing deleted and the hold said", name, err, f.trash)
 		}
 	}
@@ -186,8 +253,12 @@ func TestADiscardRecordGoesOnceItsImageIsGone(t *testing.T) {
 	putDiscard(f, "dep-a", unread)
 	f.idUnread = map[string]bool{unread: true}
 
+	// RECORDED SINCE THE SWEEP'S AGE, its move perhaps on its way: never asked about.
+	const fresh = "80808080808080"
+	putDiscardAt(f, "dep-a", fresh, time.Now())
+
 	_, err := discardClient(t, f, "dep-a").PurgeTrash(t.Context())
-	if err != nil && !errors.Is(err, errClaimForAPerson) && !strings.Contains(err.Error(), `"dep-b"'s discard`) {
+	if err != nil && !strings.Contains(err.Error(), `"dep-b"'s discard`) {
 		t.Fatalf("PurgeTrash = %v", err)
 	}
 
@@ -211,4 +282,98 @@ func TestADiscardRecordGoesOnceItsImageIsGone(t *testing.T) {
 	if _, ok := left[discardKey("dep-a", unread)]; !ok {
 		t.Errorf("the record of an image rbd could not answer for went: %v", left)
 	}
+
+	if _, ok := left[discardKey("dep-a", fresh)]; !ok {
+		t.Errorf("a record younger than the sweep's age went: %v", left)
+	}
+}
+
+// EVERY MOVE TO THE TRASH IS RECORDED FIRST (#1518): each function of the store that asks rbd for a
+// `trash mv` calls recordDiscard before it, but for the two that move an id whose record its first
+// move wrote (a claim's return, an interrupted move's finish).
+func TestEveryMoveToTheTrashIsRecordedFirst(t *testing.T) {
+	t.Parallel()
+
+	keeps := map[string]bool{"moveClaimBack": true, "finishTrashMove": true}
+
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("list the store's source: %d files, %v", len(files), err)
+	}
+
+	moves := 0
+
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+
+			recorded, moved := token.NoPos, token.NoPos
+
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "recordDiscard" && recorded == token.NoPos {
+					recorded = call.Pos()
+				}
+
+				if moved == token.NoPos && movesToTrash(call) {
+					moved = call.Pos()
+				}
+
+				return true
+			})
+
+			if moved == token.NoPos {
+				continue
+			}
+
+			moves++
+
+			if keeps[fn.Name.Name] {
+				continue
+			}
+
+			if recorded == token.NoPos || recorded > moved {
+				t.Errorf("%s in %s moves an image to the trash without recording its discard first", fn.Name.Name, name)
+			}
+		}
+	}
+
+	if moves < 9 {
+		t.Fatalf("found %d functions that move an image to the trash, want every one of the store's nine", moves)
+	}
+}
+
+// movesToTrash says call's arguments include the words "trash" then "mv".
+func movesToTrash(call *ast.CallExpr) bool {
+	var words []string
+
+	ast.Inspect(call, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if v, err := strconv.Unquote(lit.Value); err == nil {
+				words = append(words, v)
+			}
+		}
+
+		return true
+	})
+
+	i := slices.Index(words, "trash")
+
+	return i >= 0 && i+1 < len(words) && words[i+1] == "mv"
 }

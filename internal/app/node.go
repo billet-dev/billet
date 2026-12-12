@@ -911,13 +911,20 @@ func serverHostname(addr string) (string, error) {
 	return u.Hostname(), nil
 }
 
+// NewProbeProvider is NewProvider for a probe's microVM, owned by owner so the node's sweep
+// leaves it, whose root disks' discards are recorded for the node's own deployment (#1518), so
+// the node's purge deletes them; recorded for owner, no purge would.
+func NewProbeProvider(cfg *config.Config, owner, deployment string) (provider.Provider, error) {
+	return NewProvider(cfg, owner, ceph.WithDeployment(deployment))
+}
+
 // NewProvider builds the compute backend this host runs.
 //
 // docker, ec2 and firecracker exist. tart needs Apple Silicon and a licence
 // carve-out — each is a separate implementation of the same interface, and it is
 // refused explicitly rather than falling through to something that happens to
-// compile.
-func NewProvider(cfg *config.Config, deployment string) (provider.Provider, error) {
+// compile. storeOptions are added to a Firecracker node's root-disk store's own.
+func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Option) (provider.Provider, error) {
 	switch cfg.Node.Provider {
 	case config.ProviderDocker:
 		// Labelled with the DEPLOYMENT id, not the node name. Two billets on one
@@ -997,7 +1004,7 @@ func NewProvider(cfg *config.Config, deployment string) (provider.Provider, erro
 		// THE STORAGE IS BUILT HERE AND HANDED IN, because a provider and a store
 		// are siblings that may not import each other. This is the one place that
 		// knows about both.
-		store, err := ceph.New(*cfg.Node.Ceph, RootDiskStoreOptions(cfg, deployment)...)
+		store, err := ceph.New(*cfg.Node.Ceph, append(RootDiskStoreOptions(cfg, deployment), storeOptions...)...)
 		if err != nil {
 			return nil, err
 		}
