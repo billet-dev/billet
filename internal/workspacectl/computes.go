@@ -193,8 +193,14 @@ func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute,
 		return
 	}
 
-	c.log.Warn("a resume its host keeps not attempting is said on its workspace; it is asked again, less often",
-		"compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next, "reason", why)
+	if said != "" {
+		c.log.Warn("a resume its host did not attempt says what the operator must change, on its workspace; it is "+
+			"asked again, less often", "compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next,
+			"reason", why)
+	} else {
+		c.log.Warn("a resume its host keeps not attempting has waited past its threshold; it is asked again, less "+
+			"often", "compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next, "reason", why)
+	}
 
 	// THE OWNER IS TOLD WHY, NEVER WHICH HOST: the host's words are the log's, above, and what the
 	// operator must change is said in the operator's own configuration's words.
