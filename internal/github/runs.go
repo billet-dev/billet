@@ -189,9 +189,18 @@ func (c *runnerGroupPolicyClient) RunIdentity(
 			} `json:"owner"`
 		} `json:"repository"`
 	}
-	if err := c.getJSON(withoutRedirects(ctx), endpoint+"/actions/runs/"+strconv.FormatInt(runID, 10),
-		"read workflow run identity", &body); err != nil {
+	// THE TOKEN IS MINTED AS EVERY READ'S IS; only the identity's own request follows no redirect.
+	token, err := c.installationToken(ctx)
+	if err != nil {
 		return RunIdentity{}, err
+	}
+	raw, err := c.get(withoutRedirects(ctx), token, endpoint+"/actions/runs/"+strconv.FormatInt(runID, 10),
+		"read workflow run identity")
+	if err != nil {
+		return RunIdentity{}, err
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return RunIdentity{}, fmt.Errorf("github: decode read workflow run identity: %w", err)
 	}
 	if body.ID == nil || body.Repository == nil || body.Repository.FullName == nil || body.Repository.ID == nil ||
 		*body.Repository.ID <= 0 || body.Repository.Owner == nil || body.Repository.Owner.ID == nil ||

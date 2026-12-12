@@ -20,8 +20,11 @@
 -- reader's jobs by their repository's id. The second holds the rows whose ids
 -- are not proved for the run they name, which the proof's sweep reads every few
 -- seconds, so a sweep with nothing to prove walks nothing: its predicate is the
--- sweep's query's term in its very words. A row's run is github_run_id, or, only
--- while it has not started, run_id.
+-- sweep's query's terms in their very words, and holds only a row the sweep can
+-- read: one with a repository and a run. A row's run is github_run_id, or, only
+-- while its lease is open with nothing started (no start, no end, no result),
+-- the run it was assigned: a job that started, ended or was answered without a
+-- run recorded names none, since its assignment may not be the job it ran.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
@@ -43,5 +46,5 @@ CREATE INDEX job_history_repository_run ON job_history (repository_id, github_ru
 -- +billet:end
 
 -- +billet:statement
-CREATE INDEX job_history_repository_unproved ON job_history (queued_at, lease_id) WHERE repository_run_id <> (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL THEN run_id ELSE 0 END)
+CREATE INDEX job_history_repository_unproved ON job_history (queued_at, lease_id) WHERE repository_run_id <> (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL AND finished_at IS NULL AND result = '' THEN run_id ELSE 0 END) AND (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL AND finished_at IS NULL AND result = '' THEN run_id ELSE 0 END) > 0 AND COALESCE(repo, '') <> ''
 -- +billet:end

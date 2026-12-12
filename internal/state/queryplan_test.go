@@ -254,3 +254,23 @@ func TestTheProofsSweepReadsTheUnprovedIndex(t *testing.T) {
 	}
 	t.Fatal("no ListJobsAwaitingRepositoryProof query was generated")
 }
+
+// A PROOF'S WRITE SEEKS ITS RUN BY THE RUN'S TWO INDEXES (#519): it runs inside the writer's
+// transaction, so a walk of every job's history there would hold every other write.
+func TestAProofsWriteSeeksItsRunsIndexes(t *testing.T) {
+	db := open(t)
+
+	for _, q := range loadGeneratedQueries(t) {
+		if q.Name != "RecordRepositoryProof" {
+			continue
+		}
+		plan := strings.Join(explain(t, db, q), "\n")
+		if !strings.Contains(plan, "job_history_github_run_idx") || !strings.Contains(plan, "job_history_run_idx") ||
+			strings.Contains(plan, "SCAN job_history") {
+			t.Errorf("RecordRepositoryProof is planned %q; want a seek of each run index and no scan", plan)
+		}
+
+		return
+	}
+	t.Fatal("no RecordRepositoryProof query was generated")
+}

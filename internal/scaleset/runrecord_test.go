@@ -24,6 +24,10 @@ func (r runRecordPolicy) DefaultBranch(context.Context, string, string) (string,
 	return "", r.err
 }
 
+func (r runRecordPolicy) RunIdentity(context.Context, string, string, int64) (billetgithub.RunIdentity, error) {
+	return billetgithub.RunIdentity{}, r.err
+}
+
 // A RUN RECORD'S READ GITHUB WILL REFUSE AGAIN IS THE SERVER'S SETTLED NO
 // (server.ErrRunRecordRefused), which answers a job's cache authority unproven at
 // once; one that may answer next time is not, and holds its node's calls as a
@@ -55,8 +59,10 @@ func TestARunRecordReadGitHubWillRefuseAgainIsSettled(t *testing.T) {
 		c := &Client{policy: runRecordPolicy{err: tc.err}}
 		_, runErr := c.WorkflowRun(t.Context(), "acme", "api", 31)
 		_, branchErr := c.DefaultBranch(t.Context(), "acme", "api")
+		_, identityErr := c.RunIdentity(t.Context(), "acme", "api", 31)
 
-		for read, err := range map[string]error{"the run": runErr, "the default branch": branchErr} {
+		for read, err := range map[string]error{"the run": runErr, "the default branch": branchErr,
+			"the run's identity": identityErr} {
 			switch {
 			case err == nil:
 				t.Errorf("%s, reading %s: no error", tc.name, read)

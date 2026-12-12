@@ -50,7 +50,9 @@ const (
 	// one App installation: a run is one request, so 240 an hour an installation,
 	// against a budget of at least 5,000 that the scale-set client, the runner-group
 	// checks, the cache authority and the queue times share; and the reserve
-	// below holds it back before any of them is short.
+	// below holds it back before any of them is short. At one, a run on both pages is
+	// read once, since its second sight finds its installation's slot spent; a larger
+	// cap needs the run deduplicated across the pages first.
 	repositoryProofRunsPerInstallation = 1
 	// repositoryProofRetryFirst is the wait after a run's read failed or GitHub
 	// did not give it, doubled after each until repositoryProofRetryMost: a run
@@ -139,18 +141,32 @@ func (s *Server) proveRepositoriesOnce(ctx context.Context, targets map[string]T
 	}
 	sweep.passes++
 	work := append(append([]repositoryProofWork{}, fresh...), backlog.work...)
+	// EVERY FOURTH PASS THE OLDEST FIRST: the backlog, then the newest page from its oldest, so a
+	// stream of new runs never keeps an installation's slot from one behind them, on a page of their own
+	// or on theirs.
 	if sweep.passes%repositoryProofBacklogFirst == 0 {
-		work = append(append([]repositoryProofWork{}, backlog.work...), fresh...)
+		work = append([]repositoryProofWork{}, backlog.work...)
+		for i := len(fresh) - 1; i >= 0; i-- {
+			work = append(work, fresh[i])
+		}
 	}
 
 	budgets := installationBudgets(targets)
 	read := map[string]int{}
 	attempted := map[repositoryProofRun]bool{}
+	// waiting is each run passed over only because its installation spent this pass's slot,
+	// which the backlog holds its place for; a run paused or held for the reserve is not.
+	waiting := map[repositoryProofRun]bool{}
 	for _, w := range work {
 		if ctx.Err() != nil {
 			break
 		}
-		if read[w.installation] == repositoryProofRunsPerInstallation || now.Before(sweep.paused[w.installation]) {
+		if now.Before(sweep.paused[w.installation]) {
+			continue
+		}
+		if read[w.installation] == repositoryProofRunsPerInstallation {
+			waiting[w.run] = true
+
 			continue
 		}
 		if remaining, limit, reset, low := inReserve(budgets[w.installation], now); low {
@@ -173,11 +189,12 @@ func (s *Server) proveRepositoriesOnce(ctx context.Context, targets map[string]T
 		delete(sweep.retries, w.run)
 	}
 
-	// THE BACKLOG RESUMES AT THE FIRST OF ITS RUNS NO SLOT REACHED, so a run passed over for want of a
-	// slot is read on a later pass rather than paged past; past its last, at where its page ended.
+	// THE BACKLOG RESUMES AT THE FIRST OF ITS RUNS PASSED OVER FOR WANT OF A SLOT, so such a run is read
+	// on a later pass rather than paged past; one paused or held for the reserve does not hold it, since
+	// another installation's runs behind it may be read meanwhile; past its last, where its page ended.
 	sweep.cursor = backlog.end
 	for _, w := range backlog.work {
-		if !attempted[w.run] {
+		if waiting[w.run] && !attempted[w.run] {
 			sweep.cursor = w.from
 
 			break
@@ -243,12 +260,11 @@ type backlogWork struct {
 
 // gatherRepositoryProofWork is the runs a pass may read now: those of the newest page,
 // and apart those of the backlog's page, read from where the last pass left it, which
-// moves on and back to the newest once it reaches the window's oldest. Each run is
-// gathered once, the newest page's first. False is a ledger read that failed.
+// moves on and back to the newest once it reaches the window's oldest. Each page's runs
+// are each gathered once. False is a ledger read that failed.
 func (s *Server) gatherRepositoryProofWork(ctx context.Context, targets map[string]Target,
 	sweep *repositoryProofSweep, now time.Time,
 ) ([]repositoryProofWork, backlogWork, bool) {
-	seen := map[repositoryProofRun]bool{}
 	since := now.Add(-repositoryProofWindow)
 
 	// page reads one page from from, its runs each with the cursor the page may be read
@@ -260,6 +276,8 @@ func (s *Server) gatherRepositoryProofWork(ctx context.Context, targets map[stri
 			return nil, from, false, false
 		}
 		var work []repositoryProofWork
+		// EACH PAGE'S RUNS ONCE; a run on both pages is deduplicated as runs are read.
+		seen := map[repositoryProofRun]bool{}
 		before := from
 		for i := range jobs {
 			job := &jobs[i]

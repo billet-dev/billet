@@ -18,9 +18,19 @@ func TestARunsProofBindsItsJobsUnderTheNameItWasReadBy(t *testing.T) {
 	seedRerunRow(t, a, rerunRow{lease: "other-name", githubRunID: 31, repo: "acme/web"})
 	seedRerunRow(t, a, rerunRow{lease: "moves", githubRunID: 99})
 	seedRerunRow(t, a, rerunRow{lease: "started-no-run", githubRunID: 99})
+	seedRerunRow(t, a, rerunRow{lease: "answered-no-run", githubRunID: 99})
+	seedRerunRow(t, a, rerunRow{lease: "ended-no-run", githubRunID: 99})
 	exec(t, a,
-		`UPDATE job_history SET github_run_id = 0, run_id = 31, started_at = NULL WHERE lease_id = 'waiting'`,
-		`UPDATE job_history SET github_run_id = 0, run_id = 31, started_at = NULL WHERE lease_id = 'moves'`,
+		`UPDATE job_history SET github_run_id = 0, run_id = 31, started_at = NULL, finished_at = NULL, result = ''
+		  WHERE lease_id = 'waiting'`,
+		`UPDATE job_history SET github_run_id = 0, run_id = 31, started_at = NULL, finished_at = NULL, result = ''
+		  WHERE lease_id = 'moves'`,
+		// ANSWERED WITHOUT A START OR A RUN (a completion that named its own run, not kept): its
+		// assignment may not be the job it ran, so it names no run.
+		`UPDATE job_history SET github_run_id = 0, run_id = 31, started_at = NULL WHERE lease_id = 'answered-no-run'`,
+		// ENDED WITHOUT A START, A RUN OR A RESULT: the same.
+		`UPDATE job_history SET github_run_id = 0, run_id = 31, started_at = NULL, result = '',
+		  finished_at = '2026-12-12T10:00:00.000000000Z' WHERE lease_id = 'ended-no-run'`,
 		// STARTED WITH NO RUN RECORDED: its assignment is not the job it ran, so it names no run.
 		`UPDATE job_history SET github_run_id = 0, run_id = 31 WHERE lease_id = 'started-no-run'`)
 
@@ -41,8 +51,10 @@ func TestARunsProofBindsItsJobsUnderTheNameItWasReadBy(t *testing.T) {
 	if got := awaiting(); got["started"] != 31 || got["waiting"] != 31 || got["other-name"] != 31 || got["moves"] != 31 {
 		t.Fatalf("awaiting = %v; want every job, each by the run it names", got)
 	}
-	if _, listed := awaiting()["started-no-run"]; listed {
-		t.Error("a job that started with no run recorded was listed by its assigned run")
+	for _, lease := range []string{"started-no-run", "answered-no-run", "ended-no-run"} {
+		if _, listed := awaiting()[lease]; listed {
+			t.Errorf("%s was listed by its assigned run", lease)
+		}
 	}
 
 	n, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456)
@@ -64,7 +76,7 @@ func TestARunsProofBindsItsJobsUnderTheNameItWasReadBy(t *testing.T) {
 		return ok
 	}
 	for lease, want := range map[string]bool{"started": true, "waiting": true, "moves": true, "other-name": false,
-		"started-no-run": false} {
+		"started-no-run": false, "answered-no-run": false, "ended-no-run": false} {
 		if got := proved(lease); got != want {
 			t.Errorf("%s proved %v; want %v", lease, got, want)
 		}
@@ -73,6 +85,15 @@ func TestARunsProofBindsItsJobsUnderTheNameItWasReadBy(t *testing.T) {
 	exec(t, a, `UPDATE job_history SET started_at = '2026-12-12T10:00:00.000000000Z' WHERE lease_id = 'waiting'`)
 	if proved("waiting") {
 		t.Error("a job that started with no run recorded is still proved by the run it was assigned")
+	}
+	// IDS FOR ITS ASSIGNED RUN PROVE NOTHING OF A JOB THAT ENDED OR WAS ANSWERED without a run recorded,
+	// however they came to be written.
+	exec(t, a, `UPDATE job_history SET repository_id = 1428, owner_id = 3456, repository_run_id = 31
+	  WHERE lease_id IN ('answered-no-run', 'ended-no-run')`)
+	for _, lease := range []string{"answered-no-run", "ended-no-run"} {
+		if proved(lease) {
+			t.Errorf("%s is proved by the run it was assigned", lease)
+		}
 	}
 	// A RUN'S LATE PROOF WRITES ONLY WHAT IS NOT PROVED for it, never its proved siblings again.
 	if n, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456); err != nil || n != 0 {

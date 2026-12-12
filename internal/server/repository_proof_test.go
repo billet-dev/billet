@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // runRecordReader is a provisioner whose target answers GitHub's record of a run, and keeps every
@@ -272,5 +275,160 @@ func TestTheBacklogResumesAtItsRunNoSlotReached(t *testing.T) {
 	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(repositoryProofEvery))
 	if got := reader.asked(); len(got) != 2 || got[0] != 601 || got[1] != 600 {
 		t.Errorf("two passes read runs %v; want the newest 601, then the backlog's 600 the first passed over", got)
+	}
+}
+
+// startedInThreeRuns is a pool whose three runners started jobs of acme/api's runs 611, 612 and 613,
+// assigned in that order.
+func startedInThreeRuns(t *testing.T) *runnerlessPool {
+	t.Helper()
+
+	p := newRunnerlessPool(t, job11, job12, job13)
+	var started []dispatch.Job
+	for i, request := range []int64{11, 12, 13} {
+		runner, err := p.a.PoolRunnerLaunchedFor(t.Context(), p.l.tier, request)
+		if err != nil {
+			t.Fatalf("the runner launched for %d: %v", request, err)
+		}
+		started = append(started, dispatch.Job{RequestID: request, RunID: 600 + request, JobID: runner.LeaseID,
+			RunnerID: int64(40 + i), RunnerName: runner.RunnerName, Owner: "acme", Repository: "api"})
+	}
+	if err := p.l.handle(t.Context(), &Message{MessageID: 2, Started: started,
+		Statistics: &Statistics{TotalAssignedJobs: len(started)}}); err != nil {
+		t.Fatalf("start three jobs of three runs: %v", err)
+	}
+
+	return p
+}
+
+// THE BACKLOG RESUMES INSIDE ITSELF (#519): with a page a job, the newest run's read failing and backed
+// off, the backlog's first run is read and the next pass resumes below it, at the third run, rather than
+// starting the backlog over.
+func TestTheBacklogResumesInsideItself(t *testing.T) {
+	t.Parallel()
+
+	p := startedInThreeRuns(t)
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api", failRun: 613}
+	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+	sweep := newRepositoryProofSweep()
+	sweep.pageRows = 1
+	now := time.Now()
+
+	// PASS ONE: 613, the newest, fails; the backlog's 612 waits for the slot it spent.
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now)
+	// PASS TWO: 613 is backed off, so the backlog's 612 is read, and the backlog moves below it.
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(repositoryProofEvery))
+	// PASS THREE: the newest page is still 613, backed off; the backlog resumes at 611, below 612.
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(2*repositoryProofEvery))
+	if got := reader.asked(); len(got) != 3 || got[0] != 613 || got[1] != 612 || got[2] != 611 {
+		t.Errorf("three passes read runs %v; want 613, then the backlog's 612, then 611 below it", got)
+	}
+}
+
+// EVERY FOURTH PASS READS THE NEWEST PAGE FROM ITS OLDEST (#519): with both runs on the one page and no
+// backlog, a stream of newer runs never keeps the slot from the older.
+func TestTheFourthPassReadsTheNewestPageFromItsOldest(t *testing.T) {
+	t.Parallel()
+
+	p, _, _ := startedInRuns(t, 601)
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api"}
+	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+	sweep := newRepositoryProofSweep()
+	sweep.passes = repositoryProofBacklogFirst - 1
+
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, time.Now())
+	if got := reader.asked(); len(got) != 1 || got[0] != 600 {
+		t.Errorf("the fourth pass read runs %v; want the older run 600 first", got)
+	}
+}
+
+// A RUN READ FROM THE NEWEST PAGE HOLDS NO PLACE ON THE BACKLOG'S (#519): its run on the backlog's page
+// too is the run already read, so the backlog moves past it, and the next pass reads the run below.
+func TestARunReadOnTheNewestPageHoldsNoPlaceOnTheBacklog(t *testing.T) {
+	t.Parallel()
+
+	p := startedInThreeRuns(t)
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api", failRun: 612}
+	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+	sweep := newRepositoryProofSweep()
+	sweep.pageRows = 1
+	now := time.Now()
+
+	// PASS ONE proves 613; the backlog's 612 waits for the slot it spent.
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now)
+	// PASS TWO: 612 is the newest page now and the backlog's; read once, it fails and is backed off.
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(repositoryProofEvery))
+	// PASS THREE: the backlog has moved past 612, so it reads 611.
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(2*repositoryProofEvery))
+	if got := reader.asked(); len(got) != 3 || got[0] != 613 || got[1] != 612 || got[2] != 611 {
+		t.Errorf("three passes read runs %v; want 613, 612, then 611 below it", got)
+	}
+}
+
+// A PAUSED INSTALLATION HOLDS NO OTHER'S BACKLOG (#519): installation a, throttled, has runs on the
+// backlog's pages above installation b's, and b's run is read while a waits out its pause.
+func TestAPausedInstallationHoldsNoOthersBacklog(t *testing.T) {
+	t.Parallel()
+
+	tiers := []config.Tier{tier("billet-4vcpu-a"), tier("billet-4vcpu-b")}
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, tiers)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	now := time.Now()
+	at := func(ago time.Duration) string {
+		return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+	}
+	// NEWEST FIRST: a's 703 and 702, then b's 801.
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		for _, row := range []struct {
+			lease, tier string
+			run         int64
+			ago         time.Duration
+		}{
+			{"a-703", "billet-4vcpu-a", 703, time.Minute},
+			{"a-702", "billet-4vcpu-a", 702, 2 * time.Minute},
+			{"b-801", "billet-4vcpu-b", 801, 3 * time.Minute},
+		} {
+			if _, err := tx.ExecContext(t.Context(), `INSERT INTO job_history
+				(lease_id, tier, queued_at, started_at, repo, github_run_id) VALUES ($1, $2, $3, $3, 'acme/api', $4)`,
+				row.lease, row.tier, at(row.ago), row.run); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	throttled := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api",
+		err: ErrRunRecordThrottled}
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api"}
+	s := New(a, reader, tiers, "test", nil)
+	targets := map[string]Target{
+		"billet-4vcpu-a": {Config: config.GitHubTarget{Name: "acme"}, Provisioner: throttled},
+		"billet-4vcpu-b": {Config: config.GitHubTarget{Name: "beta"}, Provisioner: reader},
+	}
+	sweep := newRepositoryProofSweep()
+	sweep.pageRows = 1
+
+	for pass := range 4 {
+		s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(time.Duration(pass)*repositoryProofEvery))
+	}
+	if got := throttled.asked(); len(got) != 1 {
+		t.Errorf("the throttled installation was read for runs %v; want once, before its pause", got)
+	}
+	if got := reader.asked(); len(got) != 1 || got[0] != 801 {
+		t.Errorf("the other installation was read for runs %v; want its run 801 while the first waits", got)
 	}
 }
