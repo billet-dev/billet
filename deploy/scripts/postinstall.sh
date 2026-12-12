@@ -84,6 +84,45 @@ mkdir -p "${STATE_DIR}"
 chown root:root "${STATE_DIR}"
 chmod 0755 "${STATE_DIR}"
 
+# THE BROWSER GATEWAY'S ACCOUNT (ADR-057), its own and never billet's: a node
+# trusts the gateway's control socket by this account, so an existing account of
+# the name that is not the one this makes is refused, as billet's is. Its state
+# directory is the unit's StateDirectory, made by systemd at its first start;
+# its configuration directory is made here, the account's to read and root's to
+# write, with nothing in it until an operator writes gateway.yaml.
+GATEWAY_STATE_DIR=/var/lib/billet-gateway
+GATEWAY_CONF_DIR=/etc/billet-gateway
+
+if ! getent group billet-gateway >/dev/null 2>&1; then
+    groupadd --system billet-gateway
+fi
+
+if getent passwd billet-gateway >/dev/null 2>&1; then
+    home="$(getent passwd billet-gateway | cut -d: -f6)"
+    if [ "${home}" != "${GATEWAY_STATE_DIR}" ]; then
+        echo "billet: a user named 'billet-gateway' already exists with home ${home}," >&2
+        echo "        not ${GATEWAY_STATE_DIR}. Refusing to let nodes trust it as this" >&2
+        echo "        deployment's browser gateway. Remove or rename that account." >&2
+        exit 1
+    fi
+else
+    shell=/bin/false
+    for candidate in /usr/sbin/nologin /sbin/nologin; do
+        if [ -x "${candidate}" ]; then
+            shell="${candidate}"
+            break
+        fi
+    done
+
+    useradd --system --gid billet-gateway --no-create-home --home-dir "${GATEWAY_STATE_DIR}" \
+        --shell "${shell}" \
+        --comment "billet browser gateway" billet-gateway
+fi
+
+mkdir -p "${GATEWAY_CONF_DIR}"
+chown root:billet-gateway "${GATEWAY_CONF_DIR}"
+chmod 0750 "${GATEWAY_CONF_DIR}"
+
 # THE HOST IS PREPARED FOR THE AUTHORITY EXCLUSION HERE, AFTER ITS PARENT
 # EXISTS AND BEFORE ANY UNIT IS TOUCHED. `billet local prepare` records the
 # service account, creates the server's identity directory when it is absent
