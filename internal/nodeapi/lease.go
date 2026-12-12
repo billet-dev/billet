@@ -94,8 +94,8 @@ type WorkspaceEgressRequest struct {
 	Served []string                `json:"served,omitempty"`
 }
 
-// WorkspaceEgressClosed is one workspace compute its node closed, and why: rules_unrestored or
-// record_unread.
+// WorkspaceEgressClosed is one workspace compute its node closed, and why: rules_unrestored,
+// rules_unproved or record_unread.
 type WorkspaceEgressClosed struct {
 	Compute string `json:"compute"`
 	Reason  string `json:"reason"`

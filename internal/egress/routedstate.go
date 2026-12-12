@@ -56,8 +56,10 @@ func (h *Host) Routed() (RoutedState, bool) {
 		case a.Kind != Routed:
 		case a.lost:
 			state.Closed[key] = a.lostWhy
-		case a.closing && a.listed:
+		case a.closing && a.listed && a.closedByUs:
+			// ONCE ITS DROP WENT IN: one nft refused is said nothing of, never said to reach nothing.
 			state.Closed[key] = a.closingWhy
+		case a.closing:
 		case a.applied != "" && !a.closing:
 			state.Served = append(state.Served, key)
 		}

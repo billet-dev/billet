@@ -1729,13 +1729,17 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 // HAD GONE (gone) IS OWED ITS END (#1450): they could not be put back, and its report is not the
 // whole job's.
 func (h *Host) closeLive(ctx context.Context, a *attached, why error, gone bool) {
+	was := a.closing
 	a.applied, a.closing = "", true
 
 	// WHY IT IS CLOSED, said of a workspace (#1484): its own rules had gone and could not be put
-	// back, or they could not be proved in force nor written.
-	a.closingWhy = ClosedUnproved
-	if gone {
+	// back, or they could not be proved in force nor written. KEPT ACROSS SWEEPS: a later sweep's
+	// close finds the drop in force rather than the rules gone, and says nothing new of why.
+	switch {
+	case gone:
 		a.closingWhy = ClosedUnrestored
+	case !was:
+		a.closingWhy = ClosedUnproved
 	}
 
 	if gone {

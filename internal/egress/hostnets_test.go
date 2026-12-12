@@ -733,3 +733,36 @@ func TestAWorkspaceThisProcessClosedIsNotReportedAsRunOpen(t *testing.T) {
 		t.Error("a workspace this process closed is reported as having run open")
 	}
 }
+
+// A LIVE CLOSE KEEPS WHY ITS WORKSPACE WAS CLOSED (#1484): a later sweep's close finds the drop in force
+// rather than the rules gone, and its rules that had gone are said so still; and a close whose drop nft
+// refused is said nothing of, never said to reach nothing.
+func TestALiveCloseKeepsWhyAndIsSaidOnlyOnceItsDropWentIn(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := aHost(t, f)
+	h.Prepare(t.Context())
+
+	if err := h.Attach(t.Context(), aWorkspace(), listed(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	h.lifecycle.Lock()
+	a := h.live[guestKey]
+	h.closeLive(t.Context(), a, errors.New("its rules went"), true)
+	h.closeLive(t.Context(), a, errors.New("its drop holds"), false)
+	h.lifecycle.Unlock()
+
+	if state, ok := h.Routed(); !ok || state.Closed[guestKey] != ClosedUnrestored {
+		t.Fatalf("a workspace whose rules had gone, closed again, was said %+v (%t)", state, ok)
+	}
+
+	h.lifecycle.Lock()
+	a.closedByUs = false
+	h.lifecycle.Unlock()
+
+	if state, ok := h.Routed(); !ok || len(state.Closed) != 0 || len(state.Served) != 0 {
+		t.Fatalf("a close whose drop never went in was said %+v (%t), want nothing", state, ok)
+	}
+}

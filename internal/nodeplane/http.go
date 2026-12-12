@@ -2008,7 +2008,9 @@ func (h *handler) workspaceEgress(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ONLY THE PROCESS REGISTERED HERE NOW, never one this plane has not seen since it started: a
-	// superseded process's word that a workspace is served would clear what its replacement said.
+	// superseded process's word that a workspace is served would clear what its replacement said. Checked
+	// before the write, not inside it: a report that passed just before a replacement registered can land
+	// after the replacement's, and the next sweep's says it again.
 	if err := h.plane.HoldsRegistration(r.PathValue("node"), r.Header.Get(nodeapi.HeaderIncarnation)); err != nil {
 		writeStoreErr(w, err)
 
