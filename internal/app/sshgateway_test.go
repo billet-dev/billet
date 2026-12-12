@@ -46,6 +46,9 @@ type fakeRecords struct {
 	// blocked, when set, is told when the attempt's read begins, which then waits for its
 	// context to end.
 	blocked chan struct{}
+	// named is the id GitHub gives the repository the job's name names now, 501, the one its job
+	// was proved in, where unset.
+	named int64
 }
 
 func (f *fakeRecords) read(what string) {
@@ -83,6 +86,21 @@ func (f *fakeRecords) RunAttempt(ctx context.Context, owner, repository string, 
 
 	return f.attempt, nil
 }
+
+func (f *fakeRecords) RepositoryIdentity(_ context.Context, owner, repository string,
+) (billetgithub.VisibleRepository, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	id := f.named
+	if id == 0 {
+		id = 501
+	}
+
+	return billetgithub.VisibleRepository{FullName: owner + "/" + repository, ID: id, OwnerID: 10}, nil
+}
+
+func (f *fakeRecords) OwnerIdentity(context.Context, string) (int64, error) { return 10, nil }
 
 func (f *fakeRecords) RepositoryPermission(_ context.Context, _, _, login string) (string, error) {
 	f.read("permission " + login)
@@ -812,5 +830,42 @@ func TestTheControllerServesTheSSHGateway(t *testing.T) {
 
 	if shown != made.Fingerprint() {
 		t.Errorf("the gateway showed host key %q, the one made is %q", shown, made.Fingerprint())
+	}
+}
+
+// unprovedLedger is a ledger whose job's repository ids were never proved.
+type unprovedLedger struct{ gatewayLedger }
+
+func (u unprovedLedger) Job(ctx context.Context, leaseID string) (alloc.JobRecord, error) {
+	rec, err := u.gatewayLedger.Job(ctx, leaseID)
+	rec.RepositoryRunID = 0
+
+	return rec, err
+}
+
+// A PERMISSION IS ASKED ONLY OF THE REPOSITORY THE JOB RAN IN, BY GITHUB'S IDS (#519): a name that now
+// names another repository is refused before any permission is read, and a job whose repository was
+// never proved is could-not-tell, never admitted by its name.
+func TestAPermissionIsAskedOnlyOfTheRepositoryTheJobRanIn(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	c.records.named = 777
+	_, err := attach(t.Context(), c.authority(), c.lease)
+	if !errors.Is(err, sshattach.ErrRefused) || !strings.Contains(err.Error(), "another repository") {
+		t.Errorf("a name now naming another repository = %v; want a refusal", err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "permission") {
+			t.Errorf("a permission was read of a name that now names another repository: %v", c.records.readsSoFar())
+		}
+	}
+
+	u := newGatewayCase(t, 2)
+	unproved := newGatewayAuthority(u.ctx.Done(), u.cfg, unprovedLedger{u.a},
+		[]server.Target{{Config: config.GitHubTarget{Name: "main"}, Provisioner: u.records}}, u.keys)
+	_, err = attach(t.Context(), unproved, u.lease)
+	if err == nil || errors.Is(err, sshattach.ErrRefused) {
+		t.Errorf("a job never proved = %v; want could-not-tell, not a refusal and never an admission", err)
 	}
 }

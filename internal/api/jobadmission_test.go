@@ -273,3 +273,36 @@ func TestAPersonsOwnJobsAreReadByTheGrantsIDs(t *testing.T) {
 		t.Errorf("the grant's own read asked for %+v; want acme/api by its name and by GitHub's id 222", got)
 	}
 }
+
+// AN ORGANISATION'S OWNER SEES A JOB NOT PROVED ONLY OF THE ORGANISATIONS THEY OWN (#519): owning acme
+// makes them see the fleet, and a job not proved recorded under acme's name is shown them, but one
+// recorded under globex's, which they may read by name, is not, since GitHub may have given that name
+// away.
+func TestAnOwnersFleetSightAdmitsUnprovedJobsOfTheirOrganisationsAlone(t *testing.T) {
+	t.Parallel()
+
+	acme, globex := lease(201), lease(202)
+	jobs := &fakeJobs{records: map[string]jobrecord.Record{}}
+	for l, repo := range map[string]string{acme: "acme/x", globex: "globex/tool"} {
+		rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: l, Tier: "small", Repo: repo}})
+		rec.Admission = unproved(repo)
+		jobs.records[l] = rec
+	}
+	a, err := api.New(jobs, nil, nil, nil, func() time.Time { return now },
+		api.WithFleet(&fakeFleet{}, func(int64) bool { return false }, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "octocat", SubjectID: "9", SessionID: lease(991)},
+		testScope(nil, []string{"acme/x", "globex/tool"}), now.Add(time.Hour))
+	t.Cleanup(g.End)
+	g.SetOrgAdmin(webauth.OrgAdmin{Of: []string{"acme"}, Asked: true, Known: true})
+
+	if code, body := get(t, a, g, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+acme); code != http.StatusOK {
+		t.Errorf("acme's job not proved, to acme's owner = %d %s; want it shown", code, body)
+	}
+	if code, _ := get(t, a, g, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+globex); code != http.StatusNotFound {
+		t.Errorf("globex's job not proved, to acme's owner = %d; want 404", code)
+	}
+}

@@ -669,6 +669,9 @@ type rig struct {
 	// orgRoles, when set before a restart, is what the edge asks a GitHub person's
 	// ownership through.
 	orgRoles OrgRoles
+	// corpID is the id the corp issuer's acme/infra is resolved to, 900 until a test changes it.
+	mu     sync.Mutex
+	corpID int64
 	// proxy, when set, is an identity-aware proxy's issuer the edge also trusts,
 	// "access", whose people may link GitHub and so whose cookie is never read;
 	// elsewhere is a second, whose grant covers nothing served; plain a third,
@@ -679,7 +682,7 @@ type rig struct {
 func newRig(t *testing.T, now func() time.Time) *rig {
 	t.Helper()
 
-	r := &rig{t: t, browsers: map[string]signedIn{}, gh: &fakeGitHub{repos: []string{"acme/api", "globex/x"}},
+	r := &rig{t: t, corpID: 900, browsers: map[string]signedIn{}, gh: &fakeGitHub{repos: []string{"acme/api", "globex/x"}},
 		issuer: &fakeIssuer{name: "https://idp.example.com", audience: "billet-edge",
 			claims: oidc.Claims{Subject: "u-1", Name: "Ursula"}},
 		api: newWhoAPI()}
@@ -712,12 +715,15 @@ func (r *rig) restart(ctx context.Context, now func() time.Time) {
 		Served: webauth.NewScope([]string{"acme"}, nil), Store: r.store, GitHub: r.gh, OrgRoles: r.orgRoles,
 		Issuers: issuers,
 		// THE CORP ISSUER'S GRANT AS RESOLVED TO GITHUB'S IDS (#519); every other issuer's never was.
-		IssuerGrant: func(route string, grant webauth.Scope) webauth.Scope {
+		IssuerGrant: func(route string, grant webauth.Scope) (webauth.Scope, uint64) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
 			if route == "corp" {
-				return webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/infra", ID: 900, OwnerID: 1}})
+				return webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/infra", ID: r.corpID, OwnerID: 1}}),
+					uint64(r.corpID)
 			}
 
-			return grant
+			return grant, 0
 		},
 		API: r.api, Schema: []byte(`{}`), Now: now, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
@@ -1915,4 +1921,35 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 
 	return b
+}
+
+// A NEW RESOLUTION OF AN ISSUER'S GRANT RESCOPES A STANDING SESSION (#519): the same cookie is granted
+// the ids its issuer's names resolve to now, and a session whose name now resolves to another
+// repository's id ends what its old grant authorised and sees the new id alone.
+func TestANewResolutionOfAnIssuersGrantRescopesAStandingSession(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	b := r.signInOIDC()
+	sees := func(id int64) bool {
+		t.Helper()
+		rec := r.do(http.MethodGet, "/api/v1/x", b.send)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the session's request: %d %s", rec.Code, rec.Body)
+		}
+
+		return strings.Contains(rec.Body.String(), `"sees_infra_by_ids":true`) == (id == 900)
+	}
+	if !sees(900) {
+		t.Fatal("the session is not granted the corp issuer's resolved ids")
+	}
+
+	r.mu.Lock()
+	r.corpID = 901
+	r.mu.Unlock()
+	rec := r.do(http.MethodGet, "/api/v1/x", b.send)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"sees_infra_by_ids":true`) {
+		t.Errorf("after acme/infra resolved to another repository the same session = %d %s; want it shown "+
+			"no longer the old id", rec.Code, rec.Body)
+	}
 }

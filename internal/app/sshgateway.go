@@ -71,6 +71,7 @@ type gatewayLedger interface {
 // attachRecords is what the gateway reads of GitHub through a tier's target's App client.
 type attachRecords interface {
 	billetgithub.AttachRecords
+	billetgithub.NameIdentities
 	server.RESTHeadroom
 }
 
@@ -127,6 +128,9 @@ type attemptAnswer struct {
 	owner, repository string
 	actor             billetgithub.Actor
 	records           attachRecords
+	// proved is GitHub's ids for the repository the job ran in, proved for its run (#519), zero
+	// where they never were.
+	proved alloc.RepositoryIDs
 }
 
 func newGatewayAuthority(stop <-chan struct{}, cfg *config.Config, jobs gatewayLedger, targets []server.Target,
@@ -366,14 +370,32 @@ func (g *gatewayAuthority) Triggered(ctx context.Context, leaseID string, id int
 func (g *gatewayAuthority) permit(ctx context.Context, leaseID string, attempt attemptAnswer) error {
 	owner, repository, login, records := attempt.owner, attempt.repository, attempt.actor.Login, attempt.records
 
+	// THE REPOSITORY THE JOB RAN IN, BY GITHUB'S IDS (#519): a permission is read by its name,
+	// which GitHub gives another repository once its holder is renamed or deleted, so it is asked
+	// only while the name still names the repository the job was proved in, and a job never proved
+	// is could-not-tell.
+	if attempt.proved == (alloc.RepositoryIDs{}) {
+		return errors.New("the job's repository is not yet proved by GitHub's ids")
+	}
+
 	// WRITE ACCESS NOW, whatever started the run: pull_request_target, issue_comment and
 	// workflow_run run the base repository's code for whoever triggered them, and an
 	// outside contributor typing into a trusted tier's VM is what attach refuses.
-	_, err := keptRead(ctx, g, g.permits, "permit/"+leaseID+"/"+login, maxAdmissions,
+	_, err := keptRead(ctx, g, g.permits,
+		"permit/"+leaseID+"/"+login+"/"+strconv.FormatInt(attempt.proved.RepositoryID, 10), maxAdmissions,
 		keepFor(admissionFor, couldNotTellFor),
 		func(ctx context.Context) (struct{}, error) {
 			if server.InReserve(records, g.now()) {
 				return struct{}{}, errReserve
+			}
+
+			named, err := records.RepositoryIdentity(ctx, owner, repository)
+			if err != nil {
+				return struct{}{}, fmt.Errorf("read which repository %s/%s names: %w", owner, repository, err)
+			}
+			if named.ID != attempt.proved.RepositoryID {
+				return struct{}{}, refused("%s/%s now names another repository than the one this job ran in",
+					owner, repository)
 			}
 
 			permission, err := records.RepositoryPermission(ctx, owner, repository, login)
@@ -440,6 +462,7 @@ func (g *gatewayAuthority) attempt(ctx context.Context, leaseID string) (*alloc.
 
 	// THE CLIENT IS THIS CALL'S, not the kept answer's: a target's client can be rebuilt.
 	answer.records = records
+	answer.proved = job.Repository().IDs
 
 	return lease, answer, nil
 }

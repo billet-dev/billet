@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	billetgithub "github.com/billet-dev/billet/internal/github"
@@ -49,7 +50,7 @@ func TestAnIssuersGrantIsResolvedThroughTheTargetServingEachName(t *testing.T) {
 	g := newIssuerGrants(targets, slog.New(slog.DiscardHandler))
 
 	grant := webauth.NewScope([]string{"acme", "globex"}, []string{"acme/api", "acme/gone", "globex/x"})
-	if before := g.Of("corp", grant); before.SeesIDs(501, 10) || before.SeesIDs(999, 10) {
+	if before, _ := g.Of("corp", grant); before.SeesIDs(501, 10) || before.SeesIDs(999, 10) {
 		t.Error("a grant never resolved admits a job's history by ids")
 	}
 
@@ -86,5 +87,57 @@ func TestAnIssuersGrantIsResolvedThroughTheTargetServingEachName(t *testing.T) {
 	x := two.resolve(t.Context(), "corp", webauth.NewScope(nil, []string{"globex/x"}))
 	if !x.SeesIDs(888, 20) || x.SeesIDs(777, 20) {
 		t.Error("globex/x was resolved through another target than globex's")
+	}
+}
+
+// A RESOLUTION'S GENERATION MOVES WHEN WHAT IT RESOLVED TO DOES, AND A STALE ONE IS BELIEVED NO LONGER
+// (#519): the same answer again keeps the generation, another moves it, and past its freshness the
+// grant is its names alone under a generation of its own.
+func TestAnIssuersResolutionIsBelievedWhileFresh(t *testing.T) {
+	t.Parallel()
+
+	g := newIssuerGrants(nil, slog.New(slog.DiscardHandler))
+	now := time.Now()
+	g.now = func() time.Time { return now }
+	names := webauth.NewScope(nil, []string{"acme/api"})
+	first := webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/api", ID: 501, OwnerID: 10}})
+
+	g.publish("corp", first)
+	_, gen := g.Of("corp", names)
+	g.publish("corp", first)
+	if _, again := g.Of("corp", names); again != gen {
+		t.Errorf("the same resolution again moved the generation %d to %d", gen, again)
+	}
+	g.publish("corp", webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/api", ID: 777, OwnerID: 10}}))
+	got, moved := g.Of("corp", names)
+	if moved == gen || !got.SeesIDs(777, 10) || got.SeesIDs(501, 10) {
+		t.Errorf("another resolution = %v, generation %d after %d; want the new id under a new generation",
+			got.RepositoryIDs(), moved, gen)
+	}
+
+	now = now.Add(issuerGrantsFresh + time.Second)
+	stale, staleGen := g.Of("corp", names)
+	if stale.SeesIDs(777, 10) || staleGen == moved {
+		t.Errorf("a stale resolution = %v, generation %d; want the names alone under a generation of its own",
+			stale.RepositoryIDs(), staleGen)
+	}
+}
+
+// A REPOSITORY IS RESOLVED THROUGH ITS OWN TARGET'S INSTALLATION FIRST (#519): a target of that
+// repository alone before one of its owner whole, whose installation may not hold it.
+func TestARepositoryIsResolvedThroughItsOwnTargetFirst(t *testing.T) {
+	t.Parallel()
+
+	whole := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/private": {FullName: "acme/private", ID: 111, OwnerID: 10}}}
+	own := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/private": {FullName: "acme/private", ID: 222, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{
+		{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: whole},
+		{Config: config.GitHubTarget{Name: "private", Repository: "acme/private"}, Provisioner: own},
+	}, slog.New(slog.DiscardHandler))
+	got := g.resolve(t.Context(), "corp", webauth.NewScope(nil, []string{"acme/private"}))
+	if !got.SeesIDs(222, 10) || got.SeesIDs(111, 10) {
+		t.Errorf("acme/private resolved to %v; want its own target's answer", got.RepositoryIDs())
 	}
 }

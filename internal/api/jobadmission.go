@@ -1,6 +1,8 @@
 package api
 
 import (
+	"strings"
+
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/webauth"
 )
@@ -11,14 +13,42 @@ import (
 // another repository once its holder is renamed or deleted, so a proved job's name admits nobody, and
 // a reader of a name's later holder sees none of its earlier holder's jobs.
 func (a *API) admitJobs(g *webauth.Grant) func(alloc.JobRepository) bool {
-	scope, fleet := g.Scope(), a.seesFleet(g)
+	scope, unproved := g.Scope(), a.unprovedSight(g)
 
 	return func(j alloc.JobRepository) bool {
 		if j.IDs != (alloc.RepositoryIDs{}) {
 			return scope.SeesIDs(j.IDs.RepositoryID, j.IDs.OwnerID)
 		}
 
-		return fleet && scope.Sees(j.Name)
+		return unproved(j.Name) && scope.Sees(j.Name)
+	}
+}
+
+// unprovedSight is which recorded names a grant may be shown a job not proved by: every name for a
+// fleet viewer the deployment lists, a name of an organisation they own for one who sees the fleet by
+// owning one, and none for anyone else. Owning one served organisation sees another's fleet, but never
+// another organisation's history by a name GitHub may have given away.
+func (a *API) unprovedSight(g *webauth.Grant) func(name string) bool {
+	if a.fleet == nil || g.IsApplication() || g.IsToken() {
+		return func(string) bool { return false }
+	}
+	if id, ok := g.Principal.GitHubID(); ok && a.fleet.viewer(id) {
+		return func(string) bool { return true }
+	}
+	if !a.fleet.orgAdmins {
+		return func(string) bool { return false }
+	}
+	owned := g.OrgAdmin().Of
+
+	return func(name string) bool {
+		owner, _, ok := strings.Cut(name, "/")
+		for _, o := range owned {
+			if ok && strings.EqualFold(o, owner) {
+				return true
+			}
+		}
+
+		return false
 	}
 }
 

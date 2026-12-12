@@ -30,6 +30,9 @@ type live struct {
 	// failedAt is when the last recheck GitHub did not answer was, zero once one
 	// succeeds.
 	failedAt time.Time
+	// issuerGen is the resolution of an issuer's grant the grant was scoped by
+	// (#519), which a later resolution replaces.
+	issuerGen uint64
 }
 
 // refusal is why a request was not authenticated: its status, code and words.
@@ -917,6 +920,18 @@ func (s *Server) liveFor(row *Session, gen uint64) (*live, bool, bool) {
 		holds := l.grant.Holds()
 		older := row.Kind == webauth.KindOIDC && row.LinkVersion < l.version
 		same := row.Kind != webauth.KindOIDC || sameGitHub(l.grant.Principal, principalOf(row, issuer.LinkGitHub))
+		// A NEW RESOLUTION OF THE ISSUER'S GRANT TO GITHUB'S IDS (#519) rescopes the standing
+		// grant: one that sees less ends what it authorised, and the session goes on by the new one.
+		if holds && (older || same) && row.Kind == webauth.KindOIDC && known {
+			if scope, gen := s.issuerScopeGen(issuer); gen != l.issuerGen {
+				holds = l.grant.Rescope(scope) && !scope.Empty()
+				if holds {
+					l.issuerGen = gen
+				} else {
+					l.grant.End()
+				}
+			}
+		}
 		switch {
 		case holds && (older || same):
 			l.version = max(l.version, row.LinkVersion)
@@ -945,13 +960,13 @@ func (s *Server) liveFor(row *Session, gen uint64) (*live, bool, bool) {
 		return nil, false, true
 	}
 
-	scope := s.issuerScope(issuer)
+	scope, gen := s.issuerScopeGen(issuer)
 	if scope.Empty() {
 		return nil, false, false
 	}
 
 	l := &live{grant: webauth.NewGrant(s.base, principalOf(row, issuer.LinkGitHub), scope, row.ExpiresAt),
-		version: row.LinkVersion, checkedAt: s.opts.Now()}
+		version: row.LinkVersion, checkedAt: s.opts.Now(), issuerGen: gen}
 	s.live[row.ID] = l
 
 	return l, true, false

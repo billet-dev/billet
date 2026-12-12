@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,8 +15,15 @@ import (
 
 // issuerGrantsEvery is how often an issuer's grant is resolved to GitHub's ids again: a name an
 // operator configured is given to another repository once its holder is renamed or deleted, and a
-// grant goes on admitting the holder it was resolved to until it is resolved again.
-const issuerGrantsEvery = 5 * time.Minute
+// grant goes on admitting the holder it was resolved to until it is resolved again. A resolution is
+// believed for issuerGrantsFresh, after which the grant is its names alone, admitting no job's
+// history, until it is resolved again; and one route's resolution takes at most
+// issuerGrantsResolveWithin, so a slow one keeps no other route's ids alive.
+const (
+	issuerGrantsEvery         = 5 * time.Minute
+	issuerGrantsFresh         = 3 * issuerGrantsEvery
+	issuerGrantsResolveWithin = time.Minute
+)
 
 // issuerGrants is each issuer's configured grant resolved to GitHub's ids (#519), through the
 // installation of the target serving each name's owner, kept for the edge to read without waiting on
@@ -24,25 +32,60 @@ const issuerGrantsEvery = 5 * time.Minute
 type issuerGrants struct {
 	targets []server.Target
 	log     *slog.Logger
+	now     func() time.Time
 
 	mu       sync.Mutex
-	resolved map[string]webauth.Scope
+	resolved map[string]resolvedGrant
+}
+
+// resolvedGrant is one route's grant as resolved, when, and its generation, which moves whenever
+// what it resolved to changes.
+type resolvedGrant struct {
+	scope webauth.Scope
+	at    time.Time
+	gen   uint64
 }
 
 func newIssuerGrants(targets []server.Target, log *slog.Logger) *issuerGrants {
-	return &issuerGrants{targets: targets, log: log, resolved: map[string]webauth.Scope{}}
+	return &issuerGrants{targets: targets, log: log, now: time.Now, resolved: map[string]resolvedGrant{}}
 }
 
-// Of is route's grant as last resolved, or grant itself, by name alone, until it is.
-func (g *issuerGrants) Of(route string, grant webauth.Scope) webauth.Scope {
+// Of is route's grant as last resolved while that is fresh, else grant itself, by name alone, and the
+// generation of what is answered: a resolution gone stale answers a generation of its own, so a grant
+// scoped by it is rescoped to the names alone.
+func (g *issuerGrants) Of(route string, grant webauth.Scope) (webauth.Scope, uint64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if s, ok := g.resolved[route]; ok {
-		return s
+	r, ok := g.resolved[route]
+	switch {
+	case !ok:
+		return grant, 0
+	case g.now().Sub(r.at) > issuerGrantsFresh:
+		return grant, r.gen | 1<<63
 	}
 
-	return grant
+	return r.scope, r.gen
+}
+
+// publish records route's grant as resolved now, moving its generation where what it resolved to
+// changed.
+func (g *issuerGrants) publish(route string, s webauth.Scope) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	r := g.resolved[route]
+	if !sameScope(r.scope, s) || r.at.IsZero() {
+		r.gen++
+	}
+	r.scope, r.at = s, g.now()
+	g.resolved[route] = r
+}
+
+// sameScope says two scopes see the same names and the same ids.
+func sameScope(a, b webauth.Scope) bool {
+	return slices.Equal(a.Owners(), b.Owners()) && slices.Equal(a.Repositories(), b.Repositories()) &&
+		slices.Equal(a.OwnerIDs(), b.OwnerIDs()) && slices.Equal(a.RepositoryIDs(), b.RepositoryIDs())
 }
 
 // run resolves every grant now and every issuerGrantsEvery until ctx ends.
@@ -52,10 +95,10 @@ func (g *issuerGrants) run(ctx context.Context, grants map[string]webauth.Scope)
 
 	for {
 		for route, grant := range grants {
-			s := g.resolve(ctx, route, grant)
-			g.mu.Lock()
-			g.resolved[route] = s
-			g.mu.Unlock()
+			within, cancel := context.WithTimeout(ctx, issuerGrantsResolveWithin)
+			s := g.resolve(within, route, grant)
+			cancel()
+			g.publish(route, s)
 		}
 
 		select {
@@ -73,7 +116,7 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 	owners := make([]webauth.Owner, 0, len(names))
 	for _, o := range names {
 		owner := webauth.Owner{Name: o}
-		if reader := g.readerFor(o); reader != nil {
+		if reader := g.readerFor(o, ""); reader != nil {
 			id, err := reader.OwnerIdentity(ctx, o)
 			if err == nil {
 				owner.ID = id
@@ -90,7 +133,7 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 	for _, r := range full {
 		repo := webauth.Repository{Name: r}
 		owner, name, _ := strings.Cut(r, "/")
-		if reader := g.readerFor(owner); reader != nil {
+		if reader := g.readerFor(owner, name); reader != nil {
 			got, err := reader.RepositoryIdentity(ctx, owner, name)
 			if err == nil {
 				repo.ID, repo.OwnerID = got.ID, got.OwnerID
@@ -105,14 +148,20 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 	return webauth.NewScopeOf(owners, repos)
 }
 
-// readerFor is the target serving owner, as one that reads names' ids, or nil.
-func (g *issuerGrants) readerFor(owner string) billetgithub.NameIdentities {
-	for i := range g.targets {
-		if !strings.EqualFold(g.targets[i].Config.Owner(), owner) {
-			continue
-		}
-		if reader, ok := g.targets[i].Provisioner.(billetgithub.NameIdentities); ok {
-			return reader
+// readerFor is the target serving owner's repository named repository (or, with none named, owner
+// itself), as one that reads names' ids, or nil: a target of that repository alone first, whose
+// installation holds it, then one of its owner whole.
+func (g *issuerGrants) readerFor(owner, repository string) billetgithub.NameIdentities {
+	for _, exact := range []bool{true, false} {
+		for i := range g.targets {
+			c := g.targets[i].Config
+			if !strings.EqualFold(c.Owner(), owner) || exact != (c.RepositoryName() != "") ||
+				(exact && !strings.EqualFold(c.RepositoryName(), repository)) {
+				continue
+			}
+			if reader, ok := g.targets[i].Provisioner.(billetgithub.NameIdentities); ok {
+				return reader
+			}
 		}
 	}
 
