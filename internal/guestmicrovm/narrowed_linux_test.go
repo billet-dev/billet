@@ -74,6 +74,16 @@ func TestANarrowedProcessIsProvedFromItsStatus(t *testing.T) {
 		t.Errorf("a set shown twice: %v, want ErrNotNarrowed", err)
 	}
 
+	// NARROWED TO NOTHING, as a process keeping no capability is: the switch's are then too many.
+	none := map[string]string{"CapBnd": "0000000000000000", "CapPrm": "0000000000000000", "CapEff": "0000000000000000"}
+	if err := judgeNarrowedTo(narrowedStatus(none), nil); err != nil {
+		t.Errorf("a process keeping nothing: %v", err)
+	}
+
+	if err := judgeNarrowedTo(narrowedStatus(nil), nil); !errors.Is(err, ErrNotNarrowed) {
+		t.Errorf("the switch's capabilities where nothing is kept: %v, want ErrNotNarrowed", err)
+	}
+
 	// A KERNEL THAT DOES NOT COUNT ITS FILTERS is held to the filter alone.
 	if err := judgeNarrowed(narrowedStatus(map[string]string{"Seccomp_filters": "-"})); err != nil {
 		t.Errorf("a kernel that does not count filters: %v", err)

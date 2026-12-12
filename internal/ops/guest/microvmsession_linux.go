@@ -43,8 +43,9 @@ type microvmLayout struct {
 	// setting that keeps the kernel's log from every account but root's.
 	MachineID, DmesgRestrict string
 	// CgroupMount is the cgroup v2 mount, AgentLeaf the leaf the agent's own processes move to
-	// out of its root, and Subtree the subtree delegated to the engine.
-	CgroupMount, AgentLeaf, Subtree string
+	// out of its root, Subtree the subtree delegated to the engine, and ForwarderLeaf the
+	// forwarder's own leaf beside them.
+	CgroupMount, AgentLeaf, Subtree, ForwarderLeaf string
 }
 
 // The session's bounds: how long the engine has to end on a stop before its whole subtree is
@@ -88,6 +89,8 @@ type microvmSession struct {
 	mu         sync.Mutex
 	started    bool
 	stopped    bool
+	engineGID  uint32
+	fwd        forwarder
 	subtree    string
 	engine     *exec.Cmd
 	engineDone chan struct{}
@@ -147,6 +150,8 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 	if err != nil {
 		return err
 	}
+
+	m.engineGID = engine.GID
 
 	if err := m.makeLayout(engine, browser); err != nil {
 		return err
@@ -494,6 +499,14 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 func (m *microvmSession) openBridge(digest [32]byte) {
 	sockets := m.layout.Sockets
 	dial := func(ctx context.Context, s microvmbridge.Stream) (io.ReadWriteCloser, error) {
+		// THE AGENT'S OWN STREAM, never the engine's: the node's grant for the forwarder.
+		if s == microvmbridge.StreamEgress {
+			ours, theirs := net.Pipe()
+			go m.acceptGrant(context.WithoutCancel(ctx), ours)
+
+			return theirs, nil
+		}
+
 		for _, known := range engineStreams {
 			if s == known {
 				return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sockets, string(s)))
@@ -519,8 +532,10 @@ func (m *microvmSession) openBridge(digest [32]byte) {
 // Stop ends the session, whatever Start reached: the bridge closed, the engine asked to end and,
 // past its bound, its whole subtree killed; the subtree proved empty and removed. It waits for a
 // Start under way, which the agent never runs beside it (it holds its own lock over both). Its
-// own bounds hold it to about 35 seconds whatever ctx allows, the subtree's end keeping its own
-// share, within the agent's bound on a stop.
+// own bounds hold it to about 50 seconds whatever ctx allows (the bridge's 5, the forwarder's 12,
+// the engine's 10 and its subtree's 10 twice), each end keeping its own share, within the agent's
+// minute on a stop; a forwarder granted just before it, still being waited on to say it serves,
+// can add a few seconds more.
 func (m *microvmSession) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -541,6 +556,10 @@ func (m *microvmSession) Stop(ctx context.Context) error {
 	} else if m.bridge != nil {
 		errs = append(errs, m.bridge.Close())
 	}
+
+	// THE FORWARDER BEFORE THE ENGINE: nothing of the session reaches the gateway once its stop
+	// has begun.
+	errs = append(errs, m.stopForwarder())
 
 	if m.engine != nil {
 		if err := m.engine.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
