@@ -127,6 +127,17 @@ func (r JobRecord) Repository() JobRepository {
 	return JobRepository{Name: r.Repo, IDs: provedIDs(r.RepositoryID, r.OwnerID, r.RepositoryRunID, r.GitHubRunID)}
 }
 
+// repositoryAdmission is what a row read with the queries' proved ids is admitted by: its
+// recorded name and the ids the statement proved by provedIDs' rule, spelled
+// there as its proved_repository_id and proved_owner_id (#519).
+func repositoryAdmission(repo string, provedRepositoryID, provedOwnerID int64) JobRepository {
+	if provedRepositoryID <= 0 || provedOwnerID <= 0 {
+		return JobRepository{Name: repo}
+	}
+
+	return JobRepository{Name: repo, IDs: RepositoryIDs{RepositoryID: provedRepositoryID, OwnerID: provedOwnerID}}
+}
+
 // provedIDs is the one rule a job's repository ids are proved by: read from the
 // record of the run the job names now, its positive github_run_id, and each id
 // positive; anything else is the zero RepositoryIDs.

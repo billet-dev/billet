@@ -102,7 +102,7 @@ func (a *API) jobTrends(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		// trends alike.
 		defer func() { <-a.stats.computing }()
 
-		return trendsOf(q.window, trendBuckets[q.window], read, seenFacts(g, q, read))
+		return trendsOf(q.window, trendBuckets[q.window], read, a.seenFacts(g, q, read))
 	}()
 
 	WriteJSON(w, http.StatusOK, out)

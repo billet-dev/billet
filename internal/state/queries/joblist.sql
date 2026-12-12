@@ -12,14 +12,16 @@
 -- github_run_id with no start, a job GitHub gives another runner. A job still
 -- waiting is in no run here.
 --
--- ONLY THE REPOSITORY ASKED FOR, lower-cased (@repo, which the caller lowers): a
--- repository's name is ASCII, which LOWER folds alike on both engines whatever
--- the server's locale, so a run of another repository is never read at all. The
--- caller compares it again in Go, as it decides who may see each row.
+-- EVERY REPOSITORY'S ROWS OF THE RUN, which GitHub numbers once across every
+-- repository, so its rows are its own jobs; the caller admits each by GitHub's ids
+-- proved for it (#519) and compares the repository asked for in Go, and a row a
+-- name now held by another repository recorded is never read as that one's.
 --
 -- A RUN'S ROWS ARE ITS JOBS, bounded by what GitHub runs in one workflow, so the
 -- sort after the run's index is of those alone.
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
        h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
        COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
@@ -38,7 +40,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        h.instance_type
   FROM job_history h
   LEFT JOIN job_usage u ON u.lease_id = h.lease_id
- WHERE h.github_run_id = @run_id AND h.started_at IS NOT NULL AND LOWER(h.repo) = CAST(@repo AS TEXT)
+ WHERE h.github_run_id = @run_id AND h.started_at IS NOT NULL
  ORDER BY h.queued_at, h.lease_id
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -78,6 +80,8 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
 -- THE ENERGY IS THE REPORT'S, its source beside it, and instance_type the shape a
 -- bought lease ran on, which an estimate is made from where no host measured.
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
        h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
        COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
@@ -122,8 +126,12 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
 --
 -- THE REPOSITORY IS COMPARED IN GO, without case, by the caller that decides
 -- who may see each group, as the list compares it.
-SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT) AS jobs
-  FROM (SELECT COALESCE(h.repo, '') AS repo, h.tier, h.result,
+SELECT w.repo, w.proved_repository_id, w.proved_owner_id, w.tier, w.result, w.concluded, w.started,
+       CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM (SELECT COALESCE(h.repo, '') AS repo,
+               CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+               CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
+               h.tier, h.result,
                CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
                CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
           FROM job_history h
@@ -131,8 +139,8 @@ SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT
            AND h.queued_at < CAST(@until AS TEXT)
          ORDER BY h.queued_at DESC, h.lease_id DESC
          LIMIT CAST(@max_rows AS BIGINT)) w
- GROUP BY w.repo, w.tier, w.result, w.concluded, w.started
- ORDER BY w.repo, w.tier, w.result, w.concluded, w.started;
+ GROUP BY w.repo, w.proved_repository_id, w.proved_owner_id, w.tier, w.result, w.concluded, w.started
+ ORDER BY w.repo, w.proved_repository_id, w.proved_owner_id, w.tier, w.result, w.concluded, w.started;
 
 -- name: ListCountedJobsOfOwner :many
 -- The jobs CountJobStates counts, for one owner's every repository, each by what its state is
@@ -140,7 +148,9 @@ SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT
 -- of a window was cut, merged with the rest of a person's scope under one bound and grouped in
 -- Go (#519), so a person's counts and whether they are partial are their own jobs'. The owner as
 -- ListJobFactsOfOwner matches it.
-SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo, h.tier, h.result,
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id, h.tier, h.result,
        CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
        CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
   FROM job_history h
@@ -153,7 +163,9 @@ SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo, h.tier, h.result,
 
 -- name: ListCountedJobsOfRepository :many
 -- ListCountedJobsOfOwner for one repository, compared without case.
-SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo, h.tier, h.result,
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id, h.tier, h.result,
        CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
        CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
   FROM job_history h

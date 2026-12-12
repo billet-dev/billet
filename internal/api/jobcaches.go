@@ -131,7 +131,7 @@ func (a *API) jobCaches(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 	out := func() JobCaches {
 		defer func() { <-a.stats.computing }()
 
-		return cachesOf(q.window, read, seenFacts(g, q, read))
+		return cachesOf(q.window, read, a.seenFacts(g, q, read))
 	}()
 
 	WriteJSON(w, http.StatusOK, out)

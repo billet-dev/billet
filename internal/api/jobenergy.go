@@ -117,7 +117,7 @@ func (a *API) jobEnergy(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 	out := func() JobEnergy {
 		defer func() { <-a.stats.computing }()
 
-		return energyOf(q.window, trendBuckets[q.window], read, seenFacts(g, q, read))
+		return energyOf(q.window, trendBuckets[q.window], read, a.seenFacts(g, q, read))
 	}()
 
 	WriteJSON(w, http.StatusOK, out)

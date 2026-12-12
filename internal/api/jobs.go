@@ -168,7 +168,7 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 	}
 
 	out := JobList{Jobs: []JobSummary{}}
-	scope := g.Scope()
+	admit := a.admitJobs(g)
 	after := q.after
 	scanned := 0
 
@@ -187,7 +187,7 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 
 			// THE CALLER'S AUTHORISATION FIRST, then their narrowing: a row they may
 			// not see is skipped whatever they asked for.
-			if scope.Sees(row.Repo) && q.matches(row) {
+			if admit(row.Admission) && q.matches(row) {
 				out.Jobs = append(out.Jobs, summaryOf(row))
 			}
 

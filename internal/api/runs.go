@@ -74,13 +74,13 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 		return
 	}
 
-	rows, err := a.jobs.RunJobs(r.Context(), id, repository, runScan)
+	rows, err := a.jobs.RunJobs(r.Context(), id, runScan)
 
 	// WHAT THE GRANT SEES NOW, AFTER THE READ AND BEFORE ITS ERROR: a grant narrowed or revoked
 	// while it ran has ended (and the read with it), and a repository it no longer sees is one whose
 	// run it may not be shown, which is 404 whatever became of the read; a request that only ran
 	// out of time is could-not-tell.
-	scope := g.Scope()
+	admit := a.admitJobs(g)
 	if !a.mayStillAnswerRun(w, r, g, repository) {
 		return
 	}
@@ -90,13 +90,12 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 		return
 	}
 
-	// THE CALLER'S AUTHORISATION FIRST, then the repository they asked for, row by row; THE BOUND
-	// ON WHAT THEY MAY SEE, and a scan that stopped at its own bound could-not-tell, so partial.
+	// THE CALLER'S AUTHORISATION FIRST, by GitHub's ids proved for each row's run (#519), then the
+	// repository they asked for, row by row; THE BOUND ON WHAT THEY MAY SEE, and a scan that stopped
+	// at its own bound could-not-tell, so partial.
 	admitted := make([]alloc.JobSummary, 0, min(len(rows), maxRunJobs+1))
 	for i := range rows {
-		// A NAME NO REPOSITORY OF GITHUB'S HAS (outside printable ASCII, which the ledger's LOWER
-		// might fold otherwise than Go) is admitted to nobody.
-		if asciiName(rows[i].Repo) && scope.Sees(rows[i].Repo) && strings.EqualFold(rows[i].Repo, repository) {
+		if admit(rows[i].Admission) && strings.EqualFold(rows[i].Repo, repository) {
 			admitted = append(admitted, rows[i])
 		}
 	}

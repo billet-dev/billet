@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
@@ -31,8 +32,10 @@ const (
 // rightsize` decides it (internal/rightsize). A figure with nothing behind it is null, never zero.
 type RightsizeJob struct {
 	Repository string `json:"repository"`
-	Workflow   string `json:"workflow"`
-	Job        string `json:"job"`
+	// Admission is what a reader is admitted to the job by (#519), never encoded.
+	Admission alloc.JobRepository `json:"-"`
+	Workflow  string              `json:"workflow"`
+	Job       string              `json:"job"`
 	// Tier is the current tier, the tier of the job's newest run, and VCPU and MemoryBytes the
 	// shape that run was charged, null where it was not recorded.
 	Tier        string `json:"tier"`
@@ -264,19 +267,19 @@ func (a *API) jobRightsize(w http.ResponseWriter, r *http.Request, g *webauth.Gr
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, rightsizeFor(g, q, read))
+	WriteJSON(w, http.StatusOK, a.rightsizeFor(g, q, read))
 }
 
 // rightsizeFor is the report's jobs the grant sees and the caller asked for, by repository and
 // current tier, under the read's window.
-func rightsizeFor(g *webauth.Grant, q statsQuery, read windowRead[RightsizeReport]) RightsizeReport {
-	scope := g.Scope()
+func (a *API) rightsizeFor(g *webauth.Grant, q statsQuery, read windowRead[RightsizeReport]) RightsizeReport {
+	admit := a.admitJobs(g)
 	out := RightsizeReport{Window: q.window, Since: read.since.Format(time.RFC3339),
 		Until: read.until.Format(time.RFC3339), Partial: read.partial, Thresholds: read.value.Thresholds,
 		Covers: read.value.Covers, Jobs: []RightsizeJob{}}
 	for i := range read.value.Jobs {
 		j := &read.value.Jobs[i]
-		if scope.Sees(j.Repository) && (q.repository == "" || strings.EqualFold(j.Repository, q.repository)) &&
+		if admit(j.Admission) && (q.repository == "" || strings.EqualFold(j.Repository, q.repository)) &&
 			(q.tier == "" || j.Tier == q.tier) {
 			out.Jobs = append(out.Jobs, *j)
 		}

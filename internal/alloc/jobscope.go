@@ -186,9 +186,12 @@ func (a *Allocator) scopedJobStateCounts(ctx context.Context, from, until time.T
 
 		return x.lease > y.lease
 	}
-	of := func(lease, queuedAt, repo, tier, result string, concluded, started int64) countedJob {
-		return countedJob{lease: lease, queuedAt: queuedAt, count: JobStateCount{Repo: repo, Tier: tier,
-			Result: result, Concluded: concluded != 0, Started: started != 0, Jobs: 1}}
+	of := func(lease, queuedAt, repo string, repositoryID, ownerID int64, tier, result string, concluded,
+		started int64,
+	) countedJob {
+		return countedJob{lease: lease, queuedAt: queuedAt, count: JobStateCount{Repo: repo,
+			Admission: repositoryAdmission(repo, repositoryID, ownerID), Tier: tier, Result: result,
+			Concluded: concluded != 0, Started: started != 0, Jobs: 1}}
 	}
 
 	err := a.db.View(ctx, func(q querier) error {
@@ -207,7 +210,8 @@ func (a *Allocator) scopedJobStateCounts(ctx context.Context, from, until time.T
 				}
 				for i := range got {
 					r := &got[i]
-					more = append(more, of(r.LeaseID, r.QueuedAt, r.Repo, r.Tier, r.Result, r.Concluded, r.Started))
+					more = append(more, of(r.LeaseID, r.QueuedAt, r.Repo, r.ProvedRepositoryID, r.ProvedOwnerID, r.Tier,
+						r.Result, r.Concluded, r.Started))
 				}
 			} else {
 				got, err := reads.ListCountedJobsOfRepository(ctx, ledgerdb.ListCountedJobsOfRepositoryParams{
@@ -217,7 +221,8 @@ func (a *Allocator) scopedJobStateCounts(ctx context.Context, from, until time.T
 				}
 				for i := range got {
 					r := &got[i]
-					more = append(more, of(r.LeaseID, r.QueuedAt, r.Repo, r.Tier, r.Result, r.Concluded, r.Started))
+					more = append(more, of(r.LeaseID, r.QueuedAt, r.Repo, r.ProvedRepositoryID, r.ProvedOwnerID, r.Tier,
+						r.Result, r.Concluded, r.Started))
 				}
 			}
 			var cut bool
@@ -233,14 +238,16 @@ func (a *Allocator) scopedJobStateCounts(ctx context.Context, from, until time.T
 
 	// GROUPED AFTER THE BOUND, as CountJobStates groups its rows.
 	type key struct {
-		repo, tier, result string
+		repo               string
+		admission          RepositoryIDs
+		tier, result       string
 		concluded, started bool
 	}
 	groups := map[key]*JobStateCount{}
 	var order []key
 	for i := range kept {
 		c := kept[i].count
-		k := key{c.Repo, c.Tier, c.Result, c.Concluded, c.Started}
+		k := key{c.Repo, c.Admission.IDs, c.Tier, c.Result, c.Concluded, c.Started}
 		if g := groups[k]; g != nil {
 			g.Jobs++
 

@@ -83,7 +83,8 @@ func (e *edgeRightsize) build(ctx context.Context, facts []alloc.JobFact, partia
 			k := j.OOMKills
 			kills = &k
 		}
-		out.Jobs = append(out.Jobs, api.RightsizeJob{Repository: j.Repository, Workflow: j.Workflow, Job: j.Job,
+		out.Jobs = append(out.Jobs, api.RightsizeJob{Repository: j.Repository, Admission: j.Admission,
+			Workflow: j.Workflow, Job: j.Job,
 			Tier: j.Tier, VCPU: positive(j.VCPU), MemoryBytes: positive(j.Memory), Samples: j.Samples,
 			OtherTiers: j.OtherTiers, OtherShapes: j.OtherShapes, NotMeasured: j.NoReport + j.NoSeries + j.Uncovered,
 			BusyP90: j.BusyP90, DemandP90: j.DemandP90, GuestP95: j.GuestP95, GuestRuns: j.GuestRuns,

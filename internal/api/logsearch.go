@@ -333,7 +333,7 @@ func (a *API) searchedJobs(ctx context.Context, g *webauth.Grant, q logSearchQue
 	}
 	defer func() { <-a.stats.computing }()
 
-	seen := seenFacts(g, statsQuery{window: q.window, repository: q.repository, span: q.span}, read)
+	seen := a.seenFacts(g, statsQuery{window: q.window, repository: q.repository, span: q.span}, read)
 	jobs := make(map[string]*alloc.JobFact, len(seen))
 	for _, f := range seen {
 		jobs[f.LeaseID] = f
