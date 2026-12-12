@@ -17,6 +17,7 @@ type fakeRightsizeLedger struct {
 	partial       bool
 	err           error
 	scopesAsked   [][]string
+	detailReads   int
 }
 
 func (f *fakeRightsizeLedger) JobFacts(context.Context, time.Time, time.Time) ([]alloc.JobFact, bool, error) {
@@ -31,6 +32,8 @@ func (f *fakeRightsizeLedger) ScopedJobFacts(_ context.Context, _, _ time.Time, 
 }
 
 func (f *fakeRightsizeLedger) JobDetails(context.Context, time.Time, time.Time, func(*alloc.JobDetail) error) error {
+	f.detailReads++
+
 	return nil
 }
 
@@ -50,18 +53,26 @@ func TestTheEdgesRightsizingIsTheCommandsRule(t *testing.T) {
 		run("l3", "acme/web")}, partial: true, scoped: []alloc.JobFact{run("l4", "acme/web")}}
 	e := &edgeRightsize{jobs: ledger, tiers: []config.Tier{{Label: "large", VCPU: 8, Memory: 16 * config.GiB}}}
 
+	// A CUT WINDOW IS ANSWERED PARTIAL AND EMPTY, its runs' detail read for nobody.
 	r, err := e.Report(t.Context(), at.Add(-time.Hour), at.Add(time.Hour))
+	if err != nil || !r.Partial || len(r.Jobs) != 0 || ledger.detailReads != 0 {
+		t.Fatalf("a cut window: %+v, %v, %d detail reads; want partial, empty, none read", r, err, ledger.detailReads)
+	}
+
+	ledger.partial = false
+	r, err = e.Report(t.Context(), at.Add(-time.Hour), at.Add(time.Hour))
 	if err != nil {
 		t.Fatalf("Report: %v", err)
 	}
-	if !r.Partial || r.Thresholds != rightsize.Thresholds() || r.Covers != rightsize.Covers || len(r.Jobs) != 2 {
-		t.Fatalf("report = %+v; want partial, the rule's words and two jobs", r)
+	if r.Partial || r.Thresholds != rightsize.Thresholds() || r.Covers != rightsize.Covers || len(r.Jobs) != 2 {
+		t.Fatalf("report = %+v; want whole, the rule's words and two jobs", r)
 	}
 	api0 := r.Jobs[0]
 	if api0.Repository != "acme/api" || api0.Workflow != "acme/api/.github/workflows/ci.yml" || api0.Tier != "large" ||
-		api0.VCPU != 8 || api0.NotMeasured != 2 || api0.Samples != 0 || api0.Recommendation != rightsize.None ||
-		api0.RecommendedTier != "" || api0.BusyP90 != nil {
-		t.Errorf("acme/api's job = %+v; want two runs not measured and nothing recommended from them", api0)
+		api0.VCPU == nil || *api0.VCPU != 8 || api0.NotMeasured != 2 || api0.Samples != 0 ||
+		api0.Recommendation != rightsize.None || api0.RecommendedTier != "" || api0.BusyP90 != nil ||
+		api0.OOMKills != nil || api0.OOMMeasured != 0 {
+		t.Errorf("acme/api's job = %+v; want two runs not measured, nothing recommended from them, no kills counted", api0)
 	}
 
 	scoped, err := e.ScopedReport(t.Context(), at.Add(-time.Hour), at.Add(time.Hour), nil, []string{"acme/web"})

@@ -15,15 +15,21 @@ const rightsizePath = "/api/v1/jobs/rightsize"
 
 // fakeRightsizer answers its reports, counting each, and the scopes it was asked for.
 type fakeRightsizer struct {
-	report api.RightsizeReport
-	scoped api.RightsizeReport
-	err    error
-	reads  int
-	scopes [][]string
+	report    api.RightsizeReport
+	scoped    api.RightsizeReport
+	err       error
+	scopedErr error
+	reads     int
+	scopes    [][]string
+	// onReport runs as the shared report is made.
+	onReport func()
 }
 
 func (f *fakeRightsizer) Report(context.Context, time.Time, time.Time) (api.RightsizeReport, error) {
 	f.reads++
+	if f.onReport != nil {
+		f.onReport()
+	}
 
 	return f.report, f.err
 }
@@ -32,7 +38,7 @@ func (f *fakeRightsizer) ScopedReport(_ context.Context, _, _ time.Time, owners,
 ) (api.RightsizeReport, error) {
 	f.scopes = append(f.scopes, append(append([]string{}, owners...), repos...))
 
-	return f.scoped, f.err
+	return f.scoped, f.scopedErr
 }
 
 func rightsizeAPI(t *testing.T, r api.Rightsizer) *api.API {
@@ -64,8 +70,10 @@ func rightsizeOf(t *testing.T, code int, body []byte) api.RightsizeReport {
 func sized(repo, tier, rec string) api.RightsizeJob {
 	busy := 0.2
 
+	vcpu, memory := int64(8), int64(16<<30)
+
 	return api.RightsizeJob{Repository: repo, Workflow: repo + "/.github/workflows/ci.yml", Job: "test", Tier: tier,
-		VCPU: 8, MemoryBytes: 16 << 30, Samples: 40, BusyP90: &busy, Recommendation: rec, Confidence: "medium"}
+		VCPU: &vcpu, MemoryBytes: &memory, Samples: 40, BusyP90: &busy, Recommendation: rec, Confidence: "medium"}
 }
 
 // RIGHTSIZING IS ONE REPORT A WINDOW, SCOPED TO WHAT THE CALLER MAY SEE (#519 phase 5): another's
@@ -89,9 +97,15 @@ func TestRightsizingIsTheCallersJobsFromOneReport(t *testing.T) {
 		t.Errorf("acme/api's job = %+v", r.Jobs[0])
 	}
 
-	code, body = get(t, a, grantFor(t, "acme/web"), rightsizePath, rightsizePath+"?window=7d&repository=ACME/web&tier=small")
+	// EACH NARROWING ALONE, by a caller who sees both: the repository, without case, and the tier.
+	both := grantFor(t, "acme/api", "acme/web")
+	code, body = get(t, a, both, rightsizePath, rightsizePath+"?window=7d&repository=ACME/web")
 	if r := rightsizeOf(t, code, body); len(r.Jobs) != 1 || r.Jobs[0].Repository != "acme/web" {
-		t.Errorf("narrowed: %+v; want acme/web's one job", r.Jobs)
+		t.Errorf("by repository: %+v; want acme/web's one job", r.Jobs)
+	}
+	code, body = get(t, a, both, rightsizePath, rightsizePath+"?window=7d&tier=large")
+	if r := rightsizeOf(t, code, body); len(r.Jobs) != 1 || r.Jobs[0].Repository != "acme/api" {
+		t.Errorf("by tier: %+v; want acme/api's one job on large", r.Jobs)
 	}
 	if f.reads != 1 || len(f.scopes) != 0 {
 		t.Errorf("read %d reports and %d scoped ones; want one shared report and no other", f.reads, len(f.scopes))
@@ -127,7 +141,8 @@ func TestRightsizingThatCannotBeMadeIsSaid(t *testing.T) {
 		codeOf(t, body) != api.CodeNotOffered {
 		t.Errorf("no rightsizing: %d %s; want 501", code, body)
 	}
-	if code, body := get(t, rightsizeAPI(t, &fakeRightsizer{err: errors.New("locked")}), g, rightsizePath, rightsizePath); code != http.StatusServiceUnavailable ||
+	failing := &fakeRightsizer{err: errors.New("locked"), scopedErr: errors.New("locked")}
+	if code, body := get(t, rightsizeAPI(t, failing), g, rightsizePath, rightsizePath); code != http.StatusServiceUnavailable ||
 		codeOf(t, body) != api.CodeUnavailable {
 		t.Errorf("a failed read: %d %s; want 503", code, body)
 	}
@@ -135,5 +150,40 @@ func TestRightsizingThatCannotBeMadeIsSaid(t *testing.T) {
 		if code, _ := get(t, rightsizeAPI(t, &fakeRightsizer{}), g, rightsizePath, target); code != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", target, code)
 		}
+	}
+}
+
+// A WHOLE WINDOW'S REPORT THAT COULD NOT BE MADE IS MADE AGAIN OF THE CALLER'S OWN: a run of
+// another's that could not be read fails nobody else, and only the caller's own failing is said.
+func TestRightsizingThatFailedWholeIsMadeOfTheCallersOwn(t *testing.T) {
+	t.Parallel()
+
+	f := &fakeRightsizer{err: errors.New("a series that does not decode"),
+		scoped: api.RightsizeReport{Jobs: []api.RightsizeJob{sized("acme/api", "large", "keep")}}}
+	a := rightsizeAPI(t, f)
+
+	code, body := get(t, a, grantFor(t, "acme/api"), rightsizePath, rightsizePath)
+	r := rightsizeOf(t, code, body)
+	if r.Partial || len(r.Jobs) != 1 || r.Jobs[0].Repository != "acme/api" || len(f.scopes) != 1 {
+		t.Errorf("answered %+v (scoped %v); want the caller's own report", r, f.scopes)
+	}
+
+	// ASKED AGAIN, THE CALLER'S OWN IS KEPT, not made again.
+	get(t, a, grantFor(t, "acme/api"), rightsizePath, rightsizePath)
+	if len(f.scopes) != 1 {
+		t.Errorf("the caller's own report was made %d times; want once, kept", len(f.scopes))
+	}
+}
+
+// A GRANT ENDED WHILE ITS REPORT WAS MADE IS TOLD SO, never shown what it no longer may see.
+func TestRightsizingToAnEndedGrantIsRefused(t *testing.T) {
+	t.Parallel()
+
+	g := grantFor(t, "acme/api")
+	f := &fakeRightsizer{report: api.RightsizeReport{Jobs: []api.RightsizeJob{sized("acme/api", "large", "keep")}},
+		onReport: g.End}
+	code, body := get(t, rightsizeAPI(t, f), g, rightsizePath, rightsizePath)
+	if code != http.StatusUnauthorized || codeOf(t, body) != api.CodeUnauthenticated {
+		t.Errorf("a grant ended while its report was made: %d %s; want 401", code, body)
 	}
 }

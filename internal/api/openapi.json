@@ -2515,7 +2515,11 @@
                 "type": "null"
               }
             ],
-            "description": "GuestP95 is the most memory the job's own VM said it used at p95, over what it saw, which only ever advises; HostP95 the host's memory peak at p95 over the charged memory."
+            "description": "GuestP95 is the most memory the job's own VM said it used at p95, over what it saw, over GuestRuns runs, which only ever advises; HostP95 the host's memory peak at p95 over the charged memory, over HostRuns runs."
+          },
+          "guest_runs": {
+            "format": "int64",
+            "type": "integer"
           },
           "host_p95": {
             "anyOf": [
@@ -2527,12 +2531,23 @@
               }
             ]
           },
+          "host_runs": {
+            "format": "int64",
+            "type": "integer"
+          },
           "job": {
             "type": "string"
           },
           "memory_bytes": {
-            "format": "int64",
-            "type": "integer"
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "memory_source": {
             "description": "MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither.",
@@ -2543,7 +2558,18 @@
             "type": "integer"
           },
           "oom_kills": {
-            "description": "OOMKills is over the runs whose host counts them, and PressureP90 the share of the lease's life some task stalled for CPU at p90.",
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "OOMKills is over the OOMMeasured runs whose host counts them, null where none did; and PressureP90 the share of the lease's life some task stalled for CPU at p90."
+          },
+          "oom_measured": {
             "format": "int64",
             "type": "integer"
           },
@@ -2569,7 +2595,7 @@
             "type": "string"
           },
           "recommendation": {
-            "description": "Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none fits or none is asked for.",
+            "description": "Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none is named (Reason says why) or none is asked for.",
             "type": "string"
           },
           "recommended_tier": {
@@ -2584,12 +2610,19 @@
             "type": "integer"
           },
           "tier": {
-            "description": "Tier is the current tier, the tier of the job's newest run, and VCPU and MemoryBytes the shape that run was charged.",
+            "description": "Tier is the current tier, the tier of the job's newest run, and VCPU and MemoryBytes the shape that run was charged, null where it was not recorded.",
             "type": "string"
           },
           "vcpu": {
-            "format": "int64",
-            "type": "integer"
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "workflow": {
             "type": "string"
@@ -2600,12 +2633,15 @@
           "confidence",
           "demand_p90",
           "guest_p95",
+          "guest_runs",
           "host_p95",
+          "host_runs",
           "job",
           "memory_bytes",
           "memory_source",
           "not_measured",
           "oom_kills",
+          "oom_measured",
           "other_shapes",
           "other_tiers",
           "pressure_p90",

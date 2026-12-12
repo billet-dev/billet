@@ -415,8 +415,9 @@ type API struct {
 	fleet *fleetAccess
 	// rightsize makes the jobs' rightsizing (#519 phase 5), nil where the edge makes none, and
 	// rightsizes is its reports' shared read.
-	rightsize  Rightsizer
-	rightsizes *sharedRead[RightsizeReport]
+	rightsize     Rightsizer
+	rightsizes    *sharedRead[RightsizeReport]
+	ownRightsizes *ownReports
 }
 
 // Option configures the API.

@@ -25,7 +25,7 @@ export function recommendationWords(j: RightsizeJob): { words: string; tone: str
     case "smaller":
       return { words: j.recommended_tier ? `smaller: ${j.recommended_tier}` : "smaller", tone: colors.ok };
     case "larger":
-      return { words: j.recommended_tier ? `larger: ${j.recommended_tier}` : "larger, but no larger tier fits", tone: colors.warn };
+      return { words: j.recommended_tier ? `larger: ${j.recommended_tier}` : "larger; no tier named", tone: colors.warn };
     case "keep":
       return { words: "keep", tone: colors.muted };
     default:
@@ -39,18 +39,35 @@ export function share(v: number | null | undefined): string {
   return v === null || v === undefined ? "not measured" : `${Math.round(v * 100)}%`;
 }
 
-// figuresWords is what a recommendation rests on: CPU busy at p90, memory at p95 by whose word, and
-// the runs it is over.
-export function figuresWords(j: RightsizeJob): string {
-  const memory = j.guest_p95 !== null && j.guest_p95 !== undefined ? `memory ${share(j.guest_p95)} (the VM's word)` : `memory ${share(j.host_p95)} (host peak)`;
-  const runs = `${grouped(j.samples)} measured ${j.samples === 1 ? "run" : "runs"}${j.not_measured > 0 ? `, ${grouped(j.not_measured)} not measured` : ""}`;
+// memoryWords is the memory a recommendation rests on, by the source it names, each figure over its
+// own runs; with no source named, each that was measured.
+function memoryWords(j: RightsizeJob): string {
+  const guest = `memory ${share(j.guest_p95)} (the VM's word, ${grouped(j.guest_runs)} runs)`;
+  const host = `memory ${share(j.host_p95)} (host peak, ${grouped(j.host_runs)} runs)`;
+  if (j.memory_source === "guest") {
+    return guest;
+  }
+  if (j.memory_source === "host") {
+    return host;
+  }
+  const measured = [j.guest_p95 !== null && j.guest_p95 !== undefined ? guest : "", j.host_p95 !== null && j.host_p95 !== undefined ? host : ""].filter((x) => x !== "");
 
-  return `CPU ${share(j.busy_p90)} · ${memory}${j.oom_kills > 0 ? ` · ${grouped(j.oom_kills)} OOM killed` : ""} · ${runs}`;
+  return measured.length === 0 ? "memory not measured" : measured.join(" · ");
+}
+
+// figuresWords is what a recommendation rests on: CPU busy at p90, memory at p95 by whose word,
+// OOM kills where a host counted them, and the runs it is over.
+export function figuresWords(j: RightsizeJob): string {
+  const runs = `${grouped(j.samples)} measured ${j.samples === 1 ? "run" : "runs"}${j.not_measured > 0 ? `, ${grouped(j.not_measured)} not measured` : ""}`;
+  const kills = j.oom_kills !== null && j.oom_kills !== undefined && j.oom_kills > 0 ? ` · ${grouped(j.oom_kills)} OOM killed` : "";
+
+  return `CPU ${share(j.busy_p90)} · ${memoryWords(j)}${kills} · ${runs}`;
 }
 
 export function SizingView({ report }: { report: RightsizeReport }) {
   const jobs = report.jobs ?? [];
-  const moves = jobs.filter((j) => j.recommendation === "smaller" || j.recommendation === "larger");
+  // A MOVE IS ONE WITH A TIER TO MOVE TO; one the report names none for says why in its reason.
+  const moves = jobs.filter((j) => (j.recommendation === "smaller" || j.recommendation === "larger") && j.recommended_tier !== "");
 
   return (
     <View style={styles.body}>

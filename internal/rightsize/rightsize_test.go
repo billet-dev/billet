@@ -23,7 +23,8 @@ func TestOnlyARunThatRanToItsOwnResultCounts(t *testing.T) {
 	}{
 		"succeeded": {run("succeeded", ""), true},
 		"failed":    {run("failed", ""), true},
-		"canceled":  {run(resultCanceled, ""), false},
+		// THE LEDGER'S OWN WORD, never the constant compared against it.
+		"canceled":  {run("canceled", ""), false},
 		"no result": {run("", ""), false},
 		"disrupted": {run("failed", "spot"), false},
 	} {

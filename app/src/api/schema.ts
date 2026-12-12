@@ -1673,28 +1673,30 @@ export interface components {
             busy_p90: number | null;
             confidence: string;
             demand_p90: number | null;
-            /** @description GuestP95 is the most memory the job's own VM said it used at p95, over what it saw, which only ever advises; HostP95 the host's memory peak at p95 over the charged memory. */
+            /** @description GuestP95 is the most memory the job's own VM said it used at p95, over what it saw, over GuestRuns runs, which only ever advises; HostP95 the host's memory peak at p95 over the charged memory, over HostRuns runs. */
             guest_p95: number | null;
-            host_p95: number | null;
-            job: string;
             /** Format: int64 */
-            memory_bytes: number;
+            guest_runs: number;
+            host_p95: number | null;
+            /** Format: int64 */
+            host_runs: number;
+            job: string;
+            memory_bytes: number | null;
             /** @description MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither. */
             memory_source: string;
             /** Format: int64 */
             not_measured: number;
-            /**
-             * Format: int64
-             * @description OOMKills is over the runs whose host counts them, and PressureP90 the share of the lease's life some task stalled for CPU at p90.
-             */
-            oom_kills: number;
+            /** @description OOMKills is over the OOMMeasured runs whose host counts them, null where none did; and PressureP90 the share of the lease's life some task stalled for CPU at p90. */
+            oom_kills: number | null;
+            /** Format: int64 */
+            oom_measured: number;
             /** Format: int64 */
             other_shapes: number;
             /** Format: int64 */
             other_tiers: number;
             pressure_p90: number | null;
             reason: string;
-            /** @description Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none fits or none is asked for. */
+            /** @description Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none is named (Reason says why) or none is asked for. */
             recommendation: string;
             recommended_tier: string;
             repository: string;
@@ -1703,10 +1705,9 @@ export interface components {
              * @description Samples is the measured runs on that tier at that shape, which the figures are over; OtherTiers and OtherShapes the runs elsewhere; NotMeasured the runs on it that could not be measured (no usage report, no series kept, or a series that did not cover the run).
              */
             samples: number;
-            /** @description Tier is the current tier, the tier of the job's newest run, and VCPU and MemoryBytes the shape that run was charged. */
+            /** @description Tier is the current tier, the tier of the job's newest run, and VCPU and MemoryBytes the shape that run was charged, null where it was not recorded. */
             tier: string;
-            /** Format: int64 */
-            vcpu: number;
+            vcpu: number | null;
             workflow: string;
         };
         /** @description RightsizeReport is a tier recommended for each job the caller may see that started in a window. */
