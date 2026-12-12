@@ -682,6 +682,84 @@ func (q *Queries) ListJobsAwaitingQueueTime(ctx context.Context, arg ListJobsAwa
 	return items, nil
 }
 
+const listJobsAwaitingRepositoryProof = `-- name: ListJobsAwaitingRepositoryProof :many
+SELECT lease_id, tier, COALESCE(repo, '') AS repo,
+       CAST(github_run_id AS BIGINT) AS run, queued_at
+  FROM job_history
+ WHERE repository_run_id <> github_run_id AND github_run_id > 0 AND COALESCE(repo, '') <> ''
+   AND queued_at >= CAST($1 AS TEXT)
+   AND queued_at <= CAST($2 AS TEXT)
+   AND NOT (queued_at = CAST($3 AS TEXT) AND lease_id >= CAST($4 AS TEXT))
+ ORDER BY queued_at DESC, lease_id DESC
+ LIMIT CAST($5 AS BIGINT)
+`
+
+type ListJobsAwaitingRepositoryProofParams struct {
+	Since         string
+	Upto          string
+	AfterQueuedAt string
+	AfterLease    string
+	MaxRows       int64
+}
+
+type ListJobsAwaitingRepositoryProofRow struct {
+	LeaseID  string
+	Tier     string
+	Repo     string
+	Run      int64
+	QueuedAt string
+}
+
+// A page of the jobs assigned in [@since, @upto] whose repository's ids are not
+// proved for the run they name now (#519), newest assignment first, after the
+// cursor (@after_queued_at, @after_lease), the last row of the page before.
+//
+// A ROW'S RUN IS ITS POSITIVE github_run_id ALONE, the run GitHub said its job
+// started in (or, for a launch that started nothing, the run it was bought for). A
+// completion contributes no run: a pooled runner's completion may name a job of
+// another run than the one it was assigned, so run_id names nothing to read. Its
+// ids are proved only for the run repository_run_id names, so a row whose run is
+// recorded after its proof is listed again. A row with no repository or no run is
+// not listed.
+//
+// THE FIRST THREE TERMS BELOW ARE job_history_repository_unproved's predicate IN
+// THEIR VERY WORDS, which SQLite takes a partial index for only where the query
+// carries them, so a sweep with nothing to prove walks no row.
+func (q *Queries) ListJobsAwaitingRepositoryProof(ctx context.Context, arg ListJobsAwaitingRepositoryProofParams) ([]ListJobsAwaitingRepositoryProofRow, error) {
+	rows, err := q.db.QueryContext(ctx, listJobsAwaitingRepositoryProof,
+		arg.Since,
+		arg.Upto,
+		arg.AfterQueuedAt,
+		arg.AfterLease,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListJobsAwaitingRepositoryProofRow
+	for rows.Next() {
+		var i ListJobsAwaitingRepositoryProofRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.Tier,
+			&i.Repo,
+			&i.Run,
+			&i.QueuedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listJobsForExport = `-- name: ListJobsForExport :many
 SELECT lease_id, tier, COALESCE(repo, '') AS repo, workflow_ref, job_name, github_job_id,
        COALESCE(request_id, 0) AS request_id,
@@ -1023,7 +1101,7 @@ SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(run_id, 0) AS run_id
        sticky_cache, git_cache, bazel_cache, go_cache, npm_cache, launched_at, registered_at,
        runner_id, custody_at, teardown_at, quarantined_at, launch_incarnation,
        holder_incarnation, head_sha, head_branch, run_attempt, rerun_decision, rerun_decided_at, rerun_attempt,
-       result_at, series_retired_at
+       result_at, series_retired_at, repository_id, owner_id, repository_run_id
   FROM job_history WHERE lease_id = $1
 `
 
@@ -1083,6 +1161,9 @@ type ReadJobRow struct {
 	RerunAttempt             int64
 	ResultAt                 string
 	SeriesRetiredAt          string
+	RepositoryID             int64
+	OwnerID                  int64
+	RepositoryRunID          int64
 }
 
 // One job's whole history row, for `billet jobs show`.
@@ -1149,6 +1230,9 @@ func (q *Queries) ReadJob(ctx context.Context, leaseID string) (ReadJobRow, erro
 		&i.RerunAttempt,
 		&i.ResultAt,
 		&i.SeriesRetiredAt,
+		&i.RepositoryID,
+		&i.OwnerID,
+		&i.RepositoryRunID,
 	)
 	return i, err
 }
@@ -1630,6 +1714,44 @@ type RecordJobStartParams struct {
 func (q *Queries) RecordJobStart(ctx context.Context, arg RecordJobStartParams) error {
 	_, err := q.db.ExecContext(ctx, recordJobStart, arg.StartedAt, arg.LeaseID)
 	return err
+}
+
+const recordRepositoryProof = `-- name: RecordRepositoryProof :execrows
+UPDATE job_history
+   SET repository_id     = CAST($1 AS BIGINT),
+       owner_id          = CAST($2 AS BIGINT),
+       repository_run_id = CAST($3 AS BIGINT)
+ WHERE github_run_id = CAST($3 AS BIGINT)
+   AND COALESCE(repo, '') = CAST($4 AS TEXT)
+   AND repository_run_id <> CAST($3 AS BIGINT)
+`
+
+type RecordRepositoryProofParams struct {
+	RepositoryID int64
+	OwnerID      int64
+	RunID        int64
+	Repo         string
+}
+
+// Record GitHub's ids for the repository of every job of one run under one
+// repository name (#519), as the run's record read under that name gave them,
+// and the run they were read from.
+//
+// THE NAME IS COMPARED EXACTLY, as the row recorded it and the read asked it: a
+// row of another spelling is another read. A row whose github_run_id is the run
+// read is the run's, and only one not proved for it already is written, so a run's
+// late job never rewrites its proved siblings. The run's index is the seek.
+func (q *Queries) RecordRepositoryProof(ctx context.Context, arg RecordRepositoryProofParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordRepositoryProof,
+		arg.RepositoryID,
+		arg.OwnerID,
+		arg.RunID,
+		arg.Repo,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const takeUsageSeqs = `-- name: TakeUsageSeqs :one

@@ -232,3 +232,44 @@ func TestAHostsRunningLeasesAreReadByItsName(t *testing.T) {
 		t.Errorf("epyc-1 runs %v, want %v", got, want)
 	}
 }
+
+// THE PROOF'S SWEEP WALKS ONLY UNPROVED JOBS (#519): it reads every fifteen seconds, and once every job
+// of the window is proved a walk of the window would read them all for nothing, so its query states the
+// partial index's own condition and SQLite plans it through that index.
+func TestTheProofsSweepReadsTheUnprovedIndex(t *testing.T) {
+	db := open(t)
+
+	for _, q := range loadGeneratedQueries(t) {
+		if q.Name != "ListJobsAwaitingRepositoryProof" {
+			continue
+		}
+		plan := explain(t, db, q)
+		if !slices.ContainsFunc(plan, func(step string) bool {
+			return strings.Contains(step, "INDEX job_history_repository_unproved")
+		}) {
+			t.Errorf("ListJobsAwaitingRepositoryProof is planned %q; want job_history_repository_unproved", plan)
+		}
+
+		return
+	}
+	t.Fatal("no ListJobsAwaitingRepositoryProof query was generated")
+}
+
+// A PROOF'S WRITE SEEKS ITS RUN BY THE RUN'S INDEX (#519): it runs inside the writer's
+// transaction, so a walk of every job's history there would hold every other write.
+func TestAProofsWriteSeeksItsRunsIndexes(t *testing.T) {
+	db := open(t)
+
+	for _, q := range loadGeneratedQueries(t) {
+		if q.Name != "RecordRepositoryProof" {
+			continue
+		}
+		plan := strings.Join(explain(t, db, q), "\n")
+		if !strings.Contains(plan, "job_history_github_run_idx") || strings.Contains(plan, "SCAN job_history") {
+			t.Errorf("RecordRepositoryProof is planned %q; want a seek of the run's index and no scan", plan)
+		}
+
+		return
+	}
+	t.Fatal("no RecordRepositoryProof query was generated")
+}
