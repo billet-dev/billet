@@ -150,6 +150,8 @@ type attached struct {
 	// proved by its verdicts at every sweep, until a record it can be served from is read again or
 	// it has gone. A lost guest has no resolver, and its report says it had a list.
 	lost bool
+	// lostWhy is why it is lost (#1484), set with lost.
+	lostWhy ClosedWhy
 	// closeOn is every interface a lost guest's drop is written on, each with the table it
 	// dispatches in: its rules' and its record's, which a state billet never writes can put apart.
 	closeOn []closeTarget
@@ -1853,7 +1855,7 @@ func (h *Host) lose(ctx context.Context, a *attached, l loss) {
 		a.recorded = &closeTarget{l.file.Interface, l.file.Kind}
 	}
 
-	a.lost, a.closeOn, a.fwd, a.policy = true, targets, nil, nil
+	a.lost, a.lostWhy, a.closeOn, a.fwd, a.policy = true, l.closedWhy(), targets, nil, nil
 	a.listed, a.judged, a.removalOnly = true, true, false
 	a.unproved, a.unknown = a.unproved || l.unproved, a.unknown || l.unknown
 	a.ending = a.ending || l.ending

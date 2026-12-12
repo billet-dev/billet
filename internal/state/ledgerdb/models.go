@@ -595,6 +595,9 @@ type Workspace struct {
 	StartWaiting        string
 	StartWaitingSince   string
 	SuspendRefusal      string
+	EgressClosed        string
+	EgressClosedSince   string
+	EgressClosedCompute string
 }
 
 type WorkspaceCompute struct {

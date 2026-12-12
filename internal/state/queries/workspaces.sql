@@ -23,7 +23,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces WHERE id = @id;
 
 -- name: ListWorkspaces :many
@@ -36,7 +36,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces
  WHERE (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -53,7 +53,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0
    AND (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -70,7 +70,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id;
@@ -160,7 +160,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation AND conversation <> ''
    AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
@@ -537,3 +537,23 @@ SELECT name, wire_version FROM nodes
 -- observation: it moves no epoch.
 UPDATE workspaces SET home_unsettled = @home_unsettled
 WHERE id = @id AND home_unsettled <> @home_unsettled;
+
+-- name: SetWorkspaceEgressClosed :execrows
+-- That a workspace's node closed it, a closed reason, for the compute it was reported of while that
+-- compute is the workspace's current one and charged to the reporting node (#1484). An observation,
+-- which decides no transition, so it does not move the epoch. A closure already said of that compute
+-- keeps its time, as a waiting start's does.
+UPDATE workspaces SET egress_closed = @egress_closed,
+       egress_closed_since = CASE WHEN egress_closed_compute = @current_compute AND egress_closed_since <> ''
+                                  THEN egress_closed_since ELSE @egress_closed_since END,
+       egress_closed_compute = @current_compute
+ WHERE current_compute = @current_compute
+   AND EXISTS (SELECT 1 FROM workspace_computes c WHERE c.id = @current_compute AND c.node = @node)
+   AND (egress_closed <> @egress_closed OR egress_closed_compute <> @current_compute);
+
+-- name: ClearWorkspaceEgressClosed :execrows
+-- A workspace's node serves the compute its closure was said of (#1484), reported by the node charged
+-- with it: nothing is said any more.
+UPDATE workspaces SET egress_closed = '', egress_closed_since = '', egress_closed_compute = ''
+ WHERE egress_closed_compute = @current_compute AND egress_closed_compute <> ''
+   AND EXISTS (SELECT 1 FROM workspace_computes c WHERE c.id = @current_compute AND c.node = @node);

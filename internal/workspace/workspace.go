@@ -364,6 +364,9 @@ type Workspace struct {
 	// since when (#1428): both empty for a start not waiting, cleared when a resume or a recovery
 	// begins and when the start runs. Billet's word, which decides nothing.
 	StartWaiting, StartWaitingSince string
+	// EgressClosed is that its node closed it (#1484), a closed reason (EgressClosedWhy), since
+	// EgressClosedSince, said of the compute EgressClosedCompute; empty when nothing is said.
+	EgressClosed, EgressClosedSince, EgressClosedCompute string
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal
@@ -472,6 +475,47 @@ func (ws *Workspace) WaitingStart() (string, string) {
 	}
 
 	return ws.StartWaiting, ws.StartWaitingSince
+}
+
+// EgressClosedWhy is why a workspace's node closed it (#1484), the closed set a node reports.
+type EgressClosedWhy string
+
+const (
+	// EgressRulesUnrestored is a workspace whose network rules something else removed and its node
+	// could not put back.
+	EgressRulesUnrestored EgressClosedWhy = "rules_unrestored"
+	// EgressRecordUnread is a workspace whose node could not read what its network rules should be.
+	EgressRecordUnread EgressClosedWhy = "record_unread"
+)
+
+// Valid says whether w is one of the closed set.
+func (w EgressClosedWhy) Valid() bool {
+	return w == EgressRulesUnrestored || w == EgressRecordUnread
+}
+
+// Describe is w in words, empty for nothing said and for a reason this billet does not know.
+func (w EgressClosedWhy) Describe() string {
+	const reaches = "; it reaches nothing until its node can serve its rules again, and is not ended for it"
+
+	switch w {
+	case EgressRulesUnrestored:
+		return "closed by its node: its network rules were removed by something else and could not be put back" +
+			reaches
+	case EgressRecordUnread:
+		return "closed by its node: its node could not read what its network rules should be" + reaches
+	default:
+		return ""
+	}
+}
+
+// ClosedEgress is what its node said closed it, in words, and since when, for a workspace running
+// on the compute it was said of (#1484): nothing for any other, whose closure was another VMM's.
+func (ws *Workspace) ClosedEgress() (string, string) {
+	if ws.EgressClosed == "" || ws.State != StateRunning || ws.EgressClosedCompute != ws.CurrentCompute {
+		return "", ""
+	}
+
+	return EgressClosedWhy(ws.EgressClosed).Describe(), ws.EgressClosedSince
 }
 
 // SuspendRefusal is why a suspend was answered without being carried out (#1430), a closed set: its

@@ -1,0 +1,74 @@
+package egress
+
+import "slices"
+
+// ClosedWhy is why a routed guest this process cannot serve is closed (#1484), from a closed set.
+type ClosedWhy string
+
+const (
+	// ClosedUnrestored is a guest whose record was read and whose rules, removed by something
+	// else, could not be put back.
+	ClosedUnrestored ClosedWhy = "rules_unrestored"
+	// ClosedUnread is a guest whose record could not be read, or named no policy, so nothing can
+	// say what its rules should be.
+	ClosedUnread ClosedWhy = "record_unread"
+)
+
+// Valid says whether w is one of the closed set.
+func (w ClosedWhy) Valid() bool {
+	return w == ClosedUnrestored || w == ClosedUnread
+}
+
+// RoutedState is what this process says of the routed guests it books (#1484), each by its key:
+// those closed because it cannot serve them, with why, and those whose rules it serves. A guest in
+// neither is one it says nothing of.
+type RoutedState struct {
+	Closed map[string]ClosedWhy
+	Served []string
+}
+
+// Routed says what this process says of each routed guest it books, and whether it can say anything:
+// a host that does not hold its namespace's exclusion, has not read its tables, or has closed says
+// nothing, so its caller never takes could-not-tell for served. Under the lifecycle lock, so it waits
+// for a sweep or a launch under way.
+func (h *Host) Routed() (RoutedState, bool) {
+	h.lifecycle.Lock()
+	defer h.lifecycle.Unlock()
+
+	if h.isClosed() || !h.Owns() {
+		return RoutedState{}, false
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if !h.scanned {
+		return RoutedState{}, false
+	}
+
+	state := RoutedState{Closed: map[string]ClosedWhy{}}
+
+	for key, a := range h.live {
+		switch {
+		case a.Kind != Routed:
+		case a.lost:
+			state.Closed[key] = a.lostWhy
+		case a.applied != "" && !a.closing:
+			state.Served = append(state.Served, key)
+		}
+	}
+
+	slices.Sort(state.Served)
+
+	return state, true
+}
+
+// closedWhy is why a loss closes its guest: one whose record was read and named a policy could not have
+// its rules put back; any other, nothing could say what they should be.
+func (l loss) closedWhy() ClosedWhy {
+	if l.file != nil && !l.unknown {
+		return ClosedUnrestored
+	}
+
+	return ClosedUnread
+}

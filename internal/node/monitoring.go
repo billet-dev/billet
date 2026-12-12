@@ -27,6 +27,7 @@ import (
 	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/usage"
 	"github.com/billet-dev/billet/internal/usage/flows"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // JobMonitor samples running jobs. *usage.Monitor is the real one.
@@ -688,6 +689,15 @@ type EgressHost interface {
 	// running and, of each instance its backend named one for, the interface its compute was given.
 	ReconcileNamed(ctx context.Context, running map[string]bool, named map[string]egress.Running)
 	HandOver(ctx context.Context)
+	// Routed is which routed guests it closed, with why, and which it serves, by key, and whether it
+	// can say at all (#1484).
+	Routed() (egress.RoutedState, bool)
+}
+
+// WorkspaceEgressReporter is where a node says which of its workspaces its egress host closed and
+// which it serves (#1484). The node client is one.
+type WorkspaceEgressReporter interface {
+	ReportWorkspaceEgress(ctx context.Context, report alloc.WorkspaceEgressReport) error
 }
 
 // WithEgress gives the runner the host's record of its guests' networks. observe
@@ -756,6 +766,59 @@ func (r *Runner) reconcileEgress(ctx context.Context, instances []*provider.Inst
 	}
 
 	r.egress.ReconcileNamed(ctx, running, named)
+}
+
+// reportWorkspaceEgress tells the control plane which of this host's workspaces its egress host
+// closed, with why, and which it serves (#1484), after a sweep judged their rules. NOTHING FROM A HOST
+// THAT CANNOT SAY, never served: one that does not hold its namespace's tables, or has not read them,
+// reports nothing, and what was said stays. Only the keys that name a workspace compute, bounded; never
+// fatal, since it decides nothing.
+func (r *Runner) reportWorkspaceEgress(ctx context.Context) {
+	reporter, ok := r.alloc.(WorkspaceEgressReporter)
+	if !ok || r.egress == nil {
+		return
+	}
+
+	state, ok := r.egress.Routed()
+	if !ok {
+		return
+	}
+
+	report := alloc.WorkspaceEgressReport{Closed: map[string]workspace.EgressClosedWhy{}}
+
+	for key, why := range state.Closed {
+		if id, ours := workspaceComputeOf(key); ours {
+			report.Closed[id] = workspace.EgressClosedWhy(why)
+		}
+	}
+
+	for _, key := range state.Served {
+		if id, ours := workspaceComputeOf(key); ours {
+			report.Served = append(report.Served, id)
+		}
+	}
+
+	if len(report.Closed)+len(report.Served) > alloc.MaxWorkspaceEgressReport {
+		r.log.Warn("this host has more workspaces than one report of their egress names; none is reported",
+			"closed", len(report.Closed), "served", len(report.Served))
+
+		return
+	}
+
+	if err := reporter.ReportWorkspaceEgress(ctx, report); err != nil {
+		r.log.Warn("could not tell the control plane which workspaces this host closed; it is said again at the "+
+			"next sweep", "closed", len(report.Closed), "error", err)
+	}
+}
+
+// workspaceComputeOf is the workspace compute an egress key names, if it names one.
+func workspaceComputeOf(key string) (string, bool) {
+	id, ours := provider.LeaseOf(key)
+	if !ours || workspace.CheckID(id) != nil {
+		return "", false
+	}
+
+	return id, true
 }
 
 // keepWorkspaces has the provider serve again what a running workspace's namespace
