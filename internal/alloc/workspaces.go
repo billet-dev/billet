@@ -3222,6 +3222,8 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		RecoveredAt:        r.RecoveredAt,
 		StartWaiting:       r.StartWaiting,
 		StartWaitingSince:  r.StartWaitingSince,
+		EgressClosed:       r.EgressClosed, EgressClosedSince: r.EgressClosedSince,
+		EgressClosedCompute: r.EgressClosedCompute,
 	}
 }
 

@@ -770,6 +770,8 @@ type WriteOps interface {
 	SetWorkspaceSuspendRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceSuspendRefusalParams) (int64, error)
 	SetWorkspaceStartWaiting(ctx context.Context, arg ledgerdb.SetWorkspaceStartWaitingParams) (int64, error)
 	ClearWorkspaceStartWaiting(ctx context.Context, id string) (int64, error)
+	SetWorkspaceEgressClosed(ctx context.Context, arg ledgerdb.SetWorkspaceEgressClosedParams) (int64, error)
+	ClearWorkspaceEgressClosed(ctx context.Context, arg ledgerdb.ClearWorkspaceEgressClosedParams) (int64, error)
 	SetWorkspaceSuspendHolders(ctx context.Context, arg ledgerdb.SetWorkspaceSuspendHoldersParams) (int64, error)
 	RecoverWorkspace(ctx context.Context, arg ledgerdb.RecoverWorkspaceParams) (int64, error)
 	SetWorkspaceGenerationEndedHolders(ctx context.Context, arg ledgerdb.SetWorkspaceGenerationEndedHoldersParams) (int64, error)
