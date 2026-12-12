@@ -1654,8 +1654,8 @@ linters:
             - $gostd
 
         # THE GATEWAY FOR MANAGED BROWSER SESSIONS (ADR-057, #1031): it parses every session's traffic,
-        # so it holds none of billet's but the credential's words; the standard library and
-        # microvmegress alone.
+        # so it holds none of billet's but the credential's words and the kernel's word on a control
+        # peer; the standard library, microvmegress and peercred alone.
         browsergateway:
           list-mode: strict
           files:
@@ -1664,6 +1664,7 @@ linters:
           allow:
             - $gostd
             - github.com/billet-dev/billet/internal/microvmegress
+            - github.com/billet-dev/billet/internal/peercred
 
         # A MICROVM BROWSER IMAGE'S BUILD CONTEXT (ADR-057, #1031): its Dockerfile and the files it
         # copies, which a deployment zips into its code artifact; the standard library alone.

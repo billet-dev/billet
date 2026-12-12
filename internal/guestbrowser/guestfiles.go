@@ -311,9 +311,12 @@ func policyFor(hosts []string) ([]byte, map[string]string, error) {
 		allow = append(allow, "."+h)
 	}
 
+	// NO ENCRYPTED CLIENT HELLO, which hides the server name a listed session's tunnel is held to at
+	// the gateway (#1641): Chrome 159 sends its extension, GREASE where no site offers it, in every
+	// ClientHello, and none under this policy (measured 2026-12-12).
 	values := map[string]any{"AutofillAddressEnabled": false, "AutofillCreditCardEnabled": false,
 		"PasswordManagerEnabled": false, "RestoreOnStartup": 1, "URLBlocklist": []string{"*"}, "URLAllowlist": allow,
-		"QuicAllowed": false, "WebRtcIPHandling": "disable_non_proxied_udp"}
+		"QuicAllowed": false, "WebRtcIPHandling": "disable_non_proxied_udp", "EncryptedClientHelloEnabled": false}
 
 	keys := make(map[string]string, len(values))
 
