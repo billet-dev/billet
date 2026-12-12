@@ -35,14 +35,26 @@ const checkoutReadWait = guestcheckout.AnswerBound + 5*time.Second
 
 // read is what ws's checkout holds, as its guest reports it, or why it could not be read.
 func (r *checkoutReader) read(ctx context.Context, ws workspace.Workspace) (api.Checkout, error) {
-	if ws.State != workspace.StateRunning || ws.CurrentCompute == "" {
-		return api.Checkout{}, &api.CheckoutUnread{Why: "it is " + ws.ShownState() + ", so its guest cannot be " +
-			"asked; resume it first"}
+	unread := &api.CheckoutUnread{Why: "it is " + ws.ShownState() + ", so its guest cannot be asked; resume it first"}
+	if ws.State == workspace.StateCreating {
+		unread = &api.CheckoutUnread{Why: "it is creating, and its start has not reached its host yet, so its guest " +
+			"cannot be asked"}
+	}
+
+	if (ws.State != workspace.StateRunning && ws.State != workspace.StateCreating) || ws.CurrentCompute == "" {
+		return api.Checkout{}, unread
 	}
 
 	cmp, err := r.computes.WorkspaceCompute(ctx, ws.CurrentCompute)
 	if err != nil {
 		return api.Checkout{}, err
+	}
+
+	// A CREATE'S GUEST IS ASKED ONLY ONCE ITS START WAS SENT, its answer lost (#1428): it may have
+	// run and hold its owner's work, which its owner's removal without discard reads first. A guest
+	// not released, or with no checkout, is refused at the relay or its read, and is unread.
+	if ws.State == workspace.StateCreating && cmp.Phase != workspace.PhaseLaunching {
+		return api.Checkout{}, unread
 	}
 
 	wait := r.wait
