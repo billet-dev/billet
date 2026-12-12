@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/github"
@@ -233,37 +234,49 @@ func TestTheSignInAndEveryRecheckAskAPersonsOwnership(t *testing.T) {
 func TestARequestDuringTheOwnershipReadWaitsForIt(t *testing.T) {
 	t.Parallel()
 
-	roles := &fakeOrgRoles{roles: map[string]github.OrgRole{"acme": github.OrgAdmin}}
-	r := newRig(t, nil)
-	r.orgRoles = roles
-	r.restart(t.Context(), r.clock.Now)
-	b := r.signIn()
+	synctest.Test(t, func(t *testing.T) {
+		roles := &fakeOrgRoles{roles: map[string]github.OrgRole{"acme": github.OrgAdmin}}
+		r := newRig(t, nil)
+		r.orgRoles = roles
+		r.restart(t.Context(), r.clock.Now)
+		b := r.signIn()
 
-	gate, asking := make(chan struct{}), make(chan struct{}, 4)
-	roles.mu.Lock()
-	roles.roles = map[string]github.OrgRole{"acme": github.OrgMember}
-	roles.gate, roles.asking = gate, asking
-	roles.mu.Unlock()
-	r.clock.advance(6 * time.Minute)
+		gate, asking := make(chan struct{}), make(chan struct{}, 4)
+		released := false
+		defer func() {
+			if !released {
+				close(gate)
+			}
+		}()
+		roles.mu.Lock()
+		roles.roles = map[string]github.OrgRole{"acme": github.OrgMember}
+		roles.gate, roles.asking = gate, asking
+		roles.mu.Unlock()
+		r.clock.advance(6 * time.Minute)
 
-	first := make(chan string, 1)
-	go func() { first <- r.do(http.MethodGet, "/api/v1/x", b.send).Body.String() }()
-	<-asking
+		first := make(chan string, 1)
+		go func() { first <- r.do(http.MethodGet, "/api/v1/x", b.send).Body.String() }()
+		<-asking
 
-	second := make(chan string, 1)
-	go func() { second <- r.do(http.MethodGet, "/api/v1/x", b.send).Body.String() }()
-	select {
-	case body := <-second:
-		t.Fatalf("a request during the ownership read was answered before it: %s", body)
-	case <-time.After(300 * time.Millisecond):
-	}
-
-	close(gate)
-	for _, body := range []string{<-first, <-second} {
-		if !strings.Contains(body, `"org_admin":{"Of":null,"Asked":true,"Known":true}`) {
-			t.Errorf("answered %s; want the ownership the recheck read", body)
+		// EVERY GOROUTINE BLOCKED with the ownership read held: the second request has run as far
+		// as it can, and has not been answered.
+		second := make(chan string, 1)
+		go func() { second <- r.do(http.MethodGet, "/api/v1/x", b.send).Body.String() }()
+		synctest.Wait()
+		select {
+		case body := <-second:
+			t.Fatalf("a request during the ownership read was answered before it: %s", body)
+		default:
 		}
-	}
+
+		released = true
+		close(gate)
+		for _, body := range []string{<-first, <-second} {
+			if !strings.Contains(body, `"org_admin":{"Of":null,"Asked":true,"Known":true}`) {
+				t.Errorf("answered %s; want the ownership the recheck read", body)
+			}
+		}
+	})
 }
 
 // A TOKEN GITHUB REFUSES WHILE OWNERSHIP IS ASKED AT A SIGN-IN REFUSES THE SIGN-IN (#519 phase 5d),
@@ -272,7 +285,8 @@ func TestASignInWhoseTokenIsRefusedForOwnershipIsRefused(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t, nil)
-	r.orgRoles = &fakeOrgRoles{errs: map[string]error{"acme": github.ErrSignInAgain}}
+	roles := &fakeOrgRoles{errs: map[string]error{"acme": github.ErrSignInAgain}}
+	r.orgRoles = roles
 	r.restart(t.Context(), r.clock.Now)
 
 	start := r.do(http.MethodGet, "/auth/github/start?return=/jobs", nil)
@@ -280,7 +294,8 @@ func TestASignInWhoseTokenIsRefusedForOwnershipIsRefused(t *testing.T) {
 	signin := cookiesOf(start)["__Host-billet-signin"]
 	cb := r.do(http.MethodGet, "/auth/github/callback?code=the-code&state="+url.QueryEscape(state),
 		func(req *http.Request) { req.AddCookie(signin) })
-	if cb.Code == http.StatusSeeOther || cookiesOf(cb)["__Host-billet-session"] != nil || r.store.only() != nil {
+	if cb.Code != http.StatusForbidden || codeOf(cb) != "forbidden" || len(roles.asked) == 0 ||
+		cookiesOf(cb)["__Host-billet-session"] != nil || r.store.only() != nil {
 		t.Errorf("a sign-in whose token was refused: %d %s, a session %v; want it refused, none written", cb.Code,
 			cb.Body, r.store.only() != nil)
 	}

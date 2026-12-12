@@ -75,3 +75,22 @@ func TestAPersonsRoleInAnOrganisationIsThreeAnswers(t *testing.T) {
 		t.Error("an organisation's name holding a path was asked for")
 	}
 }
+
+// A 401 GITHUB SENT IS A REFUSAL OF THE TOKEN even when its body breaks off: never a read that
+// failed, which would keep what was read before it.
+func TestARefusedTokenWhoseBodyBreaksOffIsStillRefused(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusUnauthorized)
+		answer(w, []byte(`{"mess`))
+	}))
+	t.Cleanup(srv.Close)
+	u := NewUserAuthAt(srv.URL, srv.URL, "Iv23li", ClientSecret("the-client-secret"))
+
+	if _, err := u.OrgMembership(t.Context(), UserToken{Access: "ghu_person"}, "kcme"); !errors.Is(err,
+		ErrSignInAgain) {
+		t.Errorf("a 401 whose body broke off: %v, want ErrSignInAgain", err)
+	}
+}

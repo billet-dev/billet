@@ -1143,7 +1143,11 @@ func (s *Server) reread(ctx context.Context, row *Session, l *live, now time.Tim
 
 		return refuseSignInAgain
 	}
-	s.applyOrgAdmin(row, l, held, scope, admin, now)
+	// A SESSION DROPPED OR REGRANTED MEANWHILE is not answered as rechecked: the grant this
+	// request would be served may still hold ownership nobody asked about again.
+	if !s.applyOrgAdmin(row, l, held, scope, admin, now) {
+		return refuseNoSession
+	}
 
 	return nil
 }
@@ -1182,11 +1186,12 @@ func (s *Server) applyScope(row *Session, l *live, scope webauth.Scope, now time
 }
 
 // applyOrgAdmin puts what GitHub said of the person's ownership onto held, if it is still the
-// session's grant: one replaced or ended meanwhile was decided by something later. Ownership lost
-// ends what the old one authorised, and a new grant of the same scope carries the session on.
+// session's grant, and answers whether it did: one replaced or ended meanwhile was decided by
+// something later. Ownership lost ends what the old one authorised, and a new grant of the same
+// scope carries the session on.
 func (s *Server) applyOrgAdmin(row *Session, l *live, held *webauth.Grant, scope webauth.Scope,
 	admin webauth.OrgAdmin, now time.Time,
-) {
+) bool {
 	s.mu.Lock()
 	current := s.live[row.ID] == l
 	l.mu.Lock()
@@ -1194,13 +1199,15 @@ func (s *Server) applyOrgAdmin(row *Session, l *live, held *webauth.Grant, scope
 	defer l.mu.Unlock()
 
 	if !current || l.grant != held || !held.Holds() {
-		return
+		return false
 	}
 	l.checkedAt, l.failedAt = now, time.Time{}
 	if !held.SetOrgAdmin(admin) {
 		l.grant = webauth.NewGrant(s.base, principalOf(row, false), scope, row.ExpiresAt)
 		l.grant.SetOrgAdmin(admin)
 	}
+
+	return true
 }
 
 // lose ends a session GitHub no longer signs in, and every grant of its person.

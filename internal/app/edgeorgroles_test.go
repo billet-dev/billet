@@ -3,9 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 )
 
@@ -86,4 +90,111 @@ func TestAnOwnerCountsOnlyForTheOrganisationServed(t *testing.T) {
 		"acme"); err != nil || role != github.OrgNotMember || proofs != before {
 		t.Errorf("not a member: %d, %v, %d proofs; want not a member, nothing proved", role, err, proofs-before)
 	}
+}
+
+// ONLY A TARGET SERVING THE WHOLE ORGANISATION PROVES IT (#519 phase 5d): an installation on one of
+// its repositories never does, and a login out of ASCII matches nothing.
+func TestOnlyAWholeOrganisationsTargetProvesIt(t *testing.T) {
+	t.Parallel()
+
+	targets := []config.GitHubTarget{{Name: "web", Repository: "acme/web"}, {Name: "acme", Org: "Acme"},
+		{Name: "globex", Org: "globex"}}
+	if got := wholeOrganisationTargets(targets, "acme"); len(got) != 1 || got[0].Name != "acme" {
+		t.Errorf("acme's targets: %+v; want the whole organisation's alone", got)
+	}
+	if got := wholeOrganisationTargets(targets[:1], "acme"); len(got) != 0 {
+		t.Errorf("a repository's target alone: %+v; want none", got)
+	}
+	if got := wholeOrganisationTargets(targets, "\u212acme"); len(got) != 0 {
+		t.Errorf("a login out of ASCII: %+v; want none", got)
+	}
+
+	// THE EDGE'S READER PROVES BY THAT SELECTION: a deployment serving acme by one repository alone
+	// has no target to prove acme with, and asks nothing.
+	cfg := &config.Config{Targets: []config.GitHubConfig{{Name: "web",
+		Repository: "acme/web"}}}
+	_, err := newEdgeOrgRoles(cfg, fakeMemberships{}).prove(t.Context(), "acme")
+	if err == nil || !strings.Contains(err.Error(), "no target serves the organisation acme whole") {
+		t.Errorf("acme served by a repository alone: %v; want no whole organisation's target", err)
+	}
+}
+
+// ONE PROOF A LOGIN AT A TIME (#519 phase 5d): callers that ask while it runs wait on it, one that
+// gives up fails nobody, and a proof that fails slowly is dated when it ends, so it is answered
+// again for its whole backoff.
+func TestOneProofALoginAtATime(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var proofs atomic.Int32
+		o := &edgeOrgRoles{members: fakeMemberships{m: github.Membership{Role: github.OrgAdmin, OrgID: 42}},
+			now: time.Now, proved: map[string]orgProof{}, flying: map[string]*orgProofCall{},
+			prove: func(_ context.Context, login string) (github.Account, error) {
+				proofs.Add(1)
+				<-release
+				time.Sleep(20 * time.Second)
+
+				return github.Account{}, errors.New("the installation could not be read")
+			}}
+		tok := github.UserToken{Access: "gho_person"}
+
+		gaveUp, cancel := context.WithCancel(t.Context())
+		left := make(chan error, 1)
+		go func() {
+			_, err := o.OrgRoleOf(gaveUp, tok, "acme")
+			left <- err
+		}()
+		waited := make(chan error, 1)
+		go func() {
+			_, err := o.OrgRoleOf(t.Context(), tok, "acme")
+			waited <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-left; !errors.Is(err, context.Canceled) {
+			t.Errorf("a caller that gave up: %v, want its own context's end", err)
+		}
+
+		close(release)
+		if err := <-waited; err == nil || proofs.Load() != 1 {
+			t.Errorf("a caller that waited: %v, %d proofs; want the one proof's failure", err, proofs.Load())
+		}
+
+		// FIFTY SECONDS AFTER THE FAILURE, which took twenty: still within its backoff.
+		time.Sleep(50 * time.Second)
+		if _, err := o.OrgRoleOf(t.Context(), tok, "acme"); err == nil || proofs.Load() != 1 {
+			t.Errorf("within the backoff of a slow failure: %v, %d proofs; want it answered again", err, proofs.Load())
+		}
+	})
+}
+
+// A PROOF THAT NEVER RETURNS IS ENDED AT ITS BOUND (#519 phase 5d), answered as could-not-tell,
+// and its login is proved again once the backoff passes rather than held by it for good.
+func TestAProofThatNeverReturnsIsEndedAtItsBound(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		stuck := make(chan struct{})
+		defer close(stuck)
+		var proofs atomic.Int32
+		o := &edgeOrgRoles{members: fakeMemberships{m: github.Membership{Role: github.OrgAdmin, OrgID: 42}},
+			now: time.Now, proved: map[string]orgProof{}, flying: map[string]*orgProofCall{},
+			prove: func(context.Context, string) (github.Account, error) {
+				proofs.Add(1)
+				<-stuck
+
+				return github.Account{ID: 42}, nil
+			}}
+		tok := github.UserToken{Access: "gho_person"}
+
+		if _, err := o.OrgRoleOf(t.Context(), tok, "acme"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("a proof that never returned: %v, want its bound's end", err)
+		}
+		time.Sleep(orgProofBackoff)
+		if _, err := o.OrgRoleOf(t.Context(), tok, "acme"); !errors.Is(err, context.DeadlineExceeded) ||
+			proofs.Load() != 2 {
+			t.Errorf("after the backoff: %v, %d proofs; want a second proof, ended at its bound", err, proofs.Load())
+		}
+	})
 }

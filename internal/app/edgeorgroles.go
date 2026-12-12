@@ -73,17 +73,25 @@ func newEdgeOrgRoles(cfg *config.Config, members memberships) *edgeOrgRoles {
 // proveWholeOrganisation is the account at login as the installations of the targets serving that
 // organisation whole prove it, by ResolveServedOwner's rule; a repository target is never asked.
 func proveWholeOrganisation(ctx context.Context, cfg *config.Config, login string) (github.Account, error) {
-	var whole []config.GitHubTarget
-	for _, t := range cfg.GitHubTargets() {
-		if !t.IsRepository() && orgLogin.MatchString(t.Org) && strings.EqualFold(t.Org, login) {
-			whole = append(whole, t)
-		}
-	}
+	whole := wholeOrganisationTargets(cfg.GitHubTargets(), login)
 	if len(whole) == 0 {
 		return github.Account{}, fmt.Errorf("no target serves the organisation %s whole", login)
 	}
 
 	return proveAccountAmong(ctx, cfg, login, whole)
+}
+
+// wholeOrganisationTargets is the targets serving the organisation at login whole, never one of
+// its repositories.
+func wholeOrganisationTargets(targets []config.GitHubTarget, login string) []config.GitHubTarget {
+	var whole []config.GitHubTarget
+	for _, t := range targets {
+		if !t.IsRepository() && orgLogin.MatchString(t.Org) && strings.EqualFold(t.Org, login) {
+			whole = append(whole, t)
+		}
+	}
+
+	return whole
 }
 
 // OrgRoleOf is the person's role in org: a member or not as GitHub says, an owner only of the
@@ -119,9 +127,11 @@ func (o *edgeOrgRoles) OrgRoleOf(ctx context.Context, t github.UserToken, org st
 // under a bound of its own so a caller that gives up fails nobody waiting on it.
 func (o *edgeOrgRoles) accountOf(ctx context.Context, login string) (int64, error) {
 	key := strings.ToLower(login)
-	now := o.now()
 
 	o.mu.Lock()
+	// READ UNDER THE LOCK, so a proof published just now is never older than the moment it is
+	// judged at.
+	now := o.now()
 	if p, ok := o.proved[key]; ok && now.Sub(p.at) >= 0 {
 		switch {
 		case p.err == nil && now.Sub(p.at) < orgAccountKept:
@@ -151,16 +161,22 @@ func (o *edgeOrgRoles) accountOf(ctx context.Context, login string) (int64, erro
 }
 
 // run makes one proof for c, keeps its outcome, and then tells every caller waiting on it.
+//
+// ENDED AT ITS BOUND whether or not the proof returns: a part of it that does not heed its context
+// (a key file read) must not hold its login's proofs for good. What it answers late is dropped.
+// A proof is dated when it ends, so a slow failure is answered again for its whole backoff.
 func (o *edgeOrgRoles) run(ctx context.Context, key, login string, c *orgProofCall) {
 	ctx, cancel := context.WithTimeout(ctx, orgProofBudget)
 	defer cancel()
 
-	proof := orgProof{at: o.now()}
-	func() {
+	answered := make(chan orgProof, 1)
+	go func() {
+		var proof orgProof
 		defer func() {
 			if p := recover(); p != nil {
-				proof.err = fmt.Errorf("proving %s panicked: %v", login, p)
+				proof = orgProof{err: fmt.Errorf("proving %s panicked: %v", login, p)}
 			}
+			answered <- proof
 		}()
 		account, err := o.prove(ctx, login)
 		switch {
@@ -173,7 +189,15 @@ func (o *edgeOrgRoles) run(ctx context.Context, key, login string, c *orgProofCa
 		}
 	}()
 
+	var proof orgProof
+	select {
+	case proof = <-answered:
+	case <-ctx.Done():
+		proof = orgProof{err: fmt.Errorf("proving %s: %w", login, ctx.Err())}
+	}
+
 	o.mu.Lock()
+	proof.at = o.now()
 	o.proved[key] = proof
 	delete(o.flying, key)
 	o.mu.Unlock()
