@@ -17,8 +17,10 @@ export interface Opening {
   sent: number;
 }
 
-// DestinationRow is one destination as the tab shows it. unanswered and slow are null where its
-// host did not count them, which is never a destination that answered everything.
+// DestinationRow is one destination as the tab shows it. unanswered, timed and slow are null where
+// its host did not count them, which is never a destination that answered everything; timed is how
+// many of its answered connections had their first reply timed, slow how many of those waited past
+// a second, and slowestMs the longest of them, null with none timed.
 export interface DestinationRow {
   addr: string;
   names: string[];
@@ -26,6 +28,7 @@ export interface DestinationRow {
   sent: number;
   connections: number;
   unanswered: number | null;
+  timed: number | null;
   slow: number | null;
   slowestMs: number | null;
   openings: Opening[];
@@ -68,6 +71,7 @@ export function networkOf(rec: JobRecord): Network {
     sent: x.sent_bytes,
     connections: x.connections,
     unanswered: d.unanswered_counted ? (x.unanswered ?? 0) : null,
+    timed: d.replies_timed ? (x.timed_replies ?? 0) : null,
     slow: d.replies_timed ? (x.slow_replies ?? 0) : null,
     slowestMs: d.replies_timed && (x.timed_replies ?? 0) > 0 ? (x.slowest_reply_ms ?? 0) : null,
     openings: (openings.get(ordinal) ?? []).sort((a, b) => a.start - b.start),
@@ -81,6 +85,25 @@ export function networkOf(rec: JobRecord): Network {
     incomplete: d.incomplete,
     bucketSeconds: d.opening_seconds ?? 0,
   };
+}
+
+// floorBytes is a byte count in the largest unit it reaches, rounded down to a tenth, for a total
+// that is a lower bound: rounded up, it would claim more than was recorded.
+export function floorBytes(n: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+
+  return `${i === 0 ? v : (Math.floor(v * 10) / 10).toFixed(1)} ${units[i]}`;
+}
+
+// replyWords is a reply's wait to the millisecond under ten seconds, and in seconds past it.
+export function replyWords(ms: number): string {
+  return ms < 10_000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
 // shownRows is the rows a search and a direction leave: those whose address or a name contains

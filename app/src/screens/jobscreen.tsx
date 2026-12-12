@@ -60,6 +60,7 @@ export function JobScreen({ lease, api, ask, initial }: { lease: string; api: Ap
               reportedAt={rec.value.usage?.recorded_at ?? ""}
               ended={rec.value.result !== "" || rec.value.conclusion !== ""}
               steps={rec.value.guest?.report?.steps ?? []}
+              droppedSteps={rec.value.guest?.report?.dropped.steps ?? 0}
             />
           }
           terminal={<JobTerminalView lease={lease} api={api} ask={ask} />}
@@ -210,16 +211,19 @@ export function JobView({
 // not hold is left out, except the wait and the run, which say so.
 export function factsOf(rec: JobRecord): { label: string; value: string }[] {
   const workflow = workflowOf(rec.workflow_ref);
-  const running = rec.started_at !== "" && rec.result === "" && rec.conclusion === "";
+  // THE LIST'S RULE (jobStateOf): running is started, with no result and no lease ended.
+  const ended = rec.result !== "" || rec.conclusion !== "";
+  const running = rec.started_at !== "" && !ended;
+  const shape = [rec.vcpu > 0 ? `${rec.vcpu} vCPU` : "", rec.memory_bytes > 0 ? bytesWords(rec.memory_bytes) : ""].filter((w) => w !== "");
   const all = [
-    { label: "Started", value: rec.started_at !== "" ? when(rec.started_at) : "not yet" },
+    { label: "Started", value: rec.started_at !== "" ? when(rec.started_at) : ended ? "not recorded" : "not yet" },
     { label: "Waited", value: rec.wait_ms !== null ? durationWords(rec.wait_ms) : "not recorded" },
     { label: "Ran", value: rec.run_ms !== null ? durationWords(rec.run_ms) : running ? "still running" : "not recorded" },
     { label: "Repository", value: rec.repository },
     { label: "Branch", value: rec.head_branch },
     { label: "Commit", value: rec.head_sha.slice(0, 7) },
     { label: "Workflow", value: workflow.file ? `${workflow.file}${workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}` : "" },
-    { label: "Runner", value: `${rec.tier}, ${rec.vcpu} vCPU, ${bytesWords(rec.memory_bytes)}` },
+    { label: "Runner", value: [rec.tier, ...shape].filter((w) => w !== "").join(", ") },
     { label: "Host", value: rec.node },
   ];
 

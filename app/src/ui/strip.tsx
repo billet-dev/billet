@@ -24,7 +24,7 @@ export function Facts({ items }: { items: readonly { label: string; value: strin
 // StepStrip draws a strip's segments across the full width, each named where it has room and
 // titled with its name always; what it could not place is said under it.
 export function StepStrip({ strip, label }: { strip: Strip; label: string }) {
-  if (strip.segments.length === 0 && strip.unplaced === 0) {
+  if (strip.segments.length === 0 && strip.unplaced === 0 && strip.dropped === 0) {
     return null;
   }
 
@@ -46,6 +46,9 @@ export function StepStrip({ strip, label }: { strip: Strip; label: string }) {
           </View>
         ))}
       </View>
+      {strip.dropped > 0 ? (
+        <Text style={styles.stripNote}>{`Its VM's report left out ${strip.dropped} later ${strip.dropped === 1 ? "step" : "steps"}, so the last step it kept is not drawn: nothing says when it ended.`}</Text>
+      ) : null}
       {strip.unplaced > 0 ? (
         <Text style={styles.stripNote}>{`${strip.unplaced} ${strip.unplaced === 1 ? "step" : "steps"} not drawn: outside this time, or marked before the step ahead of it.`}</Text>
       ) : null}

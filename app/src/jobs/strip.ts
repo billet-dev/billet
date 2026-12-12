@@ -11,27 +11,35 @@ export interface StripSegment {
   merged: number;
 }
 
-// Strip is the segments drawn, and how many steps fell outside the axis or ran backwards (a clock
-// that moved back), which the strip says rather than draws.
+// Strip is the segments drawn; how many steps fell outside the axis or ran backwards (a clock
+// that moved back), which the strip says rather than draws; and, where the VM left later steps
+// out of its report, how many, since the last step it kept then has no known end and is not drawn.
 export interface Strip {
   segments: StripSegment[];
   unplaced: number;
+  dropped: number;
 }
 
 // stripOf places steps on an axis from fromMs to toMs (Unix milliseconds). A run of steps each
-// narrower than minShare of the axis is one segment, named for its one step or counted.
-export function stripOf(steps: { name: string; at_s: number }[], fromMs: number, toMs: number, minShare = 0.03): Strip {
+// narrower than minShare of the axis is one segment, named for its one step or counted. dropped
+// is how many later steps the VM's report left out: then the last step kept ends where nothing
+// says, and is left undrawn.
+export function stripOf(steps: { name: string; at_s: number }[], fromMs: number, toMs: number, dropped = 0, minShare = 0.03): Strip {
   const span = toMs - fromMs;
   if (!(span > 0)) {
-    return { segments: [], unplaced: steps.length };
+    return { segments: [], unplaced: steps.length, dropped };
   }
   const placed: StripSegment[] = [];
   let unplaced = 0;
   steps.forEach((s, i) => {
     const start = s.at_s * 1000;
     const next = steps[i + 1];
+    if (next === undefined && dropped > 0) {
+      return;
+    }
     const end = next !== undefined ? next.at_s * 1000 : toMs;
-    if (end < start || end <= fromMs || start >= toMs) {
+    // A STEP BEGUN IN THE SAME SECOND AS THE NEXT has no width, and is counted with its neighbours.
+    if (end < start || end < fromMs || start > toMs || (end === fromMs && start < fromMs)) {
       unplaced++;
       return;
     }
@@ -63,5 +71,5 @@ export function stripOf(steps: { name: string; at_s: number }[], fromMs: number,
   }
   flush();
 
-  return { segments, unplaced };
+  return { segments, unplaced, dropped };
 }
