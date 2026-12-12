@@ -232,3 +232,25 @@ func TestAHostsRunningLeasesAreReadByItsName(t *testing.T) {
 		t.Errorf("epyc-1 runs %v, want %v", got, want)
 	}
 }
+
+// THE PROOF'S SWEEP WALKS ONLY UNPROVED JOBS (#519): it reads every fifteen seconds, and once every job
+// of the window is proved a walk of the window would read them all for nothing, so its query states the
+// partial index's own condition and SQLite plans it through that index.
+func TestTheProofsSweepReadsTheUnprovedIndex(t *testing.T) {
+	db := open(t)
+
+	for _, q := range loadGeneratedQueries(t) {
+		if q.Name != "ListJobsAwaitingRepositoryProof" {
+			continue
+		}
+		plan := explain(t, db, q)
+		if !slices.ContainsFunc(plan, func(step string) bool {
+			return strings.Contains(step, "INDEX job_history_repository_unproved")
+		}) {
+			t.Errorf("ListJobsAwaitingRepositoryProof is planned %q; want job_history_repository_unproved", plan)
+		}
+
+		return
+	}
+	t.Fatal("no ListJobsAwaitingRepositoryProof query was generated")
+}

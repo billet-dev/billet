@@ -70,6 +70,12 @@ func TestARunRecordReadGitHubWillRefuseAgainIsSettled(t *testing.T) {
 			// else is.
 			var answer *billetgithub.APIError
 			limited := errors.As(tc.err, &answer) && answer.RateLimited
+			// A CREDENTIAL OR PERMISSION REFUSED IS THE INSTALLATION'S TOO (#519), never a rate limit's.
+			credential := answer != nil && !answer.RateLimited && (answer.Status == 401 || answer.Status == 403)
+			if errors.Is(err, server.ErrRunRecordCredentialRefused) != credential {
+				t.Errorf("%s, reading %s: credential refused %v; want %v", tc.name, read,
+					errors.Is(err, server.ErrRunRecordCredentialRefused), credential)
+			}
 			if errors.Is(err, server.ErrRunRecordThrottled) != limited {
 				t.Errorf("%s, reading %s: throttled %v; want %v", tc.name, read,
 					errors.Is(err, server.ErrRunRecordThrottled), limited)

@@ -18,6 +18,7 @@ const newestMigration = 147
 // undoJobRepositoryIDs is what migration 147 added, taken back with its record: its index first,
 // which SQLite will not drop a column under.
 var undoJobRepositoryIDs = []string{
+	`DROP INDEX job_history_repository_unproved`,
 	`DROP INDEX job_history_repository_run`,
 	`ALTER TABLE job_history DROP COLUMN repository_run_id`,
 	`ALTER TABLE job_history DROP COLUMN owner_id`,

@@ -25,3 +25,7 @@ ALTER TABLE job_history ADD COLUMN repository_run_id bigint NOT NULL DEFAULT 0 C
 -- +billet:statement
 CREATE INDEX job_history_repository_run ON job_history (repository_id, github_run_id, queued_at, lease_id);
 -- +billet:end
+
+-- +billet:statement
+CREATE INDEX job_history_repository_unproved ON job_history (queued_at, lease_id) WHERE repository_run_id <> (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL THEN run_id ELSE 0 END);
+-- +billet:end

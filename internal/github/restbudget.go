@@ -97,6 +97,15 @@ func withRESTOperation(ctx context.Context, operation string) context.Context {
 	return context.WithValue(ctx, restOperation{}, operation)
 }
 
+// noRedirects marks a request that follows no redirect.
+type noRedirects struct{}
+
+// withoutRedirects is ctx for a request that follows no redirect: its answer is the
+// first one, a redirect among them.
+func withoutRedirects(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRedirects{}, true)
+}
+
 // maxRESTRedirects is how many redirects a request follows, as many as the
 // standard client's default.
 const maxRESTRedirects = 10
@@ -107,6 +116,10 @@ const maxRESTRedirects = 10
 // client follows it; the answer at the end of the chain, a redirect it refused
 // to follow among them, is recorded by the request's own caller.
 func (r *restAccount) redirected(req *http.Request, via []*http.Request) error {
+	// A READ THAT FOLLOWS NONE answers with the redirect itself, which its caller records.
+	if req.Context().Value(noRedirects{}) != nil {
+		return http.ErrUseLastResponse
+	}
 	if len(via) >= maxRESTRedirects {
 		return fmt.Errorf("stopped after %d redirects", maxRESTRedirects)
 	}

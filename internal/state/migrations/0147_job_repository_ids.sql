@@ -16,8 +16,12 @@
 -- is read. Zero is unrecorded in all three, and an unrecorded id is never one a
 -- reader is admitted by.
 --
--- The index serves a run's page by its repository's id and run, and a reader's
--- jobs by their repository's id.
+-- The first index serves a run's page by its repository's id and run, and a
+-- reader's jobs by their repository's id. The second holds the rows whose ids
+-- are not proved for the run they name, which the proof's sweep reads every few
+-- seconds, so a sweep with nothing to prove walks nothing: its predicate is the
+-- sweep's query's term in its very words. A row's run is github_run_id, or, only
+-- while it has not started, run_id.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
@@ -36,4 +40,8 @@ ALTER TABLE job_history ADD COLUMN repository_run_id INTEGER NOT NULL DEFAULT 0 
 
 -- +billet:statement
 CREATE INDEX job_history_repository_run ON job_history (repository_id, github_run_id, queued_at, lease_id)
+-- +billet:end
+
+-- +billet:statement
+CREATE INDEX job_history_repository_unproved ON job_history (queued_at, lease_id) WHERE repository_run_id <> (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL THEN run_id ELSE 0 END)
 -- +billet:end

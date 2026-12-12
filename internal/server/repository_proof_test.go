@@ -19,28 +19,29 @@ type runRecordReader struct {
 
 	mu   sync.Mutex
 	runs []int64
-	// repository is the repository its records name, err what it answers instead.
+	// repository is the repository its records name, err what it answers instead, and
+	// failRun a run whose read fails.
 	repository string
 	err        error
+	failRun    int64
 }
 
-func (r *runRecordReader) WorkflowRun(_ context.Context, owner, repository string, runID int64) (WorkflowRun, error) {
+func (r *runRecordReader) RunIdentity(_ context.Context, owner, repository string, runID int64) (RunIdentity, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.runs = append(r.runs, runID)
 	if r.err != nil {
-		return WorkflowRun{}, r.err
+		return RunIdentity{}, r.err
+	}
+	if runID == r.failRun {
+		return RunIdentity{}, errors.New("connection reset")
 	}
 	if owner+"/"+repository != "acme/api" {
-		return WorkflowRun{}, errors.New("asked under the wrong repository")
+		return RunIdentity{}, errors.New("asked under the wrong repository")
 	}
 
-	return WorkflowRun{ID: runID, Repository: r.repository, RepositoryID: 1428, OwnerID: 3456}, nil
-}
-
-func (r *runRecordReader) DefaultBranch(context.Context, string, string) (string, error) {
-	return "main", nil
+	return RunIdentity{ID: runID, Repository: r.repository, RepositoryID: 1428, OwnerID: 3456}, nil
 }
 
 func (r *runRecordReader) asked() []int64 {
@@ -54,11 +55,12 @@ func (r *runRecordReader) asked() []int64 {
 func startedInRun600(t *testing.T) (*runnerlessPool, alloc.PoolRunner, alloc.PoolRunner) {
 	t.Helper()
 
-	return startedInRuns(t, 600, 600)
+	return startedInRuns(t, 600)
 }
 
-// startedInRuns is a pool whose two runners started jobs of acme/api's runs a and b.
-func startedInRuns(t *testing.T, a, b int64) (*runnerlessPool, alloc.PoolRunner, alloc.PoolRunner) {
+// startedInRuns is a pool whose two runners started jobs of acme/api's runs 600 and b, the
+// second assigned after the first.
+func startedInRuns(t *testing.T, b int64) (*runnerlessPool, alloc.PoolRunner, alloc.PoolRunner) {
 	t.Helper()
 
 	p := newRunnerlessPool(t, job11, job12)
@@ -68,7 +70,7 @@ func startedInRuns(t *testing.T, a, b int64) (*runnerlessPool, alloc.PoolRunner,
 		t.Fatalf("the runner launched for 12: %v", err)
 	}
 	started := func(job dispatch.Job, runner alloc.PoolRunner, id int64) dispatch.Job {
-		job.RunID = a
+		job.RunID = 600
 		if id == 78 {
 			job.RunID = b
 		}
@@ -128,6 +130,7 @@ func TestARunsProofThatFailsBacksOffOrPauses(t *testing.T) {
 		"another repository": {repository: "acme/web"},
 		"refused":            {repository: "acme/api", err: ErrRunRecordRefused},
 		"throttled":          {repository: "acme/api", err: ErrRunRecordThrottled},
+		"credential refused": {repository: "acme/api", err: errors.Join(ErrRunRecordRefused, ErrRunRecordCredentialRefused)},
 	} {
 		p, runnerA, _ := startedInRun600(t)
 		reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: tc.repository, err: tc.err}
@@ -149,8 +152,10 @@ func TestARunsProofThatFailsBacksOffOrPauses(t *testing.T) {
 			t.Errorf("%s: read runs %v within the backoff; want one read", name, got)
 		}
 		_, paused := sweep.paused["target acme"]
-		if paused != errors.Is(tc.err, ErrRunRecordThrottled) {
-			t.Errorf("%s: the installation paused %v; want a pause for a throttle alone", name, paused)
+		wantPause := errors.Is(tc.err, ErrRunRecordThrottled) || errors.Is(tc.err, ErrRunRecordCredentialRefused)
+		if paused != wantPause {
+			t.Errorf("%s: the installation paused %v; want %v: a throttle or a refused credential pauses it", name,
+				paused, wantPause)
 		}
 	}
 }
@@ -160,7 +165,7 @@ func TestARunsProofThatFailsBacksOffOrPauses(t *testing.T) {
 func TestAPassReadsOneRunAnInstallation(t *testing.T) {
 	t.Parallel()
 
-	p, _, _ := startedInRuns(t, 600, 601)
+	p, _, _ := startedInRuns(t, 601)
 	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api"}
 	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
 	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
@@ -210,5 +215,62 @@ func TestAnInstallationDownToItsReserveProvesNothing(t *testing.T) {
 	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(time.Hour))
 	if got := reader.asked(); len(got) != 1 {
 		t.Errorf("after the hour, runs read %v; want one", got)
+	}
+}
+
+// THE BACKLOG IS NEVER STARVED BY NEW RUNS (#519): a run of the backlog's page no slot reached is read on
+// a later pass rather than paged past, and every fourth pass reads the backlog first.
+func TestTheBacklogIsNeverStarvedByNewRuns(t *testing.T) {
+	t.Parallel()
+
+	p, _, _ := startedInRuns(t, 601)
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api"}
+	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+	sweep := newRepositoryProofSweep()
+	// ONE JOB A PAGE, so the newest page is run 601's job and the backlog's run 600's.
+	sweep.pageRows = 1
+	// THE NEXT PASS IS THE FOURTH, which reads the backlog first.
+	sweep.passes = repositoryProofBacklogFirst - 1
+
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, time.Now())
+	if got := reader.asked(); len(got) != 1 || got[0] != 600 {
+		t.Fatalf("the fourth pass read runs %v; want the backlog's run 600 first", got)
+	}
+
+	q, _, _ := startedInRuns(t, 601)
+	other := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api"}
+	s = New(q.a, other, []config.Tier{tier(q.l.tier)}, "test", nil)
+	targets = map[string]Target{q.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: other}}
+	sweep = newRepositoryProofSweep()
+	sweep.pageRows = 1
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, time.Now())
+	if got := other.asked(); len(got) != 1 || got[0] != 601 {
+		t.Fatalf("the first pass read runs %v; want the newest run 601", got)
+	}
+	// THE BACKLOG'S RUN NO SLOT REACHED is where the backlog resumes, and the next pass reads it.
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, time.Now().Add(repositoryProofEvery))
+	if got := other.asked(); len(got) != 2 || got[1] != 600 {
+		t.Errorf("the second pass read runs %v; want the backlog's run 600 it passed over", got)
+	}
+}
+
+// THE BACKLOG RESUMES AT ITS RUN NO SLOT REACHED (#519), never past it: the newest run's read fails and
+// is backed off, so the next pass's slot goes to the backlog's run the first pass passed over.
+func TestTheBacklogResumesAtItsRunNoSlotReached(t *testing.T) {
+	t.Parallel()
+
+	p, _, _ := startedInRuns(t, 601)
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api", failRun: 601}
+	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+	sweep := newRepositoryProofSweep()
+	sweep.pageRows = 1
+	now := time.Now()
+
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now)
+	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(repositoryProofEvery))
+	if got := reader.asked(); len(got) != 2 || got[0] != 601 || got[1] != 600 {
+		t.Errorf("two passes read runs %v; want the newest 601, then the backlog's 600 the first passed over", got)
 	}
 }

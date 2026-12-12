@@ -37,14 +37,8 @@ type WorkflowRun struct {
 	// HeadRepository is the full name of the repository the head commit lives
 	// in, which differs from the run's repository for a fork's pull request.
 	HeadRepository string
-	// Repository is the full name of the repository the run belongs to, and
-	// RepositoryID and OwnerID GitHub's ids for it and its owner, which never
-	// change and are never given to another (#519): measured on 2026-12-12 on
-	// the test organization, the run's record carries both, and a job's carries
-	// neither.
-	Repository   string
-	RepositoryID int64
-	OwnerID      int64
+	// Repository is the full name of the repository the run belongs to.
+	Repository string
 	// PullRequests are the same-repository pull requests GitHub associated
 	// with the run, each with its base branch. GitHub leaves this empty for a
 	// fork's pull request.
@@ -98,10 +92,6 @@ func (c *runnerGroupPolicyClient) WorkflowRun(
 		} `json:"head_repository"`
 		Repository *struct {
 			FullName *string `json:"full_name"`
-			ID       *int64  `json:"id"`
-			Owner    *struct {
-				ID *int64 `json:"id"`
-			} `json:"owner"`
 		} `json:"repository"`
 		PullRequests *[]struct {
 			Number *int64 `json:"number"`
@@ -123,9 +113,7 @@ func (c *runnerGroupPolicyClient) WorkflowRun(
 
 	if body.ID == nil || body.Event == nil || body.HeadBranch == nil ||
 		body.HeadRepository == nil || body.HeadRepository.FullName == nil ||
-		body.Repository == nil || body.Repository.FullName == nil || body.Repository.ID == nil ||
-		*body.Repository.ID <= 0 || body.Repository.Owner == nil || body.Repository.Owner.ID == nil ||
-		*body.Repository.Owner.ID <= 0 || body.PullRequests == nil ||
+		body.Repository == nil || body.Repository.FullName == nil || body.PullRequests == nil ||
 		body.Path == nil || body.HeadSHA == nil {
 		return WorkflowRun{}, errors.New("github: the workflow run response was incomplete")
 	}
@@ -137,7 +125,6 @@ func (c *runnerGroupPolicyClient) WorkflowRun(
 	run := WorkflowRun{
 		ID: *body.ID, Event: *body.Event, HeadBranch: *body.HeadBranch,
 		HeadRepository: *body.HeadRepository.FullName, Repository: *body.Repository.FullName,
-		RepositoryID: *body.Repository.ID, OwnerID: *body.Repository.Owner.ID,
 		Path: *body.Path, HeadSHA: *body.HeadSHA,
 	}
 	for _, called := range body.ReferencedWorkflows {
@@ -155,6 +142,68 @@ func (c *runnerGroupPolicyClient) WorkflowRun(
 	}
 
 	return run, nil
+}
+
+// RunIdentities reads which repository a run belongs to, by GitHub's ids (#519).
+type RunIdentities interface {
+	RunIdentity(ctx context.Context, owner, repository string, runID int64) (RunIdentity, error)
+}
+
+// RunIdentity is the part of GitHub's record of a run that says whose it is: the run,
+// the repository's full name, and GitHub's ids for the repository and its owner,
+// which never change and are never given to another. Measured on 2026-12-12 on the
+// test organization: the run's record carries both ids, a job's carries neither, and
+// a run asked under another repository's name answers 404.
+type RunIdentity struct {
+	ID           int64
+	Repository   string
+	RepositoryID int64
+	OwnerID      int64
+}
+
+// RunIdentity reads whose a run is, asked by its id under a repository's name, and
+// FOLLOWS NO REDIRECT: a run a renamed repository's old name redirects to is not
+// proved by an answer from wherever the redirect pointed, so the redirect is the
+// answer, which proves nothing. Every field is required and every id positive.
+func (c *runnerGroupPolicyClient) RunIdentity(
+	ctx context.Context, owner, repository string, runID int64,
+) (RunIdentity, error) {
+	if !c.configured() {
+		return RunIdentity{}, ErrRunEvidenceUnavailable
+	}
+	if runID <= 0 {
+		return RunIdentity{}, fmt.Errorf("github: a workflow run needs a positive id, not %d", runID)
+	}
+	endpoint, err := repositoryEndpoint(c.base, owner, repository)
+	if err != nil {
+		return RunIdentity{}, err
+	}
+
+	var body struct {
+		ID         *int64 `json:"id"`
+		Repository *struct {
+			FullName *string `json:"full_name"`
+			ID       *int64  `json:"id"`
+			Owner    *struct {
+				ID *int64 `json:"id"`
+			} `json:"owner"`
+		} `json:"repository"`
+	}
+	if err := c.getJSON(withoutRedirects(ctx), endpoint+"/actions/runs/"+strconv.FormatInt(runID, 10),
+		"read workflow run identity", &body); err != nil {
+		return RunIdentity{}, err
+	}
+	if body.ID == nil || body.Repository == nil || body.Repository.FullName == nil || body.Repository.ID == nil ||
+		*body.Repository.ID <= 0 || body.Repository.Owner == nil || body.Repository.Owner.ID == nil ||
+		*body.Repository.Owner.ID <= 0 {
+		return RunIdentity{}, errors.New("github: the workflow run's identity was incomplete")
+	}
+	if *body.ID != runID {
+		return RunIdentity{}, fmt.Errorf("github: asked for workflow run %d and was answered with %d", runID, *body.ID)
+	}
+
+	return RunIdentity{ID: *body.ID, Repository: *body.Repository.FullName, RepositoryID: *body.Repository.ID,
+		OwnerID: *body.Repository.Owner.ID}, nil
 }
 
 // DefaultBranch reads a repository's current default branch.

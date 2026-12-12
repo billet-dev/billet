@@ -9,9 +9,30 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 )
 
-// ErrRunRecordThrottled is a read of a run's record GitHub's rate limit refused, which
-// a background reader pauses its App installation for rather than the one run.
-var ErrRunRecordThrottled = errors.New("server: GitHub is rate-limiting this App installation's run reads")
+var (
+	// ErrRunRecordThrottled is a read of a run's record GitHub's rate limit refused,
+	// which a background reader pauses its App installation for rather than the one run.
+	ErrRunRecordThrottled = errors.New("server: GitHub is rate-limiting this App installation's run reads")
+	// ErrRunRecordCredentialRefused is a read of a run's record GitHub refused the App
+	// with a 401 or a 403 that is not a rate limit: no `actions: read`, a revoked key
+	// or a suspended App, which a background reader pauses its installation for too.
+	ErrRunRecordCredentialRefused = errors.New("server: GitHub refused this App installation the run records")
+)
+
+// RunIdentities reads whose a run is (#519). A target's Provisioner implements it over
+// the App's REST client, following no redirect.
+type RunIdentities interface {
+	RunIdentity(ctx context.Context, owner, repository string, runID int64) (RunIdentity, error)
+}
+
+// RunIdentity is GitHub's word on whose a run is: the run, its repository's full name,
+// and GitHub's ids for the repository and its owner.
+type RunIdentity struct {
+	ID           int64
+	Repository   string
+	RepositoryID int64
+	OwnerID      int64
+}
 
 const (
 	// repositoryProofEvery is how often the proof sweep looks for jobs whose
@@ -55,6 +76,8 @@ type repositoryProofSweep struct {
 	reserved map[string]bool
 	cursor   alloc.RepositoryProofCursor
 	pageRows int
+	// passes counts the passes made, which decide when the backlog goes first.
+	passes int
 }
 
 func newRepositoryProofSweep() *repositoryProofSweep {
@@ -85,8 +108,15 @@ func (s *Server) proveRepositories(ctx context.Context, targets map[string]Targe
 type repositoryProofWork struct {
 	run          repositoryProofRun
 	installation string
-	reader       RunEvidence
+	reader       RunIdentities
+	// from is the cursor its page may be read again from to reach it.
+	from alloc.RepositoryProofCursor
 }
+
+// repositoryProofBacklogFirst is how often a pass reads the backlog before the newest
+// jobs: every fourth, so a stream of new runs never keeps an installation's slot from
+// the fortnight behind them.
+const repositoryProofBacklogFirst = 4
 
 // proveRepositoriesOnce is one pass at now.
 //
@@ -103,15 +133,22 @@ func (s *Server) proveRepositoriesOnce(ctx context.Context, targets map[string]T
 		}
 	}
 
-	work, ok := s.gatherRepositoryProofWork(ctx, targets, sweep, now)
+	fresh, backlog, ok := s.gatherRepositoryProofWork(ctx, targets, sweep, now)
 	if !ok {
 		return
 	}
+	sweep.passes++
+	work := append(append([]repositoryProofWork{}, fresh...), backlog.work...)
+	if sweep.passes%repositoryProofBacklogFirst == 0 {
+		work = append(append([]repositoryProofWork{}, backlog.work...), fresh...)
+	}
+
 	budgets := installationBudgets(targets)
 	read := map[string]int{}
+	attempted := map[repositoryProofRun]bool{}
 	for _, w := range work {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		if read[w.installation] == repositoryProofRunsPerInstallation || now.Before(sweep.paused[w.installation]) {
 			continue
@@ -127,12 +164,24 @@ func (s *Server) proveRepositoriesOnce(ctx context.Context, targets map[string]T
 		}
 		delete(sweep.reserved, w.installation)
 		read[w.installation]++
+		attempted[w.run] = true
 		if err := s.proveRun(ctx, w); err != nil {
 			s.backOffRepositoryProof(sweep, w, err, now)
 
 			continue
 		}
 		delete(sweep.retries, w.run)
+	}
+
+	// THE BACKLOG RESUMES AT THE FIRST OF ITS RUNS NO SLOT REACHED, so a run passed over for want of a
+	// slot is read on a later pass rather than paged past; past its last, at where its page ended.
+	sweep.cursor = backlog.end
+	for _, w := range backlog.work {
+		if !attempted[w.run] {
+			sweep.cursor = w.from
+
+			break
+		}
 	}
 }
 
@@ -144,6 +193,12 @@ func (s *Server) backOffRepositoryProof(sweep *repositoryProofSweep, w repositor
 		sweep.paused[w.installation] = now.Add(queueTimeThrottled)
 		s.log.Warn("GitHub is rate-limiting this App installation; proving jobs' repositories again later",
 			"tier", w.run.tier, "installation", w.installation, "after", queueTimeThrottled, "error", err)
+	case errors.Is(err, ErrRunRecordCredentialRefused):
+		sweep.paused[w.installation] = now.Add(queueTimeRefused)
+		s.log.Warn("GitHub refused this App installation the run records; the App needs `actions: read`, "+
+			"and a revoked key or a suspended App is refused the same way; jobs' repositories stay unproved "+
+			"until it can read them", "tier", w.run.tier, "installation", w.installation, "after", queueTimeRefused,
+			"error", err)
 	default:
 		retry := sweep.retries[w.run]
 		retry.wait = min(max(2*retry.wait, repositoryProofRetryFirst), repositoryProofRetryMost)
@@ -166,7 +221,7 @@ func (s *Server) proveRun(ctx context.Context, w repositoryProofWork) error {
 	if !ok {
 		return errors.New("server: a job's repository is not owner/name")
 	}
-	record, err := w.reader.WorkflowRun(ctx, owner, name, w.run.run)
+	record, err := w.reader.RunIdentity(ctx, owner, name, w.run.run)
 	if err != nil {
 		return err
 	}
@@ -179,56 +234,67 @@ func (s *Server) proveRun(ctx context.Context, w repositoryProofWork) error {
 	return err
 }
 
-// gatherRepositoryProofWork is the runs a pass may read now, newest first, each
-// once: the newest page, then a page from where the last pass stopped, which moves
-// on and back to the newest once it reaches the window's oldest. False is a ledger
-// read that failed.
+// backlogWork is the runs a pass gathered from the backlog's page, and where the backlog
+// resumes once every one of them was read.
+type backlogWork struct {
+	work []repositoryProofWork
+	end  alloc.RepositoryProofCursor
+}
+
+// gatherRepositoryProofWork is the runs a pass may read now: those of the newest page,
+// and apart those of the backlog's page, read from where the last pass left it, which
+// moves on and back to the newest once it reaches the window's oldest. Each run is
+// gathered once, the newest page's first. False is a ledger read that failed.
 func (s *Server) gatherRepositoryProofWork(ctx context.Context, targets map[string]Target,
 	sweep *repositoryProofSweep, now time.Time,
-) ([]repositoryProofWork, bool) {
+) ([]repositoryProofWork, backlogWork, bool) {
 	seen := map[repositoryProofRun]bool{}
-	var work []repositoryProofWork
 	since := now.Add(-repositoryProofWindow)
 
-	page := func(from alloc.RepositoryProofCursor) (alloc.RepositoryProofCursor, bool, bool) {
+	// page reads one page from from, its runs each with the cursor the page may be read
+	// again from to reach it, and says where the page ended and whether it reached the oldest.
+	page := func(from alloc.RepositoryProofCursor) ([]repositoryProofWork, alloc.RepositoryProofCursor, bool, bool) {
 		jobs, err := s.alloc.JobsAwaitingRepositoryProof(ctx, since, now, from, sweep.pageRows)
 		if err != nil {
 			s.log.Warn("could not list the jobs awaiting their repository's proof; trying again", "error", err)
-			return from, false, false
+			return nil, from, false, false
 		}
+		var work []repositoryProofWork
+		before := from
 		for i := range jobs {
 			job := &jobs[i]
 			target, ok := targets[job.Tier]
-			reader, isReader := target.Provisioner.(RunEvidence)
+			reader, isReader := target.Provisioner.(RunIdentities)
 			run := repositoryProofRun{tier: job.Tier, repository: job.Repository, run: job.RunID}
-			if !ok || !isReader || seen[run] || now.Before(sweep.retries[run].after) {
-				continue
+			if ok && isReader && !seen[run] && !now.Before(sweep.retries[run].after) {
+				seen[run] = true
+				work = append(work, repositoryProofWork{run: run, installation: installationOf(target),
+					reader: reader, from: before})
 			}
-			seen[run] = true
-			work = append(work, repositoryProofWork{run: run, installation: installationOf(target), reader: reader})
+			before = job.Cursor
 		}
 		if len(jobs) < sweep.pageRows {
-			return alloc.RepositoryProofCursor{}, true, true
+			return work, alloc.RepositoryProofCursor{}, true, true
 		}
 
-		return jobs[len(jobs)-1].Cursor, false, true
+		return work, jobs[len(jobs)-1].Cursor, false, true
 	}
 
-	next, done, ok := page(alloc.RepositoryProofCursor{})
+	fresh, next, done, ok := page(alloc.RepositoryProofCursor{})
 	if !ok {
-		return nil, false
+		return nil, backlogWork{}, false
 	}
-	switch {
-	case sweep.cursor.Zero() && !done:
-		// THE BACKLOG BEGINS BELOW THE NEWEST PAGE, which every pass reads anyway.
-		sweep.cursor = next
-	case !sweep.cursor.Zero():
-		resumed, _, ok := page(sweep.cursor)
-		if !ok {
-			return nil, false
+	// THE BACKLOG BEGINS BELOW THE NEWEST PAGE, which every pass reads anyway.
+	from := sweep.cursor
+	if from.Zero() {
+		if done {
+			return fresh, backlogWork{}, true
 		}
-		sweep.cursor = resumed
+		from = next
 	}
-
-	return work, true
+	backlog, end, _, ok := page(from)
+	if !ok {
+		return nil, backlogWork{}, false
+	}
+	return fresh, backlogWork{work: backlog, end: end}, true
 }

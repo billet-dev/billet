@@ -614,20 +614,27 @@ SELECT lease_id, tier, COALESCE(repo, '') AS repo, workflow_ref, job_name, githu
 -- proved for the run they name now (#519), newest assignment first, after the
 -- cursor (@after_queued_at, @after_lease), the last row of the page before.
 --
--- A ROW'S RUN IS THE ONE IT STARTED IN, github_run_id, or for a row with none
--- the one it was assigned, run_id, and its ids are proved only for the run
--- repository_run_id names: a row whose run is recorded after its proof (a pooled
--- runner given another run's job when it starts) is listed again. A row with no
--- repository or no run is no run to read.
+-- A ROW'S RUN IS THE ONE IT STARTED IN, github_run_id, or, only while it has not
+-- started, the one it was assigned, run_id: a job that started with no run
+-- recorded (its identity's write failed, a pooled runner that ran another run's
+-- job) names no run to read, since its assignment is not the job it ran. Its ids
+-- are proved only for the run repository_run_id names, so a row whose run is
+-- recorded after its proof is listed again. A row with no repository is no run
+-- to read, and neither is one that names no run, which a proof it no longer
+-- holds leaves in the index.
+--
+-- THE TERM BELOW IS job_history_repository_unproved's predicate IN ITS VERY
+-- WORDS, which SQLite takes a partial index for only where the query carries it,
+-- so a sweep with nothing to prove walks no proved row.
 SELECT lease_id, tier, COALESCE(repo, '') AS repo,
-       CAST(CASE WHEN github_run_id > 0 THEN github_run_id ELSE run_id END AS BIGINT) AS run, queued_at
+       CAST((CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL THEN run_id ELSE 0 END) AS BIGINT) AS run, queued_at
   FROM job_history
- WHERE queued_at >= CAST(@since AS TEXT)
+ WHERE repository_run_id <> (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL THEN run_id ELSE 0 END)
+   AND (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL THEN run_id ELSE 0 END) > 0
+   AND queued_at >= CAST(@since AS TEXT)
    AND queued_at <= CAST(@upto AS TEXT)
    AND NOT (queued_at = CAST(@after_queued_at AS TEXT) AND lease_id >= CAST(@after_lease AS TEXT))
    AND COALESCE(repo, '') <> ''
-   AND (github_run_id > 0 OR run_id > 0)
-   AND repository_run_id <> (CASE WHEN github_run_id > 0 THEN github_run_id ELSE run_id END)
  ORDER BY queued_at DESC, lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -638,11 +645,14 @@ SELECT lease_id, tier, COALESCE(repo, '') AS repo,
 --
 -- THE NAME IS COMPARED EXACTLY, as the row recorded it and the read asked it: a
 -- row of another spelling is another read. A row whose run is the one read, by
--- the rule ListJobsAwaitingRepositoryProof reads it by, is the run's.
+-- the rule ListJobsAwaitingRepositoryProof reads it by, is the run's, and only
+-- one not proved for it already is written, so a run's late job never rewrites
+-- its proved siblings.
 UPDATE job_history
    SET repository_id     = CAST(@repository_id AS BIGINT),
        owner_id          = CAST(@owner_id AS BIGINT),
        repository_run_id = CAST(@run_id AS BIGINT)
  WHERE COALESCE(repo, '') = CAST(@repo AS TEXT)
-   AND (github_run_id = CAST(@run_id AS BIGINT) OR (github_run_id = 0 AND run_id = CAST(@run_id AS BIGINT)));
+   AND (CASE WHEN github_run_id > 0 THEN github_run_id WHEN started_at IS NULL THEN run_id ELSE 0 END) = CAST(@run_id AS BIGINT)
+   AND repository_run_id <> CAST(@run_id AS BIGINT);
 

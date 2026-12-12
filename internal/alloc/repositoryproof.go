@@ -100,11 +100,12 @@ func (a *Allocator) RecordRepositoryProof(ctx context.Context, repository string
 
 // ProvedRepository is GitHub's ids for the job's repository and its owner, and true,
 // only where they were read from the record of the run the job names now, its run
-// that started or, before it started, the one it was assigned: a row whose run was
-// recorded after its proof is unproved until that run is read. Never zero ids.
+// that started or, only while it has not started, the one it was assigned: a job that
+// started with no run recorded names none, and a row whose run was recorded after its
+// proof is unproved until that run is read. Never zero ids.
 func (r JobRecord) ProvedRepository() (int64, int64, bool) {
 	run := r.GitHubRunID
-	if run <= 0 {
+	if run <= 0 && r.StartedAt == "" {
 		run = r.RunID
 	}
 	if run <= 0 || r.RepositoryRunID != run || r.RepositoryID <= 0 || r.OwnerID <= 0 {

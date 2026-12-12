@@ -29,7 +29,6 @@ func (c *Client) WorkflowRun(
 	out := server.WorkflowRun{
 		ID: run.ID, Event: run.Event, HeadBranch: run.HeadBranch,
 		HeadRepository: run.HeadRepository, Repository: run.Repository,
-		RepositoryID: run.RepositoryID, OwnerID: run.OwnerID,
 		Path: run.Path, HeadSHA: run.HeadSHA,
 	}
 	for _, pr := range run.PullRequests {
@@ -41,6 +40,25 @@ func (c *Client) WorkflowRun(
 	}
 
 	return out, nil
+}
+
+var _ server.RunIdentities = (*Client)(nil)
+
+// RunIdentity reads whose a run is, by GitHub's ids, through the target's App client,
+// following no redirect (#519).
+func (c *Client) RunIdentity(ctx context.Context, owner, repository string, runID int64) (server.RunIdentity, error) {
+	reader, ok := c.policy.(billetgithub.RunIdentities)
+	if c.policy == nil || !ok {
+		return server.RunIdentity{}, fmt.Errorf("scaleset: %w: %w", server.ErrRunRecordRefused,
+			billetgithub.ErrRunEvidenceUnavailable)
+	}
+	run, err := reader.RunIdentity(ctx, owner, repository, runID)
+	if err != nil {
+		return server.RunIdentity{}, runRecordError(err)
+	}
+
+	return server.RunIdentity{ID: run.ID, Repository: run.Repository, RepositoryID: run.RepositoryID,
+		OwnerID: run.OwnerID}, nil
 }
 
 // DefaultBranch reads a repository's current default branch.
@@ -70,6 +88,11 @@ func runRecordError(err error) error {
 		answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound ||
 		answer.Status == http.StatusGone || answer.Status == http.StatusMovedPermanently ||
 		answer.Status == http.StatusPermanentRedirect)
+	// A CREDENTIAL OR A PERMISSION REFUSED IS THE INSTALLATION'S, which a background reader pauses
+	// whole rather than asking run after run (#519); it is refused too.
+	if ok && !answer.RateLimited && (answer.Status == http.StatusUnauthorized || answer.Status == http.StatusForbidden) {
+		return fmt.Errorf("scaleset: %w: %w: %w", server.ErrRunRecordRefused, server.ErrRunRecordCredentialRefused, err)
+	}
 	if refused || errors.Is(err, billetgithub.ErrRunEvidenceUnavailable) {
 		return fmt.Errorf("scaleset: %w: %w", server.ErrRunRecordRefused, err)
 	}
