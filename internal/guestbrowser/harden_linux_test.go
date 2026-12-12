@@ -3,6 +3,7 @@
 package guestbrowser
 
 import (
+	"encoding/binary"
 	"errors"
 	"io/fs"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // chromeTree is a billet image's Chrome as GitHub's modes leave it (#1022): its directory,
@@ -119,6 +122,108 @@ func TestHardenTakesChromesPathForTheEngine(t *testing.T) {
 	}
 }
 
+// AN ABSOLUTE LINK TO A FILE ROOT'S ALONE IS ADMITTED, AS GOOGLE'S RPM MAKES THEM: a link out of
+// Chrome's directory to a system library no other account may change, on a path none may, is
+// taken, and what it leads to is left as it was.
+func TestHardenAdmitsALinkToAFileRootsAlone(t *testing.T) {
+	t.Parallel()
+
+	owner := uint32(os.Getuid())
+	_, chrome := chromeTree(t)
+
+	lib64 := t.TempDir()
+	if err := os.Chmod(lib64, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	lib := filepath.Join(lib64, "libnss3.so")
+	if err := forkSafeWriteFile(lib, []byte("x"), 0o755); err != nil || os.Chmod(lib, 0o755) != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(lib, filepath.Join(filepath.Dir(chrome), "libnss3.so.1d")); err != nil {
+		t.Fatal(err)
+	}
+
+	proof := filepath.Join(t.TempDir(), "proof")
+	if err := harden(chrome, owner, proof); err != nil {
+		t.Fatalf("a directory holding a link to a file root's alone: %v", err)
+	}
+
+	if taken, err := pathTaken(proof, owner, chrome); err != nil || !taken {
+		t.Errorf("Chrome's path after the link was admitted: taken %t, %v", taken, err)
+	}
+
+	if got := mode(t, lib); got != 0o755 {
+		t.Errorf("what the link leads to was changed to %v", got)
+	}
+
+	// EVERY OTHER ABSOLUTE LINK REFUSED, by what it reaches, and nothing it reaches changed.
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	behindOpen := filepath.Join(open, "libnss3.so")
+	if err := forkSafeWriteFile(behindOpen, []byte("x"), 0o755); err != nil || os.Chmod(behindOpen, 0o755) != nil {
+		t.Fatal(err)
+	}
+
+	writable := filepath.Join(lib64, "libwritable.so")
+	if err := forkSafeWriteFile(writable, []byte("x"), 0o666); err != nil || os.Chmod(writable, 0o666) != nil {
+		t.Fatal(err)
+	}
+
+	chained := filepath.Join(lib64, "libchained.so")
+	if err := os.Symlink(writable, chained); err != nil {
+		t.Fatal(err)
+	}
+
+	setID := filepath.Join(lib64, "libsetid.so")
+	if err := forkSafeWriteFile(setID, []byte("x"), 0o755); err != nil || os.Chmod(setID, 0o755|os.ModeSetuid) != nil {
+		t.Fatal(err)
+	}
+
+	for why, c := range map[string]struct {
+		target func(chrome string) string
+		says   string
+	}{
+		"a directory": {func(string) string { return lib64 }, "not a regular file"},
+		"a file reached through an open directory": {func(string) string { return behindOpen }, "another account may write"},
+		"a file another account may write":         {func(string) string { return writable }, "another account may write"},
+		"a chain of links to such a file":          {func(string) string { return chained }, "another account may write"},
+		"a set-ID file":                            {func(string) string { return setID }, "is set-ID"},
+		"nothing there":                            {func(string) string { return filepath.Join(lib64, "none.so") }, "is not there"},
+		"a path not clean":                         {func(string) string { return lib64 + "//libnss3.so" }, "not an absolute, clean path"},
+		"Chrome's own directory": {func(chrome string) string { return filepath.Join(filepath.Dir(chrome), "locales", "en-US.pak") },
+			"leads into Chrome's own directory"},
+		"Chrome's own directory through a link elsewhere": {func(chrome string) string {
+			via := filepath.Join(lib64, "via-"+filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(chrome))))))
+			if err := os.Symlink(filepath.Dir(chrome), via); err != nil {
+				t.Fatal(err)
+			}
+
+			return filepath.Join(via, "locales", "en-US.pak")
+		}, "leads into Chrome's own directory"},
+	} {
+		_, other := chromeTree(t)
+
+		target := c.target(other)
+		if err := os.Symlink(target, filepath.Join(filepath.Dir(other), "libout.so")); err != nil {
+			t.Fatal(err)
+		}
+
+		err := harden(other, owner, filepath.Join(t.TempDir(), "proof"))
+		if err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("an absolute link to %s: %v, want it refused saying %q", why, err, c.says)
+		}
+	}
+
+	if got := mode(t, writable); got != 0o666 {
+		t.Errorf("what a refused link leads to was changed to %v", got)
+	}
+}
+
 // A PATH THAT CANNOT BE TAKEN IS REFUSED, and the engine is never asked to run it: a
 // directory on the way that is a link, a name in Chrome's directory that is neither a file,
 // a directory nor a link, a path that is not absolute and clean, and a Chrome that is
@@ -212,17 +317,27 @@ func TestHardenRefusesAPathItCannotTake(t *testing.T) {
 		}
 	})
 
-	t.Run("an absolute link", func(t *testing.T) {
+	t.Run("an absolute link to a file another account may write", func(t *testing.T) {
 		t.Parallel()
 
 		_, chrome := chromeTree(t)
 
-		if err := os.Symlink(chrome, filepath.Join(filepath.Dir(chrome), "absolute")); err != nil {
+		lib := filepath.Join(t.TempDir(), "libnss3.so")
+		if err := forkSafeWriteFile(lib, []byte("x"), 0o666); err != nil || os.Chmod(lib, 0o666) != nil {
 			t.Fatal(err)
 		}
 
-		if err := harden(chrome, owner, filepath.Join(t.TempDir(), "proof")); err == nil {
-			t.Error("a directory holding an absolute link was taken")
+		if err := os.Symlink(lib, filepath.Join(filepath.Dir(chrome), "libnss3.so.1d")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := harden(chrome, owner, filepath.Join(t.TempDir(), "proof")); err == nil ||
+			!strings.Contains(err.Error(), "to nothing root's alone") {
+			t.Errorf("a directory holding an absolute link to a file another account may write: %v, want it refused", err)
+		}
+
+		if got := mode(t, lib); got != 0o666 {
+			t.Errorf("what the link leads to was changed to %v", got)
 		}
 	})
 
@@ -333,5 +448,43 @@ func TestAWalkThatStoppedLeavesNoProof(t *testing.T) {
 
 	if _, err := os.Lstat(proof); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a walk that stopped left the proof (%v)", err)
+	}
+}
+
+// A LINK OUT TO A FILE CARRYING A CAPABILITY IS REFUSED, as a set-ID one is: the kernel would grant
+// it more at exec than its account holds. Root alone may set the attribute.
+func TestHardenRefusesALinkToAFileWithACapability(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which alone may give a file a capability")
+	}
+
+	_, chrome := chromeTree(t)
+
+	lib64 := t.TempDir()
+	if err := os.Chmod(lib64, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	lib := filepath.Join(lib64, "libcap.so")
+	if err := forkSafeWriteFile(lib, []byte("x"), 0o755); err != nil || os.Chmod(lib, 0o755) != nil {
+		t.Fatal(err)
+	}
+
+	// VFS_CAP_REVISION_2, CAP_NET_BIND_SERVICE permitted: what setcap writes for cap_net_bind_service=p.
+	capability := make([]byte, 20)
+	binary.LittleEndian.PutUint32(capability[0:], 0x02000000)
+	binary.LittleEndian.PutUint32(capability[4:], 1<<10)
+
+	if err := unix.Setxattr(lib, "security.capability", capability, 0); err != nil {
+		t.Skipf("this filesystem takes no file capability: %v", err)
+	}
+
+	if err := os.Symlink(lib, filepath.Join(filepath.Dir(chrome), "libout.so")); err != nil {
+		t.Fatal(err)
+	}
+
+	err := harden(chrome, 0, filepath.Join(t.TempDir(), "proof"))
+	if err == nil || !strings.Contains(err.Error(), "carries file capabilities") {
+		t.Errorf("a link to a file carrying a capability: %v, want it refused for that", err)
 	}
 }

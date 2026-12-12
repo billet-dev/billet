@@ -68,6 +68,17 @@ const (
 	microvmServeAsk = time.Second
 )
 
+// rootDirs are the directories a session makes its own under and writes in, which must be root's
+// alone: the parents of its directories, and the machine id's and the proof's own, sorted.
+func (l microvmLayout) rootDirs() []string {
+	parents := map[string]bool{filepath.Dir(l.Marker): true, filepath.Dir(l.MachineID): true}
+	for _, d := range []string{l.Sockets, l.State, l.BrowserDir, l.Policy, l.Egress} {
+		parents[filepath.Dir(d)] = true
+	}
+
+	return slices.Sorted(maps.Keys(parents))
+}
+
 // engineStreams are the engine's ports, by the name of the socket each listens on.
 var engineStreams = []microvmbridge.Stream{microvmbridge.StreamControl, microvmbridge.StreamCDP,
 	microvmbridge.StreamView, microvmbridge.StreamInput}
@@ -156,15 +167,9 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 
 	m.engineGID = engine.GID
 
-	// THE DIRECTORIES THE SESSION MAKES ITS OWN UNDER, AND WRITES IN: their parents, and the
-	// machine id's and the proof's own directories. Each is proved, as root, before anything is made
-	// under it, as far as it is there, and again whole once the layout is made.
-	parents := map[string]bool{filepath.Dir(m.layout.Marker): true, filepath.Dir(m.layout.MachineID): true}
-	for _, d := range []string{m.layout.Sockets, m.layout.State, m.layout.BrowserDir, m.layout.Policy, m.layout.Egress} {
-		parents[filepath.Dir(d)] = true
-	}
-
-	dirs := slices.Sorted(maps.Keys(parents))
+	// THE DIRECTORIES THE SESSION MAKES ITS OWN UNDER, AND WRITES IN, each proved, as root, before
+	// anything is made under it, as far as it is there, and again whole once the layout is made.
+	dirs := m.layout.rootDirs()
 
 	if err := guestbrowser.ProveRootDirs(dirs...); err != nil {
 		return err
