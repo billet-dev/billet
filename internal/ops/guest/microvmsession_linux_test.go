@@ -247,7 +247,7 @@ func TestAGrantAskedAgainIsAnsweredAsItWas(t *testing.T) {
 	}
 
 	m := &microvmSession{}
-	m.fwd.asked, m.fwd.served = true, encoded
+	m.fwd.asked, m.fwd.served, m.fwd.started, m.fwd.done = true, encoded, true, make(chan struct{})
 
 	if err := m.startForwarder(t.Context(), grant); err != nil {
 		t.Errorf("the same grant asked again: %v, want answered as it was", err)
@@ -258,6 +258,13 @@ func TestAGrantAskedAgainIsAnsweredAsItWas(t *testing.T) {
 
 	if err := m.startForwarder(t.Context(), other); !errors.Is(err, errGrantAgain) {
 		t.Errorf("another grant once one serves: %v, want errGrantAgain", err)
+	}
+
+	// ITS FORWARDER ENDED: the same grant is refused, since nothing serves it.
+	close(m.fwd.done)
+
+	if err := m.startForwarder(t.Context(), grant); !errors.Is(err, errGrantAgain) {
+		t.Errorf("the same grant once its forwarder ended: %v, want errGrantAgain", err)
 	}
 
 	// ASKED, NEVER SERVED: no grant is answered, the same one neither.

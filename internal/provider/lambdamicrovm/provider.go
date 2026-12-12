@@ -182,6 +182,24 @@ func (p *Provider) lock(name string) func() {
 	return m.Unlock
 }
 
+// tryLock holds name as lock does, if it is free now: what may wait for the next pass (the
+// keeper, an ended run's record) never waits behind a launch or a destroy.
+func (p *Provider) tryLock(name string) (func(), bool) {
+	p.mu.Lock()
+	m, ok := p.launching[name]
+	if !ok {
+		m = &sync.Mutex{}
+		p.launching[name] = m
+	}
+	p.mu.Unlock()
+
+	if !m.TryLock() {
+		return nil, false
+	}
+
+	return m.Unlock, true
+}
+
 // Find answers name's run: absent only when no record is there. A run whose MicroVM AWS said
 // TERMINATED is there, ended and terminal, until a destroy settles it (its session forgotten at
 // the gateway and its record removed), which the node's own destroy of an ended instance does; a
@@ -203,14 +221,27 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 	}
 
 	vm, err := p.cfg.Lambda.Get(ctx, r.ID)
-	if err != nil {
+
+	switch {
+	case errors.Is(err, awsmicrovm.ErrNotFound):
+		// COULD-NOT-TELL AS PRESENCE, never absence, and never an error that fails a listing: AWS
+		// stops answering for an old MicroVM (its retention is not measured past two and a half
+		// hours), and one session's must not hold a node's whole inventory.
+		p.cfg.Log.Warn("Lambda no longer answers for a run's MicroVM; it is held until it is settled",
+			"instance", name, "microvm", r.ID)
+
+		return &provider.Instance{ID: name, Name: name}, true, nil
+	case err != nil:
 		return nil, false, fmt.Errorf("lambdamicrovm: read %s's MicroVM: %w", name, err)
 	}
 
 	switch vm.State {
 	case awsmicrovm.StateTerminated:
-		// KEPT ON THE RECORD, so a settle that waits past AWS's answering for it needs no read.
-		p.markEnded(name, r.ID)
+		// KEPT ON THE RECORD, so a settle that waits past AWS's answering for it needs no read;
+		// the answer is the record's as read again, which a new run may have replaced.
+		if !p.markEnded(name, r.ID) {
+			return &provider.Instance{ID: name, Name: name}, true, nil
+		}
 
 		return ended, true, nil
 	case awsmicrovm.StateRunning:
@@ -220,21 +251,32 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 	}
 }
 
-// markEnded records that name's run's MicroVM id was answered TERMINATED, under name's lock and
-// only while the record still names it; a failure is said, the next read answering it again.
-func (p *Provider) markEnded(name, id string) {
-	unlock := p.lock(name)
+// markEnded records that name's run's MicroVM id was answered TERMINATED, under name's lock if it
+// is free and only while the record still names it, and says whether the record is still that
+// run's: a run another launch or a destroy holds is answered as it is, and recorded by a later read.
+func (p *Provider) markEnded(name, id string) bool {
+	unlock, ok := p.tryLock(name)
+	if !ok {
+		return true
+	}
+
 	defer unlock()
 
 	r, found, err := p.rs.get(name)
-	if err != nil || !found || r.ID != id || r.Ended {
-		return
+	if err != nil || !found || r.ID != id {
+		return false
+	}
+
+	if r.Ended {
+		return true
 	}
 
 	r.Ended = true
 	if err := p.rs.put(r); err != nil {
 		p.cfg.Log.Warn("a run's end could not be recorded", "instance", name, "error", err)
 	}
+
+	return true
 }
 
 // List is every run whose MicroVM is not proved TERMINATED; any read it could not make is an
@@ -277,36 +319,44 @@ func (p *Provider) Destroy(ctx context.Context, name string) (provider.Teardown,
 		return provider.TeardownStopped, nil
 	}
 
-	p.dropConns(name)
+	if err := p.settle(ctx, r); err != nil {
+		return provider.TeardownRequested, err
+	}
 
-	// THE RELEASE IS ASKED, SO THE GATEWAY FORGETS FIRST, ending every tunnel its session
-	// holds; one that could not be told keeps the record, and is asked again. A session never
-	// registered has nothing there to forget.
-	if r.Registered {
+	return provider.TeardownStopped, nil
+}
+
+// settle ends r's run, under its name's lock: its connections closed, its session forgotten at the
+// gateway, its MicroVM proved TERMINATED, then its record removed. Anything short of that is an
+// error, and the record is kept.
+func (p *Provider) settle(ctx context.Context, r *record) error {
+	p.dropConns(r.Name)
+
+	// THE RELEASE IS ASKED, SO THE GATEWAY FORGETS FIRST, ending every tunnel its session holds;
+	// one that could not be told keeps the record, and is asked again. Only a session never
+	// granted has nothing there: a registration follows the grant's record, and a crash between
+	// the two leaves the gateway holding what the record does not say.
+	if r.Granted {
 		if err := p.forget(ctx, r); err != nil {
-			return provider.TeardownRequested, err
+			return err
 		}
 	}
 
-	// A RUN WITH NO MICROVM ANSWERED IS ASKED AGAIN WITH ITS TOKEN, which answers the MicroVM
-	// it made, or makes the one it would have: either way the one to end.
+	// A RUN WITH NO MICROVM ANSWERED IS ASKED AGAIN WITH ITS TOKEN, which answers the MicroVM it
+	// made, or makes the one it would have: either way the one to end.
 	if r.ID == "" {
 		if err := p.learnID(ctx, r); err != nil {
-			return provider.TeardownRequested, err
+			return err
 		}
 	}
 
 	if !r.Ended {
 		if err := p.terminate(ctx, r.ID); err != nil {
-			return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: end %s: %w", name, err)
+			return fmt.Errorf("lambdamicrovm: end %s: %w", r.Name, err)
 		}
 	}
 
-	if err := p.rs.remove(name); err != nil {
-		return provider.TeardownRequested, err
-	}
-
-	return provider.TeardownStopped, nil
+	return p.rs.remove(r.Name)
 }
 
 // terminate asks Lambda to end id and waits for its TERMINATED, the only proof it is gone.

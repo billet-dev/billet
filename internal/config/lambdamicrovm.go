@@ -57,7 +57,8 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 
 	if ap, err := netip.ParseAddrPort(b.Gateway.Address); err != nil || ap.Port() == 0 ||
 		!ap.Addr().Unmap().IsGlobalUnicast() || ap.Addr().Zone() != "" {
-		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.address %q is not an IP address and a port, "+
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.address %q is not a host's unicast IP address "+
+			"and a port (never loopback, link-local or multicast), "+
 			"which a session's forwarder dials by its literal", b.Gateway.Address))
 	}
 

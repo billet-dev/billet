@@ -92,27 +92,22 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 	}
 
 	if found {
-		vm, err := p.cfg.Lambda.Get(ctx, r.ID)
-		if err != nil {
-			return nil, fmt.Errorf("lambdamicrovm: read %s's MicroVM: %w", spec.Name, err)
+		ended := r.Ended
+
+		if !ended {
+			vm, err := p.cfg.Lambda.Get(ctx, r.ID)
+			if err != nil {
+				return nil, fmt.Errorf("lambdamicrovm: read %s's MicroVM: %w", spec.Name, err)
+			}
+
+			ended = vm.State == awsmicrovm.StateTerminating || vm.State == awsmicrovm.StateTerminated
 		}
 
 		switch {
-		case vm.State == awsmicrovm.StateTerminating || vm.State == awsmicrovm.StateTerminated:
-			// ITS TOKEN IS SPENT: the run ended, so it is settled, forgotten at the gateway,
-			// and followed by one of a new token.
-			p.dropConns(spec.Name)
-
-			if err := p.forget(ctx, r); err != nil {
-				return nil, err
-			}
-
-			if err := p.terminate(ctx, r.ID); err != nil {
+		case ended:
+			// ITS TOKEN IS SPENT: the run ended, so it is settled and followed by one of a new token.
+			if err := p.settle(ctx, r); err != nil {
 				return nil, fmt.Errorf("lambdamicrovm: settle %s's ended run: %w", spec.Name, err)
-			}
-
-			if err := p.rs.remove(spec.Name); err != nil {
-				return nil, err
 			}
 		case r.Image != image || r.ImageVersion != version:
 			return nil, fmt.Errorf("lambdamicrovm: %s runs %s@%s, not the %s@%s asked", spec.Name, r.Image,
@@ -279,9 +274,13 @@ func (p *Provider) conn(ctx context.Context, r *record, vm awsmicrovm.MicroVM, c
 	if !stop() || err != nil {
 		end()
 
-		if err == nil {
+		switch {
+		case err == nil:
 			_ = s.Close()
 			err = ctx.Err()
+		case ctx.Err() != nil:
+			// THE CALLER'S END, said as its own: the dial's context ended because it did.
+			err = fmt.Errorf("%w: %w", ctx.Err(), err)
 		}
 
 		return nil, err
@@ -294,6 +293,12 @@ func (p *Provider) conn(ctx context.Context, r *record, vm awsmicrovm.MicroVM, c
 
 	if old := p.conns[r.Name][class]; old != nil && old != s {
 		_ = old.Close()
+
+		if oldEnd := p.ends[old]; oldEnd != nil {
+			oldEnd()
+		}
+
+		delete(p.ends, old)
 	}
 
 	p.conns[r.Name][class] = s
@@ -436,8 +441,9 @@ func (p *Provider) Keep(ctx context.Context, every time.Duration) {
 }
 
 // keepOnce registers again every recorded, registered session the gateway does not hold. Each is
-// read again under its name's lock and registered there, so a destroy, which forgets under the same
-// lock before it removes the record, is never followed by a registration of what it forgot.
+// read again under its name's lock, taken only if free, and registered there, so a destroy, which
+// forgets under the same lock before it removes the record, is never followed by a registration of
+// what it forgot.
 func (p *Provider) keepOnce(ctx context.Context) error {
 	names, err := p.rs.names()
 	if err != nil {
@@ -472,7 +478,13 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 // keepName registers name's session again, under its lock, if its record still says it was
 // registered and has not ended, and the gateway did not hold it.
 func (p *Provider) keepName(ctx context.Context, name string, holds map[[32]byte]bool) error {
-	unlock := p.lock(name)
+	// A NAME A LAUNCH OR A DESTROY HOLDS IS LEFT TO THE NEXT PASS: a launch registers its own, a
+	// destroy forgets it, and neither keeps the keeper from every other session meanwhile.
+	unlock, ok := p.tryLock(name)
+	if !ok {
+		return nil
+	}
+
 	defer unlock()
 
 	r, found, err := p.rs.get(name)

@@ -100,7 +100,7 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 	}
 
 	if f.asked {
-		if f.served != nil && bytes.Equal(encoded, f.served) {
+		if f.served != nil && bytes.Equal(encoded, f.served) && f.started && !isClosed(f.done) {
 			return nil
 		}
 
@@ -255,8 +255,8 @@ func (m *microvmSession) stopForwarder() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	// NO GRANT IS TAKEN AFTER A STOP.
-	f.asked = true
+	// NO GRANT IS TAKEN AFTER A STOP, the one served neither.
+	f.asked, f.served = true, nil
 
 	if f.started {
 		if err := f.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
@@ -298,4 +298,14 @@ func (m *microvmSession) stopForwarder() error {
 	}
 
 	return removeCgroupTree(f.leaf)
+}
+
+// isClosed says whether c is closed now.
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
 }
