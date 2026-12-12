@@ -408,6 +408,13 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 		t.Errorf("the engine came back as %q, want %q", g.events, want)
 	}
 
+	// THE WARM STACK'S RETURN TIMED AS A PART OF RESTART'S OWN (#1986).
+	if !slices.ContainsFunc(g.b.Parts(), func(p guesthold.PartTime) bool {
+		return p.Step == "restart" && p.Name == "warm-stack"
+	}) {
+		t.Errorf("a fork carrying a warm stack timed no warm-stack part: %v", g.b.Parts())
+	}
+
 	if kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + containerdService + "/cgroup.kill")); err != nil ||
 		string(kill) == "1" {
 		t.Errorf("containerd's cgroup was killed (%q, %v), which ends every container's shim", kill, err)

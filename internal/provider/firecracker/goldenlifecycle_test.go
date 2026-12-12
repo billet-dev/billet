@@ -297,12 +297,14 @@ func TestAForkIsReleasedOnlyOnceItRunsWithItsOwnMetadata(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 
-	// PROVED UNIQUE, ASKED ITS BARRIER'S STEPS, THEN RELEASED ONCE (#938, #1910): the proof leaves
-	// the guest held, the steps are asked between them, and the release is a connection of its own.
+	// PROVED UNIQUE, ASKED ITS BARRIER'S STEPS AND PARTS, THEN RELEASED ONCE (#938, #1910, #1986): the
+	// proof leaves the guest held, the steps and the parts are asked between them, each on a connection
+	// of its own, and so is the release.
 	if events := h.hold.events(); !slices.Equal(events, []string{"held " + theInstance, "unique " + theInstance,
-		"held " + theInstance, "steps " + theInstance, "held " + theInstance, "released " + theInstance}) {
-		t.Fatalf("the restore asked the hold %v, want the fork proved unique, asked its steps and then released once",
-			events)
+		"held " + theInstance, "steps " + theInstance, "held " + theInstance, "parts " + theInstance,
+		"held " + theInstance, "released " + theInstance}) {
+		t.Fatalf("the restore asked the hold %v, want the fork proved unique, asked its steps and parts and then "+
+			"released once", events)
 	}
 
 	if stateAtRelease != stateRunning || !slices.ContainsFunc(atRelease, func(c string) bool {
