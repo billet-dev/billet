@@ -174,6 +174,13 @@ type JobRecord struct {
 	// (#519), empty while it is kept, for a job that never had one, and for one
 	// whose series went with its detail before.
 	SeriesRetiredAt string
+	// RepositoryID and OwnerID are GitHub's ids for the job's repository and its
+	// owner, read from the record of the run RepositoryRunID names (#519); zero is
+	// unrecorded, and they prove the job's repository only while RepositoryRunID is
+	// the run the job names now (ProvedRepository).
+	RepositoryID    int64
+	OwnerID         int64
+	RepositoryRunID int64
 	// GitHubRunID is the run of the job that started, which for a pooled runner
 	// may differ from RunID; zero is not recorded.
 	GitHubRunID int64
@@ -259,6 +266,7 @@ func (a *Allocator) Job(ctx context.Context, leaseID string) (JobRecord, error) 
 			GitHubRunnerAssignedAt: row.GithubRunnerAssignedAt, GitHubFinishedAt: row.GithubFinishedAt,
 			BoughtAt:        row.BoughtAt,
 			DetailRetiredAt: row.DetailRetiredAt, SeriesRetiredAt: row.SeriesRetiredAt,
+			RepositoryID: row.RepositoryID, OwnerID: row.OwnerID, RepositoryRunID: row.RepositoryRunID,
 			GitHubRunID: row.GithubRunID, DisruptedAt: row.DisruptedAt,
 			Caches: CacheObservation{
 				ImageCache: ImageCache(row.ImageCache), CacheGeneration: row.CacheGeneration,

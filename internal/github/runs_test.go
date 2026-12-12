@@ -1,6 +1,7 @@
 package github
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,7 @@ func runEvidenceServer(t *testing.T, run, repository string) (*runnerGroupPolicy
 }
 
 const pullRequestRun = `{"id":31,"event":"pull_request","head_branch":"feature",
-	"head_repository":{"full_name":"acme/api"},"repository":{"full_name":"acme/api"},
+	"head_repository":{"full_name":"acme/api"},"repository":{"full_name":"acme/api","id":1428,"owner":{"id":3456}},
 	"pull_requests":[{"number":7,"base":{"ref":"main"}}],
 	"path":".github/workflows/ci.yml","head_sha":"abc123",
 	"referenced_workflows":[{"path":"acme/api/.github/workflows/build.yml@refs/heads/main","sha":"def456"}]}`
@@ -148,5 +149,59 @@ func TestARepositorySegmentThatIsNotOneIsRefused(t *testing.T) {
 		if _, err := c.DefaultBranch(t.Context(), "acme", repository); err == nil {
 			t.Errorf("repository %q was requested", repository)
 		}
+	}
+}
+
+// A RUN'S IDENTITY IS GITHUB'S IDS FOR ITS REPOSITORY AND OWNER (#519), every field required and every
+// id positive, the run the one asked; and a redirect is the answer, never followed, so a run a moved
+// name points elsewhere for proves nothing.
+func TestARunsIdentityIsItsRepositorysIDs(t *testing.T) {
+	t.Parallel()
+
+	c, _ := runEvidenceServer(t, pullRequestRun, `{}`)
+	got, err := c.RunIdentity(t.Context(), "acme", "api", 31)
+	if err != nil || got != (RunIdentity{ID: 31, Repository: "acme/api", RepositoryID: 1428, OwnerID: 3456}) {
+		t.Fatalf("RunIdentity = %+v, %v", got, err)
+	}
+
+	for name, body := range map[string]string{
+		"no repository id":    strings.Replace(pullRequestRun, `"id":1428,`, "", 1),
+		"a repository id 0":   strings.Replace(pullRequestRun, `"id":1428,`, `"id":0,`, 1),
+		"no owner":            strings.Replace(pullRequestRun, `,"owner":{"id":3456}`, "", 1),
+		"no owner id":         strings.Replace(pullRequestRun, `"owner":{"id":3456}`, `"owner":{}`, 1),
+		"a negative owner id": strings.Replace(pullRequestRun, `"owner":{"id":3456}`, `"owner":{"id":-1}`, 1),
+		"another run":         strings.Replace(pullRequestRun, `"id":31`, `"id":32`, 1),
+	} {
+		c, _ := runEvidenceServer(t, body, `{}`)
+		if got, err := c.RunIdentity(t.Context(), "acme", "api", 31); err == nil {
+			t.Errorf("%s: accepted %+v", name, got)
+		}
+	}
+
+	key, _ := testKeyPKCS1(t)
+	mux := http.NewServeMux()
+	// THE MINT IS REDIRECTED AND FOLLOWS IT, as every read's does; only the identity's own request does not.
+	mux.HandleFunc("POST /app/installations/22/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/app/installations/22/minted", http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("POST /app/installations/22/minted", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"installation-secret","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	})
+	followed := false
+	mux.HandleFunc("GET /repos/acme/api/actions/runs/31", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/elsewhere/runs/31", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET /elsewhere/runs/31", func(w http.ResponseWriter, _ *http.Request) {
+		followed = true
+		fmt.Fprint(w, pullRequestRun)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	moved := newRunnerGroupPolicyClient(defaultPolicyBounds, srv.URL, OrganizationTarget("acme"), 11, 22, key)
+	_, err = moved.RunIdentity(t.Context(), "acme", "api", 31)
+	var answer *APIError
+	if !errors.As(err, &answer) || answer.Status != http.StatusMovedPermanently || followed {
+		t.Errorf("a redirected run's identity = %v, followed %v; want the redirect as the answer, not followed", err, followed)
 	}
 }

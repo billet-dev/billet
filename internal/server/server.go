@@ -566,6 +566,12 @@ func (s *Server) Run(ctx context.Context) error {
 		s.fillQueueTimes(ctx, targets)
 	})
 
+	// EACH JOB'S REPOSITORY IS PROVED BY GITHUB'S IDS FROM ITS RUN'S RECORD (#519), beside the
+	// listeners and unable to stop them, under the same reserve: it decides nothing yet.
+	group.Background("github repository proofs", func(ctx context.Context) {
+		s.proveRepositories(ctx, targets)
+	})
+
 	// AND A JOB BILLET ENDED IS RE-RUN WHERE A TIER ASKS, under the same rule: GitHub
 	// slow, refusing or gone costs the re-run and never a job waiting to start.
 	limits := s.rerunLimits()

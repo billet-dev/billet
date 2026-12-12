@@ -24,6 +24,10 @@ func (r runRecordPolicy) DefaultBranch(context.Context, string, string) (string,
 	return "", r.err
 }
 
+func (r runRecordPolicy) RunIdentity(context.Context, string, string, int64) (billetgithub.RunIdentity, error) {
+	return billetgithub.RunIdentity{}, r.err
+}
+
 // A RUN RECORD'S READ GITHUB WILL REFUSE AGAIN IS THE SERVER'S SETTLED NO
 // (server.ErrRunRecordRefused), which answers a job's cache authority unproven at
 // once; one that may answer next time is not, and holds its node's calls as a
@@ -55,8 +59,10 @@ func TestARunRecordReadGitHubWillRefuseAgainIsSettled(t *testing.T) {
 		c := &Client{policy: runRecordPolicy{err: tc.err}}
 		_, runErr := c.WorkflowRun(t.Context(), "acme", "api", 31)
 		_, branchErr := c.DefaultBranch(t.Context(), "acme", "api")
+		_, identityErr := c.RunIdentity(t.Context(), "acme", "api", 31)
 
-		for read, err := range map[string]error{"the run": runErr, "the default branch": branchErr} {
+		for read, err := range map[string]error{"the run": runErr, "the default branch": branchErr,
+			"the run's identity": identityErr} {
 			switch {
 			case err == nil:
 				t.Errorf("%s, reading %s: no error", tc.name, read)
@@ -65,6 +71,20 @@ func TestARunRecordReadGitHubWillRefuseAgainIsSettled(t *testing.T) {
 					errors.Is(err, server.ErrRunRecordRefused), tc.refused)
 			case !errors.Is(err, tc.err):
 				t.Errorf("%s, reading %s: %v no longer carries GitHub's answer", tc.name, read, err)
+			}
+			// A RATE LIMIT IS THE INSTALLATION'S (#519), which a background reader pauses whole; nothing
+			// else is.
+			var answer *billetgithub.APIError
+			limited := errors.As(tc.err, &answer) && answer.RateLimited
+			// A CREDENTIAL OR PERMISSION REFUSED IS THE INSTALLATION'S TOO (#519), never a rate limit's.
+			credential := answer != nil && !answer.RateLimited && (answer.Status == 401 || answer.Status == 403)
+			if errors.Is(err, server.ErrRunRecordCredentialRefused) != credential {
+				t.Errorf("%s, reading %s: credential refused %v; want %v", tc.name, read,
+					errors.Is(err, server.ErrRunRecordCredentialRefused), credential)
+			}
+			if errors.Is(err, server.ErrRunRecordThrottled) != limited {
+				t.Errorf("%s, reading %s: throttled %v; want %v", tc.name, read,
+					errors.Is(err, server.ErrRunRecordThrottled), limited)
 			}
 		}
 	}
