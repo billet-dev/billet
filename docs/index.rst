@@ -37,6 +37,7 @@
    deploying/hybrid-owned-hardware
    deploying/postgres-and-active-passive
    deploying/efs-homes
+   deploying/browser-gateway
    deploying/reaching-hosts
    deploying/many-deployments
    deploying/converging-from-ci

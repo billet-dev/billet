@@ -367,8 +367,9 @@ func gatewayDeny(cfg *config.GatewayConfig) ([]netip.Prefix, error) {
 
 // ownDirectory refuses dir unless it is a directory root's or this account's that no other account
 // may write, and every directory above it is root's and writable by no other account unless
-// sticky, as a node's proof of the socket holds them; none of them a link. Another account able to rename any of them could
-// put a directory of its own in the socket's place between the check and the chmod.
+// sticky, as a node's proof of the socket holds them; none of them a link. Another account able
+// to rename any of them could put a directory of its own in the socket's place between the check
+// and the chmod.
 func ownDirectory(dir string) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return fmt.Errorf("billet gateway: %s is not an absolute, clean path", dir)

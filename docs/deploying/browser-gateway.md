@@ -1,0 +1,59 @@
+# The browser gateway
+
+A managed browser session runs in a Lambda MicroVM ([ADR-057](../reference/decisions/adr-057-managed-browser-backend.md)), and the only way out of it is the deployment's gateway: each connection names its session by a credential its node made, and the gateway carries it only to what that session's list of hosts allows, by an address it resolved itself, never a private one or one of the deployment's own. The gateway is `billet gateway serve`, a unit of its own under an account of its own that reads nothing of billet's.
+
+This page sets the gateway up on the host it runs on. A beta deployment runs it beside the control plane and the node on one instance; production runs it on an instance of its own in the sessions' VPC, holding the deployment's Elastic IP, whose role grants nothing. The steps are the same.
+
+## What the package installs
+
+The `billet` package installs the two units and an example, and starts nothing:
+
+| What | Where |
+|---|---|
+| The service | `billet-gateway.service`, run as `billet-gateway` |
+| Its control socket, where nodes register sessions | `billet-gateway.socket`, listening on `/run/billet-gateway/control.sock` |
+| The account | `billet-gateway`, made by the package; an existing account of that name with another home refuses the install |
+| Its configuration directory | `/etc/billet-gateway`, `root:billet-gateway` 0750, empty |
+| Its key | `/var/lib/billet-gateway/key.pem`, made at its first start and never replaced, since every session's grant pins it |
+| An example file | `/usr/share/billet/gateway.yaml` |
+
+## Configure it
+
+Copy the example and make it true for this host:
+
+```bash
+sudo install -o root -g billet-gateway -m 0640 /usr/share/billet/gateway.yaml /etc/billet-gateway/gateway.yaml
+sudoedit /etc/billet-gateway/gateway.yaml
+```
+
+| Key | What it is |
+|---|---|
+| `listen` | where sessions reach it: an IP literal of this host and a port, never every address. Its own address is always denied to the sessions it carries |
+| `state_dir` | `/var/lib/billet-gateway`, the unit's state directory |
+| `control_socket` | `/run/billet-gateway/control.sock`, the path `billet-gateway.socket` listens on, byte for byte: the gateway refuses a socket handed it at another path |
+| `node_uid` | the one account whose registrations it takes: `0` for a node run as root, as `billet-node.service` runs it. Always written out |
+| `resolvers` | public resolvers it asks every name of, fully qualified, as `IP:port`. Never the host's stub, a link-local, private or shared address, or a VPC's resolver, which a security group does not govern |
+| `deny` | prefixes no session reaches, beside every address that is not public: the deployment's own public addresses (its control plane's, its nodes', its Elastic IP) |
+
+Then start it:
+
+```bash
+sudo systemctl enable --now billet-gateway.socket billet-gateway.service
+```
+
+The service reports ready only once both its listeners are bound. `journalctl -u billet-gateway` names its identity, the SHA-256 of its key's public key, which each session's grant pins.
+
+## What the unit refuses it
+
+On a host that also runs the node, any account could ask the instance's metadata service for the node's role, and the gateway parses every session's traffic. So the unit takes from it everything it does not need, and each of these is proved by starting the packaged unit under real systemd (`scripts/test-unit-sandboxes.sh`):
+
+- **None of billet's state.** `/var/lib/billet`, `/etc/billet`, `/run/billet` and `/srv/jailer` are absent in its namespace: the control plane's ledger, App key, wire CA and sealing keys, and the node's identity.
+- **No name of the host's.** It reads an empty `/etc/hosts`, so a session's name is only ever what its public resolvers answered.
+- **None of the host's own addresses by IP**, in or out: loopback, link-local (the metadata service, the VPC's resolver at 169.254.169.253, the time service) and multicast, and EC2's IPv6 metadata, DNS and time addresses. A private range is not denied there, since sessions arrive from the VPC's private addresses; the gateway's own rule admits a session only to a public address.
+- **No privilege.** No capabilities, no new privileges, a system-call filter, and a read-only system.
+
+The gateway refuses to start as root or as the node's account, with a key another account may read, in a state directory another account may change, or with a control socket whose directories another account could change.
+
+## Production
+
+On an instance of its own the gateway holds the deployment's Elastic IP, its fixed egress address, and its security group admits the sessions' connector on `listen`'s port. Its nodes reach its control socket on that host. A node on another host, over TCP with mutual TLS, is not built yet: until it is, the node and the gateway share a host.

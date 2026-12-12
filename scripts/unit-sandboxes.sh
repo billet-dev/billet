@@ -343,6 +343,9 @@ done
 # and contacts nothing at its start, so its own command runs under its own
 # sandbox, and each refusal its unit makes is proved by its effect, read from
 # outside: what its namespace holds, and what a process in its cgroup may dial.
+# Then each refusal's directive is removed from the shipped unit in turn, and the
+# gate must refuse the unit for that directive's reason, so no check here holds
+# by accident.
 gateway_address=$(hostname -I | tr ' ' '\n' | grep -v -e '^127\.' -e ':' -e '^$' | head -n 1)
 if [ -z "${gateway_address}" ]; then
     fail "the container has no address of its own for the gateway to listen on"
@@ -363,72 +366,147 @@ EOF
 chown root:billet-gateway /etc/billet-gateway/gateway.yaml
 chmod 0640 /etc/billet-gateway/gateway.yaml
 
-if ! systemctl start billet-gateway.socket billet-gateway.service; then
-    journalctl -u billet-gateway.service -o cat --no-pager | tail -20 >&2
-    fail "billet-gateway did not start under its sandbox"
-fi
-
-# Type=notify: active means it said READY=1, once both its listeners were bound.
-if [ "$(systemctl show --property=ActiveState --value billet-gateway.service)" != active ]; then
-    journalctl -u billet-gateway.service -o cat --no-pager | tail -20 >&2
-    fail "billet-gateway is not active under its sandbox"
-fi
-
-key=/var/lib/billet-gateway/key.pem
-if [ "$(stat -c '%U %a' "${key}" 2>/dev/null)" != "billet-gateway 600" ]; then
-    fail "the gateway's key is not billet-gateway's alone at ${key}: $(stat -c '%U %a' "${key}" 2>&1)"
-fi
-echo "ok   billet-gateway started under its sandbox, its key its own"
-
-if [ "$(stat -c '%U %a' /run/billet-gateway 2>/dev/null)" != "root 755" ]; then
-    fail "the gateway's socket directory is not root's 0755, which a node's proof requires: $(stat -c '%U %a' /run/billet-gateway 2>&1)"
-fi
-
-pid=$(systemctl show --property=MainPID --value billet-gateway.service)
-if [ -z "${pid}" ] || [ "${pid}" = 0 ]; then
-    fail "systemd names no main process for billet-gateway"
-fi
-
-# NONE OF BILLET'S STATE IN ITS NAMESPACE, even to root there: the files are on
-# this host and absent in the gateway's view.
 for path in /etc/billet/billet.yaml /etc/billet/app-private-key.pem; do
     if [ ! -e "${path}" ]; then
-        fail "${path} is not on the host, so its absence in the gateway's namespace proves nothing"
-    fi
-    if nsenter -t "${pid}" -m test -e "${path}"; then
-        fail "${path} is in billet-gateway's namespace"
+        fail "${path} is not on the host, so its absence in the gateway's namespace would prove nothing"
     fi
 done
-echo "ok   billet-gateway's namespace holds none of billet's state"
-
-# AN EMPTY /etc/hosts, where the host's names something.
 if [ ! -s /etc/hosts ]; then
-    fail "the host's /etc/hosts is empty, so the gateway's proves nothing"
+    fail "the host's /etc/hosts is empty, so the gateway's would prove nothing"
 fi
-hosts=$(nsenter -t "${pid}" -m cat /etc/hosts | wc -c)
-if [ "${hosts}" -ne 0 ]; then
-    fail "billet-gateway reads an /etc/hosts of ${hosts} bytes, want none"
-fi
-echo "ok   billet-gateway reads an empty /etc/hosts"
 
-# NO LOOPBACK BY IP: a process put into its cgroup is refused a dial (EPERM)
-# that a process outside it is answered (ECONNREFUSED, nothing listening).
-cgroup=/sys/fs/cgroup$(systemctl show --property=ControlGroup --value billet-gateway.service)
-if [ ! -w "${cgroup}/cgroup.procs" ]; then
-    fail "billet-gateway's cgroup ${cgroup} could not be entered"
-fi
-outside=$(bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1 || true)
-inside=$(bash -c 'echo $$ >"$1/cgroup.procs" && exec bash -c "exec 3<>/dev/tcp/127.0.0.1/9"' _ "${cgroup}" 2>&1 || true)
-case "${outside}" in
-    *"Connection refused"*) ;;
-    *) fail "a dial to loopback outside the gateway's cgroup was not refused by an empty port: ${outside}" ;;
-esac
-case "${inside}" in
-    *"Operation not permitted"*) ;;
-    *) fail "a dial to loopback inside billet-gateway's cgroup was not denied: ${inside}" ;;
-esac
-echo "ok   billet-gateway's cgroup is denied loopback"
+# gateway_sandbox starts the gateway and judges each refusal, setting why and
+# answering 1 at the first that does not hold; the gateway is stopped either way.
+gateway_sandbox() {
+    why=
+    systemctl stop billet-gateway.service billet-gateway.socket >/dev/null 2>&1 || true
 
-systemctl stop billet-gateway.service billet-gateway.socket
+    if ! systemctl start billet-gateway.socket billet-gateway.service; then
+        journalctl -u billet-gateway.service -o cat --no-pager | tail -20 >&2
+        why="billet-gateway did not start under its sandbox"
+        return 1
+    fi
+
+    # Type=notify: active means it said READY=1, once both listeners were bound.
+    if [ "$(systemctl show --property=ActiveState --value billet-gateway.service)" != active ]; then
+        why="billet-gateway is not active under its sandbox"
+        gateway_stop
+        return 1
+    fi
+
+    key=/var/lib/billet-gateway/key.pem
+    if [ "$(stat -c '%U %a' "${key}" 2>/dev/null)" != "billet-gateway 600" ]; then
+        why="the gateway's key is not billet-gateway's alone at ${key}: $(stat -c '%U %a' "${key}" 2>&1)"
+        gateway_stop
+        return 1
+    fi
+
+    if [ "$(stat -c '%U %a' /run/billet-gateway 2>/dev/null)" != "root 755" ]; then
+        why="the gateway's socket directory is not root's 0755, which a node's proof requires"
+        gateway_stop
+        return 1
+    fi
+
+    pid=$(systemctl show --property=MainPID --value billet-gateway.service)
+    if [ -z "${pid}" ] || [ "${pid}" = 0 ]; then
+        why="systemd names no main process for billet-gateway"
+        gateway_stop
+        return 1
+    fi
+
+    # NONE OF BILLET'S STATE IN ITS NAMESPACE, even to root there.
+    for path in /etc/billet/billet.yaml /etc/billet/app-private-key.pem; do
+        if nsenter -t "${pid}" -m test -e "${path}"; then
+            why="${path} is in billet-gateway's namespace"
+            gateway_stop
+            return 1
+        fi
+    done
+
+    # AN EMPTY /etc/hosts, where the host's names something.
+    hosts=$(nsenter -t "${pid}" -m cat /etc/hosts | wc -c)
+    if [ "${hosts}" -ne 0 ]; then
+        why="billet-gateway reads an /etc/hosts of ${hosts} bytes, want none"
+        gateway_stop
+        return 1
+    fi
+
+    # NO LOOPBACK BY IP: a dial to an empty loopback port from a process put into
+    # its cgroup is never answered, where outside it is refused at once.
+    # IPAddressDeny drops the packets rather than failing the call, so the denied
+    # dial waits until it is given up (measured 2026-12-12, systemd 255:
+    # "Connection timed out", never EPERM); ten seconds bound the wait, and an
+    # answer of any kind fails the gate.
+    cgroup=/sys/fs/cgroup$(systemctl show --property=ControlGroup --value billet-gateway.service)
+    if [ ! -w "${cgroup}/cgroup.procs" ]; then
+        why="billet-gateway's cgroup ${cgroup} could not be entered"
+        gateway_stop
+        return 1
+    fi
+    outside=$(bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1 || true)
+    status=0
+    inside=$(timeout -k 2 10 bash -c 'echo $$ >"$1/cgroup.procs" && exec bash -c "exec 3<>/dev/tcp/127.0.0.1/9"' _ "${cgroup}" 2>&1) || status=$?
+    case "${outside}" in
+        *"Connection refused"*) ;;
+        *)
+            why="a dial to loopback outside the gateway's cgroup was not refused by an empty port: ${outside}"
+            gateway_stop
+            return 1
+            ;;
+    esac
+    case "${status}:${inside}" in
+        124:* | 137:* | *"timed out"* | *"Operation not permitted"*) ;;
+        *)
+            why="a dial to loopback inside billet-gateway's cgroup was answered (status ${status}): ${inside}"
+            gateway_stop
+            return 1
+            ;;
+    esac
+
+    gateway_stop
+    return 0
+}
+
+gateway_stop() {
+    systemctl stop billet-gateway.service billet-gateway.socket >/dev/null 2>&1 || true
+}
+
+if ! gateway_sandbox; then
+    fail "${why}"
+fi
+echo "ok   billet-gateway ran under its sandbox: its key its own, none of billet's state, an empty /etc/hosts, no loopback"
+
+gateway_unit=/usr/lib/systemd/system/billet-gateway.service
+cp "${gateway_unit}" /tmp/billet-gateway.service
+for directive in InaccessiblePaths BindReadOnlyPaths IPAddressDeny; do
+    sed "/^${directive}=/d" /tmp/billet-gateway.service >"${gateway_unit}"
+    if cmp -s "${gateway_unit}" /tmp/billet-gateway.service; then
+        cp /tmp/billet-gateway.service "${gateway_unit}"
+        fail "removing ${directive} did not change the shipped billet-gateway.service, so it proves nothing"
+    fi
+    systemctl daemon-reload
+
+    if gateway_sandbox; then
+        cp /tmp/billet-gateway.service "${gateway_unit}"
+        fail "the gate passed billet-gateway.service without ${directive}"
+    fi
+
+    case "${directive}" in
+        InaccessiblePaths) expected="is in billet-gateway's namespace" ;;
+        BindReadOnlyPaths) expected="reads an /etc/hosts of" ;;
+        IPAddressDeny) expected="inside billet-gateway's cgroup was answered" ;;
+    esac
+    case "${why}" in
+        *"${expected}"*) ;;
+        *)
+            cp /tmp/billet-gateway.service "${gateway_unit}"
+            fail "billet-gateway without ${directive} was refused, but not for its reason (want ${expected}): ${why}"
+            ;;
+    esac
+    echo "ok   billet-gateway without ${directive} is refused for its reason: ${why}"
+
+    cp /tmp/billet-gateway.service "${gateway_unit}"
+    systemctl daemon-reload
+done
 
 echo "unit sandboxes: every strict unit started under its own sandbox and reached what its command needs, billet-gateway ran under its own, and #169, #175 and #176 are refused"
