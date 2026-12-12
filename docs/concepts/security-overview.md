@@ -14,6 +14,7 @@ billet runs CI jobs on machines you own. A job is arbitrary code, chosen by whoe
   - `off` publishes nothing.
 
   An untrusted pull request therefore cannot write what another job will read. Everyone who can run a job on a trusted tier can.
+- **A job's history is shown by the repository name it ran under, for now.** The control plane's API and app show a person the jobs of the repositories GitHub says they may see, compared by `owner/name`. A job recorded under a name that GitHub has since given to another repository (a private repository renamed, and another created or renamed to its old name) is shown to the new repository's readers until it ages out: its detail after `server.job_detail_retention` and its series after `server.job_series_retention`; its summary stays in the history for the deployment's life. Binding job history to GitHub's repository id, which never changes, is the next change to the jobs routes (#519).
 - **The guest is never believed.** Nothing a guest writes is quoted into a billet error, and nothing it reports about itself decides anything ([What runs as what](identity-and-security.md#what-runs-as-what)).
 
 ## What billet may do on GitHub

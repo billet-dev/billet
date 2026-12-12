@@ -213,6 +213,8 @@ type ReadOps interface {
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
 	ListJobSummaries(ctx context.Context,
 		arg ledgerdb.ListJobSummariesParams) ([]ledgerdb.ListJobSummariesRow, error)
+	ListRunJobSummaries(ctx context.Context,
+		arg ledgerdb.ListRunJobSummariesParams) ([]ledgerdb.ListRunJobSummariesRow, error)
 	CountJobStates(ctx context.Context, arg ledgerdb.CountJobStatesParams) ([]ledgerdb.CountJobStatesRow, error)
 	ListCountedJobsOfOwner(ctx context.Context, arg ledgerdb.ListCountedJobsOfOwnerParams) ([]ledgerdb.ListCountedJobsOfOwnerRow, error)
 	ListCountedJobsOfRepository(ctx context.Context, arg ledgerdb.ListCountedJobsOfRepositoryParams) ([]ledgerdb.ListCountedJobsOfRepositoryRow, error)

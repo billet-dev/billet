@@ -33,10 +33,15 @@ func stamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.0000
 // fakeJobs is the ledger as the API reads it: rows in memory, listed as
 // ListJobs lists them, and records by lease.
 type fakeJobs struct {
-	mu      sync.Mutex
-	rows    []alloc.JobSummary
-	records map[string]jobrecord.Record
-	err     error
+	// runReads counts RunJobs' reads, runLimit is the limit the last one asked, and onRunRead
+	// runs as one returns.
+	runReads  int
+	runLimit  int
+	onRunRead func()
+	mu        sync.Mutex
+	rows      []alloc.JobSummary
+	records   map[string]jobrecord.Record
+	err       error
 	// read counts the records read past their admission, listed the pages read.
 	read, listed int
 	// facts are the jobs Facts answers, partial whether it says the window held more,
@@ -295,6 +300,32 @@ func (f *fakeJobs) List(_ context.Context, flt alloc.JobFilter, after alloc.JobC
 	}
 
 	return out, nil
+}
+
+// RunJobs is at most limit of the rows whose run is run, oldest assignment first,
+// every repository's.
+func (f *fakeJobs) RunJobs(_ context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runReads++
+	f.runLimit = limit
+	if f.onRunRead != nil {
+		f.onRunRead()
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	var out []alloc.JobSummary
+	// AS THE QUERY READS: the run's jobs that started, of the repository asked, lower-cased.
+	for i := range f.rows {
+		if f.rows[i].GitHubRunID == run && f.rows[i].StartedAt != "" && strings.EqualFold(f.rows[i].Repo, repo) {
+			out = append(out, f.rows[i])
+		}
+	}
+	slices.SortStableFunc(out, func(a, b alloc.JobSummary) int { return strings.Compare(a.QueuedAt, b.QueuedAt) })
+
+	return out[:min(len(out), limit)], nil
 }
 
 // Record admits the job on its repository before counting it read, as
@@ -858,6 +889,235 @@ func TestAJobIsAnsweredOnlyToWhoMaySeeIt(t *testing.T) {
 			t.Errorf("%s: %d %s after %d reads past admission; want %d %s after none", name, code, body,
 				tc.jobs.reads()-before, tc.status, tc.code)
 		}
+	}
+}
+
+// A RUN IS ITS JOBS THE CALLER MAY SEE IN THE REPOSITORY ASKED FOR (#519), attempt by attempt, the newest
+// first and the one not recorded last; each attempt's start is its earliest and its length runs to its
+// latest result, null while any of its jobs has none; a run of nothing they may see does not exist.
+func TestARunIsItsJobsTheCallerMaySee(t *testing.T) {
+	t.Parallel()
+
+	at := func(minutes int) string { return stamp(now.Add(-time.Duration(minutes) * time.Minute)) }
+	job := func(n int, repo string, attempt int64, started, result int) alloc.JobSummary {
+		r := row(n, repo, 60-n)
+		r.GitHubRunID, r.RunAttempt = 77, attempt
+		if started > 0 {
+			r.StartedAt = at(started)
+		}
+		if result > 0 {
+			r.ResultAt, r.Result = at(result), "succeeded"
+		}
+
+		return r
+	}
+	rows := []alloc.JobSummary{
+		job(1, "acme/api", 1, 40, 32), job(2, "acme/api", 1, 45, 30),
+		job(3, "acme/api", 2, 20, 10), job(4, "acme/api", 2, 15, 0),
+		job(5, "acme/api", 0, 5, 0), job(6, "acme/secret", 2, 20, 10), job(7, "Acme/API", 1, 48, 35),
+		// 9 NEVER STARTED, so it is in no run.
+		job(9, "acme/api", 1, 0, 0),
+	}
+	other := row(8, "acme/api", 1)
+	other.GitHubRunID = 78
+	a := newAPI(t, &fakeJobs{rows: append(rows, other)})
+	g := grantFor(t, "acme/api", "Acme/API")
+
+	code, body := get(t, a, g, "/api/v1/runs/{run}", "/api/v1/runs/77?repository=ACME/api")
+	var got api.RunJobs
+	if err := json.Unmarshal(body, &got); err != nil || code != http.StatusOK {
+		t.Fatalf("%d %v %s", code, err, body)
+	}
+	var shape []string
+	for _, at := range got.Attempts {
+		var leases []string
+		for _, j := range at.Jobs {
+			leases = append(leases, j.Lease[30:])
+		}
+		run := "null"
+		if at.RunMillis != nil {
+			run = fmt.Sprint(*at.RunMillis / 60_000)
+		}
+		shape = append(shape, fmt.Sprintf("%d:%s:%s", at.Attempt, strings.Join(leases, ","), run))
+	}
+	// ATTEMPT 2 IS STILL RUNNING (job 4 has no result), so it has no length; attempt 1 ran from its
+	// earliest start, job 7's 48 minutes ago though it was assigned after job 1, to its latest result,
+	// 30 minutes ago; the secret repository's job is not shown.
+	want := []string{"2:03,04:null", "1:01,02,07:18", "0:05:null"}
+	if !slices.Equal(shape, want) || got.Attempts[1].StartedAt != at(48) {
+		t.Errorf("attempts %v, attempt 1 started %s; want %v from %s", shape, got.Attempts[1].StartedAt, want, at(48))
+	}
+
+	for path, wantCode := range map[string]int{
+		"/api/v1/runs/77?repository=acme/secret":  http.StatusNotFound,
+		"/api/v1/runs/78?repository=acme/web":     http.StatusNotFound,
+		"/api/v1/runs/077?repository=acme/api":    http.StatusNotFound,
+		"/api/v1/runs/-1?repository=acme/api":     http.StatusNotFound,
+		"/api/v1/runs/77":                         http.StatusBadRequest,
+		"/api/v1/runs/77?repository=acme":         http.StatusBadRequest,
+		"/api/v1/runs/77?repository=acme/api&x=1": http.StatusBadRequest,
+		"/api/v1/runs/77?repository=%ZZ":          http.StatusBadRequest,
+	} {
+		if code, body := get(t, a, g, "/api/v1/runs/{run}", path); code != wantCode {
+			t.Errorf("%s: %d %s; want %d", path, code, body, wantCode)
+		}
+	}
+	if code, _ := get(t, newAPI(t, &fakeJobs{err: errors.New("disk on fire")}), g, "/api/v1/runs/{run}",
+		"/api/v1/runs/77?repository=acme/api"); code != http.StatusServiceUnavailable {
+		t.Errorf("a run the ledger could not read answered %d; want 503", code)
+	}
+	// A REPOSITORY THE CALLER MAY NOT SEE is answered without a read, so a read that fails never makes
+	// it could-not-tell.
+	failing := &fakeJobs{err: errors.New("disk on fire")}
+	if code, _ := get(t, newAPI(t, failing), grantFor(t, "acme/web"), "/api/v1/runs/{run}",
+		"/api/v1/runs/77?repository=acme/api"); code != http.StatusNotFound || failing.runReads != 0 {
+		t.Errorf("a run of a repository the caller may not see answered %d after %d reads; want 404 after none", code,
+			failing.runReads)
+	}
+}
+
+// A RUN IS BOUNDED BY WHAT THE CALLER MAY SEE OF IT (#519): past a thousand of their jobs it is partial
+// and its newest are left out, a thousand exactly is whole, rows they may not see never make it partial
+// until the scan's own bound, which is could-not-tell and so partial, never a run of none; and a
+// partial run's attempts have no length.
+func TestARunIsBoundedByWhatTheCallerMaySee(t *testing.T) {
+	t.Parallel()
+
+	g := grantFor(t, "acme/api")
+	jobs := func(n int, repo string) []alloc.JobSummary {
+		var out []alloc.JobSummary
+		for i := range n {
+			r := row(i+1, repo, 0)
+			r.QueuedAt = stamp(now.Add(time.Duration(i) * time.Second))
+			r.GitHubRunID, r.RunAttempt = 9, 1
+			r.StartedAt, r.ResultAt, r.Result = r.QueuedAt, stamp(now.Add(time.Hour)), "succeeded"
+			out = append(out, r)
+		}
+
+		return out
+	}
+	read := func(rows []alloc.JobSummary) (int, api.RunJobs) {
+		var got api.RunJobs
+		fake := &fakeJobs{rows: rows}
+		code, body := get(t, newAPI(t, fake), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api")
+		if fake.runLimit != 2001 {
+			t.Errorf("the run was read with a limit of %d; want 2001", fake.runLimit)
+		}
+		if code == http.StatusOK {
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return code, got
+	}
+
+	if code, got := read(jobs(1000, "acme/api")); code != http.StatusOK || got.Partial || len(got.Attempts[0].Jobs) != 1000 || got.Attempts[0].RunMillis == nil {
+		t.Errorf("a thousand jobs: %d, partial %v; want whole, with a length", code, got.Partial)
+	}
+	code, got := read(jobs(1001, "acme/api"))
+	if code != http.StatusOK || !got.Partial || len(got.Attempts[0].Jobs) != 1000 || got.Attempts[0].RunMillis != nil ||
+		got.Attempts[0].Jobs[999].Lease != lease(1000) {
+		t.Errorf("a thousand and one jobs: %d, partial %v; want partial, the oldest thousand, no length", code, got.Partial)
+	}
+	hidden := append(jobs(5, "acme/secret"), jobs(1000, "acme/api")...)
+	for i := range hidden[5:] {
+		hidden[5+i].LeaseID = lease(5000 + i)
+		hidden[5+i].QueuedAt = stamp(now.Add(time.Hour + time.Duration(i)*time.Second))
+	}
+	code, got = read(hidden)
+	var shown []string
+	for _, j := range got.Attempts[0].Jobs {
+		shown = append(shown, j.Lease)
+	}
+	var theirs []string
+	for i := range 1000 {
+		theirs = append(theirs, lease(5000+i))
+	}
+	if code != http.StatusOK || got.Partial || !slices.Equal(shown, theirs) {
+		t.Errorf("a thousand of theirs and five hidden: %d, partial %v, %d shown; want whole, every one of theirs", code,
+			got.Partial, len(shown))
+	}
+	// A RUN WHOLLY OF ANOTHER REPOSITORY, however large, answers as one that does not exist.
+	if code, _ := read(jobs(2001, "acme/secret")); code != http.StatusNotFound {
+		t.Errorf("a large run of a repository they may not see answered %d; want 404, as a run that does not exist", code)
+	}
+	if code, _ := read(nil); code != http.StatusNotFound {
+		t.Errorf("a run that does not exist answered %d; want 404", code)
+	}
+	// A SCAN THAT REACHED ITS OWN BOUND is could-not-tell, and so partial.
+	if code, got := read(jobs(2001, "acme/api")); code != http.StatusOK || !got.Partial || len(got.Attempts[0].Jobs) != 1000 {
+		t.Errorf("a scan that reached its bound: %d, partial %v; want partial, a thousand shown", code, got.Partial)
+	}
+}
+
+// A GRANT NARROWED WHILE A RUN WAS READ shows nothing of it (#519): the scope is read again after
+// the read, and a grant that narrowed has ended.
+func TestARunIsNotShownToAGrantNarrowedWhileItWasRead(t *testing.T) {
+	t.Parallel()
+
+	g := grantFor(t, "acme/api")
+	r := row(1, "acme/api", 1)
+	r.GitHubRunID, r.RunAttempt, r.StartedAt = 9, 1, r.QueuedAt
+	fake := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { g.Rescope(webauth.NewScope(nil, []string{"acme/web"})) }}
+	if code, body := get(t, newAPI(t, fake), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
+		t.Errorf("a grant narrowed while its run was read answered %d %s; want 404", code, body)
+	}
+
+	// NARROWED TO A SCOPE THAT STILL SEES THE REPOSITORY, the grant has ended all the same, and what
+	// it authorised ends with it.
+	both := grantFor(t, "acme/api", "acme/web")
+	still := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { both.Rescope(webauth.NewScope(nil, []string{"acme/api"})) }}
+	if code, body := get(t, newAPI(t, still), both, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
+		t.Errorf("a grant that ended while its run was read answered %d %s; want 404", code, body)
+	}
+
+	// A READ THAT FAILED BECAUSE ITS GRANT WAS REVOKED is the revocation's answer, 404, never could-not-tell.
+	revoked := grantFor(t, "acme/api")
+	failed := &fakeJobs{err: errors.New("context canceled"), onRunRead: revoked.End}
+	if code, body := get(t, newAPI(t, failed), revoked, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
+		t.Errorf("a read its grant's revocation ended answered %d %s; want 404", code, body)
+	}
+	// A REQUEST THAT ONLY RAN OUT OF TIME, its grant holding, is could-not-tell, never a run of none.
+	slow := grantFor(t, "acme/api")
+	timed := &fakeJobs{rows: []alloc.JobSummary{r}}
+	ctx, cancel := context.WithCancel(webauth.WithGrant(t.Context(), slow))
+	timed.onRunRead = cancel
+	rec := httptest.NewRecorder()
+	newAPI(t, timed).ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/runs/9?repository=acme/api", http.NoBody))
+	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), lease(1)) {
+		t.Errorf("a request that ran out of time answered %d %s; want 503 and no job", rec.Code, rec.Body.String())
+	}
+	// A ROW WHOSE NAME IS OUTSIDE ASCII, which the ledger's LOWER might fold to the name asked, is
+	// admitted to nobody.
+	kelvin := r
+	kelvin.Repo = "acme/api\u212a"
+	if code, _ := get(t, newAPI(t, &fakeJobs{rows: []alloc.JobSummary{kelvin}}), grantFor(t, "acme/api\u212a", "acme/apik"), "/api/v1/runs/{run}",
+		"/api/v1/runs/9?repository=acme/apik"); code != http.StatusNotFound {
+		t.Errorf("a row named outside ASCII was admitted: %d", code)
+	}
+	// A NAME GITHUB WOULD NOT GIVE is refused before anything is read.
+	if code, _ := get(t, newAPI(t, &fakeJobs{}), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/%C3%A1pi"); code != http.StatusBadRequest {
+		t.Errorf("a repository named outside ASCII answered %d; want 400", code)
+	}
+}
+
+// AN ATTEMPT'S LENGTH NEEDS EVERY JOB'S OWN RUN (#519): one job's result recorded before its start is
+// not hidden by another's, and the attempt has no length.
+func TestAnAttemptsLengthNeedsEveryJobsOwnRun(t *testing.T) {
+	t.Parallel()
+
+	a1, a2 := row(1, "acme/api", 30), row(2, "acme/api", 20)
+	for _, r := range []*alloc.JobSummary{&a1, &a2} {
+		r.GitHubRunID, r.RunAttempt, r.Result = 5, 1, "succeeded"
+	}
+	a1.StartedAt, a1.ResultAt = stamp(now.Add(-30*time.Minute)), stamp(now.Add(-20*time.Minute))
+	a2.StartedAt, a2.ResultAt = stamp(now.Add(-time.Minute)), stamp(now.Add(-10*time.Minute))
+	_, body := get(t, newAPI(t, &fakeJobs{rows: []alloc.JobSummary{a1, a2}}), grantFor(t, "acme/api"), "/api/v1/runs/{run}",
+		"/api/v1/runs/5?repository=acme/api")
+	var got api.RunJobs
+	if err := json.Unmarshal(body, &got); err != nil || len(got.Attempts) != 1 || got.Attempts[0].RunMillis != nil {
+		t.Errorf("an attempt with a job whose result came before its start: %s; want no length", body)
 	}
 }
 

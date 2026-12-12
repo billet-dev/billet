@@ -225,7 +225,6 @@ func (q *Queries) ListCountedJobsOfRepository(ctx context.Context, arg ListCount
 }
 
 const listJobSummaries = `-- name: ListJobSummaries :many
-
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
        h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
@@ -305,8 +304,6 @@ type ListJobSummariesRow struct {
 	InstanceType    string
 }
 
-// The jobs a list shows: the control plane's API (ADR-035) pages through them,
-// newest first.
 // One page of the jobs billet was assigned in [@since, @until), newest
 // assignment first, at or before @upto and after the cursor (@after_queued_at,
 // @after_lease), the last row of the page before. The first page passes @until
@@ -358,6 +355,160 @@ func (q *Queries) ListJobSummaries(ctx context.Context, arg ListJobSummariesPara
 	var items []ListJobSummariesRow
 	for rows.Next() {
 		var i ListJobSummariesRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.Tier,
+			&i.Node,
+			&i.Repo,
+			&i.WorkflowRef,
+			&i.JobName,
+			&i.GithubRunID,
+			&i.RunAttempt,
+			&i.HeadSha,
+			&i.HeadBranch,
+			&i.Result,
+			&i.Conclusion,
+			&i.Disruption,
+			&i.QueuedAt,
+			&i.AssignedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.ResultAt,
+			&i.GithubQueuedAt,
+			&i.Vcpu,
+			&i.Memory,
+			&i.ImageCache,
+			&i.ActionsCache,
+			&i.StickyCache,
+			&i.GitCache,
+			&i.BazelCache,
+			&i.GoCache,
+			&i.NpmCache,
+			&i.HasUsage,
+			&i.Unmeasured,
+			&i.WindowMs,
+			&i.CpuUserUs,
+			&i.CpuSystemUs,
+			&i.MemoryPeakBytes,
+			&i.EnergyActiveUj,
+			&i.EnergyIdleUj,
+			&i.EnergySource,
+			&i.InstanceType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunJobSummaries = `-- name: ListRunJobSummaries :many
+
+SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
+       COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
+       COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
+       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at, h.vcpu, h.memory,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache,
+       CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
+       COALESCE(u.unmeasured, '') AS unmeasured,
+       CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
+       CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
+       CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.instance_type
+  FROM job_history h
+  LEFT JOIN job_usage u ON u.lease_id = h.lease_id
+ WHERE h.github_run_id = $1 AND h.started_at IS NOT NULL AND LOWER(h.repo) = CAST($2 AS TEXT)
+ ORDER BY h.queued_at, h.lease_id
+ LIMIT CAST($3 AS BIGINT)
+`
+
+type ListRunJobSummariesParams struct {
+	RunID   int64
+	Repo    string
+	MaxRows int64
+}
+
+type ListRunJobSummariesRow struct {
+	LeaseID         string
+	Tier            string
+	Node            string
+	Repo            string
+	WorkflowRef     string
+	JobName         string
+	GithubRunID     int64
+	RunAttempt      int64
+	HeadSha         string
+	HeadBranch      string
+	Result          string
+	Conclusion      string
+	Disruption      string
+	QueuedAt        string
+	AssignedAt      string
+	StartedAt       string
+	FinishedAt      string
+	ResultAt        string
+	GithubQueuedAt  string
+	Vcpu            int64
+	Memory          int64
+	ImageCache      string
+	ActionsCache    string
+	StickyCache     string
+	GitCache        string
+	BazelCache      string
+	GoCache         string
+	NpmCache        string
+	HasUsage        int64
+	Unmeasured      string
+	WindowMs        int64
+	CpuUserUs       int64
+	CpuSystemUs     int64
+	MemoryPeakBytes int64
+	EnergyActiveUj  int64
+	EnergyIdleUj    int64
+	EnergySource    string
+	InstanceType    string
+}
+
+// The jobs a list shows: the control plane's API (ADR-035) pages through them,
+// newest first.
+// The jobs that started in one of GitHub's workflow runs, as the list shows each
+// (#519): its every attempt's, oldest assignment first, at most @max_rows.
+//
+// ONLY THE RUN A JOB STARTED IN, github_run_id with a start recorded, never
+// run_id, the run its lease was assigned: a pooled runner bought for one
+// repository's run may run another repository's job, and its assignment is not
+// that job's; and a launch that failed writes its assigned run into
+// github_run_id with no start, a job GitHub gives another runner. A job still
+// waiting is in no run here.
+//
+// ONLY THE REPOSITORY ASKED FOR, lower-cased (@repo, which the caller lowers): a
+// repository's name is ASCII, which LOWER folds alike on both engines whatever
+// the server's locale, so a run of another repository is never read at all. The
+// caller compares it again in Go, as it decides who may see each row.
+//
+// A RUN'S ROWS ARE ITS JOBS, bounded by what GitHub runs in one workflow, so the
+// sort after the run's index is of those alone.
+func (q *Queries) ListRunJobSummaries(ctx context.Context, arg ListRunJobSummariesParams) ([]ListRunJobSummariesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRunJobSummaries, arg.RunID, arg.Repo, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRunJobSummariesRow
+	for rows.Next() {
+		var i ListRunJobSummariesRow
 		if err := rows.Scan(
 			&i.LeaseID,
 			&i.Tier,

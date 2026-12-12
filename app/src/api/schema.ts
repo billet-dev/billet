@@ -504,6 +504,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One of GitHub's workflow runs: its jobs the caller may see, attempt by attempt */
+        get: operations["getRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schedules": {
         parameters: {
             query?: never;
@@ -1739,6 +1756,23 @@ export interface components {
             until: string;
             /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC. */
             window: string;
+        };
+        /** @description RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest start of its jobs, empty while none started; RunMillis is from that to the latest of its results reaching billet, null while any of its jobs has no run by the list's rule (a start and a result, in order) or the run is partial, so an attempt still running, or one some of whose jobs are not shown, is never given a length. */
+        "api.RunAttempt": {
+            /** Format: int64 */
+            attempt: number;
+            jobs: components["schemas"]["api.JobSummary"][] | null;
+            run_ms: number | null;
+            started_at: string;
+        };
+        /** @description RunJobs is one of GitHub's workflow runs as the caller may see it (#519): the jobs that started in it, attempt by attempt, each as the list shows a job. */
+        "api.RunJobs": {
+            attempts: components["schemas"]["api.RunAttempt"][] | null;
+            /** @description Partial says the caller may see more of the run's jobs than one answer holds, or a read could not tell, so its newest are left out, every count is at least what it says, and no attempt is given a length. */
+            partial: boolean;
+            repository: string;
+            /** Format: int64 */
+            run: number;
         };
         /** @description ScopeResponse is the organisations seen whole and the single repositories seen, each lower-cased. */
         "api.ScopeResponse": {
@@ -5942,6 +5976,76 @@ export interface operations {
             };
             /** @description this control plane does not offer what was asked */
             501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getRun: {
+        parameters: {
+            query: {
+                /** @description the run's repository, owner/name, compared without case */
+                repository: string;
+            };
+            header?: never;
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One of GitHub's workflow runs: its jobs the caller may see, attempt by attempt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.RunJobs"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
