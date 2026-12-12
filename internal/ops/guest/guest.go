@@ -80,6 +80,12 @@ const (
 	defaultMicroVMDevToolsPort = 9222
 	defaultMicroVMEgressPort   = 9223
 	defaultMicroVMEgressSocket = "/run/billet/egress/forwarder.sock"
+
+	// A MicroVM's agent: the hooks' port Lambda calls and the bridge's the endpoint reaches (the
+	// image declares both), and where it keeps the fork's own state.
+	defaultMicroVMHooks    = ":9000"
+	defaultMicroVMBridge   = ":8080"
+	defaultMicroVMAgentDir = "/run/billet/agent"
 	// defaultNice is low enough that a job's own threads win the CPU, and high
 	// enough that the final flush still finishes inside its 3 s on a guest
 	// whose every CPU is busy.
@@ -127,17 +133,41 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 		"repository-token|secrets|setup|microvm> [flags] (run inside a job's or a workspace's VM)")
 }
 
-// microvm is `billet guest microvm`: what runs a Lambda MicroVM's session beside its engine
-// (ADR-057). `forward` is its forwarder, which only the guest's agent starts.
+// microvm is `billet guest microvm`: what runs a Lambda MicroVM's session (ADR-057). `agent` is
+// its agent, the image's entrypoint and PID 1; `forward` its forwarder, which only the agent
+// starts.
 func microvm(ctx context.Context, env cli.Env, args []string) error {
-	if len(args) == 0 || args[0] != "forward" {
-		return errors.New("usage: billet guest microvm forward [--narrowed]")
+	switch {
+	case len(args) > 0 && args[0] == "agent":
+		return microvmAgent(ctx, env, args[1:])
+	case len(args) > 0 && args[0] == "forward":
+		return microvmForward(ctx, env, args[1:])
+	default:
+		return errors.New("usage: billet guest microvm agent [--hooks ADDR] [--bridge ADDR] [--dir DIR]\n" +
+			"       billet guest microvm forward [--narrowed]")
+	}
+}
+
+// microvmAgent is `billet guest microvm agent`.
+func microvmAgent(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet guest microvm agent", env.Stdout)
+	hooks := fs.String("hooks", defaultMicroVMHooks, "the address Lambda calls the lifecycle hooks on")
+	bridge := fs.String("bridge", defaultMicroVMBridge, "the address the MicroVM's endpoint reaches the bridge on")
+	dir := fs.String("dir", defaultMicroVMAgentDir, "where the agent keeps the fork's own state, root's")
+
+	if err := cli.Parse(fs, args); err != nil {
+		return err
 	}
 
+	return agentMicroVM(ctx, env, *hooks, *bridge, *dir)
+}
+
+// microvmForward is `billet guest microvm forward`.
+func microvmForward(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet guest microvm forward", env.Stdout)
 	narrowed := fs.Bool("narrowed", false, "the forwarder's narrowed stage, which its first stage execs")
 
-	if err := cli.Parse(fs, args[1:]); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 

@@ -1,0 +1,203 @@
+package guest
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestcgroup"
+	"github.com/billet-dev/billet/internal/guestmicrovm"
+)
+
+// defaultMicroVMLayout is where a MicroVM's session lives.
+var defaultMicroVMLayout = microvmLayout{
+	Sockets:       "/run/billet/engine",
+	State:         "/var/lib/billet/engine",
+	BrowserDir:    defaultMicroVMBrowserDir,
+	Policy:        "/etc/opt/chrome/policies/managed",
+	Egress:        "/run/billet/egress",
+	MachineID:     "/etc/machine-id",
+	DmesgRestrict: "/proc/sys/kernel/dmesg_restrict",
+	CgroupMount:   "/sys/fs/cgroup",
+	AgentLeaf:     "billet-agent",
+	Subtree:       "billet-browser",
+	ForwarderLeaf: "billet-egress",
+}
+
+// The agent's own bounds and limits: how often it reaps orphans besides on SIGCHLD; the
+// descriptors every process it starts may hold (the relay and the forwarder each hold up to six
+// a connection, measured by reading Go's splice); the engine's headroom; and how much of the
+// guest's memory the browser's launches may hold.
+const (
+	agentReapEvery   = time.Second
+	agentNoFile      = 65536
+	agentEnginePids  = 64
+	agentEngineBytes = 256 << 20
+	agentLaunchPids  = 400
+	agentLaunchShare = 3 // quarters of the guest's memory
+	agentPage        = 4096
+	microvmAgentStop = time.Minute
+)
+
+// agentMicroVM is `billet guest microvm agent`: billet's agent in a Lambda MicroVM's guest, its
+// image's entrypoint, PID 1 (ADR-057). It holds its descriptors' limit for every process it
+// starts, serves the lifecycle hooks on hooksAddr (guestmicrovm.Agent), and the bridge on
+// bridgeAddr once /run has proved its fork and started the session (microvmSession), reaps every
+// orphan the kernel hands it but never a process the session started, and on SIGTERM stops the
+// session.
+func agentMicroVM(ctx context.Context, env cli.Env, hooksAddr, bridgeAddr, dir string) error {
+	if os.Getpid() != 1 {
+		return errors.New("billet guest microvm agent: runs as PID 1, its MicroVM's init")
+	}
+
+	if err := holdNoFile(agentNoFile); err != nil {
+		return err
+	}
+
+	limits, err := agentLimits("/proc/meminfo")
+	if err != nil {
+		return err
+	}
+
+	log := slog.New(slog.NewTextHandler(env.Stderr, nil))
+
+	bridge, err := (&net.ListenConfig{}).Listen(ctx, "tcp", bridgeAddr)
+	if err != nil {
+		return fmt.Errorf("billet guest microvm agent: listen for the bridge: %w", err)
+	}
+
+	engineLog, ok := env.Stderr.(*os.File)
+	if !ok {
+		_ = bridge.Close()
+
+		return errors.New("billet guest microvm agent: its standard error is no file to hand the engine")
+	}
+
+	session, err := newMicroVMSession(defaultMicroVMLayout, "/proc/self/exe", limits, bridge, engineLog, log)
+	if err != nil {
+		_ = bridge.Close()
+
+		return err
+	}
+
+	agent := guestmicrovm.NewAgent(guestmicrovm.KernelSource(), dir, session, log)
+	srv := agent.Server(hooksAddr)
+
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	go reapAsInit(ctx, session.procs, log)
+
+	served := make(chan error, 1)
+
+	go func() { served <- srv.ListenAndServe() }()
+
+	select {
+	case <-ctx.Done():
+	case err := <-served:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Error("the hooks stopped serving", "error", err)
+		}
+	}
+
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), microvmAgentStop)
+	defer cancel()
+
+	return errors.Join(srv.Shutdown(stopCtx), session.Stop(stopCtx))
+}
+
+// reapAsInit reaps the orphans the kernel hands PID 1, on every SIGCHLD and every agentReapEvery
+// besides, until ctx ends.
+func reapAsInit(ctx context.Context, procs *procSet, log *slog.Logger) {
+	chld := make(chan os.Signal, 1)
+	signal.Notify(chld, syscall.SIGCHLD)
+
+	defer signal.Stop(chld)
+
+	tick := time.NewTicker(agentReapEvery)
+	defer tick.Stop()
+
+	for {
+		if _, err := procs.reap(); err != nil {
+			log.Warn("the agent could not reap", "error", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-chld:
+		case <-tick.C:
+		}
+	}
+}
+
+// holdNoFile sets the descriptors' limit every process the agent starts inherits, soft and hard
+// alike, and reads it back.
+func holdNoFile(n uint64) error {
+	want := unix.Rlimit{Cur: n, Max: n}
+
+	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &want); err != nil {
+		return fmt.Errorf("billet guest microvm agent: set the descriptors' limit: %w", err)
+	}
+
+	var got unix.Rlimit
+
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &got); err != nil || got != want {
+		return fmt.Errorf("billet guest microvm agent: the descriptors' limit reads %+v, not %+v", got, want)
+	}
+
+	return nil
+}
+
+// agentLimits are the session's limits on a guest whose memory meminfo says: the launches three
+// quarters of it, a page multiple, and the engine its own headroom beside.
+func agentLimits(meminfo string) (guestcgroup.Limits, error) {
+	f, err := os.Open(meminfo)
+	if err != nil {
+		return guestcgroup.Limits{}, fmt.Errorf("billet guest microvm agent: the guest's memory: %w", err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	sc := bufio.NewScanner(f)
+
+	for sc.Scan() {
+		rest, ok := strings.CutPrefix(sc.Text(), "MemTotal:")
+		if !ok {
+			continue
+		}
+
+		fields := strings.Fields(rest)
+		if len(fields) != 2 || fields[1] != "kB" {
+			break
+		}
+
+		kb, err := strconv.ParseInt(fields[0], 10, 64)
+		if err != nil || kb <= 0 {
+			break
+		}
+
+		launches := kb * 1024 * agentLaunchShare / 4 / agentPage * agentPage
+		if launches <= agentEngineBytes {
+			return guestcgroup.Limits{}, fmt.Errorf("billet guest microvm agent: %d kB is too little memory for a session", kb)
+		}
+
+		return guestcgroup.Limits{Pids: agentLaunchPids, MemoryBytes: launches, EnginePids: agentEnginePids,
+			EngineMemoryBytes: agentEngineBytes}, nil
+	}
+
+	return guestcgroup.Limits{}, errors.New("billet guest microvm agent: the guest's memory reads as nothing it can bound")
+}
