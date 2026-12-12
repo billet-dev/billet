@@ -1021,8 +1021,27 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return err
 	}
 
+	// A RESUME NO HOST WAS HANDED WAITS (#1447), as one the gate holds before its claim does: a
+	// configuration narrowed between its claim and its dispatch would otherwise end it, sending the
+	// workspace to recovery with a generation no host was asked to load, which the configuration
+	// widened again resumes.
+	if refused != nil && ws.State == workspace.StateResuming && cmp.Phase == workspace.PhasePlaced {
+		return c.resumeNarrowed(ctx, ws, cmp, refused)
+	}
+
 	if refused != nil {
 		return c.refuseStart(ctx, ws, cmp, fmt.Errorf("workspace %s cannot be started: %w", ws.ID, refused))
+	}
+
+	// A WAIT ON THE CONFIGURATION THAT PASSED IS FORGOTTEN, never said on: what holds the start next says
+	// its own reason, a not-attempted one's said again.
+	if c.narrowedSaid[cmp.ID] {
+		if err := c.alloc.ForgetStartWaiting(ctx, ws.ID); err != nil {
+			return fmt.Errorf("forget workspace %s's resume waiting on its configuration: %w", ws.ID, err)
+		}
+
+		c.forgetSaid(cmp.ID)
+		delete(c.narrowedSaid, cmp.ID)
 	}
 
 	// A FULL WORKSPACE'S LIST IS EVERY PUBLIC DESTINATION, AND THE HOST'S NETWORKS AND THE
@@ -1570,6 +1589,33 @@ func (c *Controller) forgetHold(ctx context.Context, ws workspace.Workspace, cmp
 		c.log.Warn("could not clear a held start's note from its workspace", "workspace", ws.ID, "compute", cmp.ID,
 			"error", err)
 	}
+}
+
+// resumeNarrowed holds a claimed resume no host was handed while the configuration refuses its start
+// (#1447), said on its workspace once a compute, in billet's words with the configuration's reason, and
+// in the log; its generation stays claimed and unspent, and the resume is sent once the configuration
+// covers it again.
+func (c *Controller) resumeNarrowed(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute,
+	refused error,
+) error {
+	if c.narrowedSaid[cmp.ID] {
+		return nil
+	}
+
+	words := "its start would be refused by server.workspaces now (" + refused.Error() + "); it resumes, its " +
+		"generation kept and its host's room held for it, once the configuration covers it again, or ends with " +
+		"its removal"
+
+	if err := c.alloc.NoteStartWaiting(ctx, ws.ID, cmp.ID, words, c.now()); err != nil {
+		return fmt.Errorf("record workspace %s's resume waiting on its configuration: %w", ws.ID, err)
+	}
+
+	c.narrowedSaid[cmp.ID] = true
+
+	c.log.Warn("a claimed resume waits: the configuration refuses its start now, and its generation is kept",
+		"workspace", ws.ID, "compute", cmp.ID, "error", refused)
+
+	return nil
 }
 
 // refuseStart ends a start a refusal says must not go ahead, as endStart does, unless its launch

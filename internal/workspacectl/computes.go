@@ -235,6 +235,17 @@ func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute,
 	}
 }
 
+// forgetSaid has a start's run of not-attempted answers say its reason again, its note forgotten for
+// another's (#1447).
+func (c *Computes) forgetSaid(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if r := c.notAttempted[id]; r != nil {
+		r.said, r.words = false, ""
+	}
+}
+
 // GoldenEvidence is a golden's ledger record as a restore carries it back to its node.
 func GoldenEvidence(g workspace.Golden) *nodeapi.SnapshotEvidence { return goldenEvidence(g) }
 
