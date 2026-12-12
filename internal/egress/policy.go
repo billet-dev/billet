@@ -114,13 +114,24 @@ func denyCoversStorage(deny, storage []netip.Prefix) error {
 	for _, d := range deny {
 		for _, s := range storage {
 			if d.Overlaps(s) {
-				return fmt.Errorf("egress: the deny list's %s covers %s, the storage network a workspace's home is "+
-					"reached on; take it off the deny list or keep the home's storage elsewhere", d, s)
+				return &DenyCoversStorage{Deny: d, Storage: s}
 			}
 		}
 	}
 
 	return nil
+}
+
+// DenyCoversStorage is a workspace's start refused because the operator's deny list covers the
+// storage network its owner's home is reached on (#1320, #1470): both are the operator's own
+// configuration, so they are said whole.
+type DenyCoversStorage struct {
+	Deny, Storage netip.Prefix
+}
+
+func (e *DenyCoversStorage) Error() string {
+	return fmt.Sprintf("egress: the deny list's %s covers %s, the storage network a workspace's home is reached "+
+		"on; take it off the deny list or keep the home's storage elsewhere", e.Deny, e.Storage)
 }
 
 // Deny is the operator's deny list this policy refuses, nil for none.

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -209,7 +208,7 @@ func (c *Client) UpdateImage(ctx context.Context, image string, in ImageInput) (
 	}
 
 	var w wireVM
-	if err := c.call(ctx, http.MethodPut, "/microvm-images/"+imageName(image), nil, in.body(false), &w); err != nil {
+	if err := c.call(ctx, http.MethodPut, imagePath(image), nil, in.body(false), &w); err != nil {
 		return ImageVersion{}, err
 	}
 
@@ -260,20 +259,37 @@ func (c *Client) DeleteImage(ctx context.Context, image string) error {
 		return errors.New("awsmicrovm: an image is deleted by its ARN")
 	}
 
-	return c.call(ctx, http.MethodDelete, "/microvm-images/"+imageName(image), nil, nil, nil)
+	return c.call(ctx, http.MethodDelete, imagePath(image), nil, nil, nil)
 }
 
 func imageVersionPath(image, version string) string {
-	return "/microvm-images/" + imageName(image) + "/versions/" + url.PathEscape(version)
+	return imagePath(image) + "/versions/" + pathSegment(version)
 }
 
-// imageName is image's name, which names it in a path as its ARN does (the model's
-// MicrovmImageIdentifier): a name holds nothing a path escapes, where an ARN's colons are left to
-// how a signer canonicalises them, which no real request of billet's has shown.
-func imageName(image string) string {
-	_, name, _ := strings.Cut(image, ":microvm-image:")
+// imagePath is image's path: its ARN, as AWS's own client sends it (measured 2026-12-12:
+// GetMicrovmImage answers an image's name ValidationException, "Invalid ARN format", and its ARN
+// sent as arn%3Aaws%3Alambda%3A... the image).
+func imagePath(image string) string {
+	return "/microvm-images/" + pathSegment(image)
+}
 
-	return url.PathEscape(name)
+// pathSegment is s as one path segment, as AWS's own client encodes a path parameter: every byte
+// but an unreserved one escaped, so nothing in it is read as anything but itself.
+func pathSegment(s string) string {
+	var b strings.Builder
+
+	for i := range len(s) {
+		c := s[i]
+
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_', c == '.', c == '~':
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+
+	return b.String()
 }
 
 // describable says whether s is text a description may hold: UTF-8 with no control character.
