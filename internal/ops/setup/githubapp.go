@@ -96,6 +96,10 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 			"disrupted, and one with retry.stranded to cancel and re-run a run whose job GitHub stopped "+
 			"offering; it includes read, and GitHub's grant also covers dispatching workflows and "+
 			"deleting logs, artifacts and caches, none of which billet does")
+	pullRequestsRead := fs.Bool("pull-requests-read", false,
+		"request `pull_requests: read`, which a tier with cache.publish: ref-scoped needs to retire a pull "+
+			"request's caches once GitHub lists it closed; it lets the App read every pull request, each "+
+			"changed file's patch included, though billet reads only the closed list")
 	shareFrom := fs.String("app", "",
 		"serve this repository with the App the named target holds, adding it to that App's installation "+
 			"(default: the one App the config holds for a repository of the same owner, when there is one)")
@@ -118,7 +122,7 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "org", "repository", "actions-read", "actions-write", "app", "new-app":
+			case "org", "repository", "actions-read", "actions-write", "pull-requests-read", "app", "new-app":
 				refused = errors.Join(refused, fmt.Errorf("--%s does not go with --workspaces: a workspaces App "+
 					"takes its scope from the --target block, and asks for no actions permission", f.Name))
 			}
@@ -275,7 +279,7 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 
 	fmt.Fprintf(env.Stdout, "billet requests exactly these permissions for %s:\n", cli.WithArticle(string(target.Scope())))
 
-	perms := github.Permissions(target.Scope(), actions)
+	perms := github.ManifestPermissions(target.Scope(), actions, *pullRequestsRead)
 
 	names := make([]string, 0, len(perms))
 	for name := range perms {
@@ -288,7 +292,16 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 		fmt.Fprintf(env.Stdout, "  %-32s %s\n", name, perms[name])
 	}
 
-	fmt.Fprintf(env.Stdout, "\nNo repository Contents permission — billet cannot read your code.\n")
+	if *pullRequestsRead {
+		// THE CODE IT EXPOSES IS SAID OUT LOUD (#1733): measured 2026-12-12, a token holding it
+		// reads each changed file's patch through a pull request's file list.
+		fmt.Fprintf(env.Stdout, "\nNo repository Contents permission, but Pull requests read lets the App read every\n"+
+			"pull request, each changed file's patch included: the code a pull request changes.\n"+
+			"billet reads only the list of closed pull requests, to retire a ref-scoped tier's\n"+
+			"caches, and never a pull request's files.\n")
+	} else {
+		fmt.Fprintf(env.Stdout, "\nNo repository Contents permission — billet cannot read your code.\n")
+	}
 
 	if target.Scope() == github.ScopeRepository {
 		// THE WIDER GRANT IS SAID OUT LOUD. It is the only permission GitHub
@@ -311,12 +324,13 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 	fmt.Fprintf(env.Stdout, "GitHub allows one hour to finish; if it lapses, just run this again.\n\n")
 
 	result, err := Onboard(ctx, github.OnboardOptions{
-		Target:      target,
-		Actions:     actions,
-		Name:        *name,
-		Port:        *port,
-		OpenBrowser: open,
-		Log:         func(format string, a ...any) { fmt.Fprintf(env.Stdout, format+"\n", a...) },
+		Target:       target,
+		Actions:      actions,
+		PullRequests: *pullRequestsRead,
+		Name:         *name,
+		Port:         *port,
+		OpenBrowser:  open,
+		Log:          func(format string, a ...any) { fmt.Fprintf(env.Stdout, format+"\n", a...) },
 		// Called the instant the credentials exist, before installation. See the
 		// OnAppCreated doc comment: this ordering is what stops a failed install
 		// from orphaning a real app whose key GitHub will never re-issue.

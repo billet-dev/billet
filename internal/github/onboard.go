@@ -90,6 +90,9 @@ type OnboardOptions struct {
 	// deployment that publishes caches from a default branch, write for one that
 	// re-runs a job billet disrupted.
 	Actions ActionsAccess
+	// PullRequests asks for `pull_requests: read` too (#1733), for a deployment with a
+	// ref-scoped tier, which retires a pull request's caches once GitHub lists it closed.
+	PullRequests bool
 	// Target is the organization or repository the App will manage runners
 	// for. Required.
 	Target Target
@@ -718,6 +721,7 @@ func (f *onboardFlow) openOrPrint(ctx context.Context, target string) {
 func (f *onboardFlow) handleStart(w http.ResponseWriter, _ *http.Request) {
 	manifest := NewManifest(f.opts.Name, f.base+"/callback", f.base+"/installed",
 		f.opts.Target.Scope(), f.opts.Actions)
+	manifest.Permissions = ManifestPermissions(f.opts.Target.Scope(), f.opts.Actions, f.opts.PullRequests)
 	if f.opts.Role == RoleWorkspaces {
 		manifest = NewWorkspacesManifest(f.opts.Name, f.base+"/callback", f.base+"/installed")
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -965,5 +966,31 @@ func TestConvertManifestExplainsAnExpiredCodeWithoutTheBody(t *testing.T) {
 func TestConvertManifestRejectsEmptyCode(t *testing.T) {
 	if _, err := ConvertManifest(t.Context(), nil, ""); err == nil {
 		t.Fatal("expected an error for an empty code")
+	}
+}
+
+// PULL REQUESTS READ IS ASKED ONLY WHEN ASKED, AND NEVER BY A TOKEN'S SET (#1733): ManifestPermissions
+// adds exactly `pull_requests: read` to Permissions' set, and Permissions, which every mint and the
+// broker read, never carries it.
+func TestPullRequestsReadIsAskedOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	for _, scope := range []Scope{ScopeOrganization, ScopeRepository} {
+		for _, actions := range []ActionsAccess{ActionsNone, ActionsRead, ActionsWrite} {
+			base := Permissions(scope, actions)
+			if _, ok := base[pullRequestsPermission]; ok {
+				t.Fatalf("%s/%v: Permissions carries pull_requests: %v", scope, actions, base)
+			}
+
+			if got := ManifestPermissions(scope, actions, false); !reflect.DeepEqual(got, base) {
+				t.Errorf("%s/%v: ManifestPermissions without it = %v, want %v", scope, actions, got, base)
+			}
+
+			with := ManifestPermissions(scope, actions, true)
+			if with[pullRequestsPermission] != "read" || len(with) != len(base)+1 {
+				t.Errorf("%s/%v: ManifestPermissions with it = %v, want %v and pull_requests: read", scope, actions,
+					with, base)
+			}
+		}
 	}
 }

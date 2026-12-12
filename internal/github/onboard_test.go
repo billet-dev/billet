@@ -42,6 +42,8 @@ type fakeGitHub struct {
 	// role is which App the flow is creating, which decides the permission set its
 	// manifest must carry.
 	role AppRole
+	// pullRequests is whether the manifest is to ask for `pull_requests: read` (#1733).
+	pullRequests bool
 
 	// installed flips once the test "completes" the installation, so the poller
 	// sees the same not-installed-then-installed transition an operator produces.
@@ -571,7 +573,7 @@ func (b *browser) validateManifest(raw, base string) {
 	// THE SET FOLLOWS THE TARGET'S SCOPE: a repository has no
 	// organization_self_hosted_runners permission to ask for, and an
 	// organization must not be asked for administration.
-	expected := permissionsFor(b.fake.target.Scope(), ActionsNone)
+	expected := ManifestPermissions(b.fake.target.Scope(), ActionsNone, b.fake.pullRequests)
 	if b.fake.role == RoleWorkspaces {
 		expected = workspacesPermissionSet()
 	}
@@ -1655,5 +1657,41 @@ func TestOnboardRequiresOrgAndLog(t *testing.T) {
 
 	if _, err := Onboard(t.Context(), OnboardOptions{Target: OrganizationTarget("acme")}); err == nil {
 		t.Error("a missing Log should be rejected")
+	}
+}
+
+// A RUNNER APP ASKED FOR PULL REQUESTS READ HAS IT IN ITS MANIFEST (#1733), and nothing else beside
+// its scope's set: the posted manifest's permissions are held to ManifestPermissions with it.
+func TestOnboardAsksForPullRequestsReadWhenAsked(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.pullRequests = true
+
+	srv := httptest.NewServer(fake.handler())
+	defer srv.Close()
+
+	b := &browser{t: t, fake: fake, client: srv.Client()}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	_, err := Onboard(ctx, OnboardOptions{
+		Target:       OrganizationTarget("acme"),
+		Name:         "billet",
+		PullRequests: true,
+		OpenBrowser:  b.open,
+		Log:          func(string, ...any) {},
+		Client:       srv.Client(),
+		InstallPoll:  20 * time.Millisecond,
+		apiBase:      srv.URL,
+		OnAppCreated: func(*App) error { return nil },
+	})
+	b.pending.Wait()
+
+	if err != nil {
+		t.Fatalf("Onboard: %v", err)
+	}
+
+	if n := b.getFailures.Load(); n != 0 {
+		t.Fatalf("%d of the browser's requests failed", n)
 	}
 }
