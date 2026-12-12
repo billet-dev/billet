@@ -493,3 +493,24 @@ func TestAReclaimChecksAFailedVersionAndATerminatingMicroVM(t *testing.T) {
 		}
 	}
 }
+
+// A NAME LISTED AS TWO IMAGES IS COULD-NOT-TELL, never one of them judged.
+func TestANameListedTwiceIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	br.images.mu.Lock()
+	foreign := "arn:aws:lambda:us-west-2:444455556666:microvm-image:" + provider.InstanceName(otherBuilder)
+	br.images.versions[foreign] = &fakeVersion{state: awsmicrovm.VersionSuccessful}
+	// BOTH THIS DEPLOYMENT'S, so judging either one would delete it.
+	br.images.tags[foreign] = ownerTags("deployment-1")
+	br.images.mu.Unlock()
+
+	br.order = nil
+
+	if err := br.p.ReclaimGolden(t.Context(), otherBuilder); err == nil || errors.Is(err, provider.ErrGoldenInUse) ||
+		len(br.order) != 0 {
+		t.Errorf("a name listed twice: %v %v, want could-not-tell and nothing deleted", br.order, err)
+	}
+}

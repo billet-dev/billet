@@ -100,9 +100,16 @@ func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 	var arn string
 
 	for _, img := range listed {
-		if img.Name == name {
-			arn = img.ARN
+		if img.Name != name {
+			continue
 		}
+
+		// ONE IMAGE OF THE NAME, or could-not-tell: which of two to judge is no choice billet makes.
+		if arn != "" {
+			return fmt.Errorf("lambdamicrovm: %s is listed as more than one image", name)
+		}
+
+		arn = img.ARN
 	}
 
 	if arn == "" {
