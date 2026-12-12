@@ -5,6 +5,7 @@ package ceph
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -85,6 +86,15 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 		}},
 		{"its return", func(args []string) bool { return slices.Contains(args, "mv") }},
 	} {
+		// AT LEAST ONE DELAY OF EACH STEP KILLS ITS RBD, or the run proves nothing of a kill.
+		killedOnce := false
+
+		t.Cleanup(func() {
+			if !killedOnce {
+				t.Errorf("no delay killed %s before it answered; lengthen the delays", step.name)
+			}
+		})
+
 		for _, delay := range []time.Duration{
 			time.Millisecond, 20 * time.Millisecond, 60 * time.Millisecond, 120 * time.Millisecond,
 			300 * time.Millisecond,
@@ -102,6 +112,10 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 
 					out, err := execRunner(kctx, bin, args)
 					t.Logf("rbd %v under %s: %v", args[len(args)-3:], delay, err)
+
+					if err != nil && errors.Is(kctx.Err(), context.DeadlineExceeded) {
+						killedOnce = true
+					}
 
 					return out, err
 				}
@@ -138,6 +152,18 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 				settled, err := c.settleCarriedGenerations(t.Context(), name, id)
 				t.Logf("the claim = %t, %v", settled, err)
 				t.Logf("the trash after the kill: %s", must("--format", "json", "trash", "ls", "--all", cfg.CachePool))
+
+				// WHETHER THE KILLED STEP LANDED, for the run's record: the claim in the pool (a
+				// restore), its mark gone (an unmark), or the claim gone from the pool (a return).
+				pool := must("--format", "json", "ls", cfg.CachePool)
+				inPool := strings.Contains(pool, `"`+claim+`"`)
+				meta := ""
+
+				if inPool {
+					meta = must("--format", "json", "image-meta", "list", cfg.CachePool+"/"+claim)
+				}
+
+				t.Logf("after the kill: the claim in the pool %t, its metadata %q", inPool, meta)
 
 				// FINISHED BY THE PASSES AFTER IT: at most three, as a node's purge would ask.
 				for pass := range 3 {
@@ -183,12 +209,23 @@ func done(t *testing.T, bin string, c *Client, id, claim string) bool {
 		return false
 	}
 
-	intents, _, err := c.readClaimIntents(t.Context())
+	// NO KEY OF THE ID AT ALL, by the image's own listing: a key that does not parse is not one read
+	// leaves out.
+	listing, err := realRBD(t.Context(), bin, cfg, "--format", "json", "image-meta", "list", c.claimIntentsHandle())
 	if err != nil {
 		return false
 	}
 
-	_, recorded := intents[id]
+	var meta map[string]string
+	if strings.TrimSpace(string(listing)) != "" && json.Unmarshal(listing, &meta) != nil {
+		return false
+	}
 
-	return !recorded
+	for key := range meta {
+		if strings.HasPrefix(key, c.claimIntentsOwn()+id+".") {
+			return false
+		}
+	}
+
+	return true
 }

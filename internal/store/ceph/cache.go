@@ -1916,8 +1916,9 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 				// A CLAIM OF THIS CLIENT'S DELETED BY ITS ID, ITS PROOF: an intent that outlived
 				// its move is spent (#1443).
 				var forgetErr error
-				if err == nil && claimed {
-					forgetErr = c.forgetClaimIntent(ctx, strings.TrimPrefix(d.handle, c.cfg.CachePool+"/"))
+				if id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/"); err == nil && claimed &&
+					!c.intentsHeld.holds(id) {
+					forgetErr = c.forgetClaimIntent(ctx, id)
 				}
 
 				mu.Lock()

@@ -302,7 +302,7 @@ func (c *Client) settleCarriedGenerations(ctx context.Context, name, id string) 
 	switch {
 	case exitedWith(err, enoent):
 		// ANOTHER RESTORE TOOK IT: a person's, or another node's purge. Its intent goes; one that
-		// cannot be forgotten is resolved by recovery as a restore that never landed.
+		// cannot be forgotten is resolved by recovery by where the entry is.
 		return false, c.forgetClaimIntent(pair, id)
 	case err != nil:
 		return false, fmt.Errorf("ceph: claim %s (%s/%s) from the trash: %w", name, pool, id, err)
@@ -519,6 +519,10 @@ func (c *Client) moveClaimBack(ctx context.Context, handle, id string, intent cl
 	// SETTLED ONCE IT IS RECORDED RETURNED: the purge's delete by its id forgets it.
 	intent.Step = stepReturned
 	if err := c.recordClaimIntent(ctx, id, intent); err != nil {
+		// NEITHER LANDED: this process remembers the move, so a person's restore before a later
+		// write lands is not moved again by it.
+		c.intentKeys.markMoved(id)
+
 		return errors.Join(forgetErr, err)
 	}
 
@@ -729,6 +733,14 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 	switch intent.Step {
 	case stepRestoring:
 		switch {
+		// A RETURNED CLAIM OF THIS CLIENT'S RESTORED UNDER ITS OWN NAME: a person's `trash restore`
+		// with no name puts it there too, by the same id, so its being in the pool proves nothing.
+		case inPool && intent.From == intent.Claim:
+			return fmt.Errorf("ceph: the claim %s, restored from the trash under its own name, may be this "+
+				"client's restore or a person's, so it is %w", handle, errClaimForAPerson)
+		case !inPool && trashed == "":
+			// GONE FROM BOTH: the restore by its id can never land now, and nothing of it is here.
+			return c.forgetClaimIntent(ctx, id)
 		case inPool:
 			// LANDED, AND NO MARK OF THIS CLIENT'S SENT YET: marked now, then finished.
 			if err := c.markClaim(ctx, handle, id, intent); err != nil {
@@ -794,6 +806,14 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 		case trashed == intent.Claim:
 			return c.forgetClaimIntent(ctx, id)
 		}
+	case stepUnmarking, stepReturning:
+		if inPool && c.intentKeys.wasMoved(id) {
+			return fmt.Errorf("ceph: the claim %s, moved back by this process, is in the pool again, a person's "+
+				"restore, so it is %w", handle, errClaimForAPerson)
+		}
+	}
+
+	switch intent.Step {
 	case stepUnmarking:
 		switch {
 		case inPool:
@@ -828,7 +848,8 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 			if !marked {
 				return c.moveClaimBack(ctx, handle, id, intent)
 			}
-		case trashed == intent.Claim:
+		case trashed == intent.Claim, trashed == "":
+			// IN THE TRASH, OR DELETED FROM IT BY ITS ID (any purge deletes a returned claim).
 			return c.forgetClaimIntent(ctx, id)
 		}
 	}
@@ -849,6 +870,12 @@ func (c *Client) restoredMeanwhile(ctx context.Context, handle, id string, inten
 
 	if !slices.Contains(names, intent.Claim) {
 		return c.forgetClaimIntent(ctx, id)
+	}
+
+	// UNDER THE NAME IT WAS RESTORED FROM, IT MAY BE A PERSON'S RESTORE.
+	if intent.From == intent.Claim {
+		return fmt.Errorf("ceph: the claim %s, restored from the trash under its own name, may be this client's "+
+			"restore or a person's, so it is %w", handle, errClaimForAPerson)
 	}
 
 	imageID, err := c.claimImageID(ctx, handle)

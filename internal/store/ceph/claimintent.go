@@ -64,6 +64,12 @@ type intentKeys struct {
 	mu   sync.Mutex
 	keys map[string]map[string]bool
 	seq  map[string]uint64
+	// top is the highest sequence read or written for any id, below which no write goes, so a
+	// clock stepped back across a restart still writes above every key a read found.
+	top uint64
+	// moved are the ids whose move back answered success and whose intent could be neither
+	// forgotten nor recorded returned: this process never moves them again.
+	moved map[string]bool
 }
 
 // next is the sequence of the next write for id, after every one known, and remembers its key.
@@ -75,8 +81,8 @@ func (k *intentKeys) next(id string, now time.Time, key func(uint64) string) str
 		k.keys, k.seq = map[string]map[string]bool{}, map[string]uint64{}
 	}
 
-	seq := max(uint64(max(now.UnixNano(), 0)), k.seq[id]+1)
-	k.seq[id] = seq
+	seq := max(uint64(max(now.UnixNano(), 0)), k.seq[id]+1, k.top+1)
+	k.seq[id], k.top = seq, seq
 
 	if k.keys[id] == nil {
 		k.keys[id] = map[string]bool{}
@@ -105,6 +111,27 @@ func (k *intentKeys) saw(id string, keys []string, seq uint64) {
 	}
 
 	k.seq[id] = max(k.seq[id], seq)
+	k.top = max(k.top, seq)
+}
+
+// markMoved records that id's move back answered success with no intent left saying so.
+func (k *intentKeys) markMoved(id string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.moved == nil {
+		k.moved = map[string]bool{}
+	}
+
+	k.moved[id] = true
+}
+
+// wasMoved says whether this process moved id back with no intent left saying so.
+func (k *intentKeys) wasMoved(id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	return k.moved[id]
 }
 
 // known is every key of id this client knows.
@@ -226,6 +253,10 @@ func (c *Client) forgetClaimIntent(ctx context.Context, id string) error {
 
 		c.intentKeys.gone(id, key)
 	}
+
+	c.intentKeys.mu.Lock()
+	delete(c.intentKeys.moved, id)
+	c.intentKeys.mu.Unlock()
 
 	return nil
 }

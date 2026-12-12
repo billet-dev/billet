@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ours is an intent of c's for claimID, claimed from its builder's name.
@@ -155,6 +157,31 @@ func TestAMoveBackThatAnsweredSuccessSpendsItsIntent(t *testing.T) {
 
 		if _, steps := intentWrites(t, f); steps[len(steps)-1] != stepReturned {
 			t.Fatalf("the intents recorded = %v, want the last returned", steps)
+		}
+	})
+
+	t.Run("a person's restore after a move whose forget and returned both failed", func(t *testing.T) {
+		t.Parallel()
+
+		f := newClaimFake()
+		f.trash[claimID] = claimBuilder
+		f.snaps[claimID] = map[string]string{claimGen: "user"}
+		f.intentRemoveFailures = 1
+		f.intentWritesOK, f.intentWriteFailures = 5, 1
+		c := claimClient(t, f, claimOwner)
+		claim := c.trashClaimName(claimID, claimBuilder)
+
+		if _, err := c.settleCarriedGenerations(t.Context(), claimBuilder, claimID); err == nil {
+			t.Fatal("a move whose intent could be neither forgotten nor recorded returned said nothing")
+		}
+
+		delete(f.trash, claimID)
+		f.pool[claim] = claimID
+		f.calls = nil
+
+		if errs := c.finishOwnTrashClaims(t.Context()); !errors.Is(errors.Join(errs...), errClaimForAPerson) ||
+			f.ran("trash", "mv") {
+			t.Fatalf("recovery = %v, calls %v; want the person's restore left for them", errs, f.calls)
 		}
 	})
 
@@ -309,6 +336,8 @@ func TestAnIntentThatLandedLateIsReadBelowTheNewerOne(t *testing.T) {
 
 	f := newClaimFake()
 	c := claimClient(t, f, claimOwner)
+	// A CLOCK BELOW EVERY KEY, as one stepped back across a restart: the writes go above what was read.
+	c.clock = func() time.Time { return time.Unix(0, 1) }
 	claim := c.trashClaimName(claimID, claimBuilder)
 	f.pool[claim] = claimID
 	f.snaps[claimID] = map[string]string{claimGen: "user"}
@@ -407,7 +436,20 @@ func TestAClaimKilledAtEachStepIsFinishedByItsIntent(t *testing.T) {
 				f.trash[claimID] = claim
 				delete(f.snaps, claimID)
 			}},
-		"returning, nowhere": {step: stepReturning, want: person, stage: func(*claimFake, string) {}},
+		"returning, deleted by its id": {step: stepReturning, want: forgotten, stage: func(*claimFake, string) {}},
+		"unmarking, nowhere":           {step: stepUnmarking, want: person, stage: func(*claimFake, string) {}},
+		"restoring, gone from both":    {step: stepRestoring, want: forgotten, stage: func(*claimFake, string) {}},
+		"restoring a returned claim, in the pool": {step: stepRestoring, want: person,
+			from: func(c *Client) string { return c.trashClaimName(claimID, claimBuilder) },
+			stage: func(f *claimFake, claim string) {
+				f.pool[claim] = claimID
+			}},
+		"restoring a returned claim, in the pool since the listing": {step: stepRestoring, want: person,
+			from: func(c *Client) string { return c.trashClaimName(claimID, claimBuilder) },
+			stage: func(f *claimFake, claim string) {
+				f.trash[claimID] = claim
+				f.landsLost = map[string]bool{claimID: true}
+			}},
 		"returned, in the pool again": {step: stepReturned, want: person, stage: func(f *claimFake, claim string) {
 			f.pool[claim] = claimID
 			delete(f.snaps, claimID)
@@ -447,7 +489,7 @@ func TestAClaimKilledAtEachStepIsFinishedByItsIntent(t *testing.T) {
 			}
 		case person:
 			if !errors.Is(errs, errClaimForAPerson) || intentsLeft(f) != 1 || f.ran("trash", "mv") ||
-				f.ran("snap", "rm") || f.ran("trash", "restore") {
+				f.ran("snap", "rm") || marksWritten(f) != 0 {
 				t.Errorf("%s: recovery = %v, %d intents; want it said for a person, its intent kept", name, errs,
 					intentsLeft(f))
 			}
@@ -475,5 +517,40 @@ func TestAnIntentKeyIsItsIDAndItsSequence(t *testing.T) {
 
 	if other := claimClient(t, newClaimFake(), "another-owner"); strings.HasPrefix(key, other.claimIntentsOwn()) {
 		t.Fatal("another client's intents prefix reads this client's key")
+	}
+}
+
+// A WRITE GOES ABOVE EVERY KEY READ, OF ANY ID (#1443): a clock stepped back across a restart still
+// writes above what the first read found.
+func TestAnIntentWriteGoesAboveEveryKeyRead(t *testing.T) {
+	t.Parallel()
+
+	var k intentKeys
+
+	k.saw("other", []string{"x"}, 1_000)
+
+	key := func(seq uint64) string { return strconv.FormatUint(seq, 10) }
+	if got := k.next(claimID, time.Unix(0, 1), key); got != "1001" {
+		t.Fatalf("the next write's sequence = %s, want 1001", got)
+	}
+}
+
+// THE PURGE'S DELETE DOES NOT FORGET A HELD INTENT (#1443): one that does not parse is kept for a
+// person, even once its entry is gone.
+func TestThePurgesDeleteDoesNotForgetAHeldIntent(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFake()
+	c := claimClient(t, f, claimOwner)
+	f.trash[claimID] = c.trashClaimName(claimID, claimBuilder)
+	putIntent(t, f, c, 1, ours(c, stepReturning, ""))
+	f.meta[f.pool[claimIntentsImage]][c.claimIntentKey(claimID, 2)] = "{not json"
+
+	if _, err := c.PurgeTrash(t.Context()); !errors.Is(err, errClaimForAPerson) {
+		t.Fatalf("PurgeTrash = %v, want the intent said for a person", err)
+	}
+
+	if intentsLeft(f) != 2 {
+		t.Fatalf("%d intents left, want the held intent kept whole", intentsLeft(f))
 	}
 }
