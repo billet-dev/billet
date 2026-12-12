@@ -95,7 +95,9 @@ func judgeEgress(rules map[string][]ec2.EgressRule, gateway netip.AddrPort) erro
 	reaches := false
 
 	for _, group := range slices.Sorted(maps.Keys(rules)) {
-		for _, r := range rules[group] {
+		for i := range rules[group] {
+			r := &rules[group][i]
+
 			refuse := func(why string) error {
 				return fmt.Errorf("%w: security group %s lets out %s", ErrConnectorRefused, group, why)
 			}

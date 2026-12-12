@@ -59,6 +59,8 @@ func TestTheNetworkReaderReadsWhatEC2Answered(t *testing.T) {
 		"VpcId=vpc-00000000000000001":    "describe-vpc-attribute-off.xml",
 		"VpcId=vpc-00000000000000002":    "describe-vpc-attribute-on.xml",
 		"GroupId.1=sg-00000000000000002": "describe-security-groups.xml",
+		"GroupId.1=sg-00000000000000003": "describe-security-groups.xml",
+		"VpcId=vpc-00000000000000003":    "describe-vpc-attribute-off.xml",
 		"GroupId.1=sg-00000000000000001": "describe-security-groups-bad.xml",
 	})
 
@@ -78,6 +80,14 @@ func TestTheNetworkReaderReadsWhatEC2Answered(t *testing.T) {
 
 	if dns, err := r.DNSSupport(t.Context(), "vpc-00000000000000002"); err != nil || !dns {
 		t.Errorf("the default VPC: %v %v, want DNS on", dns, err)
+	}
+
+	if _, err := r.DNSSupport(t.Context(), "vpc-00000000000000003"); err == nil {
+		t.Error("an answer naming another VPC was taken as the VPC asked")
+	}
+
+	if _, err := r.Egress(t.Context(), []string{"sg-00000000000000003"}); !errors.Is(err, errShort) {
+		t.Errorf("a group the answer does not name: %v, want it said short", err)
 	}
 
 	sess, err := r.Egress(t.Context(), []string{"sg-00000000000000002"})

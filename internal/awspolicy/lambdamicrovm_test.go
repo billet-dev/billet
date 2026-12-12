@@ -45,7 +45,12 @@ func TestALambdaMicroVMNodesGrantIsItsDeploymentsImages(t *testing.T) {
  "Condition":{"StringEquals":{"aws:ResourceTag/sh.billet.owner":"dep-1"}}},
 {"Sid":"BilletMicroVMPassConnectors","Effect":"Allow","Action":["lambda:PassNetworkConnector"],
  "Resource":["arn:aws:lambda:us-west-2:aws:network-connector:aws-network-connector:HTTP_INGRESS",
-  "arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0"]},
+  "arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0",
+  "arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0:*"]},
+{"Sid":"BilletMicroVMConnectorRead","Effect":"Allow","Action":["lambda:GetNetworkConnector"],
+ "Resource":["arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0"]},
+{"Sid":"BilletMicroVMNetworkRead","Effect":"Allow",
+ "Action":["ec2:DescribeSubnets","ec2:DescribeVpcAttribute","ec2:DescribeSecurityGroups"],"Resource":["*"]},
 {"Sid":"BilletMicroVMDenyInternetEgress","Effect":"Deny","Action":["lambda:PassNetworkConnector"],
  "Resource":["arn:aws:lambda:*:aws:network-connector:aws-network-connector:INTERNET_EGRESS"]},
 {"Sid":"BilletMicroVMDenySuspend","Effect":"Deny","Action":["lambda:SuspendMicrovm","lambda:ResumeMicrovm"],
@@ -142,9 +147,9 @@ func TestALambdaMicroVMNodeWithoutABuildHoldsNoImageWrite(t *testing.T) {
 		}
 	}
 
-	if len(p.Statement) != 6 {
+	if len(p.Statement) != 8 {
 		// THE SIX RUN STATEMENTS.
-		t.Errorf("the grant is %v, want its six run statements alone", sids(p))
+		t.Errorf("the grant is %v, want its eight run and proof statements alone", sids(p))
 	}
 }
 

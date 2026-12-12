@@ -155,7 +155,8 @@ func (r Reader) Egress(ctx context.Context, groups []string) (map[string][]Egres
 
 		got := make([]EgressRule, 0, len(g.Egress))
 
-		for _, e := range g.Egress {
+		for i := range g.Egress {
+			e := &g.Egress[i]
 			rule := EgressRule{Protocol: e.Protocol}
 
 			// A PORT RANGE IS BOTH ENDS OR NEITHER, and each a number: anything else is an

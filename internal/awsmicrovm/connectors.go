@@ -62,9 +62,9 @@ func (c *Client) GetConnector(ctx context.Context, arn string) (Connector, error
 		LatestVersionArn string
 		State            string
 		Configuration    map[string]struct {
-			NetworkProtocol  string
-			SubnetIds        []string
-			SecurityGroupIds []string
+			NetworkProtocol string
+			SubnetIDs       []string `json:"SubnetIds"`
+			GroupIDs        []string `json:"SecurityGroupIds"`
 		}
 	}
 
@@ -78,23 +78,23 @@ func (c *Client) GetConnector(ctx context.Context, arn string) (Connector, error
 	switch {
 	case w.Arn != arn, w.LatestVersion < 1, w.LatestVersionArn != arn+":"+strconv.FormatInt(w.LatestVersion, 10),
 		!slices.Contains(connectorState, w.State), len(w.Configuration) != 1, !ok,
-		len(vpc.SubnetIds) == 0, len(vpc.SecurityGroupIds) == 0:
+		len(vpc.SubnetIDs) == 0, len(vpc.GroupIDs) == 0:
 		return Connector{}, ErrBadAnswer
 	}
 
-	for _, id := range slices.Concat(vpc.SubnetIds, vpc.SecurityGroupIds) {
+	for _, id := range slices.Concat(vpc.SubnetIDs, vpc.GroupIDs) {
 		if !connectorIDRe.MatchString(id) {
 			return Connector{}, ErrBadAnswer
 		}
 	}
 
-	for _, id := range vpc.SubnetIds {
+	for _, id := range vpc.SubnetIDs {
 		if !strings.HasPrefix(id, "subnet-") {
 			return Connector{}, ErrBadAnswer
 		}
 	}
 
-	for _, id := range vpc.SecurityGroupIds {
+	for _, id := range vpc.GroupIDs {
 		if !strings.HasPrefix(id, "sg-") {
 			return Connector{}, ErrBadAnswer
 		}
@@ -102,6 +102,6 @@ func (c *Client) GetConnector(ctx context.Context, arn string) (Connector, error
 
 	return Connector{
 		ARN: w.Arn, Version: w.LatestVersion, VersionARN: w.LatestVersionArn, State: w.State,
-		Protocol: vpc.NetworkProtocol, Subnets: vpc.SubnetIds, Groups: vpc.SecurityGroupIds,
+		Protocol: vpc.NetworkProtocol, Subnets: vpc.SubnetIDs, Groups: vpc.GroupIDs,
 	}, nil
 }

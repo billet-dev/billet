@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-const fixtureConnector = "arn:aws:lambda:us-west-2:111122223333:network-connector:nc-00000000-0000-0000-0000-000000000001"
+const fixtureConnector = "arn:aws:lambda:us-west-2:111122223333:network-connector:nc-00000000-0000-0000-0000-000000000002"
 
 // connectorFixture serves one answer Lambda gave the connector probe (testdata/connectors,
 // 2026-12-12) at status, with the refusal's header it gave when it refused, and records the path.
@@ -91,6 +91,7 @@ func TestAConnectorsAnswerIsHeldToTheConnectorAsked(t *testing.T) {
 		{"another version's ARN", fixtureConnector + `:1"`, fixtureConnector + `:2"`},
 		{"no version", `"LatestVersion": 1`, `"LatestVersion": 0`},
 		{"another configuration", `"VpcEgressConfiguration"`, `"SomethingElse"`},
+		{"a second configuration", `"VpcEgressConfiguration": {`, `"SomethingElse": {}, "VpcEgressConfiguration": {`},
 		{"a subnet id of another shape", `"subnet-00000000000000001"`, `"subnet-$(x)"`},
 		{"a group that is a subnet", `"sg-00000000000000002"`, `"subnet-00000000000000003"`},
 		{"an unknown state", `"State": "ACTIVE"`, `"State": "READY"`},
