@@ -2745,3 +2745,40 @@ func TestASocketsStopIsGivenWhatSystemdGuaranteesOfWhatItStarts(t *testing.T) {
 		}
 	}
 }
+
+// A BARRIER THAT PASSES SAYS HOW LONG EACH OF ITS STEPS TOOK (#1910), every one of guesthold's steps
+// in its order, and one refused at its first step says none.
+func TestABarrierTimesEachOfItsSteps(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused: %s", refusal)
+	}
+
+	var names []string
+	for _, s := range g.b.Steps() {
+		if s.Took < 0 {
+			t.Fatalf("step %s took %s", s.Name, s.Took)
+		}
+
+		names = append(names, s.Name)
+	}
+
+	if !slices.Equal(names, guesthold.StepNames) {
+		t.Fatalf("a passing barrier timed %v, want every step in order %v", names, guesthold.StepNames)
+	}
+
+	// REFUSED AT ITS FIRST STEP, its kernel's reseed never logged: no step is said.
+	g2 := newGuest(t)
+	g2.b.log = func() ([]Record, error) { return []Record{{Seq: 374, Message: "something else"}}, nil }
+
+	if _, refusal := g2.b.Prove(t.Context(), g2.clock, time.Now()); refusal != guesthold.RefusedReseed {
+		t.Fatalf("Prove = %q, want %q", refusal, guesthold.RefusedReseed)
+	}
+
+	if steps := g2.b.Steps(); len(steps) != 0 {
+		t.Fatalf("a barrier refused at its first step timed %v, want none", steps)
+	}
+}

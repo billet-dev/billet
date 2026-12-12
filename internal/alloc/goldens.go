@@ -829,9 +829,81 @@ func (a *Allocator) PublishedGoldens(ctx context.Context) ([]workspace.Golden, e
 // registration, matches (#1781), so no workspace of it can be placed: Other is how many hosts
 // said another, a golden built under a host build none of them has now; none at all is one no
 // host has said a fingerprint for yet, which the controller's next pass asks, unless no host can.
+// Rebuild is the newest rebuild the control plane asked of it for that (#1928), whatever became of
+// it; nil, none was asked.
 type GoldenUnplaceable struct {
-	Golden workspace.Golden
-	Other  int
+	Golden  workspace.Golden
+	Other   int
+	Rebuild *workspace.Golden
+}
+
+// MaxRebuildsRead bounds the goldens read for the rebuilds asked of the unrestorable ones, newest
+// first: a rebuild is always newer than the golden it replaces, and one older than these is long
+// past its bound.
+const MaxRebuildsRead = 1000
+
+// GoldenUnrestorable says whether no host can restore golden any more (#1928), as when every host of
+// its store booted another kernel since its capture. Judged on every host not decommissioned that runs
+// workspaces on its provider and its store and holds it (it is shared through its store, or a copy of
+// it is present there), whether in contact, draining or cordoned, and only on proof: each of them has a
+// fingerprint for it recorded under its current registration, each another than its own, and there is
+// at least one. A host not asked yet keeps it, as does one of its own fingerprint that takes no work now,
+// a golden that records no fingerprint, and a store no such host serves: could-not-tell is never
+// unrestorable. An unshared golden is judged on the hosts its copy is present on alone, since none other
+// restores it now, one still copying it among them.
+func (a *Allocator) GoldenUnrestorable(ctx context.Context, golden workspace.Golden) (bool, error) {
+	if golden.Evidence.Fingerprint == "" {
+		return false, nil
+	}
+
+	var out bool
+
+	err := a.db.View(ctx, func(tx querier) error {
+		q := state.ReadQueries(tx)
+
+		_, other, err := goldenFingerprintHosts(ctx, q, golden)
+		if err != nil {
+			return err
+		}
+
+		copies, err := q.ListGoldenCopies(ctx, golden.ID)
+		if err != nil {
+			return fmt.Errorf("alloc: list golden %s's copies: %w", golden.ID, err)
+		}
+
+		present := map[string]bool{}
+		for _, cp := range copies {
+			present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
+		}
+
+		hosts, err := q.ListGoldenHolderHosts(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: list the hosts that run workspaces: %w", err)
+		}
+
+		var holders int
+
+		for i := range hosts {
+			h := &hosts[i]
+			if config.ProviderKind(h.Provider) != golden.Provider || h.GoldenStore != golden.StoreID ||
+				(!golden.Shared && !present[h.Name]) {
+				continue
+			}
+
+			holders++
+
+			// ONE NOT ASKED, OR ONE OF ITS OWN FINGERPRINT, is none that said another, and keeps it.
+			if !other[h.Name] {
+				return nil
+			}
+		}
+
+		out = holders > 0
+
+		return nil
+	})
+
+	return out, err
 }
 
 // UnplaceableGoldens is every published golden no host's fingerprint matches: what `billet status`
@@ -858,8 +930,29 @@ func (a *Allocator) UnplaceableGoldens(ctx context.Context) ([]GoldenUnplaceable
 
 		return nil
 	})
+	if err != nil || len(out) == 0 {
+		return out, err
+	}
 
-	return out, err
+	// THE REBUILD ASKED OF EACH, newest first, so what is said is what became of the latest: a failed
+	// one among them, which is what is most worth saying.
+	all, err := a.Goldens(ctx, true, MaxRebuildsRead)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range out {
+		for j := range all {
+			if of, ok := workspace.UnrestorableRebuildOf(all[j].RequestedBy); ok && of == out[i].Golden.ID {
+				rebuild := all[j]
+				out[i].Rebuild = &rebuild
+
+				break
+			}
+		}
+	}
+
+	return out, nil
 }
 
 // UnsettledGoldens is every golden the reconciler still has something to do for.

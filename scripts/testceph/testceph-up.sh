@@ -32,6 +32,7 @@ if docker ps -a --format '{{.Names}}' | grep "^$TC_NAME-" >/dev/null; then
 fi
 
 tc_bridge
+bash "$(dirname "$0")/testceph-boot.sh" install
 
 install -d -m 0755 "$TC_ROOT"/etc "$TC_ROOT"/lib "$TC_ROOT"/run "$TC_ROOT"/log
 FSID=$(cat /proc/sys/kernel/random/uuid)

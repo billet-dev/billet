@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
@@ -791,5 +792,82 @@ func TestARestoreSaysHowLongEachPhaseTook(t *testing.T) {
 
 	if said[0]["instance"] != theInstance {
 		t.Fatalf("the line names %v, want %s", said[0]["instance"], theInstance)
+	}
+}
+
+// A RESTORE SAYS ITS GUEST'S BARRIER STEPS ON ITS LINE (#1910), asked while the fork is held and only
+// of a fork whose proof names StepsRevision or later; an older fork is never asked, and says none.
+func TestARestoreSaysItsGuestsBarrierSteps(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		revision int
+		asked    bool
+		// answer is the fork's line; empty, the one above; "-", none at all.
+		answer string
+		want   string
+	}{
+		"a fork that answers it":       {revision: guesthold.StepsRevision, asked: true, want: "reseed=12 judge=1500 finish=3"},
+		"a fork older than the answer": {revision: guesthold.StepsRevision - 1, asked: false, want: "-"},
+		// A FORK THAT ANSWERS NOTHING READABLE IS STILL RELEASED, and says none.
+		"a fork that hangs up":    {revision: guesthold.StepsRevision, asked: true, answer: "-", want: "-"},
+		"a fork that answers ill": {revision: guesthold.StepsRevision, asked: true, answer: guesthold.Steps + " judge=ten", want: "-"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf lockedBuffer
+
+			h := newHarness(t)
+			h.p.log = slog.New(slog.NewJSONHandler(&buf, nil))
+			publish(t, h, "gold-1", 0o444)
+
+			h.hold.mu.Lock()
+			h.hold.revision = c.revision
+			h.hold.steps = guesthold.Steps + " reseed=12 judge=1500 finish=3"
+
+			switch c.answer {
+			case "":
+			case "-":
+				h.hold.steps = ""
+			default:
+				h.hold.steps = c.answer
+			}
+			h.hold.mu.Unlock()
+
+			if _, _, err := h.restoreWith(t, "gold-1"); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+
+			if asked := slices.Contains(h.hold.events(), "steps "+theInstance); asked != c.asked {
+				t.Fatalf("the fork was asked its steps: %t, want %t", asked, c.asked)
+			}
+
+			var said string
+
+			for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+				var rec map[string]any
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("a log line that is not JSON: %q", line)
+				}
+
+				if rec["msg"] == "restored a fork" {
+					v, ok := rec["guest_steps"].(string)
+					if !ok {
+						t.Fatalf("the line says guest_steps %v, want a string", rec["guest_steps"])
+					}
+
+					said = v
+				}
+			}
+
+			if said != c.want {
+				t.Fatalf("the line says guest_steps %q, want %q", said, c.want)
+			}
+
+			if !slices.Contains(h.hold.events(), "released "+theInstance) {
+				t.Fatalf("the fork was not released: %v", h.hold.events())
+			}
+		})
 	}
 }
