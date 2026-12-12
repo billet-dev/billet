@@ -241,6 +241,8 @@ func attach(ctx context.Context, g *gatewayAuthority, lease string) (sshattach.A
 	if err != nil {
 		return admission, err
 	}
+	// THE CLIENT PROVES ITS FIRST LISTED KEY.
+	admission.Key = provedKey(admission)
 
 	return admission, g.Authorize(ctx, lease, admission)
 }
@@ -960,6 +962,7 @@ func TestWhoseALoginIsIsAskedWithinTheReserve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	admission.Key = provedKey(admission)
 	c.records.mu.Lock()
 	c.records.remaining = 100
 	c.records.mu.Unlock()
@@ -973,8 +976,8 @@ func TestWhoseALoginIsIsAskedWithinTheReserve(t *testing.T) {
 	}
 }
 
-// A KEY LIST READ AGAIN IS ASKED ABOUT AGAIN (#519): the answer whose a login is vouches for the list
-// of keys it was asked with, and a different list asks again.
+// ANOTHER KEY PROVED IS ASKED ABOUT AGAIN (#519): the answer whose a login is vouches for the key the
+// client proved, and another key asks again.
 func TestAKeyListReadAgainIsAskedAboutAgain(t *testing.T) {
 	t.Parallel()
 
@@ -984,14 +987,45 @@ func TestAKeyListReadAgainIsAskedAboutAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	admission.Key = provedKey(admission)
 	if err := g.Authorize(t.Context(), c.lease, admission); err != nil {
 		t.Fatal(err)
 	}
-	admission.Keys = append([]string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherKeyOfANewHolder"}, admission.Keys...)
+	// ANOTHER KEY PROVED, OF WHOEVER HOLDS THE LOGIN SINCE.
+	admission.Key = "AAAAC3NzaC1lZDI1NTE5AAAAIOtherKeyOfANewHolder"
 	c.records.mu.Lock()
 	c.records.owners = map[string]int64{"mona": 99}
 	c.records.mu.Unlock()
 	if err := g.Authorize(t.Context(), c.lease, admission); !errors.Is(err, sshattach.ErrRefused) {
 		t.Errorf("a new key list of a login now another account's = %v; want a refusal", err)
+	}
+}
+
+// provedKey is the key a client proving admission's first listed key presents, as the handshake carries
+// it.
+func provedKey(admission sshattach.Admission) string {
+	if len(admission.Keys) == 0 {
+		return ""
+	}
+	fields := strings.Fields(admission.Keys[0])
+	if len(fields) < 2 {
+		return admission.Keys[0]
+	}
+
+	return fields[1]
+}
+
+// A KEY NEVER PROVED AUTHORISES NOTHING (#519): an admission carrying no proved key is refused.
+func TestAKeyNeverProvedAuthorisesNothing(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := c.authority()
+	admission, err := g.Admit(t.Context(), c.lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Authorize(t.Context(), c.lease, admission); !errors.Is(err, sshattach.ErrRefused) {
+		t.Errorf("an admission with no proved key = %v; want a refusal", err)
 	}
 }

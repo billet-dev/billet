@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -1251,6 +1252,10 @@ func TestAuthorizeIsAskedOnlyOfAProvedKey(t *testing.T) {
 
 	if got := g.authority.authorizations(); len(got) != 1 || got[0].Login != "mona" || got[0].UserID != 9 {
 		t.Fatalf("Authorize was asked %+v for the proved key, want once for mona", got)
+	}
+	// AUTHORIZE IS HANDED THE KEY THAT WAS PROVED, the one the decision is bound to.
+	if got := g.authority.authorizations(); got[0].Key != base64.StdEncoding.EncodeToString(signer.PublicKey().Marshal()) {
+		t.Fatalf("Authorize was handed key %q, want the proved key's", got[0].Key)
 	}
 
 	g.authority.setAuthorize(fmt.Errorf("%w: mona has read access, not write", ErrRefused))

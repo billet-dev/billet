@@ -150,9 +150,9 @@ func (g *issuerGrants) observe(route, key string, id, ownerID int64) {
 }
 
 // observeRepository records GitHub's answer for repository, owner's, and, in the same critical section
-// so nothing reads one without the other, drops every answer of every route its owner id contradicts:
-// the owner name answered as another account, and each of its repositories answered under another
-// owner id. A repository answered under another owner id says the name is another account's now.
+// so nothing reads one without the other, drops every answer of every route it contradicts: GitHub
+// gives each name one id and each id one name now, so an answer binding the repository's name, its
+// id, its owner's name or its owner's id otherwise is not GitHub's now.
 func (g *issuerGrants) observeRepository(route, repository, owner string, id, ownerID int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -162,13 +162,17 @@ func (g *issuerGrants) observeRepository(route, repository, owner string, id, ow
 	}
 	g.observed[route][repositoryKey(repository)] = observation{id: id, ownerID: ownerID, at: g.now()}
 
-	under := repositoryKey(owner + "/")
+	name, ownerName, under := repositoryKey(repository), ownerKey(owner), repositoryKey(owner+"/")
 	for _, obs := range g.observed {
 		for key, o := range obs {
+			isOwner := strings.HasPrefix(key, "o:")
 			switch {
-			case key == ownerKey(owner) && o.id != ownerID:
-				delete(obs, key)
-			case strings.HasPrefix(key, under) && o.ownerID != ownerID:
+			case key == name && o.id != id, // the repository's name, another repository's now
+				!isOwner && key != name && o.id == id,                              // the repository's id under another name
+				key == ownerName && o.id != ownerID,                                // the owner's name, another account's now
+				isOwner && key != ownerName && o.id == ownerID,                     // the owner's id under another login
+				strings.HasPrefix(key, under) && o.ownerID != ownerID,              // its owner's name under another id
+				!isOwner && !strings.HasPrefix(key, under) && o.ownerID == ownerID: // its owner's id, another name
 				delete(obs, key)
 			}
 		}

@@ -346,3 +346,58 @@ func TestAContradictedOwnersEveryBindingGoesOnEveryRoute(t *testing.T) {
 		t.Errorf("another issuer kept acme/web under owner 10: %v", s.RepositoryIDs())
 	}
 }
+
+// A REPOSITORY'S ANSWER DROPS EVERY BINDING IT CONTRADICTS, BY NAME OR BY ID (#519): acme/api answering
+// as repository 777 drops another route's acme/api as 501; and new-org/api answering under owner 10
+// drops an old-org owner whole as 10, since GitHub gives each id one name now.
+func TestARepositorysAnswerDropsEveryBindingItContradicts(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{owners: map[string]int64{"old-org": 10}, repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 20}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme},
+		{Config: config.GitHubTarget{Name: "old", Org: "old-org"}, Provisioner: acme},
+		{Config: config.GitHubTarget{Name: "new", Org: "new-org"}, Provisioner: acme}}, slog.New(slog.DiscardHandler))
+	api := webauth.NewScope(nil, []string{"acme/api"})
+	old := webauth.NewScope([]string{"old-org"}, nil)
+	g.resolve(t.Context(), "partner", api)
+	g.resolve(t.Context(), "legacy", old)
+
+	acme.repos["acme/api"] = billetgithub.VisibleRepository{FullName: "acme/api", ID: 777, OwnerID: 20}
+	acme.repos["new-org/api"] = billetgithub.VisibleRepository{FullName: "new-org/api", ID: 900, OwnerID: 10}
+	g.resolve(t.Context(), "corp", webauth.NewScope(nil, []string{"acme/api", "new-org/api"}))
+
+	if s, _ := g.Of("partner", api); s.SeesIDs(501, 20) {
+		t.Error("another route kept acme/api as repository 501 after GitHub answered it as 777")
+	}
+	if s, _ := g.Of("legacy", old); s.SeesIDs(999, 10) {
+		t.Error("an old-org owner whole as account 10 was kept after new-org answered as account 10")
+	}
+}
+
+// A RENAMED REPOSITORY'S OLD NAME IS BELIEVED NO LONGER (#519): acme/old held as repository 501 on one
+// route goes once acme/new answers as 501, and old-org/web held under owner 10 goes once new-org/api
+// answers under owner 10, since GitHub gives each id one name now.
+func TestARenamedRepositorysOldNameIsBelievedNoLonger(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/old":    {FullName: "acme/old", ID: 501, OwnerID: 20},
+		"old-org/web": {FullName: "old-org/web", ID: 600, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme},
+		{Config: config.GitHubTarget{Name: "old", Org: "old-org"}, Provisioner: acme},
+		{Config: config.GitHubTarget{Name: "new", Org: "new-org"}, Provisioner: acme}}, slog.New(slog.DiscardHandler))
+	legacy := webauth.NewScope(nil, []string{"acme/old", "old-org/web"})
+	g.resolve(t.Context(), "legacy", legacy)
+
+	acme.repos["acme/new"] = billetgithub.VisibleRepository{FullName: "acme/new", ID: 501, OwnerID: 20}
+	g.resolve(t.Context(), "corp", webauth.NewScope(nil, []string{"acme/new"}))
+	if s, _ := g.Of("legacy", legacy); s.SeesIDs(501, 20) {
+		t.Error("acme/old was kept as repository 501 after acme/new answered as 501")
+	}
+	acme.repos["new-org/api"] = billetgithub.VisibleRepository{FullName: "new-org/api", ID: 900, OwnerID: 10}
+	g.resolve(t.Context(), "corp", webauth.NewScope(nil, []string{"new-org/api"}))
+	if s, _ := g.Of("legacy", legacy); s.SeesIDs(600, 10) {
+		t.Error("old-org/web was kept under owner 10 after new-org answered as owner 10")
+	}
+}
