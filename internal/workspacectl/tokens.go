@@ -940,6 +940,12 @@ func (c *Controller) forgetTokens(open map[string]bool) {
 		}
 	}
 
+	for id := range c.heldRefused {
+		if !open[id] {
+			delete(c.heldRefused, id)
+		}
+	}
+
 	for id, st := range c.tokens {
 		if open[id] {
 			continue

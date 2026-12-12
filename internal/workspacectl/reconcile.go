@@ -1008,7 +1008,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	}
 
 	if refused != nil {
-		return c.endStart(ctx, cmp, fmt.Errorf("workspace %s cannot be started: %w", ws.ID, refused))
+		return c.refuseStart(ctx, ws, cmp, fmt.Errorf("workspace %s cannot be started: %w", ws.ID, refused))
 	}
 
 	// A FULL WORKSPACE'S LIST IS EVERY PUBLIC DESTINATION, AND THE HOST'S NETWORKS AND THE
@@ -1234,7 +1234,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 
 		return nil
 	case err != nil:
-		return c.endStart(ctx, cmp, err)
+		return c.refuseStart(ctx, ws, cmp, err)
 	}
 
 	if !ready {
@@ -1327,6 +1327,10 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	if setup {
 		minWire = max(minWire, nodeapi.VersionWorkspaceSetup)
 	}
+
+	// A START SENT AGAIN LEAVES ITS HOLD (#1428): its refusal passed, and it is said again if it is
+	// held again.
+	delete(c.heldRefused, cmp.ID)
 
 	res, started, err := c.StartAt(ctx, cmp, kind, body, minWire)
 
@@ -1521,17 +1525,50 @@ func (c *Controller) dispatchedStartAnswerLost(ctx context.Context, ws workspace
 		return c.endStart(ctx, cmp, why)
 	}
 
+	return c.settleSentStart(ctx, ws, cmp, why, c.heldDispatched,
+		"a resumed conversation's start is running though its owner was refused since; it is held, its "+
+			"secrets' removal owed and no token given, and sent again once GitHub proves its owner; remove the "+
+			"workspace to end it")
+}
+
+// refuseStart ends a start a refusal says must not go ahead, as endStart does, unless its launch
+// was sent and its answer lost (#1428): its guest may have run since and may hold its owner's
+// work, which the refusal says nothing of, so it is settled by what its host says
+// (settleSentStart), a VMM executing held, never stopped on the refusal alone, until the refusal
+// passes and the start is sent again, or its owner or an operator removes the workspace.
+func (c *Controller) refuseStart(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute, why error) error {
+	if cmp.Phase == workspace.PhaseLaunching {
+		if _, ok := c.wire.WorkspaceTargetOf(cmp.Node); !ok {
+			return nil
+		}
+
+		return c.settleSentStart(ctx, ws, cmp, why, c.heldRefused,
+			"a start already sent, its answer lost, is running though it may not go ahead now; it is held, "+
+				"never stopped on the refusal alone, and sent again once the refusal passes; remove the "+
+				"workspace to end it")
+	}
+
+	return c.endStart(ctx, cmp, why)
+}
+
+// settleSentStart settles a start whose launch was sent and its answer lost, that must not be
+// sent again now, by what its host says: a VMM executing is held, launching, and one found
+// stopped, or none, is ended as endStart ends it. Its host is asked at most once each findEvery
+// a compute, as holds records, and a hold is said once, saying.
+func (c *Controller) settleSentStart(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute, why error,
+	holds map[string]heldStart, saying string,
+) error {
 	// ASKED AT MOST ONCE EACH findEvery while it is held: a VMM that dies while held is
 	// noticed at that pace, and a held one costs its node no question at every pass.
 	now := c.now()
 
-	held := c.heldDispatched[cmp.ID]
+	held := holds[cmp.ID]
 	if !held.asked.IsZero() && now.Sub(held.asked) < c.findEvery {
 		return nil
 	}
 
 	held.asked = now
-	c.heldDispatched[cmp.ID] = held
+	holds[cmp.ID] = held
 
 	// ONLY A PROCESS AT THE RECEIVER'S WIRE IS ASKED, read again when it takes the question:
 	// one older is never asked what a refused start became, since another machine under its
@@ -1553,15 +1590,13 @@ func (c *Controller) dispatchedStartAnswerLost(ctx context.Context, ws workspace
 		return c.endStart(ctx, cmp, why)
 	}
 
-	// HELD, SAID ONCE: nothing ends it on a timer; GitHub proving its owner sends its start
+	// HELD, SAID ONCE: nothing ends it on a timer; what refused it passing sends its start
 	// again, and a removal its owner or an operator asks ends it.
 	if !held.said {
 		held.said = true
-		c.heldDispatched[cmp.ID] = held
+		holds[cmp.ID] = held
 
-		c.log.Warn("a resumed conversation's start is running though its owner was refused since; it is held, its "+
-			"secrets' removal owed and no token given, and sent again once GitHub proves its owner; remove the "+
-			"workspace to end it", "workspace", ws.ID, "compute", cmp.ID)
+		c.log.Warn(saying, "workspace", ws.ID, "compute", cmp.ID, "reason", why)
 	}
 
 	return nil
