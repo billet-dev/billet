@@ -117,6 +117,10 @@ func baseRoutes() []Route {
 			Summary: "The energy of the jobs the caller may see that started in a window, each source apart: " +
 				"the whole window, bucket by bucket, and by tier, workflow, repository and host", Response: JobEnergy{},
 			Parameters: statsParameters[:3], Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/caches", OperationID: "getJobCaches",
+			Summary: "What each cache did for the jobs the caller may see that started in a window, and each " +
+				"repository's warm and cold restores", Response: JobCaches{},
+			Parameters: statsParameters[:3], Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/counts", OperationID: "getJobCounts",
 			Summary: "How many of the jobs the caller may see were assigned in a window, by state and " +
 				"GitHub's result", Response: JobCounts{},
@@ -532,6 +536,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/jobs/counts", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCounts(w, r, grant) }))
 	handle("GET /api/v1/jobs/trends", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobTrends(w, r, grant) }))
 	handle("GET /api/v1/jobs/energy", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobEnergy(w, r, grant) }))
+	handle("GET /api/v1/jobs/caches", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCaches(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}/usage", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobUsage(w, r, grant, r.PathValue("lease"))
 	}))

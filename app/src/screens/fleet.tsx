@@ -17,6 +17,15 @@ type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>)
 export type Fleet = components["schemas"]["api.Fleet"];
 export type Host = components["schemas"]["api.FleetHost"];
 export type Tier = components["schemas"]["api.FleetTier"];
+export type Store = components["schemas"]["api.FleetStore"];
+
+// storeWords is a host's cache store in a person's words: in a breaker's terms, closed is in use
+// and open is not answering.
+export const storeWords: Record<string, { words: string; tone: string }> = {
+  closed: { words: "in use", tone: colors.ok },
+  probation: { words: "trying again", tone: colors.warn },
+  open: { words: "not answering; jobs start cold", tone: colors.bad },
+};
 
 // stateWords is a host's state in a person's words, and the tone it is marked in.
 const stateWords: Record<string, { words: string; tone: string }> = {
@@ -171,6 +180,28 @@ export function FleetView({ fleet, now }: { fleet: Fleet; now: Date }) {
           {hosts.map((h) => (
             <HostCard key={h.name} host={h} />
           ))}
+        </View>
+      )}
+
+      <Text style={styles.section}>Cache stores</Text>
+      {(fleet.stores ?? []).length === 0 ? (
+        <Text style={styles.muted}>No host has reported a cache store.</Text>
+      ) : (
+        <View style={styles.table} role="table">
+          {(fleet.stores ?? []).map((s) => {
+            const state = storeWords[s.state] ?? { words: s.state, tone: colors.muted };
+
+            return (
+              <View key={s.node} style={styles.tableRow} role="row">
+                <Text style={styles.tierName} role="rowheader">
+                  {s.node}
+                </Text>
+                <Text style={[styles.tierWaiting, { color: state.tone }]} role="cell">
+                  {`${s.store}: ${state.words}${s.failures > 0 ? ` · ${grouped(s.failures)} failed in a row` : ""}${s.reason ? ` (${s.reason})` : ""}${s.since ? ` · since ${agoWords(s.since, now)} ago` : ""}${s.live ? "" : " · its last word; the host is not in contact"}`}
+                </Text>
+              </View>
+            );
+          })}
         </View>
       )}
 

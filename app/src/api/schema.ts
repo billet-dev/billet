@@ -300,6 +300,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/caches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What each cache did for the jobs the caller may see that started in a window, and each repository's warm and cold restores */
+        get: operations["getJobCaches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/counts": {
         parameters: {
             query?: never;
@@ -1082,6 +1099,17 @@ export interface components {
             /** @description State is starting, running, releasing, released or failed. */
             state: string;
         };
+        /** @description CacheOutcomes is what one cache did for the jobs seen. Observed is how many jobs it said anything of; a job it said nothing of is not among them, never counted as a miss. Warm and Cold are those it found warm or cold (none for the Actions cache, which serves calls rather than restores a store). */
+        "api.CacheOutcomes": {
+            cache: string;
+            /** Format: int64 */
+            cold: number;
+            /** Format: int64 */
+            observed: number;
+            outcomes: components["schemas"]["api.OutcomeCount"][] | null;
+            /** Format: int64 */
+            warm: number;
+        };
         /** @description CacheSummary is what each cache did for the job, as the node observed it; an empty token was not observed. */
         "api.CacheSummary": {
             actions: string;
@@ -1225,6 +1253,7 @@ export interface components {
             max_vcpu: number;
             /** @description ReadAt is when the ledger was read, RFC 3339. */
             read_at: string;
+            stores: components["schemas"]["api.FleetStore"][] | null;
             tiers: components["schemas"]["api.FleetTier"][] | null;
         };
         /** @description FleetHost is one host the fleet still expects to answer (#519 phase 5): what it contributes and what is charged to it now, as the ledger holds them, never a reading of its load. */
@@ -1252,6 +1281,23 @@ export interface components {
             /** Format: int64 */
             vcpu: number;
         };
+        /** @description FleetStore is one host's word about the cache store it serves its jobs from, as it last reported it, in a breaker's words: closed (jobs use the store's caches), open (the store stopped answering, so new jobs start cold) or probation (it answered a probe and jobs ask it again). A host that never reported one is not listed. */
+        "api.FleetStore": {
+            /**
+             * Format: int64
+             * @description Failures is how many calls failed in a row, and Reason the node's word for what opened the breaker, empty while it is closed.
+             */
+            failures: number;
+            /** @description Live is whether the host is in contact; an offline host's word is its last. */
+            live: boolean;
+            node: string;
+            reason: string;
+            reported_at: string;
+            /** @description Since is when it entered that state, and ReportedAt when the report arrived, RFC 3339. */
+            since: string;
+            state: string;
+            store: string;
+        };
         /** @description FleetTier is one tier's queue as its listener last published it: work GitHub assigned that could not be bought room for. */
         "api.FleetTier": {
             /** @description HostShortage says what it waits for is a host, not a limit an operator set. */
@@ -1268,6 +1314,22 @@ export interface components {
              */
             waiting: number;
             waiting_since: string;
+        };
+        /** @description JobCaches is what the caches did for the jobs the caller may see that started in a window. */
+        "api.JobCaches": {
+            caches: components["schemas"]["api.CacheOutcomes"][] | null;
+            /**
+             * Format: int64
+             * @description Jobs is how many jobs were seen.
+             */
+            jobs: number;
+            /** @description Partial says the window held more jobs than one read takes, so its oldest are left out. */
+            partial: boolean;
+            repositories: components["schemas"]["api.RepositoryCaches"][] | null;
+            since: string;
+            until: string;
+            /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC. */
+            window: string;
         };
         /** @description JobCounts is how many of the jobs the caller may see were assigned in a window, by their state and GitHub's result. A job is counted once, in the state the list says it is in; nothing of a job the caller may not see is counted. */
         "api.JobCounts": {
@@ -1541,6 +1603,12 @@ export interface components {
             /** @description ViewerURL is the page an end user is shown the view in (#1026, ADR-050): framed by one of the application's embed origins through billet's SDK, or opened in a mobile app's WebView, and handed the token afterwards, never in its URL. */
             viewer_url?: string;
         };
+        /** @description OutcomeCount is how many jobs one cache did one thing for, in the node's words (warm, cold, unavailable, bypassed, disabled, unused; for the Actions cache served, spliced, off). */
+        "api.OutcomeCount": {
+            /** Format: int64 */
+            jobs: number;
+            outcome: string;
+        };
         /** @description Percentiles is one distribution, nearest rank, each with the job that holds it, so a figure leads to a job: Count is how many jobs it is over, and each percentile is null for none. */
         "api.Percentiles": {
             /** Format: int64 */
@@ -1551,6 +1619,21 @@ export interface components {
             p90_ms: number | null;
             p99_lease: string;
             p99_ms: number | null;
+        };
+        /** @description RepositoryCache is what one cache found for one repository's jobs: warm or cold. */
+        "api.RepositoryCache": {
+            cache: string;
+            /** Format: int64 */
+            cold: number;
+            /** Format: int64 */
+            warm: number;
+        };
+        /** @description RepositoryCaches is one repository's jobs and what each cache that found its store warm or cold did for them, a cache that did neither left out. */
+        "api.RepositoryCaches": {
+            caches: components["schemas"]["api.RepositoryCache"][] | null;
+            /** Format: int64 */
+            jobs: number;
+            repository: string;
         };
         /** @description RevokedLiveViewResponse is a token revoked: its record, and when it was revoked, its first revocation's on a repeat. */
         "api.RevokedLiveViewResponse": {
@@ -4789,6 +4872,77 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobCaches: {
+        parameters: {
+            query?: {
+                /** @description the jobs that started in the last 24h, 7d or 30d; default 7d */
+                window?: string;
+                /** @description only this repository, owner/name, compared without case */
+                repository?: string;
+                /** @description only this tier */
+                tier?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What each cache did for the jobs the caller may see that started in a window, and each repository's warm and cold restores */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobCaches"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

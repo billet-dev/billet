@@ -13,10 +13,16 @@ import (
 
 // fakeFleetLedger answers the hosts and the tiers' reports it holds, or its errors.
 type fakeFleetLedger struct {
-	hosts    []alloc.FleetHost
-	tiers    []alloc.TierQueue
-	hostsErr error
-	tiersErr error
+	hosts     []alloc.FleetHost
+	tiers     []alloc.TierQueue
+	stores    []alloc.NodeCacheStore
+	hostsErr  error
+	tiersErr  error
+	storesErr error
+}
+
+func (f *fakeFleetLedger) NodeCacheStores(context.Context) ([]alloc.NodeCacheStore, error) {
+	return f.stores, f.storesErr
 }
 
 func (f *fakeFleetLedger) FleetHosts(context.Context) ([]alloc.FleetHost, error) {
@@ -47,6 +53,9 @@ func TestTheEdgesFleetSaysEachHostsStateAndEachTiersQueue(t *testing.T) {
 			{Tier: "small", ObservedAt: "2026-12-11T20:59:58Z", Listener: alloc.ListenerCapacity{Waiting: 2,
 				WaitingSince: "2026-12-11T20:57:00Z", HostShortage: true, Refusal: "no host has room"}},
 		},
+		stores: []alloc.NodeCacheStore{{Node: "a", Live: true, ReceivedAt: at.Add(-time.Minute),
+			CacheStoreReport: alloc.CacheStoreReport{Store: "ceph", State: alloc.CacheStoreClosed,
+				Since: at.Add(-time.Hour), Failures: 3}}},
 	}
 	f := &edgeFleet{jobs: ledger, server: &config.ServerConfig{MaxVCPU: 180, MaxMemory: 512 * config.GiB},
 		now: func() time.Time { return at }}
@@ -83,8 +92,17 @@ func TestTheEdgesFleetSaysEachHostsStateAndEachTiersQueue(t *testing.T) {
 		t.Errorf("small = %+v", small)
 	}
 
+	if len(got.Stores) != 1 {
+		t.Fatalf("stores = %+v, want a's", got.Stores)
+	}
+	if s := got.Stores[0]; s.Node != "a" || s.Store != "ceph" || s.State != "closed" || s.Failures != 3 || !s.Live ||
+		s.Since != "2026-12-11T20:00:00Z" || s.ReportedAt != "2026-12-11T20:59:00Z" {
+		t.Errorf("store = %+v", s)
+	}
+
 	for name, l := range map[string]*fakeFleetLedger{
 		"hosts": {hostsErr: errors.New("locked")}, "tiers": {tiersErr: errors.New("locked")},
+		"stores": {storesErr: errors.New("locked")},
 	} {
 		f := &edgeFleet{jobs: l, server: &config.ServerConfig{}, now: time.Now}
 		if _, err := f.Fleet(t.Context()); err == nil {
