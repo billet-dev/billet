@@ -32,3 +32,31 @@ func TestAnOperatorIsShownWhyAWorkspaceHasNoToken(t *testing.T) {
 		t.Errorf("a workspace with its token printed %q", out.String())
 	}
 }
+
+// AN OPERATOR IS SHOWN A WORKSPACE ITS NODE CLOSED, AND WHY (#1484), only while it runs on the VMM
+// its node said so of: one on another VMM shows nothing of it.
+func TestShowSaysAWorkspaceItsNodeClosed(t *testing.T) {
+	t.Parallel()
+
+	ws := workspace.Workspace{ID: "w1", State: workspace.StateRunning, CurrentCompute: "c1",
+		EgressClosed: string(workspace.EgressRecordUnread), EgressClosedSince: "2026-12-12T09:00:00Z",
+		EgressClosedCompute: "c1"}
+
+	var out bytes.Buffer
+
+	printWorkspace(&out, ws, nil, nil)
+
+	if !strings.Contains(out.String(), "egress:      since 2026-12-12T09:00:00Z, closed by its node: its node could "+
+		"not read what its network rules should be") {
+		t.Errorf("a workspace its node closed is shown as %q", out.String())
+	}
+
+	ws.CurrentCompute = "c2"
+	out.Reset()
+
+	printWorkspace(&out, ws, nil, nil)
+
+	if strings.Contains(out.String(), "egress:") {
+		t.Errorf("a workspace on another VMM is shown closed: %q", out.String())
+	}
+}

@@ -183,6 +183,10 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 			waiting)
 	}
 
+	if closed, since := ws.ClosedEgress(); closed != "" {
+		fmt.Fprintf(out, "  egress:      since %s, %s\n", since, closed)
+	}
+
 	if ws.RecoveredAt != "" {
 		fmt.Fprintf(out, "  recovered:   at %s, onto its old checkout; its memory, its system disk and its "+
 			"suspensions were given up; a base golden's setup is not run over a checkout it kept\n",
