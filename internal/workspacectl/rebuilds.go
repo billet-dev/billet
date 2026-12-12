@@ -60,6 +60,11 @@ type Rebuilds struct {
 	// a size's turn carried across its rebuild's new golden; the records are pruned to the sizes
 	// watched now.
 	turnAt map[int64]map[string]time.Time
+	// cadenceAt is, for each repository, when each size's cadence was last owed, by its shape, in
+	// this process (#519): a cadence counts from it too, whatever became of the rebuild (a failure,
+	// or a dropped size's rebuild built as another), so sizes whose rebuilds keep failing never take
+	// turns ahead of a size that has had none.
+	cadenceAt map[int64]map[string]time.Time
 	// waitUntil is when a repository's owed rebuild is asked again, in this process, after
 	// GitHub could not tell or no room was found: an ask costs GitHub's reads, so one that
 	// waits waits a poll, never every tick.
@@ -102,8 +107,9 @@ func NewRebuilds(a *alloc.Allocator, cfg *config.WorkspacesConfig, access Rebuil
 
 	r := &Rebuilds{alloc: a, cfg: cfg, access: access, log: log, now: time.Now, every: rebuildTick,
 		polled: map[int64]time.Time{}, tags: map[int64]map[string]headTag{}, waitUntil: map[int64]time.Time{},
-		turnAt:  map[int64]map[string]time.Time{},
-		capSaid: map[int64]time.Time{}, requestWaits: map[string]time.Time{},
+		turnAt:    map[int64]map[string]time.Time{},
+		cadenceAt: map[int64]map[string]time.Time{},
+		capSaid:   map[int64]time.Time{}, requestWaits: map[string]time.Time{},
 		unrestorableWaits: map[string]time.Time{}}
 	for _, opt := range opts {
 		opt(r)
@@ -504,6 +510,21 @@ func (r *Rebuilds) pruneTurns(repositories map[int64][]watched) {
 		}
 	}
 
+	for id, owed := range r.cadenceAt {
+		candidates, ok := repositories[id]
+		if !ok {
+			delete(r.cadenceAt, id)
+
+			continue
+		}
+
+		for shape := range owed {
+			if !slices.ContainsFunc(candidates, func(w watched) bool { return shapeKey(w.newest) == shape }) {
+				delete(owed, shape)
+			}
+		}
+	}
+
 	for id, tags := range r.tags {
 		candidates, ok := repositories[id]
 		if !ok {
@@ -565,6 +586,10 @@ func (r *Rebuilds) cadence(ctx context.Context, w watched, row workspace.GoldenR
 		return fmt.Errorf("workspacectl: repository %s's cadence is counted from %q: %w", w.newest.Scope, since, err)
 	}
 
+	if owed, ok := r.cadenceAt[w.newest.RepositoryID][shapeKey(w.newest)]; ok && owed.After(at) {
+		at = owed
+	}
+
 	if now.Before(at.Add(w.rebuild.Every)) {
 		return nil
 	}
@@ -572,6 +597,11 @@ func (r *Rebuilds) cadence(ctx context.Context, w watched, row workspace.GoldenR
 	queued, err := r.alloc.QueueGoldenRebuild(ctx, w.newest.RepositoryID, w.newest.Scope, row.Head,
 		workspace.RebuildCadence, w.newest.ID)
 	if err == nil && queued {
+		if r.cadenceAt[w.newest.RepositoryID] == nil {
+			r.cadenceAt[w.newest.RepositoryID] = map[string]time.Time{}
+		}
+
+		r.cadenceAt[w.newest.RepositoryID][shapeKey(w.newest)] = now
 		r.log.Info("a golden is owed its cadence's rebuild", "repository", w.newest.Scope, "head", row.Head,
 			"every", w.rebuild.Every, "golden", w.newest.ID)
 	}

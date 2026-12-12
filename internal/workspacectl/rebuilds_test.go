@@ -625,6 +625,62 @@ func TestOneSizesRebuildPutsNoOthersCadenceOff(t *testing.T) {
 	}
 }
 
+// SIZES WHOSE CADENCE'S REBUILDS FAIL NEVER TAKE TURNS AHEAD OF ONE THAT HAS HAD NONE (#519): of three
+// sizes due, each is owed its cadence once before any is owed it again, whatever became of the others'.
+func TestFailingCadencesStarveNoSize(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.cfg.MaxVCPU, h.cfg.MaxMemory = 8, 16*config.GiB
+
+	sized := optedIn + "sizes:\n  - {name: small, vcpu: 1, memory: 2GiB}\n  - {name: medium, vcpu: 2, memory: 4GiB}\n" +
+		"  - {name: large, vcpu: 4, memory: 8GiB}\n"
+	h.declaresAt(sized, rebuildHead)
+
+	for _, shape := range []struct {
+		vcpu   int
+		memory config.ByteSize
+	}{{1, 2 * config.GiB}, {2, 4 * config.GiB}, {4, 8 * config.GiB}} {
+		h.advance(time.Minute)
+
+		g, err := h.req.BuildGolden(ctx, alloc.GoldenBuildRequest{Scope: netRepository, Image: h.image,
+			VCPU: shape.vcpu, Memory: shape.memory, RequestedBy: "test"}, DeclarationRead{})
+		if err != nil {
+			t.Fatalf("BuildGolden of %d vCPU: %v", shape.vcpu, err)
+		}
+
+		h.carried(t, g.ID, true)
+	}
+
+	h.changes.answers(rebuildHead, false)
+	h.pass(t)
+	h.advance(25 * time.Hour)
+
+	// EVERY CADENCE'S REBUILD FAILS: each size is owed it once in three.
+	owed := map[int]bool{}
+
+	for round := range 3 {
+		h.pass(t)
+
+		row := h.row(t)
+		g, err := h.a.Golden(ctx, row.BuildingGolden)
+		if err != nil {
+			t.Fatalf("round %d: nothing builds; the row is %+v", round, row)
+		}
+
+		if owed[g.VCPU] {
+			t.Fatalf("round %d: the %d vCPU size is owed its cadence again before every size has been", round,
+				g.VCPU)
+		}
+
+		owed[g.VCPU] = true
+		h.carried(t, g.ID, false)
+		h.advance(2 * time.Hour)
+		h.pass(t)
+	}
+}
+
 // A CHANGE TO NOTHING THE REBUILD WATCHES OWES NOTHING, and the head it read is recorded; the
 // next poll asks on GitHub's tag for it and compares nothing.
 func TestAnUnwatchedChangeOwesNothing(t *testing.T) {
