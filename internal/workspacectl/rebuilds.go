@@ -63,6 +63,9 @@ type Rebuilds struct {
 	// requestWaits is when a pre-approved request is approved again, by its id, after GitHub
 	// could not tell or no host had room (#1588).
 	requestWaits map[string]time.Time
+	// unrestorableWaits is when a golden no host can restore is asked its rebuild again, by its id,
+	// after GitHub could not tell, no host had room, the cap was spent or it was refused (#1928).
+	unrestorableWaits map[string]time.Time
 }
 
 // RebuildOption configures Rebuilds.
@@ -92,7 +95,8 @@ func NewRebuilds(a *alloc.Allocator, cfg *config.WorkspacesConfig, access Rebuil
 
 	r := &Rebuilds{alloc: a, cfg: cfg, access: access, log: log, now: time.Now, every: rebuildTick,
 		polled: map[int64]time.Time{}, comparedWith: map[int64]string{}, waitUntil: map[int64]time.Time{},
-		capSaid: map[int64]time.Time{}, requestWaits: map[string]time.Time{}}
+		capSaid: map[int64]time.Time{}, requestWaits: map[string]time.Time{},
+		unrestorableWaits: map[string]time.Time{}}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -159,6 +163,10 @@ func (r *Rebuilds) Pass(ctx context.Context) error {
 	// REQUESTS FOR A FIRST GOLDEN ARE SETTLED, AND PRE-APPROVED ONES APPROVED, whatever
 	// rebuilds are: a pre-approval is the operator's standing consent of its own.
 	errs = append(errs, r.requests(ctx, settings))
+
+	// A GOLDEN NO HOST CAN RESTORE ANY MORE IS REBUILT, whatever rebuilds are (#1928): it is what an
+	// operator already built, and no workspace of it is placed until it is.
+	errs = append(errs, r.unrestorable(ctx, settings))
 
 	if !settings.Rebuild {
 		return errors.Join(errs...)

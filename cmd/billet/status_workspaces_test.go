@@ -178,7 +178,7 @@ tiers:
 
 // STATUS NAMES EVERY PUBLISHED GOLDEN NO HOST'S FINGERPRINT MATCHES (#1781): nothing while none
 // is, and otherwise a count, and each golden with why: no host has said one for it, or hosts said
-// another, which a rebuild answers.
+// another, which the control plane's rebuild answers.
 func TestStatusNamesTheGoldensNoHostsFingerprintMatches(t *testing.T) {
 	t.Parallel()
 
@@ -199,7 +199,7 @@ func TestStatusNamesTheGoldensNoHostsFingerprintMatches(t *testing.T) {
 			"image ubuntu-2404-x64@verified); only a host at wire",
 		"or later is asked, and until it is shared only its own host, fc-1",
 		"bbbb                     2 host(s) said another fingerprint",
-		"rebuild it",
+		"the control plane rebuilds it",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("status said\n%s\nwithout %q", joined, want)
@@ -209,5 +209,35 @@ func TestStatusNamesTheGoldensNoHostsFingerprintMatches(t *testing.T) {
 	// A PINNED IMAGE'S IS ASKED OF EVERY HOST, so nothing of a wire or a holder is said of it.
 	if cccc := got[3]; strings.Contains(cccc, "wire") || strings.Contains(cccc, "own host") {
 		t.Errorf("a pinned golden's line says %q", cccc)
+	}
+}
+
+// STATUS SAYS WHAT BECAME OF A REBUILD THE CONTROL PLANE ASKED OF A GOLDEN NO HOST CAN RESTORE (#1928):
+// none asked yet, one building, or one that failed with what its build said; a runner golden's is
+// its own loop's, and is not said here.
+func TestStatusSaysWhatBecameOfAnUnrestorableGoldensRebuild(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		golden  workspace.Golden
+		rebuild *workspace.Golden
+		want    string
+	}{
+		"none asked": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRepository},
+			want: "the control plane rebuilds it once every host holding it has said so"},
+		"building": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenBase},
+			rebuild: &workspace.Golden{ID: "bbbb", State: workspace.GoldenBuilding}, want: "its rebuild bbbb is building"},
+		"failed": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRepository},
+			rebuild: &workspace.Golden{ID: "bbbb", State: workspace.GoldenFailed, Detail: "the warm-up failed"},
+			want:    "its rebuild bbbb failed (the warm-up failed), and is asked again 6h after it was"},
+		"a runner's": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRunner}, want: "rebuild it"},
+	} {
+		got := strings.Join(unplaceableGoldenLines([]alloc.GoldenUnplaceable{
+			{Golden: c.golden, Other: 1, Rebuild: c.rebuild},
+		}), "\n")
+
+		if !strings.Contains(got, "1 host(s) said another fingerprint") || !strings.HasSuffix(got, c.want) {
+			t.Errorf("%s: status said\n%s\nwant it to end %q", name, got, c.want)
+		}
 	}
 }

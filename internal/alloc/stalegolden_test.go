@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // registerFingerprinted registers name on wsStore at wire with vcpu, running workspaces and browser
@@ -194,6 +195,93 @@ func TestABrowserGoldenIsStaleOnlyWhereARebuildPlacesIt(t *testing.T) {
 			if !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrGoldenStale) != tc.stale ||
 				(tc.stale && errors.Is(err, ErrNoEnforcingHost)) {
 				t.Errorf("a session = %v, want ErrNoCapacity, stale %t", err, tc.stale)
+			}
+		})
+	}
+}
+
+// NO HOST RESTORES A GOLDEN ONLY ON PROOF (#1928): every live host of its store that runs workspaces
+// and holds it, a cordoned one among them, said a fingerprint for it under its current registration,
+// each another, and there is one. A host not asked yet, one of its own fingerprint even cordoned, and a
+// store no host holding it serves each keep it; an unshared golden is judged on the hosts holding a copy.
+func TestNoHostRestoresAGoldenOnlyOnProof(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		shared bool
+		hosts  func(t *testing.T, a *Allocator)
+		lost   bool
+	}{
+		{"another fingerprint", true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+		}, true},
+		{"its own fingerprint", true, func(*testing.T, *Allocator) {}, false},
+		{"not asked yet", true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "", WorkspaceWireVersion, 8)
+		}, false},
+		{"another beside one not asked yet", true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+			registerFingerprinted(t, a, "ws-other", wsImage, "", WorkspaceWireVersion, 8)
+		}, false},
+		{"another beside its own, cordoned", true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+			registerFingerprinted(t, a, "ws-other", wsImage, wsFingerprint, WorkspaceWireVersion, 8)
+
+			if err := a.CordonNode(t.Context(), "ws-other", "test"); err != nil {
+				t.Fatalf("CordonNode: %v", err)
+			}
+		}, false},
+		{"another, its own only on another store", true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+			registerFingerprintedOn(t, a, "ws-other", "ceph:another/pool", wsImage, wsFingerprint,
+				WorkspaceWireVersion, 8)
+		}, true},
+		{"another only on another store", true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprintedOn(t, a, wsHost, "ceph:another/pool", wsImage, "sha256:another",
+				WorkspaceWireVersion, 8)
+		}, false},
+		{"unshared, another on its holder", false, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+		}, true},
+		{"unshared, another only on a host without its copy", false, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "", WorkspaceWireVersion, 8)
+			registerFingerprinted(t, a, "ws-other", wsImage, "sha256:another", WorkspaceWireVersion, 8)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			a, epoch := newWorkspaceAllocator(t)
+			g := publishedGolden(t, a, epoch)
+
+			copies, err := a.GoldenCopies(t.Context(), g.ID)
+			if err != nil || copies[wsHost] != workspace.CopyPresent {
+				t.Fatalf("the golden's copies = %v, %v, want one present on %s", copies, err, wsHost)
+			}
+
+			if tc.shared {
+				if err := a.MarkGoldenShared(t.Context(), g.ID); err != nil {
+					t.Fatalf("MarkGoldenShared: %v", err)
+				}
+
+				if g, err = a.Golden(t.Context(), g.ID); err != nil {
+					t.Fatalf("Golden: %v", err)
+				}
+			}
+
+			tc.hosts(t, a)
+
+			if lost, err := a.GoldenUnrestorable(t.Context(), g); err != nil || lost != tc.lost {
+				t.Errorf("GoldenUnrestorable = %t, %v, want %t", lost, err, tc.lost)
 			}
 		})
 	}
