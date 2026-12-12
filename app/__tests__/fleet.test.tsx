@@ -46,6 +46,10 @@ const aFleet = (): Fleet => ({
     tier({ tier: "small" }),
     tier({ tier: "mac", unread: true, waiting: 0 }),
   ],
+  stores: [
+    { node: "host-01", store: "ceph", state: "closed", since: "2026-12-11T19:00:00Z", reported_at: "2026-12-11T21:00:00Z", failures: 0, reason: "", live: true },
+    { node: "host-02", store: "ceph", state: "open", since: "2026-12-11T20:59:00Z", reported_at: "2026-12-11T21:00:00Z", failures: 4, reason: "timeout", live: true },
+  ],
 });
 
 describe("the fleet", () => {
@@ -92,6 +96,9 @@ describe("the fleet", () => {
     expect(screen.getByText("● draining")).toBeTruthy();
     expect(screen.getByText(/1 job · 0 workspace computes · as last charged; the host is not in contact/)).toBeTruthy();
     expect(screen.getByText("6 jobs · 2 workspace computes")).toBeTruthy();
+    // A STORE IN A BREAKER'S TERMS, said as a person reads it: closed is in use.
+    expect(screen.getByText("ceph: in use · since 2h ago")).toBeTruthy();
+    expect(screen.getByText("ceph: not answering; jobs start cold · opened after 4 failures (timeout) · since 1m ago")).toBeTruthy();
   });
 });
 
@@ -113,20 +120,20 @@ describe("the fleet's screen", () => {
       }) as unknown as typeof fetch;
       const api = newApi("https://billet.example.com", fetchImpl);
       await render(<FleetScreen api={api} ask={(c) => answer(c)} now={() => now} />);
-      await screen.findByText("host-02");
+      await screen.findByText("● draining");
 
       status = 503;
       await act(async () => {
         jest.advanceTimersByTime(5_000);
       });
       expect(screen.getByText(/^The last read failed \(the fleet could not be read; try again\)/)).toBeTruthy();
-      expect(screen.getByText("host-02")).toBeTruthy();
+      expect(screen.getByText("● draining")).toBeTruthy();
 
       status = 403;
       await act(async () => {
         jest.advanceTimersByTime(5_000);
       });
-      expect(screen.queryByText("host-02")).toBeNull();
+      expect(screen.queryByText("● draining")).toBeNull();
       expect(screen.getByText("the fleet is shown only to the people this deployment names as its fleet viewers")).toBeTruthy();
     } finally {
       jest.useRealTimers();
