@@ -1098,3 +1098,57 @@ func workspaceRow(t *testing.T, a *alloc.Allocator, id string) workspace.Workspa
 
 	return ws
 }
+
+// A RESUMED CREATE THAT CARRIES A DENY LIST WAITS FOR ITS NODE TO BE UPGRADED AGAIN (#1471), rather than
+// ending, when its host's process went older than both ResumeWire and the deny list's wire since its
+// placement: no host was handed it, and the newer floor holds such a start rather than ending it. Once a
+// process that can be told registers, it is sent.
+func TestAResumedCreateCarryingADenyListWaitsForItsNode(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, wire, cfg := conversationControllerOf(t, &renamedAccess{})
+	ctx := t.Context()
+	cfg.Network.Deny = []string{"203.0.113.0/24"}
+
+	first := createdWorkspace(t, ctl, a, "first")
+	passes(t, ctl, 2)
+	removeWorkspace(t, ctl, a, first.ID)
+
+	// PLACED, THEN ITS PROCESS OLDER THAN BOTH FLOORS.
+	wire.mu.Lock()
+	wire.wires = map[string]int{ctlNode: nodeapi.VersionWorkspaceClone - 1}
+	wire.mu.Unlock()
+
+	before := wire.count(nodeapi.CommandWorkspaceLaunch)
+
+	resumed, err := ctl.Create(ctx, workspacectl.CreateRequest{Owner: "octocat", Name: "resumed", By: "octocat",
+		GoldenID: first.GoldenID, OwnerID: provedOctocat.User, Resume: first.Conversation, Ref: "main"})
+	if err != nil {
+		t.Fatalf("Create resuming: %v", err)
+	}
+
+	passes(t, ctl, 3)
+
+	if got := wire.count(nodeapi.CommandWorkspaceLaunch); got != before {
+		t.Fatalf("a resume was sent to a process older than ResumeWire (%d launches, %d before)", got, before)
+	}
+
+	if cmp, err := a.WorkspaceCompute(ctx, resumed.CurrentCompute); err != nil || cmp.Phase != workspace.PhasePlaced {
+		t.Fatalf("the resumed create's compute is %s (%v), want placed, waiting for its node", cmp.Phase, err)
+	}
+
+	if got := workspaceRow(t, a, resumed.ID); got.State != workspace.StateCreating {
+		t.Fatalf("the resumed create is %s, want still creating", got.State)
+	}
+
+	// UPGRADED AGAIN: sent.
+	wire.mu.Lock()
+	wire.wires = map[string]int{ctlNode: nodeapi.Version}
+	wire.mu.Unlock()
+
+	passes(t, ctl, 2)
+
+	if got := wire.count(nodeapi.CommandWorkspaceLaunch); got == before {
+		t.Fatal("the resumed create was never sent once its node could be told")
+	}
+}

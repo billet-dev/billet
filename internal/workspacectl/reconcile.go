@@ -1484,6 +1484,9 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 			"gives", configuredHome(homesOf(c.cfg)))
 	}
 
+	// olderWire says why is the host's process being older than ResumeWire, never its home.
+	olderWire := false
+
 	if why == nil {
 		target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
 
@@ -1501,6 +1504,22 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 		// THE OWNER IS TOLD WHY, never which host: the host is the log's.
 		why = fmt.Errorf("workspace %s resumes a conversation, and its host speaks wire %d, older than %d, so its "+
 			"agent could not be told to resume it beside a clone of its branch", ws.ID, target.Wire, ResumeWire)
+		olderWire = true
+	}
+
+	// A START THAT WOULD WAIT FOR A NEWER PROCESS ANYWAY WAITS HERE TOO (#1471): one carrying a full level or
+	// a deny list waits for a process at VersionWorkspacePublic (#1320) rather than ending, so a process
+	// older than both floors, the replacement of the one it was placed on, never ends what the newer floor
+	// would hold. No host was handed it, and nothing of it reaches the network.
+	if olderWire && cmp.Phase == workspace.PhasePlaced && c.carriesPublic(ctx, ws) {
+		if !c.heldResumes[cmp.ID] {
+			c.heldResumes[cmp.ID] = true
+
+			c.log.Warn("a start that resumes a conversation waits for its host's node to be upgraded again",
+				"compute", cmp.ID, "node", cmp.Node, "reason", why)
+		}
+
+		return true, nil
 	}
 
 	if cmp.Phase == workspace.PhasePlaced {
@@ -1516,6 +1535,18 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 	}
 
 	return true, nil
+}
+
+// carriesPublic says whether ws's start carries what only a process at VersionWorkspacePublic applies (a
+// full level, or the operator's deny list), so that one older waits for it (#1320). A start whose network
+// cannot be told or is refused says no: what judges it later ends or holds it on its own terms.
+func (c *Controller) carriesPublic(ctx context.Context, ws workspace.Workspace) bool {
+	network, refused, err := c.startNetwork(ctx, ws)
+	if err != nil || refused != nil {
+		return false
+	}
+
+	return network.Level.Effective() == config.EgressFull || len(c.denied()) > 0
 }
 
 // resumeWithoutClone ends a resumed create's start that would carry no clone, since GitHub
