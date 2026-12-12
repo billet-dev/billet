@@ -159,6 +159,14 @@ func (p *plane) route(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	// AN ACCOUNT'S OR A REPOSITORY'S IDS, which an issuer's grant is resolved to (#519): those the
+	// sign-in's fake lists them by.
+	case strings.HasPrefix(path, "/api/v3/users/") && strings.Count(path, "/") == 4:
+		login := strings.TrimPrefix(path, "/api/v3/users/")
+		fakeactions.WriteJSON(p.t, w, map[string]any{"login": login, "id": listedID(login)})
+	case strings.HasPrefix(path, "/api/v3/repos/") && strings.Count(path, "/") == 5:
+		fakeactions.WriteJSON(p.t, w, listedRepository(strings.TrimPrefix(path, "/api/v3/repos/")))
+
 	// WHAT A BROKER ASKS BEFORE IT MINTS: the App's installation on the target.
 	case strings.HasSuffix(path, "/orgs/acme/installation"):
 		fakeactions.WriteJSON(p.t, w, map[string]any{
