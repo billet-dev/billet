@@ -151,6 +151,10 @@ type CreateRequest struct {
 	// the workspace's owner in the create's transaction, never asked of its agent from here. Never
 	// beside Task.
 	Asked *TaskAsk
+	// Host, when set, is the host a create asks to be placed on, by its node name (#519, ADR-017's
+	// amendment of 2026-12-11): placed there or refused with a HostRefusal, never elsewhere. It
+	// binds this placement alone. Empty is any host with room. A fork names none.
+	Host string
 }
 
 // Task is a prompt a workspace's agent is asked, and the permission mode it runs it in, one a
@@ -397,7 +401,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			return err
 		}
 
-		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, req.ForkedFrom != "")
+		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, req.ForkedFrom != "", req.Host)
 		if err != nil {
 			return err
 		}
@@ -463,9 +467,10 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 // placeFromGolden places a workspace compute restored from golden: on a host of its store and
 // provider whose fingerprint is its, holding a copy where its store does not share it, at minWire
 // or later, one that forks where fork, with room; and says why none was, in a create's words. A
-// create and a recovery (#1688) are placed by it alike.
+// create and a recovery (#1688) are placed by it alike. host, when set, is the one host it may be
+// placed on, and a refusal is that host's HostRefusal.
 func (a *Allocator) placeFromGolden(ctx context.Context, tx *sql.Tx, q state.WriteOps, golden workspace.Golden,
-	minWire int, fork bool,
+	minWire int, fork bool, host string,
 ) (string, string, placementCost, error) {
 	matching, other, err := goldenFingerprintHosts(ctx, q, golden)
 	if err != nil {
@@ -497,6 +502,13 @@ func (a *Allocator) placeFromGolden(ctx context.Context, tx *sql.Tx, q state.Wri
 
 	fits := func(minWire int) func(n nodeRow, c workspaceCaps) bool {
 		return fitsAs(minWire, func(node string) bool { return matching[node] })
+	}
+
+	// ONE HOST ASKED FOR IS PLACED THERE OR REFUSED FOR WHAT THAT HOST IS, never by the fleet-wide
+	// verdicts below: another host's room, wire or fingerprint says nothing of it.
+	if host != "" {
+		return a.placeOnHost(ctx, tx, golden, minWire, fork, host, fits(minWire), choiceOf{matching: matching,
+			other: other, present: present})
 	}
 
 	node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(minWire))
@@ -1974,7 +1986,7 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 			}
 		}
 
-		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, false)
+		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, false, "")
 		if err != nil {
 			return err
 		}

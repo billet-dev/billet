@@ -393,6 +393,9 @@ type CreateRequest struct {
 	// with the workspace and asked of its agent only once they confirm it.
 	Asked *alloc.TaskAsk
 
+	// Host, when set, is the one host the workspace may be placed on, by its node name (#519).
+	Host string
+
 	// resumeHome is the home the resumed conversation is kept in, which the create needs.
 	resumeHome string
 
@@ -1042,6 +1045,7 @@ func (c *Requests) Create(ctx context.Context, req CreateRequest) (workspace.Wor
 		BaseImage:  c.cfg.BaseImage,
 		Task:       req.Task,
 		Asked:      req.Asked,
+		Host:       req.Host,
 	})
 
 	return ws, err

@@ -3491,6 +3491,10 @@
             "description": "Golden is the golden to restore from; empty is the newest published golden of the repository.",
             "type": "string"
           },
+          "host": {
+            "description": "Host is the host the workspace is placed on, by its node name (#519): placed there or refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any host with room.",
+            "type": "string"
+          },
           "name": {
             "description": "Name is a lowercase DNS label, unique among the owner's open workspaces.",
             "type": "string"

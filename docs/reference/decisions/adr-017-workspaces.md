@@ -360,3 +360,16 @@ Each is a probe on the reference Firecracker host, recorded here with the Firecr
 **A new version-control system.** The pain a workspace removes is running the application, not storing its history, and every tool an agent and a reviewer use already speaks git.
 
 **Capturing the agent's subscription token to provision workspaces.** It would make billet the holder of a credential it may not hold; the user signs in through the agent's own flow instead.
+
+## Amendment, 2026-12-11: choosing a workspace's host
+
+A person may ask for the host a new workspace runs on (#519), by its node name: `host` on `POST /api/v1/workspaces`. The choice binds that create's placement alone. The workspace is placed on that host or the create is refused, never placed elsewhere, through the same placer, fleet measurement, floors and deployment ceiling a create anywhere spends, the host held to every rule a placement anywhere reads. Nothing records the choice, so a resume, a recovery and a fork place as they always have. A create that names no host is placed as before: the app's form always names one, and the API keeps the choice optional.
+
+A refusal says one of a closed set of reasons, its code (`host_full`, `host_no_golden`, `host_unavailable`), in billet's own words, never the host's name, its wire or its room:
+
+- **Full:** a host that would take the workspace, its golden restorable there, with no room for it now, its floors and the deployment's ceiling held back.
+- **No golden:** a host that runs workspaces and cannot restore this golden: another store or provider, no copy of a golden its store does not share, or a fingerprint, asked under its current registration, that is another.
+- **Unavailable:** every other host, and a name that is no host's: not in contact, out of placement (cordoned or drained), running no workspaces, unable to take what this one asks (a fork's kind, or the wire a task or a base golden needs), refusing its guest's network, or not yet asked its fingerprint (could-not-tell, never a host without the golden). One answer for all of them, so a create says nothing of a host that the host choices do not show.
+
+The host choices a person is shown are judged by the same function that refuses a create, so the two never disagree: a host's name and its state (room, full or no golden), never its free figures, which the people who see the deployment's fleet see. A host that is unavailable is not shown. They are a later change, with the app's form.
+

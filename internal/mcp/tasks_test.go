@@ -37,7 +37,7 @@ func (b *taskBackend) AskTask(_ context.Context, ws workspace.Workspace, ask all
 		PermissionMode: string(ask.Mode), State: workspace.TaskWaiting, AskedAt: time.Unix(0, 0)}, nil
 }
 
-func (b *taskBackend) CreateAsked(_ context.Context, o api.WorkspaceOwner, repository, name, _, _ string,
+func (b *taskBackend) CreateAsked(_ context.Context, o api.WorkspaceOwner, repository, name, _, _, _ string,
 	ask alloc.TaskAsk,
 ) (workspace.Workspace, error) {
 	b.tmu.Lock()
