@@ -18,6 +18,35 @@ import (
 // controllers are the ones a launch is limited by.
 const controllers = "+pids +memory"
 
+// NewLimitedLeaf is the agent's, as root: a leaf name of its own under parent (where pids and
+// memory are enabled), limited to pids tasks and memoryBytes of memory with no swap, each limit
+// read back as written, for a process the agent starts beside the engine's subtree (its
+// forwarder). Anything it cannot do removes the leaf and refuses.
+func NewLimitedLeaf(parent, name string, pids int, memoryBytes int64) (string, error) {
+	if err := validName(name); err != nil {
+		return "", err
+	}
+
+	dir := filepath.Join(parent, name)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return "", fmt.Errorf("guestcgroup: the leaf %s: %w", name, err)
+	}
+
+	for _, step := range []func() error{
+		func() error { return limit(dir, "pids.max", strconv.Itoa(pids)) },
+		func() error { return limit(dir, "memory.max", strconv.FormatInt(memoryBytes, 10)) },
+		func() error { return swapOff(dir, "/proc/swaps") },
+	} {
+		if err := step(); err != nil {
+			_ = os.Remove(dir)
+
+			return "", fmt.Errorf("guestcgroup: limit the leaf %s: %w", name, err)
+		}
+	}
+
+	return dir, nil
+}
+
 // Populated is whether the cgroup at dir holds a process, in it or below it, as its cgroup.events
 // says, read strictly: could-not-tell is an error, never an empty cgroup.
 func Populated(dir string) (bool, error) {

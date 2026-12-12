@@ -551,7 +551,9 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 		t.Errorf("the forwarder's cgroup: %q, want %q", got, want)
 	}
 
-	for file, want := range map[string]string{"pids.max": forwarderPids, "memory.max": forwarderMemoryBytes} {
+	for file, want := range map[string]string{
+		"pids.max": strconv.Itoa(forwarderPids), "memory.max": strconv.Itoa(forwarderMemoryBytes), "memory.swap.max": "0",
+	} {
 		if got := strings.TrimSpace(readFileOrEmpty(filepath.Join(leaf, file))); got != want {
 			t.Errorf("the forwarder's %s: %q, want %q", file, got, want)
 		}
@@ -705,7 +707,17 @@ func TestAMicroVMSessionWhoseForwarderCannotServeRefusesItsGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if answer, err := bufio.NewReader(es).ReadString('\n'); err != nil || answer != egressRefused {
+	asked := time.Now()
+
+	answer, err := bufio.NewReader(es).ReadString('\n')
+
+	// AT ONCE: a forwarder that ended without saying it serves is seen at its pipe's end, not
+	// waited out.
+	if took := time.Since(asked); took > 5*time.Second {
+		t.Errorf("a grant whose forwarder could not serve was answered after %s", took)
+	}
+
+	if err != nil || answer != egressRefused {
 		t.Errorf("a grant whose forwarder could not serve was answered %q, %v; want it refused\n%s", answer, err, r.log())
 	}
 

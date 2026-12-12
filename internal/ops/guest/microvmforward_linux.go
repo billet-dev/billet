@@ -34,7 +34,8 @@ const (
 
 // forwardMicroVM is `billet guest microvm forward`, in two stages. The first, started as root by
 // the agent, narrows itself to billet-egress keeping no capability and execs its second stage,
-// which proves from the kernel's word that it is so narrowed, reads the grant whole, and forwards
+// which proves from the kernel's word that it is so narrowed, reads the grant whole, says on
+// descriptor 5 that it serves, and forwards
 // each connection the engine's relay hands it to the gateway the grant names, opened by the
 // preamble naming the session (microvmegress.Serve, through microvmegress.PinnedDialer).
 func forwardMicroVM(ctx context.Context, env cli.Env, narrowed bool) error {
@@ -79,8 +80,15 @@ func forwardMicroVM(ctx context.Context, env cli.Env, narrowed bool) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	// IT SERVES FROM HERE: said once, so the agent tells the node the session's egress is up
-	// only once everything that could refuse has passed.
+	// IT SERVES FROM HERE: said once, on the pipe the agent handed it, so the agent tells the node
+	// the session's egress is up only once everything that could refuse has passed.
+	var st unix.Stat_t
+	if err := unix.Fstat(fdForwardReady, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFIFO {
+		_ = l.Close()
+
+		return fmt.Errorf("billet guest microvm forward: descriptor %d is no pipe", fdForwardReady)
+	}
+
 	ready := os.NewFile(fdForwardReady, "ready")
 	if _, err := ready.Write([]byte{1}); err != nil {
 		_ = ready.Close()

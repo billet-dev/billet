@@ -534,7 +534,8 @@ func (m *microvmSession) openBridge(digest [32]byte) {
 // Start under way, which the agent never runs beside it (it holds its own lock over both). Its
 // own bounds hold it to about 50 seconds whatever ctx allows (the bridge's 5, the forwarder's 12,
 // the engine's 10 and its subtree's 10 twice), each end keeping its own share, within the agent's
-// minute on a stop.
+// minute on a stop; a forwarder granted just before it, still being waited on to say it serves,
+// can add a few seconds more.
 func (m *microvmSession) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

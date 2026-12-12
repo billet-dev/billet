@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -28,11 +27,12 @@ const (
 	microvmForwarderEmpty = 5 * time.Second
 )
 
-// The forwarder's leaf's limits: the connections it carries at once (microvmegress's bound) are a
-// few threads' worth, and its buffers a few megabytes.
+// The forwarder's leaf's limits, with no swap: its tasks are Go's threads (a few past GOMAXPROCS,
+// whatever the connections it carries, which goroutines serve), and a thread Go cannot make ends
+// it; its memory is its buffers, 32 KiB a direction for at most microvmegress's 256 connections.
 const (
-	forwarderPids        = "64"
-	forwarderMemoryBytes = "134217728"
+	forwarderPids        = 64
+	forwarderMemoryBytes = 128 << 20
 )
 
 // The agent's one-line answers on the egress stream.
@@ -101,24 +101,14 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 		return err
 	}
 
-	f.leaf = filepath.Join(m.layout.CgroupMount, m.layout.ForwarderLeaf)
-	if err := os.Mkdir(f.leaf, 0o755); err != nil {
-		f.leaf = ""
-
+	// LIMITED, AS THE ENGINE'S SUBTREE IS: its tasks, its memory, and no swap.
+	leafDir, err := guestcgroup.NewLimitedLeaf(m.layout.CgroupMount, m.layout.ForwarderLeaf, forwarderPids,
+		forwarderMemoryBytes)
+	if err != nil {
 		return fmt.Errorf("billet guest microvm: the forwarder's leaf: %w", err)
 	}
 
-	// LIMITED, AS THE ENGINE'S SUBTREE IS, each limit read back as written.
-	for file, value := range map[string]string{"pids.max": forwarderPids, "memory.max": forwarderMemoryBytes} {
-		path := filepath.Join(f.leaf, file)
-		if err := os.WriteFile(path, []byte(value), 0); err != nil {
-			return fmt.Errorf("billet guest microvm: limit the forwarder's %s: %w", file, err)
-		}
-
-		if got, err := os.ReadFile(path); err != nil || strings.TrimSpace(string(got)) != value {
-			return fmt.Errorf("billet guest microvm: the forwarder's %s reads otherwise", file)
-		}
-	}
+	f.leaf = leafDir
 
 	f.socket = filepath.Join(m.layout.Egress, "forwarder.sock")
 
