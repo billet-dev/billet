@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -385,6 +386,13 @@ func (p *Provider) restoreInto(
 		return nil, fmt.Errorf("firecracker: %s: %w", spec.Name, err)
 	}
 
+	// HOW LONG EACH STEP OF ITS BARRIER TOOK, as the guest timed it (#1910), asked once its proof is
+	// recorded and while it is still held, only of a guest whose barrier answers it: the guest's word,
+	// said on the line below, the ask timed apart so the other phases keep their meaning.
+	asking := time.Now()
+	steps := p.barrierSteps(ctx, spec.Name, revision)
+	asked := time.Since(asking)
+
 	// A RUNNER'S FORK'S CACHES, IN THE GOLDEN'S EMPTY SLOTS, before it is released (#939): its
 	// agent reads its metadata, which names where each mounts, only once released, so it
 	// never finds a slot still the placeholder.
@@ -423,10 +431,26 @@ func (p *Provider) restoreInto(
 
 	p.log.Info("restored a fork", "instance", spec.Name, "workload", spec.Workload, "forked", spec.Forked,
 		"load_ms", loaded.Sub(begun).Milliseconds(),
-		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", prepared.Sub(proved).Milliseconds(),
-		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds())
+		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", (prepared.Sub(proved) - asked).Milliseconds(),
+		"steps_ms", asked.Milliseconds(),
+		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds(),
+		"guest_steps", guestSteps(steps))
 
 	return &Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
+}
+
+// guestSteps is a fork's barrier steps as its guest said them, "name=ms" each, or "-" for none.
+func guestSteps(steps []guesthold.StepTime) string {
+	if len(steps) == 0 {
+		return "-"
+	}
+
+	words := make([]string, 0, len(steps))
+	for _, s := range steps {
+		words = append(words, s.Name+"="+strconv.FormatInt(s.Took.Milliseconds(), 10))
+	}
+
+	return strings.Join(words, " ")
 }
 
 // checkCompatibility refuses a snapshot whose record does not match this host, or
