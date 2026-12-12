@@ -22,13 +22,16 @@ import (
 // fakeLogs is a job's log as the API reads it: chunks and lines for jobs of a repository,
 // admitted as the edge's reader admits them, before anything of the log is read.
 type fakeLogs struct {
-	mu     sync.Mutex
-	repo   map[string]string
-	chunks []api.LogChunk
-	cut    bool
-	lines  api.JobLogLines
-	err    error
-	gate   chan struct{}
+	mu   sync.Mutex
+	repo map[string]string
+	// admission is what a lease's log is admitted by, where a test sets it, else provedJob of
+	// its repo.
+	admission map[string]alloc.JobRepository
+	chunks    []api.LogChunk
+	cut       bool
+	lines     api.JobLogLines
+	err       error
+	gate      chan struct{}
 	// chunkGate, when set, holds every Chunks until it is closed.
 	chunkGate chan struct{}
 	// read counts the reads past admission; asked the ranges Lines was asked.
@@ -126,11 +129,20 @@ func (f *fakeLogs) admit(lease string, admit func(alloc.JobRepository) bool) err
 	switch {
 	case !ok:
 		return alloc.ErrLeaseNotFound
-	case !admit(provedJob(repo)):
+	case !admit(f.admissionOf(lease, repo)):
 		return jobrecord.ErrNotAdmitted
 	}
 
 	return nil
+}
+
+// admissionOf is what a lease's log is admitted by.
+func (f *fakeLogs) admissionOf(lease, repo string) alloc.JobRepository {
+	if a, ok := f.admission[lease]; ok {
+		return a
+	}
+
+	return provedJob(repo)
 }
 
 func (f *fakeLogs) Admit(_ context.Context, lease string, admit func(alloc.JobRepository) bool) error {

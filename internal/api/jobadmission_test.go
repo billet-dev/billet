@@ -1,0 +1,253 @@
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/webauth"
+)
+
+// admittingAlerts answers the notices whose job the admit hook admits, as the ledger's read does.
+type admittingAlerts struct {
+	notices    []api.AlertNoticeSource
+	admissions []alloc.JobRepository
+}
+
+func (f *admittingAlerts) Read(_ context.Context, admit func(alloc.JobRepository) bool, _ int,
+) ([]api.AlertRuleSource, []api.AlertNoticeSource, error) {
+	var out []api.AlertNoticeSource
+	for i := range f.notices {
+		if admit(f.admissions[i]) {
+			out = append(out, f.notices[i])
+		}
+	}
+
+	return nil, out, nil
+}
+
+// reuseCase is one name, acme/api, held by two repositories GitHub knows apart: its earlier holder's job
+// (old), its later holder's (kept) and a job whose repository's ids were never proved (unproved), each
+// on a tier, a workflow and a job name that say which, so an answer naming one says so.
+type reuseCase struct {
+	api                                    *api.API
+	old, kept, unproved                    string
+	oldRun, keptRun, unprovedRun           int64
+	oldAdmission, keptAdmission, unproved_ alloc.JobRepository
+}
+
+func newReuseCase(t *testing.T) *reuseCase {
+	t.Helper()
+
+	c := &reuseCase{old: lease(101), kept: lease(102), unproved: lease(103), oldRun: 30, keptRun: 31, unprovedRun: 32,
+		oldAdmission:  alloc.JobRepository{Name: "acme/api", IDs: alloc.RepositoryIDs{RepositoryID: 111, OwnerID: 10}},
+		keptAdmission: alloc.JobRepository{Name: "acme/api", IDs: alloc.RepositoryIDs{RepositoryID: 222, OwnerID: 10}},
+		unproved_:     unproved("acme/api")}
+
+	type job struct {
+		lease, tier string
+		run         int64
+		admission   alloc.JobRepository
+	}
+	jobs := []job{{c.old, "leak-old", c.oldRun, c.oldAdmission}, {c.kept, "kept-new", c.keptRun, c.keptAdmission},
+		{c.unproved, "leak-unproved", c.unprovedRun, c.unproved_}}
+
+	at := now.Add(-time.Hour)
+	fake := &fakeJobs{records: map[string]jobrecord.Record{}, seriesRepo: map[string]string{},
+		seriesAdmission: map[string]alloc.JobRepository{}}
+	logs := &fakeLogs{repo: map[string]string{}, admission: map[string]alloc.JobRepository{}}
+	alerts := &admittingAlerts{}
+	report := api.RightsizeReport{}
+	for _, j := range jobs {
+		workflow := "acme/api/.github/workflows/" + j.tier + ".yml@refs/heads/main"
+		fake.rows = append(fake.rows, alloc.JobSummary{LeaseID: j.lease, Tier: j.tier, Repo: "acme/api",
+			Admission: j.admission, WorkflowRef: workflow, JobName: j.tier, GitHubRunID: j.run, RunAttempt: 1,
+			Result: "succeeded", QueuedAt: stamp(at), AssignedAt: stamp(at), StartedAt: stamp(at),
+			ResultAt: stamp(at.Add(time.Minute))})
+		fake.facts = append(fake.facts, alloc.JobFact{LeaseID: j.lease, Tier: j.tier, Repo: "acme/api",
+			Admission: j.admission, WorkflowRef: workflow, JobName: j.tier, RunID: j.run, Result: "succeeded",
+			StartedAt: at, ResultAt: at.Add(time.Minute)})
+		fake.counts = append(fake.counts, alloc.JobStateCount{Repo: "acme/api", Admission: j.admission, Tier: j.tier,
+			Result: "succeeded", Concluded: true, Started: true, Jobs: 1})
+		rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: j.lease, Tier: j.tier, Repo: "acme/api",
+			GitHubRunID: j.run}})
+		rec.Admission = j.admission
+		fake.records[j.lease] = rec
+		fake.seriesRepo[j.lease], fake.seriesAdmission[j.lease] = "acme/api", j.admission
+		logs.repo[j.lease], logs.admission[j.lease] = "acme/api", j.admission
+		logs.indexed = append(logs.indexed, api.FoundLine{Lease: j.lease, Line: 1, ReceivedAt: at, StepName: j.tier})
+		alerts.notices = append(alerts.notices, api.AlertNoticeSource{Rule: "deploys", Lease: j.lease,
+			Condition: "failed", State: "sent", Repository: "acme/api", CreatedAt: at})
+		alerts.admissions = append(alerts.admissions, j.admission)
+		report.Jobs = append(report.Jobs, api.RightsizeJob{Repository: "acme/api", Admission: j.admission,
+			Workflow: workflow, Job: j.tier, Tier: j.tier, Recommendation: "none"})
+	}
+
+	a, err := api.New(fake, nil, nil, nil, func() time.Time { return now }, api.WithJobLogs(logs),
+		api.WithJobTerminals(&fakeTerminals{}), api.WithAlerts(alerts),
+		api.WithRightsize(&fakeRightsizer{report: report, scoped: report}),
+		api.WithFleet(&fakeFleet{}, func(id int64) bool { return id == 77 }, false))
+	if err != nil {
+		t.Fatalf("api.New: %v", err)
+	}
+	c.api = a
+
+	return c
+}
+
+// laterHolder is a reader of the name's later holder: GitHub's ids for it, the repository's own and its
+// owner's, and no other; fleet says they see the fleet.
+func laterHolder(t *testing.T, fleet bool) *webauth.Grant {
+	t.Helper()
+
+	id := "9"
+	if fleet {
+		id = "77"
+	}
+	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "octocat", SubjectID: id, SessionID: lease(990)},
+		webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/api", ID: 222, OwnerID: 10}}), now.Add(time.Hour))
+	t.Cleanup(g.End)
+
+	return g
+}
+
+// A NAME'S LATER HOLDER SEES NONE OF ITS EARLIER HOLDER'S JOBS, ON ANY JOBS ROUTE (#519): one name held
+// by two repositories GitHub knows apart, and a reader granted the later by GitHub's ids is shown the
+// later holder's job and never the earlier's, nor a job whose repository's ids were never proved unless
+// they see the fleet. Every route of the jobs' history is in the table, so a route added without its row
+// fails here.
+func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
+	t.Parallel()
+
+	c := newReuseCase(t)
+
+	// one is a route answering one job: the kept job answers, the old and the unproved do not.
+	one := func(suffix string) func(t *testing.T, g *webauth.Grant, fleet bool) {
+		return func(t *testing.T, g *webauth.Grant, fleet bool) {
+			t.Helper()
+			pattern := "/api/v1/jobs/{lease}" + suffix
+			target := func(l string) string { return "/api/v1/jobs/" + l + suffix }
+			if code, body := get(t, c.api, g, pattern, target(c.kept)); code == http.StatusNotFound {
+				t.Errorf("%s of the later holder's job = %d %s; want it shown", pattern, code, body)
+			}
+			if code, _ := get(t, c.api, g, pattern, target(c.old)); code != http.StatusNotFound {
+				t.Errorf("%s of the earlier holder's job = %d; want 404", pattern, code)
+			}
+			code, _ := get(t, c.api, g, pattern, target(c.unproved))
+			if fleet == (code == http.StatusNotFound) {
+				t.Errorf("%s of a job not proved = %d to a fleet viewer %v; want it shown to the fleet alone",
+					pattern, code, fleet)
+			}
+		}
+	}
+	// many is a route answering many: the kept job's tier is named, the others' never.
+	many := func(pattern, target string) func(t *testing.T, g *webauth.Grant, fleet bool) {
+		return func(t *testing.T, g *webauth.Grant, fleet bool) {
+			t.Helper()
+			code, body := get(t, c.api, g, pattern, target)
+			if code != http.StatusOK {
+				t.Fatalf("%s = %d %s", target, code, body)
+			}
+			if strings.Contains(string(body), "leak-old") {
+				t.Errorf("%s names the earlier holder's job: %s", target, body)
+			}
+			if !fleet && strings.Contains(string(body), "leak-unproved") {
+				t.Errorf("%s names a job not proved to a reader who does not see the fleet: %s", target, body)
+			}
+		}
+	}
+	// shows is many where the kept job must be named.
+	shows := func(pattern, target string) func(t *testing.T, g *webauth.Grant, fleet bool) {
+		return func(t *testing.T, g *webauth.Grant, fleet bool) {
+			t.Helper()
+			many(pattern, target)(t, g, fleet)
+			if _, body := get(t, c.api, g, pattern, target); !strings.Contains(string(body), "kept-new") {
+				t.Errorf("%s does not name the later holder's job: %s", target, body)
+			}
+		}
+	}
+
+	routes := map[string]func(t *testing.T, g *webauth.Grant, fleet bool){
+		"GET /api/v1/jobs":                  shows("/api/v1/jobs", "/api/v1/jobs"),
+		"GET /api/v1/jobs/stats":            shows("/api/v1/jobs/stats", "/api/v1/jobs/stats"),
+		"GET /api/v1/jobs/trends":           many("/api/v1/jobs/trends", "/api/v1/jobs/trends"),
+		"GET /api/v1/jobs/energy":           many("/api/v1/jobs/energy", "/api/v1/jobs/energy"),
+		"GET /api/v1/jobs/caches":           many("/api/v1/jobs/caches", "/api/v1/jobs/caches"),
+		"GET /api/v1/jobs/rightsize":        shows("/api/v1/jobs/rightsize", "/api/v1/jobs/rightsize"),
+		"GET /api/v1/logs/search":           many("/api/v1/logs/search", "/api/v1/logs/search?q=needle"),
+		"GET /api/v1/alerts":                many("/api/v1/alerts", "/api/v1/alerts"),
+		"GET /api/v1/jobs/{lease}":          one(""),
+		"GET /api/v1/jobs/{lease}/usage":    one("/usage"),
+		"GET /api/v1/jobs/{lease}/logs":     one("/logs"),
+		"GET /api/v1/jobs/{lease}/terminal": one("/terminal"),
+		"GET /api/v1/jobs/{lease}/logs/lines": func(t *testing.T, g *webauth.Grant, fleet bool) {
+			t.Helper()
+			for _, tc := range []struct {
+				lease string
+				shown bool
+			}{{c.kept, true}, {c.old, false}, {c.unproved, fleet}} {
+				code, _ := get(t, c.api, g, "/api/v1/jobs/{lease}/logs/lines",
+					"/api/v1/jobs/"+tc.lease+"/logs/lines?first=0&last=0")
+				if (code != http.StatusNotFound) != tc.shown {
+					t.Errorf("lines of %s = %d; want shown %v", tc.lease, code, tc.shown)
+				}
+			}
+		},
+		"GET /api/v1/jobs/counts": func(t *testing.T, g *webauth.Grant, fleet bool) {
+			t.Helper()
+			code, body := get(t, c.api, g, "/api/v1/jobs/counts", "/api/v1/jobs/counts")
+			var counts api.JobCounts
+			if code != http.StatusOK || json.Unmarshal(body, &counts) != nil {
+				t.Fatalf("counts = %d %s", code, body)
+			}
+			var jobs int64
+			for _, s := range counts.States {
+				jobs += s.Jobs
+			}
+			if want := map[bool]int64{false: 1, true: 2}[fleet]; jobs != want {
+				t.Errorf("counted %d jobs to a fleet viewer %v; want %d: the later holder's, and to the fleet the "+
+					"job not proved", jobs, fleet, want)
+			}
+		},
+		"GET /api/v1/runs/{run}": func(t *testing.T, g *webauth.Grant, fleet bool) {
+			t.Helper()
+			for _, tc := range []struct {
+				run   int64
+				shown bool
+			}{{c.keptRun, true}, {c.oldRun, false}, {c.unprovedRun, fleet}} {
+				code, _ := get(t, c.api, g, "/api/v1/runs/{run}",
+					"/api/v1/runs/"+strconv.FormatInt(tc.run, 10)+"?repository=acme/api")
+				if (code == http.StatusOK) != tc.shown {
+					t.Errorf("run %d = %d; want shown %v", tc.run, code, tc.shown)
+				}
+			}
+		},
+	}
+
+	// EVERY ROUTE OF A JOB'S HISTORY IS IN THE TABLE.
+	for _, r := range api.Routes() {
+		key := r.Method + " " + r.Pattern
+		history := strings.HasPrefix(r.Pattern, "/api/v1/jobs") || strings.HasPrefix(r.Pattern, "/api/v1/runs/") ||
+			r.Pattern == "/api/v1/alerts" || strings.HasPrefix(r.Pattern, "/api/v1/logs/")
+		if _, listed := routes[key]; history && !listed {
+			t.Errorf("%s reads a job's history and is not in this table", key)
+		}
+	}
+
+	for name, check := range routes {
+		for _, fleet := range []bool{false, true} {
+			check(t, laterHolder(t, fleet), fleet)
+			if t.Failed() {
+				t.Logf("after %s, fleet %v", name, fleet)
+			}
+		}
+	}
+}

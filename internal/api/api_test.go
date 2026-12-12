@@ -86,8 +86,9 @@ type fakeJobs struct {
 	// scopedExtra are jobs the scoped read finds that the shared read left out: the caller's
 	// older jobs a cut dropped.
 	scopedExtra []alloc.JobFact
-	// unproved are the leases whose records' repository ids were never proved.
-	unproved map[string]bool
+	// seriesAdmission is what a lease's series is admitted by, where a test sets it, else
+	// provedJob of its seriesRepo.
+	seriesAdmission map[string]alloc.JobRepository
 }
 
 func (f *fakeJobs) Series(_ context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Series,
@@ -102,7 +103,7 @@ func (f *fakeJobs) Series(_ context.Context, lease string, admit func(alloc.JobR
 		return jobrecord.Series{}, f.seriesErr
 	case !ok:
 		return jobrecord.Series{}, alloc.ErrLeaseNotFound
-	case !admit(provedJob(repo)):
+	case !admit(f.seriesAdmissionOf(lease, repo)):
 		return jobrecord.Series{}, jobrecord.ErrNotAdmitted
 	}
 	f.seriesRead++
@@ -345,18 +346,26 @@ func (f *fakeJobs) Record(_ context.Context, lease string, admit func(alloc.JobR
 		return jobrecord.Record{}, f.err
 	case !ok:
 		return jobrecord.Record{}, alloc.ErrLeaseNotFound
-	case admit != nil && !f.unproved[lease] && !admit(provedJob(r.Repository)):
-		return jobrecord.Record{}, jobrecord.ErrNotAdmitted
-	case admit != nil && f.unproved[lease] && !admit(alloc.JobRepository{Name: r.Repository}):
-		return jobrecord.Record{}, jobrecord.ErrNotAdmitted
 	}
-	// THE FAKE'S RECORDS ARE PROVED: a test of a job not proved sets its own admission.
-	if r.Admission.IDs == (alloc.RepositoryIDs{}) && !f.unproved[lease] {
+	// THE FAKE'S RECORDS ARE PROVED BY idsOf THEIR NAME, unless a test set what one is admitted by.
+	if r.Admission == (alloc.JobRepository{}) {
 		r.Admission = provedJob(r.Repository)
+	}
+	if admit != nil && !admit(r.Admission) {
+		return jobrecord.Record{}, jobrecord.ErrNotAdmitted
 	}
 	f.read++
 
 	return r, nil
+}
+
+// seriesAdmissionOf is what a lease's series is admitted by.
+func (f *fakeJobs) seriesAdmissionOf(lease, repo string) alloc.JobRepository {
+	if a, ok := f.seriesAdmission[lease]; ok {
+		return a
+	}
+
+	return provedJob(repo)
 }
 
 func (f *fakeJobs) reads() int {
@@ -857,8 +866,11 @@ func TestAJobIsAnsweredOnlyToWhoMaySeeIt(t *testing.T) {
 
 	results := guestreport.TestResults{Suites: []guestreport.SuiteCases{{Name: "unit", Tests: 1, Failures: 1,
 		Cases: []guestreport.CaseResult{{Name: "TestX", Status: guestreport.CaseFailed, Message: "token=hunter2"}}}}}
+	// PROVED BY GITHUB'S IDS for its run (#519), those the grant below is given for acme/api.
+	ids := idsOf("acme/api")
 	rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: lease(1), Tier: "small", Repo: "Acme/API",
-		RunID: 9000, RequestID: 77, LaunchIncarnation: "inc-1", HolderIncarnation: "inc-2", GitHubRunID: 4242},
+		RunID: 9000, RequestID: 77, LaunchIncarnation: "inc-1", HolderIncarnation: "inc-2", GitHubRunID: 4242,
+		RepositoryID: ids.RepositoryID, OwnerID: ids.OwnerID, RepositoryRunID: 4242},
 		Tests: jobrecord.Tests{Results: &results}})
 	jobs := &fakeJobs{records: map[string]jobrecord.Record{lease(1): rec}}
 
