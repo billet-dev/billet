@@ -1,9 +1,24 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { Refusal } from "../src/api/client";
-import { createRequestOf, NewWorkspaceView } from "../src/screens/newworkspace";
+import { createRequestOf, freeWords, NewWorkspaceView, type HostChoices } from "../src/screens/newworkspace";
 
-const blank = { repository: "", name: "", ref: "", golden: "", prompt: "", mode: "auto" };
+const blank = { repository: "", name: "", ref: "", golden: "", prompt: "", mode: "auto", host: "" };
+
+const someHosts: HostChoices = {
+  hosts: [
+    { name: "ubuntu-01", state: "room" },
+    { name: "ubuntu-02", state: "full" },
+    { name: "macos-01", state: "no_golden" },
+    { name: "ubuntu-03", state: "room" },
+  ],
+};
+
+// typeIn fills the form's repository and name.
+async function typeIn(repository = "acme/web", name = "fix-login") {
+  await fireEvent.changeText(screen.getByLabelText("Repository"), repository);
+  await fireEvent.changeText(screen.getByLabelText("Name"), name);
+}
 
 describe("a new workspace", () => {
   it("asks for what the form says, an empty optional field left to the API's default", async () => {
@@ -11,11 +26,14 @@ describe("a new workspace", () => {
       repository: "acme/web",
       name: "fix",
     });
-    expect(createRequestOf({ ...blank, repository: "acme/web", name: "fix", ref: "main", golden: "g-1" })).toEqual({
+    expect(
+      createRequestOf({ ...blank, repository: "acme/web", name: "fix", ref: "main", golden: "g-1", host: "ubuntu-01" }),
+    ).toEqual({
       repository: "acme/web",
       name: "fix",
       ref: "main",
       golden: "g-1",
+      host: "ubuntu-01",
     });
   });
 
@@ -29,45 +47,218 @@ describe("a new workspace", () => {
     });
   });
 
-  it("is asked for only with a repository and a name, and says the API's refusal", async () => {
+  it("is asked for only once a host with room is chosen, and says the API's refusal", async () => {
     const create = jest.fn();
+    const hostsFor = jest.fn(async () => someHosts);
     await render(
       <NewWorkspaceView
         onCreate={create}
         busy={false}
         refusal={new Refusal(403, "forbidden", "GitHub says you may not write acme/web")}
+        hostsFor={hostsFor}
       />,
     );
 
-    const go = screen.getByRole("button", { name: "Create" });
-    await fireEvent.press(go);
+    await typeIn();
+    await fireEvent.press(screen.getByRole("button", { name: "Create" }));
     expect(create).not.toHaveBeenCalled();
 
-    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
-    await fireEvent.changeText(screen.getByLabelText("Name"), "fix-login");
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    expect(hostsFor).toHaveBeenLastCalledWith("acme/web", "", false);
+    await screen.findByRole("button", { name: "ubuntu-01" });
+
+    // ONLY A HOST WITH ROOM IS A CHOICE; the others say why they are not.
+    expect(screen.queryByRole("button", { name: "ubuntu-02" })).toBeNull();
+    expect(screen.getByText("ubuntu-02: no room now")).toBeTruthy();
+    expect(screen.getByText("macos-01: cannot restore this repository's golden")).toBeTruthy();
+
     await fireEvent.press(screen.getByRole("button", { name: "Create" }));
-    expect(create).toHaveBeenCalledWith({ repository: "acme/web", name: "fix-login" });
+    expect(create).not.toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByRole("button", { name: "ubuntu-03" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Create" }));
+    expect(create).toHaveBeenCalledWith({ repository: "acme/web", name: "fix-login", host: "ubuntu-03" });
     expect(screen.getByText("GitHub says you may not write acme/web")).toBeTruthy();
   });
 
-  it("offers a task's mode once a task is written, auto unless another is chosen", async () => {
+  it("asks the hosts again for another question, and lets go of the host chosen", async () => {
     const create = jest.fn();
-    await render(<NewWorkspaceView onCreate={create} busy={false} refusal={null} />);
+    const hostsFor = jest.fn(async () => someHosts);
+    await render(<NewWorkspaceView onCreate={create} busy={false} refusal={null} hostsFor={hostsFor} />);
 
-    expect(screen.queryByRole("button", { name: "bypassPermissions" })).toBeNull();
-    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
-    await fireEvent.changeText(screen.getByLabelText("Name"), "fix-login");
+    await typeIn();
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "ubuntu-01" }));
+
+    // A TASK IS ANOTHER QUESTION: it needs a newer host.
     await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix the login.");
+    expect(screen.queryByRole("button", { name: "ubuntu-01" })).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "Create" }));
+    expect(create).not.toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    expect(hostsFor).toHaveBeenLastCalledWith("acme/web", "", true);
+    await fireEvent.press(await screen.findByRole("button", { name: "ubuntu-01" }));
     await fireEvent.press(screen.getByRole("button", { name: "Create" }));
     expect(create).toHaveBeenLastCalledWith({
       repository: "acme/web",
       name: "fix-login",
       prompt: "Fix the login.",
       permission_mode: "auto",
+      host: "ubuntu-01",
     });
 
     await fireEvent.press(screen.getByRole("button", { name: "acceptEdits" }));
     await fireEvent.press(screen.getByRole("button", { name: "Create" }));
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ permission_mode: "acceptEdits" }));
+  });
+
+  it("says the hosts' refusal, a deployment with none with room, and free figures only where answered", async () => {
+    const refused = jest.fn(async () => {
+      throw new Refusal(409, "conflict", "no published golden of this repository");
+    });
+    const { rerender } = await render(
+      <NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={refused} />,
+    );
+    await typeIn();
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    expect(await screen.findByText("no published golden of this repository")).toBeTruthy();
+
+    const full: HostChoices = { hosts: [{ name: "ubuntu-02", state: "full" }] };
+    await rerender(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={async () => full} />);
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts again" }));
+    expect(await screen.findByText("No host has room for this workspace now; find hosts again later.")).toBeTruthy();
+
+    expect(freeWords({ name: "ubuntu-01", state: "room" })).toBe("");
+    expect(freeWords({ name: "ubuntu-01", state: "room", free_vcpu: 0, free_memory_bytes: 0 })).toBe(
+      "ubuntu-01: 0 vCPU and 0 B free",
+    );
+  });
+
+  it("forgets the host chosen once the question changes, even changed back", async () => {
+    const create = jest.fn();
+    await render(<NewWorkspaceView onCreate={create} busy={false} refusal={null} hostsFor={async () => someHosts} />);
+
+    await typeIn();
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "ubuntu-01" }));
+
+    await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix the login.");
+    await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "");
+    expect(screen.queryByRole("button", { name: "ubuntu-01" })).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "Create" }));
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("takes only the answer to the newest asking, whichever comes back first", async () => {
+    const answers: Array<(c: HostChoices) => void> = [];
+    const hostsFor = jest.fn(() => new Promise<HostChoices>((resolve) => answers.push(resolve)));
+    const answer = (i: number, c: HostChoices) => {
+      const resolve = answers[i];
+      if (resolve === undefined) {
+        throw new Error(`asking ${i} was never made`);
+      }
+      resolve(c);
+    };
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={hostsFor} />);
+
+    await typeIn("acme/web");
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/api");
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+
+    // THE NEWER ANSWER FIRST, THEN THE OLDER: the older is dropped.
+    await act(async () => {
+      answer(1, { hosts: [{ name: "newer", state: "room" }] });
+    });
+    await act(async () => {
+      answer(0, { hosts: [{ name: "older", state: "room" }] });
+    });
+    expect(screen.getByRole("button", { name: "newer" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "older" })).toBeNull();
+  });
+
+  it("shows a host's free figures where the API answered them, and none where it did not", async () => {
+    const withFigures: HostChoices = {
+      hosts: [
+        { name: "ubuntu-01", state: "room", free_vcpu: 12, free_memory_bytes: 24 * 2 ** 30 },
+        { name: "ubuntu-02", state: "full" },
+      ],
+    };
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={async () => withFigures} />);
+    await typeIn();
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    expect(await screen.findByText("ubuntu-01: 12 vCPU and 24.0 GiB free")).toBeTruthy();
+    expect(screen.queryByText(/ubuntu-02: .* free/)).toBeNull();
+  });
+
+  it("drops the answer to a question asked before, even when the same question is asked again", async () => {
+    const answers: Array<(c: HostChoices) => void> = [];
+    const hostsFor = jest.fn(() => new Promise<HostChoices>((resolve) => answers.push(resolve)));
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={hostsFor} />);
+
+    // A, THEN B, THEN A AGAIN: the first A's answer, arriving before A is asked again, is dropped by
+    // the edit alone.
+    await typeIn("acme/web");
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/api");
+    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
+
+    const first = answers[0];
+    if (first === undefined) {
+      throw new Error("the hosts were not asked");
+    }
+    await act(async () => {
+      first({ hosts: [{ name: "stale", state: "room" }] });
+    });
+    expect(screen.queryByRole("button", { name: "stale" })).toBeNull();
+
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    const second = answers[1];
+    if (second === undefined) {
+      throw new Error("the hosts were not asked again");
+    }
+    await act(async () => {
+      second({ hosts: [{ name: "fresh", state: "room" }] });
+    });
+    expect(screen.getByRole("button", { name: "fresh" })).toBeTruthy();
+  });
+
+  it("forgets the host chosen for a changed golden or a task begun, and keeps it for whitespace and a task reworded", async () => {
+    const create = jest.fn();
+    await render(<NewWorkspaceView onCreate={create} busy={false} refusal={null} hostsFor={async () => someHosts} />);
+    await typeIn();
+
+    const choose = async () => {
+      await fireEvent.press(screen.getByRole("button", { name: /^Find hosts/ }));
+      await fireEvent.press(await screen.findByRole("button", { name: "ubuntu-01" }));
+    };
+    // KEPT IS ONE CREATE THAT STILL ASKS FOR THE HOST CHOSEN; forgotten, no create at all, never one
+    // without a host.
+    const createsOn = async (): Promise<string> => {
+      create.mockClear();
+      await fireEvent.press(screen.getByRole("button", { name: "Create" }));
+      if (create.mock.calls.length === 0) {
+        return "no create";
+      }
+      expect(create).toHaveBeenCalledTimes(1);
+
+      return (create.mock.calls[0][0] as { host?: string }).host ?? "a create without a host";
+    };
+
+    await choose();
+    await fireEvent.changeText(screen.getByLabelText("Repository"), " acme/web ");
+    expect(await createsOn()).toBe("ubuntu-01");
+
+    await fireEvent.changeText(screen.getByLabelText("Golden (optional)"), "g-1");
+    expect(await createsOn()).toBe("no create");
+
+    await choose();
+    await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix it.");
+    expect(await createsOn()).toBe("no create");
+
+    await choose();
+    await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix it properly.");
+    expect(await createsOn()).toBe("ubuntu-01");
   });
 });
