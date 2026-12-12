@@ -72,6 +72,10 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 		"the 12-digit AWS account id the project and its log group live in (codebuild), or "+
 			"a lambda-microvm node's golden images do — `aws sts get-caller-identity --query "+
 			"Account --output text`")
+	imageBuilderRole := fs.Bool("image-builder-role", false,
+		"print the policy for node.lambda_microvm.build.builder_role instead of the node's (lambda-microvm "+
+			"only): the role the node assumes to create a golden's image, which may pass Lambda's own "+
+			"INTERNET_EGRESS connector an image's build has and runs nothing")
 	buildRole := fs.Bool("build-role", false,
 		"print the policy for the BUILD's own service role instead of the node's: a codebuild "+
 			"project's, the role a build runs AS, so every permission in it is one the workflow "+
@@ -193,6 +197,7 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 	if cfg.Node.Provider == config.ProviderLambdaMicroVM {
 		return printLambdaMicroVMIAM(env, cfg, lambdaMicroVMIAMFlags{
 			account: *account, deployment: *deployment, accountWide: *accountWide, build: *buildRole,
+			builder: *imageBuilderRole,
 			ec2OrCodeBuildFlags: *builder || *payloadBucket != "" || *builderSubnet != "" || *builderGroup != "" ||
 				*roleARN != "" || len(kmsKeys) > 0 || *controllerSweep || *withoutHomes,
 		})

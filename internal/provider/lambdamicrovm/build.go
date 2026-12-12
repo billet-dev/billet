@@ -43,6 +43,16 @@ type BuildConfig struct {
 	// acceptance of google-chrome, without which no image is built (#584).
 	Billet         func() ([]byte, error)
 	ChromeAccepted func() bool
+	// Creator creates an image as the builder role, never as the node: an image's build has
+	// Lambda's own egress, which the node's grant denies passing (measured 2026-12-12). Every other
+	// image call is the node's own.
+	Creator ImageCreator
+}
+
+// ImageCreator creates an image's first version; an awsmicrovm.Client acting as the builder role
+// is one.
+type ImageCreator interface {
+	CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error)
 }
 
 const (
@@ -357,7 +367,7 @@ func (p *Provider) putArtifact(ctx context.Context, b *build, artifact []byte) e
 // build alike, and under a new token (measured 2026-12-12). So a conflict is answered by the image
 // of the name itself, read by its ARN and taken only when its owner tag is this build's deployment.
 func (p *Provider) askImage(ctx context.Context, b *build) error {
-	v, err := p.cfg.Lambda.CreateImage(ctx, imageInput(b))
+	v, err := p.cfg.Build.Creator.CreateImage(ctx, imageInput(b))
 	if errors.Is(err, awsmicrovm.ErrConflict) {
 		v, err = p.existingImage(ctx, b)
 	}

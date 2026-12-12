@@ -27,7 +27,8 @@ func lambdaMicroVMNodeConfig(t *testing.T, account string) *config.Config {
 			Build: config.LambdaMicroVMBuild{
 				BaseImage: "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
 				Role:      "arn:aws:iam::111122223333:role/billet-build", Bucket: "billet-artifacts",
-				Billet: "/usr/lib/billet/linux-amd64/billet",
+				BuilderRole: "arn:aws:iam::111122223333:role/billet-image-builder",
+				Billet:      "/usr/lib/billet/linux-amd64/billet",
 			},
 		},
 	}}

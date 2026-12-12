@@ -27,7 +27,8 @@ func microVMIAMConfig(t *testing.T) *config.Config {
 			Build: config.LambdaMicroVMBuild{
 				BaseImage: "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
 				Role:      "arn:aws:iam::111122223333:role/billet-build", Bucket: "billet-artifacts",
-				Billet: "/usr/lib/billet/linux-amd64/billet",
+				BuilderRole: "arn:aws:iam::111122223333:role/billet-image-builder",
+				Billet:      "/usr/lib/billet/linux-amd64/billet",
 			},
 		},
 	}}
@@ -72,7 +73,7 @@ func TestInitIAMPrintsALambdaMicroVMNodesGrantFromItsConfig(t *testing.T) {
 		`"arn:aws:lambda:us-west-2:111122223333:microvm-image:billet-*"`,
 		`"aws:ResourceTag/sh.billet.owner": "` + mvmDeployment + `"`,
 		`"arn:aws:lambda:us-west-2:111122223333:network-connector:sessions"`,
-		`"arn:aws:iam::111122223333:role/billet-build"`,
+		`"arn:aws:iam::111122223333:role/billet-image-builder"`,
 		`"arn:aws:s3:::billet-artifacts/billet-microvm-images/` + mvmDeployment + `/billet-*"`,
 	} {
 		if !bytes.Contains(body, []byte(want)) {
@@ -81,6 +82,59 @@ func TestInitIAMPrintsALambdaMicroVMNodesGrantFromItsConfig(t *testing.T) {
 	}
 
 	if !strings.Contains(stderr, "`billet node` assumes") {
+		t.Errorf("stderr does not say whose the grant is: %q", stderr)
+	}
+}
+
+// THE NODE'S GRANT CREATES NO IMAGE AND PASSES NO BUILD ROLE: it assumes the image builder for both.
+func TestInitIAMsNodeGrantLeavesTheCreateToTheImageBuilder(t *testing.T) {
+	t.Parallel()
+
+	p, _, err := runMicroVMIAM(t, lambdaMicroVMIAMFlags{account: "111122223333", deployment: mvmDeployment})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, st := range p.Statement {
+		for _, a := range st.Action {
+			if st.Effect == "Allow" && (a == "lambda:CreateMicrovmImage" || a == "lambda:TagResource" ||
+				a == "iam:PassRole") {
+				t.Errorf("the node's grant holds %s in %s", a, st.Sid)
+			}
+		}
+	}
+}
+
+// THE IMAGE BUILDER'S GRANT IS PRINTED FROM THE CONFIG'S BUILD ROLE AND THE DEPLOYMENT, and says
+// whose it is.
+func TestInitIAMPrintsALambdaMicroVMImageBuildersGrant(t *testing.T) {
+	t.Parallel()
+
+	p, stderr, err := runMicroVMIAM(t, lambdaMicroVMIAMFlags{builder: true, deployment: mvmDeployment})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := p.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		`"lambda:CreateMicrovmImage"`, `"aws:RequestTag/sh.billet.owner": "` + mvmDeployment + `"`,
+		`"arn:aws:iam::111122223333:role/billet-build"`,
+		`"arn:aws:lambda:us-west-2:aws:network-connector:aws-network-connector:INTERNET_EGRESS"`,
+	} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("the image builder's grant does not name %s:\n%s", want, body)
+		}
+	}
+
+	if strings.Contains(string(body), "lambda:RunMicrovm") {
+		t.Errorf("the image builder's grant runs a MicroVM:\n%s", body)
+	}
+
+	if !strings.Contains(stderr, "build.builder_role") {
 		t.Errorf("stderr does not say whose the grant is: %q", stderr)
 	}
 }
@@ -122,6 +176,11 @@ func TestInitIAMRefusesWhatALambdaMicroVMGrantDoesNotTake(t *testing.T) {
 			"takes no --account"},
 		{"a build role with a deployment", lambdaMicroVMIAMFlags{build: true, deployment: mvmDeployment},
 			"takes no --account"},
+		{"both roles", lambdaMicroVMIAMFlags{build: true, builder: true}, "two principals"},
+		{"an image builder with an account", lambdaMicroVMIAMFlags{builder: true, account: "111122223333",
+			deployment: mvmDeployment}, "names no account"},
+		{"an image builder with no deployment", lambdaMicroVMIAMFlags{builder: true},
+			"could not determine this deployment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

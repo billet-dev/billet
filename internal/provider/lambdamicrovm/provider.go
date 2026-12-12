@@ -258,6 +258,9 @@ func New(cfg Config) (*Provider, error) {
 	case cfg.Lambda == nil || cfg.Account == nil || cfg.Gateway == nil || cfg.Dial == nil || cfg.Network == nil:
 		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway, its dialer, its account or " +
 			"its network's reader")
+	case cfg.Build != nil && cfg.Build.Creator == nil:
+		return nil, errors.New("lambdamicrovm: a node that builds goldens creates their images as its builder " +
+			"role, and none is given")
 	}
 
 	if cfg.Log == nil {

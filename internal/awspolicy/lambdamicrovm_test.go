@@ -6,8 +6,9 @@ import (
 )
 
 const (
-	mvmEgress = "arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0"
-	mvmRole   = "arn:aws:iam::123456789012:role/billet-microvm-build"
+	mvmEgress  = "arn:aws:lambda:us-west-2:123456789012:network-connector:nc-0123456789abcdef0"
+	mvmRole    = "arn:aws:iam::123456789012:role/billet-microvm-build"
+	mvmBuilder = "arn:aws:iam::123456789012:role/billet-image-builder"
 )
 
 func microVMInputs(owner string) Inputs {
@@ -15,16 +16,16 @@ func microVMInputs(owner string) Inputs {
 		Region: "us-west-2", NoCompute: true, Owner: owner,
 		LambdaMicroVM: &LambdaMicroVM{
 			Account: "123456789012", EgressConnector: mvmEgress,
-			Build: &LambdaMicroVMBuild{Role: mvmRole, Bucket: "billet-artifacts"},
+			Build: &LambdaMicroVMBuild{BuilderRole: mvmBuilder, Bucket: "billet-artifacts"},
 		},
 	}
 }
 
 // A LAMBDA-MICROVM NODE'S GRANT, WHOLE: its MicroVMs' every action on its deployment's own golden
 // images by their owner tag, the images' reads and listings, the two connectors a run names and
-// never Lambda's own to the internet, no suspend or resume, an image's create and tagging only under
-// the owner tag alone and its delete only of one carrying it, the code artifacts, and its build role
-// passed to Lambda alone. Nothing of EC2's.
+// never Lambda's own to the internet, no suspend or resume, the builder role assumed and never an
+// image's create of its own, the delete only of an image carrying the owner tag, and the code
+// artifacts. Nothing of EC2's.
 func TestALambdaMicroVMNodesGrantIsItsDeploymentsImages(t *testing.T) {
 	t.Parallel()
 
@@ -56,6 +57,32 @@ func TestALambdaMicroVMNodesGrantIsItsDeploymentsImages(t *testing.T) {
  "Resource":["arn:aws:lambda:*:aws:network-connector:aws-network-connector:INTERNET_EGRESS"]},
 {"Sid":"BilletMicroVMDenySuspend","Effect":"Deny","Action":["lambda:SuspendMicrovm","lambda:ResumeMicrovm"],
  "Resource":["*"]},
+{"Sid":"BilletMicroVMAssumeImageBuilder","Effect":"Allow","Action":["sts:AssumeRole"],
+ "Resource":["arn:aws:iam::123456789012:role/billet-image-builder"]},
+{"Sid":"BilletMicroVMImageDelete","Effect":"Allow","Action":["lambda:DeleteMicrovmImage"],
+ "Resource":["arn:aws:lambda:us-west-2:123456789012:microvm-image:billet-*"],
+ "Condition":{"StringEquals":{"aws:ResourceTag/sh.billet.owner":"dep-1"}}},
+{"Sid":"BilletMicroVMArtifacts","Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
+ "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/dep-1/billet-*"]}]}`)
+}
+
+func imageBuilderInputs(owner string) Inputs {
+	return Inputs{Region: "us-west-2", NoCompute: true, Owner: owner,
+		LambdaMicroVMImageBuilder: &LambdaMicroVMImageBuilder{BuildRole: mvmRole}}
+}
+
+// THE IMAGE BUILDER'S GRANT, WHOLE: an image's create only under the owner tag alone, its tagging,
+// Lambda's own INTERNET_EGRESS connector the image's build has, and the build role passed to Lambda
+// alone; nothing that runs, reads or ends a MicroVM.
+func TestALambdaMicroVMImageBuildersGrantCreatesAndNothingElse(t *testing.T) {
+	t.Parallel()
+
+	p, err := imageBuilderInputs("dep-1").Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	samePolicy(t, "lambda-microvm image builder", p, `{"Version":"2012-10-17","Statement":[
 {"Sid":"BilletMicroVMImageCreate","Effect":"Allow","Action":["lambda:CreateMicrovmImage"],"Resource":["*"],
  "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1"},
   "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]}}},
@@ -68,11 +95,8 @@ func TestALambdaMicroVMNodesGrantIsItsDeploymentsImages(t *testing.T) {
  "Resource":["*"],
  "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1","aws:ResourceTag/sh.billet.owner":"dep-1"},
   "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]}}},
-{"Sid":"BilletMicroVMImageDelete","Effect":"Allow","Action":["lambda:DeleteMicrovmImage"],
- "Resource":["arn:aws:lambda:us-west-2:123456789012:microvm-image:billet-*"],
- "Condition":{"StringEquals":{"aws:ResourceTag/sh.billet.owner":"dep-1"}}},
-{"Sid":"BilletMicroVMArtifacts","Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
- "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/dep-1/billet-*"]},
+{"Sid":"BilletMicroVMImageBuildEgress","Effect":"Allow","Action":["lambda:PassNetworkConnector"],
+ "Resource":["arn:aws:lambda:us-west-2:aws:network-connector:aws-network-connector:INTERNET_EGRESS"]},
 {"Sid":"BilletMicroVMPassBuildRole","Effect":"Allow","Action":["iam:PassRole"],
  "Resource":["arn:aws:iam::123456789012:role/billet-microvm-build"],
  "Condition":{"StringEquals":{"iam:PassedToService":"lambda.amazonaws.com"}}}]}`)
@@ -92,6 +116,16 @@ func TestALambdaMicroVMGrantAccountWideAsksTheOwnerTagsPresence(t *testing.T) {
 		if keys := nullKeys(t, stmt(t, p, sid)); len(keys) != 1 || keys[0] != "aws:ResourceTag/sh.billet.owner" {
 			t.Errorf("%s asks %v, want the owner tag present", sid, keys)
 		}
+	}
+
+	if r := stmt(t, p, "BilletMicroVMArtifacts").Resource; len(r) != 1 ||
+		r[0] != "arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*" {
+		t.Errorf("the artifacts account-wide are %v, want every deployment's", r)
+	}
+
+	p, err = imageBuilderInputs("").Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
 	}
 
 	if keys := nullKeys(t, stmt(t, p, "BilletMicroVMImageCreate")); len(keys) != 1 ||
@@ -114,11 +148,6 @@ func TestALambdaMicroVMGrantAccountWideAsksTheOwnerTagsPresence(t *testing.T) {
 		ownNull["aws:ResourceTag/sh.billet.owner"] != "false" || len(only) != 1 {
 		t.Errorf("the retagging asks %v, want the request's and the image's owner tags present and the owner "+
 			"key alone", own.Condition)
-	}
-
-	if r := stmt(t, p, "BilletMicroVMArtifacts").Resource; len(r) != 1 ||
-		r[0] != "arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*" {
-		t.Errorf("the artifacts account-wide are %v, want every deployment's", r)
 	}
 }
 
@@ -181,7 +210,7 @@ func TestALambdaMicroVMGrantRefusesWhatItCannotScope(t *testing.T) {
 		{"launches", func(in *Inputs) { in.NoCompute = false }, "NoCompute"},
 		{"both principals", func(in *Inputs) {
 			in.LambdaMicroVMBuildRole = &LambdaMicroVMBuildRole{Bucket: "b"}
-		}, "two principals"},
+		}, "three principals"},
 		{"another partition", func(in *Inputs) { in.Partition = "aws-cn" }, "aws partition alone"},
 		{"a region of another partition", func(in *Inputs) { in.Region = "cn-north-1" }, "region in the aws partition"},
 		{"no region", func(in *Inputs) { in.Region = "" }, "region in the aws partition"},
@@ -197,9 +226,12 @@ func TestALambdaMicroVMGrantRefusesWhatItCannotScope(t *testing.T) {
 		{"a connector with a wildcard", func(in *Inputs) {
 			in.LambdaMicroVM.EgressConnector = "arn:aws:lambda:us-west-2:123456789012:network-connector:*"
 		}, "wildcard"},
-		{"a build role that is no role", func(in *Inputs) {
-			in.LambdaMicroVM.Build.Role = "arn:aws:iam::123456789012:user/someone"
-		}, "the build role"},
+		{"a builder role that is no role", func(in *Inputs) {
+			in.LambdaMicroVM.Build.BuilderRole = "arn:aws:iam::123456789012:user/someone"
+		}, "the builder role"},
+		{"the node and its image builder", func(in *Inputs) {
+			in.LambdaMicroVMImageBuilder = &LambdaMicroVMImageBuilder{BuildRole: mvmRole}
+		}, "three principals"},
 		{"no artifact bucket", func(in *Inputs) { in.LambdaMicroVM.Build.Bucket = "" }, "artifact bucket"},
 		{"an artifact bucket with a wildcard", func(in *Inputs) { in.LambdaMicroVM.Build.Bucket = "b*" }, "wildcard"},
 		{"a deployment with a wildcard", func(in *Inputs) { in.Owner = "dep-*" }, "wildcard"},
@@ -253,5 +285,37 @@ func TestMergingConditionsRefusesAKeyNamedTwice(t *testing.T) {
 
 	if _, err := mergeConditions(map[string]any{"Null": "x"}, nil); err == nil {
 		t.Error("mergeConditions of an operator holding no keys was not refused")
+	}
+}
+
+// WHAT THE IMAGE BUILDER'S GRANT REFUSES, each by the clause that names it.
+func TestALambdaMicroVMImageBuildersGrantRefusesWhatItCannotScope(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		edit  func(*Inputs)
+		claim string
+	}{
+		{"launches", func(in *Inputs) { in.NoCompute = false }, "NoCompute"},
+		{"no region", func(in *Inputs) { in.Region = "" }, "region in the aws partition"},
+		{"another partition", func(in *Inputs) { in.Partition = "aws-cn" }, "aws partition alone"},
+		{"a build role that is no role", func(in *Inputs) {
+			in.LambdaMicroVMImageBuilder.BuildRole = "arn:aws:iam::123456789012:user/someone"
+		}, "the build role"},
+		{"a build role with a wildcard", func(in *Inputs) {
+			in.LambdaMicroVMImageBuilder.BuildRole = "arn:aws:iam::123456789012:role/*"
+		}, "wildcard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := imageBuilderInputs("dep-1")
+			tc.edit(&in)
+
+			if _, err := in.Build(); err == nil || !strings.Contains(err.Error(), tc.claim) {
+				t.Errorf("Build: %v, want a refusal naming %q", err, tc.claim)
+			}
+		})
 	}
 }

@@ -28,14 +28,24 @@ type LambdaMicroVM struct {
 	Build *LambdaMicroVMBuild
 }
 
-// LambdaMicroVMBuild is what a lambda-microvm node's golden build asks beside its runs: an image's
-// create under the deployment's owner tag alone, the delete of one carrying it, its code artifact's
-// put and read back, and passing its build role to Lambda alone.
+// LambdaMicroVMBuild is what a lambda-microvm node's golden build asks beside its runs: assuming
+// the builder role, which alone creates an image, the delete of an image carrying the deployment's
+// owner tag, and its code artifact's put and read back.
 type LambdaMicroVMBuild struct {
-	// Role is node.lambda_microvm.build.role.
-	Role string
+	// BuilderRole is node.lambda_microvm.build.builder_role.
+	BuilderRole string
 	// Bucket is node.lambda_microvm.build.artifact_bucket.
 	Bucket string
+}
+
+// LambdaMicroVMImageBuilder is the role a lambda-microvm node assumes to create a golden's image,
+// and nothing else: an image's create under the deployment's owner tag alone, its tagging, passing
+// Lambda's INTERNET_EGRESS connector the image's build has (a create naming no connector is asked
+// it, measured 2026-12-12), and passing the build role to Lambda alone. It runs nothing, so the
+// egress it may pass is an image's build's, never a session's.
+type LambdaMicroVMImageBuilder struct {
+	// BuildRole is node.lambda_microvm.build.role.
+	BuildRole string
 }
 
 // LambdaMicroVMBuildRole is the role Lambda builds a golden's image AS: it reads the code
@@ -66,7 +76,7 @@ func lambdaMicroVMPartition(partition, region string) error {
 }
 
 // lambdaMicroVMStatements is a lambda-microvm node's grant.
-func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMicroVM) ([]Statement, error) {
+func lambdaMicroVMStatements(partition, region, owner string, m LambdaMicroVM) ([]Statement, error) {
 	if err := lambdaMicroVMPartition(partition, region); err != nil {
 		return nil, err
 	}
@@ -88,7 +98,7 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 		lambdamicrovm.ImageNamePattern())
 	ownerKey := "aws:ResourceTag/" + lambdamicrovm.OwnerTagKey
 
-	stmts := make([]Statement, 0, 14)
+	stmts := make([]Statement, 0, 11)
 	stmts = append(stmts,
 		// THE LISTINGS, which IAM authorizes on no resource.
 		Statement{
@@ -150,8 +160,8 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 
 	b := m.Build
 
-	if err := requireARN(b.Role, "iam", "role/", partition, ""); err != nil {
-		return nil, fmt.Errorf("the build role: %w", err)
+	if err := requireARN(b.BuilderRole, "iam", "role/", partition, ""); err != nil {
+		return nil, fmt.Errorf("the builder role: %w", err)
 	}
 
 	if b.Bucket == "" {
@@ -162,6 +172,46 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 		return nil, err
 	}
 
+	deployment := owner
+	if deployment == "" {
+		deployment = "*"
+	} else if err := literalARNComponent("deployment", deployment); err != nil {
+		return nil, err
+	}
+
+	return append(stmts,
+		// THE BUILDER ROLE, assumed to create an image: never the node's own create, whose build
+		// needs the egress the node is denied.
+		Statement{
+			Sid: "BilletMicroVMAssumeImageBuilder", Effect: "Allow",
+			Action: []string{"sts:AssumeRole"}, Resource: []string{b.BuilderRole},
+		},
+		Statement{
+			Sid: "BilletMicroVMImageDelete", Effect: "Allow",
+			Action: awsmicrovm.ImageDeleteIAMActions(), Resource: []string{images},
+			Condition: ownerTagCondition(ownerKey, owner),
+		},
+		Statement{
+			Sid: "BilletMicroVMArtifacts", Effect: "Allow",
+			Action: archivestore.ObjectIAMActions(),
+			Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, b.Bucket,
+				lambdamicrovm.ArtifactPattern(deployment))},
+		},
+	), nil
+}
+
+// lambdaMicroVMImageBuilderStatements is the builder role's grant.
+func lambdaMicroVMImageBuilderStatements(partition, suffix, region, owner string, ib LambdaMicroVMImageBuilder,
+) ([]Statement, error) {
+	if err := lambdaMicroVMPartition(partition, region); err != nil {
+		return nil, err
+	}
+
+	if err := requireARN(ib.BuildRole, "iam", "role/", partition, ""); err != nil {
+		return nil, fmt.Errorf("the build role: %w", err)
+	}
+
+	ownerKey := "aws:ResourceTag/" + lambdamicrovm.OwnerTagKey
 	requestKey := "aws:RequestTag/" + lambdamicrovm.OwnerTagKey
 	onlyOwnerKey := map[string]any{"aws:TagKeys": []string{lambdamicrovm.OwnerTagKey}}
 
@@ -189,48 +239,37 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 		return nil, err
 	}
 
-	deployment := owner
-	if deployment == "" {
-		deployment = "*"
-	} else if err := literalARNComponent("deployment", deployment); err != nil {
-		return nil, err
-	}
-
-	return append(stmts,
-		Statement{
+	return []Statement{
+		{
 			Sid: "BilletMicroVMImageCreate", Effect: "Allow",
 			Action: awsmicrovm.ImageCreateIAMActions(), Resource: []string{"*"},
 			Condition: asked(),
 		},
-		Statement{
+		{
 			Sid: "BilletMicroVMImageTag", Effect: "Allow",
 			Action: awsmicrovm.ImageTagIAMActions(), Resource: []string{"*"},
 			Condition: untagged,
 		},
-		Statement{
+		{
 			Sid: "BilletMicroVMImageTagOwn", Effect: "Allow",
 			Action: awsmicrovm.ImageTagIAMActions(), Resource: []string{"*"},
 			Condition: own,
 		},
-		Statement{
-			Sid: "BilletMicroVMImageDelete", Effect: "Allow",
-			Action: awsmicrovm.ImageDeleteIAMActions(), Resource: []string{images},
-			Condition: ownerTagCondition(ownerKey, owner),
+		// THE EGRESS AN IMAGE'S BUILD HAS: a create naming no connector is asked this one (measured
+		// 2026-12-12), and the builder runs nothing that could use it otherwise.
+		{
+			Sid: "BilletMicroVMImageBuildEgress", Effect: "Allow",
+			Action:   []string{awsmicrovm.ActionPassConnector},
+			Resource: []string{config.InternetEgressConnector(region)},
 		},
-		Statement{
-			Sid: "BilletMicroVMArtifacts", Effect: "Allow",
-			Action: archivestore.ObjectIAMActions(),
-			Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, b.Bucket,
-				lambdamicrovm.ArtifactPattern(deployment))},
-		},
-		Statement{
+		{
 			Sid: "BilletMicroVMPassBuildRole", Effect: "Allow",
-			Action: []string{"iam:PassRole"}, Resource: []string{b.Role},
+			Action: []string{"iam:PassRole"}, Resource: []string{ib.BuildRole},
 			Condition: map[string]any{
 				"StringEquals": map[string]any{"iam:PassedToService": "lambda." + suffix},
 			},
 		},
-	), nil
+	}, nil
 }
 
 // lambdaMicroVMBuildRoleStatement is the build role's one grant: reading the code artifacts.

@@ -12,9 +12,9 @@ import (
 // lambdaMicroVMIAMFlags are the flags a lambda-microvm node's grant reads, and whether any flag
 // of another principal's was given.
 type lambdaMicroVMIAMFlags struct {
-	account, deployment string
-	accountWide, build  bool
-	ec2OrCodeBuildFlags bool
+	account, deployment         string
+	accountWide, build, builder bool
+	ec2OrCodeBuildFlags         bool
 }
 
 // printLambdaMicroVMIAM renders one of a lambda-microvm deployment's two roles (ADR-057).
@@ -26,6 +26,10 @@ type lambdaMicroVMIAMFlags struct {
 //
 // The BUILD role (--build-role) is what Lambda builds a golden's image AS, node.lambda_microvm.
 // build.role: it reads the code artifacts and nothing else.
+//
+// The IMAGE BUILDER (--image-builder-role) is what the node assumes to create a golden's image,
+// node.lambda_microvm.build.builder_role: it may pass Lambda's own INTERNET_EGRESS connector an
+// image's build has, which the node's grant denies, and it runs nothing.
 //
 // THE ACCOUNT IS A FLAG, as a codebuild node's is: an image's ARN names it and no config does.
 func printLambdaMicroVMIAM(env cli.Env, cfg *config.Config, f lambdaMicroVMIAMFlags) error {
@@ -41,14 +45,32 @@ func printLambdaMicroVMIAM(env cli.Env, cfg *config.Config, f lambdaMicroVMIAMFl
 
 	in := awspolicy.Inputs{Region: m.Region, NoCompute: true}
 
-	if f.build {
+	if f.build && f.builder {
+		return errors.New("--build-role and --image-builder-role name two principals: pass one")
+	}
+
+	switch {
+	case f.builder:
+		if f.account != "" {
+			return errors.New("--image-builder-role prints the image builder's grant, which names no account; " +
+				"it takes --deployment or --account-wide")
+		}
+
+		owner, err := resolveDeploymentOwner(cfg, f.deployment, f.accountWide)
+		if err != nil {
+			return err
+		}
+
+		in.Owner = owner
+		in.LambdaMicroVMImageBuilder = &awspolicy.LambdaMicroVMImageBuilder{BuildRole: m.Build.Role}
+	case f.build:
 		if f.account != "" || f.deployment != "" || f.accountWide {
 			return errors.New("--build-role prints the build role's grant on the artifact bucket alone, and takes " +
 				"no --account, --deployment or --account-wide")
 		}
 
 		in.LambdaMicroVMBuildRole = &awspolicy.LambdaMicroVMBuildRole{Bucket: m.Build.Bucket}
-	} else {
+	default:
 		if f.account == "" {
 			return errors.New("`billet init iam` needs --account for a lambda-microvm node: its images are " +
 				"addressed by ARN and node.lambda_microvm carries no account id.\n\n  billet init iam --account " +
@@ -63,7 +85,7 @@ func printLambdaMicroVMIAM(env cli.Env, cfg *config.Config, f lambdaMicroVMIAMFl
 		in.Owner = owner
 		in.LambdaMicroVM = &awspolicy.LambdaMicroVM{
 			Account: f.account, EgressConnector: m.EgressConnector,
-			Build: &awspolicy.LambdaMicroVMBuild{Role: m.Build.Role, Bucket: m.Build.Bucket},
+			Build: &awspolicy.LambdaMicroVMBuild{BuilderRole: m.Build.BuilderRole, Bucket: m.Build.Bucket},
 		}
 	}
 
@@ -79,10 +101,14 @@ func printLambdaMicroVMIAM(env cli.Env, cfg *config.Config, f lambdaMicroVMIAMFl
 
 	fmt.Fprintln(env.Stdout, string(body))
 
-	if f.build {
+	switch {
+	case f.builder:
+		fmt.Fprintln(env.Stderr, "\n# Attach this to node.lambda_microvm.build.builder_role, which the node assumes "+
+			"to create a golden's image;\n# its trust policy names the node's role alone.")
+	case f.build:
 		fmt.Fprintln(env.Stderr, "\n# Attach this to node.lambda_microvm.build.role, which Lambda builds a "+
 			"golden's image AS;\n# its trust policy names lambda.amazonaws.com alone.")
-	} else {
+	default:
 		fmt.Fprintln(env.Stderr, "\n# Attach this to the role the machine running `billet node` assumes.\n"+
 			"# Pass --build-role for node.lambda_microvm.build.role, which is a different principal.")
 	}
