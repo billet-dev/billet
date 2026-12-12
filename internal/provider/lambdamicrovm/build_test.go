@@ -1,0 +1,357 @@
+package lambdamicrovm
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/awsmicrovm"
+	"github.com/billet-dev/billet/internal/microvmimage"
+	"github.com/billet-dev/billet/internal/provider"
+)
+
+// fakeImages is Lambda's images as measured and documented: an image's first version is asked
+// under a client token, which answers the same version asked again; a version builds, then built
+// or failed.
+type fakeImages struct {
+	mu       sync.Mutex
+	byToken  map[string]string
+	versions map[string]*fakeVersion
+	fails    bool
+	// loseCreate loses the next create's answer after it was made.
+	loseCreate bool
+	// beforeCreate is asked before a create, with its token.
+	beforeCreate func(token string)
+	order        *[]string
+	inputs       []awsmicrovm.ImageInput
+}
+
+type fakeVersion struct {
+	state awsmicrovm.ImageVersionState
+	reads int
+}
+
+func (f *fakeImages) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error) {
+	if f.beforeCreate != nil {
+		f.beforeCreate(in.ClientToken)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	arn := "arn:aws:lambda:us-west-2:111122223333:microvm-image:" + in.Name
+
+	if _, ok := f.byToken[in.ClientToken]; !ok {
+		f.byToken[in.ClientToken] = arn
+		f.versions[arn] = &fakeVersion{state: awsmicrovm.VersionPending}
+		f.inputs = append(f.inputs, in)
+		*f.order = append(*f.order, "create-image")
+
+		if f.loseCreate {
+			f.loseCreate = false
+
+			return awsmicrovm.ImageVersion{}, errors.New("an answer lost on the way back")
+		}
+	}
+
+	return awsmicrovm.ImageVersion{Image: f.byToken[in.ClientToken], Version: "1.0", State: awsmicrovm.VersionPending}, nil
+}
+
+// GetImageVersion answers a version building for its first two reads, then built, or failed.
+func (f *fakeImages) GetImageVersion(_ context.Context, image, version string) (awsmicrovm.ImageVersion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	v, ok := f.versions[image]
+	if !ok || version != "1.0" {
+		return awsmicrovm.ImageVersion{}, awsmicrovm.ErrNotFound
+	}
+
+	if v.state == awsmicrovm.VersionPending || v.state == awsmicrovm.VersionInProgress {
+		v.reads++
+
+		switch {
+		case v.reads < 2:
+			v.state = awsmicrovm.VersionInProgress
+		case f.fails:
+			v.state = awsmicrovm.VersionFailed
+		default:
+			v.state = awsmicrovm.VersionSuccessful
+		}
+	}
+
+	return awsmicrovm.ImageVersion{Image: image, Version: version, State: v.state}, nil
+}
+
+func (f *fakeImages) DeleteImage(_ context.Context, image string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if v, ok := f.versions[image]; ok {
+		v.state = awsmicrovm.VersionDeleted
+	}
+
+	*f.order = append(*f.order, "delete-image")
+
+	return nil
+}
+
+// amd64Billet is an x86-64 Linux executable's header alone, which an image's context takes.
+func amd64Billet() []byte {
+	h := make([]byte, 64)
+	copy(h, elf.ELFMAG)
+	h[elf.EI_CLASS] = byte(elf.ELFCLASS64)
+	h[elf.EI_DATA] = byte(elf.ELFDATA2LSB)
+	h[elf.EI_VERSION] = byte(elf.EV_CURRENT)
+	binary.LittleEndian.PutUint16(h[16:], uint16(elf.ET_EXEC))
+	binary.LittleEndian.PutUint16(h[18:], uint16(elf.EM_X86_64))
+	binary.LittleEndian.PutUint32(h[20:], uint32(elf.EV_CURRENT))
+	binary.LittleEndian.PutUint16(h[52:], 64)
+	binary.LittleEndian.PutUint16(h[58:], 64)
+
+	return h
+}
+
+type buildRig struct {
+	*rig
+	images *fakeImages
+	puts   map[string][]byte
+	chrome bool
+}
+
+func newBuildRig(t *testing.T) *buildRig {
+	t.Helper()
+
+	r := newRig(t)
+	br := &buildRig{rig: r, puts: map[string][]byte{}, chrome: true}
+	br.images = &fakeImages{byToken: map[string]string{}, versions: map[string]*fakeVersion{}, order: &r.order}
+	r.l.images = br.images
+
+	var mu sync.Mutex
+
+	r.p.cfg.Build = &BuildConfig{
+		Deployment: "deployment-1", BaseImage: "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
+		BuildRole: "arn:aws:iam::111122223333:role/billet-build", Bucket: "artifacts",
+		Put: func(_ context.Context, key string, body []byte) error {
+			mu.Lock()
+			defer mu.Unlock()
+
+			br.puts[key] = body
+			r.order = append(r.order, "put")
+
+			return nil
+		},
+		Billet:         func() ([]byte, error) { return amd64Billet(), nil },
+		ChromeAccepted: func() bool { return br.chrome },
+	}
+
+	return br
+}
+
+const testBuilder = "billet-0123456789abcdef0123456789abcdef"
+
+func (br *buildRig) launchBuild(t *testing.T) (*provider.Instance, error) {
+	t.Helper()
+
+	return br.p.Launch(t.Context(), provider.Spec{Name: testBuilder, Workload: provider.WorkloadGoldenBuild,
+		Trust: provider.TrustTrusted})
+}
+
+// A GOLDEN BUILD IS RECORDED BEFORE ITS IMAGE IS ASKED, ITS ARTIFACT PUT FIRST AND THE ONE ITS RECORD
+// NAMES, AND ITS IMAGE ASKED WHOLE: billet's context, every capability, the image's hooks, 1 GB.
+func TestAGoldenBuildIsRecordedBeforeItsImageIsAsked(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.beforeCreate = func(token string) {
+		b, found, err := br.p.bs.get(testBuilder)
+		if err != nil || !found || b.Token != token {
+			t.Errorf("an image was asked before its build's record named its token: %+v %v %v", b, found, err)
+		}
+	}
+
+	inst, err := br.launchBuild(t)
+	if err != nil || !inst.Running {
+		t.Fatalf("a golden build: %+v %v", inst, err)
+	}
+
+	if got := strings.Join(br.order, " "); got != "put create-image" {
+		t.Errorf("a golden build asked %q, want its artifact put, then its image", got)
+	}
+
+	b, _, err := br.p.bs.get(testBuilder)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	artifact := br.puts[b.ArtifactKey]
+	if sum := sha256.Sum256(artifact); hex.EncodeToString(sum[:]) != b.ArtifactSHA {
+		t.Error("the artifact put is not the one the build recorded")
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(artifact), int64(len(artifact)))
+	if err != nil || len(zr.File) != 2 || zr.File[0].Name != "Dockerfile" {
+		t.Fatalf("the artifact is not billet's image context: %v", err)
+	}
+
+	in := br.images.inputs[0]
+	if !in.AllCapabilities || in.MinimumMemoryMiB != 1024 || in.HooksPort != microvmimage.HooksPort ||
+		in.RunTimeout != microvmimage.RunTimeout || in.ValidateTimeout != microvmimage.ValidateTimeout ||
+		in.Artifact != "s3://artifacts/"+b.ArtifactKey || in.Name != testBuilder {
+		t.Errorf("the image was asked as %+v", in)
+	}
+}
+
+// A BUILD HOLDS ONCE ITS VERSION BUILT, IS CAPTURED AS THE EVIDENCE A SESSION'S RUN READS, AND ITS
+// BUILDER'S END KEEPS THE IMAGE, WHICH IS THE GOLDEN.
+func TestABuildIsCapturedAsTheEvidenceASessionRuns(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err == nil {
+		t.Error("a build still building was captured")
+	}
+
+	hold, err := br.p.GoldenHold(t.Context(), testBuilder)
+	if err != nil || hold.State != provider.HoldHeld {
+		t.Fatalf("a built version's hold: %+v %v, want held", hold, err)
+	}
+
+	ev, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, _, _ := br.p.bs.get(testBuilder) //nolint:errcheck // read above
+
+	if ev.Disk != b.Image+"@1.0" || ev.Fingerprint != Fingerprint || ev.Record != b.ArtifactSHA ||
+		ev.Builder != strings.TrimPrefix(testBuilder, "billet-") || ev.Scope != "app-1" ||
+		ev.Deployment != "deployment-1" || ev.State == "" || ev.Memory != "1024MiB" {
+		t.Errorf("the evidence: %+v", ev)
+	}
+
+	// A SESSION'S RUN READS IT.
+	if image, version, err := snapshotOf(ev.Disk); err != nil || image != b.Image || version != "1.0" {
+		t.Errorf("the evidence's disk is no image a run reads: %q %q %v", image, version, err)
+	}
+
+	br.order = nil
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("the builder's end: %v %v", td, err)
+	}
+
+	if len(br.order) != 0 {
+		t.Errorf("the builder's end asked %v, want the golden's image kept", br.order)
+	}
+
+	if _, found, err := br.p.Find(t.Context(), testBuilder); found || err != nil {
+		t.Errorf("a settled builder: %v %v, want absent", found, err)
+	}
+}
+
+// A BUILD THAT FAILED IS UNFIT, ITS IMAGE DELETED AT ITS END; ONE STILL BUILDING IS NEVER STOPPED.
+func TestAFailedBuildIsUnfitAndOneBuildingIsNeverStopped(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.fails = true
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err == nil || td != provider.TeardownRequested {
+		t.Fatalf("a build still building, destroyed: %v %v, want requested", td, err)
+	}
+
+	hold, err := br.p.GoldenHold(t.Context(), testBuilder)
+	if err != nil || hold.State != provider.HoldUnfit {
+		t.Fatalf("a failed version's hold: %+v %v, want unfit", hold, err)
+	}
+
+	inst, found, err := br.p.Find(t.Context(), testBuilder)
+	if err != nil || !found || !inst.Ended {
+		t.Fatalf("a failed build: %+v %v %v, want there and ended", inst, found, err)
+	}
+
+	br.order = nil
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("a failed build's end: %v %v", td, err)
+	}
+
+	if got := strings.Join(br.order, " "); got != "delete-image" {
+		t.Errorf("a failed build's end asked %q, want its image deleted", got)
+	}
+}
+
+// A LOST ANSWER IS ASKED AGAIN WITH ITS TOKEN, and its one image is the build's.
+func TestALostBuildAnswerIsAskedAgainWithItsToken(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.loseCreate = true
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a build whose answer was lost answered started")
+	}
+
+	inst, found, err := br.p.Find(t.Context(), testBuilder)
+	if err != nil || !found || inst.Running {
+		t.Fatalf("a build whose answer was lost: %+v %v %v, want there and not running", inst, found, err)
+	}
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := len(br.images.inputs); n != 1 {
+		t.Errorf("%d images made, want one", n)
+	}
+}
+
+// A BUILD IS REFUSED BEFORE ANYTHING IS ASKED: an application's, one without Chrome accepted, and
+// one on a node configured for none.
+func TestABuildIsRefusedBeforeAnythingIsAsked(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]func(br *buildRig, spec *provider.Spec){
+		"an application's":    func(_ *buildRig, s *provider.Spec) { s.Application = &provider.GoldenApplication{} },
+		"chrome not accepted": func(br *buildRig, _ *provider.Spec) { br.chrome = false },
+		"no build configured": func(br *buildRig, _ *provider.Spec) { br.p.cfg.Build = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			br := newBuildRig(t)
+			spec := provider.Spec{Name: testBuilder, Workload: provider.WorkloadGoldenBuild, Trust: provider.TrustTrusted}
+			set(br, &spec)
+
+			if _, err := br.p.Launch(t.Context(), spec); err == nil {
+				t.Fatalf("%s was launched", name)
+			}
+
+			if len(br.order) != 0 {
+				t.Errorf("%s asked %v", name, br.order)
+			}
+
+			if _, found, _ := br.p.bs.get(testBuilder); found {
+				t.Errorf("%s left a record", name)
+			}
+		})
+	}
+}

@@ -41,6 +41,9 @@ type Lambda interface {
 	Get(ctx context.Context, id string) (awsmicrovm.MicroVM, error)
 	Terminate(ctx context.Context, id string) error
 	AuthToken(ctx context.Context, id string, port int, ttl time.Duration) (awsmicrovm.Token, error)
+	CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error)
+	GetImageVersion(ctx context.Context, image, version string) (awsmicrovm.ImageVersion, error)
+	DeleteImage(ctx context.Context, image string) error
 }
 
 // Gateway is the node's end of the gateway's control channel; *browsergateway.Control is one.
@@ -77,12 +80,15 @@ type Config struct {
 	Log     *slog.Logger
 	// Now is the node's clock, which a run's payload carries to its guest.
 	Now func() time.Time
+	// Build is what a golden build needs; a node without it builds none.
+	Build *BuildConfig
 }
 
 // Provider runs browser sessions in Lambda MicroVMs.
 type Provider struct {
 	cfg Config
 	rs  records
+	bs  builds
 
 	mu    sync.Mutex
 	conns map[string]map[microvmbridge.Class]*mux.Session
@@ -101,6 +107,9 @@ var (
 	_ provider.BrowserHost       = (*Provider)(nil)
 	_ provider.GoldenStore       = (*Provider)(nil)
 	_ provider.HostFingerprinter = (*Provider)(nil)
+	_ provider.GoldenCapturer    = (*Provider)(nil)
+	_ provider.GoldenBuildHolder = (*Provider)(nil)
+	_ provider.GoldenRemover     = (*Provider)(nil)
 )
 
 // Fingerprint is every lambda-microvm node's, whatever image it is asked of: a session runs on
@@ -162,11 +171,16 @@ func New(cfg Config) (*Provider, error) {
 
 	p := &Provider{
 		cfg: cfg, rs: records{dir: filepath.Join(cfg.StateDir, "lambda-microvm", "runs")},
+		bs:    builds{dir: filepath.Join(cfg.StateDir, "lambda-microvm", "builds")},
 		conns: map[string]map[microvmbridge.Class]*mux.Session{}, launching: map[string]*sync.Mutex{},
 		ends: map[*mux.Session]context.CancelFunc{}, dialing: map[string]*sync.Mutex{}, said: map[string]string{},
 	}
 
 	if err := p.rs.ensure(); err != nil {
+		return nil, err
+	}
+
+	if err := (records{dir: p.bs.dir}).ensure(); err != nil {
 		return nil, err
 	}
 
@@ -186,10 +200,15 @@ func (p *Provider) Accepts(trust provider.TrustClass) error {
 	return nil
 }
 
-// Launch refuses: this provider runs no job, only browser sessions, which LaunchBrowser starts.
-func (p *Provider) Launch(_ context.Context, spec provider.Spec) (*provider.Instance, error) {
-	return nil, fmt.Errorf("lambdamicrovm: %s asks to run a %s, and this backend runs browser sessions alone",
-		spec.Name, spec.Workload)
+// Launch starts a browser golden's build, and refuses anything else: this provider runs no job,
+// and its browser sessions are started by LaunchBrowser.
+func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	if spec.Workload == provider.WorkloadGoldenBuild {
+		return p.launchBuild(ctx, spec)
+	}
+
+	return nil, fmt.Errorf("lambdamicrovm: %s asks to run a %s, and this backend runs browser sessions and "+
+		"builds their goldens alone", spec.Name, spec.Workload)
 }
 
 // lock holds name against every other act of the provider's on it, and answers its release.
@@ -245,6 +264,16 @@ func (p *Provider) tryLock(name string) (func(), bool) {
 // record whose run has no MicroVM answered yet is there and not running, since its run may have
 // been sent; any read AWS did not answer is an error.
 func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, bool, error) {
+	if b, found, err := p.bs.get(name); err != nil || found {
+		if err != nil {
+			return nil, false, err
+		}
+
+		inst, err := p.buildInstance(ctx, b)
+
+		return inst, err == nil, err
+	}
+
 	r, found, err := p.rs.get(name)
 	if err != nil || !found {
 		return nil, false, err
@@ -330,6 +359,13 @@ func (p *Provider) List(ctx context.Context) ([]*provider.Instance, error) {
 		return nil, err
 	}
 
+	built, err := p.bs.names()
+	if err != nil {
+		return nil, err
+	}
+
+	names = append(names, built...)
+
 	var out []*provider.Instance
 
 	for _, name := range names {
@@ -352,6 +388,14 @@ func (p *Provider) List(ctx context.Context) ([]*provider.Instance, error) {
 func (p *Provider) Destroy(ctx context.Context, name string) (provider.Teardown, error) {
 	unlock := p.lock(name)
 	defer unlock()
+
+	if b, found, err := p.bs.get(name); err != nil || found {
+		if err != nil {
+			return provider.TeardownRequested, err
+		}
+
+		return p.destroyBuild(ctx, b)
+	}
 
 	r, found, err := p.rs.get(name)
 	if err != nil {

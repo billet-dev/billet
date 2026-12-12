@@ -55,6 +55,8 @@ type fakeLambda struct {
 	beforeRun func(token string)
 	getErr    error
 	order     *[]string
+	// images is its image calls', when a test builds one.
+	images *fakeImages
 	// stuck keeps a terminated MicroVM TERMINATING, never TERMINATED; terminateErr fails the next
 	// terminate.
 	stuck        bool
@@ -1369,4 +1371,28 @@ func TestALaunchRunsTheImageItsEvidenceNames(t *testing.T) {
 	if rec := mustRecord(t, r.p, spec.Name); rec.Image != testImage || rec.ImageVersion != "1.0" {
 		t.Errorf("the run is of %s@%s, want the evidence's", rec.Image, rec.ImageVersion)
 	}
+}
+
+func (l *fakeLambda) CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error) {
+	if l.images == nil {
+		return awsmicrovm.ImageVersion{}, errors.New("no image in this test")
+	}
+
+	return l.images.CreateImage(ctx, in)
+}
+
+func (l *fakeLambda) GetImageVersion(ctx context.Context, image, version string) (awsmicrovm.ImageVersion, error) {
+	if l.images == nil {
+		return awsmicrovm.ImageVersion{}, awsmicrovm.ErrNotFound
+	}
+
+	return l.images.GetImageVersion(ctx, image, version)
+}
+
+func (l *fakeLambda) DeleteImage(ctx context.Context, image string) error {
+	if l.images == nil {
+		return awsmicrovm.ErrNotFound
+	}
+
+	return l.images.DeleteImage(ctx, image)
 }
