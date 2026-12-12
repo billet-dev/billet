@@ -237,7 +237,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names */
+        /** The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names and, with org_admins, to the owners of the organisations served whole as GitHub said at the sign-in or the last recheck (503 access_untold when it could not say) */
         get: operations["getFleet"];
         put?: never;
         post?: never;
@@ -1780,7 +1780,7 @@ export interface components {
             display_name: string;
             /** @description ExpiresAt is when the authentication ends, RFC 3339. */
             expires_at: string;
-            /** @description Fleet says they see the deployment's fleet (server.edge.fleet.viewers). */
+            /** @description Fleet says they see the deployment's fleet (server.edge.fleet.viewers, or org_admins as GitHub said; false when it could not say). */
             fleet: boolean;
             /** Format: int64 */
             github_id?: number;
@@ -4525,7 +4525,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names */
+            /** @description The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names and, with org_admins, to the owners of the organisations served whole as GitHub said at the sign-in or the last recheck (503 access_untold when it could not say) */
             200: {
                 headers: {
                     [name: string]: unknown;

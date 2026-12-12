@@ -27,13 +27,17 @@ type ErrorBody struct {
 
 // The codes a refusal carries.
 const (
-	CodeBadRequest       = "bad_request"
-	CodeUnauthenticated  = "unauthenticated"
-	CodeSignInAgain      = "sign_in_again"
-	CodeForbidden        = "forbidden"
-	CodeNotFound         = "not_found"
-	CodeTooManySessions  = "too_many_sessions"
-	CodeUnavailable      = "unavailable"
+	CodeBadRequest      = "bad_request"
+	CodeUnauthenticated = "unauthenticated"
+	CodeSignInAgain     = "sign_in_again"
+	CodeForbidden       = "forbidden"
+	CodeNotFound        = "not_found"
+	CodeTooManySessions = "too_many_sessions"
+	CodeUnavailable     = "unavailable"
+	// CodeAccessUntold is a 503 that says whether the caller may see what they asked could not be
+	// told (an organisation's ownership GitHub did not answer), so a client shows them nothing it
+	// showed before, unlike a read that failed.
+	CodeAccessUntold     = "access_untold"
 	CodeMethodNotAllowed = "method_not_allowed"
 	CodeTooManyRequests  = "too_many_requests"
 )

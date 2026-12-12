@@ -323,7 +323,15 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 
 	// PROVED AS OF BEFORE GITHUB WAS ASKED: an end another session learnt of while
 	// this one was being read must not be outrun by a later stamp.
-	s.startSession(w, r, p, scope, now.Add(s.opts.Lifetime), token, st.Return, now, making{})
+	admin, err := s.orgAdminOf(ctx, token, user.ID)
+	if err != nil {
+		s.githubLost(ctx, user.ID, "github: the person's token was refused")
+		s.refuseSignIn(w, "what you may see could not be read from GitHub", err, github.ErrSignInAgain)
+
+		return
+	}
+
+	s.startSession(w, r, p, scope, now.Add(s.opts.Lifetime), token, st.Return, now, making{orgAdmin: admin})
 }
 
 // oidcStart sends a browser to a configured issuer to sign in, or for an issuer
@@ -452,6 +460,9 @@ type making struct {
 	carryLink bool
 	// byAssertion records on the row that the session is held to a proxy's token.
 	byAssertion bool
+	// orgAdmin is what GitHub said of the person's ownership of the deployment's organisations,
+	// recorded on the session's grant.
+	orgAdmin webauth.OrgAdmin
 }
 
 // startSession writes a session for a proved sign-in, holds its grant, sets its
@@ -542,7 +553,9 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, p webauth.
 	}
 
 	p.SessionID = id
-	s.hold(id, &live{grant: webauth.NewGrant(s.base, p, scope, expires), token: token, checkedAt: proved}) //nolint:contextcheck // a grant lives as long as the edge, not the request that made it
+	grant := webauth.NewGrant(s.base, p, scope, expires) //nolint:contextcheck // a grant lives as long as the edge, not the request that made it
+	grant.SetOrgAdmin(how.orgAdmin)
+	s.hold(id, &live{grant: grant, token: token, checkedAt: proved})
 
 	// PROVED BEFORE GITHUB ENDED THE PERSON'S ACCESS, which another session learnt
 	// while this one was being read: asked once held, so a fence set at any time
@@ -700,4 +713,50 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// orgRolesBudget bounds every ownership read of one sign-in or recheck together: what it did not
+// reach is could-not-tell.
+const orgRolesBudget = 10 * time.Second
+
+// orgAdminOf asks GitHub, with the person's own token, whether they own each organisation the
+// deployment serves whole (#519 phase 5d): the ones they own, and whether every answer came. An
+// answer that did not come, or did not say member or not, is could-not-tell, which refuses the
+// fleet and never widens it, and never ends the session: being an owner is not what the person
+// may see. GitHub refusing the person's token is another matter, answered as
+// github.ErrSignInAgain with nothing of what was read, as the repositories' read answers it.
+// Nothing is asked where OrgRoles is not set, nor of a person the deployment lists as a fleet
+// viewer, who sees it anyway.
+func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken, githubID int64,
+) (webauth.OrgAdmin, error) {
+	if s.opts.OrgRoles == nil || (githubID > 0 && s.opts.FleetViewer != nil && s.opts.FleetViewer(githubID)) {
+		return webauth.OrgAdmin{}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, orgRolesBudget)
+	defer cancel()
+
+	out := webauth.OrgAdmin{Asked: true, Known: true}
+	for _, org := range s.opts.Served.Owners() {
+		if ctx.Err() != nil {
+			out.Known = false
+
+			break
+		}
+		role, err := s.opts.OrgRoles.OrgRoleOf(ctx, token, org)
+		switch {
+		case errors.Is(err, github.ErrSignInAgain):
+			return webauth.OrgAdmin{}, github.ErrSignInAgain
+		case err != nil:
+			s.opts.Log.Warn("a person's role in an organisation could not be read from GitHub", "organisation", org,
+				"error", err)
+			out.Known = false
+		case role == github.OrgAdmin:
+			out.Of = append(out.Of, org)
+		case role != github.OrgMember && role != github.OrgNotMember:
+			out.Known = false
+		}
+	}
+
+	return out, nil
 }

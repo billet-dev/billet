@@ -226,8 +226,10 @@ export function FleetView({ fleet, now }: { fleet: Fleet; now: Date }) {
 export function FleetScreen({ api, ask, now = () => new Date() }: { api: Api; ask: Ask; now?: () => Date }) {
   const [fleet, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/fleet")));
   // A REFUSAL OF WHO THE READER IS ENDS WHAT WAS SHOWN: a viewer the deployment stopped naming,
-  // or a session that ended, is shown the refusal, never the fleet as it last was.
-  const withdrawn = fleet.state === "ok" && fleet.stale !== undefined && (fleet.stale.status === 401 || fleet.stale.status === 403);
+  // a session that ended, or one whose ownership GitHub could not answer, is shown the refusal,
+  // never the fleet as it last was.
+  const withdrawn =
+    fleet.state === "ok" && fleet.stale !== undefined && (fleet.stale.status === 401 || fleet.stale.status === 403 || fleet.stale.code === "access_untold");
   usePoll(fleet.state === "ok" && !withdrawn, refresh);
 
   return (
