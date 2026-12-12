@@ -138,7 +138,9 @@ func (a *Allocator) scopedJobFacts(ctx context.Context, from, until time.Time, s
 		return x.LeaseID > y.LeaseID
 	}
 
-	err := a.db.View(ctx, func(q querier) error {
+	// ONE SNAPSHOT FOR EVERY READ OF THE SCOPE: a job proved between two of them would be read by
+	// neither, or by both under the bound, on an engine whose reads see each commit.
+	err := a.db.ViewSnapshot(ctx, func(q querier) error {
 		reads := state.ReadQueries(q)
 		for _, e := range scopeEntries(scope) {
 			if err := ctx.Err(); err != nil {
@@ -239,7 +241,9 @@ func (a *Allocator) scopedJobStateCounts(ctx context.Context, from, until time.T
 			Concluded: concluded != 0, Started: started != 0, Jobs: 1}}
 	}
 
-	err := a.db.View(ctx, func(q querier) error {
+	// ONE SNAPSHOT FOR EVERY READ OF THE SCOPE: a job proved between two of them would be read by
+	// neither, or by both under the bound, on an engine whose reads see each commit.
+	err := a.db.ViewSnapshot(ctx, func(q querier) error {
 		reads := state.ReadQueries(q)
 		for _, e := range scopeEntries(scope) {
 			if err := ctx.Err(); err != nil {

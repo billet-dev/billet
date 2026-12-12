@@ -141,3 +141,45 @@ func TestARepositoryIsResolvedThroughItsOwnTargetFirst(t *testing.T) {
 		t.Errorf("acme/private resolved to %v; want its own target's answer", got.RepositoryIDs())
 	}
 }
+
+// TWO NAMES SWAPPING THEIR IDS IS ANOTHER RESOLUTION (#519): the sets of names and ids are the same, and
+// what each name names is not.
+func TestTwoNamesSwappingTheirIDsIsAnotherResolution(t *testing.T) {
+	t.Parallel()
+
+	g := newIssuerGrants(nil, slog.New(slog.DiscardHandler))
+	g.publish("corp", webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/old", ID: 501, OwnerID: 10},
+		{Name: "acme/new", ID: 502, OwnerID: 10}}))
+	if !g.publish("corp", webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/old", ID: 502, OwnerID: 10},
+		{Name: "acme/new", ID: 501, OwnerID: 10}})) {
+		t.Error("two names swapping their ids kept the generation")
+	}
+}
+
+// A RESOLUTION THAT MOVES IS TOLD TO THE EDGE (#519): the loop's first pass publishes each route's grant
+// and tells its notify of the route, so standing grants are rescoped then.
+func TestAResolutionThatMovesIsToldToTheEdge(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	told := make(chan string, 1)
+	g.notify = func(route string) { told <- route }
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go g.run(ctx, map[string]webauth.Scope{"corp": webauth.NewScope(nil, []string{"acme/api"})})
+	select {
+	case route := <-told:
+		if route != "corp" {
+			t.Errorf("told of %q; want corp", route)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a resolution that moved was never told")
+	}
+	if s, _ := g.Of("corp", webauth.Scope{}); !s.SeesIDs(501, 10) {
+		t.Error("the published resolution is not what Of answers")
+	}
+}

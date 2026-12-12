@@ -100,8 +100,12 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 	for i := range rows {
 		// A NAME NO REPOSITORY OF GITHUB'S HAS (outside printable ASCII, which Go's folding would
 		// match otherwise than GitHub's) is admitted to nobody.
-		named := strings.EqualFold(rows[i].Repo, repository) ||
-			(askedID > 0 && rows[i].Admission.IDs.RepositoryID == askedID)
+		// BY ID WHERE BOTH ARE KNOWN, the name only where one is not: a proved row of another
+		// repository that once held the name is not the asked repository's run.
+		named := strings.EqualFold(rows[i].Repo, repository)
+		if rowID := rows[i].Admission.IDs.RepositoryID; askedID > 0 && rowID > 0 {
+			named = rowID == askedID
+		}
 		if asciiName(rows[i].Repo) && admit(rows[i].Admission) && named {
 			admitted = append(admitted, rows[i])
 		}

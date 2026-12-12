@@ -157,9 +157,6 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		configured[iss.Route] = iss.Grant
 	}
 	opts.IssuerGrant = grants.Of
-	if len(configured) > 0 {
-		background("issuer grants", func(loop context.Context) { grants.run(loop, configured) })
-	}
 
 	// A WORKSPACE IS REACHED ONLY OVER ITS NODE'S RELAY CHANNEL, and what reaches it is
 	// bound to the compute it runs on by one binding loop: a terminal always, wherever
@@ -244,6 +241,12 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		stop()
 
 		return nil, err
+	}
+
+	// STARTED ONCE THE EDGE IS, so a resolution that moves rescopes its standing grants.
+	if len(configured) > 0 {
+		grants.notify = srv.ReissueIssuer
+		background("issuer grants", func(loop context.Context) { grants.run(loop, configured) })
 	}
 
 	ln := bound

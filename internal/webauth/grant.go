@@ -2,6 +2,7 @@ package webauth
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -227,6 +228,19 @@ func (s Scope) RepositoryIDFor(repo string) (int64, bool) {
 	}
 
 	return 0, false
+}
+
+// OwnerBindings is each owner seen whole by GitHub's id, with the name it was read for.
+func (s Scope) OwnerBindings() map[int64]string { return maps.Clone(s.ownerIDs) }
+
+// RepositoryBindings is each repository seen by GitHub's id, with the name it was read for.
+func (s Scope) RepositoryBindings() map[int64]string {
+	out := make(map[int64]string, len(s.repositoryIDs))
+	for id, r := range s.repositoryIDs {
+		out[id] = r.Name
+	}
+
+	return out
 }
 
 // OwnerIDs is GitHub's ids for the owners seen whole, sorted.

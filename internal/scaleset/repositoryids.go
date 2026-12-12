@@ -31,3 +31,17 @@ func (c *Client) OwnerIdentity(ctx context.Context, login string) (int64, error)
 
 	return reader.OwnerIdentity(ctx, login)
 }
+
+var _ billetgithub.PermissionsByID = (*Client)(nil)
+
+// RepositoryPermissionByID reads an account's permission on a repository by GitHub's ids, through the
+// target's App client (#519).
+func (c *Client) RepositoryPermissionByID(ctx context.Context, repositoryID int64, login string, userID int64,
+) (string, error) {
+	reader, ok := c.policy.(billetgithub.PermissionsByID)
+	if c.policy == nil || !ok {
+		return "", fmt.Errorf("scaleset: %w", billetgithub.ErrRunEvidenceUnavailable)
+	}
+
+	return reader.RepositoryPermissionByID(ctx, repositoryID, login, userID)
+}

@@ -71,7 +71,7 @@ type gatewayLedger interface {
 // attachRecords is what the gateway reads of GitHub through a tier's target's App client.
 type attachRecords interface {
 	billetgithub.AttachRecords
-	billetgithub.NameIdentities
+	billetgithub.PermissionsByID
 	server.RESTHeadroom
 }
 
@@ -370,10 +370,10 @@ func (g *gatewayAuthority) Triggered(ctx context.Context, leaseID string, id int
 func (g *gatewayAuthority) permit(ctx context.Context, leaseID string, attempt attemptAnswer) error {
 	owner, repository, login, records := attempt.owner, attempt.repository, attempt.actor.Login, attempt.records
 
-	// THE REPOSITORY THE JOB RAN IN, BY GITHUB'S IDS (#519): a permission is read by its name,
-	// which GitHub gives another repository once its holder is renamed or deleted, so it is asked
-	// only while the name still names the repository the job was proved in, and a job never proved
-	// is could-not-tell.
+	// THE REPOSITORY THE JOB RAN IN, BY GITHUB'S IDS (#519): its name is given to another
+	// repository once its holder is renamed or deleted, so the permission is read of the
+	// repository's id the job was proved in, and of the triggering account by its id; a job never
+	// proved is could-not-tell.
 	if attempt.proved == (alloc.RepositoryIDs{}) {
 		return errors.New("the job's repository is not yet proved by GitHub's ids")
 	}
@@ -389,16 +389,8 @@ func (g *gatewayAuthority) permit(ctx context.Context, leaseID string, attempt a
 				return struct{}{}, errReserve
 			}
 
-			named, err := records.RepositoryIdentity(ctx, owner, repository)
-			if err != nil {
-				return struct{}{}, fmt.Errorf("read which repository %s/%s names: %w", owner, repository, err)
-			}
-			if named.ID != attempt.proved.RepositoryID {
-				return struct{}{}, refused("%s/%s now names another repository than the one this job ran in",
-					owner, repository)
-			}
-
-			permission, err := records.RepositoryPermission(ctx, owner, repository, login)
+			permission, err := records.RepositoryPermissionByID(ctx, attempt.proved.RepositoryID, login,
+				attempt.actor.ID)
 			if err != nil {
 				return struct{}{}, fmt.Errorf("read %s's permission on %s/%s: %w", login, owner, repository, err)
 			}

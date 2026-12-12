@@ -176,6 +176,29 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 		}
 	}
 
+	// total is a route answering a count of jobs at path in its answer: the later holder's one, and to
+	// the fleet the job not proved too.
+	total := func(target string, path ...string) func(t *testing.T, g *webauth.Grant, fleet bool) {
+		return func(t *testing.T, g *webauth.Grant, fleet bool) {
+			t.Helper()
+			code, body := get(t, c.api, g, target, target)
+			var doc any
+			if code != http.StatusOK || json.Unmarshal(body, &doc) != nil {
+				t.Fatalf("%s = %d %s", target, code, body)
+			}
+			for _, p := range path {
+				m, ok := doc.(map[string]any)
+				if !ok {
+					t.Fatalf("%s has no %s: %s", target, p, body)
+				}
+				doc = m[p]
+			}
+			want := map[bool]float64{false: 1, true: 2}[fleet]
+			if got, ok := doc.(float64); !ok || got != want {
+				t.Errorf("%s counts %v jobs to a fleet viewer %v; want %v", target, doc, fleet, want)
+			}
+		}
+	}
 	// leases is a route answering many jobs by their leases: exactly the later holder's, and to the fleet
 	// the job not proved too.
 	leases := func(pattern, target string) func(t *testing.T, g *webauth.Grant, fleet bool) {
@@ -196,9 +219,9 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 	routes := map[string]func(t *testing.T, g *webauth.Grant, fleet bool){
 		"GET /api/v1/jobs":                  shows("/api/v1/jobs", "/api/v1/jobs"),
 		"GET /api/v1/jobs/stats":            shows("/api/v1/jobs/stats", "/api/v1/jobs/stats"),
-		"GET /api/v1/jobs/trends":           many("/api/v1/jobs/trends", "/api/v1/jobs/trends"),
+		"GET /api/v1/jobs/trends":           total("/api/v1/jobs/trends", "total", "jobs"),
 		"GET /api/v1/jobs/energy":           many("/api/v1/jobs/energy", "/api/v1/jobs/energy"),
-		"GET /api/v1/jobs/caches":           many("/api/v1/jobs/caches", "/api/v1/jobs/caches"),
+		"GET /api/v1/jobs/caches":           total("/api/v1/jobs/caches", "jobs"),
 		"GET /api/v1/jobs/rightsize":        shows("/api/v1/jobs/rightsize", "/api/v1/jobs/rightsize"),
 		"GET /api/v1/logs/search":           leases("/api/v1/logs/search", "/api/v1/logs/search?q=needle"),
 		"GET /api/v1/alerts":                leases("/api/v1/alerts", "/api/v1/alerts"),
@@ -354,5 +377,50 @@ func TestTheAlertsShowANoticeOnlyOfAJobItsReaderIsAdmittedTo(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(string(body), lease(401)) || strings.Contains(string(body), lease(402)) {
 		t.Errorf("alerts = %d %s; want the notice of acme/api's job alone, not one another repository held "+
 			"the name for", code, body)
+	}
+}
+
+// A GRANT THAT ENDS WHILE A JOB'S RECORD OR USAGE IS READ RELEASES NONE OF IT (#519): each is admitted
+// once more once encoded, before a byte is written.
+func TestAGrantEndedWhileARecordIsReadReleasesNoneOfIt(t *testing.T) {
+	t.Parallel()
+
+	ids := idsOf("acme/api")
+	rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: lease(501), Tier: "small", Repo: "acme/api",
+		GitHubRunID: 7, RepositoryID: ids.RepositoryID, OwnerID: ids.OwnerID, RepositoryRunID: 7}})
+	for _, route := range []string{"/api/v1/jobs/{lease}", "/api/v1/jobs/{lease}/usage"} {
+		g := grantFor(t, "acme/api")
+		jobs := &fakeJobs{records: map[string]jobrecord.Record{lease(501): rec},
+			seriesRepo: map[string]string{lease(501): "acme/api"}, onRecordRead: g.End}
+		target := strings.Replace(route, "{lease}", lease(501), 1)
+		if code, body := get(t, newAPI(t, jobs), g, route, target); code != http.StatusNotFound {
+			t.Errorf("%s whose grant ended while it was read = %d %s; want 404", route, code, body)
+		}
+		still := grantFor(t, "acme/api")
+		held := &fakeJobs{records: map[string]jobrecord.Record{lease(501): rec},
+			seriesRepo: map[string]string{lease(501): "acme/api"}}
+		if code, body := get(t, newAPI(t, held), still, route, target); code != http.StatusOK {
+			t.Errorf("%s whose grant held = %d %s; want it shown", route, code, body)
+		}
+	}
+}
+
+// A RUN'S PAGE ASKED BY ONE REPOSITORY'S ID IS NOT ANOTHER'S RUN (#519): a reader who sees both
+// repositories that held acme/api asks for acme/api, GitHub's 222, and a proved run of 111 recorded under
+// the name is not shown as 222's.
+func TestARunsPageAskedByOneRepositorysIDIsNotAnothersRun(t *testing.T) {
+	t.Parallel()
+
+	jobs := &fakeJobs{rows: []alloc.JobSummary{{LeaseID: lease(302), Tier: "small", Repo: "acme/api",
+		Admission:   alloc.JobRepository{Name: "acme/api", IDs: alloc.RepositoryIDs{RepositoryID: 111, OwnerID: 10}},
+		GitHubRunID: 42, RunAttempt: 1, QueuedAt: stamp(now.Add(-time.Hour)), StartedAt: stamp(now.Add(-time.Hour))}}}
+	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "octocat", SubjectID: "9", SessionID: lease(992)},
+		webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/api", ID: 222, OwnerID: 10},
+			{Name: "acme/old", ID: 111, OwnerID: 10}}), now.Add(time.Hour))
+	t.Cleanup(g.End)
+	if code, body := get(t, newAPI(t, jobs), g, "/api/v1/runs/{run}", "/api/v1/runs/42?repository=acme/api"); code !=
+		http.StatusNotFound {
+		t.Errorf("another repository's run under the asked name = %d %s; want 404", code, body)
 	}
 }

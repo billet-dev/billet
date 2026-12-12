@@ -588,6 +588,11 @@ func (a *API) job(w http.ResponseWriter, r *http.Request, g *webauth.Grant, leas
 
 		return
 	}
+	// AUTHORISED ONCE MORE, ENCODED AND BEFORE A BYTE IS WRITTEN: a grant narrowed or ended while the
+	// record was read releases none of it.
+	if !a.mayStillAnswerJob(w, r, g, rec.Admission) {
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

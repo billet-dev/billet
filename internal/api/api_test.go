@@ -38,10 +38,12 @@ type fakeJobs struct {
 	runReads  int
 	runLimit  int
 	onRunRead func()
-	mu        sync.Mutex
-	rows      []alloc.JobSummary
-	records   map[string]jobrecord.Record
-	err       error
+	// onRecordRead runs as a record is read.
+	onRecordRead func()
+	mu           sync.Mutex
+	rows         []alloc.JobSummary
+	records      map[string]jobrecord.Record
+	err          error
 	// read counts the records read past their admission, listed the pages read.
 	read, listed int
 	// facts are the jobs Facts answers, partial whether it says the window held more,
@@ -108,9 +110,14 @@ func (f *fakeJobs) Series(_ context.Context, lease string, admit func(alloc.JobR
 	case !admit(f.seriesAdmissionOf(lease, repo)):
 		return jobrecord.Series{}, jobrecord.ErrNotAdmitted
 	}
+	if f.onRecordRead != nil {
+		f.onRecordRead()
+	}
 	f.seriesRead++
+	s := f.series[lease]
+	s.Admission = f.seriesAdmissionOf(lease, repo)
 
-	return f.series[lease], nil
+	return s, nil
 }
 
 func (f *fakeJobs) Counts(_ context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error) {
@@ -165,10 +172,13 @@ func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 	return provedFacts(slices.Clone(f.facts)), f.partial, nil
 }
 
-// inReadScope says the scoped reads find repo's job: by GitHub's ids its test proves it by, or by its
-// name.
-func inReadScope(repo string, scope alloc.ReadScope) bool {
-	ids := idsOf(repo)
+// inReadScope says the scoped reads find a job of repo: by GitHub's ids it is admitted by (its own, or
+// idsOf its repository where its test set none), or by its name.
+func inReadScope(admission alloc.JobRepository, repo string, scope alloc.ReadScope) bool {
+	ids := admission.IDs
+	if admission == (alloc.JobRepository{}) {
+		ids = idsOf(repo)
+	}
 	if ids.RepositoryID > 0 && (slices.Contains(scope.RepositoryIDs, ids.RepositoryID) ||
 		slices.Contains(scope.OwnerIDs, ids.OwnerID)) {
 		return true
@@ -215,7 +225,7 @@ func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, scope a
 	}
 	var out []alloc.JobFact
 	for i := range facts {
-		if inReadScope(facts[i].Repo, scope) {
+		if inReadScope(facts[i].Admission, facts[i].Repo, scope) {
 			out = append(out, facts[i])
 		}
 	}
@@ -233,7 +243,7 @@ func (f *fakeJobs) ScopedCounts(_ context.Context, from, until time.Time, scope 
 	f.scopesAsked = append(f.scopesAsked, append(append([]string{}, owners...), repos...))
 	var out []alloc.JobStateCount
 	for _, c := range f.counts {
-		if inReadScope(c.Repo, scope) {
+		if inReadScope(c.Admission, c.Repo, scope) {
 			out = append(out, c)
 		}
 	}
@@ -365,6 +375,9 @@ func (f *fakeJobs) Record(_ context.Context, lease string, admit func(alloc.JobR
 		return jobrecord.Record{}, f.err
 	case !ok:
 		return jobrecord.Record{}, alloc.ErrLeaseNotFound
+	}
+	if f.onRecordRead != nil {
+		f.onRecordRead()
 	}
 	// THE FAKE'S RECORDS ARE PROVED BY idsOf THEIR NAME, unless a test set what one is admitted by.
 	if r.Admission == (alloc.JobRepository{}) {

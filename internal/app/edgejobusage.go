@@ -62,6 +62,7 @@ func liveSeries(ctx context.Context, a *alloc.Allocator, plane jobUsagePlane, le
 		recorded.Unavailable = liveUsageMalformed
 	default:
 		live := jobrecord.LiveSeriesOf(res.Series, res.IntervalMillis, res.Unmeasured)
+		live.Admission = recorded.Admission
 		// THE SAMPLER'S OWN COUNT, so a series the node thinned to fit its bound never reads as
 		// fewer samples than the read before it.
 		if live.Live {

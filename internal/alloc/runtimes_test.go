@@ -977,7 +977,22 @@ func TestAProvedJobsHistoryIsLearnedUnderItsRepositorysID(t *testing.T) {
 		t.Errorf("keys %+v, %+v and %+v; want three histories", earlier, later, named)
 	}
 	if renamed := JobKeyOf("small", JobRepository{Name: "acme/renamed",
-		IDs: RepositoryIDs{RepositoryID: 222, OwnerID: 10}}, workflow, "test"); renamed != later {
+		IDs: RepositoryIDs{RepositoryID: 222, OwnerID: 10}}, "acme/renamed/.github/workflows/ci.yml@refs/heads/main",
+		"test"); renamed != later {
 		t.Errorf("one repository under its new name = %+v; want its history, %+v", renamed, later)
+	}
+}
+
+// ANOTHER REPOSITORY'S WORKFLOW KEEPS ITS WHOLE NAME (#519): a reusable workflow of acme/shared run by
+// acme/api is not acme/api's own.
+func TestAnotherRepositorysWorkflowKeepsItsWholeName(t *testing.T) {
+	t.Parallel()
+
+	api := JobRepository{Name: "acme/api", IDs: RepositoryIDs{RepositoryID: 222, OwnerID: 10}}
+	own := JobKeyOf("small", api, "acme/api/.github/workflows/ci.yml@refs/heads/main", "test")
+	shared := JobKeyOf("small", api, "acme/shared/.github/workflows/ci.yml@refs/heads/main", "test")
+	if own.Workflow != "./.github/workflows/ci.yml" || shared.Workflow != "acme/shared/.github/workflows/ci.yml" {
+		t.Errorf("workflows keyed %q and %q; want the job's own by its path and acme/shared's whole", own.Workflow,
+			shared.Workflow)
 	}
 }

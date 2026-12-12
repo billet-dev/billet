@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -93,7 +94,19 @@ func (a *API) jobUsage(w http.ResponseWriter, r *http.Request, g *webauth.Grant,
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, seriesOf(s))
+	// AUTHORISED ONCE MORE, ENCODED AND BEFORE A BYTE IS WRITTEN, as one job's record is.
+	body, err := json.Marshal(seriesOf(s))
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, CodeUnavailable, "the job's usage could not be encoded")
+
+		return
+	}
+	if !a.mayStillAnswerJob(w, r, g, s.Admission) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	WriteBody(w, append(body, '\n'))
 }
 
 // seriesOf is a job's series as the API answers it, as jobrecord built it.

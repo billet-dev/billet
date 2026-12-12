@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -17,12 +18,12 @@ import (
 // operator configured is given to another repository once its holder is renamed or deleted, and a
 // grant goes on admitting the holder it was resolved to until it is resolved again. A resolution is
 // believed for issuerGrantsFresh, after which the grant is its names alone, admitting no job's
-// history, until it is resolved again; and one route's resolution takes at most
-// issuerGrantsResolveWithin, so a slow one keeps no other route's ids alive.
+// history, until it is resolved again; and one name's lookup takes at most
+// issuerGrantsResolveWithin, so a slow one starves no other.
 const (
 	issuerGrantsEvery         = 5 * time.Minute
 	issuerGrantsFresh         = 3 * issuerGrantsEvery
-	issuerGrantsResolveWithin = time.Minute
+	issuerGrantsResolveWithin = 15 * time.Second
 )
 
 // issuerGrants is each issuer's configured grant resolved to GitHub's ids (#519), through the
@@ -33,6 +34,9 @@ type issuerGrants struct {
 	targets []server.Target
 	log     *slog.Logger
 	now     func() time.Time
+	// notify, when set before run, is told of each route whose resolution moved, after it is
+	// published, so standing grants scoped by the last one are rescoped.
+	notify func(route string)
 
 	mu       sync.Mutex
 	resolved map[string]resolvedGrant
@@ -69,23 +73,26 @@ func (g *issuerGrants) Of(route string, grant webauth.Scope) (webauth.Scope, uin
 }
 
 // publish records route's grant as resolved now, moving its generation where what it resolved to
-// changed.
-func (g *issuerGrants) publish(route string, s webauth.Scope) {
+// changed, and says whether it did.
+func (g *issuerGrants) publish(route string, s webauth.Scope) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	r := g.resolved[route]
-	if !sameScope(r.scope, s) || r.at.IsZero() {
+	moved := !sameScope(r.scope, s) || r.at.IsZero()
+	if moved {
 		r.gen++
 	}
 	r.scope, r.at = s, g.now()
 	g.resolved[route] = r
+
+	return moved
 }
 
-// sameScope says two scopes see the same names and the same ids.
+// sameScope says two scopes see the same names, each bound to the same id.
 func sameScope(a, b webauth.Scope) bool {
 	return slices.Equal(a.Owners(), b.Owners()) && slices.Equal(a.Repositories(), b.Repositories()) &&
-		slices.Equal(a.OwnerIDs(), b.OwnerIDs()) && slices.Equal(a.RepositoryIDs(), b.RepositoryIDs())
+		maps.Equal(a.OwnerBindings(), b.OwnerBindings()) && maps.Equal(a.RepositoryBindings(), b.RepositoryBindings())
 }
 
 // run resolves every grant now and every issuerGrantsEvery until ctx ends.
@@ -95,10 +102,9 @@ func (g *issuerGrants) run(ctx context.Context, grants map[string]webauth.Scope)
 
 	for {
 		for route, grant := range grants {
-			within, cancel := context.WithTimeout(ctx, issuerGrantsResolveWithin)
-			s := g.resolve(within, route, grant)
-			cancel()
-			g.publish(route, s)
+			if g.publish(route, g.resolve(ctx, route, grant)) && g.notify != nil {
+				g.notify(route)
+			}
 		}
 
 		select {
@@ -117,7 +123,9 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 	for _, o := range names {
 		owner := webauth.Owner{Name: o}
 		if reader := g.readerFor(o, ""); reader != nil {
-			id, err := reader.OwnerIdentity(ctx, o)
+			within, cancel := context.WithTimeout(ctx, issuerGrantsResolveWithin)
+			id, err := reader.OwnerIdentity(within, o)
+			cancel()
 			if err == nil {
 				owner.ID = id
 			} else {
@@ -134,7 +142,9 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 		repo := webauth.Repository{Name: r}
 		owner, name, _ := strings.Cut(r, "/")
 		if reader := g.readerFor(owner, name); reader != nil {
-			got, err := reader.RepositoryIdentity(ctx, owner, name)
+			within, cancel := context.WithTimeout(ctx, issuerGrantsResolveWithin)
+			got, err := reader.RepositoryIdentity(within, owner, name)
+			cancel()
 			if err == nil {
 				repo.ID, repo.OwnerID = got.ID, got.OwnerID
 			} else {

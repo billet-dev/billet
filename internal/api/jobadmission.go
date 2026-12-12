@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -69,4 +70,25 @@ func (a *API) readScopeOf(g *webauth.Grant) alloc.ReadScope {
 	}
 
 	return out
+}
+
+// mayStillAnswerJob says a request may still be answered with a job's history once it is encoded, or
+// answers it: 404 where the grant ended or no longer admits the job (#519), its authority lost and the
+// job then one that does not exist to it, and 503 where the request alone ran out of time.
+func (a *API) mayStillAnswerJob(w http.ResponseWriter, r *http.Request, g *webauth.Grant,
+	admission alloc.JobRepository,
+) bool {
+	refusal := afterRead(r.Context(), g, a.now())
+	switch {
+	case refusal == refuseGrantEnded || !a.admitJobs(g)(admission):
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+
+		return false
+	case refusal != nil:
+		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the job could not be read in time; try again")
+
+		return false
+	}
+
+	return true
 }

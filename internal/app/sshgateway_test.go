@@ -47,8 +47,9 @@ type fakeRecords struct {
 	// context to end.
 	blocked chan struct{}
 	// named is the id GitHub gives the repository the job's name names now, 501, the one its job
-	// was proved in, where unset.
-	named int64
+	// was proved in, where unset; permissionOf is every repository id a permission was read of.
+	named        int64
+	permissionOf []int64
 }
 
 func (f *fakeRecords) read(what string) {
@@ -101,6 +102,16 @@ func (f *fakeRecords) RepositoryIdentity(_ context.Context, owner, repository st
 }
 
 func (f *fakeRecords) OwnerIdentity(context.Context, string) (int64, error) { return 10, nil }
+
+func (f *fakeRecords) RepositoryPermissionByID(_ context.Context, repositoryID int64, login string, _ int64,
+) (string, error) {
+	f.read("permission " + login)
+	f.mu.Lock()
+	f.permissionOf = append(f.permissionOf, repositoryID)
+	f.mu.Unlock()
+
+	return f.permission, f.permErr
+}
 
 func (f *fakeRecords) RepositoryPermission(_ context.Context, _, _, login string) (string, error) {
 	f.read("permission " + login)
@@ -843,28 +854,28 @@ func (u unprovedLedger) Job(ctx context.Context, leaseID string) (alloc.JobRecor
 	return rec, err
 }
 
-// A PERMISSION IS ASKED ONLY OF THE REPOSITORY THE JOB RAN IN, BY GITHUB'S IDS (#519): a name that now
-// names another repository is refused before any permission is read, and a job whose repository was
-// never proved is could-not-tell, never admitted by its name.
+// A PERMISSION IS ASKED ONLY OF THE REPOSITORY THE JOB RAN IN, BY GITHUB'S IDS (#519): of the repository
+// id the job was proved in, whatever its name names now, and a job whose repository was never proved is
+// could-not-tell, never admitted by its name.
 func TestAPermissionIsAskedOnlyOfTheRepositoryTheJobRanIn(t *testing.T) {
 	t.Parallel()
 
 	c := newGatewayCase(t, 2)
 	c.records.named = 777
-	_, err := attach(t.Context(), c.authority(), c.lease)
-	if !errors.Is(err, sshattach.ErrRefused) || !strings.Contains(err.Error(), "another repository") {
-		t.Errorf("a name now naming another repository = %v; want a refusal", err)
+	if _, err := attach(t.Context(), c.authority(), c.lease); err != nil {
+		t.Fatalf("the triggering writer of the job's repository: %v", err)
 	}
-	for _, r := range c.records.readsSoFar() {
-		if strings.HasPrefix(r, "permission") {
-			t.Errorf("a permission was read of a name that now names another repository: %v", c.records.readsSoFar())
-		}
+	c.records.mu.Lock()
+	asked := slices.Clone(c.records.permissionOf)
+	c.records.mu.Unlock()
+	if len(asked) != 1 || asked[0] != 501 {
+		t.Errorf("a permission was read of repositories %v; want the job's own, 501", asked)
 	}
 
 	u := newGatewayCase(t, 2)
 	unproved := newGatewayAuthority(u.ctx.Done(), u.cfg, unprovedLedger{u.a},
 		[]server.Target{{Config: config.GitHubTarget{Name: "main"}, Provisioner: u.records}}, u.keys)
-	_, err = attach(t.Context(), unproved, u.lease)
+	_, err := attach(t.Context(), unproved, u.lease)
 	if err == nil || errors.Is(err, sshattach.ErrRefused) {
 		t.Errorf("a job never proved = %v; want could-not-tell, not a refusal and never an admission", err)
 	}

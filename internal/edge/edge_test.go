@@ -652,7 +652,7 @@ func (a *whoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"repositories": g.Scope().Repositories(), "owners": g.Scope().Owners(), "github": login, "github_id": id,
 		"application": g.Principal.ApplicationID, "key": g.Principal.KeyID, "scopes": g.Scopes,
 		"own_hand": g.OwnHand(), "token_client": g.Principal.TokenClient, "org_admin": g.OrgAdmin(),
-		"sees_infra_by_ids": g.Scope().SeesIDs(900, 1)})
+		"sees_infra_by_ids": g.Scope().SeesIDs(900, 1), "repository_ids": g.Scope().RepositoryIDs()})
 }
 
 type rig struct {
@@ -1951,5 +1951,35 @@ func TestANewResolutionOfAnIssuersGrantRescopesAStandingSession(t *testing.T) {
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"sees_infra_by_ids":true`) {
 		t.Errorf("after acme/infra resolved to another repository the same session = %d %s; want it shown "+
 			"no longer the old id", rec.Code, rec.Body)
+	}
+}
+
+// A PUBLISHED RESOLUTION THAT NARROWS AN ISSUER'S GRANT ENDS WHAT THE OLD ONE AUTHORISED AT ONCE (#519): a
+// request already running under the old ids ends when the control plane reissues the issuer, not at the
+// session's next request, and that request is granted the new ids alone.
+func TestAPublishedNarrowerResolutionEndsWhatTheOldOneAuthorised(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	b := r.signInOIDC()
+	done := make(chan int, 1)
+	go func() { done <- r.do(http.MethodGet, "/api/v1/wait", b.send).Code }()
+	<-r.api.entered
+
+	r.mu.Lock()
+	r.corpID = 901
+	r.mu.Unlock()
+	r.srv.ReissueIssuer("corp")
+
+	select {
+	case <-r.api.ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request the old resolution authorised is still running")
+	}
+	<-done
+
+	rec := r.do(http.MethodGet, "/api/v1/x", b.send)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"repository_ids":[901]`) {
+		t.Errorf("after the reissue the session = %d %s; want the new id alone", rec.Code, rec.Body)
 	}
 }

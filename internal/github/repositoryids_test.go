@@ -84,3 +84,44 @@ func TestANamesIDsAreTheOnesItNamesNow(t *testing.T) {
 		t.Error("a login with a slash was read")
 	}
 }
+
+// A PERMISSION IS READ BY THE REPOSITORY'S ID AND HELD TO THE ACCOUNT'S (#519): measured on 2026-12-12
+// through the test App's installation, GET /repositories/{id}/collaborators/{login}/permission answers
+// the account's permission with its id; an answer about another account is could-not-tell, and a
+// permission billet does not know is refused.
+func TestAPermissionIsReadByTheRepositorysIDAndHeldToTheAccounts(t *testing.T) {
+	t.Parallel()
+
+	serve := func(body string) *runnerGroupPolicyClient {
+		key, _ := testKeyPKCS1(t)
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /app/installations/22/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"installation-secret","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		})
+		mux.HandleFunc("GET /repositories/501/collaborators/mona/permission", func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, body)
+		})
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+
+		return newRunnerGroupPolicyClient(defaultPolicyBounds, srv.URL, OrganizationTarget("acme"), 11, 22, key)
+	}
+
+	c := serve(`{"permission":"write","user":{"id":9}}`)
+	if got, err := c.RepositoryPermissionByID(t.Context(), 501, "mona", 9); err != nil || got != PermissionWrite {
+		t.Errorf("RepositoryPermissionByID = %q, %v; want write", got, err)
+	}
+	for name, body := range map[string]string{
+		"another account":   `{"permission":"write","user":{"id":10}}`,
+		"no account":        `{"permission":"write"}`,
+		"an unknown answer": `{"permission":"maintain","user":{"id":9}}`,
+	} {
+		if got, err := serve(body).RepositoryPermissionByID(t.Context(), 501, "mona", 9); err == nil {
+			t.Errorf("%s: accepted %q", name, got)
+		}
+	}
+	if _, err := c.RepositoryPermissionByID(t.Context(), 0, "mona", 9); err == nil {
+		t.Error("a repository id of zero was read")
+	}
+}

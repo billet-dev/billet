@@ -222,6 +222,13 @@ func (p Provisioner) RepositoryIdentity(ctx context.Context, owner, repository s
 	return p.Client.RepositoryIdentity(ctx, owner, repository)
 }
 
+// RepositoryPermissionByID reads an account's permission on a repository by GitHub's
+// ids, for the SSH gateway.
+func (p Provisioner) RepositoryPermissionByID(ctx context.Context, repositoryID int64, login string, userID int64,
+) (string, error) {
+	return p.Client.RepositoryPermissionByID(ctx, repositoryID, login, userID)
+}
+
 // OwnerIdentity reads GitHub's id for the account a login names now, for an issuer's
 // grant.
 func (p Provisioner) OwnerIdentity(ctx context.Context, login string) (int64, error) {
