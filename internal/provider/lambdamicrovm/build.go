@@ -151,7 +151,7 @@ func (bs builds) remove(name string) error {
 }
 
 func (bs builds) names() ([]string, error) {
-	return records{dir: bs.dir}.names()
+	return records(bs).names()
 }
 
 // launchBuild starts spec's golden build: its record written before anything is asked, its
@@ -263,7 +263,8 @@ func (p *Provider) imageInput(b *build) awsmicrovm.ImageInput {
 		Artifact: "s3://" + p.cfg.Build.Bucket + "/" + b.ArtifactKey, Architecture: "X86_64",
 		MinimumMemoryMiB: b.MemoryMiB, AllCapabilities: true, HooksPort: microvmimage.HooksPort,
 		RunTimeout: microvmimage.RunTimeout, ReadyTimeout: imageReady, ValidateTimeout: microvmimage.ValidateTimeout,
-		Description: "billet golden build " + b.Name, ClientToken: b.Token,
+		// THE DEPLOYMENT IT IS NAMED BY, which a reclaim proves an image its own by.
+		Description: "billet golden " + p.cfg.Build.Deployment + " " + b.Name, ClientToken: b.Token,
 	}
 }
 

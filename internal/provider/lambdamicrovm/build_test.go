@@ -243,6 +243,42 @@ func TestABuildIsCapturedAsTheEvidenceASessionRuns(t *testing.T) {
 		t.Errorf("the evidence: %+v", ev)
 	}
 
+	// THE PLANE FINGERPRINTS IT BY ITS EVIDENCE, and refuses evidence naming no image.
+	if fp, err := br.p.GoldenFingerprint(t.Context(), "golden-1", ev); err != nil || fp != Fingerprint {
+		t.Errorf("the golden's fingerprint: %q %v", fp, err)
+	}
+
+	if _, err := br.p.GoldenFingerprint(t.Context(), "golden-1", provider.SnapshotEvidence{Disk: "golden-1"}); err == nil {
+		t.Error("evidence naming no image was fingerprinted")
+	}
+
+	// ANOTHER NODE OF THE REGION FETCHES IT ONCE ITS VERSION BUILT, and a gone one is absent.
+	if err := br.p.ShareGolden(t.Context(), "golden-1", ev); err != nil {
+		t.Errorf("share: %v", err)
+	}
+
+	if err := br.p.FetchGolden(t.Context(), "golden-1", ev); err != nil {
+		t.Errorf("a built golden's fetch: %v", err)
+	}
+
+	gone := ev
+	gone.Disk = b.Image + "-gone@1.0"
+
+	if err := br.p.FetchGolden(t.Context(), "golden-1", gone); !errors.Is(err, provider.ErrGoldenAbsent) {
+		t.Errorf("a gone golden's fetch: %v, want absent", err)
+	}
+
+	other := ev
+	other.Fingerprint = "firecracker/x86_64"
+
+	if err := br.p.FetchGolden(t.Context(), "golden-1", other); err == nil || errors.Is(err, provider.ErrGoldenAbsent) {
+		t.Errorf("another backend's golden's fetch: %v, want refused", err)
+	}
+
+	if !strings.Contains(br.images.inputs[0].Description, "deployment-1") {
+		t.Errorf("the image's description %q names no deployment", br.images.inputs[0].Description)
+	}
+
 	// A SESSION'S RUN READS IT.
 	if image, version, err := snapshotOf(ev.Disk); err != nil || image != b.Image || version != "1.0" {
 		t.Errorf("the evidence's disk is no image a run reads: %q %q %v", image, version, err)
@@ -349,8 +385,8 @@ func TestABuildIsRefusedBeforeAnythingIsAsked(t *testing.T) {
 				t.Errorf("%s asked %v", name, br.order)
 			}
 
-			if _, found, _ := br.p.bs.get(testBuilder); found {
-				t.Errorf("%s left a record", name)
+			if _, found, err := br.p.bs.get(testBuilder); found || err != nil {
+				t.Errorf("%s left a record: %v", name, err)
 			}
 		})
 	}

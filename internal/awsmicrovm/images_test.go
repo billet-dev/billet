@@ -48,9 +48,17 @@ func TestAnImagesFirstVersionIsAskedWhole(t *testing.T) {
 		t.Fatalf("create: %+v %v", v, err)
 	}
 
-	hooks, _ := body["hooks"].(map[string]any)
-	run, _ := hooks["microvmHooks"].(map[string]any)
-	image, _ := hooks["microvmImageHooks"].(map[string]any)
+	hooks, ok := body["hooks"].(map[string]any)
+	if !ok {
+		t.Fatalf("the image was asked with no hooks: %v", body)
+	}
+
+	run, runs := hooks["microvmHooks"].(map[string]any)
+	image, images := hooks["microvmImageHooks"].(map[string]any)
+
+	if !runs || !images {
+		t.Fatalf("the image's hooks are %v, want a run's and an image's", hooks)
+	}
 
 	for name, ok := range map[string]bool{
 		"name":       body["name"] == "billet-golden-1",

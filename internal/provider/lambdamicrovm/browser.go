@@ -411,7 +411,8 @@ func (p *Provider) DialBrowser(ctx context.Context, instance, session string, po
 		return nil, fmt.Errorf("lambdamicrovm: open %s's %s stream: %w", instance, s, err)
 	}
 
-	return stream, nil
+	// A NET.CONN WITH DEADLINES, which the node's engine calls refuse to run without.
+	return newStreamConn(stream), nil
 }
 
 // Keep holds the gateway to every session the node registered, until ctx ends: the gateway keeps

@@ -121,13 +121,7 @@ func (in ImageInput) check(first bool) error {
 }
 
 func (in ImageInput) body(first bool) map[string]any {
-	enabled := func(on bool) string {
-		if on {
-			return "ENABLED"
-		}
-
-		return "DISABLED"
-	}
+	const enabled = "ENABLED"
 
 	b := map[string]any{
 		"baseImageArn":      in.BaseImage,
@@ -140,14 +134,14 @@ func (in ImageInput) body(first bool) map[string]any {
 			// EVERY HOOK OF A RUN, so a suspend or a resume reaches the agent, which refuses it
 			// and is terminated for it (ADR-057), rather than Lambda's own.
 			"microvmHooks": map[string]any{
-				"run": enabled(true), "runTimeoutInSeconds": int64(in.RunTimeout / time.Second),
-				"suspend": enabled(true), "suspendTimeoutInSeconds": int64(in.RunTimeout / time.Second),
-				"resume": enabled(true), "resumeTimeoutInSeconds": int64(in.RunTimeout / time.Second),
-				"terminate": enabled(true), "terminateTimeoutInSeconds": 30,
+				"run": enabled, "runTimeoutInSeconds": int64(in.RunTimeout / time.Second),
+				"suspend": enabled, "suspendTimeoutInSeconds": int64(in.RunTimeout / time.Second),
+				"resume": enabled, "resumeTimeoutInSeconds": int64(in.RunTimeout / time.Second),
+				"terminate": enabled, "terminateTimeoutInSeconds": 30,
 			},
 			"microvmImageHooks": map[string]any{
-				"ready": enabled(true), "readyTimeoutInSeconds": int64(in.ReadyTimeout / time.Second),
-				"validate": enabled(true), "validateTimeoutInSeconds": int64(in.ValidateTimeout / time.Second),
+				"ready": enabled, "readyTimeoutInSeconds": int64(in.ReadyTimeout / time.Second),
+				"validate": enabled, "validateTimeoutInSeconds": int64(in.ValidateTimeout / time.Second),
 			},
 		},
 		"clientToken": in.ClientToken,

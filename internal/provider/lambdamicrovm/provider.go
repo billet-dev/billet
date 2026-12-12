@@ -103,13 +103,16 @@ type Provider struct {
 }
 
 var (
-	_ provider.Provider          = (*Provider)(nil)
-	_ provider.BrowserHost       = (*Provider)(nil)
-	_ provider.GoldenStore       = (*Provider)(nil)
-	_ provider.HostFingerprinter = (*Provider)(nil)
-	_ provider.GoldenCapturer    = (*Provider)(nil)
-	_ provider.GoldenBuildHolder = (*Provider)(nil)
-	_ provider.GoldenRemover     = (*Provider)(nil)
+	_ provider.Provider            = (*Provider)(nil)
+	_ provider.BrowserHost         = (*Provider)(nil)
+	_ provider.GoldenStore         = (*Provider)(nil)
+	_ provider.HostFingerprinter   = (*Provider)(nil)
+	_ provider.GoldenFingerprinter = (*Provider)(nil)
+	_ provider.GoldenSharer        = (*Provider)(nil)
+	_ provider.GoldenFetcher       = (*Provider)(nil)
+	_ provider.GoldenCapturer      = (*Provider)(nil)
+	_ provider.GoldenBuildHolder   = (*Provider)(nil)
+	_ provider.GoldenRemover       = (*Provider)(nil)
 )
 
 // Fingerprint is every lambda-microvm node's, whatever image it is asked of: a session runs on
@@ -119,6 +122,52 @@ const Fingerprint = "lambda-microvm/x86_64"
 
 // Fingerprint answers Fingerprint.
 func (p *Provider) Fingerprint(context.Context, string) (string, error) { return Fingerprint, nil }
+
+// GoldenFingerprint answers this node's fingerprint for a golden by its evidence, which is its
+// record here: a disk naming an image and version a run reads. Every MicroVM in the region is the
+// one machine, so the answer is the constant, asked of no one; a golden whose image is gone is
+// refused by its run.
+func (p *Provider) GoldenFingerprint(_ context.Context, _ string, want provider.SnapshotEvidence) (string, error) {
+	if _, _, err := snapshotOf(want.Disk); err != nil {
+		return "", err
+	}
+
+	return Fingerprint, nil
+}
+
+// ShareGolden shares nothing: a golden is its image, which every node of its region reads already.
+func (p *Provider) ShareGolden(_ context.Context, _ string, want provider.SnapshotEvidence) error {
+	_, _, err := snapshotOf(want.Disk)
+
+	return err
+}
+
+// FetchGolden holds a golden another node of its region built to an image version that built, its
+// evidence this backend's: a version gone, or never built, is absent here, and could-not-tell is
+// an error.
+func (p *Provider) FetchGolden(ctx context.Context, _ string, want provider.SnapshotEvidence) error {
+	image, version, err := snapshotOf(want.Disk)
+	if err != nil {
+		return err
+	}
+
+	if want.Fingerprint != Fingerprint {
+		return fmt.Errorf("lambdamicrovm: a golden of fingerprint %q is no image this backend runs", want.Fingerprint)
+	}
+
+	v, err := p.cfg.Lambda.GetImageVersion(ctx, image, version)
+
+	switch {
+	case errors.Is(err, awsmicrovm.ErrNotFound):
+		return provider.ErrGoldenAbsent
+	case err != nil:
+		return fmt.Errorf("lambdamicrovm: read a golden's image: %w", err)
+	case v.State != awsmicrovm.VersionSuccessful:
+		return fmt.Errorf("%w: its image version is %s", provider.ErrGoldenAbsent, v.State)
+	}
+
+	return nil
+}
 
 // StoreID is the store a golden of this backend is shared through: its region, where its image
 // is, which every node of the deployment there reads.
@@ -180,7 +229,7 @@ func New(cfg Config) (*Provider, error) {
 		return nil, err
 	}
 
-	if err := (records{dir: p.bs.dir}).ensure(); err != nil {
+	if err := records(p.bs).ensure(); err != nil {
 		return nil, err
 	}
 
