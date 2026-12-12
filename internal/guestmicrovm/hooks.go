@@ -34,8 +34,12 @@ const (
 	proofWait = 10 * time.Second
 	// proofPoll is how often it reads again meanwhile.
 	proofPoll = 50 * time.Millisecond
-	// startWait bounds a session's start, the engine's among it, and its stop.
+	// startWait bounds a session's stop, and a validation's.
 	startWait = time.Minute
+	// runStartWait bounds /run's start of its session, the engine's among it, so /run answers
+	// within RunWithin: Lambda gives /run at most 60 s (measured 2026-12-12: CreateMicrovmImage
+	// refused 120), and a session's start took about 5 s on a real MicroVM.
+	runStartWait = 35 * time.Second
 	// validateWait bounds /validate's one start of Chrome (Session.Validate), whose first start
 	// on pages not yet fetched took about 31 s (ADR-057's record, 2026-12-07).
 	validateWait = 5 * time.Minute
@@ -84,6 +88,11 @@ type Validation struct {
 	MachineID string
 	Proof     Proof
 }
+
+// RunWithin is the longest /run takes to answer: its body, its proof and its session's start. A
+// start that fails is answered first and stopped after, so its stop is not in it. A MicroVM
+// image's runTimeoutInSeconds is held above it.
+const RunWithin = bodyWait + proofWait + runStartWait
 
 // ValidateWithin is the longest /validate takes: its proof, its one start of Chrome, and its
 // session's end. A MicroVM image's validateTimeoutInSeconds is held above it.
@@ -348,16 +357,20 @@ func (a *Agent) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), startWait)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), runStartWait)
 	defer cancel()
 
 	a.started = true
 
 	if err := a.session.Start(ctx, started); err != nil {
-		// A START THAT FAILED IS ENDED HERE, whatever it began: the marker first, then the
-		// session stopped.
-		a.refuse(w, a.ranCode, "run", errors.Join(fmt.Errorf("start the session: %w", err), a.stop(r.Context()),
-			a.remove(a.dir)))
+		// A START THAT FAILED IS ANSWERED AT ONCE, within Lambda's bound on /run, and ended
+		// after: the marker first, then the session stopped within its own bound.
+		a.refuse(w, a.ranCode, "run", fmt.Errorf("start the session: %w", err))
+		_ = http.NewResponseController(w).Flush() // an answer not flushed is sent as the handler returns
+
+		if err := errors.Join(a.stop(r.Context()), a.remove(a.dir)); err != nil {
+			a.logger.Warn("a failed start's end", "error", err)
+		}
 
 		return
 	}
