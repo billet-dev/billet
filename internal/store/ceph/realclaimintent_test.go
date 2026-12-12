@@ -77,17 +77,20 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 	})
 
 	for _, step := range []struct {
-		name  string
+		name string
+		// env names the step's own delays, comma-separated durations, for a cluster whose timing
+		// the defaults miss.
+		env   string
 		match func(args []string) bool
 		// landed says, from the pool after the kill, whether the killed step was applied anyway.
 		landed func(inPool bool, meta string) bool
 	}{
-		{"its restore", func(args []string) bool { return slices.Contains(args, "restore") },
+		{"its restore", "BILLET_REAL_CEPH_KILL_RESTORE", func(args []string) bool { return slices.Contains(args, "restore") },
 			func(inPool bool, _ string) bool { return inPool }},
-		{"its unmark", func(args []string) bool {
+		{"its unmark", "BILLET_REAL_CEPH_KILL_UNMARK", func(args []string) bool {
 			return slices.Contains(args, "remove") && slices.Contains(args, claimActiveKey)
 		}, func(inPool bool, meta string) bool { return inPool && !strings.Contains(meta, claimActiveKey) }},
-		{"its return", func(args []string) bool { return slices.Contains(args, "mv") },
+		{"its return", "BILLET_REAL_CEPH_KILL_RETURN", func(args []string) bool { return slices.Contains(args, "mv") },
 			func(inPool bool, _ string) bool { return !inPool }},
 	} {
 		// EACH STEP KILLED BOTH BEFORE IT LANDED AND AFTER, by a signal, or the run proves nothing of
@@ -103,11 +106,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 			}
 		})
 
-		for _, delay := range []time.Duration{
-			time.Millisecond, 20 * time.Millisecond, 60 * time.Millisecond, 100 * time.Millisecond,
-			140 * time.Millisecond, 180 * time.Millisecond, 240 * time.Millisecond, 320 * time.Millisecond,
-			450 * time.Millisecond,
-		} {
+		for _, delay := range killDelays(t, step.env) {
 			t.Run(fmt.Sprintf("%s killed at %s", step.name, delay), func(t *testing.T) {
 				var killed, bySignal atomic.Bool
 
@@ -184,14 +183,15 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 					killedUnlanded++
 				}
 
-				// FINISHED BY THE PASSES AFTER IT: at most three, as a node's purge would ask.
+				// FINISHED BY THE PURGE PASSES AFTER IT, as a node runs them: at most three. The pool is a
+				// throwaway cluster's, whose trash holds nothing of anyone else's while the lock is held.
 				for pass := range 3 {
 					if done(t, bin, c, id, claim) {
 						break
 					}
 
-					errs := c.finishOwnTrashClaims(t.Context())
-					t.Logf("recovery pass %d: %v", pass+1, errs)
+					n, err := c.PurgeTrash(t.Context())
+					t.Logf("purge pass %d: %d purged, %v", pass+1, n, err)
 				}
 
 				if !done(t, bin, c, id, claim) {
@@ -204,22 +204,16 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 	}
 }
 
-// done says whether the claim of the trash entry id is finished: the trash lists id under claim,
-// carrying no snapshot, the pool holds no claim, and its intent is forgotten.
+// done says whether the claim of the trash entry id is finished: the purge deleted the entry by its
+// id, the pool holds no claim, and its intent is forgotten.
 func done(t *testing.T, bin string, c *Client, id, claim string) bool {
 	t.Helper()
 
 	cfg := c.cfg
 
-	if !slices.Contains(realTrashEntries(t.Context(), t, bin, cfg), cacheTrashImage{ID: id, Name: claim}) {
-		return false
-	}
-
-	out, err := realRBD(t.Context(), bin, cfg, "--format", "json", "snap", "ls", "--all", "-p", cfg.CachePool,
-		"--image-id", id)
-
-	var left []claimSnapshot
-	if err != nil || json.Unmarshal(out, &left) != nil || len(left) != 0 {
+	if slices.ContainsFunc(realTrashEntries(t.Context(), t, bin, cfg), func(e cacheTrashImage) bool {
+		return e.ID == id
+	}) {
 		return false
 	}
 
@@ -247,4 +241,32 @@ func done(t *testing.T, bin string, c *Client, id, claim string) bool {
 	}
 
 	return true
+}
+
+// killDelays are the delays a step is killed at: the comma-separated durations env names, else a
+// range from before an rbd can have sent anything to past its usual answer.
+func killDelays(t *testing.T, env string) []time.Duration {
+	t.Helper()
+
+	named := os.Getenv(env)
+	if named == "" {
+		return []time.Duration{
+			time.Millisecond, 20 * time.Millisecond, 30 * time.Millisecond, 40 * time.Millisecond,
+			50 * time.Millisecond, 60 * time.Millisecond, 100 * time.Millisecond, 180 * time.Millisecond,
+			320 * time.Millisecond,
+		}
+	}
+
+	var delays []time.Duration
+
+	for _, field := range strings.Split(named, ",") {
+		d, err := time.ParseDuration(strings.TrimSpace(field))
+		if err != nil || d <= 0 {
+			t.Fatalf("%s names %q, not a positive duration", env, field)
+		}
+
+		delays = append(delays, d)
+	}
+
+	return delays
 }

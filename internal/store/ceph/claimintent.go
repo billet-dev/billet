@@ -41,8 +41,10 @@ const (
 	stepMarked    = "marked"
 	stepUnmarking = "unmarking"
 	stepReturning = "returning"
-	// stepReturned is recorded only when the move back answered success and its intent could not
-	// then be forgotten: one found in the pool again is a person's restore.
+	// stepReturned is recorded when the move back answered success and its intent could not then be
+	// forgotten, or when recovery finds a returning claim's entry in the trash, its move landed and
+	// perhaps left pending: one found in the pool again is a person's restore, and the purge finishes
+	// a pending move of one by its name before it deletes it.
 	stepReturned = "returned"
 )
 
@@ -73,6 +75,28 @@ type intentKeys struct {
 	// restored are the ids whose restore this process saw exit 0: a restore of one id succeeds
 	// once, so the claim it made is this client's whatever name it carries.
 	restored map[string]bool
+	// steps are each id's newest step this process read or wrote.
+	steps map[string]string
+}
+
+// setStep records id's newest step.
+func (k *intentKeys) setStep(id, step string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.steps == nil {
+		k.steps = map[string]string{}
+	}
+
+	k.steps[id] = step
+}
+
+// step is id's newest step this process knows, "" for none.
+func (k *intentKeys) step(id string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	return k.steps[id]
 }
 
 // next is the sequence of the next write for id, after every one known, and remembers its key.
@@ -260,6 +284,7 @@ func (c *Client) recordClaimIntent(ctx context.Context, id string, intent claimI
 	}
 
 	c.intentsImageMade.Store(true)
+	c.intentKeys.setStep(id, intent.Step)
 
 	return nil
 }
@@ -280,6 +305,7 @@ func (c *Client) forgetClaimIntent(ctx context.Context, id string) error {
 	c.intentKeys.mu.Lock()
 	delete(c.intentKeys.moved, id)
 	delete(c.intentKeys.restored, id)
+	delete(c.intentKeys.steps, id)
 	c.intentKeys.mu.Unlock()
 
 	return nil
@@ -356,6 +382,7 @@ func (c *Client) readClaimIntents(ctx context.Context) (map[string]claimIntent, 
 		// ANY KEY OF AN ID THAT DOES NOT PARSE HOLDS THE ID WHOLE.
 		if !r.bad {
 			intents[id] = r.intent
+			c.intentKeys.setStep(id, r.intent.Step)
 		}
 	}
 

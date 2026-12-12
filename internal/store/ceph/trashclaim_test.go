@@ -33,6 +33,9 @@ type claimFake struct {
 	intentWriteFailures, intentRemoveFailures int
 	// intentWritesOK lets that many intent writes through before intentWriteFailures begin.
 	intentWritesOK int
+	// movePending are trash ids whose move into the trash is left pending: `trash rm` answers 117
+	// until a `trash mv` of the entry's name finishes it.
+	movePending map[string]bool
 	// infoID overrides the id `rbd info` answers for a name.
 	infoID map[string]string
 	// trashedChildren are children in the trash, which `children` lists only with --all.
@@ -274,6 +277,9 @@ func (f *claimFake) trashVerb(args []string) ([]byte, error) {
 		if _, ok := f.trash[id]; !ok {
 			return nil, exitError(2, "Removing image: 0% complete...failed.")
 		}
+		if f.movePending[id] {
+			return nil, exitError(117, "rbd: error: image is pending moving to the trash")
+		}
 		if len(f.snaps[id]) != 0 {
 			return nil, exitError(39, "rbd: image has snapshots - these must be deleted with 'rbd snap purge' "+
 				"before the image can be removed.")
@@ -307,6 +313,15 @@ func (f *claimFake) trashVerb(args []string) ([]byte, error) {
 		name := claimFakeName(args[len(args)-1])
 		id, ok := f.pool[name]
 		if !ok {
+			// A MOVE LEFT PENDING IS FINISHED BY ITS NAME, as librbd does.
+			for trashID, trashName := range f.trash {
+				if trashName == name && f.movePending[trashID] {
+					delete(f.movePending, trashID)
+
+					return nil, nil
+				}
+			}
+
 			return nil, exitError(2, "rbd: error opening image: (2) No such file or directory")
 		}
 

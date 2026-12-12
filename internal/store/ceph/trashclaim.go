@@ -853,9 +853,12 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 			return c.forgetClaimIntent(ctx, id)
 		}
 	case stepReturned:
-		// MOVED, ON ITS MOVE'S SUCCESS: back in the pool, it is a person's restore; in the trash or
-		// gone from both (the purge deleted it), its intent is spent.
-		if !inPool {
+		// MOVED: back in the pool, it is a person's restore; in the trash, kept for the purge, which
+		// finishes a move left pending and deletes it by its id; gone from both, spent.
+		switch {
+		case trashed == intent.Claim:
+			return nil
+		case !inPool:
 			return c.forgetClaimIntent(ctx, id)
 		}
 	case stepReturning:
@@ -870,8 +873,15 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 			if !marked {
 				return c.moveClaimBack(ctx, handle, id, intent)
 			}
-		case trashed == intent.Claim, trashed == "":
-			// IN THE TRASH, OR DELETED FROM IT BY ITS ID (any purge deletes a returned claim).
+		case trashed == intent.Claim:
+			// THE MOVE LANDED, PERHAPS LEFT PENDING (a killed `trash mv` leaves its entry moving, which
+			// `trash rm` refuses): recorded returned, so the purge finishes it and a later restore of it
+			// is a person's.
+			intent.Step = stepReturned
+
+			return c.recordClaimIntent(ctx, id, intent)
+		case trashed == "":
+			// DELETED FROM THE TRASH BY ITS ID (any purge deletes a returned claim).
 			return c.forgetClaimIntent(ctx, id)
 		}
 	}

@@ -371,6 +371,8 @@ func TestAClaimKilledAtEachStepIsFinishedByItsIntent(t *testing.T) {
 		finished  = "finished"
 		forgotten = "forgotten"
 		person    = "person"
+		// kept is an intent left, newest returned, for the purge's delete by the id to spend.
+		kept = "kept"
 	)
 
 	for name, c := range map[string]struct {
@@ -431,7 +433,7 @@ func TestAClaimKilledAtEachStepIsFinishedByItsIntent(t *testing.T) {
 			f.pool[claim] = claimID
 			delete(f.snaps, claimID)
 		}},
-		"returning, already in the trash": {step: stepReturning, want: forgotten,
+		"returning, already in the trash": {step: stepReturning, want: kept,
 			stage: func(f *claimFake, claim string) {
 				f.trash[claimID] = claim
 				delete(f.snaps, claimID)
@@ -459,7 +461,7 @@ func TestAClaimKilledAtEachStepIsFinishedByItsIntent(t *testing.T) {
 			f.pool[claim] = claimID
 			delete(f.snaps, claimID)
 		}},
-		"returned, in the trash": {step: stepReturned, want: forgotten, stage: func(f *claimFake, claim string) {
+		"returned, in the trash": {step: stepReturned, want: kept, stage: func(f *claimFake, claim string) {
 			f.trash[claimID] = claim
 			delete(f.snaps, claimID)
 		}},
@@ -491,6 +493,12 @@ func TestAClaimKilledAtEachStepIsFinishedByItsIntent(t *testing.T) {
 			if errs != nil || intentsLeft(f) != 0 || f.ran("trash", "mv") || f.ran("snap", "rm") {
 				t.Errorf("%s: recovery = %v, %d intents, calls %v; want its intent forgotten and nothing moved", name,
 					errs, intentsLeft(f), f.calls)
+			}
+		case kept:
+			if errs != nil || intentsLeft(f) == 0 || cl.intentKeys.step(claimID) != stepReturned ||
+				f.ran("trash", "mv") || f.ran("snap", "rm") {
+				t.Errorf("%s: recovery = %v, %d intents, step %q; want it kept, returned, and nothing moved", name,
+					errs, intentsLeft(f), cl.intentKeys.step(claimID))
 			}
 		case person:
 			if !errors.Is(errs, errClaimForAPerson) || intentsLeft(f) != 1 || f.ran("trash", "mv") ||
@@ -586,5 +594,40 @@ func TestARestoreThisProcessSawSucceedIsItsOwn(t *testing.T) {
 		len(f.snaps[claimID]) != 0 || intentsLeft(f) != 0 {
 		t.Fatalf("recovery = %v, trash %v, %d intents; want the process's own restore finished", errs, f.trash,
 			intentsLeft(f))
+	}
+}
+
+// A RETURN KILLED PARTWAY IS FINISHED BY THE PURGE (#1443): a `trash mv` killed after it landed leaves
+// its entry pending, which `trash rm` refuses (measured on billet-testceph, Ceph 20.2.0, 2026-12-12);
+// recovery records it returned, and the purge finishes the move by its name, deletes it by its id
+// and forgets its intent. With no intent of this client's, the claim name is left for an operator.
+func TestAReturnKilledPartwayIsFinishedByThePurge(t *testing.T) {
+	t.Parallel()
+
+	for name, intent := range map[string]bool{"with its intent": true, "with none": false} {
+		f := newClaimFake()
+		c := claimClient(t, f, claimOwner)
+		f.trash[claimID] = c.trashClaimName(claimID, claimBuilder)
+		f.movePending = map[string]bool{claimID: true}
+
+		if intent {
+			putIntent(t, f, c, 1, ours(c, stepReturning, ""))
+		}
+
+		n, err := c.PurgeTrash(t.Context())
+
+		if !intent {
+			if err == nil || len(f.trash) != 1 || f.ran("trash", "mv") {
+				t.Errorf("%s: PurgeTrash = %d, %v, trash %v; want the pending claim left for an operator", name, n, err,
+					f.trash)
+			}
+
+			continue
+		}
+
+		if err != nil || n != 1 || len(f.trash) != 0 || intentsLeft(f) != 0 {
+			t.Errorf("%s: PurgeTrash = %d, %v, trash %v, %d intents; want its move finished, the entry deleted and its "+
+				"intent forgotten", name, n, err, f.trash, intentsLeft(f))
+		}
 	}
 }
