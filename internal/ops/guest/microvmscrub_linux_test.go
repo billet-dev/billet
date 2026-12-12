@@ -37,6 +37,18 @@ func TestAValidationsScrubRemovesWhatTheBrowserLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A DIRECTORY OF THE BROWSER'S HOLDING A LINK TO ANOTHER DIRECTORY: removed, and nothing in
+	// what the link leads to.
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(filepath.Join(m.layout.Scratch[0], "dir"), 0o755); err != nil ||
+		os.Symlink(elsewhere, filepath.Join(m.layout.Scratch[0], "dir", "into")) != nil {
+		t.Fatal(err)
+	}
+
 	if err := m.scrubBrowser(uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +65,10 @@ func TestAValidationsScrubRemovesWhatTheBrowserLeft(t *testing.T) {
 
 	if _, err := os.Stat(kept); err != nil {
 		t.Errorf("what a link led to was removed: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(elsewhere, "file")); err != nil {
+		t.Errorf("what a link in a directory of the browser's led to was removed: %v", err)
 	}
 
 	// ANOTHER ACCOUNT'S NAMES ARE NOT THE BROWSER'S: with the browser's uid another, they are kept.

@@ -18,6 +18,9 @@ func TestALaunchsFirstStartIsNeverShorterThanTheEnginesOwn(t *testing.T) {
 		{3 * time.Minute, versionBound, 3 * time.Minute},
 		{3 * time.Minute, portFileBound, 3 * time.Minute},
 		{time.Second, versionBound, versionBound},
+		{3 * time.Minute, setupBound, 3 * time.Minute},
+		{3 * time.Minute, verifyBound, 3 * time.Minute},
+		{3 * time.Minute, displayBound, 3 * time.Minute},
 	} {
 		e := &Engine{cfg: Config{FirstStart: c.first}}
 		if got := e.firstStart(c.bound); got != c.want {

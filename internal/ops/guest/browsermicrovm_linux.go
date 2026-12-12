@@ -163,9 +163,10 @@ func narrowMicroVM(env cli.Env, o microvmServe) error {
 // errNoStartWord is an engine the agent did not start for a session or a validation.
 var errNoStartWord = errors.New("billet guest browser serve: the agent's start word is not one it writes")
 
-// microvmPrefetchStart is the bound a validation's Chrome is given to come up (guestbrowser's
-// Config.FirstStart): its first start on a restore whose pages are not yet fetched took about 31 s.
-const microvmPrefetchStart = 3 * time.Minute
+// microvmPrefetchStart is the bound each step of a validation's start is given (guestbrowser's
+// Config.FirstStart), four times the 31 s Chrome's first start took on a restore whose pages were
+// not yet fetched; the agent's own bound on /validate (guestmicrovm's validateWait) ends the whole.
+const microvmPrefetchStart = 2 * time.Minute
 
 // readStartWord reads the agent's start word from fd, a pipe, whole, to its end, holds it to the
 // one form the agent writes, and says whether it is a validation's. Its error never quotes what it

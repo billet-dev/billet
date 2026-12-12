@@ -9,8 +9,9 @@ import (
 type Config struct {
 	// Chrome is the browser binary, Google Chrome's own (not its wrapper script).
 	Chrome string
-	// FirstStart, when longer, is the bound a launch's Chrome is given to show its DevTools
-	// endpoint and to answer its version, in place of the engine's own (10 s and 30 s): a MicroVM
+	// FirstStart, when longer, is the bound a launch is given at each step of its start (its
+	// display coming up, Chrome showing its DevTools endpoint and answering its version, its setup
+	// and its identity's verification), in place of the engine's own (10 to 30 s each): a MicroVM
 	// image's validation starts Chrome on a restore whose pages are not yet fetched, which took
 	// about 31 s (ADR-057's record, 2026-12-07).
 	FirstStart time.Duration

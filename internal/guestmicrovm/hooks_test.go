@@ -2,6 +2,7 @@ package guestmicrovm
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -953,6 +954,21 @@ func TestValidateProvesItsForkThenStartsChromeOnce(t *testing.T) {
 	v := h.s.validated[0]
 	if !machineIDShape(v.MachineID) || v.Proof == (Proof{}) {
 		t.Errorf("the validation: machine id %q, proof %+v", v.MachineID, v.Proof)
+	}
+
+	// ITS MACHINE ID IS THE KERNEL'S DRAW'S, and nothing of a node's: drawn once, nothing mixed,
+	// and the id made of what was drawn (the harness draws 0, 1, 2 and on).
+	if strings.Join(h.events, ",") != "draw" {
+		t.Errorf("a validation asked the kernel %v, want one draw", h.events)
+	}
+
+	drawn := make([]byte, 32)
+	for i := range drawn {
+		drawn[i] = byte(i)
+	}
+
+	if want := sha256.Sum256(append([]byte("billet microvm validation machine id\x00"), drawn...)); v.MachineID != hex.EncodeToString(want[:16]) {
+		t.Errorf("the validation's machine id %s is not made of what the kernel drew", v.MachineID)
 	}
 
 	if code := h.call(t, "validate", ""); code != http.StatusOK || len(h.s.validated) != 1 {

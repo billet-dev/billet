@@ -236,6 +236,11 @@ func (a *Agent) onlyTheAgentRuns() error {
 // this MicroVM validation-only for good, spends the look, proves the fork from it, and has the
 // session start Chrome once (Session.Validate), answering 500 for anything short of that. A
 // second /validate is answered as the first was, and starts nothing.
+//
+// A FORK NOT PROVED HERE IS NEVER LOOSENED INTO ONE: that a validation's MicroVM shows the counter
+// one past its look is not yet measured, and should it not, the image's build fails, and the
+// answer is ADR-057's other branch (the files a start opens read with no browser), never a
+// weaker proof.
 func (a *Agent) validate(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -540,9 +545,9 @@ func (a *Agent) end(hook string) http.HandlerFunc {
 	}
 }
 
-// End ends the agent for good, as its own process's stop: it waits for a hook under way, ends the
-// session whatever it reached (within the session's own bound, whatever ctx allows), and takes no
-// hook after.
+// End ends the agent for good, as its own process's stop: it waits for a hook under way (a
+// /validate's whole, up to ValidateWithin), ends the session whatever it reached (within the
+// session's own bound, whatever ctx allows), and takes no hook after.
 func (a *Agent) End(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()

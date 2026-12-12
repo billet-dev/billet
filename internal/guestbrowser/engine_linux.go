@@ -952,7 +952,7 @@ func (e *Engine) startDisplay(ctx context.Context, b *browser, cred *syscall.Cre
 		line <- s
 	}()
 
-	wait := time.NewTimer(displayBound)
+	wait := time.NewTimer(e.firstStart(displayBound))
 	defer wait.Stop()
 
 	select {
@@ -1321,12 +1321,12 @@ func reapExited() {
 	}
 }
 
-// readPortFile reads Chrome's DevToolsActivePort, which names its loopback port and the
-// browser target's path, once Chrome has written it.
-// firstStart is the bound d a launch's Chrome is given to come up, or the engine's FirstStart
-// where that is longer.
+// firstStart is the bound d a launch's display or Chrome is given to come up, to be set up, or to
+// verify its identity, or the engine's FirstStart where that is longer.
 func (e *Engine) firstStart(d time.Duration) time.Duration { return max(d, e.cfg.FirstStart) }
 
+// readPortFile reads Chrome's DevToolsActivePort, which names its loopback port and the
+// browser target's path, once Chrome has written it.
 func (e *Engine) readPortFile(ctx context.Context, b *browser) error {
 	// IN A MICROVM THE PROFILE IS THE BROWSER ACCOUNT'S, which the engine cannot read, and no
 	// helper runs beside Chrome: Chrome's DevTools endpoint is found another way there.
@@ -1581,7 +1581,7 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 
 	prepared := true
 
-	sctx, cancel := context.WithTimeout(ctx, setupBound)
+	sctx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
 
 	for _, s := range steps {
 		if err := b.cdp.Call(sctx, session, s.method, s.params, nil); err != nil {
@@ -1594,7 +1594,7 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 	cancel()
 
 	// A FRESH BOUND for what follows, whatever the steps took of theirs.
-	rctx, rcancel := context.WithTimeout(ctx, setupBound)
+	rctx, rcancel := context.WithTimeout(ctx, e.firstStart(setupBound))
 	defer rcancel()
 
 	if prepared && waiting {
@@ -1704,7 +1704,7 @@ func (b *browser) sessionFor(ctx context.Context, target string) (string, error)
 // own identity with the guest fields as Chrome and the page reported them, which must
 // be ones an identity may pin: a value Validate refuses is that field's mismatch.
 func (e *Engine) verify(ctx context.Context, b *browser, v version) (Identity, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, verifyBound)
+	ctx, cancel := context.WithTimeout(ctx, e.firstStart(verifyBound))
 	defer cancel()
 
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")

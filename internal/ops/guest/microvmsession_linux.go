@@ -171,8 +171,11 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 // touches is fetched before a session's restore needs it (ADR-057): the session begun as a run's
 // is, the engine started for a validation (its first start given longer), one launch started
 // with the default identity, learning, and stopped unsaved; then the session stopped whole, its
-// subtree proved empty, and everything the browser's account made removed. No bridge is served
-// and no forwarder started: nothing reaches a validation, and it reaches nothing.
+// subtree proved empty, and what the browser's account made where it may write removed (the
+// browser's directory, and its names at the top of the scratch directories; not a name of its in
+// a directory of root's there, nor an IPC object, which go with the validation's MicroVM, which
+// nothing restores). No bridge is served and no forwarder started: nothing reaches a validation,
+// and it reaches nothing.
 func (m *microvmSession) Validate(ctx context.Context, v guestmicrovm.Validation) error {
 	m.mu.Lock()
 
