@@ -178,6 +178,10 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 		return err
 	}
 
+	// THE ENGINE ALONE HOLDS ITS LISTENERS from here: one that ended is then refused at once.
+	closeFiles(listeners)
+	listeners = nil
+
 	// ANSWERED ONLY ONCE THE ENGINE SERVES, so a node is never told a session started whose
 	// engine ended or never answered.
 	if err := m.awaitEngine(ctx); err != nil {
@@ -260,11 +264,13 @@ func (m *microvmSession) writeMachineID(id string) error {
 		return fmt.Errorf("billet guest microvm: stage the machine id: %w", err)
 	}
 
+	// ITS MODE SET, not left to the umask, which masks a create's.
 	_, werr := f.WriteString(id + "\n")
+	merr := f.Chmod(0o444)
 	serr := f.Sync()
 
-	if cerr := f.Close(); werr != nil || serr != nil || cerr != nil {
-		return fmt.Errorf("billet guest microvm: write the machine id: %w", errors.Join(werr, serr, cerr))
+	if cerr := f.Close(); werr != nil || merr != nil || serr != nil || cerr != nil {
+		return fmt.Errorf("billet guest microvm: write the machine id: %w", errors.Join(werr, merr, serr, cerr))
 	}
 
 	if err := os.Rename(tmp, m.layout.MachineID); err != nil {
@@ -449,7 +455,6 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 	cmd.ExtraFiles = append(append([]*os.File{}, listeners...), wordR)
 	cmd.Stdout, cmd.Stderr = m.engineLog, m.engineLog
 	cmd.SysProcAttr = attr
-	cmd.WaitDelay = time.Second
 
 	started := make(chan error, 1)
 	done := make(chan struct{})
@@ -513,7 +518,9 @@ func (m *microvmSession) openBridge(digest [32]byte) {
 
 // Stop ends the session, whatever Start reached: the bridge closed, the engine asked to end and,
 // past its bound, its whole subtree killed; the subtree proved empty and removed. It waits for a
-// Start under way, which the agent never runs beside it (it holds its own lock over both).
+// Start under way, which the agent never runs beside it (it holds its own lock over both). Its
+// own bounds hold it to about 35 seconds whatever ctx allows, the subtree's end keeping its own
+// share, within the agent's bound on a stop.
 func (m *microvmSession) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

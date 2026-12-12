@@ -419,7 +419,8 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 
 	defer func() { _ = session.Close() }()
 
-	// EACH PORT THE INTERACTIVE CONNECTION CARRIES IS OPENED, and the control port answers.
+	// EACH PORT IS REACHED THROUGH THE BRIDGE BY ITS NAME, and the control port answers as the
+	// engine: the others are proved to reach a socket of their name, not held to their protocols.
 	cdp, err := session.Open(ctx, []byte(microvmbridge.StreamCDP))
 	if err != nil {
 		t.Errorf("the engine's CDP port through the bridge: %v", err)
@@ -463,7 +464,14 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 		t.Errorf("another secret: %v, want it refused", err)
 	}
 
+	// THE ENGINE ENDS ON ITS OWN, asked: well within the bound past which its subtree is killed.
+	began := time.Now()
+
 	r.stop()
+
+	if took := time.Since(began); took > microvmEngineStop-time.Second {
+		t.Errorf("the session's stop took %s: the engine did not end when it was asked", took)
+	}
 }
 
 // A SESSION WHOSE ENGINE ENDS BEFORE IT SERVES FAILS ITS START, and its stop still removes the
