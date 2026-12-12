@@ -118,23 +118,23 @@ One cold trial's job never ran. Its runner registered and, holding no job, ended
 - **The bug:** the control plane kept that golden as the tier's current one and would never have built another. That is fixed in #1929, which builds a runner golden again once no host holding its copy can restore it.
 - **The workaround:** the operator retired the golden at 01:19:50, and a new one was published by 01:22.
 
-**After that, every launch of the tier was restored:** 4 of 4, from 01:22 to 01:27 UTC. The control plane logged each one restored from its tier's golden. Every job succeeded: 2 Benchmark runs and 2 lint jobs. The runners' root filesystem was 105 GiB with 45 GiB free, as a cold runner's was.
+**After that, every launch of the tier was restored:** 13 of 13, from 01:22 to 04:30 UTC. No launch of the tier booted cold after 01:22. The control plane logged each one restored from its tier's golden. The jobs were 5 Benchmark runs, 5 lint jobs and 3 of the deployment's Android uploads, from pull requests and from its main branch alike. Every finished job succeeded; the last upload was still running when read. The Benchmark runners' root filesystem was 105 GiB with 45 GiB free, as a cold runner's was.
 
-| Median, min to max | Cold boot, 8 launches | Restore, 4 launches |
+| Median, min to max | Cold boot, 8 launches | Restore, 13 launches |
 |---|---|---|
-| The node's launch call (`started a runner ... took`) | 2.6 s (1.5 to 4.0) | 6.1 s (5.6 to 6.5) |
-| GitHub assigned the runner, after billet's launch began | 16.9 s (14.6 to 18.4) | 13.0 s (12.1 to 13.1) |
-| The job started, after billet's launch began | 50.1 s (46.1 to 51.3) | 49.7 s (46.5 to 50.5) |
-| Jobs that succeeded | 8 of 8 | 4 of 4 |
+| The node's launch call (`started a runner ... took`), the first 4 restores | 2.6 s (1.5 to 4.0) | 6.1 s (5.6 to 6.5) |
+| GitHub assigned the runner, after billet's launch began | 16.9 s (14.6 to 18.4) | 12.8 s (12.0 to 16.3) |
+| The job started, after billet's launch began, the first 4 restores | 50.1 s (46.1 to 51.3) | 49.7 s (46.5 to 50.5) |
+| Jobs that succeeded | 8 of 8 | 12 of 12 finished, 1 still running |
 
 **What the production numbers show:**
 - **The launch call is longer.** A restore's launch call takes 2 to 4 s longer than a cold one's, the barrier measured above.
-- **But the runner is assigned sooner.** GitHub assigned a restored runner about 4 s sooner, measured from the lease's `launching`, which is stamped before the node's call, so the whole restore is inside it.
+- **But the runner is assigned sooner.** GitHub assigned a restored runner about 4 s sooner at the median, two of the 13 falling within the cold range, measured from the lease's `launching`, which is stamped before the node's call, so the whole restore is inside it.
   - **A likely reason, not measured:** a cold guest on this tier still boots its kernel and sets up its caches after the node's call returns. A fork's caches are attached before its release, and its image's files are in the memory its golden captured. The experiment above ends at the waiter's registration, before the runner starts, and its cold arm attached no caches, so it could not see this.
 - **The job's start says nothing of the runner:** it was the same in both arms. In every launch the tier's two jobs from one push started at the same moment to the millisecond, whatever their runners did, so that measure belongs to the workflow, not to how its runner started.
 
 **The caveats:**
-- **The samples are small and not interleaved.** The cold launches ran from 00:11 to 01:11 and the restores from 01:22 to 01:27, and the first cold pair was the first work after the host's reboot.
+- **The samples are small and not interleaved.** The cold launches ran from 00:11 to 01:11 and the restores from 01:22 to 04:30, and the first cold pair was the first work after the host's reboot.
 - **No PSS was read in production.** The ledger's memory measure is the VM cgroup's `memory.peak`, which includes page cache, among it the golden's snapshot file a restore reads. It is not comparable to the PSS above, and it does not confirm or refute the memory saving.
 
 ## What it does not establish
