@@ -89,10 +89,15 @@ type Validation struct {
 	Proof     Proof
 }
 
-// RunWithin is the longest /run takes to answer: its body, its proof and its session's start. A
-// start that fails is answered first and stopped after, so its stop is not in it. A MicroVM
-// image's runTimeoutInSeconds is held above it.
-const RunWithin = bodyWait + proofWait + runStartWait
+// RunWithin is the longest /run takes to answer: its body, its proof (its wait and one last read
+// of the kernel's log after it) and its session's start. A start that fails is answered first and
+// stopped after, so its stop is not in it; nor is a wait for another hook under way, which a run's
+// MicroVM, restored, has none of. A MicroVM image's runTimeoutInSeconds is held above it.
+const RunWithin = bodyWait + proofWait + proofLastRead + runStartWait
+
+// proofLastRead bounds the proof's last read of the kernel's log after its wait (proof_linux.go's
+// logBound, which a test holds within it).
+const proofLastRead = 2 * time.Second
 
 // ValidateWithin is the longest /validate takes: its proof, its one start of Chrome, and its
 // session's end. A MicroVM image's validateTimeoutInSeconds is held above it.
@@ -365,7 +370,12 @@ func (a *Agent) run(w http.ResponseWriter, r *http.Request) {
 	if err := a.session.Start(ctx, started); err != nil {
 		// A START THAT FAILED IS ANSWERED AT ONCE, within Lambda's bound on /run, and ended
 		// after: the marker first, then the session stopped within its own bound.
-		a.refuse(w, a.ranCode, "run", fmt.Errorf("start the session: %w", err))
+		// WHOLE BEFORE THE STOP: a length, so it is not chunked and ended only as the handler
+		// returns, and no next request on its connection is kept behind the stop.
+		a.logger.Warn("refused a hook", "hook", "run", "status", a.ranCode, "error", fmt.Errorf("start the session: %w", err))
+		w.Header().Set("Content-Length", "0")
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(a.ranCode)
 		_ = http.NewResponseController(w).Flush() // an answer not flushed is sent as the handler returns
 
 		if err := errors.Join(a.stop(r.Context()), a.remove(a.dir)); err != nil {

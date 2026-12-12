@@ -1064,10 +1064,12 @@ func TestARunAnswersWithinLambdasBound(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	answered := make(chan int, 1)
+	body := runBody(t, failing.payload())
 
+	// THE ANSWER WHOLE, its body read to its end, not only its head: one ended only as the handler
+	// returns would arrive only after the stop.
 	go func() {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+HooksPath+"run",
-			strings.NewReader(runBody(t, failing.payload())))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+HooksPath+"run", strings.NewReader(body))
 		if err != nil {
 			answered <- 0
 
@@ -1080,8 +1082,14 @@ func TestARunAnswersWithinLambdasBound(t *testing.T) {
 
 			return
 		}
+		defer resp.Body.Close()
 
-		_ = resp.Body.Close()
+		if _, err := io.ReadAll(resp.Body); err != nil {
+			answered <- 0
+
+			return
+		}
+
 		answered <- resp.StatusCode
 	}()
 
