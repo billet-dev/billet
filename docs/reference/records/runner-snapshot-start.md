@@ -109,9 +109,37 @@ One cold trial's job never ran. Its runner registered and, holding no job, ended
 - **Jobs that build run from a fork as they do cold.** Every build and toolset job a fork ran succeeded, 27 of 27 restored jobs in all. The fork's memory grew by the job's own work, as a cold guest's did.
 - **So the case for `start: snapshot` today is host memory, not time.** A fork starts its job no sooner than a cold boot, and at 4 vCPU somewhat later, while it holds a third less memory at its start and keeps a lead through its job. Making restore win on time again means taking time out of the barrier, which this record gives the measure to judge.
 
+## In production: the reference deployment's first tier
+
+**The setup.** The shipped path (#1892) ran on the reference deployment from 2026-12-12 at about 00:08 UTC, on release v0.69.0. It covers the control plane naming a runner golden in a launch, and the node restoring it in a network namespace of its own behind its forwarders. One 2 vCPU, 8 GiB tier was set to `start: snapshot`, and its jobs are the deployment's own pull requests' CI. These figures are read from the deployment's ledger (`billet jobs show --json`), its control plane's and node's logs, and its jobs on GitHub, all read-only.
+
+**The first golden was stranded.**
+- **What happened:** it was captured at 23:20 UTC on 2026-12-11. At 23:54 the host rebooted into a newer kernel, installed two days before and booted only then. A host's fingerprint for a golden includes its running kernel, so the host's no longer matched: its ledger row read `same = 0` under its current registration. No launch was named the golden, correctly, and the tier's first 8 launches booted cold.
+- **The bug:** the control plane kept that golden as the tier's current one and would never have built another. That is fixed in #1929, which builds a runner golden again once no host holding its copy can restore it.
+- **The workaround:** the operator retired the golden at 01:19:50, and a new one was published by 01:22.
+
+**After that, every launch of the tier was restored:** 4 of 4, from 01:22 to 01:27 UTC. The control plane logged each one restored from its tier's golden. Every job succeeded: 2 Benchmark runs and 2 lint jobs. The runners' root filesystem was 105 GiB with 45 GiB free, as a cold runner's was.
+
+| Median, min to max | Cold boot, 8 launches | Restore, 4 launches |
+|---|---|---|
+| The node's launch call (`started a runner ... took`) | 2.6 s (1.5 to 4.0) | 6.1 s (5.6 to 6.5) |
+| GitHub assigned the runner, after billet's launch began | 16.9 s (14.6 to 18.4) | 13.0 s (12.1 to 13.1) |
+| The job started, after billet's launch began | 50.1 s (46.1 to 51.3) | 49.7 s (46.5 to 50.5) |
+| Jobs that succeeded | 8 of 8 | 4 of 4 |
+
+**What the production numbers show:**
+- **The launch call is longer.** A restore's launch call takes 2 to 4 s longer than a cold one's, the barrier measured above.
+- **But the runner is assigned sooner.** GitHub assigned a restored runner about 4 s sooner, measured from the lease's `launching`, which is stamped before the node's call, so the whole restore is inside it.
+  - **A likely reason, not measured:** a cold guest on this tier still boots its kernel and sets up its caches after the node's call returns. A fork's caches are attached before its release, and its image's files are in the memory its golden captured. The experiment above ends at the waiter's registration, before the runner starts, and its cold arm attached no caches, so it could not see this.
+- **The job's start says nothing of the runner:** it was the same in both arms. In every launch the tier's two jobs from one push started at the same moment to the millisecond, whatever their runners did, so that measure belongs to the workflow, not to how its runner started.
+
+**The caveats:**
+- **The samples are small and not interleaved.** The cold launches ran from 00:11 to 01:11 and the restores from 01:22 to 01:27, and the first cold pair was the first work after the host's reboot.
+- **No PSS was read in production.** The ledger's memory measure is the VM cgroup's `memory.peak`, which includes page cache, among it the golden's snapshot file a restore reads. It is not comparable to the PSS above, and it does not confirm or refute the memory saving.
+
 ## What it does not establish
 
-- **The shipped scheduling path**, as above: the plane's choice of golden, a fork's own network namespace and forwarders, and an alias image's resolution are not in these numbers. The first real jobs of a production tier that opts into `start: snapshot` are that measure.
+- **The shipped scheduling path** is not in the experiment's numbers: the plane's choice of golden, a fork's own network namespace and forwarders, and an alias image's resolution. Its first production jobs, above, are that measure, on a small sample.
 - **Concurrency.** Forks ran one at a time; how concurrent forks share the golden's file-backed pages, and what that saves on a busy host, is unmeasured here.
 - **The barrier's parts.** The restore's answer is measured whole; the share of the barrier, the clock exchange and the release within it is not separated.
 - **One host and two shapes,** beside a production load (one-minute load average 6 to 58), with goldens at most 17 minutes old. The runs' raw lines, logs and production reads were kept off the repository, with the session that ran them.
