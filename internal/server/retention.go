@@ -29,8 +29,7 @@ func (s *Server) retireJobDetail(ctx context.Context) {
 	defer tick.Stop()
 
 	for {
-		s.retireJobDetailOnce(ctx, time.Now())
-		s.retireJobSeriesOnce(ctx, time.Now())
+		s.retirePass(ctx, time.Now())
 
 		select {
 		case <-ctx.Done():
@@ -38,6 +37,12 @@ func (s *Server) retireJobDetail(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+// retirePass is one pass of both retentions at now: the detail's, and the series' (#519).
+func (s *Server) retirePass(ctx context.Context, now time.Time) {
+	s.retireJobDetailOnce(ctx, now)
+	s.retireJobSeriesOnce(ctx, now)
 }
 
 // retireJobDetailOnce is one pass at now.

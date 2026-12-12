@@ -186,14 +186,22 @@ server:
   #
   # drain_timeout: 6h
 
-  # How long the ledger keeps a job's per-sample series, destinations and guest
-  # report, which `billet jobs show` draws its charts, steps and guest view from;
-  # the job's usage summary is kept. Past it they are deleted a batch at a time
-  # and the job says it was retired. At least 1h; absent, 72h. Each day kept cost
-  # the reference deployment over 100 MB of ledger, and the control plane reads
-  # the whole ledger at every start.
+  # How long the ledger keeps a job's destinations, egress report and guest
+  # report, which `billet jobs show` draws its network and guest view from; the
+  # job's usage summary is kept. Past it they are deleted a batch at a time and
+  # the job says it was retired. At least 1h; absent, 72h. Each day kept cost the
+  # reference deployment over 100 MB of ledger, and the control plane reads the
+  # whole ledger at every start.
   #
   # job_detail_retention: 72h
+
+  # How long the ledger keeps a job's per-sample series, which the job's charts,
+  # its steps and `billet jobs rightsize` read. The control plane thins each series
+  # as it records it, to a point every 5 seconds (every 10 past its first hour),
+  # so two weeks of series cost about what three days of one-second samples did.
+  # At least 1h; absent, 336h.
+  #
+  # job_series_retention: 336h
 
   # How long the ledger keeps a job's test suites and cases, which `billet tests
   # stats` ranks, and how many bytes of them in all, the oldest deleted first. They

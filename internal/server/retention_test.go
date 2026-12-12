@@ -121,7 +121,7 @@ func TestARetentionPassRetiresOnlyWhatIsPastIt(t *testing.T) {
 		t.Fatalf("a pass inside the series' retention took the series: %v", err)
 	}
 
-	s.retireJobSeriesOnce(t.Context(), time.Now().Add(4*time.Hour))
+	s.retirePass(t.Context(), time.Now().Add(4*time.Hour))
 	if _, err := p.a.LeaseUsageSeries(t.Context(), lease.ID); !errors.Is(err, alloc.ErrLeaseNotFound) {
 		t.Errorf("a pass past the series' retention left the series: %v", err)
 	}
