@@ -116,6 +116,8 @@ func (s *ControlServer) handle(conn *net.UnixConn) {
 	// THE PEER AS THE KERNEL RECORDED IT, never as a request names itself: it is the registrant.
 	uid, err := peercred.UID(conn)
 	if err != nil || !s.Admit(uid) {
+		s.Log.Info("the gateway's control channel refused a peer it does not admit", "uid", uid)
+
 		return
 	}
 
@@ -263,10 +265,11 @@ func writeControl(w io.Writer, v any) {
 	_, _ = w.Write(append(b, '\n')) //nolint:errcheck // the connection ends after it whatever it answered
 }
 
-// Control is a node's end of a gateway's control channel: the socket at Path, which only the
-// gateway's account (GatewayUID) may hold, in a directory only root may change. Every call proves
-// both before it asks, and the peer it reaches after, so what the node learns (the identity its
-// grants pin) is the gateway's own.
+// Control is a node's end of a gateway's control channel: the socket at Path, which root or the
+// gateway's account (GatewayUID) holds, in a directory root's or the gateway's that no other account
+// may write. Every call proves both before it asks, and the listening end it reaches after, so what
+// the node learns (the identity its grants pin) is the gateway's own. It reads mode bits, not
+// macOS's ACLs: the gateway is Linux's.
 type Control struct {
 	Path       string
 	GatewayUID int

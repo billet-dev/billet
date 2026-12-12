@@ -1650,6 +1650,7 @@ jobs:
           done
 
       - name: Prove a node holds the browser gateway's socket and its peer apart
+        if: matrix.group == 'policy'
         run: |
           go test -c -o "$RUNNER_TEMP/browsergateway.test" ./internal/browsergateway
           cd internal/browsergateway
