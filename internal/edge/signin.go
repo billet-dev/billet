@@ -324,7 +324,7 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 	// PROVED AS OF BEFORE GITHUB WAS ASKED: an end another session learnt of while
 	// this one was being read must not be outrun by a later stamp.
 	s.startSession(w, r, p, scope, now.Add(s.opts.Lifetime), token, st.Return, now,
-		making{orgAdmin: s.orgAdminOf(ctx, token)})
+		making{orgAdmin: s.orgAdminOf(ctx, token, user.ID)})
 }
 
 // oidcStart sends a browser to a configured issuer to sign in, or for an issuer
@@ -708,18 +708,31 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// orgRolesBudget bounds every ownership read of one sign-in or recheck together: what it did not
+// reach is could-not-tell.
+const orgRolesBudget = 10 * time.Second
+
 // orgAdminOf asks GitHub, with the person's own token, whether they own each organisation the
 // deployment serves whole (#519 phase 5d): the ones they own, and whether every answer came. An
-// answer that did not come is could-not-tell, which refuses the fleet and never widens it, and
-// never ends the session: being an owner is not what the person may see. Nothing is asked where
-// OrgRoles is not set.
-func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken) webauth.OrgAdmin {
-	if s.opts.OrgRoles == nil {
+// answer that did not come, or did not say member or not, is could-not-tell, which refuses the
+// fleet and never widens it, and never ends the session: being an owner is not what the person
+// may see. Nothing is asked where OrgRoles is not set, nor of a person the deployment lists as a
+// fleet viewer, who sees it anyway.
+func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken, githubID int64) webauth.OrgAdmin {
+	if s.opts.OrgRoles == nil || (githubID > 0 && s.opts.FleetViewer != nil && s.opts.FleetViewer(githubID)) {
 		return webauth.OrgAdmin{}
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, orgRolesBudget)
+	defer cancel()
+
 	out := webauth.OrgAdmin{Asked: true, Known: true}
 	for _, org := range s.opts.Served.Owners() {
+		if ctx.Err() != nil {
+			out.Known = false
+
+			break
+		}
 		role, err := s.opts.OrgRoles.OrgRoleOf(ctx, token, org)
 		switch {
 		case err != nil:
@@ -728,6 +741,8 @@ func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken) webauth
 			out.Known = false
 		case role == github.OrgAdmin:
 			out.Of = append(out.Of, org)
+		case role != github.OrgMember && role != github.OrgNotMember:
+			out.Known = false
 		}
 	}
 

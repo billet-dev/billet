@@ -16,30 +16,47 @@ import (
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
-// fakeOrgRoles answers each organisation's role, or its error, and records what it was asked.
+// fakeOrgRoles answers each organisation's role, or its error, and records what it was asked and
+// with which token. An organisation it was given neither for is a test's mistake.
 type fakeOrgRoles struct {
-	mu    sync.Mutex
-	roles map[string]github.OrgRole
-	errs  map[string]error
-	asked []string
+	mu     sync.Mutex
+	roles  map[string]github.OrgRole
+	errs   map[string]error
+	asked  []string
+	tokens []string
 }
 
-func (f *fakeOrgRoles) OrgRoleOf(_ context.Context, _ github.UserToken, org string) (github.OrgRole, error) {
+func (f *fakeOrgRoles) OrgRoleOf(_ context.Context, t github.UserToken, org string) (github.OrgRole, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.asked = append(f.asked, org)
+	f.tokens = append(f.tokens, t.Access.Reveal())
+	if err, ok := f.errs[org]; ok {
+		return github.OrgRoleUnknown, err
+	}
+	role, ok := f.roles[org]
+	if !ok {
+		return github.OrgRoleUnknown, fmt.Errorf("the test gave no role for %s", org)
+	}
 
-	return f.roles[org], f.errs[org]
+	return role, nil
 }
 
-func orgAdminServer(t *testing.T, roles OrgRoles) *Server {
+func (f *fakeOrgRoles) set(roles map[string]github.OrgRole, errs map[string]error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.roles, f.errs = roles, errs
+}
+
+func orgAdminServer(t *testing.T, roles OrgRoles, viewer func(int64) bool) *Server {
 	t.Helper()
 
 	srv, err := New(t.Context(), Options{Origin: origin, Secure: true, Lifetime: time.Hour, Recheck: time.Minute,
 		Served: webauth.NewScope([]string{"Acme", "globex", "initech"}, []string{"umbrella/api"}),
-		Store:  newMemStore(time.Now), GitHub: &fakeGitHub{}, OrgRoles: roles, API: newWhoAPI(), Schema: []byte(`{}`),
-		Now: time.Now, Log: slog.New(slog.DiscardHandler)})
+		Store:  newMemStore(time.Now), GitHub: &fakeGitHub{}, OrgRoles: roles, FleetViewer: viewer,
+		API: newWhoAPI(), Schema: []byte(`{}`), Now: time.Now, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -48,38 +65,66 @@ func orgAdminServer(t *testing.T, roles OrgRoles) *Server {
 }
 
 // A PERSON'S OWNERSHIP IS ASKED OF EVERY ORGANISATION THE DEPLOYMENT SERVES WHOLE (#519 phase 5d),
-// and of nothing else: the ones they own recorded, an answer that did not come could-not-tell
-// beside them, and nothing asked where the deployment does not opt in.
+// with their own token, and of nothing else: the ones they own recorded; an answer that did not
+// come, or a role that is neither member nor not, could-not-tell beside them; nothing asked where
+// the deployment does not opt in, nor of a person it lists as a fleet viewer.
 func TestAPersonsOwnershipIsAskedOfEveryOrganisationServedWhole(t *testing.T) {
 	t.Parallel()
 
+	person := github.UserToken{Access: "gho_person"}
 	roles := &fakeOrgRoles{roles: map[string]github.OrgRole{"acme": github.OrgAdmin, "globex": github.OrgMember},
 		errs: map[string]error{"initech": errors.New("403: Resource not accessible by integration")}}
-	got := orgAdminServer(t, roles).orgAdminOf(t.Context(), github.UserToken{Access: "gho_x"})
+	got := orgAdminServer(t, roles, nil).orgAdminOf(t.Context(), person, 1001)
 
 	if want := []string{"acme", "globex", "initech"}; !slices.Equal(roles.asked, want) {
 		t.Errorf("asked %v, want every organisation served whole, lower-cased, and no single repository's owner",
 			roles.asked)
 	}
+	for _, tok := range roles.tokens {
+		if tok != "gho_person" {
+			t.Errorf("asked with %q, want the person's own token", tok)
+		}
+	}
 	if !got.Asked || got.Known || !slices.Equal(got.Of, []string{"acme"}) {
 		t.Errorf("ownership = %+v; want acme owned, asked, and could-not-tell for initech", got)
 	}
 
-	whole := &fakeOrgRoles{roles: map[string]github.OrgRole{"globex": github.OrgAdmin}}
-	if got := orgAdminServer(t, whole).orgAdminOf(t.Context(), github.UserToken{Access: "gho_x"}); !got.Asked ||
-		!got.Known || !slices.Equal(got.Of, []string{"globex"}) {
+	whole := &fakeOrgRoles{roles: map[string]github.OrgRole{"acme": github.OrgNotMember, "globex": github.OrgAdmin,
+		"initech": github.OrgMember}}
+	if got := orgAdminServer(t, whole, nil).orgAdminOf(t.Context(), person, 1001); !got.Asked || !got.Known ||
+		!slices.Equal(got.Of, []string{"globex"}) {
 		t.Errorf("every answer came: %+v; want globex owned, known", got)
 	}
 
-	if got := orgAdminServer(t, nil).orgAdminOf(t.Context(), github.UserToken{Access: "gho_x"}); got.Asked ||
-		got.Known || len(got.Of) != 0 {
+	// A ROLE THAT IS NO ANSWER, without an error, is could-not-tell, never not an owner.
+	silent := &fakeOrgRoles{roles: map[string]github.OrgRole{"acme": github.OrgRoleUnknown, "globex": github.OrgMember,
+		"initech": github.OrgMember}}
+	if got := orgAdminServer(t, silent, nil).orgAdminOf(t.Context(), person, 1001); !got.Asked || got.Known ||
+		len(got.Of) != 0 {
+		t.Errorf("an unknown role: %+v; want could-not-tell", got)
+	}
+
+	if got := orgAdminServer(t, nil, nil).orgAdminOf(t.Context(), person, 1001); got.Asked || got.Known ||
+		len(got.Of) != 0 {
 		t.Errorf("not opted in: %+v; want nothing asked", got)
+	}
+
+	listed := &fakeOrgRoles{roles: whole.roles}
+	viewer := func(id int64) bool { return id == 1001 }
+	if got := orgAdminServer(t, listed, viewer).orgAdminOf(t.Context(), person, 1001); got.Asked ||
+		len(listed.asked) != 0 {
+		t.Errorf("a listed viewer: %+v, asked %v; want nothing asked", got, listed.asked)
+	}
+	if got := orgAdminServer(t, listed, viewer).orgAdminOf(t.Context(), person, 1002); !got.Asked ||
+		len(listed.asked) != 3 {
+		t.Errorf("another person: %+v, asked %v; want every organisation asked", got, listed.asked)
 	}
 }
 
 // THE SIGN-IN AND EVERY RECHECK ASK IT, and the request's grant carries what they were told
 // (#519 phase 5d): an owner at the sign-in, kept within the recheck, no longer one after it once
-// GitHub says so, and could-not-tell once GitHub does not answer, with the session kept.
+// GitHub says so, with every request the old ownership authorised ended; and could-not-tell once
+// GitHub does not answer, with the session kept.
 func TestTheSignInAndEveryRecheckAskAPersonsOwnership(t *testing.T) {
 	t.Parallel()
 
@@ -113,9 +158,12 @@ func TestTheSignInAndEveryRecheckAskAPersonsOwnership(t *testing.T) {
 		t.Fatalf("after the sign-in: %s; want acme owned, asked and known", got)
 	}
 
-	roles.mu.Lock()
-	roles.roles = map[string]github.OrgRole{"acme": github.OrgMember}
-	roles.mu.Unlock()
+	// A REQUEST THE OWNERSHIP AUTHORISED, held open across the recheck that loses it.
+	held := make(chan int, 1)
+	go func() { held <- r.do(http.MethodGet, "/api/v1/wait", b.send).Code }()
+	<-r.api.entered
+
+	roles.set(map[string]github.OrgRole{"acme": github.OrgMember}, nil)
 	if got := admin(); got != "[acme] true true" {
 		t.Errorf("within the recheck: %s; want what the sign-in was told", got)
 	}
@@ -124,10 +172,14 @@ func TestTheSignInAndEveryRecheckAskAPersonsOwnership(t *testing.T) {
 	if got := admin(); got != "[] true true" {
 		t.Errorf("after the recheck: %s; want no organisation owned", got)
 	}
+	select {
+	case <-r.api.ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a request the lost ownership authorised is still running")
+	}
+	<-held
 
-	roles.mu.Lock()
-	roles.errs = map[string]error{"acme": errors.New("403")}
-	roles.mu.Unlock()
+	roles.set(nil, map[string]error{"acme": errors.New("403")})
 	r.clock.advance(6 * time.Minute)
 	if got := admin(); got != "[] true false" || !r.store.only().EndedAt.IsZero() {
 		t.Errorf("a recheck GitHub did not answer: %s, ended %v; want could-not-tell and the session kept", got,

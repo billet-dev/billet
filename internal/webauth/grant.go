@@ -368,13 +368,30 @@ type OrgAdmin struct {
 }
 
 // SetOrgAdmin records what GitHub said of the person's ownership, as a sign-in or a recheck read
-// it. It widens and narrows nothing else of the grant.
-func (g *Grant) SetOrgAdmin(a OrgAdmin) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+// it, and ends the grant if it no longer owns an organisation it did, as Rescope ends one that
+// sees less: a request the old ownership authorised (the fleet) must not keep running. It answers
+// whether the grant still holds.
+func (g *Grant) SetOrgAdmin(a OrgAdmin) bool {
+	if !g.Holds() {
+		return false
+	}
 
+	g.mu.Lock()
+	lost := false
+	for _, org := range g.admin.Of {
+		if !slices.Contains(a.Of, org) {
+			lost = true
+		}
+	}
 	a.Of = slices.Clone(a.Of)
 	g.admin = a
+	g.mu.Unlock()
+
+	if lost {
+		g.End()
+	}
+
+	return !lost
 }
 
 // OrgAdmin is what GitHub last said of the person's ownership.

@@ -1124,14 +1124,33 @@ func (s *Server) reread(ctx context.Context, row *Session, l *live, now time.Tim
 		return refuseNoAccess
 	}
 
-	// THE OWNERSHIP ASKED AGAIN with what the person may see, BEFORE ANY LOCK IS TAKEN: one who
-	// stopped owning an organisation stops seeing the fleet by it at this recheck.
-	admin := s.orgAdminOf(ctx, token)
+	held, refused := s.applyScope(row, l, scope, now)
+	if refused != nil {
+		return refused
+	}
 
-	// ONLY ONTO THE GRANT THIS PROCESS STILL HOLDS FOR THE SESSION: a revocation
-	// the watch applied while GitHub was being read dropped it, and a new grant
-	// put on the dropped entry would serve the revoked session and be ended by
-	// nobody. In the order liveFor takes the two locks.
+	// THE OWNERSHIP ASKED ONCE WHAT THE PERSON MAY SEE IS APPLIED, outside every lock: a
+	// repository they lost is never kept for the length of these reads. One who stopped owning
+	// an organisation stops seeing the fleet by it at this recheck.
+	if s.opts.OrgRoles != nil {
+		// A SUBJECT THAT IS NO ID is nobody's listed viewer, and is asked like anyone else.
+		id, err := strconv.ParseInt(row.SubjectID, 10, 64)
+		if err != nil {
+			id = 0
+		}
+		s.applyOrgAdmin(row, l, held, scope, s.orgAdminOf(ctx, token, id))
+	}
+
+	return nil
+}
+
+// applyScope puts what the person may see onto the session's grant, and answers the grant it
+// is on.
+//
+// ONLY ONTO THE GRANT THIS PROCESS STILL HOLDS FOR THE SESSION: a revocation the watch applied
+// while GitHub was being read dropped it, and a new grant put on the dropped entry would serve
+// the revoked session and be ended by nobody. In the order liveFor takes the two locks.
+func (s *Server) applyScope(row *Session, l *live, scope webauth.Scope, now time.Time) (*webauth.Grant, *refusal) {
 	s.mu.Lock()
 	current := s.live[row.ID] == l
 	l.mu.Lock()
@@ -1139,7 +1158,7 @@ func (s *Server) reread(ctx context.Context, row *Session, l *live, now time.Tim
 	defer l.mu.Unlock()
 
 	if !current || !l.grant.Holds() {
-		return refuseNoSession
+		return nil, refuseNoSession
 	}
 
 	l.checkedAt, l.failedAt = now, time.Time{}
@@ -1147,11 +1166,31 @@ func (s *Server) reread(ctx context.Context, row *Session, l *live, now time.Tim
 	// the session on: a request running for a repository the person can no longer
 	// see must not keep running.
 	if !l.grant.Rescope(scope) {
-		l.grant = webauth.NewGrant(s.base, principalOf(row, false), scope, row.ExpiresAt) //nolint:contextcheck // a grant lives as long as the edge, not the request that made it
+		l.grant = webauth.NewGrant(s.base, principalOf(row, false), scope, row.ExpiresAt)
 	}
-	l.grant.SetOrgAdmin(admin)
 
-	return nil
+	return l.grant, nil
+}
+
+// applyOrgAdmin puts what GitHub said of the person's ownership onto held, if it is still the
+// session's grant: one replaced or ended meanwhile was decided by something later. Ownership lost
+// ends what the old one authorised, and a new grant of the same scope carries the session on.
+func (s *Server) applyOrgAdmin(row *Session, l *live, held *webauth.Grant, scope webauth.Scope,
+	admin webauth.OrgAdmin,
+) {
+	s.mu.Lock()
+	current := s.live[row.ID] == l
+	l.mu.Lock()
+	s.mu.Unlock()
+	defer l.mu.Unlock()
+
+	if !current || l.grant != held || !held.Holds() {
+		return
+	}
+	if !held.SetOrgAdmin(admin) {
+		l.grant = webauth.NewGrant(s.base, principalOf(row, false), scope, row.ExpiresAt)
+		l.grant.SetOrgAdmin(admin)
+	}
 }
 
 // lose ends a session GitHub no longer signs in, and every grant of its person.

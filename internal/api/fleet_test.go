@@ -207,6 +207,10 @@ func TestAnOrganisationsOwnerSeesTheFleetWhereTheDeploymentOptsIn(t *testing.T) 
 		if code != tc.code {
 			t.Errorf("%s: %d %s, want %d", name, code, body, tc.code)
 		}
+		// COULD-NOT-TELL SAYS SO by a code of its own, which the app reads as access withdrawn.
+		if code == http.StatusServiceUnavailable && codeOf(t, body) != api.CodeAccessUntold {
+			t.Errorf("%s: code %s, want %s", name, codeOf(t, body), api.CodeAccessUntold)
+		}
 		if got := sessionFleet(t, a, tc.g); got != tc.session {
 			t.Errorf("%s: the session says fleet %v, want %v", name, got, tc.session)
 		}

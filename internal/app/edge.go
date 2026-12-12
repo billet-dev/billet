@@ -484,7 +484,7 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		// THE OWNERS OF THE DEPLOYMENT'S ORGANISATIONS ASKED FOR, only where the fleet is shown them
 		// (#519 phase 5d): elsewhere nothing of a person's memberships is read.
 		if e.Fleet != nil && e.Fleet.OrgAdmins {
-			opts.OrgRoles = auth
+			opts.OrgRoles, opts.FleetViewer = newEdgeOrgRoles(cfg, auth), e.FleetViewer
 		}
 	}
 

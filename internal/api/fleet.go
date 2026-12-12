@@ -159,7 +159,7 @@ func (a *API) seesFleet(g *webauth.Grant) bool { return a.fleetSightOf(g) == fle
 var (
 	refuseFleetNotShown = &Refusal{http.StatusForbidden, CodeForbidden,
 		"the fleet is shown only to the people this deployment names as its fleet viewers"}
-	refuseFleetUntold = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+	refuseFleetUntold = &Refusal{http.StatusServiceUnavailable, CodeAccessUntold,
 		"whether you own an organisation this deployment serves could not be read from GitHub; try again later"}
 	refuseFleetTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
 		"too many requests for the fleet just now; try again in a minute"}
@@ -203,6 +203,14 @@ func (a *API) fleetRead(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 	}
 	if f.Stores == nil {
 		f.Stores = []FleetStore{}
+	}
+
+	// THE GRANT AGAIN, as the answer is written: one ended while the fleet was read (its ownership
+	// lost at a recheck) is told so, never shown it.
+	if refusal := afterRead(r.Context(), g, a.now()); refusal != nil {
+		a.writeRefusal(w, refusal)
+
+		return
 	}
 
 	WriteJSON(w, http.StatusOK, f)

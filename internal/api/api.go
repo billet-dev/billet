@@ -161,7 +161,9 @@ func baseRoutes() []Route {
 			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented}},
 		{Method: http.MethodGet, Pattern: "/api/v1/fleet", OperationID: "getFleet",
 			Summary: "The deployment's hosts, what the ledger charges each, and each tier's queue; only to the " +
-				"people server.edge.fleet.viewers names", Response: Fleet{},
+				"people server.edge.fleet.viewers names and, with org_admins, to the owners of the organisations " +
+				"served whole as GitHub said at the sign-in or the last recheck (503 access_untold when it " +
+				"could not say)", Response: Fleet{},
 			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}", OperationID: "getJob", Summary: "One job's record",
 			Response: jobrecord.Record{}, PathParameter: "lease", Withheld: jobrecord.WithheldFromReaders,
@@ -639,7 +641,8 @@ type SessionResponse struct {
 	Linked bool `json:"linked"`
 	// Scope is what they may see now, which a recheck can narrow.
 	Scope ScopeResponse `json:"scope"`
-	// Fleet says they see the deployment's fleet (server.edge.fleet.viewers).
+	// Fleet says they see the deployment's fleet (server.edge.fleet.viewers, or org_admins as
+	// GitHub said; false when it could not say).
 	Fleet bool `json:"fleet"`
 }
 

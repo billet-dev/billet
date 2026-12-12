@@ -20,18 +20,21 @@ func TestAPersonsRoleInAnOrganisationIsThreeAnswers(t *testing.T) {
 		unknown bool
 		again   bool
 	}{
-		"an owner":           {200, `{"state":"active","role":"admin","organization":{"login":"Acme"}}`, OrgAdmin, false, false},
-		"a member":           {200, `{"state":"active","role":"member","organization":{"login":"acme"}}`, OrgMember, false, false},
-		"pending":            {200, `{"state":"pending","role":"admin","organization":{"login":"acme"}}`, OrgNotMember, false, false},
+		"an owner":           {200, `{"state":"active","role":"admin","organization":{"login":"Kcme","id":42}}`, OrgAdmin, false, false},
+		"a member":           {200, `{"state":"active","role":"member","organization":{"login":"kcme","id":42}}`, OrgMember, false, false},
+		"pending":            {200, `{"state":"pending","role":"admin","organization":{"login":"kcme","id":42}}`, OrgNotMember, false, false},
 		"not found":          {404, `{"message":"Not Found"}`, OrgNotMember, false, false},
 		"no permission":      {403, `{"message":"Resource not accessible by integration"}`, OrgRoleUnknown, true, false},
 		"a refused token":    {401, `{"message":"Bad credentials"}`, OrgRoleUnknown, false, true},
-		"another org":        {200, `{"state":"active","role":"admin","organization":{"login":"globex"}}`, OrgRoleUnknown, true, false},
+		"another org":        {200, `{"state":"active","role":"admin","organization":{"login":"globex","id":43}}`, OrgRoleUnknown, true, false},
 		"no org":             {200, `{"state":"active","role":"admin"}`, OrgRoleUnknown, true, false},
-		"an unknown role":    {200, `{"state":"active","role":"billing_manager","organization":{"login":"acme"}}`, OrgRoleUnknown, true, false},
-		"an unknown state":   {200, `{"state":"invited","role":"admin","organization":{"login":"acme"}}`, OrgRoleUnknown, true, false},
-		"a key named twice":  {200, `{"state":"active","role":"member","Role":"admin","organization":{"login":"acme"}}`, OrgRoleUnknown, true, false},
+		"an unknown role":    {200, `{"state":"active","role":"billing_manager","organization":{"login":"kcme","id":42}}`, OrgRoleUnknown, true, false},
+		"an unknown state":   {200, `{"state":"invited","role":"admin","organization":{"login":"kcme","id":42}}`, OrgRoleUnknown, true, false},
+		"a key named twice":  {200, `{"state":"active","role":"member","Role":"admin","organization":{"login":"kcme","id":42}}`, OrgRoleUnknown, true, false},
 		"GitHub unavailable": {502, `bad gateway`, OrgRoleUnknown, true, false},
+		"no org id":          {200, `{"state":"active","role":"admin","organization":{"login":"kcme"}}`, OrgRoleUnknown, true, false},
+		// THE KELVIN SIGN, which strings.EqualFold folds to k.
+		"a login out of ASCII": {200, `{"state":"active","role":"admin","organization":{"login":"\u212acme","id":42}}`, OrgRoleUnknown, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -45,8 +48,9 @@ func TestAPersonsRoleInAnOrganisationIsThreeAnswers(t *testing.T) {
 			t.Cleanup(srv.Close)
 			u := NewUserAuthAt(srv.URL, srv.URL, "Iv23li", ClientSecret("the-client-secret"))
 
-			got, err := u.OrgRoleOf(t.Context(), UserToken{Access: "ghu_person"}, "acme")
-			if path != "/user/memberships/orgs/acme" {
+			m, err := u.OrgMembership(t.Context(), UserToken{Access: "ghu_person"}, "kcme")
+			got := m.Role
+			if path != "/user/memberships/orgs/kcme" {
 				t.Errorf("asked %q", path)
 			}
 			switch {
@@ -60,10 +64,14 @@ func TestAPersonsRoleInAnOrganisationIsThreeAnswers(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("role = %d, want %d", got, tc.want)
 			}
+			// THE ORGANISATION'S ID WITH AN ACTIVE ROLE, and none without one.
+			if active := got == OrgAdmin || got == OrgMember; active != (m.OrgID == 42) {
+				t.Errorf("organisation id = %d with role %d", m.OrgID, got)
+			}
 		})
 	}
 
-	if _, err := (&UserAuth{}).OrgRoleOf(t.Context(), UserToken{Access: "ghu_person"}, "../x"); err == nil {
+	if _, err := (&UserAuth{}).OrgMembership(t.Context(), UserToken{Access: "ghu_person"}, "../x"); err == nil {
 		t.Error("an organisation's name holding a path was asked for")
 	}
 }
