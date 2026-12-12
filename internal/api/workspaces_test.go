@@ -121,7 +121,7 @@ func (f *fakeWorkspaces) Get(_ context.Context, id string) (workspace.Workspace,
 	return ws, nil
 }
 
-func (f *fakeWorkspaces) Create(_ context.Context, o api.WorkspaceOwner, repo, name, golden, ref, host,
+func (f *fakeWorkspaces) Create(_ context.Context, o api.WorkspaceOwner, repo, name, golden, ref, host, size,
 	resume string, acceptUnsettled bool, task *alloc.Task,
 ) (workspace.Workspace, error) {
 	f.mu.Lock()
@@ -135,6 +135,9 @@ func (f *fakeWorkspaces) Create(_ context.Context, o api.WorkspaceOwner, repo, n
 	}
 	if host != "" {
 		created += " host=" + host
+	}
+	if size != "" {
+		created += " size=" + size
 	}
 	if resume != "" {
 		created += " resume=" + resume

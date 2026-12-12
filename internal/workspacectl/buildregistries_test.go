@@ -64,7 +64,7 @@ func TestADeclarationsRegistriesAreAdmittedWithinTheCeiling(t *testing.T) {
 		req := appRequest()
 		req.RepositoryID = netRepoID
 
-		admitted, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "v1")
+		admitted, _, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "v1")
 
 		switch {
 		case c.want != "":
@@ -214,7 +214,7 @@ func TestADeclarationsReachIsHeldToANodesBoundAtAdmission(t *testing.T) {
 	req := appRequest()
 	req.RepositoryID = netRepoID
 
-	_, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "v1")
+	_, _, err := admitDeclaration(t.Context(), h.cfg, h.access, req, "v1")
 	if !errors.Is(err, alloc.ErrWorkspaceRefused) || !strings.Contains(fmt.Sprint(err), "come to 258 entries, past the 256") {
 		t.Errorf("a reach past the bound: admitDeclaration = %v, want it refused", err)
 	}

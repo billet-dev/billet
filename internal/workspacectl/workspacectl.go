@@ -400,6 +400,11 @@ type CreateRequest struct {
 	// Host, when set, is the one host the workspace may be placed on, by its node name (#519).
 	Host string
 
+	// Size, when set, is the size of its repository's golden the workspace starts from, by the name
+	// the repository declares it by (#519); never beside a golden named. Empty is the first declared
+	// size that has a golden, or, where none is declared, the newest.
+	Size string
+
 	// resumeHome is the home the resumed conversation is kept in, which the create needs.
 	resumeHome string
 
@@ -1006,12 +1011,18 @@ func (c *Requests) Create(ctx context.Context, req CreateRequest) (workspace.Wor
 			"by GitHub's ids", alloc.ErrWorkspaceRefused, req.Repository)
 	}
 
+	// A GOLDEN NAMED IS ITS OWN SIZE: a size beside it says nothing it does not (#519).
+	if req.GoldenID != "" && req.Size != "" {
+		return workspace.Workspace{}, fmt.Errorf("%w: a create names a golden or a size, not both",
+			alloc.ErrWorkspaceRefused)
+	}
+
 	// THE GOLDEN IS CHOSEN, OR THE ONE NAMED IS READ, ONLY ONCE THE OWNER IS PROVED,
 	// and only among the proved repository's: what goldens another repository has
 	// is told to nobody, whatever id a request names.
 	var golden workspace.Golden
 	if req.GoldenID == "" {
-		golden, err = c.newestGolden(ctx, req.Repository, proved.Repository)
+		golden, err = c.newestGoldenIn(ctx, req.Repository, proved.Repository, sizeWant{Name: req.Size})
 	} else {
 		golden, err = c.ownGolden(ctx, req.GoldenID, req.Repository, proved.Repository)
 	}
@@ -1144,20 +1155,34 @@ func (c *Requests) BaseImage() string {
 // the workspace clones its repository and runs its setup; else none, refused naming how
 // either is made.
 func (c *Requests) newestGolden(ctx context.Context, repository string, repositoryID int64) (workspace.Golden, error) {
-	return c.newestGoldenIn(ctx, repository, repositoryID, "")
+	return c.newestGoldenIn(ctx, repository, repositoryID, sizeWant{})
 }
 
-// newestGoldenIn is newestGolden among the goldens of store alone, any store's where it is empty:
-// a recovery's, whose checkout is in one store (#1688).
-func (c *Requests) newestGoldenIn(ctx context.Context, repository string, repositoryID int64, store string) (
-	workspace.Golden, error,
-) {
+// newestGoldenIn is newestGolden of the size want asks for (#519), read now.
+func (c *Requests) newestGoldenIn(ctx context.Context, repository string, repositoryID int64, want sizeWant,
+) (workspace.Golden, error) {
 	published, err := c.alloc.PublishedGoldens(ctx)
 	if err != nil {
 		return workspace.Golden{}, err
 	}
 
-	var own, base newestOf
+	return c.newestGoldenAmong(published, repository, repositoryID, "", want)
+}
+
+// newestGoldenAmong is newestGoldenIn over published, one read of the ledger a caller may have
+// decided other things from too, among the goldens of store alone, any store's where it is empty: a
+// recovery's, whose checkout is in one store (#1688).
+func (c *Requests) newestGoldenAmong(published []workspace.Golden, repository string, repositoryID int64,
+	store string, want sizeWant,
+) (workspace.Golden, error) {
+	var err error
+
+	// base is the base golden a create or a recovery may take: of a kept shape, the newest of that
+	// shape (#519), else the newest; anyBase the newest whatever its shape, which a refusal names.
+	var (
+		own           ownGoldens
+		base, anyBase newestOf
+	)
 
 	for i := range published {
 		g := &published[i]
@@ -1173,7 +1198,10 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 		// so recorded is never chosen over a base golden that may be used.
 		case g.Kind == workspace.GoldenBase && c.cfg.BaseImage != "" && g.Image == c.cfg.BaseImage &&
 			g.Scope == workspace.BaseScope(g.Image) && g.RepositoryID == 0:
-			err = base.offer(g)
+			err = anyBase.offer(g)
+			if err == nil && (!want.Kept || want.VCPU <= 0 || (g.VCPU == want.VCPU && g.Memory == want.Memory)) {
+				err = base.offer(g)
+			}
 		}
 
 		if err != nil {
@@ -1181,9 +1209,35 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 		}
 	}
 
+	// THE SIZE WANTED OF THE REPOSITORY'S OWN (#519), or, where it has none, the base, which is
+	// no size's: a size named is refused there as one no golden is published of.
+	chosen, err := own.choose(repository, want)
+	if err != nil {
+		return workspace.Golden{}, err
+	}
+
 	switch {
-	case own.golden != nil:
-		return *own.golden, nil
+	case chosen != nil:
+		return *chosen, nil
+	case want.Kept && want.VCPU > 0 && base.golden != nil:
+		// A KEPT SHAPE A BASE GOLDEN IS, where the repository has none of it here (#519).
+		return *base.golden, nil
+	case own.Newest() != nil && want.Kept:
+		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
+			"is published here", alloc.ErrWorkspaceRefused, ErrNoGolden, errShapeKept, repository, want.VCPU,
+			want.Memory)
+	case own.Newest() != nil:
+		return workspace.Golden{}, fmt.Errorf("%w: %w: no golden of %s of the size its workspace has is published",
+			alloc.ErrWorkspaceRefused, ErrNoGolden, repository)
+	case want.Name != "":
+		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: %s has no golden of its own, so none of size %q",
+			alloc.ErrWorkspaceRefused, ErrNoGolden, alloc.ErrNoGoldenOfSize, repository, want.Name)
+	case want.Kept && want.VCPU > 0 && anyBase.golden != nil:
+		// A SHAPE KEPT IS NEVER CHANGED BY THE BASE (#519): a workspace of a size its repository
+		// declared is recovered at that size or not at all.
+		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
+			"is published here, and the base golden is %d vCPU and %s", alloc.ErrWorkspaceRefused, ErrNoGolden,
+			errShapeKept, repository, want.VCPU, want.Memory, anyBase.golden.VCPU, anyBase.golden.Memory)
 	case base.golden != nil:
 		return *base.golden, nil
 	case c.cfg.BaseImage == "":
@@ -1207,12 +1261,17 @@ func (c *Requests) NewerGolden(ctx context.Context, ws workspace.Workspace) (*wo
 		return nil, false, nil
 	}
 
+	from, err := c.alloc.Golden(ctx, ws.GoldenID)
+	if err != nil {
+		return nil, false, err
+	}
+
 	published, err := c.alloc.PublishedGoldens(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 
-	var own newestOf
+	var own ownGoldens
 
 	for i := range published {
 		g := &published[i]
@@ -1224,22 +1283,22 @@ func (c *Requests) NewerGolden(ctx context.Context, ws workspace.Workspace) (*wo
 		}
 	}
 
-	if own.golden == nil || own.golden.ID == ws.GoldenID {
-		return nil, false, nil
-	}
+	// OF THE WORKSPACE'S OWN SIZE where its golden recorded sizes or its repository declares them
+	// (#519), a base golden's shape among them: another size is no newer version of what it runs.
+	want := lineageOf(from)
 
-	from, err := c.alloc.Golden(ctx, ws.GoldenID)
-	if err != nil {
+	newer, err := own.choose(ws.Repository, want)
+	if err != nil || newer == nil || newer.ID == ws.GoldenID {
 		return nil, false, err
 	}
 
 	// A GOLDEN NEWER THAN THE NEWEST IS NOT OLDER: one published after it, retired since,
 	// is still what the workspace was restored from and the newest it could have been.
-	if from.Kind == workspace.GoldenRepository && from.PublishedAt >= own.golden.PublishedAt {
+	if from.Kind == workspace.GoldenRepository && from.PublishedAt >= newer.PublishedAt {
 		return nil, false, nil
 	}
 
-	return own.golden, from.Kind == workspace.GoldenBase, nil
+	return newer, from.Kind == workspace.GoldenBase, nil
 }
 
 // newestOf keeps the most recently published of the goldens it is offered.
@@ -1504,39 +1563,70 @@ func AdmitBaseGolden(cfg *config.WorkspacesConfig, req alloc.GoldenBuildRequest)
 func AdmitGoldenBuild(ctx context.Context, cfg *config.WorkspacesConfig, access WriteAccess,
 	req alloc.GoldenBuildRequest, read DeclarationRead,
 ) (alloc.GoldenBuildRequest, error) {
+	admitted, err := admitGoldenBuilds(ctx, cfg, access, req, read, false)
+	if err != nil {
+		return alloc.GoldenBuildRequest{}, err
+	}
+
+	return admitted[0], nil
+}
+
+// AdmitGoldenBuilds is AdmitGoldenBuild of every size its repository declares (#519) where req names no
+// shape (no vCPU and no memory) or read asks for every size: one admitted request a size, in the order
+// declared, from one read of the declaration, so every size is built from the same commit. A repository
+// that declares no sizes builds the shape req names, and is refused where it names none.
+func AdmitGoldenBuilds(ctx context.Context, cfg *config.WorkspacesConfig, access WriteAccess,
+	req alloc.GoldenBuildRequest, read DeclarationRead,
+) ([]alloc.GoldenBuildRequest, error) {
+	return admitGoldenBuilds(ctx, cfg, access, req, read, read.EverySize || (req.VCPU == 0 && req.Memory == 0))
+}
+
+// admitGoldenBuilds is AdmitGoldenBuild's body, every declared size where every is set.
+func admitGoldenBuilds(ctx context.Context, cfg *config.WorkspacesConfig, access WriteAccess,
+	req alloc.GoldenBuildRequest, read DeclarationRead, every bool,
+) ([]alloc.GoldenBuildRequest, error) {
 	if cfg == nil {
-		return alloc.GoldenBuildRequest{}, ErrNotConfigured
+		return nil, ErrNotConfigured
+	}
+
+	if every && read.Plain {
+		return nil, fmt.Errorf("%w: a plain build reads no declaration, so it names its vCPU and memory",
+			alloc.ErrWorkspaceRefused)
 	}
 
 	// A PLAIN BUILD READS NO DECLARATION, so nothing names where one is read.
 	if read.Plain && read.Ref != "" {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: a plain build reads no declaration, and a ref names "+
+		return nil, fmt.Errorf("%w: a plain build reads no declaration, and a ref names "+
 			"where one is read", alloc.ErrWorkspaceRefused)
 	}
 
 	// WHAT THE LEDGER WOULD REFUSE ANYWAY, refused here before GitHub is asked about it: a
 	// repository's golden, of a repository GitHub could name, asked by somebody.
 	if req.Kind != workspace.GoldenRepository {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: a workspace's golden is a repository's, not a %q golden",
+		return nil, fmt.Errorf("%w: a workspace's golden is a repository's, not a %q golden",
 			alloc.ErrWorkspaceRefused, req.Kind)
 	}
 
 	if err := config.CheckRepository(req.Scope); err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: the golden's scope: %w", alloc.ErrWorkspaceRefused, err)
+		return nil, fmt.Errorf("%w: the golden's scope: %w", alloc.ErrWorkspaceRefused, err)
 	}
 
 	if strings.TrimSpace(req.RequestedBy) == "" {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: a golden build names who asked for it",
+		return nil, fmt.Errorf("%w: a golden build names who asked for it",
 			alloc.ErrWorkspaceRefused)
 	}
 
 	if !cfg.AllowsGoldenImage(req.Image) {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: image %q is not in server.workspaces.golden_images",
+		return nil, fmt.Errorf("%w: image %q is not in server.workspaces.golden_images",
 			alloc.ErrWorkspaceRefused, req.Image)
 	}
 
-	if err := cfg.FitsGoldenShape(req.VCPU, req.Memory); err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+	// EVERY SIZE IS HELD TO THE SHAPE ONCE IT IS READ, and a shape built where none is declared then
+	// (sizedBuilds); a shape named for itself is held to it now.
+	if !every && (req.VCPU != 0 || req.Memory != 0) {
+		if err := cfg.FitsGoldenShape(req.VCPU, req.Memory); err != nil {
+			return nil, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+		}
 	}
 
 	// THE NETWORK THE ADMISSION JUDGED IS THE ONE RECORDED: a copy of its own, so nothing the
@@ -1548,19 +1638,19 @@ func AdmitGoldenBuild(ctx context.Context, cfg *config.WorkspacesConfig, access 
 	}
 
 	if err := checkWithin(cfg, req.Network); err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: the golden's default network: %w",
+		return nil, fmt.Errorf("%w: the golden's default network: %w",
 			alloc.ErrWorkspaceRefused, err)
 	}
 
 	// THE GOLDEN'S REPOSITORY BY ITS ID, read before the ledger is touched: every
 	// workspace restored from it is compared with this, never with a name.
 	if access == nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, ErrNoWriteProof)
+		return nil, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, ErrNoWriteProof)
 	}
 
 	id, err := access.ResolveRepository(ctx, req.Scope)
 	if err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w: %s cannot be named by its id: %w",
+		return nil, fmt.Errorf("%w: %w: %s cannot be named by its id: %w",
 			alloc.ErrWorkspaceRefused, ErrNotAsked, req.Scope, err)
 	}
 
@@ -1569,12 +1659,96 @@ func AdmitGoldenBuild(ctx context.Context, cfg *config.WorkspacesConfig, access 
 	// A PLAIN BUILD IS ITS IMAGE ALONE, on the operator's explicit word: its declaration is
 	// not read, and it records no application and no default network but the request's.
 	if read.Plain {
-		req.Application, req.ApplicationCommit, req.ApplicationDigest, req.Rebuild = "", "", "", ""
+		req.Application, req.ApplicationCommit, req.ApplicationDigest, req.Rebuild, req.Sizes = "", "", "", "", ""
 
-		return req, nil
+		return []alloc.GoldenBuildRequest{req}, nil
 	}
 
-	return admitDeclaration(ctx, cfg, access, req, read.Ref)
+	admitted, sizes, err := admitDeclaration(ctx, cfg, access, req, read.Ref)
+	if err != nil {
+		return nil, err
+	}
+
+	return sizedBuilds(cfg, admitted, sizes, every)
+}
+
+// sizedBuilds is the builds of admitted its declaration's sizes say (#519): with every, one for each
+// size declared, in order; without, admitted itself, whose shape must be one of them where any are
+// declared. Each size is held to the deployment's shape.
+func sizedBuilds(cfg *config.WorkspacesConfig, admitted alloc.GoldenBuildRequest, sizes goldenspec.Sizes,
+	every bool,
+) ([]alloc.GoldenBuildRequest, error) {
+	for _, z := range sizes {
+		if err := cfg.FitsGoldenShape(z.VCPU, z.Memory); err != nil {
+			return nil, fmt.Errorf("%w: %s's size %s: %w", alloc.ErrWorkspaceRefused, admitted.Scope, z.Name, err)
+		}
+	}
+
+	switch {
+	case every && len(sizes) == 0 && admitted.VCPU != 0:
+		if err := cfg.FitsGoldenShape(admitted.VCPU, admitted.Memory); err != nil {
+			return nil, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+		}
+
+		return []alloc.GoldenBuildRequest{admitted}, nil
+	case every && len(sizes) == 0:
+		return nil, fmt.Errorf("%w: %s declares no sizes, so a build names its vCPU and memory",
+			alloc.ErrWorkspaceRefused, admitted.Scope)
+	case every:
+		out := make([]alloc.GoldenBuildRequest, 0, len(sizes))
+		for _, z := range sizes {
+			one := admitted
+			one.VCPU, one.Memory = z.VCPU, z.Memory
+			out = append(out, one)
+		}
+
+		return out, nil
+	case len(sizes) > 0:
+		if _, ok := sizes.Shaped(admitted.VCPU, admitted.Memory); !ok {
+			return nil, fmt.Errorf("%w: %s declares the sizes %s, and %d vCPU and %s is none of them",
+				alloc.ErrWorkspaceRefused, admitted.Scope, sizeNames(sizes), admitted.VCPU, admitted.Memory)
+		}
+	}
+
+	return []alloc.GoldenBuildRequest{admitted}, nil
+}
+
+// BuildOfSize is the one of builds, AdmitGoldenBuilds's every declared size, that is the size named
+// (#519), by the sizes they were admitted with.
+func BuildOfSize(builds []alloc.GoldenBuildRequest, name string) ([]alloc.GoldenBuildRequest, error) {
+	if len(builds) == 0 || builds[0].Sizes == "" {
+		return nil, fmt.Errorf("%w: the repository's .billet/golden.yaml declares no sizes, so none is named %q",
+			alloc.ErrWorkspaceRefused, name)
+	}
+
+	sizes, err := goldenspec.DecodeSizes([]byte(builds[0].Sizes))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+	}
+
+	z, ok := sizes.Named(name)
+	if !ok {
+		return nil, fmt.Errorf("%w: the repository declares the sizes %s, and none is named %q",
+			alloc.ErrWorkspaceRefused, sizeNames(sizes), name)
+	}
+
+	for i := range builds {
+		if builds[i].VCPU == z.VCPU && builds[i].Memory == z.Memory {
+			return []alloc.GoldenBuildRequest{builds[i]}, nil
+		}
+	}
+
+	return nil, fmt.Errorf("%w: size %s was declared and not admitted", alloc.ErrWorkspaceRefused, name)
+}
+
+// sizeNames is sizes' names, as a list is said.
+func sizeNames(sizes goldenspec.Sizes) string {
+	names := make([]string, 0, len(sizes))
+	for _, z := range sizes {
+		names = append(names, z.Name)
+	}
+
+	return strings.Join(names, ", ")
 }
 
 // DeclarationRead is how a golden build reads its repository's declaration (#518). The zero
@@ -1585,43 +1759,46 @@ type DeclarationRead struct {
 	// Plain builds the golden of its image alone, its declaration not read: an operator's
 	// explicit choice, which a ref is refused with.
 	Plain bool
+	// EverySize builds every size the declaration declares (#519), the request's own shape only
+	// where it declares none: an approval's, whatever shape it was asked with.
+	EverySize bool
 }
 
 // admitDeclaration reads the repository's declaration at ref and holds it to the
 // configuration: what the build may reach, and the default network it gives.
 func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access WriteAccess,
 	req alloc.GoldenBuildRequest, ref string,
-) (alloc.GoldenBuildRequest, error) {
+) (alloc.GoldenBuildRequest, goldenspec.Sizes, error) {
 	// WHAT A GOLDEN IS BUILT FROM IS WHAT WAS READ, never what the caller brought: a request
 	// naming an application of its own leaves with the repository's, or with none.
-	req.Application, req.ApplicationCommit, req.ApplicationDigest, req.Rebuild = "", "", "", ""
+	req.Application, req.ApplicationCommit, req.ApplicationDigest, req.Rebuild, req.Sizes = "", "", "", "", ""
 
 	file, err := access.ReadGoldenFile(ctx, req.Scope, ref)
 	if err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w: %s's %s could not be read: %w",
+		return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %w: %s's %s could not be read: %w",
 			alloc.ErrWorkspaceRefused, ErrNotAsked, req.Scope, goldenspec.Path, err)
 	}
 
 	// THE REPOSITORY READ IS THE ONE NAMED: a rename between the two reads could give the
 	// name to another.
 	if file.RepositoryID != req.RepositoryID {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w: %s's declaration was read from repository %d, and "+
+		return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %w: %s's declaration was read from repository %d, and "+
 			"the golden is %d's; ask again", alloc.ErrWorkspaceRefused, ErrReadElsewhere, req.Scope, file.RepositoryID,
 			req.RepositoryID)
 	}
 
 	if !file.Found {
 		if ref != "" {
-			return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s holds no %s at %q, and a ref names where a "+
+			return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %s holds no %s at %q, and a ref names where a "+
 				"declaration is read", alloc.ErrWorkspaceRefused, req.Scope, goldenspec.Path, ref)
 		}
 
-		return req, nil
+		return req, nil, nil
 	}
 
 	spec, err := goldenspec.Parse(file.Raw)
 	if err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's %s at %s: %w", alloc.ErrWorkspaceRefused, req.Scope,
+		return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %s's %s at %s: %w", alloc.ErrWorkspaceRefused, req.Scope,
 			goldenspec.Path, file.Commit, err)
 	}
 
@@ -1630,22 +1807,22 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 	// coding agent's hosts (#1230).
 	configured, err := configuredNetworkOf(cfg)
 	if err != nil {
-		return alloc.GoldenBuildRequest{}, err
+		return alloc.GoldenBuildRequest{}, nil, err
 	}
 
 	if err := spec.Build.CheckReach(); err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's %s: %w", alloc.ErrWorkspaceRefused, req.Scope,
+		return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %s's %s: %w", alloc.ErrWorkspaceRefused, req.Scope,
 			goldenspec.Path, err)
 	}
 
 	if err := workspace.BuildWithin(spec.Build.Egress, spec.Build.Registries, spec.Build.Level,
 		spec.Build.PackageManagers, configured); err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's build.egress: %w", alloc.ErrWorkspaceRefused,
+		return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %s's build.egress: %w", alloc.ErrWorkspaceRefused,
 			req.Scope, err)
 	}
 
 	if err := buildWithinRefusals(spec.Build.Egress, deniedOf(cfg)); err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's build.egress: %w", alloc.ErrWorkspaceRefused,
+		return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %s's build.egress: %w", alloc.ErrWorkspaceRefused,
 			req.Scope, err)
 	}
 
@@ -1657,7 +1834,7 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 			PackageManagers: spec.Network.PackageManagers}
 
 		if err := checkWithin(cfg, declared); err != nil {
-			return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's network, the golden's default: %w",
+			return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %s's network, the golden's default: %w",
 				alloc.ErrWorkspaceRefused, req.Scope, err)
 		}
 
@@ -1668,7 +1845,7 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 
 	encoded, err := spec.Encode()
 	if err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+		return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
 	}
 
 	req.Application, req.ApplicationCommit = string(encoded), file.Commit
@@ -1679,13 +1856,24 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 	if spec.Rebuild != nil {
 		rebuild, err := spec.Rebuild.Encode()
 		if err != nil {
-			return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+			return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
 		}
 
 		req.Rebuild = string(rebuild)
 	}
 
-	return req, nil
+	// THE SIZES DECLARED ARE RECORDED WITH WHAT THEY WERE READ WITH (#519), outside the declaration a
+	// node and a guest are handed.
+	if spec.Sizes != nil {
+		sizes, err := spec.Sizes.Encode()
+		if err != nil {
+			return alloc.GoldenBuildRequest{}, nil, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+		}
+
+		req.Sizes = string(sizes)
+	}
+
+	return req, spec.Sizes, nil
 }
 
 // RetireGolden stops new workspaces starting from a golden; it is removed once

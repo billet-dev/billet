@@ -81,7 +81,7 @@ func (e *edgeWorkspaces) AskTask(ctx context.Context, ws workspace.Workspace, as
 
 // CreateAsked creates a workspace as Create does, recording ask with it.
 func (e *edgeWorkspaces) CreateAsked(ctx context.Context, owner api.WorkspaceOwner, repository, name, golden,
-	ref, host string, ask alloc.TaskAsk,
+	ref, host, size string, ask alloc.TaskAsk,
 ) (workspace.Workspace, error) {
 	if !e.req.Configured() {
 		return workspace.Workspace{}, workspaceRefusal(workspacectl.ErrNotConfigured, repository)
@@ -97,7 +97,7 @@ func (e *edgeWorkspaces) CreateAsked(ctx context.Context, owner api.WorkspaceOwn
 
 	ws, err := e.req.Create(ctx, workspacectl.CreateRequest{Owner: owner.Login, Organisation: organisation,
 		Repository: repository, Name: name, GoldenID: golden, By: owner.Login, OwnerID: owner.ID, Ref: ref,
-		Host: host, Asked: &ask})
+		Host: host, Size: size, Asked: &ask})
 
 	return ws, workspaceRefusal(err, repository)
 }

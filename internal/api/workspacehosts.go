@@ -26,8 +26,8 @@ type HostChoices interface {
 	// HostChoicesOffered says this deployment runs workspaces at all, decided before any
 	// repository is looked at.
 	HostChoicesOffered() bool
-	HostChoices(ctx context.Context, owner WorkspaceOwner, repository, golden string, task bool) (
-		[]alloc.HostChoice, error)
+	HostChoices(ctx context.Context, owner WorkspaceOwner, repository, golden, size string, task bool) (
+		alloc.HostChoiceSet, error)
 }
 
 // ErrNoGoldenToChoose is a backend's answer for a repository with no golden a create could start
@@ -39,6 +39,9 @@ type HostChoicesResponse = apiwire.HostChoicesResponse
 
 // HostChoice is one host a create may name.
 type HostChoice = apiwire.HostChoice
+
+// GoldenSizeChoice is one size of a repository's goldens a create may ask for.
+type GoldenSizeChoice = apiwire.GoldenSizeChoice
 
 var (
 	refuseHostsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
@@ -84,13 +87,15 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 
 	query := r.URL.Query()
 	for k := range query {
-		if k != "repository" && k != "golden" && k != "task" {
-			WriteError(w, http.StatusBadRequest, CodeBadRequest, "the host choices take repository, golden and task")
+		if k != "repository" && k != "golden" && k != "size" && k != "task" {
+			WriteError(w, http.StatusBadRequest, CodeBadRequest,
+				"the host choices take repository, golden, size and task")
 
 			return
 		}
 	}
-	repository, golden, task := query.Get("repository"), query.Get("golden"), query.Get("task")
+	repository, golden, size, task := query.Get("repository"), query.Get("golden"), query.Get("size"),
+		query.Get("task")
 	if org, name, ok := strings.Cut(repository, "/"); !ok || org == "" || name == "" || strings.Contains(name, "/") ||
 		len(repository) > 140 {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, "repository is owner/name")
@@ -99,6 +104,16 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 	}
 	if golden != "" && workspace.CheckID(golden) != nil {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, "golden is a golden's id, 32 lowercase hexadecimal digits")
+
+		return
+	}
+	if !printableWord(size, 32) {
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, "size is a size's name, at most 32 printable characters")
+
+		return
+	}
+	if size != "" && golden != "" {
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, "the host choices name a golden or a size, not both")
 
 		return
 	}
@@ -117,11 +132,11 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 	// ANOTHER'S REPOSITORY IS ONE WITH NO GOLDEN, in the words a create gives one: its goldens, and
 	// whether it has any, are not the caller's to learn.
 	var (
-		choices []alloc.HostChoice
+		choices alloc.HostChoiceSet
 		err     error
 	)
 	if g.Scope().Sees(repository) {
-		choices, err = hc.HostChoices(r.Context(), owner, repository, golden, task == "true")
+		choices, err = hc.HostChoices(r.Context(), owner, repository, golden, size, task == "true")
 	} else {
 		err = ErrNoGoldenToChoose
 	}
@@ -134,10 +149,14 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 	}
 
 	// THE FREE FIGURES ARE THE FLEET'S, shown only to the people who see it (#519).
-	out := HostChoicesResponse{Hosts: make([]HostChoice, 0, len(choices))}
+	out := HostChoicesResponse{Hosts: make([]HostChoice, 0, len(choices.Hosts))}
 	if refused == nil {
 		figures := a.seesFleet(g)
-		for _, c := range choices {
+		out.Size = choices.Size
+		for _, z := range choices.Sizes {
+			out.Sizes = append(out.Sizes, GoldenSizeChoice{Name: z.Name, VCPU: z.VCPU, MemoryBytes: int64(z.Memory)})
+		}
+		for _, c := range choices.Hosts {
 			h := HostChoice{Name: c.Name, State: hostState(c.Refusal)}
 			if figures {
 				vcpu, memory := c.FreeVCPU, int64(c.FreeMemory)

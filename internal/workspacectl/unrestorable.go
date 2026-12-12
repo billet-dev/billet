@@ -226,8 +226,9 @@ func (r *Rebuilds) retireReplaced(ctx context.Context, published []workspace.Gol
 	return errs, retired
 }
 
-// supersededBy says whether a golden of rebuild's scope asked after it was published before it: the
-// later choice, which the rebuild, published after it, would otherwise displace as its scope's newest.
+// supersededBy says whether a golden of rebuild's lineage asked after it was published before it: the
+// later choice, which the rebuild, published after it, would otherwise displace as its lineage's
+// newest. Another size's golden is no later choice of this one's (#519).
 // One published after the rebuild is its scope's newest already, and retires nothing. Times that do not
 // read supersede nothing.
 func supersededBy(rebuild *workspace.Golden, published []workspace.Golden) bool {
@@ -243,7 +244,7 @@ func supersededBy(rebuild *workspace.Golden, published []workspace.Golden) bool 
 
 	for i := range published {
 		p := &published[i]
-		if p.ID == rebuild.ID || !sameScope(p, rebuild) {
+		if p.ID == rebuild.ID || !sameLineage(p, rebuild) {
 			continue
 		}
 
@@ -274,10 +275,21 @@ func sameScope(a, b *workspace.Golden) bool {
 	return a.Scope == b.Scope
 }
 
-// createsStartFrom is every golden a create would start from now: each repository's newest, and the
+// sameLineage says whether a and b are goldens of one lineage: of one scope, and, for a repository's,
+// of one shape (#519), since each size its repository declares is a golden of its own.
+func sameLineage(a, b *workspace.Golden) bool {
+	if !sameScope(a, b) {
+		return false
+	}
+
+	return a.Kind != workspace.GoldenRepository || (a.VCPU == b.VCPU && a.Memory == b.Memory)
+}
+
+// createsStartFrom is every golden a create would start from now: each repository's newest of each
+// size it declares (#519), or its newest where it declares none, and the
 // newest base golden of server.workspaces.base_image, none of them retired.
 func (r *Rebuilds) createsStartFrom(published []workspace.Golden, retired map[string]bool) ([]workspace.Golden, error) {
-	repositories := map[int64]*newestOf{}
+	repositories := map[int64]*ownGoldens{}
 
 	var base newestOf
 
@@ -292,7 +304,7 @@ func (r *Rebuilds) createsStartFrom(published []workspace.Golden, retired map[st
 		switch {
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0:
 			if repositories[g.RepositoryID] == nil {
-				repositories[g.RepositoryID] = &newestOf{}
+				repositories[g.RepositoryID] = &ownGoldens{}
 			}
 
 			err = repositories[g.RepositoryID].offer(g)
@@ -308,8 +320,14 @@ func (r *Rebuilds) createsStartFrom(published []workspace.Golden, retired map[st
 
 	var out []workspace.Golden
 
-	for _, n := range repositories {
-		out = append(out, *n.golden)
+	// EVERY SIZE'S NEWEST (#519), each a golden a create may start from.
+	for _, own := range repositories {
+		starting, err := own.starting()
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, starting...)
 	}
 
 	if base.golden != nil {
@@ -342,14 +360,14 @@ func stillBuilding(g *workspace.Golden) bool {
 	return g.State == workspace.GoldenBuilding || g.State == workspace.GoldenPublishing
 }
 
-// recentRebuildIn says whether a rebuild of a golden no host could restore was asked for g's scope
+// recentRebuildIn says whether a rebuild of a golden no host could restore was asked for g's lineage
 // within unrestorableEvery, whatever became of it, g itself among them: the bound read from the ledger,
-// so a restart keeps it, and held by scope, so a rebuild its hosts call another's too is never rebuilt
-// at once in turn. A rebuild's time that does not read is the ledger's fault, and holds the next.
+// so a restart keeps it, and held by lineage, so a rebuild its hosts call another's too is never rebuilt
+// at once in turn, and one size failing again and again never takes another size's turn (#519). A rebuild's time that does not read is the ledger's fault, and holds the next.
 func recentRebuildIn(g *workspace.Golden, all []workspace.Golden, now time.Time) bool {
 	for i := range all {
 		a := &all[i]
-		if _, ok := workspace.UnrestorableRebuildOf(a.RequestedBy); !ok || !sameScope(a, g) {
+		if _, ok := workspace.UnrestorableRebuildOf(a.RequestedBy); !ok || !sameLineage(a, g) {
 			continue
 		}
 

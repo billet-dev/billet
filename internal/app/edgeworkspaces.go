@@ -107,7 +107,7 @@ func (e *edgeWorkspaces) Get(ctx context.Context, id string) (workspace.Workspac
 }
 
 func (e *edgeWorkspaces) Create(ctx context.Context, owner api.WorkspaceOwner, repository, name, golden, ref,
-	host, resume string, acceptUnsettled bool, task *alloc.Task,
+	host, size, resume string, acceptUnsettled bool, task *alloc.Task,
 ) (workspace.Workspace, error) {
 	if !e.req.Configured() {
 		return workspace.Workspace{}, workspaceRefusal(workspacectl.ErrNotConfigured, repository)
@@ -123,7 +123,7 @@ func (e *edgeWorkspaces) Create(ctx context.Context, owner api.WorkspaceOwner, r
 
 	ws, err := e.req.Create(ctx, workspacectl.CreateRequest{Owner: owner.Login, Organisation: organisation,
 		Repository: repository, Name: name, GoldenID: golden, By: owner.Login, OwnerID: owner.ID, Ref: ref,
-		Host: host, Resume: resume, AcceptUnsettled: acceptUnsettled, Task: task})
+		Host: host, Size: size, Resume: resume, AcceptUnsettled: acceptUnsettled, Task: task})
 
 	named := repository
 	if named == "" {
@@ -217,6 +217,10 @@ func workspaceRefusal(err error, repository string) error {
 	case errors.Is(err, workspacectl.ErrNotProved):
 		return refuse(http.StatusServiceUnavailable, api.CodeUnavailable,
 			"GitHub could not be asked whether you may write to "+repository+"; try again")
+	case errors.Is(err, alloc.ErrNoGoldenOfSize):
+		// A SIZE ASKED FOR is said in the ledger's words, which name the repository's sizes: the
+		// repository's own declaration, which a writer of it reads anyway (#519).
+		return refuse(http.StatusConflict, api.CodeConflict, sizeWords(err))
 	case errors.Is(err, workspacectl.ErrNoGolden):
 		return refuse(http.StatusConflict, api.CodeConflict, "no published golden of "+repository+" is the one asked "+
 			"for, and no base golden is published for a repository without one; an operator builds either with "+
@@ -264,13 +268,13 @@ func (e *edgeWorkspaces) HostChoicesOffered() bool { return e.req.Configured() }
 // from) may name (#519): the golden chosen and the hosts judged by the allocator in one snapshot, as
 // a create naming each would be. A repository with no golden a create could start from is
 // api.ErrNoGoldenToChoose.
-func (e *edgeWorkspaces) HostChoices(ctx context.Context, _ api.WorkspaceOwner, repository, golden string,
+func (e *edgeWorkspaces) HostChoices(ctx context.Context, _ api.WorkspaceOwner, repository, golden, size string,
 	task bool,
-) ([]alloc.HostChoice, error) {
-	choices, err := e.a.HostChoices(ctx, alloc.ChoiceRequest{Repository: repository, Golden: golden,
+) (alloc.HostChoiceSet, error) {
+	choices, err := e.a.HostChoices(ctx, alloc.ChoiceRequest{Repository: repository, Golden: golden, Size: size,
 		BaseImage: e.req.BaseImage(), Task: task})
 	if errors.Is(err, alloc.ErrNoChoiceGolden) {
-		return nil, api.ErrNoGoldenToChoose
+		return alloc.HostChoiceSet{}, api.ErrNoGoldenToChoose
 	}
 
 	return choices, err
@@ -295,6 +299,15 @@ func hostRefusal(err error) *api.Refusal {
 }
 
 // ledgerWords is a ledger refusal's own words, without the package's prefix.
+// sizeWords is a refusal of a size asked for, in the words after its sentinel.
+func sizeWords(err error) string {
+	if _, after, ok := strings.Cut(err.Error(), alloc.ErrNoGoldenOfSize.Error()+": "); ok {
+		return after
+	}
+
+	return "no golden of the size asked for is published"
+}
+
 func ledgerWords(err error) string {
 	words := strings.TrimPrefix(err.Error(), alloc.ErrWorkspaceRefused.Error()+": ")
 

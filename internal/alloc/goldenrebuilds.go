@@ -380,7 +380,9 @@ func publishedSinceAskedTx(ctx context.Context, q state.WriteOps, rebuilt worksp
 
 	for i := range published {
 		g := &published[i]
+		// OF THE SAME SIZE (#519): another size's golden holds none of this one's content.
 		if g.Kind == string(workspace.GoldenRepository) && g.RepositoryID == rebuilt.RepositoryID &&
+			g.Vcpu == int64(rebuilt.VCPU) && g.Memory == int64(rebuilt.Memory) &&
 			g.ID != rebuilt.ID && g.ID != replaces && g.CreatedAt > rebuilt.CreatedAt {
 			return g.ID, nil
 		}
@@ -407,7 +409,7 @@ func retireReplacedTx(ctx context.Context, q state.WriteOps, a *Allocator, rebui
 	case err != nil:
 		return "", err
 	case old.State != workspace.GoldenPublished || old.Kind != workspace.GoldenRepository ||
-		old.RepositoryID != rebuilt.RepositoryID:
+		old.RepositoryID != rebuilt.RepositoryID || old.VCPU != rebuilt.VCPU || old.Memory != rebuilt.Memory:
 		return "", nil
 	}
 
@@ -416,14 +418,15 @@ func retireReplacedTx(ctx context.Context, q state.WriteOps, a *Allocator, rebui
 		return "", fmt.Errorf("alloc: list the published goldens: %w", err)
 	}
 
-	// THE NEWEST IS NEVER RETIRED, whoever built it. Newest as a create reads it: the latest
-	// publication, and of two published at once the first in the list's order, which is the
+	// THE NEWEST OF ITS SIZE IS NEVER RETIRED (#519), whoever built it. Newest as a create reads it:
+	// the latest publication, and of two published at once the first in the list's order, which is the
 	// earlier-made, or the lower id of two made at once too.
 	var newest *ledgerdb.Golden
 
 	for i := range published {
 		g := &published[i]
-		if g.Kind != string(workspace.GoldenRepository) || g.RepositoryID != rebuilt.RepositoryID {
+		if g.Kind != string(workspace.GoldenRepository) || g.RepositoryID != rebuilt.RepositoryID ||
+			g.Vcpu != int64(rebuilt.VCPU) || g.Memory != int64(rebuilt.Memory) {
 			continue
 		}
 
