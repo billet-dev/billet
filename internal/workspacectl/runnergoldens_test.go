@@ -921,22 +921,22 @@ func TestAStaleRunnerGoldenIsBuiltAgainOnceAndNoOftenerThanItsBound(t *testing.T
 		t.Fatalf("a tier's second stale golden, past its bound, was answered by %d builds, want one", len(third))
 	}
 
-	// A REPLACEMENT THAT FAILED IS ASKED AGAIN, the golden still current and still reported stale, only
-	// once both the failure's wait and the tier's bound have passed.
+	// A REPLACEMENT THAT FAILED IS ASKED AGAIN, the golden still current and still reported stale, once
+	// the failure's wait has passed, not the tier's bound, which holds back only replacements that built.
 	h.fail(t, third[0].ID)
 	h.pass(t)
-	h.advance(runnerRetryAfter + time.Minute)
+	h.advance(runnerRetryAfter - time.Minute)
 	h.pass(t)
 
 	if got := building(t); len(got) != 0 {
-		t.Fatalf("a failed replacement was asked again within the tier's bound: %+v", got)
+		t.Fatalf("a failed replacement was asked again within the failure's wait: %+v", got)
 	}
 
-	h.advance(runnerStaleEvery)
+	h.advance(2 * time.Minute)
 	h.pass(t)
 
 	if got := building(t); len(got) != 1 {
-		t.Fatalf("a failed replacement, past its waits, was answered by %d builds, want one", len(got))
+		t.Fatalf("a failed replacement, past the failure's wait, was answered by %d builds, want one", len(got))
 	}
 }
 
@@ -1191,5 +1191,86 @@ func TestABuildAtNoDiskIsFencedToNoWire(t *testing.T) {
 	if len(wire.asked) != 1 || wire.asked[0].kind != nodeapi.CommandGoldenBuild || wire.asked[0].body.Disk != 0 ||
 		wire.asked[0].fence.MinWire != 0 {
 		t.Fatalf("the build was sent %+v, want one at no disk fenced to no wire", wire.asked)
+	}
+}
+
+// A RUNNER GOLDEN NO HOST OF ITS TIER CAN RESTORE ANY MORE IS BUILT AGAIN (#939), as when its builder's
+// host booted another kernel since its capture: judged on the tier's hosts holding its copy, once every one
+// of them has a fingerprint for it recorded under its current registration, another than its own. A holder
+// whose fingerprint is not recorded yet is could-not-tell and keeps it, as one holder whose fingerprint is
+// the golden's does, and a matching fingerprint of a host holding no copy counts for nothing.
+func TestARunnerGoldenNoHostCanRestoreIsBuiltAgain(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+
+	building := func(t *testing.T) []workspace.Golden {
+		t.Helper()
+
+		var out []workspace.Golden
+
+		for _, g := range h.runners(t, "runner:small") {
+			if g.State == workspace.GoldenBuilding {
+				out = append(out, g)
+			}
+		}
+
+		return out
+	}
+
+	h.pass(t)
+
+	first := building(t)
+	if len(first) != 1 {
+		t.Fatalf("the ledger holds %+v building, want one", first)
+	}
+
+	h.publish(t, first[0].ID)
+
+	// ITS BUILDER HOLDS ITS COPY ONCE PUBLISHED, AND A PEER OF ITS STORE IS GIVEN ONE.
+	if err := h.a.MarkGoldenCopy(ctx, first[0].ID, runnerPeer, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	published, err := h.a.Golden(ctx, first[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fingerprint := func(node, f string) {
+		t.Helper()
+
+		if err := h.a.RecordNodeFingerprint(ctx, node, h.epochs[node], published.FingerprintKey(), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kept := func(why string) {
+		t.Helper()
+
+		h.pass(t)
+
+		if got := building(t); len(got) != 0 {
+			t.Fatalf("%s, and the golden was built again: %+v", why, got)
+		}
+	}
+
+	kept("no holder's fingerprint is known")
+
+	fingerprint(netHost, "sha256:another-kernel")
+	kept("its builder's fingerprint is another, and its peer's is not known yet")
+
+	fingerprint(runnerPeer, netFingerprint)
+	kept("its peer still restores it")
+
+	// EVERY HOLDER'S FINGERPRINT IS ANOTHER: built again, a non-holder's matching fingerprint counting for
+	// nothing.
+	fingerprint(runnerPeer, "sha256:another-kernel")
+	fingerprint(runnerElsewhere, netFingerprint)
+	h.pass(t)
+
+	if got := building(t); len(got) != 1 {
+		t.Fatalf("a golden no holder can restore any more was answered by %d builds, want one", len(got))
 	}
 }
