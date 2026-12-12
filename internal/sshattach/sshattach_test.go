@@ -2566,8 +2566,10 @@ func TestAFailedAcceptDoesNotStopTheGateway(t *testing.T) {
 func TestATerminalsRecheckIsAuthorisedForTheKeyItWasOpenedWith(t *testing.T) {
 	t.Parallel()
 
+	// THE SECOND OF TWO LISTED KEYS, so a recheck handed the first listed key would be told apart.
+	_, first := newKey(t)
 	signer, line := newKey(t)
-	g := startGateway(t, []string{line}, func(c *Config) { c.Recheck = 20 * time.Millisecond })
+	g := startGateway(t, []string{first, line}, func(c *Config) { c.Recheck = 20 * time.Millisecond })
 
 	client, err := dial(t, g.addr, testLease, signer)
 	if err != nil {

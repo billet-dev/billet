@@ -145,6 +145,19 @@ func (f *fakeLogs) admissionOf(lease, repo string) alloc.JobRepository {
 	return provedJob(repo)
 }
 
+// admissionNow is a lease's row as the fake holds it, for the jobs fake's Admission.
+func (f *fakeLogs) admissionNow(lease string) (alloc.JobRepository, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	repo, ok := f.repo[lease]
+	if !ok {
+		return alloc.JobRepository{}, false
+	}
+
+	return f.admissionOf(lease, repo), true
+}
+
 func (f *fakeLogs) Admit(_ context.Context, lease string, admit func(alloc.JobRepository) bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -225,11 +238,21 @@ func (f *fakeLogs) reads() int {
 func logsAPI(t *testing.T, logs api.JobLogs) *api.API {
 	t.Helper()
 
+	return logsAPIOf(t, logs, &fakeJobs{})
+}
+
+// logsAPIOf is logsAPI over jobs, whose rows are the logs fake's where jobs holds none.
+func logsAPIOf(t *testing.T, logs api.JobLogs, jobs *fakeJobs) *api.API {
+	t.Helper()
+
 	opts := []api.Option{}
 	if logs != nil {
 		opts = append(opts, api.WithJobLogs(logs))
 	}
-	a, err := api.New(&fakeJobs{}, nil, nil, nil, func() time.Time { return now }, opts...)
+	if f, ok := logs.(*fakeLogs); ok {
+		jobs.admissionFrom = f.admissionNow
+	}
+	a, err := api.New(jobs, nil, nil, nil, func() time.Time { return now }, opts...)
 	if err != nil {
 		t.Fatalf("api.New: %v", err)
 	}
@@ -665,5 +688,31 @@ func TestOverlappingChunksAreCountedOnce(t *testing.T) {
 		{Step: 1, FirstLine: 4, LastLine: 5, Lines: 2, Ranges: []api.LogRange{{First: 4, Last: 5}}}}
 	if fmt.Sprintf("%+v", got.Steps) != fmt.Sprintf("%+v", want) || got.Incomplete {
 		t.Errorf("steps = %+v (incomplete %v)\nwant    %+v", got.Steps, got.Incomplete, want)
+	}
+}
+
+// A JOB'S LOG IS ADMITTED AGAIN BY ITS ROW ONCE READ (#519): a job proved, while its log was read, to a
+// repository the caller does not see answers as one that does not exist, and none of its log is written.
+func TestAJobsLogIsAdmittedAgainByItsRowOnceRead(t *testing.T) {
+	t.Parallel()
+
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"},
+		chunks: []api.LogChunk{{FirstLine: 0, Lines: 3, StepName: "secret-step"}},
+		lines:  api.JobLogLines{Lines: []api.JobLogLine{{Line: 0, Text: "secret-text"}}}}
+	jobs := &fakeJobs{admissionNow: map[string]alloc.JobRepository{lease(1): provedJob("acme/other")}}
+	a := logsAPIOf(t, logs, jobs)
+	g := grantFor(t, "acme/api")
+
+	for pattern, target := range map[string]string{
+		"/api/v1/jobs/{lease}/logs":       "/api/v1/jobs/" + lease(1) + "/logs",
+		"/api/v1/jobs/{lease}/logs/lines": "/api/v1/jobs/" + lease(1) + "/logs/lines?first=0&last=9",
+	} {
+		code, body := get(t, a, g, pattern, target)
+		if code != http.StatusNotFound || strings.Contains(string(body), "secret") {
+			t.Errorf("%s of a job proved elsewhere once read: %d %s; want 404 and none of its log", target, code, body)
+		}
+	}
+	if logs.reads() == 0 {
+		t.Error("the log was never read, so the second admission was never what refused")
 	}
 }

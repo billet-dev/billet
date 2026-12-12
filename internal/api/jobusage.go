@@ -82,10 +82,15 @@ func (a *API) jobUsage(w http.ResponseWriter, r *http.Request, g *webauth.Grant,
 		return
 	}
 
-	s, err := a.jobs.Series(r.Context(), lease, a.admitJobs(g))
+	one := a.admitOneJob(g)
+	s, err := a.jobs.Series(r.Context(), lease, one.Admit)
 	switch {
-	case errors.Is(err, alloc.ErrLeaseNotFound), errors.Is(err, jobrecord.ErrNotAdmitted):
+	case errors.Is(err, alloc.ErrLeaseNotFound):
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+
+		return
+	case errors.Is(err, jobrecord.ErrNotAdmitted):
+		refuseJob(w, one)
 
 		return
 	case err != nil && afterRead(r.Context(), g, a.now()) == refuseGrantEnded:

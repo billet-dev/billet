@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/jobrecord"
 	"github.com/billet-dev/billet/internal/webauth"
@@ -227,5 +228,30 @@ func TestJobsTerminalsAreOfferedAndBounded(t *testing.T) {
 	// THE EDGE'S RECHECKS ARE NOT COUNTED: the decision itself takes no place.
 	if refused := a.JobTerminal(t.Context(), g, lease(1)); refused != nil {
 		t.Errorf("the decision past the preflight's bound: %v; want it decided", refused)
+	}
+}
+
+// A TERMINAL IS OPENED ONLY ON A JOB PROVED BY GITHUB'S IDS (#519): a job a fleet viewer is admitted to by
+// its name alone is could-not-tell until it is proved, and the authority, which reads the row again, is
+// never asked of it.
+func TestATerminalIsOpenedOnlyOnAJobProvedByGitHubsIDs(t *testing.T) {
+	t.Parallel()
+
+	rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: lease(1), Tier: "small", Repo: "acme/api"}})
+	rec.Admission = unproved("acme/api")
+	jobs := &fakeJobs{records: map[string]jobrecord.Record{lease(1): rec}}
+	terminals := &fakeTerminals{}
+	a, err := api.New(jobs, nil, nil, nil, func() time.Time { return now }, api.WithJobTerminals(terminals),
+		api.WithFleet(&fakeFleet{}, func(id int64) bool { return id == 7 }, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := personGrant(t, session7, "acme/api")
+
+	if code, body := get(t, a, g, terminalPattern, terminalTarget(lease(1))); code != http.StatusServiceUnavailable {
+		t.Errorf("a job admitted by its name alone = %d %s; want 503", code, body)
+	}
+	if asks := terminals.asked(); len(asks) != 0 {
+		t.Errorf("the authority was asked %v of a job not proved; want nothing", asks)
 	}
 }

@@ -209,6 +209,27 @@ func (s Scope) Sees(repo string) bool {
 	return s.owners[owner] || s.repositories[owner+"/"+name]
 }
 
+// Unresolved says the scope sees repo by name, owner/name, with no id of GitHub's bound for the
+// repository or its owner: whether it sees the repository GitHub's ids name is could-not-tell (#519).
+func (s Scope) Unresolved(repo string) bool {
+	if !s.Sees(repo) {
+		return false
+	}
+	owner, _, _ := strings.Cut(strings.ToLower(repo), "/")
+	for _, name := range s.ownerIDs {
+		if name == owner {
+			return false
+		}
+	}
+	for _, r := range s.repositoryIDs {
+		if strings.EqualFold(r.Name, repo) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // Empty says the scope sees nothing.
 func (s Scope) Empty() bool { return len(s.owners) == 0 && len(s.repositories) == 0 }
 

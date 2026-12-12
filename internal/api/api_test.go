@@ -91,8 +91,9 @@ type fakeJobs struct {
 	// readScopes is every scope the scoped reads were asked for, whole.
 	readScopes []alloc.ReadScope
 	// admissionNow is what a lease's job is admitted by once it was read, where a test sets it:
-	// its row as it is now.
-	admissionNow map[string]alloc.JobRepository
+	// its row as it is now; admissionFrom, where set, answers a lease no other field holds.
+	admissionNow  map[string]alloc.JobRepository
+	admissionFrom func(lease string) (alloc.JobRepository, bool)
 	// seriesAdmission is what a lease's series is admitted by, where a test sets it, else
 	// provedJob of its seriesRepo.
 	seriesAdmission map[string]alloc.JobRepository
@@ -420,6 +421,11 @@ func (f *fakeJobs) Admission(_ context.Context, lease string) (alloc.JobReposito
 	}
 	if repo, ok := f.seriesRepo[lease]; ok {
 		return f.seriesAdmissionOf(lease, repo), nil
+	}
+	if f.admissionFrom != nil {
+		if a, ok := f.admissionFrom(lease); ok {
+			return a, nil
+		}
 	}
 
 	return alloc.JobRepository{}, alloc.ErrLeaseNotFound

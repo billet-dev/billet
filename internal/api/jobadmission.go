@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/webauth"
@@ -24,6 +25,65 @@ func (a *API) admitJobs(g *webauth.Grant) func(alloc.JobRepository) bool {
 
 		return unproved(j.Name) && scope.Sees(j.Name)
 	}
+}
+
+// oneJob is a grant's admission to one job for one request (#519): admitJobs, remembering whether a job
+// it refused was one it could not tell of, so the request answers could-not-tell, never a job that
+// does not exist: an unproved job whose owner's organisation GitHub did not say whether the person
+// owns, or a proved one whose name the grant holds without GitHub's ids for it.
+type oneJob struct {
+	admit, unknown func(alloc.JobRepository) bool
+	couldNotTell   atomic.Bool
+}
+
+func (a *API) admitOneJob(g *webauth.Grant) *oneJob {
+	scope, unsure := g.Scope(), a.unprovedUnsure(g)
+
+	return &oneJob{admit: a.admitJobs(g), unknown: func(j alloc.JobRepository) bool {
+		if j.IDs != (alloc.RepositoryIDs{}) {
+			return scope.Unresolved(j.Name)
+		}
+
+		return unsure && scope.Sees(j.Name)
+	}}
+}
+
+// Admit is admitJobs, noting a refusal it could not tell of.
+func (o *oneJob) Admit(j alloc.JobRepository) bool {
+	if o.admit(j) {
+		return true
+	}
+	if o.unknown(j) {
+		o.couldNotTell.Store(true)
+	}
+
+	return false
+}
+
+// refuseJob answers a job oneJob refused: could-not-tell where a refusal was, else one that does not
+// exist.
+func refuseJob(w http.ResponseWriter, o *oneJob) {
+	if o.couldNotTell.Load() {
+		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable,
+			"whether you may see the job could not be told; try again")
+
+		return
+	}
+	WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+}
+
+// unprovedUnsure says whether which unproved jobs a grant may be shown rests on an organisation
+// ownership GitHub was asked and did not wholly answer.
+func (a *API) unprovedUnsure(g *webauth.Grant) bool {
+	if a.fleet == nil || !a.fleet.orgAdmins || g.IsApplication() || g.IsToken() {
+		return false
+	}
+	if id, ok := g.Principal.GitHubID(); ok && a.fleet.viewer(id) {
+		return false
+	}
+	admin := g.OrgAdmin()
+
+	return admin.Asked && !admin.Known
 }
 
 // unprovedSight is which recorded names a grant may be shown a job not proved by: every name for a
@@ -96,10 +156,14 @@ func (a *API) mayStillAnswerJob(w http.ResponseWriter, r *http.Request, g *webau
 		}
 		admission = now
 	}
-	refusal := afterRead(r.Context(), g, a.now())
+	refusal, one := afterRead(r.Context(), g, a.now()), a.admitOneJob(g)
 	switch {
-	case refusal == refuseGrantEnded || !a.admitJobs(g)(admission):
+	case refusal == refuseGrantEnded:
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+
+		return false
+	case !one.Admit(admission):
+		refuseJob(w, one)
 
 		return false
 	case refusal != nil:

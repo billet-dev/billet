@@ -401,3 +401,23 @@ func TestARenamedRepositorysOldNameIsBelievedNoLonger(t *testing.T) {
 		t.Error("old-org/web was kept under owner 10 after new-org answered as owner 10")
 	}
 }
+
+// A REPOSITORY'S OWNER ID MOVING MOVES ITS GRANT'S GENERATION (#519): the same name and repository id under
+// another owner id is another binding, told as one.
+func TestARepositorysOwnerIDMovingMovesItsGrantsGeneration(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	grant := webauth.NewScope(nil, []string{"acme/api"})
+	g.resolve(t.Context(), "corp", grant)
+	_, before := g.Of("corp", grant)
+
+	acme.repos["acme/api"] = billetgithub.VisibleRepository{FullName: "acme/api", ID: 501, OwnerID: 11}
+	g.resolve(t.Context(), "corp", grant)
+	if _, after := g.Of("corp", grant); after == before {
+		t.Errorf("acme/api's owner id moved from 10 to 11 and the generation stayed %d", before)
+	}
+}

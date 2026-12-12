@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -105,8 +104,9 @@ func (g *issuerGrants) effectiveLocked(route string, grant webauth.Scope) (webau
 
 	s := webauth.NewScopeOf(owners, repos)
 
-	// THE GENERATION MOVES WHENEVER THE BINDINGS DO, compared whole, never by a hash of them.
-	if b := bindingsOf(s); b != g.bindings[route] || g.gens[route] == 0 {
+	// THE GENERATION MOVES WHENEVER A BINDING DOES, a repository's owner id among them, compared whole,
+	// never by a hash of them.
+	if b := bindingsOf(owners, repos); b != g.bindings[route] || g.gens[route] == 0 {
 		g.bindings[route] = b
 		g.gens[route]++
 	}
@@ -114,28 +114,18 @@ func (g *issuerGrants) effectiveLocked(route string, grant webauth.Scope) (webau
 	return s, g.gens[route]
 }
 
-// bindingsOf is a scope's bindings of names to ids, written out whole.
-func bindingsOf(s webauth.Scope) string {
+// bindingsOf is a grant's names and the ids each is bound to, written out whole, in the grant's order.
+func bindingsOf(owners []webauth.Owner, repos []webauth.Repository) string {
 	var b strings.Builder
-	write := func(kind string, bindings map[int64]string) {
-		for _, id := range sortedIDs(bindings) {
-			b.WriteString(kind + strconv.FormatInt(id, 10) + "=" + bindings[id] + "\x00")
-		}
+	for _, o := range owners {
+		b.WriteString("o" + strings.ToLower(o.Name) + "=" + strconv.FormatInt(o.ID, 10) + "\x00")
 	}
-	write("o", s.OwnerBindings())
-	write("r", s.RepositoryBindings())
+	for _, r := range repos {
+		b.WriteString("r" + strings.ToLower(r.Name) + "=" + strconv.FormatInt(r.ID, 10) + "/" +
+			strconv.FormatInt(r.OwnerID, 10) + "\x00")
+	}
 
 	return b.String()
-}
-
-func sortedIDs(m map[int64]string) []int64 {
-	out := make([]int64, 0, len(m))
-	for id := range m {
-		out = append(out, id)
-	}
-	slices.Sort(out)
-
-	return out
 }
 
 // loginOf is a repository's full name's owner, lower-cased.

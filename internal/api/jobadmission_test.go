@@ -131,24 +131,25 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 	c := newReuseCase(t)
 
 	// one is a route answering one job: the kept job answers, the old and the unproved do not.
-	one := func(suffix string) func(t *testing.T, g *webauth.Grant, fleet bool) {
+	oneAnswering := func(suffix string, unprovedToFleet int) func(t *testing.T, g *webauth.Grant, fleet bool) {
 		return func(t *testing.T, g *webauth.Grant, fleet bool) {
 			t.Helper()
 			pattern := "/api/v1/jobs/{lease}" + suffix
 			target := func(l string) string { return "/api/v1/jobs/" + l + suffix }
-			if code, body := get(t, c.api, g, pattern, target(c.kept)); code == http.StatusNotFound ||
-				code >= http.StatusInternalServerError {
-				t.Errorf("%s of the later holder's job = %d %s; want it shown", pattern, code, body)
+			if code, body := get(t, c.api, g, pattern, target(c.kept)); code != http.StatusOK {
+				t.Errorf("%s of the later holder's job = %d %s; want 200", pattern, code, body)
 			}
 			if code, _ := get(t, c.api, g, pattern, target(c.old)); code != http.StatusNotFound {
 				t.Errorf("%s of the earlier holder's job = %d; want 404", pattern, code)
 			}
 			code, _ := get(t, c.api, g, pattern, target(c.unproved))
-			if fleet == (code == http.StatusNotFound) || code >= http.StatusInternalServerError {
-				t.Errorf("%s of a job not proved = %d to a fleet viewer %v; want it shown to the fleet alone",
-					pattern, code, fleet)
+			if want := map[bool]int{true: unprovedToFleet, false: http.StatusNotFound}[fleet]; code != want {
+				t.Errorf("%s of a job not proved = %d to a fleet viewer %v; want %d", pattern, code, fleet, want)
 			}
 		}
+	}
+	one := func(suffix string) func(t *testing.T, g *webauth.Grant, fleet bool) {
+		return oneAnswering(suffix, http.StatusOK)
 	}
 	// many is a route answering many: the kept job's tier is named, the others' never.
 	many := func(pattern, target string) func(t *testing.T, g *webauth.Grant, fleet bool) {
@@ -218,18 +219,19 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 	}
 
 	routes := map[string]func(t *testing.T, g *webauth.Grant, fleet bool){
-		"GET /api/v1/jobs":                  shows("/api/v1/jobs", "/api/v1/jobs"),
-		"GET /api/v1/jobs/stats":            shows("/api/v1/jobs/stats", "/api/v1/jobs/stats"),
-		"GET /api/v1/jobs/trends":           total("/api/v1/jobs/trends", "total", "jobs"),
-		"GET /api/v1/jobs/energy":           many("/api/v1/jobs/energy", "/api/v1/jobs/energy"),
-		"GET /api/v1/jobs/caches":           total("/api/v1/jobs/caches", "jobs"),
-		"GET /api/v1/jobs/rightsize":        shows("/api/v1/jobs/rightsize", "/api/v1/jobs/rightsize"),
-		"GET /api/v1/logs/search":           leases("/api/v1/logs/search", "/api/v1/logs/search?q=needle"),
-		"GET /api/v1/alerts":                leases("/api/v1/alerts", "/api/v1/alerts"),
-		"GET /api/v1/jobs/{lease}":          one(""),
-		"GET /api/v1/jobs/{lease}/usage":    one("/usage"),
-		"GET /api/v1/jobs/{lease}/logs":     one("/logs"),
-		"GET /api/v1/jobs/{lease}/terminal": one("/terminal"),
+		"GET /api/v1/jobs":               shows("/api/v1/jobs", "/api/v1/jobs"),
+		"GET /api/v1/jobs/stats":         shows("/api/v1/jobs/stats", "/api/v1/jobs/stats"),
+		"GET /api/v1/jobs/trends":        total("/api/v1/jobs/trends", "total", "jobs"),
+		"GET /api/v1/jobs/energy":        many("/api/v1/jobs/energy", "/api/v1/jobs/energy"),
+		"GET /api/v1/jobs/caches":        total("/api/v1/jobs/caches", "jobs"),
+		"GET /api/v1/jobs/rightsize":     shows("/api/v1/jobs/rightsize", "/api/v1/jobs/rightsize"),
+		"GET /api/v1/logs/search":        leases("/api/v1/logs/search", "/api/v1/logs/search?q=needle"),
+		"GET /api/v1/alerts":             leases("/api/v1/alerts", "/api/v1/alerts"),
+		"GET /api/v1/jobs/{lease}":       one(""),
+		"GET /api/v1/jobs/{lease}/usage": one("/usage"),
+		"GET /api/v1/jobs/{lease}/logs":  one("/logs"),
+		// A TERMINAL ONLY ON A JOB PROVED BY ITS IDS: one not proved is could-not-tell to the fleet.
+		"GET /api/v1/jobs/{lease}/terminal": oneAnswering("/terminal", http.StatusServiceUnavailable),
 		"GET /api/v1/jobs/{lease}/logs/lines": func(t *testing.T, g *webauth.Grant, fleet bool) {
 			t.Helper()
 			for _, tc := range []struct {
@@ -238,8 +240,8 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 			}{{c.kept, true}, {c.old, false}, {c.unproved, fleet}} {
 				code, _ := get(t, c.api, g, "/api/v1/jobs/{lease}/logs/lines",
 					"/api/v1/jobs/"+tc.lease+"/logs/lines?first=0&last=0")
-				if (code != http.StatusNotFound) != tc.shown {
-					t.Errorf("lines of %s = %d; want shown %v", tc.lease, code, tc.shown)
+				if want := map[bool]int{true: http.StatusOK, false: http.StatusNotFound}[tc.shown]; code != want {
+					t.Errorf("lines of %s = %d; want %d", tc.lease, code, want)
 				}
 			}
 		},
@@ -463,5 +465,62 @@ func TestAReadARevocationCancelledIsAJobThatDoesNotExist(t *testing.T) {
 	if code, _ := get(t, newAPI(t, &fakeJobs{err: errors.New("disk on fire")}), grantFor(t, "acme/api"),
 		"/api/v1/jobs/{lease}", "/api/v1/jobs/"+lease(602)); code != http.StatusServiceUnavailable {
 		t.Errorf("a read that failed with the grant holding = %d; want 503", code)
+	}
+}
+
+// COULD-NOT-TELL IS NEVER A JOB THAT DOES NOT EXIST (#519): an owner's organisations GitHub did not wholly
+// answer, for a job not proved, and a name the grant holds without GitHub's ids, for a proved one, each
+// answer 503; a job the answers that did come refuse is 404.
+func TestWhetherAJobMayBeSeenCouldNotTellIsNotANo(t *testing.T) {
+	t.Parallel()
+
+	acme, globex, proved := lease(211), lease(212), lease(213)
+	jobs := &fakeJobs{records: map[string]jobrecord.Record{}}
+	for l, repo := range map[string]string{acme: "acme/x", globex: "globex/tool"} {
+		rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: l, Tier: "small", Repo: repo}})
+		rec.Admission = unproved(repo)
+		jobs.records[l] = rec
+	}
+	jobs.records[proved] = jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: proved, Tier: "small",
+		Repo: "acme/api"}})
+	rec := jobs.records[proved]
+	rec.Admission = provedJob("acme/api")
+	jobs.records[proved] = rec
+	a, err := api.New(jobs, nil, nil, nil, func() time.Time { return now },
+		api.WithFleet(&fakeFleet{}, func(int64) bool { return false }, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := func(scope webauth.Scope, admin webauth.OrgAdmin) *webauth.Grant {
+		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+			Subject: "octocat", SubjectID: "9", SessionID: lease(992)}, scope, now.Add(time.Hour))
+		t.Cleanup(g.End)
+		g.SetOrgAdmin(admin)
+
+		return g
+	}
+
+	unsure := grant(testScope(nil, []string{"acme/x", "globex/tool"}),
+		webauth.OrgAdmin{Of: []string{"acme"}, Asked: true, Known: false})
+	if code, body := get(t, a, unsure, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+acme); code != http.StatusOK {
+		t.Errorf("acme's job to acme's owner, another answer missing = %d %s; want 200", code, body)
+	}
+	if code, body := get(t, a, unsure, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+globex); code != http.StatusServiceUnavailable {
+		t.Errorf("globex's job with globex's answer missing = %d %s; want 503", code, body)
+	}
+
+	sure := grant(testScope(nil, []string{"acme/x", "globex/tool"}),
+		webauth.OrgAdmin{Of: []string{"acme"}, Asked: true, Known: true})
+	if code, body := get(t, a, sure, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+globex); code != http.StatusNotFound {
+		t.Errorf("globex's job to acme's owner, every answer in = %d %s; want 404", code, body)
+	}
+
+	unresolved := grant(webauth.NewScope(nil, []string{"acme/api"}), webauth.OrgAdmin{})
+	if code, body := get(t, a, unresolved, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+proved); code != http.StatusServiceUnavailable {
+		t.Errorf("a proved job of a name the grant holds without ids = %d %s; want 503", code, body)
+	}
+	other := grant(testScope(nil, []string{"acme/other"}), webauth.OrgAdmin{})
+	if code, body := get(t, a, other, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+proved); code != http.StatusNotFound {
+		t.Errorf("a proved job of another repository = %d %s; want 404", code, body)
 	}
 }

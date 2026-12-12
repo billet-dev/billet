@@ -565,11 +565,15 @@ func (a *API) job(w http.ResponseWriter, r *http.Request, g *webauth.Grant, leas
 	// AUTHORISED ON THE JOB'S OWN ROW, BEFORE ANYTHING ELSE OF IT IS READ: a job
 	// the caller may not see answers exactly as one that does not exist, whatever
 	// reading the rest of it would have met.
-	admit := a.admitJobs(g)
-	rec, err := a.jobs.Record(r.Context(), lease, admit)
+	one := a.admitOneJob(g)
+	rec, err := a.jobs.Record(r.Context(), lease, one.Admit)
 	switch {
-	case errors.Is(err, alloc.ErrLeaseNotFound), errors.Is(err, jobrecord.ErrNotAdmitted):
+	case errors.Is(err, alloc.ErrLeaseNotFound):
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+
+		return
+	case errors.Is(err, jobrecord.ErrNotAdmitted):
+		refuseJob(w, one)
 
 		return
 	case err != nil && afterRead(r.Context(), g, a.now()) == refuseGrantEnded:
@@ -581,8 +585,8 @@ func (a *API) job(w http.ResponseWriter, r *http.Request, g *webauth.Grant, leas
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the job could not be read; try again")
 
 		return
-	case !admit(rec.Admission):
-		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+	case !one.Admit(rec.Admission):
+		refuseJob(w, one)
 
 		return
 	}

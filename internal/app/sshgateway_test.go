@@ -50,6 +50,8 @@ type fakeRecords struct {
 	// was proved in, where unset; permissionOf is every repository id a permission was read of.
 	named        int64
 	permissionOf []int64
+	// permissionFor is every account id a permission was read for.
+	permissionFor []int64
 	// owners is the account each login names now, where a test sets it, and ownerAnswers the
 	// answers to come, in turn, before it.
 	owners       map[string]int64
@@ -125,11 +127,12 @@ func (f *fakeRecords) OwnerIdentity(_ context.Context, login string) (int64, err
 	return 9, nil
 }
 
-func (f *fakeRecords) RepositoryPermissionByID(_ context.Context, repositoryID int64, login string, _ int64,
+func (f *fakeRecords) RepositoryPermissionByID(_ context.Context, repositoryID int64, login string, userID int64,
 ) (string, error) {
 	f.read("permission " + login)
 	f.mu.Lock()
 	f.permissionOf = append(f.permissionOf, repositoryID)
+	f.permissionFor = append(f.permissionFor, userID)
 	f.mu.Unlock()
 
 	return f.permission, f.permErr
@@ -890,10 +893,13 @@ func TestAPermissionIsAskedOnlyOfTheRepositoryTheJobRanIn(t *testing.T) {
 		t.Fatalf("the triggering writer of the job's repository: %v", err)
 	}
 	c.records.mu.Lock()
-	asked := slices.Clone(c.records.permissionOf)
+	asked, users := slices.Clone(c.records.permissionOf), slices.Clone(c.records.permissionFor)
 	c.records.mu.Unlock()
 	if len(asked) != 1 || asked[0] != 501 {
 		t.Errorf("a permission was read of repositories %v; want the job's own, 501", asked)
+	}
+	if len(users) != 1 || users[0] != 9 {
+		t.Errorf("a permission was read for accounts %v; want the triggering actor's, 9", users)
 	}
 
 	u := newGatewayCase(t, 2)

@@ -296,6 +296,11 @@ func (a *API) jobLog(w http.ResponseWriter, r *http.Request, g *webauth.Grant, l
 	}
 
 	steps, incomplete := stepsOf(chunks)
+	// ADMITTED AGAIN, BY ITS ROW AS IT IS NOW, before anything of the log is written: a job admitted by
+	// its name may have been proved, while its index was read, to a repository the caller does not see.
+	if !a.mayStillAnswerJob(w, r, g, lease, alloc.JobRepository{}) {
+		return
+	}
 	WriteJSON(w, http.StatusOK, JobLog{Notice: LogNotice, Steps: steps, Cut: cut, Incomplete: incomplete})
 }
 
@@ -405,6 +410,11 @@ func (a *API) jobLogLines(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 		out.Lines = []JobLogLine{}
 	}
 
+	// ADMITTED AGAIN, BY ITS ROW AS IT IS NOW, before a line is written: a job admitted by its name may
+	// have been proved, while its node was asked, to a repository the caller does not see.
+	if !a.mayStillAnswerJob(w, r, g, lease, alloc.JobRepository{}) {
+		return
+	}
 	WriteJSON(w, http.StatusOK, out)
 }
 
