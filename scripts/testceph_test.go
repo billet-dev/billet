@@ -118,3 +118,67 @@ func TestTheTestCephClusterIsMadeFromItsNames(t *testing.T) {
 		t.Errorf("testceph-up.sh does not make the pools its names give: %q", pools)
 	}
 }
+
+// THE BRIDGE COMES BACK AT BOOT (#1922): the unit testceph-env.sh renders makes the cluster's own
+// bridge and address, by the names it is given and no other, ordered before docker and wanted by
+// it, so docker's restart policy brings the daemons back into a bridge they can bind; and
+// testceph-up.sh installs it once the bridge is made, testceph-down.sh removes it with its
+// cluster. rehearse.sh proves on a host that it remakes a deleted bridge.
+func TestTheTestCephBridgeIsMadeAgainAtBoot(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		env                  []string
+		unit, bridge, prefix string
+	}{
+		{nil, "billet-testceph-bridge.service", "btestceph0", "10.253.40.1/24"},
+		{[]string{"TC_NAME=billet-testceph-rehearse", "TC_ROOT=/var/tmp/billet-testceph-rehearse", "TC_BRIDGE=btestcephr",
+			"TC_NET=10.253.41.0/24", "TC_ADDR=10.253.41.1"}, "billet-testceph-rehearse-bridge.service", "btestcephr", "10.253.41.1/24"},
+	} {
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", `. testceph/testceph-env.sh && echo "$TC_UNIT" && tc_unit`)
+		cmd.Env = append(os.Environ(), c.env...)
+
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("render the unit for %v: %v", c.env, err)
+		}
+
+		name, unit, _ := strings.Cut(string(out), "\n")
+		if name != c.unit {
+			t.Errorf("the unit for %v is %q, want %q", c.env, name, c.unit)
+		}
+
+		for _, want := range []string{
+			"\nBefore=docker.service\n",
+			"\nType=oneshot\n",
+			"\nRemainAfterExit=yes\n",
+			"\nExecStart=/bin/sh -c 'ip link show " + c.bridge + " >/dev/null 2>&1 || ip link add " + c.bridge + " type bridge'\n",
+			"\nExecStart=/bin/sh -c 'ip -4 addr show dev " + c.bridge + ` | grep -q "inet ` + strings.TrimSuffix(c.prefix, "/24") +
+				`/" || ip addr add ` + c.prefix + " dev " + c.bridge + "'\n",
+			"\nExecStart=/bin/sh -c 'ip link set " + c.bridge + " up'\n",
+			"\nWantedBy=multi-user.target docker.service\n",
+		} {
+			if !strings.Contains(unit, want) {
+				t.Errorf("the unit for %v lacks %q:\n%s", c.env, want, unit)
+			}
+		}
+	}
+
+	up, err := os.ReadFile(filepath.Join("testceph", "testceph-up.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(up), "tc_bridge\nbash \"$(dirname \"$0\")/testceph-boot.sh\" install\n") {
+		t.Error("testceph-up.sh does not install the boot unit once it has made the bridge")
+	}
+
+	down, err := os.ReadFile(filepath.Join("testceph", "testceph-down.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(down), "bash \"$(dirname \"$0\")/testceph-boot.sh\" remove\n") {
+		t.Error("testceph-down.sh does not remove the boot unit with its cluster")
+	}
+}
