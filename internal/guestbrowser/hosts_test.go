@@ -72,6 +72,11 @@ func TestALaunchsListIsItsBrowsersPolicy(t *testing.T) {
 			policy["QuicAllowed"], policy["WebRtcIPHandling"])
 	}
 
+	// NO ENCRYPTED CLIENT HELLO, which would hide the server name the gateway holds a tunnel to.
+	if policy["EncryptedClientHelloEnabled"] != false {
+		t.Errorf("EncryptedClientHelloEnabled is %v, want off", policy["EncryptedClientHelloEnabled"])
+	}
+
 	if policy["PasswordManagerEnabled"] != false || policy["RestoreOnStartup"] != float64(1) {
 		t.Errorf("the engine's own policies are not kept: %v", policy)
 	}
