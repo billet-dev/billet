@@ -34,6 +34,11 @@ var ErrGoldenOpen = errors.New("the golden is still open, or its build may run a
 // (`snap create` exiting 17): not the publication's, which neither undoes nor names it.
 var ErrGenerationTaken = errors.New("the generation was already on the builder's root disk")
 
+// ErrCaptureNotMade is a capture refused before anything of it was made: its record could not be
+// written, or already names another image (#1914). The generation exists nowhere, so whoever
+// recorded its name no longer names it.
+var ErrCaptureNotMade = errors.New("the capture was refused before anything of it was made")
+
 // ErrGoldenRetired is a golden name a reclaim retired, which is never published again:
 // its build is captured under a new lease.
 var ErrGoldenRetired = errors.New("the golden's name was retired by a reclaim")
@@ -158,7 +163,7 @@ func (c *Client) PublishRoot( //nolint:nonamedreturns // the deferred release of
 	// THE CAPTURE RECORDED BY THE CLONE'S IMAGE ID FIRST (#1914), so its teardown proves it gone by
 	// the id and a create that lands late is still known as this capture's.
 	if err := c.recordCapture(ctx, name, generation, meta["deployment"]); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrCaptureNotMade, err)
 	}
 
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("snap", "create",
@@ -315,6 +320,12 @@ func (c *Client) RemoveRootGeneration(ctx context.Context, name, generation stri
 			if meta["builder"] == lease {
 				return nil
 			}
+
+			// A GOLDEN'S NAME HOLDING THE IMAGE WITH ITS RECORD PARTLY WRITTEN: a publication whose
+			// labels failed and whose withdrawal failed too. Held, and said with its remedy.
+			return fmt.Errorf("ceph: %s holds %s@%s's image with its publication's record not naming builder %s, "+
+				"so whether the generation is the golden's could not be told; a person withdraws it (renames it "+
+				"back to %s) or removes it once nothing restores from it", golden, clone, generation, lease, clone)
 		}
 
 		removal := errors.New("its clone's name no longer holds its image")

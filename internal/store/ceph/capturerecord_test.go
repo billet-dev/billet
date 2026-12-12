@@ -146,6 +146,13 @@ func TestARecordedCaptureIsProvedGoneByItsImagesID(t *testing.T) {
 			f.snaps[claimID] = map[string]string{claimGen: "user"}
 			f.meta[claimID] = map[string]string{goldenMetaPrefix + "builder": strings.TrimPrefix(claimBuilder, "billet-")}
 		}},
+		"its golden's name holding another image": {stage: func(f *claimFake) {
+			golden := GoldenPrefix + strings.TrimPrefix(claimBuilder, "billet-")
+			f.pool[golden] = "0123456789abcd"
+			f.meta["0123456789abcd"] = map[string]string{goldenMetaPrefix + "builder": strings.TrimPrefix(claimBuilder, "billet-")}
+			f.pool["someone-elses-name"] = claimID
+			f.snaps[claimID] = map[string]string{claimGen: "user"}
+		}},
 		"under its golden's name, another builder's": {stage: func(f *claimFake) {
 			golden := GoldenPrefix + strings.TrimPrefix(claimBuilder, "billet-")
 			f.pool[golden] = claimID
@@ -297,5 +304,32 @@ func TestACaptureRecordedForAnotherImageIsRefused(t *testing.T) {
 
 	if f.meta[f.pool[capturesImage]][captureKey(claimBuilder, claimGen)] != before {
 		t.Fatal("another image's capture record was written over")
+	}
+}
+
+// A RETRY OF ONE CAPTURE RECORDS AGAIN, AND A KEY THAT IS NOT A RECORD REFUSES (#1914): the same clone,
+// generation and image is written again; a key the registry holds as what is not a record is not.
+func TestACapturesRetryRecordsAgainAndAnUnreadKeyRefuses(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFake()
+	f.pool[claimBuilder] = claimID
+	putCapture(f, claimGen, claimID, time.Now())
+
+	if err := claimClient(t, f, claimOwner).recordCapture(t.Context(), claimBuilder, claimGen, "dep-a"); err != nil {
+		t.Fatalf("a retry of the same capture = %v, want it recorded again", err)
+	}
+
+	g := newClaimFake()
+	g.pool[claimBuilder] = claimID
+	g.pool[capturesImage] = "captures-0"
+	g.meta["captures-0"] = map[string]string{captureKey(claimBuilder, claimGen): "{not json"}
+
+	if err := claimClient(t, g, claimOwner).recordCapture(t.Context(), claimBuilder, claimGen, "dep-a"); err == nil {
+		t.Fatal("a capture whose key the registry holds as what is not a record was recorded")
+	}
+
+	if g.meta["captures-0"][captureKey(claimBuilder, claimGen)] != "{not json" {
+		t.Fatal("a key that is not a record was written over")
 	}
 }
