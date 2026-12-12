@@ -20,6 +20,8 @@ type taskBackend struct {
 	tmu      sync.Mutex
 	recorded []alloc.TaskAsk
 	given    int
+	// hosts is the host each create with a waiting task asked for.
+	hosts []string
 }
 
 func (b *taskBackend) OpenTask(context.Context, workspace.Workspace) (workspace.TaskRequest, bool, error) {
@@ -37,13 +39,14 @@ func (b *taskBackend) AskTask(_ context.Context, ws workspace.Workspace, ask all
 		PermissionMode: string(ask.Mode), State: workspace.TaskWaiting, AskedAt: time.Unix(0, 0)}, nil
 }
 
-func (b *taskBackend) CreateAsked(_ context.Context, o api.WorkspaceOwner, repository, name, _, _, _ string,
+func (b *taskBackend) CreateAsked(_ context.Context, o api.WorkspaceOwner, repository, name, _, _, host string,
 	ask alloc.TaskAsk,
 ) (workspace.Workspace, error) {
 	b.tmu.Lock()
 	defer b.tmu.Unlock()
 
 	b.recorded = append(b.recorded, ask)
+	b.hosts = append(b.hosts, host)
 
 	return workspace.Workspace{ID: strings.Repeat("c", 32), OwnerID: o.ID, Owner: o.Login, Repository: repository,
 		Name: name, State: workspace.StateCreating}, nil
@@ -87,7 +90,7 @@ func TestMCPRecordsATaskAndNeverGivesOne(t *testing.T) {
 	cs := session(t, srv, "me", "", nil)
 
 	if res := call(t, cs, "create_workspace", map[string]any{"repository": "acme/web", "name": "w",
-		"prompt": "Fix the flaky test."}); res.IsError {
+		"prompt": "Fix the flaky test.", "host": "ubuntu-01"}); res.IsError {
 		t.Fatalf("create_workspace with a prompt: %+v", res.Content)
 	}
 
@@ -121,5 +124,10 @@ func TestMCPRecordsATaskAndNeverGivesOne(t *testing.T) {
 
 	if b.given != 0 {
 		t.Errorf("MCP gave or confirmed %d tasks", b.given)
+	}
+
+	// THE HOST ASKED FOR (#519) reaches a create with a waiting task too.
+	if len(b.hosts) != 1 || b.hosts[0] != "ubuntu-01" {
+		t.Errorf("the waiting task's create was asked for hosts %v; want ubuntu-01", b.hosts)
 	}
 }

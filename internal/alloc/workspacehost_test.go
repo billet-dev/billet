@@ -55,7 +55,8 @@ func TestACreateAskingForAHostIsPlacedThereOrRefusedWhy(t *testing.T) {
 	register("runs-none", "another-store", false, wsFingerprint)
 
 	// EVERY HOST BUT no-copy HOLDS A COPY, so each is refused for its own reason alone.
-	for _, host := range []string{"ws-2", "other-store", "other-print", "never-asked", "runs-none"} {
+	for _, host := range []string{"ws-2", "other-store", "other-print", "never-asked", "never-asked-elsewhere",
+		"runs-none"} {
 		if err := a.MarkGoldenCopy(t.Context(), g.ID, host, workspace.CopyPresent); err != nil {
 			t.Fatalf("MarkGoldenCopy %s: %v", host, err)
 		}
