@@ -186,6 +186,16 @@ func (id Identity) withDefaults() Identity {
 // guesses it.
 var GuestFields = []string{"chrome", "user_agent", "cpus", "device_memory", "webgl_renderer", "fonts"}
 
+// DefaultIdentity is the identity a session that names none starts with, and a MicroVM image's
+// validation starts its one Chrome with: a desktop browser in English, at UTC, headful.
+func DefaultIdentity() Identity {
+	return Identity{
+		Locale: "en-US", Languages: []string{"en-US", "en"}, Timezone: "UTC",
+		Screen: Size{Width: 1920, Height: 1080}, Window: Size{Width: 1280, Height: 800},
+		Scale: 1, Device: DeviceDesktop, Mode: ModeHeadful, Rendering: RenderingSoftware,
+	}
+}
+
 // Chosen is id with every guest field cleared: what a caller chooses, and what a start
 // that learns is sent.
 func (id Identity) Chosen() Identity {

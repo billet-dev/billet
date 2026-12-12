@@ -45,6 +45,11 @@ const (
 	ChromeRPM  = "https://dl.google.com/linux/direct/google-chrome-stable_current_x86_64.rpm"
 	HooksPort  = 9000
 	BridgePort = 8080
+	// ValidateTimeout is the validateTimeoutInSeconds an image's hooks are to give Lambda, above
+	// the most the agent's /validate takes (its proof, its one start of Chrome and its end), which a
+	// test holds; the call that creates an image sends it, and its own test holds that it does.
+	// Lambda accepted 900 (2026-12-07).
+	ValidateTimeout = 10 * time.Minute
 )
 
 // ErrNoChrome is a build asked without google-chrome accepted: billet builds no image carrying

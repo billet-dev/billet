@@ -2,6 +2,7 @@ package guestmicrovm
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,18 @@ type session struct {
 	markedAtStop []bool
 	// stopLive is whether each Stop's context was live, with a deadline, when it was asked.
 	stopLive []bool
+	// validated is each Validate's, and validateFail what Validate answers.
+	validated    []Validation
+	validateFail error
+}
+
+func (s *session) Validate(_ context.Context, v Validation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.validated = append(s.validated, v)
+
+	return s.validateFail
 }
 
 func (s *session) Start(_ context.Context, st Started) error {
@@ -358,12 +371,11 @@ func TestValidateNeverActsAsASession(t *testing.T) {
 
 	h := newHooks(t)
 	h.call(t, "ready", "")
+	h.restore()
 
 	if code := h.call(t, "validate", ""); code != http.StatusOK {
 		t.Fatalf("/validate = %d", code)
 	}
-
-	h.restore()
 
 	if code := h.call(t, "run", runBody(t, h.payload())); code != http.StatusConflict || len(h.s.started) != 0 {
 		t.Errorf("a run after /validate = %d, started %d", code, len(h.s.started))
@@ -921,4 +933,92 @@ func TestTheAgentsEndEndsTheSessionForGood(t *testing.T) {
 			t.Errorf("/%s after the end = %d", after, code)
 		}
 	}
+}
+
+// /VALIDATE PROVES ITS OWN FORK, THEN STARTS CHROME ONCE: on a restore of the capture, the look
+// spent, the fork proved and given a machine id drawn from the kernel alone, the session asked to
+// validate once; a second /validate answers as the first and asks nothing again. On the capture
+// itself (no fork), or with a session that fails, it answers 500 and the look is spent all the
+// same.
+func TestValidateProvesItsForkThenStartsChromeOnce(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.restore()
+
+	if code := h.call(t, "validate", ""); code != http.StatusOK || len(h.s.validated) != 1 {
+		t.Fatalf("/validate on a restore = %d, validated %d times", code, len(h.s.validated))
+	}
+
+	v := h.s.validated[0]
+	if !machineIDShape(v.MachineID) || v.Proof == (Proof{}) {
+		t.Errorf("the validation: machine id %q, proof %+v", v.MachineID, v.Proof)
+	}
+
+	// ITS MACHINE ID IS THE KERNEL'S DRAW'S, and nothing of a node's: drawn once, nothing mixed,
+	// and the id made of what was drawn (the harness draws 0, 1, 2 and on).
+	if strings.Join(h.events, ",") != "draw" {
+		t.Errorf("a validation asked the kernel %v, want one draw", h.events)
+	}
+
+	drawn := make([]byte, 32)
+	for i := range drawn {
+		drawn[i] = byte(i)
+	}
+
+	if want := sha256.Sum256(append([]byte("billet microvm validation machine id\x00"), drawn...)); v.MachineID != hex.EncodeToString(want[:16]) {
+		t.Errorf("the validation's machine id %s is not made of what the kernel drew", v.MachineID)
+	}
+
+	if code := h.call(t, "validate", ""); code != http.StatusOK || len(h.s.validated) != 1 {
+		t.Errorf("a second /validate = %d, validated %d times", code, len(h.s.validated))
+	}
+
+	if len(h.s.started) != 0 || h.s.stops != 0 {
+		t.Errorf("a validation started a session %d times, stopped one %d", len(h.s.started), h.s.stops)
+	}
+
+	// NO FORK, NO CHROME: on the capture itself the proof fails, and the look is spent.
+	capture := newHooks(t)
+	capture.call(t, "ready", "")
+
+	if code := capture.call(t, "validate", ""); code != http.StatusInternalServerError || len(capture.s.validated) != 0 {
+		t.Errorf("/validate on the capture = %d, validated %d times", code, len(capture.s.validated))
+	}
+
+	capture.restore()
+
+	if code := capture.call(t, "validate", ""); code != http.StatusInternalServerError || len(capture.s.validated) != 0 {
+		t.Errorf("/validate again after a refused proof = %d, validated %d times", code, len(capture.s.validated))
+	}
+
+	// A SESSION THAT FAILS ITS VALIDATION fails it, and is answered so again.
+	failing := newHooks(t)
+	failing.s.validateFail = errors.New("chrome did not come up")
+	failing.call(t, "ready", "")
+	failing.restore()
+
+	for range 2 {
+		if code := failing.call(t, "validate", ""); code != http.StatusInternalServerError || len(failing.s.validated) != 1 {
+			t.Errorf("/validate with a failing session = %d, validated %d times", code, len(failing.s.validated))
+		}
+	}
+
+	// WITH NO LOOK TAKEN there is nothing to prove from.
+	early := newHooks(t)
+	if code := early.call(t, "validate", ""); code != http.StatusConflict || len(early.s.validated) != 0 {
+		t.Errorf("/validate with no look = %d, validated %d times", code, len(early.s.validated))
+	}
+}
+
+// machineIDShape is whether id is a machine id as systemd writes it.
+func machineIDShape(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+
+	_, err := hex.DecodeString(id)
+
+	return err == nil && strings.ToLower(id) == id
 }

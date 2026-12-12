@@ -64,6 +64,17 @@ func TestARealMicroVMImageBuildsAndRunsItsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// THE SESSION'S OWN TEST, to run inside the image on its real Chrome.
+	guestTest := filepath.Join(t.TempDir(), "guest.test")
+
+	buildTest := exec.CommandContext(ctx, "go", "test", "-c", "-o", guestTest, "./internal/ops/guest")
+	buildTest.Dir = moduleRoot(t)
+	buildTest.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+
+	if out, err := buildTest.CombinedOutput(); err != nil {
+		t.Fatalf("build the session's test: %v\n%s", err, out)
+	}
+
 	art, err := Context(Options{Billet: billet, ChromeAccepted: true})
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +111,22 @@ func TestARealMicroVMImageBuildsAndRunsItsAgent(t *testing.T) {
 	for _, gone := range []string{"/run/billet/browser-path", "/etc/yum.repos.d/google-chrome.repo", "/etc/cron.daily/google-chrome"} {
 		if out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--entrypoint", "test", tag, "!", "-e", gone).CombinedOutput(); err != nil {
 			t.Errorf("the image holds %s: %v %s", gone, err, out)
+		}
+	}
+
+	// THE IMAGE'S VALIDATION ON ITS REAL CHROME: the session's test, inside the image, as root in a
+	// privileged container with a cgroup namespace of its own, so the session delegates its subtree
+	// there and the engine makes its namespaces.
+	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--privileged", "--cgroupns=private",
+		"-v", guestTest+":/guest.test:ro", "-e", "BILLET_TEST_IN_MICROVM_IMAGE=1", "--entrypoint", "/guest.test", tag,
+		"-test.count=1", "-test.v", "-test.timeout=8m", "-test.run", "^TestTheImagesSessionValidatesRealChrome$").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestTheImagesSessionValidatesRealChrome") {
+		t.Errorf("the image's validation on its real Chrome: %v\n%s", err, out)
+	} else {
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.Contains(line, "the validation took") {
+				t.Log(strings.TrimSpace(line))
+			}
 		}
 	}
 
