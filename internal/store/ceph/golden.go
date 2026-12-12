@@ -1035,6 +1035,10 @@ func (c *Client) reclaimLocked(ctx context.Context, builder, deployment string) 
 		}
 	}
 
+	if err := c.recordDiscard(ctx, disk, deployment); err != nil {
+		return err
+	}
+
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("trash", "mv", disk)...); err != nil {
 		if !isNoSuchFile(err) {
 			return fmt.Errorf("ceph: move %s to the trash as client.%s: %w", disk, c.cfg.User, err)

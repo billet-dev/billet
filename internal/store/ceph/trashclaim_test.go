@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -33,6 +34,14 @@ type claimFake struct {
 	intentWriteFailures, intentRemoveFailures int
 	// intentWritesOK lets that many intent writes through before intentWriteFailures begin.
 	intentWritesOK int
+	// discardWriteFailures answers that many writes of the discard registry with an error that
+	// did not land (#1518).
+	discardWriteFailures int
+	// discardsUnread answers every listing of the discard registry with an error, and
+	// discardsUnopened with ENOENT while the pool lists it.
+	discardsUnread, discardsUnopened bool
+	// idUnread are image ids whose `info --image-id` answers an error other than ENOENT.
+	idUnread map[string]bool
 	// movePending are trash ids whose move into the trash is left pending: `trash rm` answers 117
 	// until a `trash mv` of the entry's name finishes it.
 	movePending map[string]bool
@@ -152,6 +161,12 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 			// A MARK'S INJECTED FAILURES ARE THE MARK'S, never an intent's write.
 			mark := args[len(args)-2] == claimActiveKey
 
+			if id == f.pool[discardsImage] && f.discardWriteFailures > 0 {
+				f.discardWriteFailures--
+
+				return nil, exitError(110, "rbd: setting metadata failed: (110) Connection timed out")
+			}
+
 			if id == f.pool[claimIntentsImage] && f.intentWritesOK > 0 {
 				f.intentWritesOK--
 			} else if id == f.pool[claimIntentsImage] && f.intentWriteFailures > 0 {
@@ -197,6 +212,14 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 			return nil, nil
 		case "list":
 			// A KEYRING ROUTINELY UNFOUND FIRST, so prose naming ENOENT is no proof of a missing image.
+			if id == f.pool[discardsImage] && f.discardsUnopened {
+				return nil, exitError(2, "rbd: error opening image .discards: (2) No such file or directory")
+			}
+
+			if id == f.pool[discardsImage] && f.discardsUnread {
+				return nil, exitError(110, "rbd: failed to list metadata: (110) Connection timed out")
+			}
+
 			if id == f.pool[claimIntentsImage] && f.intentsUnread {
 				return nil, exitError(110, "auth: unable to find a keyring on /etc/ceph/keyring: (2) No such file "+
 					"or directory\nrbd: failed to list metadata: (110) Connection timed out")
@@ -225,6 +248,18 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		f.pool[name] = "created-" + name
 
 		return nil, nil
+	case slices.Contains(args, "info") && slices.Contains(args, "--image-id"):
+		// BY ITS ID, in the pool or the trash; ENOENT once it is in neither.
+		id := args[slices.Index(args, "--image-id")+1]
+		if f.idUnread[id] {
+			return nil, exitError(110, "rbd: error opening image: (110) Connection timed out")
+		}
+
+		if _, trashed := f.trash[id]; trashed || slices.Contains(slices.Collect(maps.Values(f.pool)), id) {
+			return json.Marshal(map[string]string{"id": id})
+		}
+
+		return nil, exitError(2, "rbd: error opening image: (2) No such file or directory")
 	case slices.Contains(args, "info"):
 		if f.infoUnread > 0 {
 			f.infoUnread--
