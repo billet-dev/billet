@@ -59,6 +59,7 @@ import (
 	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/egress"
 	"github.com/billet-dev/billet/internal/loopdev"
+	"github.com/billet-dev/billet/internal/netwatch"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacenet"
@@ -456,6 +457,11 @@ type Provider struct {
 	// beside each other (#1132), and each reads the host's networks, writes the rules from
 	// them and proves them, which another's write must not fall between.
 	hostRulesMu sync.Mutex
+	// onLinkApplied is the networks the host's rules around workspaces were last written refusing,
+	// nil before any write; under hostRulesMu. watchNetworks says when the kernel changes them
+	// (netwatch.Watch), a seam (#1467).
+	onLinkApplied []netip.Prefix
+	watchNetworks func(ctx context.Context, changed func(lost bool)) error
 	// linkAlias reads the alias the kernel keeps on a device (sysLinkAlias), and
 	// bridgeAddress a device's IPv4 address; seams because they read the host.
 	linkAlias     func(name string) (string, bool, error)
@@ -756,6 +762,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		return ns, nil
 	}
 	p.linkAlias = sysLinkAlias
+	p.watchNetworks = netwatch.Watch
 	p.bridgeAddress = egress.InterfaceAddress
 	p.goldenNet = p.readGoldenNetwork
 	p.hostAddrs = hostAddresses
