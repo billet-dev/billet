@@ -156,16 +156,20 @@ func TestADeadlineMovedBeforeItPassesEndsNothing(t *testing.T) {
 			answer := make(chan struct{})
 			c := silentStream(t, answer)
 
-			if err := c.SetDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+			if err := c.SetDeadline(time.Now().Add(time.Hour)); err != nil {
 				t.Fatal(err)
 			}
+
+			c.mu.Lock()
+			first := c.armed
+			c.mu.Unlock()
 
 			if err := c.SetDeadline(move); err != nil {
 				t.Fatal(err)
 			}
 
-			// PAST THE FIRST DEADLINE, which a stream it still ended would show.
-			time.Sleep(time.Second)
+			// THE FIRST DEADLINE'S TIMER, as if it fired after the move: it ends nothing.
+			c.expire(first)
 			answer <- struct{}{}
 
 			got := make([]byte, 3)

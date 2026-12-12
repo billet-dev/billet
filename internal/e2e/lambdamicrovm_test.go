@@ -47,8 +47,11 @@ type e2eLambda struct {
 	byToken map[string]string
 	runs    []awsmicrovm.RunInput
 	granted int
-	// created is every image made; loseCreate loses the next create's answer after it made one.
+	// created is every image made, tokens the token each was made under, and creates every create
+	// asked; loseCreate loses the next create's answer after it made one.
 	created    []string
+	tokens     map[string]string
+	creates    []string
 	loseCreate bool
 }
 
@@ -63,8 +66,16 @@ func (l *e2eLambda) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (aw
 	defer l.mu.Unlock()
 
 	arn := "arn:aws:lambda:us-west-2:111122223333:microvm-image:" + in.Name
+	l.creates = append(l.creates, in.ClientToken)
+
+	// A NAME IS ONE IMAGE: asked again under another token, it is a conflict, never the same image.
+	if token, ok := l.tokens[arn]; ok && token != in.ClientToken {
+		return awsmicrovm.ImageVersion{}, errors.New("ConflictException: the image exists")
+	}
+
 	if _, ok := l.images[arn]; !ok {
 		l.images[arn] = 0
+		l.tokens[arn] = in.ClientToken
 		l.created = append(l.created, arn)
 
 		if l.loseCreate {
@@ -294,7 +305,7 @@ func lambdaGoldenSession(t *testing.T, loseCreate bool) {
 
 	engines := newSessionEngines(t)
 	lambda := &e2eLambda{t: t, engines: engines, images: map[string]int{}, imageOf: map[string]string{},
-		vms: map[string]*e2eVM{}, byToken: map[string]string{}, loseCreate: loseCreate}
+		vms: map[string]*e2eVM{}, byToken: map[string]string{}, tokens: map[string]string{}, loseCreate: loseCreate}
 	gw := &e2eGateway{held: map[browsergateway.Digest][]string{}}
 
 	var (
@@ -332,7 +343,12 @@ func lambdaGoldenSession(t *testing.T, loseCreate bool) {
 					putMu.Lock()
 					defer putMu.Unlock()
 
-					return puts[key], nil
+					body, ok := puts[key]
+					if !ok {
+						return nil, errors.New("no such object")
+					}
+
+					return body, nil
 				},
 				Billet:         func() ([]byte, error) { return e2eAmd64Billet(), nil },
 				ChromeAccepted: func() bool { return true },
@@ -382,6 +398,15 @@ func lambdaGoldenSession(t *testing.T, loseCreate bool) {
 
 	if len(created) != 1 {
 		t.Fatalf("%d images were made, want the golden's one", len(created))
+	}
+
+	// A LOST ANSWER IS ASKED AGAIN UNDER ITS ONE TOKEN, by the node's capture.
+	lambda.mu.Lock()
+	creates := lambda.creates
+	lambda.mu.Unlock()
+
+	if want := map[bool]int{false: 1, true: 2}[loseCreate]; len(creates) != want || creates[len(creates)-1] != creates[0] {
+		t.Errorf("the image was asked %d times under %v, want %d under one token", len(creates), creates, want)
 	}
 
 	app := anApplication(t, s)

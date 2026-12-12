@@ -42,6 +42,8 @@ type fakeImages struct {
 	gone      bool
 	state     awsmicrovm.ImageVersionState
 	other     bool
+	// keepAfterDelete is the state a delete leaves its version in, instead of DELETED.
+	keepAfterDelete awsmicrovm.ImageVersionState
 }
 
 type fakeVersion struct {
@@ -129,6 +131,10 @@ func (f *fakeImages) DeleteImage(_ context.Context, image string) error {
 
 	if v, ok := f.versions[image]; ok {
 		v.state = awsmicrovm.VersionDeleted
+
+		if f.keepAfterDelete != "" {
+			v.state = f.keepAfterDelete
+		}
 	}
 
 	*f.order = append(*f.order, "delete-image")
@@ -699,6 +705,11 @@ func TestAPutThatLandedIsTakenOnlyOnItsBytes(t *testing.T) {
 		t.Fatalf("a build whose put landed, launched again: %v", err)
 	}
 
+	// THE SAME ARTIFACT UNDER THE SAME KEY, read back rather than put again.
+	if len(br.puts) != 1 {
+		t.Errorf("%d artifacts are in the bucket, want the one read back", len(br.puts))
+	}
+
 	b, _, err := br.p.bs.get(testBuilder)
 	if err != nil || !b.Put || b.Image == "" || !strings.Contains(b.ArtifactKey, b.ArtifactSHA) {
 		t.Fatalf("the build is recorded %+v %v, want put under the key naming its digest, and its image", b, err)
@@ -754,8 +765,8 @@ func TestAFailedBuildsDeleteIsAskedAgainUntilItsImageIsGone(t *testing.T) {
 	}
 
 	b, _, err := br.p.bs.get(testBuilder)
-	if err != nil || !b.Failed {
-		t.Fatalf("a failed build is recorded %+v %v, want failed", b, err)
+	if err != nil || !b.Over {
+		t.Fatalf("a failed build is recorded %+v %v, want over", b, err)
 	}
 
 	if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil || hold.State != provider.HoldUnfit {
@@ -814,6 +825,10 @@ func TestAnImageGoingIsUnfit(t *testing.T) {
 
 		if hold.State != provider.HoldUnfit {
 			t.Errorf("a build whose image is %s holds %+v, want unfit", state, hold)
+		}
+
+		if b, _, err := br.p.bs.get(testBuilder); err != nil || !b.Over {
+			t.Errorf("a build whose hold read its image %s is recorded %+v %v, want over", state, b, err)
 		}
 	}
 }
@@ -904,5 +919,97 @@ func TestACaptureResumesABuildWhoseAnswerWasLost(t *testing.T) {
 
 	if n := len(br.images.inputs); n != 1 {
 		t.Errorf("%d images made, want one", n)
+	}
+}
+
+// AN IMAGE GOING THAT NO PATH SAW FAILED IS RECORDED OVER BY THE FIRST LOCKED READ, and its build then
+// settles on a NotFound; a NotFound before it was over is could-not-tell.
+func TestABuildWhoseImageGoesUnseenSettles(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []awsmicrovm.ImageVersionState{awsmicrovm.VersionDeleted, awsmicrovm.VersionDeleteFailed} {
+		br := newBuildRig(t)
+		br.images.state = state
+
+		if _, err := br.launchBuild(t); err != nil {
+			t.Fatal(err)
+		}
+
+		// ITS CAPTURE, WHICH THE PLANE ASKS, reads the version going and records the build over.
+		for range 2 {
+			if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err == nil {
+				t.Fatalf("a build whose image is %s was captured", state)
+			}
+		}
+
+		if b, _, err := br.p.bs.get(testBuilder); err != nil || !b.Over {
+			t.Fatalf("a build whose image is %s is recorded %+v %v, want over", state, b, err)
+		}
+
+		br.images.gone = true
+		br.images.mu.Lock()
+		for _, v := range br.images.versions {
+			v.state = awsmicrovm.VersionDeleted
+		}
+		br.images.mu.Unlock()
+
+		if inst, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || !inst.Ended {
+			t.Errorf("a build over whose image is gone: %+v %v %v, want ended", inst, found, err)
+		}
+
+		if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+			t.Errorf("a build over whose image is gone, destroyed: %v %v, want stopped", td, err)
+		}
+	}
+
+	// A NOTFOUND BEFORE THE BUILD WAS OVER is could-not-tell, never gone.
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	br.images.mu.Lock()
+	clear(br.images.versions)
+	br.images.mu.Unlock()
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err == nil || td != provider.TeardownRequested {
+		t.Errorf("a build whose image is not found before it was over: %v %v, want requested", td, err)
+	}
+}
+
+// A DELETE THAT HAS NOT LANDED IS ASKED AGAIN: a failed build is forgotten only once its image reads
+// DELETED or, being over, not found.
+func TestAFailedBuildIsForgottenOnlyOnceItsImageIsDeleted(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.fails = true
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	br.images.keepAfterDelete = awsmicrovm.VersionDeleteFailed
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err == nil || td != provider.TeardownRequested {
+		t.Fatalf("a failed build whose delete failed: %v %v, want requested", td, err)
+	}
+
+	br.images.keepAfterDelete = ""
+	br.order = nil
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("a failed build's delete asked again: %v %v, want stopped", td, err)
+	}
+
+	if got := strings.Join(br.order, " "); got != "delete-image" {
+		t.Errorf("its end asked %q, want its delete again", got)
 	}
 }

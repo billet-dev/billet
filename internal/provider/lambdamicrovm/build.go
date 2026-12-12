@@ -81,9 +81,10 @@ type build struct {
 	// Image and Version are what Lambda answered, empty until it did.
 	Image   string `json:"image,omitempty"`
 	Version string `json:"version,omitempty"`
-	// Failed is a version seen FAILED, recorded before its image's delete is asked: the build is
-	// over, and only its image's storage is left.
-	Failed bool `json:"failed,omitempty"`
+	// Over is a version seen FAILED or its image seen going (DELETING, DELETED, DELETE_FAILED),
+	// recorded by a path holding the name's lock before anything else is asked: the build is over,
+	// only its image's storage is left, and a NotFound after it is that image gone.
+	Over bool `json:"over,omitempty"`
 }
 
 func (b *build) check() error {
@@ -99,7 +100,7 @@ func (b *build) check() error {
 	case b.ArtifactSHA != "" && len(b.ArtifactSHA) != 64, (b.ArtifactSHA == "") != (b.ArtifactKey == ""),
 		b.Put && b.ArtifactSHA == "":
 		return errors.New("lambdamicrovm: a build record names no artifact it put")
-	case (b.Image == "") != (b.Version == ""), b.Image != "" && !b.Put, b.Failed && b.Image == "":
+	case (b.Image == "") != (b.Version == ""), b.Image != "" && !b.Put, b.Over && b.Image == "":
 		return errors.New("lambdamicrovm: a build record names half an image")
 	}
 
@@ -354,11 +355,12 @@ func imageInput(b *build) awsmicrovm.ImageInput {
 }
 
 // buildInstance answers b's build as an instance: running while it is asked and not answered (its
-// hold asks it again) and while its version builds or has built, ended once it failed or its image
-// is going; could-not-tell, a version not answered, is there and not running.
+// hold asks it again) and while its version builds or has built, ended once it is over or its
+// version reads over; could-not-tell, a version not answered or not found before the build was
+// over, is there and not running. It records nothing, since it holds no lock.
 func (p *Provider) buildInstance(ctx context.Context, b *build) (*provider.Instance, error) {
 	switch {
-	case b.Failed:
+	case b.Over:
 		return &provider.Instance{ID: b.Name, Name: b.Name, Terminal: true, Ended: true}, nil
 	case b.Image == "":
 		return &provider.Instance{ID: b.Name, Name: b.Name, Running: true}, nil
@@ -373,22 +375,40 @@ func (p *Provider) buildInstance(ctx context.Context, b *build) (*provider.Insta
 		return nil, fmt.Errorf("lambdamicrovm: read %s's image: %w", b.Name, err)
 	}
 
-	switch v.State {
-	case awsmicrovm.VersionPending, awsmicrovm.VersionInProgress, awsmicrovm.VersionSuccessful:
+	switch s := v.State; {
+	case s == awsmicrovm.VersionPending, s == awsmicrovm.VersionInProgress, s == awsmicrovm.VersionSuccessful:
 		return &provider.Instance{ID: b.Name, Name: b.Name, Running: true}, nil
-	case awsmicrovm.VersionFailed, awsmicrovm.VersionDeleting, awsmicrovm.VersionDeleted,
-		awsmicrovm.VersionDeleteFailed:
+	case isOver(s):
 		return &provider.Instance{ID: b.Name, Name: b.Name, Terminal: true, Ended: true}, nil
 	default:
 		return &provider.Instance{ID: b.Name, Name: b.Name}, nil
 	}
 }
 
+// isOver says whether a version's state ends its build: it failed, or its image is going.
+func isOver(s awsmicrovm.ImageVersionState) bool {
+	switch s {
+	case awsmicrovm.VersionFailed, awsmicrovm.VersionDeleting, awsmicrovm.VersionDeleted,
+		awsmicrovm.VersionDeleteFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// markOver records b over, before anything else is asked. Its caller holds the name's lock.
+func (p *Provider) markOver(b *build) error {
+	b.Over = true
+
+	return p.bs.put(b)
+}
+
 // destroyBuild settles name's build: one whose artifact was never put asked Lambda nothing and is
 // forgotten; one whose image's answer was lost asks it again under its token, which names that
-// image for good; one still building is never stopped (Lambda cancels no build), one that built
-// keeps its image, which is the golden, one that failed has its image deleted, and one AWS says
-// is deleted is gone. Only then is its record removed.
+// image for good; one still building is never stopped (Lambda cancels no build), and one that built
+// keeps its image, which is the golden. One over (failed, or its image going) is recorded so, then
+// its image's delete is asked, and it is forgotten only once its image reads DELETED or, being
+// over, not found; a delete that has not landed is asked again. Only then is its record removed.
 func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardown, error) {
 	if !b.Put {
 		if err := p.bs.remove(b.Name); err != nil {
@@ -404,19 +424,17 @@ func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardow
 		}
 	}
 
-	if !b.Failed {
+	if !b.Over {
 		v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
 		if err != nil {
 			return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: read %s's image: %w", b.Name, err)
 		}
 
-		switch v.State {
-		case awsmicrovm.VersionSuccessful, awsmicrovm.VersionDeleted:
+		switch {
+		case v.State == awsmicrovm.VersionSuccessful, v.State == awsmicrovm.VersionDeleted:
 			return p.forgetBuild(b)
-		case awsmicrovm.VersionFailed:
-			b.Failed = true
-
-			if err := p.bs.put(b); err != nil {
+		case isOver(v.State):
+			if err := p.markOver(b); err != nil {
 				return provider.TeardownRequested, err
 			}
 		default:
@@ -425,13 +443,23 @@ func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardow
 		}
 	}
 
-	// A FAILED BUILD IS OVER: what is left is its image's storage, deleted by its name, a NotFound
-	// once FAILED was seen being that image gone.
+	// A BUILD OVER IS NOT COMPUTE: what is left is its image's storage, deleted by its name, and a
+	// NotFound once it was over is that image gone.
 	if err := p.cfg.Lambda.DeleteImage(ctx, b.Image); err != nil && !errors.Is(err, awsmicrovm.ErrNotFound) {
-		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: delete %s's failed image: %w", b.Name, err)
+		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: delete %s's image: %w", b.Name, err)
 	}
 
-	return p.forgetBuild(b)
+	v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
+
+	switch {
+	case errors.Is(err, awsmicrovm.ErrNotFound), err == nil && v.State == awsmicrovm.VersionDeleted:
+		return p.forgetBuild(b)
+	case err != nil:
+		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: read %s's image after its delete: %w", b.Name, err)
+	default:
+		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: %s's image is %s after its delete, which is "+
+			"asked again", b.Name, v.State)
+	}
 }
 
 func (p *Provider) forgetBuild(b *build) (provider.Teardown, error) {
@@ -453,7 +481,7 @@ func (p *Provider) GoldenHold(ctx context.Context, instance string) (provider.Go
 		return provider.GoldenHold{}, err
 	}
 
-	if b.Failed {
+	if b.Over {
 		return provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild}, nil
 	}
 
@@ -462,11 +490,14 @@ func (p *Provider) GoldenHold(ctx context.Context, instance string) (provider.Go
 		return provider.GoldenHold{}, fmt.Errorf("lambdamicrovm: read %s's image: %w", instance, err)
 	}
 
-	switch v.State {
-	case awsmicrovm.VersionSuccessful:
+	switch {
+	case v.State == awsmicrovm.VersionSuccessful:
 		return provider.GoldenHold{State: provider.HoldHeld}, nil
-	case awsmicrovm.VersionFailed, awsmicrovm.VersionDeleting, awsmicrovm.VersionDeleted,
-		awsmicrovm.VersionDeleteFailed:
+	case isOver(v.State):
+		if err := p.markOver(b); err != nil {
+			return provider.GoldenHold{}, err
+		}
+
 		return provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild}, nil
 	default:
 		return provider.GoldenHold{State: provider.HoldNotYet}, nil
@@ -487,7 +518,7 @@ func (p *Provider) answeredBuild(ctx context.Context, instance string) (*build, 
 		return nil, fmt.Errorf("lambdamicrovm: %s is no golden build of this node's", instance)
 	}
 
-	if b.Image == "" && !b.Failed {
+	if b.Image == "" && !b.Over {
 		if p.cfg.Build == nil {
 			return nil, fmt.Errorf("lambdamicrovm: %s's build is not answered, and this node is configured for none",
 				instance)
@@ -524,8 +555,8 @@ func (p *Provider) Capture(ctx context.Context, instance, _ string, scope string
 		return provider.SnapshotEvidence{}, err
 	}
 
-	if b.Failed {
-		return provider.SnapshotEvidence{}, fmt.Errorf("lambdamicrovm: %s's build failed", instance)
+	if b.Over {
+		return provider.SnapshotEvidence{}, fmt.Errorf("lambdamicrovm: %s's build is over", instance)
 	}
 
 	v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
@@ -534,7 +565,12 @@ func (p *Provider) Capture(ctx context.Context, instance, _ string, scope string
 	}
 
 	if v.State != awsmicrovm.VersionSuccessful {
-		return provider.SnapshotEvidence{}, fmt.Errorf("lambdamicrovm: %s's image is %s, not built", instance, v.State)
+		if isOver(v.State) {
+			err = p.markOver(b)
+		}
+
+		return provider.SnapshotEvidence{}, errors.Join(err, fmt.Errorf("lambdamicrovm: %s's image is %s, not built",
+			instance, v.State))
 	}
 
 	builder, ok := provider.LeaseOf(instance)
