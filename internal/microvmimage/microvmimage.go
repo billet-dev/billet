@@ -11,6 +11,7 @@ package microvmimage
 import (
 	"archive/zip"
 	"bytes"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"io"
@@ -34,13 +35,16 @@ type Account struct {
 	UID, GID uint32
 }
 
-// The image's fixed parts: its base, where billet is installed, and Chrome's package, Google's
+// The image's fixed parts: its base, where billet is installed, Chrome's package, Google's
 // current stable, as GitHub's template installs it on a runner image (x86_64 alone: Google
-// publishes no Linux rpm for arm64).
+// publishes no Linux rpm for arm64), and the ports its agent's hooks and bridge listen on, which
+// the image's entrypoint names and the provider gives Lambda.
 const (
 	Base       = "public.ecr.aws/amazonlinux/amazonlinux:2023"
 	BilletPath = "/usr/libexec/billet/billet"
 	ChromeRPM  = "https://dl.google.com/linux/direct/google-chrome-stable_current_x86_64.rpm"
+	HooksPort  = 9000
+	BridgePort = 8080
 )
 
 // ErrNoChrome is a build asked without google-chrome accepted: billet builds no image carrying
@@ -60,12 +64,13 @@ func Dockerfile() string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "FROM %s\n", Base)
-	b.WriteString("# Xvfb, Chrome (the accepted google-chrome component) and what makes the image's accounts.\n")
-	fmt.Fprintf(&b, "RUN dnf install -y --setopt=install_weak_deps=False xorg-x11-server-Xvfb shadow-utils %s && dnf clean all\n",
-		ChromeRPM)
+	b.WriteString("# Xvfb, Chrome (the accepted google-chrome component) and what makes the image's accounts; the\n")
+	b.WriteString("# repository and the daily job Chrome's package adds are removed, since the image updates nothing.\n")
+	fmt.Fprintf(&b, "RUN dnf install -y --setopt=install_weak_deps=False xorg-x11-server-Xvfb shadow-utils %s && dnf clean all"+
+		" && rm -f /etc/yum.repos.d/google-chrome.repo /etc/cron.daily/google-chrome\n", ChromeRPM)
 
 	for _, a := range Accounts {
-		fmt.Fprintf(&b, "RUN groupadd --system --gid %d %s && useradd --system --uid %d --gid %d --no-create-home "+
+		fmt.Fprintf(&b, "RUN groupadd --system --gid %d %s && useradd --system --no-log-init --uid %d --gid %d --no-create-home "+
 			"--home-dir /nonexistent --shell /sbin/nologin %s\n", a.GID, a.Name, a.UID, a.GID, a.Name)
 	}
 
@@ -74,7 +79,8 @@ func Dockerfile() string {
 	b.WriteString("# THE IMAGE'S OWN PATHS ROOT'S, or it is not built: Chrome's taken, Chrome, Xvfb and the fonts\n")
 	b.WriteString("# root's alone, as a session's start will prove them again.\n")
 	fmt.Fprintf(&b, "RUN [\"%s\", \"guest\", \"microvm\", \"check\"]\n", BilletPath)
-	fmt.Fprintf(&b, "ENTRYPOINT [\"%s\", \"guest\", \"microvm\", \"agent\"]\n", BilletPath)
+	fmt.Fprintf(&b, "ENTRYPOINT [\"%s\", \"guest\", \"microvm\", \"agent\", \"--hooks\", \":%d\", \"--bridge\", \":%d\"]\n",
+		BilletPath, HooksPort, BridgePort)
 
 	return b.String()
 }
@@ -86,8 +92,8 @@ func Context(o Options) ([]byte, error) {
 		return nil, ErrNoChrome
 	}
 
-	if len(o.Billet) == 0 {
-		return nil, errors.New("microvmimage: no billet binary")
+	if err := linuxAMD64(o.Billet); err != nil {
+		return nil, err
 	}
 
 	var buf bytes.Buffer
@@ -121,4 +127,24 @@ func Context(o Options) ([]byte, error) {
 	}
 
 	return buf.Bytes(), nil
+}
+
+// linuxAMD64 refuses billet bytes that are not an x86-64 Linux executable: an image runs on
+// Lambda's x86_64 MicroVMs, and a control plane on another machine holds a binary of its own.
+func linuxAMD64(billet []byte) error {
+	if len(billet) == 0 {
+		return errors.New("microvmimage: no billet binary")
+	}
+
+	f, err := elf.NewFile(bytes.NewReader(billet))
+	if err != nil {
+		return fmt.Errorf("microvmimage: the billet binary is not an ELF executable: %w", err)
+	}
+
+	if f.Machine != elf.EM_X86_64 || f.Class != elf.ELFCLASS64 || f.Type != elf.ET_EXEC ||
+		(f.OSABI != elf.ELFOSABI_NONE && f.OSABI != elf.ELFOSABI_LINUX) {
+		return fmt.Errorf("microvmimage: the billet binary is %v %v %v, not a linux/amd64 executable", f.Class, f.Machine, f.Type)
+	}
+
+	return nil
 }

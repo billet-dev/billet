@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -104,7 +105,7 @@ func harden(chrome string, owner uint32, marker string) error {
 		return err
 	}
 
-	w := &unsharing{owner: owner, mount: top, left: maxHardened}
+	w := &unsharing{owner: owner, mount: top, left: maxHardened, dir: dir}
 	err = w.unshare(fd, ".")
 	_ = unix.Close(fd)
 
@@ -194,6 +195,8 @@ type unsharing struct {
 	owner uint32
 	mount regularfile.Mount
 	left  int
+	// dir is Chrome's own directory, which an absolute link may not lead into.
+	dir string
 }
 
 // mountOf is the mount fd was reached through, as the kernel says it: its device, and its
@@ -262,10 +265,11 @@ func (w *unsharing) unshare(fd int, rel string) error {
 // entry takes write from one name in the directory fd, at rel, by a descriptor of its own,
 // and below it when it is a directory.
 //
-// A LINK IS ROOT'S AND LEADS INSIDE CHROME'S DIRECTORY, or the walk refuses it: Chrome loads
-// what its directory holds through any link there, and one leading out of it would leave
-// what it leads to as writable as it was. Its own mode is no one's to use, and what it
-// leads to inside is taken as its own name. NOR DOES THE WALK LEAVE THE DIRECTORY'S
+// A LINK IS ROOT'S, AND LEADS INSIDE CHROME'S DIRECTORY OR TO A PLAIN FILE ROOT'S ALONE, or the
+// walk refuses it: Chrome loads what its directory holds through any link there, so one leading
+// out of it is admitted only to a regular file no other account may change on a path none may,
+// never set-ID or carrying a file capability (link). Its own mode is no one's to use, and what
+// it leads to inside is taken as its own name. NOR DOES THE WALK LEAVE THE DIRECTORY'S
 // FILESYSTEM: a mount below it is not Chrome's to take.
 func (w *unsharing) entry(fd int, rel, name string) error {
 	var st unix.Stat_t
@@ -334,11 +338,12 @@ func (w *unsharing) onMount(fd int) error {
 const maxLink = 4096
 
 // link admits a link at rel/name in the directory fd only when root owns it and its target,
-// read once, is relative and stays inside Chrome's directory, or is absolute and leads to a
-// regular file root's alone on a path no other account may change (rootsAlone): the walk takes
-// only Chrome's directory, so a link out of it is admitted only on that proof of what it reaches.
-// Google's rpm makes such links to the system's NSS libraries (libnss3.so.1d and its kin, to
-// /lib64; read on Amazon Linux 2023, 2026-12-12), which its deb does not.
+// read once, is relative and stays inside Chrome's directory, or is absolute, outside Chrome's
+// directory, and leads to a plain file root's alone (plainRoots): the walk takes only Chrome's
+// directory, so a link out of it is admitted only on that proof of what it reaches. Google's rpm
+// makes such links to the system's NSS libraries (libnss3.so.1d and its kin, to /lib64; read on
+// Amazon Linux 2023, 2026-12-12), which its deb does not. An absolute link into Chrome's own
+// directory is refused: whether its target were taken yet would depend on the walk's order.
 func (w *unsharing) link(fd int, rel, name string, st unix.Stat_t) error {
 	if st.Uid != 0 && st.Uid != w.owner {
 		return errNotRoots
@@ -362,9 +367,13 @@ func (w *unsharing) link(fd int, rel, name string, st unix.Stat_t) error {
 	target := string(buf[:n])
 
 	if filepath.IsAbs(target) {
-		_, info, ok, err := rootsAlone(target, w.owner)
-		if err != nil || !ok || !info.Mode().IsRegular() {
-			return errors.New("guestbrowser: a link in Chrome's directory leads out of it, to nothing root's alone")
+		if target == w.dir || strings.HasPrefix(target, w.dir+"/") {
+			return fmt.Errorf("guestbrowser: the link %s in Chrome's directory names its own directory absolutely", filepath.Join(rel, name))
+		}
+
+		if err := plainRoots(target, w.owner); err != nil {
+			return fmt.Errorf("guestbrowser: the link %s in Chrome's directory leads out of it, to nothing root's alone: %w",
+				filepath.Join(rel, name), err)
 		}
 
 		return nil
@@ -451,4 +460,34 @@ func pathTaken(marker string, owner uint32, chrome string) (bool, error) {
 	}
 
 	return bytes.Equal(body, proofOf(chrome)), nil
+}
+
+// plainRoots answers nil only for a path, absolute and clean, that leads to a regular file root
+// (or owner, in tests) owns, on a path no other account may change (rootsAlone), that is neither
+// set-ID nor carries a file capability: a file a link out of Chrome's directory may lead to.
+func plainRoots(path string, owner uint32) error {
+	resolved, info, ok, err := rootsAlone(path, owner)
+
+	switch {
+	case err != nil:
+		return err
+	case !ok:
+		return fmt.Errorf("%s is not there", path)
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file", path)
+	case info.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0:
+		return fmt.Errorf("%s is set-ID", path)
+	}
+
+	if _, err := unix.Getxattr(resolved, "security.capability", nil); !errors.Is(err, unix.ENODATA) {
+		if err == nil {
+			return fmt.Errorf("%s carries file capabilities", path)
+		}
+
+		if !errors.Is(err, unix.ENOTSUP) {
+			return err
+		}
+	}
+
+	return nil
 }
