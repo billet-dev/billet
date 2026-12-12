@@ -161,12 +161,10 @@ func (r *Rebuilds) Pass(ctx context.Context) error {
 	settings := r.cfg.GoldenSettings()
 
 	// REQUESTS FOR A FIRST GOLDEN ARE SETTLED, AND PRE-APPROVED ONES APPROVED, whatever
-	// rebuilds are: a pre-approval is the operator's standing consent of its own.
-	errs = append(errs, r.requests(ctx, settings))
-
-	// A GOLDEN NO HOST CAN RESTORE ANY MORE IS REBUILT, whatever rebuilds are (#1928): it is what an
-	// operator already built, and no workspace of it is placed until it is.
-	errs = append(errs, r.unrestorable(ctx, settings))
+	// rebuilds are: a pre-approval is the operator's standing consent of its own. AND A GOLDEN NO HOST
+	// CAN RESTORE ANY MORE IS REBUILT, whatever rebuilds are (#1928): it is what an operator already
+	// built, and no workspace of it is placed until it is.
+	errs = append(errs, r.requests(ctx, settings), r.unrestorable(ctx, settings))
 
 	if !settings.Rebuild {
 		return errors.Join(errs...)
@@ -425,12 +423,30 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 		return nil
 	}
 
+	// A REBUILD OF ITS GOLDEN NO HOST COULD RESTORE BUILDS (#1928): it is waited for, since two builds
+	// of one scope would race to be its newest, and once published it is the newest this compares.
+	unsettled, err := r.alloc.UnsettledGoldens(ctx)
+	if err != nil {
+		return err
+	}
+
+	for i := range unsettled {
+		u := &unsettled[i]
+		if _, ok := workspace.UnrestorableRebuildOf(u.RequestedBy); ok && stillBuilding(u) &&
+			u.Kind == workspace.GoldenRepository && strings.EqualFold(u.Scope, g.Scope) {
+			return nil
+		}
+	}
+
 	// THE CAP READ BEFORE GITHUB IS ASKED, so a rebuild that could not start costs nothing; the
-	// transaction that starts one counts it again.
+	// transaction that starts one counts it again, its own rows alone. The rebuilds of goldens no host
+	// could restore still building are counted here beside them.
 	building, err := r.alloc.GoldenRebuildsBuilding(ctx)
 	if err != nil {
 		return err
 	}
+
+	building += unrestorableBuilding(unsettled)
 
 	if building >= settings.MaxConcurrentBuilds {
 		if said, ok := r.capSaid[row.RepositoryID]; !ok || !now.Before(said.Add(settings.Poll)) {

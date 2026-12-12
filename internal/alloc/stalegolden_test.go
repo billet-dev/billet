@@ -9,18 +9,21 @@ import (
 )
 
 // registerFingerprinted registers name on wsStore at wire with vcpu, running workspaces and browser
-// sessions, its fingerprint for image recorded as fingerprint, or none when fingerprint is "".
-func registerFingerprinted(t *testing.T, a *Allocator, name, image, fingerprint string, wire, vcpu int) {
+// sessions, its fingerprint for image recorded as fingerprint, or none when fingerprint is "", and
+// answers the registration's epoch; its process's incarnation is "p-" and its name.
+func registerFingerprinted(t *testing.T, a *Allocator, name, image, fingerprint string, wire, vcpu int) int64 {
 	t.Helper()
 
-	registerFingerprintedOn(t, a, name, wsStore, image, fingerprint, wire, vcpu)
+	return registerFingerprintedOn(t, a, name, wsStore, image, fingerprint, wire, vcpu)
 }
 
 // registerFingerprintedOn is registerFingerprinted on store.
-func registerFingerprintedOn(t *testing.T, a *Allocator, name, store, image, fingerprint string, wire, vcpu int) {
+func registerFingerprintedOn(t *testing.T, a *Allocator, name, store, image, fingerprint string, wire, vcpu int,
+) int64 {
 	t.Helper()
 
 	reg := testRegistration(name, config.ProviderFirecracker)
+	reg.Incarnation = "p-" + name
 	reg.VCPU, reg.Memory = vcpu, 16*config.GiB
 	reg.WireMax, reg.WireVersion = wire, wire
 	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, store, true
@@ -31,12 +34,14 @@ func registerFingerprintedOn(t *testing.T, a *Allocator, name, store, image, fin
 	}
 
 	if fingerprint == "" {
-		return
+		return next
 	}
 
 	if err := a.RecordNodeFingerprint(t.Context(), name, next, image, fingerprint); err != nil {
 		t.Fatalf("RecordNodeFingerprint: %v", err)
 	}
+
+	return next
 }
 
 // A GOLDEN IS STALE ONLY WHERE A REBUILD IS WHAT PLACES IT (#1678): no host has its fingerprint and a
@@ -200,10 +205,11 @@ func TestABrowserGoldenIsStaleOnlyWhereARebuildPlacesIt(t *testing.T) {
 	}
 }
 
-// NO HOST RESTORES A GOLDEN ONLY ON PROOF (#1928): every live host of its store that runs workspaces
-// and holds it, a cordoned one among them, said a fingerprint for it under its current registration,
-// each another, and there is one. A host not asked yet, one of its own fingerprint even cordoned, and a
-// store no host holding it serves each keep it; an unshared golden is judged on the hosts holding a copy.
+// NO HOST RESTORES A GOLDEN ONLY ON PROOF (#1928): every host not decommissioned of its store that runs
+// workspaces and holds it, in contact or not, draining or cordoned, said a fingerprint for it under its
+// current registration, each another, and there is one. A host not asked yet, one of its own fingerprint
+// that takes no work now, and a store no host holding it serves each keep it; an unshared golden is
+// judged on the hosts holding a copy alone.
 func TestNoHostRestoresAGoldenOnlyOnProof(t *testing.T) {
 	t.Parallel()
 
@@ -236,6 +242,32 @@ func TestNoHostRestoresAGoldenOnlyOnProof(t *testing.T) {
 				t.Fatalf("CordonNode: %v", err)
 			}
 		}, false},
+		{"another, cordoned", true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+
+			if err := a.CordonNode(t.Context(), wsHost, "test"); err != nil {
+				t.Fatalf("CordonNode: %v", err)
+			}
+		}, true},
+		{"another beside its own, draining", true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+			epoch := registerFingerprinted(t, a, "ws-other", wsImage, wsFingerprint, WorkspaceWireVersion, 8)
+
+			if err := a.NodeDraining(t.Context(), "ws-other", epoch, "p-ws-other"); err != nil {
+				t.Fatalf("NodeDraining: %v", err)
+			}
+		}, false},
+		{"another beside its own, out of contact", true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+			epoch := registerFingerprinted(t, a, "ws-other", wsImage, wsFingerprint, WorkspaceWireVersion, 8)
+
+			if err := a.NodeGone(t.Context(), "ws-other", epoch); err != nil {
+				t.Fatalf("NodeGone: %v", err)
+			}
+		}, false},
 		{"another, its own only on another store", true, func(t *testing.T, a *Allocator) {
 			t.Helper()
 			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
@@ -250,6 +282,11 @@ func TestNoHostRestoresAGoldenOnlyOnProof(t *testing.T) {
 		{"unshared, another on its holder", false, func(t *testing.T, a *Allocator) {
 			t.Helper()
 			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+		}, true},
+		{"unshared, another on its holder, its own on a host without its copy", false, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+			registerFingerprinted(t, a, "ws-other", wsImage, wsFingerprint, WorkspaceWireVersion, 8)
 		}, true},
 		{"unshared, another only on a host without its copy", false, func(t *testing.T, a *Allocator) {
 			t.Helper()

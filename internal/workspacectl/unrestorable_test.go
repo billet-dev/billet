@@ -21,7 +21,7 @@ func (h *rebuildHarness) hostSays(t *testing.T, g workspace.Golden, fingerprint 
 }
 
 // rebuildsOf is every rebuild the control plane asked of golden because no host could restore it,
-// newest first.
+// newest first, failed ones among them.
 func (h *rebuildHarness) rebuildsOf(t *testing.T, golden string) []workspace.Golden {
 	t.Helper()
 
@@ -32,18 +32,65 @@ func (h *rebuildHarness) rebuildsOf(t *testing.T, golden string) []workspace.Gol
 
 	var out []workspace.Golden
 
-	for _, g := range all {
-		if of, ok := workspace.UnrestorableRebuildOf(g.RequestedBy); ok && of == golden {
-			out = append(out, g)
+	for i := range all {
+		if of, ok := workspace.UnrestorableRebuildOf(all[i].RequestedBy); ok && of == golden {
+			out = append(out, all[i])
 		}
 	}
 
 	return out
 }
 
+// buildingOf is every golden of scope building now, whoever asked for it.
+func (h *rebuildHarness) buildingOf(t *testing.T, scope string) []workspace.Golden {
+	t.Helper()
+
+	all, err := h.a.Goldens(t.Context(), true, alloc.MaxRebuildsRead)
+	if err != nil {
+		t.Fatalf("Goldens: %v", err)
+	}
+
+	var out []workspace.Golden
+
+	for i := range all {
+		if all[i].Scope == scope && all[i].State == workspace.GoldenBuilding {
+			out = append(out, all[i])
+		}
+	}
+
+	return out
+}
+
+// lastRef is the ref the repository's declaration was last read at; "" is its default branch.
+func (h *rebuildHarness) lastRef(t *testing.T) string {
+	t.Helper()
+
+	h.access.mu.Lock()
+	defer h.access.mu.Unlock()
+
+	if len(h.access.refs) == 0 {
+		t.Fatal("the declaration was never read")
+	}
+
+	return h.access.refs[len(h.access.refs)-1]
+}
+
+// askedAt is when g was asked, by the ledger's clock.
+func askedAt(t *testing.T, g workspace.Golden) time.Time {
+	t.Helper()
+
+	at, err := time.Parse(time.RFC3339Nano, g.CreatedAt)
+	if err != nil {
+		t.Fatalf("golden %s was asked at %q: %v", g.ID, g.CreatedAt, err)
+	}
+
+	return at
+}
+
 // A REPOSITORY'S GOLDEN NO HOST CAN RESTORE IS REBUILT BY ITSELF (#1928), with rebuilds off: only once
 // its host said another fingerprint, at its default branch's head, with its image and shape, once
-// while it builds, and the golden it replaced retired only once the rebuild is published.
+// while it builds, and the golden it replaced retired only once the rebuild is published. A rebuild its
+// host calls another's too is not rebuilt in turn until six hours after its scope's last was asked.
 func TestAGoldenNoHostRestoresIsRebuiltAndRetiredOnceItsRebuildPublishes(t *testing.T) {
 	t.Parallel()
 
@@ -72,6 +119,10 @@ func TestAGoldenNoHostRestoresIsRebuiltAndRetiredOnceItsRebuildPublishes(t *test
 		t.Fatalf("the rebuild was asked as %+v", r)
 	}
 
+	if ref := h.lastRef(t); ref != "" {
+		t.Fatalf("the rebuild read its declaration at %q, want its default branch", ref)
+	}
+
 	// ONCE WHILE IT BUILDS, and the golden it replaces stays published meanwhile.
 	h.advance(time.Minute)
 	h.pass(t)
@@ -84,9 +135,9 @@ func TestAGoldenNoHostRestoresIsRebuiltAndRetiredOnceItsRebuildPublishes(t *test
 		t.Fatalf("the golden is %s while its rebuild builds, want published", st)
 	}
 
-	// PUBLISHED, ON THE HOST'S BUILD: the golden it replaced is retired, and nothing more is asked.
+	// PUBLISHED: the golden it replaced is retired. ITS HOST CALLS IT ANOTHER'S TOO, and its scope's
+	// rebuild was asked within six hours, so it is not rebuilt in turn.
 	h.carried(t, r.ID, true)
-	h.hostSays(t, h.golden, netFingerprint)
 	h.pass(t)
 
 	if st := goldenState(t, h, h.golden.ID); st != workspace.GoldenRetired {
@@ -97,13 +148,24 @@ func TestAGoldenNoHostRestoresIsRebuiltAndRetiredOnceItsRebuildPublishes(t *test
 		t.Fatalf("the rebuild is %s, want published", st)
 	}
 
+	h.advance(askedAt(t, r).Add(6*time.Hour - time.Second).Sub(h.clock()))
+	h.pass(t)
+
 	if n := len(h.rebuildsOf(t, r.ID)); n != 0 {
-		t.Fatalf("the published rebuild was itself asked %d rebuilds", n)
+		t.Fatalf("a rebuild its host calls another's was rebuilt %d times within six hours of its scope's last", n)
+	}
+
+	h.advance(time.Second)
+	h.pass(t)
+
+	if n := len(h.rebuildsOf(t, r.ID)); n != 1 {
+		t.Fatalf("six hours on, the rebuild no host restores was asked %d rebuilds, want one", n)
 	}
 }
 
 // A REBUILD THAT FAILED LEAVES THE GOLDEN PUBLISHED, SAID WITH WHAT IT SAID, and is asked again only
-// once its bound has passed since it was asked, counted from the ledger.
+// once its bound has passed since it was asked, counted from the ledger: a loop started again holds it
+// too.
 func TestAFailedRebuildLeavesTheGoldenSaidAndWaitsItsBound(t *testing.T) {
 	t.Parallel()
 
@@ -119,7 +181,16 @@ func TestAFailedRebuildLeavesTheGoldenSaidAndWaitsItsBound(t *testing.T) {
 
 	h.carried(t, first[0].ID, false)
 	h.advance(time.Hour)
-	h.pass(t)
+
+	// A LOOP STARTED AGAIN, which remembers nothing of its own.
+	restarted, err := NewRebuilds(h.a, h.cfg, h.changes, nil, WithRebuildClock(h.clock))
+	if err != nil {
+		t.Fatalf("NewRebuilds: %v", err)
+	}
+
+	if err := restarted.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
 
 	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 1 {
 		t.Fatalf("a rebuild that failed an hour ago was asked again: %d rebuilds", n)
@@ -129,28 +200,40 @@ func TestAFailedRebuildLeavesTheGoldenSaidAndWaitsItsBound(t *testing.T) {
 		t.Fatalf("a golden whose rebuild failed is %s, want published", st)
 	}
 
-	unplaceable, err := h.a.UnplaceableGoldens(t.Context())
-	if err != nil {
-		t.Fatalf("UnplaceableGoldens: %v", err)
+	said := func(want string, state workspace.GoldenState, detail string) {
+		t.Helper()
+
+		unplaceable, err := h.a.UnplaceableGoldens(t.Context())
+		if err != nil {
+			t.Fatalf("UnplaceableGoldens: %v", err)
+		}
+
+		i := slices.IndexFunc(unplaceable, func(u alloc.GoldenUnplaceable) bool { return u.Golden.ID == h.golden.ID })
+		if i < 0 {
+			t.Fatalf("status names %+v, not the golden", unplaceable)
+		}
+
+		if r := unplaceable[i].Rebuild; r == nil || r.ID != want || r.State != state || r.Detail != detail {
+			t.Fatalf("status says its rebuild is %+v, want %s %s saying %q", r, want, state, detail)
+		}
 	}
 
-	i := slices.IndexFunc(unplaceable, func(u alloc.GoldenUnplaceable) bool { return u.Golden.ID == h.golden.ID })
-	if i < 0 || unplaceable[i].Rebuild == nil || unplaceable[i].Rebuild.ID != first[0].ID ||
-		unplaceable[i].Rebuild.State != workspace.GoldenFailed || unplaceable[i].Rebuild.Detail == "" {
-		t.Fatalf("status reads %+v (its rebuild %+v), want the golden with its failed rebuild and what it said",
-			unplaceable, unplaceable[i].Rebuild)
-	}
+	said(first[0].ID, workspace.GoldenFailed, "its guest refused at its hold: build")
 
-	h.advance(unrestorableEvery)
+	h.advance(askedAt(t, first[0]).Add(6 * time.Hour).Sub(h.clock()))
 	h.pass(t)
 
-	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 2 {
-		t.Fatalf("past its bound, the golden was asked %d rebuilds, want a second", n)
+	again := h.rebuildsOf(t, h.golden.ID)
+	if len(again) != 2 {
+		t.Fatalf("six hours on, the golden was asked %d rebuilds, want a second", len(again))
 	}
+
+	// THE NEWEST IS SAID.
+	said(again[0].ID, workspace.GoldenBuilding, "")
 }
 
 // THE BASE GOLDEN IS REBUILT THE SAME WAY, at its image, and the deployment's cap holds a second
-// rebuild until the first has settled.
+// rebuild while the first builds, across passes, until it has settled.
 func TestTheBaseGoldenIsRebuiltWithinTheCap(t *testing.T) {
 	t.Parallel()
 
@@ -175,34 +258,142 @@ func TestTheBaseGoldenIsRebuiltWithinTheCap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// BOTH ON ONE IMAGE, so the host's word loses both; one rebuild at a time.
+	// BOTH ON ONE IMAGE, so the host's word loses both; the repository's is judged first.
 	h.declaresAt(optedIn, rebuildHead)
 	h.hostSays(t, base, "sha256:another")
 	h.pass(t)
 
-	repository, ofBase := h.rebuildsOf(t, h.golden.ID), h.rebuildsOf(t, base.ID)
-	if len(repository)+len(ofBase) != 1 {
-		t.Fatalf("the first pass asked %d and %d rebuilds, want one within the cap", len(repository), len(ofBase))
+	repository := h.rebuildsOf(t, h.golden.ID)
+	if len(repository) != 1 || len(h.rebuildsOf(t, base.ID)) != 0 {
+		t.Fatalf("the first pass asked %d and %d rebuilds, want the repository's alone within the cap",
+			len(repository), len(h.rebuildsOf(t, base.ID)))
 	}
 
-	if len(repository) == 1 {
-		h.carried(t, repository[0].ID, false)
-	} else {
-		h.carried(t, ofBase[0].ID, false)
+	// STILL BUILDING A PASS LATER, so the base golden still waits.
+	h.advance(config.DefaultGoldenPoll)
+	h.pass(t)
+
+	if n := len(h.rebuildsOf(t, base.ID)); n != 0 {
+		t.Fatalf("a pass while a rebuild built asked %d of the base golden past the cap", n)
+	}
+
+	h.carried(t, repository[0].ID, false)
+	h.advance(config.DefaultGoldenPoll)
+	h.pass(t)
+
+	ofBase := h.rebuildsOf(t, base.ID)
+	if len(ofBase) != 1 || ofBase[0].Kind != workspace.GoldenBase || ofBase[0].Image != netImage ||
+		ofBase[0].Scope != workspace.BaseScope(netImage) || ofBase[0].VCPU != base.VCPU ||
+		ofBase[0].State != workspace.GoldenBuilding || !askedAt(t, ofBase[0]).Equal(h.clock()) {
+		t.Fatalf("once the cap was free, the base golden's rebuild is %+v", ofBase)
+	}
+}
+
+// A BUILD OF ITS SCOPE THAT BUILDS HOLDS IT: an operator's, which is not counted against the cap, and
+// which a create starts from once published. Once it failed, the golden is rebuilt.
+func TestAGoldenIsNotRebuiltWhileABuildOfItsScopeBuilds(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{})
+	h.declaresAt(optedIn, rebuildHead)
+
+	operators, err := h.req.BuildGolden(t.Context(), alloc.GoldenBuildRequest{Scope: netRepository, Image: netImage,
+		VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "operator test"}, DeclarationRead{})
+	if err != nil {
+		t.Fatalf("BuildGolden: %v", err)
+	}
+
+	h.hostSays(t, h.golden, "sha256:another")
+	reads := h.access.read.Load()
+	h.pass(t)
+
+	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 0 {
+		t.Fatalf("a golden whose scope builds was asked %d rebuilds", n)
+	}
+
+	if n := h.access.read.Load(); n != reads {
+		t.Fatalf("GitHub was read %d times for a rebuild held by its scope's build", n-reads)
+	}
+
+	h.carried(t, operators.ID, false)
+	h.pass(t)
+
+	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 1 {
+		t.Fatalf("once its scope's build failed, the golden was asked %d rebuilds, want one", n)
+	}
+}
+
+// A REBUILD A GOLDEN OF ITS SCOPE ASKED AFTER IT WAS PUBLISHED BESIDE IS RETIRED WITH THE GOLDEN IT
+// REPLACED, whichever published first: the later choice stays the newest.
+func TestARebuildAnOperatorsLaterBuildSupersedesIsRetired(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{})
+	h.declaresAt(optedIn, rebuildHead)
+	h.hostSays(t, h.golden, "sha256:another")
+	h.pass(t)
+
+	rebuild := h.rebuildsOf(t, h.golden.ID)
+	if len(rebuild) != 1 {
+		t.Fatalf("a golden no host restores was asked %d rebuilds, want one", len(rebuild))
+	}
+
+	h.advance(time.Minute)
+
+	operators, err := h.req.BuildGolden(t.Context(), alloc.GoldenBuildRequest{Scope: netRepository, Image: netImage,
+		VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "operator test"}, DeclarationRead{})
+	if err != nil {
+		t.Fatalf("BuildGolden: %v", err)
+	}
+
+	h.carried(t, operators.ID, true)
+	h.advance(time.Minute)
+	h.carried(t, rebuild[0].ID, true)
+	h.hostSays(t, h.golden, netFingerprint)
+	h.pass(t)
+
+	for id, want := range map[string]workspace.GoldenState{
+		h.golden.ID: workspace.GoldenRetired, rebuild[0].ID: workspace.GoldenRetired, operators.ID: workspace.GoldenPublished,
+	} {
+		if st := goldenState(t, h, id); st != want {
+			t.Errorf("golden %s is %s, want %s", id, st, want)
+		}
+	}
+}
+
+// A REPOSITORY THE REBUILD LOOP OWES A REBUILD IS ONE BUILD OF ITS SCOPE, never two: the rebuild of
+// its golden no host could restore, asked first, is waited for.
+func TestAnOwedRebuildAndAnUnrestorableGoldenBuildOnce(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.changes.answers(rebuildHead, false, "package-lock.json")
+	h.declaresAt(optedIn, rebuildHead)
+	h.hostSays(t, h.golden, "sha256:another")
+	h.pass(t)
+
+	if n := len(h.buildingOf(t, netRepository)); n != 1 {
+		t.Fatalf("a pass asked %d builds of one scope, want one", n)
+	}
+
+	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 1 {
+		t.Fatalf("the golden no host restores was asked %d rebuilds, want the one", n)
+	}
+
+	if row := h.row(t); row.BuildingGolden != "" || row.QueuedCommit != rebuildHead {
+		t.Fatalf("the owed rebuild is %+v, want owed and not building", row)
 	}
 
 	h.advance(config.DefaultGoldenPoll)
 	h.pass(t)
 
-	ofBase = h.rebuildsOf(t, base.ID)
-	if len(ofBase) != 1 || ofBase[0].Kind != workspace.GoldenBase || ofBase[0].Image != netImage ||
-		ofBase[0].Scope != workspace.BaseScope(netImage) || ofBase[0].VCPU != base.VCPU {
-		t.Fatalf("once the cap was free, the base golden's rebuild is %+v", ofBase)
+	if n := len(h.buildingOf(t, netRepository)); n != 1 {
+		t.Fatalf("a pass later %d builds of one scope build, want one", n)
 	}
 }
 
 // A REBUILD ITS ADMISSION REFUSES BUILDS NOTHING, leaves the golden published, and is not asked again
-// before its bound.
+// before its bound, even once it would be admitted.
 func TestARefusedRebuildBuildsNothingAndWaitsItsBound(t *testing.T) {
 	t.Parallel()
 
@@ -220,8 +411,23 @@ func TestARefusedRebuildBuildsNothingAndWaitsItsBound(t *testing.T) {
 		t.Fatalf("a golden whose rebuild was refused is %s, want published", st)
 	}
 
-	if until := h.r.unrestorableWaits[h.golden.ID]; !until.Equal(h.clock().Add(unrestorableEvery)) {
-		t.Fatalf("a refused rebuild is asked again at %v, want its bound past %v", until, h.clock())
+	if until := h.r.unrestorableWaits[h.golden.ID]; !until.Equal(h.clock().Add(6 * time.Hour)) {
+		t.Fatalf("a refused rebuild is asked again at %v, want six hours past %v", until, h.clock())
+	}
+
+	h.cfg.GoldenImages = []string{netImage, netAlias}
+	h.advance(time.Minute)
+	h.pass(t)
+
+	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 0 {
+		t.Fatalf("a refused rebuild was asked again within its bound: %d", n)
+	}
+
+	h.advance(6 * time.Hour)
+	h.pass(t)
+
+	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 1 {
+		t.Fatalf("past its bound, the golden was asked %d rebuilds, want one", n)
 	}
 }
 

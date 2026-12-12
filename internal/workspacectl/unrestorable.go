@@ -27,16 +27,11 @@ const unrestorableEvery = 6 * time.Hour
 //
 // A REPOSITORY'S GOLDEN IS BUILT AT ITS DEFAULT BRANCH, as an operator's build of it is, its
 // repository proved again by GitHub's ids and its declaration admitted again, refused and never
-// adjusted; one of its image alone stays its image alone. A base golden is built at its image. Each
+// adjusted; one that records no declaration is built of its image alone again, since the ledger does
+// not say whether it was built plain or its repository declared none then. A base golden is built at its image. Each
 // is built with the image, shape and network an operator named that the golden it replaces records.
 func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSettings) error {
 	published, err := r.alloc.PublishedGoldens(ctx)
-	if err != nil {
-		return err
-	}
-
-	// FAILED AND REMOVED AMONG THEM, so a rebuild that failed still holds the next to its bound.
-	all, err := r.alloc.Goldens(ctx, true, alloc.MaxRebuildsRead)
 	if err != nil {
 		return err
 	}
@@ -58,6 +53,10 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 	// ASKED IN THIS PASS, counted against the cap beside what was settling when it began.
 	asked := 0
 
+	// EVERY GOLDEN, FAILED AND REMOVED AMONG THEM, read only once one is found unrestorable, so a
+	// rebuild that failed still holds the next to its bound.
+	var all []workspace.Golden
+
 	for i := range candidates {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -69,8 +68,23 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 			continue
 		}
 
-		if settlingOf(g, unsettled) || recentRebuildOf(g, all, now) {
+		if settlingOf(g, unsettled) {
 			continue
+		}
+
+		// A REPOSITORY THE REBUILD LOOP OWES OR BUILDS A REBUILD is left to it: its rebuild, at the same
+		// default branch, answers this too, and two builds of one scope would race to be its newest.
+		if g.Kind == workspace.GoldenRepository {
+			row, _, err := r.alloc.GoldenRebuildOf(ctx, g.RepositoryID)
+			if err != nil {
+				errs = append(errs, err)
+
+				continue
+			}
+
+			if row.QueuedCommit != "" || row.BuildingGolden != "" {
+				continue
+			}
 		}
 
 		lost, err := r.alloc.GoldenUnrestorable(ctx, *g)
@@ -84,8 +98,18 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 			continue
 		}
 
+		if all == nil {
+			if all, err = r.alloc.Goldens(ctx, true, alloc.MaxRebuildsRead); err != nil {
+				return errors.Join(append(errs, err)...)
+			}
+		}
+
+		if recentRebuildIn(g, all, now) {
+			continue
+		}
+
 		// THE CAP READ BEFORE GITHUB IS ASKED: the rebuilds the rebuild loop moved to building, and
-		// these, each still settling.
+		// these, each still building.
 		count, err := r.alloc.GoldenRebuildsBuilding(ctx)
 		if err != nil {
 			errs = append(errs, err)
@@ -93,13 +117,7 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 			continue
 		}
 
-		count += asked
-
-		for j := range unsettled {
-			if _, ok := workspace.UnrestorableRebuildOf(unsettled[j].RequestedBy); ok && stillBuilding(&unsettled[j]) {
-				count++
-			}
-		}
+		count += asked + unrestorableBuilding(unsettled)
 
 		if count >= settings.MaxConcurrentBuilds {
 			r.unrestorableWaits[g.ID] = now.Add(settings.Poll)
@@ -137,9 +155,25 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 	return errors.Join(errs...)
 }
 
-// retireReplaced retires every published golden a published rebuild replaced because no host could
-// restore it (#1928): only then, so one whose rebuild failed stays published and said. It answers the
-// goldens it retired.
+// unrestorableBuilding counts the rebuilds of goldens no host could restore still building among
+// unsettled.
+func unrestorableBuilding(unsettled []workspace.Golden) int {
+	n := 0
+
+	for i := range unsettled {
+		if _, ok := workspace.UnrestorableRebuildOf(unsettled[i].RequestedBy); ok && stillBuilding(&unsettled[i]) {
+			n++
+		}
+	}
+
+	return n
+}
+
+// retireReplaced settles every published rebuild of a golden no host could restore (#1928): the golden
+// it replaced is retired only once it is published, so one whose rebuild failed stays published and
+// said; and a rebuild a golden of its scope asked after it was published beside (an operator's, say) is
+// retired with it, as the rebuild loop's superseded one is, so the later choice stays the newest. It
+// answers the goldens it retired.
 func (r *Rebuilds) retireReplaced(ctx context.Context, published []workspace.Golden) ([]error, map[string]bool) {
 	byID := make(map[string]*workspace.Golden, len(published))
 	for i := range published {
@@ -150,6 +184,21 @@ func (r *Rebuilds) retireReplaced(ctx context.Context, published []workspace.Gol
 
 	retired := map[string]bool{}
 
+	retire := func(id, why string, rebuild *workspace.Golden) {
+		if retired[id] {
+			return
+		}
+
+		if err := r.alloc.RetireGolden(ctx, id); err != nil {
+			errs = append(errs, fmt.Errorf("retire golden %s (%s): %w", id, why, err))
+
+			return
+		}
+
+		retired[id] = true
+		r.log.Info("a golden was retired: "+why, "golden", id, "rebuild", rebuild.ID, "scope", rebuild.Scope)
+	}
+
 	for i := range published {
 		rebuild := &published[i]
 
@@ -158,23 +207,39 @@ func (r *Rebuilds) retireReplaced(ctx context.Context, published []workspace.Gol
 			continue
 		}
 
-		old := byID[of]
-		if old == nil || retired[of] || old.Kind != rebuild.Kind || old.Scope != rebuild.Scope {
-			continue
+		if old := byID[of]; old != nil && old.Kind == rebuild.Kind && strings.EqualFold(old.Scope, rebuild.Scope) {
+			retire(of, "no host could restore it, and its rebuild is published", rebuild)
 		}
 
-		if err := r.alloc.RetireGolden(ctx, of); err != nil {
-			errs = append(errs, fmt.Errorf("retire golden %s, which %s replaced: %w", of, rebuild.ID, err))
-
-			continue
+		if supersededBy(rebuild, published) {
+			retire(rebuild.ID, "a golden of its scope asked after it is published", rebuild)
 		}
-
-		retired[of] = true
-		r.log.Info("a golden no host could restore was retired; its rebuild is published", "golden", of,
-			"rebuild", rebuild.ID, "scope", rebuild.Scope)
 	}
 
 	return errs, retired
+}
+
+// supersededBy says whether a golden of rebuild's kind and scope asked after it is published: the
+// later choice, which the rebuild must not displace as its scope's newest. Times that do not read
+// supersede nothing.
+func supersededBy(rebuild *workspace.Golden, published []workspace.Golden) bool {
+	asked, err := time.Parse(time.RFC3339Nano, rebuild.CreatedAt)
+	if err != nil {
+		return false
+	}
+
+	for i := range published {
+		p := &published[i]
+		if p.ID == rebuild.ID || p.Kind != rebuild.Kind || !strings.EqualFold(p.Scope, rebuild.Scope) {
+			continue
+		}
+
+		if at, err := time.Parse(time.RFC3339Nano, p.CreatedAt); err == nil && at.After(asked) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // createsStartFrom is every golden a create would start from now: each repository's newest, and the
@@ -245,17 +310,19 @@ func stillBuilding(g *workspace.Golden) bool {
 	return g.State == workspace.GoldenBuilding || g.State == workspace.GoldenPublishing
 }
 
-// recentRebuildOf says whether a rebuild of g was asked within unrestorableEvery, whatever became of
-// it: the bound read from the ledger, so a restart keeps it. A rebuild's time that does not read is
-// the ledger's fault, and holds the next.
-func recentRebuildOf(g *workspace.Golden, all []workspace.Golden, now time.Time) bool {
+// recentRebuildIn says whether a rebuild of a golden no host could restore was asked for g's scope
+// within unrestorableEvery, whatever became of it, g itself among them: the bound read from the ledger,
+// so a restart keeps it, and held by scope, so a rebuild its hosts call another's too is never rebuilt
+// at once in turn. A rebuild's time that does not read is the ledger's fault, and holds the next.
+func recentRebuildIn(g *workspace.Golden, all []workspace.Golden, now time.Time) bool {
 	for i := range all {
-		of, ok := workspace.UnrestorableRebuildOf(all[i].RequestedBy)
-		if !ok || of != g.ID {
+		a := &all[i]
+		if _, ok := workspace.UnrestorableRebuildOf(a.RequestedBy); !ok || a.Kind != g.Kind ||
+			!strings.EqualFold(a.Scope, g.Scope) {
 			continue
 		}
 
-		at, err := time.Parse(time.RFC3339Nano, all[i].CreatedAt)
+		at, err := time.Parse(time.RFC3339Nano, a.CreatedAt)
 		if err != nil || now.Before(at.Add(unrestorableEvery)) {
 			return true
 		}

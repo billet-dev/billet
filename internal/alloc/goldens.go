@@ -843,12 +843,13 @@ type GoldenUnplaceable struct {
 const MaxRebuildsRead = 1000
 
 // GoldenUnrestorable says whether no host can restore golden any more (#1928), as when every host of
-// its store booted another kernel since its capture. Judged on the live hosts, cordoned ones among
-// them, that run workspaces on its provider and its store and hold it (it is shared through its store,
-// or a copy of it is present there), and only on proof: each of them has a fingerprint for it recorded
-// under its current registration, each another than its own, and there is at least one. A host not
-// asked yet keeps it, as does a golden that records no fingerprint and a store no such host serves:
-// could-not-tell is never unrestorable.
+// its store booted another kernel since its capture. Judged on every host not decommissioned that runs
+// workspaces on its provider and its store and holds it (it is shared through its store, or a copy of
+// it is present there), whether in contact, draining or cordoned, and only on proof: each of them has a
+// fingerprint for it recorded under its current registration, each another than its own, and there is
+// at least one. A host not asked yet keeps it, as does one of its own fingerprint that takes no work now,
+// a golden that records no fingerprint, and a store no such host serves: could-not-tell is never
+// unrestorable.
 func (a *Allocator) GoldenUnrestorable(ctx context.Context, golden workspace.Golden) (bool, error) {
 	if golden.Evidence.Fingerprint == "" {
 		return false, nil
@@ -874,43 +875,23 @@ func (a *Allocator) GoldenUnrestorable(ctx context.Context, golden workspace.Gol
 			present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
 		}
 
-		placeable, err := q.ListWorkspaceNodes(ctx)
+		hosts, err := q.ListGoldenHolderHosts(ctx)
 		if err != nil {
 			return fmt.Errorf("alloc: list the hosts that run workspaces: %w", err)
 		}
 
-		cordoned, err := q.ListCordonedWorkspaceNodes(ctx)
-		if err != nil {
-			return fmt.Errorf("alloc: list the cordoned hosts that run workspaces: %w", err)
-		}
-
-		type host struct {
-			name, provider, store string
-			runs                  bool
-		}
-
-		hosts := make([]host, 0, len(placeable)+len(cordoned))
-		for i := range placeable {
-			n := &placeable[i]
-			hosts = append(hosts, host{name: n.Name, provider: n.Provider, store: n.GoldenStore, runs: n.RunsWorkspaces == 1})
-		}
-
-		for i := range cordoned {
-			n := &cordoned[i]
-			hosts = append(hosts, host{name: n.Name, provider: n.Provider, store: n.GoldenStore, runs: n.RunsWorkspaces == 1})
-		}
-
 		var holders int
 
-		for _, h := range hosts {
-			if !h.runs || config.ProviderKind(h.provider) != golden.Provider || h.store != golden.StoreID ||
-				(!golden.Shared && !present[h.name]) {
+		for i := range hosts {
+			h := &hosts[i]
+			if config.ProviderKind(h.Provider) != golden.Provider || h.GoldenStore != golden.StoreID ||
+				(!golden.Shared && !present[h.Name]) {
 				continue
 			}
 
 			holders++
 
-			if matching[h.name] || !other[h.name] {
+			if matching[h.Name] || !other[h.Name] {
 				return nil
 			}
 		}

@@ -224,12 +224,12 @@ func TestStatusSaysWhatBecameOfAnUnrestorableGoldensRebuild(t *testing.T) {
 		want    string
 	}{
 		"none asked": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRepository},
-			want: "the control plane rebuilds it once every host holding it has said so"},
+			want: "a host not asked yet keeps it, and a rebuild refused is said in the control plane's log"},
 		"building": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenBase},
 			rebuild: &workspace.Golden{ID: "bbbb", State: workspace.GoldenBuilding}, want: "its rebuild bbbb is building"},
 		"failed": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRepository},
 			rebuild: &workspace.Golden{ID: "bbbb", State: workspace.GoldenFailed, Detail: "the warm-up failed"},
-			want:    "its rebuild bbbb failed (the warm-up failed), and is asked again 6h after it was"},
+			want:    "its rebuild bbbb failed (the warm-up failed); its scope is asked another 6h after it was"},
 		"a runner's": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRunner}, want: "rebuild it"},
 	} {
 		got := strings.Join(unplaceableGoldenLines([]alloc.GoldenUnplaceable{
