@@ -1695,3 +1695,47 @@ func TestAResumeOnANodeStillLearningItsOwnAddressIsAskedAgain(t *testing.T) {
 		}
 	}
 }
+
+// A RESUME WHOSE DENY LIST COVERS ITS HOME'S STORAGE NETWORK IS NOT ATTEMPTED, SAYING WHICH (#1470):
+// the operator's to fix, its generation unclaimed, so it is answered not attempted once the home it
+// attached is let go of, asked again, and resumes once the deny list leaves that network; never
+// refused, which would send its workspace to recovery.
+func TestAResumeWhoseDenyListCoversItsHomesStorageIsNotAttempted(t *testing.T) {
+	t.Parallel()
+
+	cmd := withGenerationKey(aLaunch())
+	cmd.GenerationEvidence = &nodeapi.GenerationEvidence{}
+	cmd.Deliveries = nodeapi.WorkspaceDeliveries{aHomeDelivery()}
+	cmd.Network.Deny = []string{"10.20.0.0/16"}
+
+	records := filepath.Join(t.TempDir(), "homes")
+	homes := &recordingHomes{records: records}
+
+	host := &suspendingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{kind: config.ProviderFirecracker,
+		live: map[string]*provider.Instance{}}}}
+	a, node := newAllocatorWithHost(t)
+	r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil,
+		WithHomes(map[string]HomeAttacher{config.HomesCephFS: homes}, records),
+		WithGenerationSealers(fakeGenerationSealers))
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceResume, cmd, false)
+	if res.OK || !res.Workspace.NotAttempted || res.Workspace.NothingStarted {
+		t.Fatalf("a resume its deny list refused answered %+v (%s), want not attempted", res.Workspace, res.Error)
+	}
+
+	if got := res.Workspace.StorageDenied; got == nil || got.Deny != "10.20.0.0/16" || got.Storage != "10.20.0.0/24" {
+		t.Fatalf("the resume said the denial %+v, want the deny entry and the storage network it covers", got)
+	}
+
+	if host.resumed != 0 {
+		t.Error("the backend was asked to resume beside a deny list covering its home's storage")
+	}
+
+	if attached, detached := homes.seen(); len(attached) != 1 || !slices.Equal(detached, attached) {
+		t.Errorf("the home attached %v was let go of %v, want the one it attached let go of", attached, detached)
+	}
+
+	if _, found, err := r.readHomeRecord(cmd.Compute); err != nil || found {
+		t.Errorf("the home's record outlived the release (%v)", err)
+	}
+}

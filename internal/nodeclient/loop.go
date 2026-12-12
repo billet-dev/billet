@@ -2619,6 +2619,13 @@ func execute(
 				out.Workspace.ForkRefused = ""
 			}
 
+			// WHICH DENY ENTRY COVERS A HOME'S STORAGE, ONLY ON THE WIRE THAT CARRIES IT (#1470): a plane
+			// below it would refuse the whole answer, and reads the resume as not attempted, its reason in
+			// its error.
+			if out.Workspace != nil && negotiated < nodeapi.VersionStorageDenied {
+				out.Workspace.StorageDenied = nil
+			}
+
 			// THE HOLDERS OF A HOME ONLY ON THE WIRE THAT CARRIES THEM (#514 (d)): a plane below it
 			// would refuse the whole answer, and hears how many held the home in its error.
 			if out.Workspace != nil && negotiated < nodeapi.VersionSuspendHolders {

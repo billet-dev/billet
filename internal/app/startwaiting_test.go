@@ -302,3 +302,53 @@ func (k *countingGenerationKeys) resumes() int {
 
 	return k.resume
 }
+
+// A RESUME ITS DENY LIST REFUSED SAYS WHAT THE OPERATOR MUST CHANGE AT ONCE (#1470): which deny entry
+// covers which storage network, the operator's own configuration, on the workspace from the first
+// answer, never only after it has waited; and only from a process at the wire that says it, whose
+// prefixes read as prefixes.
+func TestAResumeItsDenyListRefusedSaysWhatToChangeAtOnce(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		wire   int
+		denied *nodeapi.StorageDenial
+		said   bool
+	}{
+		"at the wire":              {nodeapi.VersionStorageDenied, &nodeapi.StorageDenial{Deny: "10.20.0.0/16", Storage: "10.20.0.0/24"}, true},
+		"below the wire":           {nodeapi.VersionStorageDenied - 1, &nodeapi.StorageDenial{Deny: "10.20.0.0/16", Storage: "10.20.0.0/24"}, false},
+		"a deny that is no prefix": {nodeapi.VersionStorageDenied, &nodeapi.StorageDenial{Deny: "everything", Storage: "10.20.0.0/24"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := newTestClock()
+			ctl, a, wire := controllerOver(t, workspacectl.WithClock(clock.now),
+				workspacectl.WithGenerationKeys(&countingGenerationKeys{}))
+			ws := resumeRefused(t, ctl, a, wire)
+
+			wire.mu.Lock()
+			wire.storageDenied = tc.denied
+			wire.wires = map[string]int{ctlNode: tc.wire}
+			wire.mu.Unlock()
+
+			passes(t, ctl, 1)
+
+			got, err := a.Workspace(t.Context(), ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			waiting, _ := got.WaitingStart()
+			named := strings.Contains(waiting, "deny's 10.20.0.0/16 covers 10.20.0.0/24")
+
+			if named != tc.said {
+				t.Fatalf("after one answer the workspace says it waits %q; want the denial said %t", waiting, tc.said)
+			}
+
+			if !tc.said && waiting != "" {
+				t.Fatalf("a denial it may not say was said at once as %q", waiting)
+			}
+		})
+	}
+}

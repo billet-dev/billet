@@ -1416,6 +1416,16 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 	if err != nil {
 		out.NothingStarted = nothing
 
+		// A DENY LIST THAT COVERS ITS HOME'S STORAGE NETWORK (#1470) is the operator's to fix, and its
+		// generation is unclaimed: answered not attempted once the home this resume attached is let
+		// go of, so it is asked again, and resumes once the deny list leaves that network, never sent
+		// to recovery; saying which entry and which network, the operator's own configuration.
+		if denied, ok := errors.AsType[*egress.DenyCoversStorage](err); ok && nothing {
+			out.StorageDenied = &nodeapi.StorageDenial{Deny: denied.Deny.String(), Storage: denied.Storage.String()}
+
+			return r.homeNotAttached(ctx, cmd.Compute, err, out)
+		}
+
 		return err
 	}
 

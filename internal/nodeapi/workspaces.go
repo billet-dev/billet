@@ -1254,6 +1254,10 @@ type WorkspaceResult struct {
 	// The start may be asked again later, and a resume answered so keeps its
 	// generation.
 	NotAttempted bool `json:"not_attempted,omitempty"`
+	// StorageDenied says a resume answered not attempted was refused because the operator's deny list
+	// covers the storage network its owner's home is reached on, and which, from VersionStorageDenied
+	// (#1470): the operator's own configuration, which the plane says on the workspace.
+	StorageDenied *StorageDenial `json:"storage_denied,omitempty"`
 	// Aborted says a failed suspend was undone and the original VMM runs on.
 	Aborted bool `json:"aborted,omitempty"`
 	// AbortedFor, from VersionSuspendAgentBusy, is why an aborted suspend's guest refused it,
@@ -1386,6 +1390,13 @@ const (
 // HomeUnsettledReasons are the reasons a home is unsettled, provider's closed set.
 var HomeUnsettledReasons = map[string]bool{
 	"agent": true, "sync": true, "no_agent": true, HomeUnanswered: true, HomeTooOld: true,
+}
+
+// StorageDenial is the deny list's entry, and the storage network it covers, that refused a
+// resume (#1470), each a prefix.
+type StorageDenial struct {
+	Deny    string `json:"deny"`
+	Storage string `json:"storage"`
 }
 
 // ForkRefusal is why a host refused a view of a workspace's checkout or a fork's copy of

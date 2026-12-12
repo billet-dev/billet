@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -129,10 +130,34 @@ func (c *Computes) startAnswered(id string) {
 	delete(c.notAttempted, id)
 }
 
+// storageDeniedWords is what a resume refused for a deny list covering its home's storage network
+// says on its workspace (#1470), from a process at the wire that says it, empty for any other: the
+// operator's own configuration, each held to a prefix's grammar before it is said.
+func storageDeniedWords(res *nodeapi.WorkspaceResult, wire int) string {
+	if res == nil || res.StorageDenied == nil || wire < nodeapi.VersionStorageDenied {
+		return ""
+	}
+
+	deny, err := netip.ParsePrefix(res.StorageDenied.Deny)
+	if err != nil {
+		return ""
+	}
+
+	storage, err := netip.ParsePrefix(res.StorageDenied.Storage)
+	if err != nil {
+		return ""
+	}
+
+	return fmt.Sprintf("server.workspaces.network.egress.deny's %s covers %s, the storage network its owner's home "+
+		"is reached on; it resumes once the deny list leaves that network, and is asked again until then",
+		deny, storage)
+}
+
 // startNotAttempted counts one more start of cmp its host answered not attempted for why, holds
 // the next ask back, and once the run has lasted startWaitSaid says so, once: as a warning, and
-// on cmp's workspace while it starts on it.
-func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute, incarnation, why string) {
+// on cmp's workspace while it starts on it. One whose host said the operator must change something
+// (said, #1470) is said at once, in those words.
+func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute, incarnation, why, said string) {
 	now := c.now()
 
 	c.mu.Lock()
@@ -146,7 +171,7 @@ func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute,
 	r.asks++
 	r.next = now.Add(min(startRetryFirst<<min(r.asks-1, 10), startRetryMax))
 
-	say := !r.said && now.Sub(r.since) >= startWaitSaid
+	say := !r.said && (said != "" || now.Sub(r.since) >= startWaitSaid)
 	if say {
 		r.said = true
 	}
@@ -162,8 +187,14 @@ func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute,
 	c.log.Warn("a resume its host keeps not attempting has waited past its threshold; it is asked again, less "+
 		"often", "compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next, "reason", why)
 
-	// THE OWNER IS TOLD WHY, NEVER WHICH HOST: the host's words are the log's, above.
-	if err := c.ledger.NoteStartWaiting(ctx, cmp.WorkspaceID, cmp.ID, startWaitingWords, since); err != nil {
+	// THE OWNER IS TOLD WHY, NEVER WHICH HOST: the host's words are the log's, above, and what the
+	// operator must change is said in the operator's own configuration's words.
+	words := startWaitingWords
+	if said != "" {
+		words = said
+	}
+
+	if err := c.ledger.NoteStartWaiting(ctx, cmp.WorkspaceID, cmp.ID, words, since); err != nil {
 		c.log.Warn("could not record a waiting start on its workspace; it is said again at the next answer",
 			"workspace", cmp.WorkspaceID, "compute", cmp.ID, "error", err)
 
@@ -264,7 +295,7 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 	switch {
 	case kind != nodeapi.CommandWorkspaceResume:
 	case !res.OK && res.Workspace.NotAttempted:
-		c.startNotAttempted(ctx, cmp, target.Incarnation, res.Error)
+		c.startNotAttempted(ctx, cmp, target.Incarnation, res.Error, storageDeniedWords(res.Workspace, target.Wire))
 	default:
 		c.startAnswered(cmp.ID)
 	}
