@@ -35,7 +35,7 @@ sudoedit /etc/billet-gateway/gateway.yaml
 | `resolvers` | public resolvers it asks every name of, fully qualified, as `IP:port`. Never the host's stub, a link-local, private or shared address, or a VPC's resolver, which a security group does not govern |
 | `deny` | prefixes no session reaches, beside every address that is not public: the deployment's own public addresses (its control plane's, its nodes', its Elastic IP) |
 
-Then deny it this host's own addresses, which only this host can name: its private address and, where it holds one, its Elastic IP. systemd judges what reaches the gateway by its source and what leaves by its destination, so sessions, which come from the VPC's other addresses, still reach it, and the gateway can no longer dial this host (the node's and the control plane's listeners among them). Anything on this host that dials the gateway's own `listen` address is refused as well, which nothing of billet's does. The packaged test does not apply this drop-in.
+Then deny it this host's own addresses, which only this host can name: its private address and, where it holds one, its Elastic IP. systemd judges what reaches the gateway by its source and what leaves by its destination, so sessions, which come from the VPC's other addresses, still reach it, and the gateway can no longer dial this host (the node's and the control plane's listeners among them). Anything on this host that dials the gateway's own `listen` address is refused as well, which nothing of billet's does.
 
 ```bash
 sudo systemctl edit billet-gateway.service
@@ -45,6 +45,8 @@ sudo systemctl edit billet-gateway.service
 [Service]
 IPAddressDeny=10.0.1.5/32 203.0.113.7/32
 ```
+
+The packaged test does not apply this drop-in: these addresses are each host's own.
 
 Put the Elastic IP in `gateway.yaml`'s `deny` as well. Then start it:
 

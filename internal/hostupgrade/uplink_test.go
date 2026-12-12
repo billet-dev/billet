@@ -69,6 +69,10 @@ func TestResumingARolledBackUpgradeRestartsTheShaper(t *testing.T) {
 	if last := h.did[len(h.did)-1]; last != "restart-uplink-rollback" {
 		t.Fatalf("the resumed rollback ended with %q, want the shaper's restart:\n  %v", last, h.did)
 	}
+
+	if n := len(h.did); n < 2 || h.did[n-2] != "restart-gateway-rollback" {
+		t.Fatalf("the resumed rollback did not restart the gateway before the shaper:\n  %v", h.did)
+	}
 }
 
 // A FAILED RESTART OF THE SHAPER IS REPORTED AND DECIDES NOTHING. Failing a
@@ -193,8 +197,15 @@ func TestAFailedOrPanickingGatewayRestartLeavesTheUpgradeCommitted(t *testing.T)
 				t.Fatalf("the shaper's restart did not run after the gateway's:\n  %v", did)
 			}
 
-			if !strings.Contains(logged.String(), "systemctl restart billet-gateway.service") {
-				t.Errorf("the gateway's failed restart was not said with its command:\n%s", logged.String())
+			want := []string{"level=WARN", "the browser gateway could not be restarted", "systemctl restart billet-gateway.service"}
+			if name == "panicking" {
+				want = []string{"level=ERROR", "the browser gateway's restart panicked", "systemctl restart billet-gateway.service"}
+			}
+
+			for _, w := range want {
+				if !strings.Contains(logged.String(), w) {
+					t.Errorf("the gateway's %s restart was not said with %q:\n%s", name, w, logged.String())
+				}
 			}
 		})
 	}
