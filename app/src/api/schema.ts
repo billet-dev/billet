@@ -679,6 +679,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspace-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The hosts a create of a repository may name, by the judgement a create naming each makes: room, full or no_golden, and free figures only for the people who see the deployment's fleet */
+        get: operations["listWorkspaceHosts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces": {
         parameters: {
             query?: never;
@@ -2057,6 +2074,21 @@ export interface components {
             /** @description State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled. */
             state: string;
         };
+        /** @description HostChoice is one host a create may name. */
+        "apiwire.HostChoice": {
+            free_memory_bytes?: number | null;
+            /** @description FreeVCPU and FreeMemoryBytes are what it has free now, shown only to the people who see the deployment's fleet; absent for everyone else. */
+            free_vcpu?: number | null;
+            /** @description Name is its node name, which a create's host names. */
+            name: string;
+            /** @description State is room, full or no_golden. */
+            state: string;
+        };
+        /** @description HostChoicesResponse is the hosts a create of a repository may name (#519), each by the judgement a create naming it makes; a host such a create would find unavailable is not among them. */
+        "apiwire.HostChoicesResponse": {
+            /** @description Hosts are by name. */
+            hosts: components["schemas"]["apiwire.HostChoice"][] | null;
+        };
         /** @description NewerGolden is a repository's newest golden, newer than the one a workspace was restored from (#1588). */
         "apiwire.NewerGolden": {
             /** @description Commit is the commit its repository's declaration was read at, absent for a golden of its image alone. */
@@ -2360,9 +2392,9 @@ export interface components {
             setup?: components["schemas"]["apiwire.SetupState"] | null;
             /** @description Shares is who its owner shares it with, shown to its owner alone; a person it is shared with sees only their own Role. */
             shares?: components["schemas"]["apiwire.WorkspaceShare"][] | null;
-            /** @description StartWaiting is what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is resuming now. */
+            /** @description StartWaiting is why its create's start, sent and its answer lost, is held while its VMM runs (#1428), or what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is creating or resuming now. */
             start_waiting?: string;
-            /** @description StartWaitingSince is when its host began not attempting the resume StartWaiting names. */
+            /** @description StartWaitingSince is when the wait StartWaiting names began: the hold of a create's start, or its host's first not attempting a resume. */
             start_waiting_since?: string;
             /** @description State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed. */
             state: string;
@@ -2373,6 +2405,8 @@ export interface components {
             suspend_ended: components["schemas"]["apiwire.WorkspaceHolders"] | null;
             /** @description SuspendHolders are the processes holding its owner's home its last suspension was refused for, and SuspendEnded those its last suspension ended at its owner's asking, whether it was then carried out or undone (#514 (d)): THE GUEST'S WORDS, as it named them, null for none. */
             suspend_holders: components["schemas"]["apiwire.WorkspaceHolders"] | null;
+            /** @description SuspendRefusal says why its last suspend was answered without being carried out (#1430), in its owner's words; empty for none since a suspend was last asked. */
+            suspend_refusal: string;
             /** @description TokenRefusal says why its running VMM has no repository token, so a push from it fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none was refused. */
             token_refusal: string;
             updated_at: string;
@@ -7109,6 +7143,95 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    listWorkspaceHosts: {
+        parameters: {
+            query: {
+                /** @description owner/name */
+                repository: string;
+                /** @description the golden the create names; empty is the one it would start from */
+                golden?: string;
+                /** @description true when the create gives its agent a task, which needs a newer host */
+                task?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The hosts a create of a repository may name, by the judgement a create naming each makes: room, full or no_golden, and free figures only for the people who see the deployment's fleet */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.HostChoicesResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -609,7 +609,7 @@ func TestARestoreThisProcessSawSucceedIsItsOwn(t *testing.T) {
 }
 
 // A RETURN KILLED PARTWAY IS FINISHED BY THE PURGE (#1443): a `trash mv` killed after it landed leaves
-// its entry pending, which `trash rm` refuses (measured on billet-testceph, Ceph 20.2.0, 2026-12-12);
+// its entry pending, which `trash rm` refuses (measured on billet-testceph, rbd 20.2.0 against a 20.2.3 cluster, 2026-12-12);
 // recovery records it returned, and the purge finishes the move by its name, deletes it by its id
 // and forgets its intent. With no intent of this client's, the claim name is left for an operator.
 func TestAReturnKilledPartwayIsFinishedByThePurge(t *testing.T) {

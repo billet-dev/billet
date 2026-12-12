@@ -62,11 +62,14 @@ type WorkspaceResponse struct {
 	// Recovery says why a workspace needs recovery, which its owner's or an operator's recovery, or a
 	// removal, ends.
 	Recovery string `json:"recovery"`
-	// StartWaiting is what its resume waits for, as its host keeps answering it not attempted
+	// StartWaiting is why its create's start, sent and its answer lost, is held while its VMM runs
+	// (#1428), or what its resume waits for, as its host keeps answering it not attempted
 	// (no room for its scratch, a host draining), once it has waited ten minutes (#1687's
-	// follow-up): asked again less often, never given up. Empty unless it is resuming now.
+	// follow-up): asked again less often, never given up. Empty unless it is creating or resuming
+	// now.
 	StartWaiting string `json:"start_waiting,omitempty"`
-	// StartWaitingSince is when its host began not attempting the resume StartWaiting names.
+	// StartWaitingSince is when the wait StartWaiting names began: the hold of a create's start, or
+	// its host's first not attempting a resume.
 	StartWaitingSince string `json:"start_waiting_since,omitempty"`
 	// TokenRefusal says why its running VMM has no repository token, so a push from it
 	// fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none
@@ -89,6 +92,9 @@ type WorkspaceResponse struct {
 	// with its writes held, or it was not running (#1039). The workspace runs on. Empty
 	// when none was refused, or a removal was asked since.
 	RemovalRefusal string `json:"removal_refusal"`
+	// SuspendRefusal says why its last suspend was answered without being carried out (#1430), in
+	// its owner's words; empty for none since a suspend was last asked.
+	SuspendRefusal string `json:"suspend_refusal"`
 	// RemovalGuarded says the removal Request names is carried out only once its guest,
 	// its checkout's writes held, reports nothing unsaved, and is refused otherwise
 	// (#1039). False for a removal asked with discard, or of a workspace with nothing to
@@ -444,6 +450,35 @@ type CreateWorkspaceRequest struct {
 	// refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any
 	// host with room.
 	Host string `json:"host,omitempty"`
+}
+
+// The states a host a create may name is in (#519).
+const (
+	// HostRoom is a host a create naming it would be placed on now.
+	HostRoom = "room"
+	// HostFull is a host that would take it, with no room now.
+	HostFull = "full"
+	// HostNoGolden is a host that runs workspaces and cannot restore the golden.
+	HostNoGolden = "no_golden"
+)
+
+// HostChoicesResponse is the hosts a create of a repository may name (#519), each by the judgement a
+// create naming it makes; a host such a create would find unavailable is not among them.
+type HostChoicesResponse struct {
+	// Hosts are by name.
+	Hosts []HostChoice `json:"hosts"`
+}
+
+// HostChoice is one host a create may name.
+type HostChoice struct {
+	// Name is its node name, which a create's host names.
+	Name string `json:"name"`
+	// State is room, full or no_golden.
+	State string `json:"state"`
+	// FreeVCPU and FreeMemoryBytes are what it has free now, shown only to the people who see the
+	// deployment's fleet; absent for everyone else.
+	FreeVCPU        *int   `json:"free_vcpu,omitempty"`
+	FreeMemoryBytes *int64 `json:"free_memory_bytes,omitempty"`
 }
 
 // RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770).

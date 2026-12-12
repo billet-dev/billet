@@ -1262,13 +1262,24 @@ func (c *Controller) renewToken(ctx context.Context, cmp workspace.Compute) erro
 	// AN OWNER GITHUB'S LATEST WORD REFUSED KEEPS NO SECRETS (#1008): removed until its
 	// guest is proved cleared, at a pace of its own, whatever GitHub answers meanwhile short
 	// of proving the owner again. One owed on the ledger's record alone waits for GitHub to
-	// be asked first, below.
+	// be asked first, below. ONE THAT FAILS NEVER SKIPS A DUE MINT (#1419), as it skips no due
+	// proof (#1380): its removal is asked again at its own pace, which a failure moves and the
+	// mint's does not, the mint is asked all the same, and the removal's failure is answered
+	// beside whatever the mint brings.
+	var withdrawErr error
+
 	if st.refused || (st.withdrawOwed && !st.owedFromLedger) {
-		if err := c.withdrawSecrets(ctx, ws, cmp, target, st); err != nil {
-			return err
-		}
+		withdrawErr = c.withdrawSecrets(ctx, ws, cmp, target, st)
 	}
 
+	return errors.Join(withdrawErr, c.mintAndDeliver(ctx, ws, cmp, target, st))
+}
+
+// mintAndDeliver mints a running guest's repository token when its renewal is due and hands it
+// over (renewToken), removing its secrets on GitHub's refusal.
+func (c *Controller) mintAndDeliver(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute,
+	target nodeplane.WorkspaceTarget, st *computeTokens,
+) error {
 	now := c.now()
 	st.prune(now)
 

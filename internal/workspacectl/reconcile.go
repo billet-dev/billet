@@ -1194,7 +1194,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// held, its secrets' removal carried by the renewal, until its node is upgraded or it is
 	// removed.
 	if !c.tokensOf(cmp.ID).refused {
-		delete(c.heldDispatched, cmp.ID)
+		c.forgetHold(ctx, ws, cmp, c.heldDispatched)
 	}
 
 	deliveries, ready := c.startToken(ctx, ws, cmp, target)
@@ -1255,8 +1255,9 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return nil
 	}
 
-	// NEITHER REFUSAL HOLDS IT NOW: a hold left is forgotten, and said again if it holds again.
-	delete(c.heldRefused, cmp.ID)
+	// NEITHER REFUSAL HOLDS IT NOW: a hold left is forgotten, on the workspace too, and said again if
+	// it holds again.
+	c.forgetHold(ctx, ws, cmp, c.heldRefused)
 
 	// WITH THE DIRECTORIES ITS HOME PERSISTS (#1339), on a launch or a fork to a process that
 	// names them to its guest; below that wire the start goes as it did.
@@ -1541,9 +1542,34 @@ func (c *Controller) dispatchedStartAnswerLost(ctx context.Context, ws workspace
 	// ONLY A PROCESS AT THE RECEIVER'S WIRE IS ASKED what a start refused its owner's token became,
 	// since another machine under its node's name could answer it absent (#1380).
 	return c.settleSentStart(ctx, ws, cmp, why, c.heldDispatched, nodeapi.VersionTokenReceiver,
+		"its start was sent and its answer lost, and its VMM runs; it is held, never stopped, and sent again once "+
+			"GitHub proves its owner, whom it refused since",
 		"a resumed conversation's start is running though its owner was refused since; it is held, its "+
 			"secrets' removal owed and no token given, and sent again once GitHub proves its owner; remove the "+
 			"workspace to end it")
+}
+
+// forgetHold forgets cmp's hold in holds, and what its workspace was recorded waiting for when the
+// hold was said, so a start sent again and lost again never says a hold that has passed. A clear
+// that fails is said, and tried again at the next hold's end.
+func (c *Controller) forgetHold(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute,
+	holds map[string]heldStart,
+) {
+	held, ok := holds[cmp.ID]
+	if !ok {
+		return
+	}
+
+	delete(holds, cmp.ID)
+
+	if !held.said || ws.State != workspace.StateCreating {
+		return
+	}
+
+	if err := c.alloc.ForgetStartWaiting(ctx, ws.ID); err != nil {
+		c.log.Warn("could not clear a held start's note from its workspace", "workspace", ws.ID, "compute", cmp.ID,
+			"error", err)
+	}
 }
 
 // refuseStart ends a start a refusal says must not go ahead, as endStart does, unless its launch
@@ -1562,6 +1588,8 @@ func (c *Controller) refuseStart(ctx context.Context, ws workspace.Workspace, cm
 		// ASKED OF ANY PROCESS, as a stop on its refusal alone was before, and as a resume's lost
 		// answer is (resumeAnswerLost): the node's absence is the proof a stop releases on anyway.
 		return c.settleSentStart(ctx, ws, cmp, why, c.heldRefused, 0,
+			"its start was sent and its answer lost, and its VMM runs; it is held, never stopped, until what "+
+				"refuses it passes, or its owner removes it: "+why.Error(),
 			"a start already sent, its answer lost, is running though it may not go ahead now; it is held, "+
 				"never stopped on the refusal alone, and sent again once the refusal passes; its owner may "+
 				"remove it without discard once its checkout is saved")
@@ -1573,9 +1601,10 @@ func (c *Controller) refuseStart(ctx context.Context, ws workspace.Workspace, cm
 // settleSentStart settles a start whose launch was sent and its answer lost, that must not be
 // sent again now, by what its host says: a VMM executing is held, launching, and one found
 // stopped, or none, is ended as endStart ends it. Its host is asked at most once each findEvery
-// a compute, as holds records, and only at minWire, and a hold is said once, saying.
+// a compute, as holds records, and only at minWire, and a hold is said once: owner on the
+// workspace, where its owner and an operator read it (#1428), and saying in the log.
 func (c *Controller) settleSentStart(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute, why error,
-	holds map[string]heldStart, minWire int, saying string,
+	holds map[string]heldStart, minWire int, owner, saying string,
 ) error {
 	// ASKED AT MOST ONCE EACH findEvery while it is held: a VMM that dies while held is
 	// noticed at that pace, and a held one costs its node no question at every pass.
@@ -1615,6 +1644,15 @@ func (c *Controller) settleSentStart(ctx context.Context, ws workspace.Workspace
 		holds[cmp.ID] = held
 
 		c.log.Warn(saying, "workspace", ws.ID, "compute", cmp.ID, "reason", why)
+
+		// ON THE WORKSPACE TOO, said again at the next ask if it could not be written.
+		if err := c.alloc.NoteStartWaiting(ctx, ws.ID, cmp.ID, owner, now); err != nil {
+			c.log.Warn("could not record a held start on its workspace; it is said again at the next ask",
+				"workspace", ws.ID, "compute", cmp.ID, "error", err)
+
+			held.said = false
+			holds[cmp.ID] = held
+		}
 	}
 
 	return nil

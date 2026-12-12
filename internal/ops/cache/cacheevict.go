@@ -24,9 +24,15 @@ type poolEvictor interface {
 	EvictTo(ctx context.Context, goal ceph.EvictGoal) (ceph.EvictToReport, error)
 }
 
-// openPoolEvictor opens the site's store for a node with a ceph block.
-var openPoolEvictor = func(cfg *config.CephConfig) (poolEvictor, error) {
-	client, err := ceph.New(*cfg)
+// openPoolEvictor opens the site's store for a node with a ceph block, recording what it
+// discards for the node's deployment (#1518).
+var openPoolEvictor = func(cfg *config.Config) (poolEvictor, error) {
+	options, err := discardOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	client, err := ceph.New(*cfg.Node.Ceph, options...)
 	if err != nil {
 		// NOT the typed nil: a nil *Client in the interface would pass a nil check.
 		return nil, err
@@ -63,7 +69,7 @@ func cmdCacheEvict(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("%s keeps this node's caches in no Ceph cache pool", *cfgPath)
 	}
 
-	client, err := openPoolEvictor(cfg.Node.Ceph)
+	client, err := openPoolEvictor(cfg)
 	if err != nil {
 		return err
 	}

@@ -759,7 +759,7 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 			// HALF LANDED: a restore killed after it named the image in the pool and before it took its
 			// entry out of the trash. A move of the name then answers ESTALE and drops the name; the
 			// same restore again, by its id to its name, finishes it (both measured on billet-testceph,
-			// Ceph 20.2.0, 2026-12-12).
+			// rbd 20.2.0 against a 20.2.3 cluster, 2026-12-12).
 			err := c.rbdCmdWithin(ctx, PurgeTimeout, "trash", "restore", "-p", c.cfg.CachePool, "--image-id", id,
 				"--image", intent.Claim)
 			if err != nil {

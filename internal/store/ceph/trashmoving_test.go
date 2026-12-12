@@ -68,7 +68,10 @@ func TestAnInterruptedMoveIsNotResumedWhileThePoolHoldsTheName(t *testing.T) {
 			ids:  map[string]string{"billet-cache/cache-v-1794148981-5ffb13c7646acb490f1ceff2": "id-other"},
 			said: "still in the pool as another image",
 		},
-		"an image whose id rbd does not say": {said: "could not tell which image"},
+		"an image whose id rbd does not say": {
+			ids:  map[string]string{"billet-cache/cache-v-1794148981-5ffb13c7646acb490f1ceff2": ""},
+			said: "could not tell which image",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

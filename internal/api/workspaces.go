@@ -930,6 +930,7 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 		TokenRefusal: ws.TokenRefusal.Describe(), SecretsRefusal: ws.SecretsRefusal.Describe(ws.GoldenID),
 		HomePersistRefusal: ws.HomePersistRefusal.Describe(ws.GoldenID),
 		RemovalRefusal:     ws.RemovalRefusal.Describe(), RemovalGuarded: ws.GuardedRemoval(),
+		SuspendRefusal:    ws.SuspendRefusal.Describe(),
 		SuspendEndHolders: ws.Request == workspace.RequestSuspend && ws.RequestEndHolders,
 		SuspendHolders:    holdersWords(ws.SuspendHolders), SuspendEnded: holdersWords(ws.SuspendEnded),
 		RecoveredAt: stamp(ws.RecoveredAt),

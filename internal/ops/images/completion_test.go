@@ -300,6 +300,8 @@ type completionPull struct {
 	backend *completionBackend
 	store   *fakeCompletionStore
 	grownTo int64
+	// providerOwner and providerDeployment are what the microVM's provider was built with.
+	providerOwner, providerDeployment string
 	// markedAtAttach and markedAtDetach are whether the staging was marked kept when its
 	// file was attached and when it was detached.
 	markedAtAttach, markedAtDetach bool
@@ -385,7 +387,11 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 
 		return &http.Server{ReadHeaderTimeout: time.Second}, "127.0.0.1:7719", nil, nil
 	}
-	newCompletionProvider = func(*config.Config, string) (provider.Provider, error) { return run.backend, nil }
+	newCompletionProvider = func(_ *config.Config, owner, deployment string) (provider.Provider, error) {
+		run.providerOwner, run.providerDeployment = owner, deployment
+
+		return run.backend, nil
+	}
 	openCompletionStore = func(*config.Config) (completionStore, error) { return store, nil }
 	attachLoop = func(_ context.Context, path string) (string, func(context.Context) error, error) {
 		info, err := os.Stat(path)
@@ -461,6 +467,19 @@ func TestAPullCompletesAnImageBeforeImportingIt(t *testing.T) {
 		t.Fatalf("the completion ran %v, want %v", run.backend.events, want)
 	}
 
+	// THE PROBE'S OWN IDENTITY, ITS DISCARDS RECORDED FOR THE NODE'S DEPLOYMENT (#1518): recorded for
+	// the probe's, no purge would ever delete its root disks.
+	cfg, err := config.Load(run.fixture.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if deployment, err := verifyDeploymentID(cfg); err != nil || run.providerDeployment != deployment ||
+		run.providerOwner != probeDeployment(deployment) {
+		t.Fatalf("the probe's provider was built for %q recording for %q (%v), want the probe's identity and the "+
+			"node's deployment", run.providerOwner, run.providerDeployment, err)
+	}
+
 	// MARKED KEPT WHILE ATTACHED, and no longer once detached (#1577).
 	if !run.markedAtAttach || !run.markedAtDetach {
 		t.Fatalf("the staging was marked kept at its attach %v and at its detach %v, want both",
@@ -527,7 +546,7 @@ func TestACompletionNotProvedGoneLeavesItsDiskInPlace(t *testing.T) {
 			// The pre-launch cleanup of an earlier probe must still succeed, so the
 			// failure is configured on the destroy after the launch.
 			wrapped := &launchThenFail{completionBackend: run.backend, configure: configure}
-			newCompletionProvider = func(*config.Config, string) (provider.Provider, error) { return wrapped, nil }
+			newCompletionProvider = func(*config.Config, string, string) (provider.Provider, error) { return wrapped, nil }
 
 			err := run.pull(t)
 			if !errors.Is(err, errCompletionLeftRunning) {

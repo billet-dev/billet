@@ -22,5 +22,12 @@ export default function NewWorkspace() {
     );
   };
 
-  return <NewWorkspaceView onCreate={create} busy={busy} refusal={refusal} />;
+  const hostsFor = (repository: string, golden: string, task: boolean) =>
+    ask(
+      api.GET("/api/v1/workspace-hosts", {
+        params: { query: { repository, ...(golden !== "" ? { golden } : {}), ...(task ? { task: "true" } : {}) } },
+      }),
+    );
+
+  return <NewWorkspaceView onCreate={create} busy={busy} refusal={refusal} hostsFor={hostsFor} />;
 }

@@ -1676,6 +1676,16 @@ linters:
           allow:
             - $gostd
 
+        # THE KERNEL'S WORD THAT ITS ADDRESSES OR ROUTES CHANGED (#1467), which a node's rules around
+        # its workspaces are rewritten for: the standard library, and x/sys/unix for the route socket.
+        netwatch:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/netwatch/**"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+
         # THE KERNEL'S LOG, READ AND PARSED ONCE (#1493): the barrier in a guest, a Lambda
         # MicroVM's proof of a fork and the node's root pool all read it, so it carries nothing of either: the standard
         # library, and x/sys/unix for /dev/kmsg's reads.
