@@ -9,7 +9,7 @@ import (
 )
 
 // vec16 is b behind its two-byte length.
-func vec16(b []byte) []byte { return binary.BigEndian.AppendUint16(nil, uint16(len(b))) } //nolint:gosec // test-sized
+func vec16(b []byte) []byte { return binary.BigEndian.AppendUint16(nil, uint16(len(b))) }
 
 // ext is a TLS extension of typ holding data.
 func ext(typ uint16, data []byte) []byte {
@@ -34,13 +34,10 @@ func sniExt(names ...string) []byte {
 
 // craftHello is one TLS record holding a ClientHello with exts.
 func craftHello(exts ...[]byte) []byte {
-	var body []byte
-
-	body = append(body, 3, 3)
+	body := []byte{3, 3}
 	body = append(body, make([]byte, 32)...) // random
-	body = append(body, 0)                   // session id
-	body = append(body, 0, 2, 0x13, 0x01)    // one cipher suite
-	body = append(body, 1, 0)                // one compression method
+	// no session id, one cipher suite, one compression method
+	body = append(body, 0, 0, 2, 0x13, 0x01, 1, 0)
 
 	var all []byte
 	for _, e := range exts {

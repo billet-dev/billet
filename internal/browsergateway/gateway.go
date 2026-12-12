@@ -94,8 +94,7 @@ func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
 				return nil
 			}
 
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
+			if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
 				continue
 			}
 
@@ -266,8 +265,17 @@ func (g *Gateway) reach(ctx context.Context, addrs []netip.AddrPort) (net.Conn, 
 func (g *Gateway) refuse(conn net.Conn, why error) {
 	g.cfg.Log.Info("the gateway refused a session's request", "why", why.Error())
 
-	_ = conn.SetWriteDeadline(time.Now().Add(headWait))
-	_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+	answer(conn, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+}
+
+// answer writes a whole refusal within its bound. A connection that cannot take it is closed by
+// the caller either way, so what the write answered decides nothing.
+func answer(conn net.Conn, refusal string) {
+	if err := conn.SetWriteDeadline(time.Now().Add(headWait)); err != nil {
+		return
+	}
+
+	_, _ = io.WriteString(conn, refusal) //nolint:errcheck // the connection ends after it whatever it answered
 }
 
 // connect carries a CONNECT tunnel: judged and dialled before it is answered; then, for a listed
@@ -315,7 +323,10 @@ func (g *Gateway) connect(ctx context.Context, conn net.Conn, br *bufio.Reader, 
 		}
 	}
 
-	_ = conn.SetDeadline(time.Time{})
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return
+	}
+
 	splice(conn, br, origin)
 }
 
@@ -324,14 +335,15 @@ func (g *Gateway) connect(ctx context.Context, conn net.Conn, br *bufio.Reader, 
 func splice(conn net.Conn, br *bufio.Reader, origin net.Conn) {
 	done := make(chan struct{}, 2)
 
+	// EITHER WAY'S END ENDS BOTH, whatever it was: a tunnel's copy has no error but its end.
 	go func() {
-		_, _ = io.Copy(origin, br)
+		_, _ = io.Copy(origin, br) //nolint:errcheck // its end is the tunnel's
 		_ = origin.Close()
 		done <- struct{}{}
 	}()
 
 	go func() {
-		_, _ = io.Copy(conn, origin)
+		_, _ = io.Copy(conn, origin) //nolint:errcheck // its end is the tunnel's
 		_ = conn.Close()
 		done <- struct{}{}
 	}()
@@ -427,7 +439,7 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 
 	// NEVER A 407 THE BROWSER WOULD ANSWER WITH A CREDENTIAL: an origin's is answered 502.
 	if resp.StatusCode == http.StatusProxyAuthRequired {
-		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		answer(conn, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 
 		return false
 	}

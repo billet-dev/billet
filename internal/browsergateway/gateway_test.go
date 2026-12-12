@@ -93,7 +93,7 @@ func newRig(t *testing.T) *rig {
 	go func() {
 		defer close(done)
 
-		_ = g.Serve(ctx, l)
+		_ = g.Serve(ctx, l) //nolint:errcheck // what it serves is the test's to judge
 	}()
 
 	t.Cleanup(func() {
@@ -110,7 +110,7 @@ func newRig(t *testing.T) *rig {
 func (r *rig) open(cred microvmegress.Credential) (net.Conn, *bufio.Reader) {
 	r.t.Helper()
 
-	c, err := tls.Dial("tcp", r.addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // the test's own gateway
+	c, err := (&tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}}).DialContext(r.t.Context(), "tcp", r.addr)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -166,12 +166,12 @@ func tlsOrigin(t *testing.T, name string) uint16 {
 			go func() {
 				defer c.Close()
 
-				_, _ = io.Copy(c, c)
+				_, _ = io.Copy(c, c) //nolint:errcheck // an echo ends with its connection
 			}()
 		}
 	}()
 
-	return uint16(l.Addr().(*net.TCPAddr).Port) //nolint:gosec // a port
+	return uint16(l.Addr().(*net.TCPAddr).Port) //nolint:errcheck // a port, of a TCP listener
 }
 
 // statusOf is the status of the response r starts with.
@@ -201,12 +201,14 @@ func connect(t *testing.T, c net.Conn, br *bufio.Reader, authority string) int {
 
 // echoes is whether a TLS client naming name through the tunnel on c reaches an echo.
 func echoes(c net.Conn, br *bufio.Reader, name string) bool {
-	return echoesOn(tls.Client(&bufferedConn{Conn: c, r: br}, &tls.Config{ServerName: name, InsecureSkipVerify: true})) //nolint:gosec // the test's own origin
+	return echoesOn(tls.Client(&bufferedConn{Conn: c, r: br}, &tls.Config{ServerName: name, InsecureSkipVerify: true}))
 }
 
 // echoesOn is whether tc, a TLS client through a tunnel, reaches an echo.
 func echoesOn(tc *tls.Conn) bool {
-	_ = tc.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := tc.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return false
+	}
 
 	if _, err := io.WriteString(tc, "ping"); err != nil {
 		return false
@@ -314,8 +316,13 @@ func TestAnUnknownSessionIsAnsweredNothing(t *testing.T) {
 	}
 
 	answered := func(c net.Conn, br *bufio.Reader) bool {
-		_, _ = io.WriteString(c, "CONNECT listed.example:"+itoa(port)+" HTTP/1.1\r\n\r\n")
-		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(c, "CONNECT listed.example:"+itoa(port)+" HTTP/1.1\r\n\r\n"); err != nil {
+			return false
+		}
+
+		if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return false
+		}
 
 		_, err := br.ReadByte()
 
@@ -330,7 +337,7 @@ func TestAnUnknownSessionIsAnsweredNothing(t *testing.T) {
 
 	c, br := r.open(cred)
 	code := connect(t, c, br, "listed.example:"+itoa(port))
-	tunnel := tls.Client(&bufferedConn{Conn: c, r: br}, &tls.Config{ServerName: "listed.example", InsecureSkipVerify: true}) //nolint:gosec // the test's own origin
+	tunnel := tls.Client(&bufferedConn{Conn: c, r: br}, &tls.Config{ServerName: "listed.example", InsecureSkipVerify: true})
 
 	if code != http.StatusOK || !echoesOn(tunnel) {
 		t.Fatalf("a registered session's tunnel: %d", code)
@@ -347,7 +354,7 @@ func TestAnUnknownSessionIsAnsweredNothing(t *testing.T) {
 		t.Error("a forgotten session was answered")
 	}
 
-	raw, err := tls.Dial("tcp", r.addr, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // the test's own gateway
+	raw, err := (&tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}}).DialContext(t.Context(), "tcp", r.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,19 +385,19 @@ func TestAPlainRequestIsJudgedAloneAndSentOnAsItsAuthority(t *testing.T) {
 			return
 		}
 
-		_, _ = io.WriteString(w, "hello "+q.URL.Path)
+		_, _ = io.WriteString(w, "hello "+q.URL.Path) //nolint:errcheck // the test reads what arrived
 	})}
 
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	go func() { _ = origin.Serve(l) }()
+	go func() { _ = origin.Serve(l) }() //nolint:errcheck // it serves until closed
 
 	t.Cleanup(func() { _ = origin.Close() })
 
-	port := itoa(uint16(l.Addr().(*net.TCPAddr).Port)) //nolint:gosec // a port
+	port := itoa(uint16(l.Addr().(*net.TCPAddr).Port)) //nolint:errcheck // a port, of a TCP listener
 	r.resolved["listed.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 	r.resolved["unlisted.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 
@@ -398,7 +405,7 @@ func TestAPlainRequestIsJudgedAloneAndSentOnAsItsAuthority(t *testing.T) {
 	c, br := r.open(cred)
 
 	get := func(host, path, hostLine string) (int, string) {
-		_, _ = io.WriteString(c, "GET http://"+host+":"+port+path+" HTTP/1.1\r\nHost: "+hostLine+
+		_, _ = io.WriteString(c, "GET http://"+host+":"+port+path+" HTTP/1.1\r\nHost: "+hostLine+ //nolint:errcheck // the response read says
 			"\r\nProxy-Authorization: Basic c2VjcmV0\r\nProxy-Connection: keep-alive\r\n\r\n")
 
 		resp, err := http.ReadResponse(br, nil)

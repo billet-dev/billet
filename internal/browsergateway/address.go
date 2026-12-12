@@ -9,14 +9,15 @@ import (
 // internet, and IPv6's ways to an IPv4 address (NAT64, 6to4, Teredo), which could name a private
 // one.
 var notPublic = func() []netip.Prefix {
-	var ps []netip.Prefix
-
-	for _, s := range []string{
+	ranges := []string{
 		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15",
 		"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
 		"64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20",
 		"fec0::/10",
-	} {
+	}
+
+	ps := make([]netip.Prefix, 0, len(ranges))
+	for _, s := range ranges {
 		ps = append(ps, netip.MustParsePrefix(s))
 	}
 

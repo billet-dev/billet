@@ -87,7 +87,7 @@ func TestATunnelsServerNameIsReadFromItsClientHello(t *testing.T) {
 		defer b.Close()
 
 		go func() {
-			_ = tls.Client(a, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake() //nolint:gosec // only its hello is read
+			_ = tls.Client(a, &tls.Config{ServerName: name, InsecureSkipVerify: true}).HandshakeContext(t.Context()) //nolint:errcheck // only its hello is read
 		}()
 
 		br := bufio.NewReader(b)

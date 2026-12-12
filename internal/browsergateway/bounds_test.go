@@ -61,7 +61,7 @@ func TestAResponseReadToItsOriginsEndEndsTheConnection(t *testing.T) {
 
 	r := newRig(t)
 
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,27 +75,35 @@ func TestAResponseReadToItsOriginsEndEndsTheConnection(t *testing.T) {
 		}
 		defer c.Close()
 
-		_, _ = http.ReadRequest(bufio.NewReader(c))
-		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\nthe whole body")
+		if _, err := http.ReadRequest(bufio.NewReader(c)); err != nil {
+			return
+		}
+
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\nthe whole body") //nolint:errcheck // the test reads what arrived
 	}()
 
-	port := itoa(uint16(l.Addr().(*net.TCPAddr).Port)) //nolint:gosec // a port
+	port := itoa(uint16(l.Addr().(*net.TCPAddr).Port)) //nolint:errcheck // a port, of a TCP listener
 	r.resolved["listed.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 
 	c, br := r.open(r.session(Rule{Hosts: []string{"listed.example"}}))
-	_, _ = io.WriteString(c, "GET http://listed.example:"+port+"/ HTTP/1.1\r\nHost: listed.example\r\n\r\n")
+	if _, err := io.WriteString(c, "GET http://listed.example:"+port+"/ HTTP/1.1\r\nHost: listed.example\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
 
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || string(body) != "the whole body" || !resp.Close {
 		t.Errorf("a body read to its origin's end: %q, %v, closing %t", body, err, resp.Close)
 	}
 
-	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := br.ReadByte(); err == nil {
 		t.Error("the connection carried on after a body read to its origin's end")
