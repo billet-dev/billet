@@ -216,6 +216,25 @@ Measured 2026-12-12 between 16:42 and 16:48 UTC in `us-west-2`, with the aws CLI
 
 So the provider proves the connector before each session's run is recorded (`proveConnector`): it learns the latest version from the unqualified read, then reads that version by its qualified ARN and proves its own configuration, `ACTIVE`, its subnets in one VPC, that VPC's DNS support off, and its groups' egress, taken together, TCP to the gateway's own /32 (or /128) and port and nothing else, never a group or a prefix list; the run names that version's qualified ARN, and a run recorded but not yet sent proves it again before it is. A read that fails refuses the run as could-not-tell, never as a proof. The proof is each run's at its start; a group changed while a session runs is not seen until the next run. Whether a run takes a version's qualified ARN, and whether a grant on the unqualified ARN passes it, was not asked; the backend's real test asks both, and the node's grant passes the versions too.
 
+## billet's own stack against Lambda, measured with its real test (#1031's build)
+
+Measured 2026-12-12 between 18:17 and 19:07 UTC in `us-west-2`: `TestRealLambdaMicroVMRunsASessionHeldToItsHosts` (`internal/e2e`, the real plane, wire and node, the lambda-microvm provider built by `app.NewProvider`) on a t4g.small in a VPC made for it with DNS support off, beside `billet gateway serve` running as an account of its own, the node's instance role holding exactly the grant `awspolicy` generates (in its account-wide mode, since the test mints its deployment's identity as it starts), the build role exactly `--build-role`'s, one VPC egress connector whose group let out TCP to the host's /32 and port alone. Where a run of it needed what billet does not yet do, the deviation was the test's alone, never committed, and is said below. Refusals were read from CloudTrail, since billet's client quotes none of AWS's text.
+
+| Asked | Answered |
+|---|---|
+| A golden image's create under the generated grant, its tagging granted on `billet-*` images | 403: CloudTrail named `lambda:TagResource` on resource `*`, a create's dependent tagging asked on no image's ARN; granted on `*` under the same conditions, it was taken |
+| The same create, naming no egress connector | 403: CloudTrail named `lambda:PassNetworkConnector` on Lambda's `INTERNET_EGRESS` connector, refused by the grant's explicit deny |
+| The same create, naming the deployment's egress connector | taken; its version `FAILED`, "An unknown error occurred.", and no build log written, the build role allowed to write one |
+| The same code artifact and hooks, its image naming no connector, under the operator's own session | `SUCCESSFUL`, its Dockerfile run whole and its log written. Inferred, not measured: a build's network is its image's egress connector's, and through the gateway's connector it has none; the two builds also differed in their principal (the node's role, the operator's session) and in DNS (the connector's VPC has none) |
+| `GetMicrovm` of a session's MicroVM | its endpoint a label of 28 lower-case letters and digits under `lambda-microvm.us-west-2.on.aws` (a UUID on 2026-12-05), which billet's client then refused as an answer not Lambda's |
+| A session from a golden built with Lambda's egress (both deviations: the test's binary naming no connector on its image, and its node role without the deny), its run naming the connector | the MicroVM ran, proved its fork, joined its bridge, was registered at the gateway and answered CDP from Chrome; a listed host answered `net::ERR_CONNECTION_RESET`, and an unlisted one was not reached, which says nothing of the list where nothing was reached |
+| The gateway's port, captured on its host through those runs, the run naming the connector's version or the connector itself | no packet: the session's connections never reached the gateway, though both groups admitted them |
+| A session's MicroVM's own output | none in CloudWatch; an image's build and its `/validate` hook write a log group of the image's name, a run nothing |
+| The connector's network interfaces | two, type `lambda`, made by its operator role at the connector's create, in the session subnets with the session group, shown by their ids and not by a listing filtered by the VPC or the subnets |
+| The connector deleted | its interfaces gone 39 s later, then the group, subnets and VPC deletable |
+
+So a golden's image cannot be built by the node: through the deployment's connector its build reaches nothing, and the node's grant refuses Lambda's own egress, which the build needs; images are to be created by a principal of their own that may pass `INTERNET_EGRESS` and runs nothing, the node keeping its deny. billet's client now holds a MicroVM's endpoint to one DNS label under `lambda-microvm` in its region, and the grant tags on `*`. Why a session's connections never reached the gateway is not known: the image's `/validate` log shows the engine's relay closing a connection for want of its forwarder (`why=absent`), which a session's would answer as a reset, and a session's MicroVM shows nothing of its own.
+
 ## Lambda MicroVMs for billet's builds (#1031's question 9, now #1564)
 
 - **Docker runs in one**, with `additionalOsCapabilities: ALL`: dockerd started once `iptables` was there, `hello-world` ran in 1.7 s with its pull, and a `--privileged` container had every capability. dockerd could not enable the cgroup controllers for its containers (`cgroup.subtree_control` is absent), so a job's containers would have no CPU or memory limits of their own.
@@ -307,3 +326,17 @@ The connector measurement (2026-12-12) made its own, each named `woei282-g-*`, t
 | 16:42 | Security groups `woei282-g-sess` and `woei282-g-bad` | 16:47 |
 | 16:42 | IAM role `woei282-g-connector-op` (inline policy: the connector's interfaces) | 16:47 |
 | 16:42 | Network connector `woei282-g` (`ACTIVE` at 16:46) | 16:47, its interfaces gone by 16:47 |
+
+The real test's measurement (2026-12-12) made its own, each named `woei282-g2-*` (or, made by the test, `billet-<builder>`), tagged `billet-session=woei282` where AWS takes a tag, recorded as made and deleted by exact id; the host's SSH was admitted from the operator's address alone. Afterwards Lambda listed no image or connector, EC2 no instance, volume or VPC of it, S3 no bucket, IAM no role, and CloudWatch no log group of it, at 19:07 UTC; the tagging API listed the terminated instance, its volume and the connector a while longer.
+
+| Made (UTC, 2026-12-12) | What | Deleted (UTC) |
+|---|---|---|
+| 18:17 | VPC `woei282-g2` (DNS support off), its internet gateway, route table and three subnets | 19:05 to 19:06, the session subnets once the connector's interfaces were gone |
+| 18:17 | Security groups `woei282-g2-host` and `woei282-g2-sess` | 19:05 and 19:06 |
+| 18:17 | S3 bucket `woei282-g2-art-<account>` (the golden's code artifacts) | 19:05 |
+| 18:17 | IAM roles `woei282-g2-connector-op`, `woei282-g2-build` and `woei282-g2-node` (with its instance profile) | 19:05 |
+| 18:17 | Network connector `woei282-g2` | 19:05, its interfaces gone by 19:06 |
+| 18:18 | Key pair, Elastic IP, and the t4g.small `woei282-g2-host` | 19:05 |
+| 18:26 to 19:00 | Six images `billet-<builder>` made by the test, and one MicroVM of each of four, each terminated by the test's cleanup | each by the test's cleanup, the last by 19:05 |
+| 18:36 | MicroVM image `woei282-g2-v-net` (the network's measurement) | 19:05 |
+| 18:56 to 19:00 | Five CloudWatch log groups the images' builds made | 19:06 |
