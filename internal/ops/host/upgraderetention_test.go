@@ -183,6 +183,7 @@ func (committedHost) ClearFence(context.Context, string) error              { re
 func (committedHost) StartServices(context.Context) error                   { return nil }
 func (committedHost) ProveStable(context.Context) error                     { return nil }
 func (committedHost) RestartUplink(context.Context) error                   { return nil }
+func (committedHost) RestartGateway(context.Context) error                  { return nil }
 
 func TestAFinishedUpgradeRemovesOlderRecoveries(t *testing.T) {
 	root := useRecoveryRoot(t)

@@ -55,6 +55,12 @@ type Record struct {
 	ReceivedAt string `json:"received_at"`
 }
 
+// Accepts says whether this record is deployment's control plane saying it accepts component:
+// carried, of that deployment, and naming it.
+func (r Record) Accepts(deployment, component string) bool {
+	return r.Carried && r.Deployment == deployment && slices.Contains(r.Components, component)
+}
+
 // Path is the record's path under a node's state directory.
 func Path(stateDir string) string { return filepath.Join(stateDir, FileName) }
 

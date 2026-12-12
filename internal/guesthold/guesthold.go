@@ -34,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,7 +75,28 @@ const (
 	// transcript, the guest's own word, which decides nothing. A guest whose billet predates
 	// it ends the connection after its "unfit", which is no output.
 	Output = "output"
+	// Steps asks a fork that proved itself how long each step of its barrier took (#1910), and is
+	// answered "steps" and, for each step it timed, its name (StepNames), "=" and the milliseconds it
+	// took on the guest's own monotonic clock: the guest's word, which decides nothing. A fork not
+	// yet proved, or one whose hold times nothing, answers "steps" alone. Asked only of a fork whose
+	// proof names StepsRevision or later; an older guest would not answer it.
+	Steps = "steps"
 )
+
+// StepNames are the steps of a fork's barrier, in the order it runs them (#1910): the kernel's
+// reseed proved, every unit judged, the identity made the fork's own, every unit started again
+// on it, the clock set and what came meanwhile swept, the identity proved again, and the marker
+// written and the sockets reopened.
+var StepNames = []string{"reseed", "judge", "identity", "restart", "sweep", "reprove", "finish"}
+
+// maxStepMillis bounds one step's answer, past any barrier's own bound.
+const maxStepMillis = 600000
+
+// StepTime is how long one step of a fork's barrier took, as its guest timed it.
+type StepTime struct {
+	Name string
+	Took time.Duration
+}
 
 // MaxOutput bounds what a guest's answer to Output may hold, at either end.
 const MaxOutput = 8 << 10
@@ -149,8 +171,13 @@ const ClockTolerance = time.Second
 // (RunsUnattended); 11, its checkout service's suspend, wake and unsuspend, the journalled
 // barrier of a suspension (Suspends, #514); 12, its checkout service publishing a scheduled
 // run's branch (PublishesBranch); 13, its start running a scheduled run as this billet does
-// (RunsScheduled).
-const BarrierRevision = 13
+// (RunsScheduled); 14, its hold answering how long each step of its barrier took
+// (StepsRevision, #1910).
+const BarrierRevision = 14
+
+// StepsRevision is the first revision whose hold answers Steps (#1910): a node asks it of no
+// fork whose proof names less, since an older guest's hold would not answer it.
+const StepsRevision = 14
 
 // ScheduledRevision is the first revision whose start runs a scheduled run as this billet
 // does (#1321): its agent's command line names every mode a run is asked in, auto among them,
@@ -302,6 +329,8 @@ var (
 	// ErrRevisionUnanswered is a guest at its hold that ended the connection before a byte
 	// of its revision: one whose billet predates the question, or whose connection was cut.
 	ErrRevisionUnanswered = errors.New("the guest's hold answered no revision")
+	// ErrStepsUnanswered is a guest whose hold ended the connection before answering Steps.
+	ErrStepsUnanswered = errors.New("the guest's hold answered no steps")
 	// ErrReleasedUnproved is a fork asked to prove itself that was already released,
 	// which this node never did before reading a proof. It is final.
 	ErrReleasedUnproved = errors.New("the fork was released before it proved itself unique")
@@ -584,6 +613,98 @@ func AskRevision(stream io.ReadWriter) (int, error) {
 	}
 
 	return n, nil
+}
+
+// encodeSteps is a fork's answer to Steps: each step its barrier timed, of StepNames and in their
+// order, once it proved itself; "steps" alone otherwise.
+func encodeSteps(fork *Fork) string {
+	if fork.Steps == nil || !fork.proven() {
+		return Steps
+	}
+
+	took := map[string]time.Duration{}
+	for _, s := range fork.Steps() {
+		took[s.Name] = s.Took
+	}
+
+	answer := Steps
+
+	for _, name := range StepNames {
+		d, ok := took[name]
+		if !ok {
+			continue
+		}
+
+		answer += " " + name + "=" + strconv.FormatInt(min(max(d.Milliseconds(), 0), maxStepMillis), 10)
+	}
+
+	return answer
+}
+
+// AskSteps reads a proved fork's "held" from stream and asks how long each step of its barrier
+// took (#1910), the guest's own word, which decides nothing. A guest that ends the connection
+// before a byte of its answer is ErrStepsUnanswered; one that answers anything but steps it may
+// name, each at most once, in order and within bounds, is ErrNotHeld, its answer never quoted.
+// The guest stays held whatever it answers.
+func AskSteps(stream io.ReadWriter) ([]StepTime, error) {
+	r := bufio.NewReader(stream)
+
+	first, err := ReadLine(r)
+	if err != nil {
+		return nil, fmt.Errorf("guesthold: read %q: %w", Held, err)
+	}
+
+	if err := refusalIn(first); err != nil {
+		return nil, err
+	}
+
+	if first != Held {
+		return nil, fmt.Errorf("%w: expected %q", ErrNotHeld, Held)
+	}
+
+	if _, err := io.WriteString(stream, Steps+"\n"); err != nil {
+		return nil, fmt.Errorf("guesthold: write %q: %w", Steps, err)
+	}
+
+	answer, err := ReadLine(r)
+
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil, ErrStepsUnanswered
+	case err != nil:
+		return nil, fmt.Errorf("guesthold: read the steps: %w", err)
+	}
+
+	return parseSteps(answer)
+}
+
+// parseSteps reads a Steps answer strictly: its word, then steps of StepNames in their order, each
+// at most once, each a whole number of milliseconds within maxStepMillis.
+func parseSteps(answer string) ([]StepTime, error) {
+	fields := strings.Split(answer, " ")
+	if fields[0] != Steps {
+		return nil, fmt.Errorf("%w: the steps are not some", ErrNotHeld)
+	}
+
+	var out []StepTime
+
+	next := 0
+
+	for _, f := range fields[1:] {
+		name, ms, ok := strings.Cut(f, "=")
+
+		at := slices.Index(StepNames, name)
+		n, err := strconv.Atoi(ms)
+
+		if !ok || at < next || err != nil || n < 0 || n > maxStepMillis || strconv.Itoa(n) != ms {
+			return nil, fmt.Errorf("%w: the steps are not some", ErrNotHeld)
+		}
+
+		next = at + 1
+		out = append(out, StepTime{Name: name, Took: time.Duration(n) * time.Millisecond})
+	}
+
+	return out, nil
 }
 
 // isCommit is a whole commit's name as git writes one.
@@ -947,6 +1068,9 @@ type Fork struct {
 	// Prove makes the fork unique against the node's time, received at the instant
 	// given, and answers its identity, or why it could not.
 	Prove func(host time.Time, received time.Time) (Identity, string)
+	// Steps, if set, is how long each step of the barrier Prove ran took (#1910), answered to Steps
+	// once the fork proved itself.
+	Steps func() []StepTime
 	// Stopping reports whether the guest's hold is ending: a release then is refused, so
 	// nothing starts in a guest that is stopping. Nil never stops.
 	Stopping func() bool
@@ -1083,6 +1207,13 @@ func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
 
 		if _, err := io.WriteString(stream, answer+"\n"); err != nil {
 			return false, fmt.Errorf("guesthold: write %q: %w", answer, err)
+		}
+
+		return false, nil
+	case got == Steps:
+		// HOW LONG EACH STEP OF THE BARRIER TOOK, once it ran and passed (#1910): the guest's word.
+		if _, err := io.WriteString(stream, encodeSteps(fork)+"\n"); err != nil {
+			return false, fmt.Errorf("guesthold: write %q: %w", Steps, err)
 		}
 
 		return false, nil

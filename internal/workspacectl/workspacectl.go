@@ -239,6 +239,9 @@ type Controller struct {
 	// became (dispatchedStartAnswerLost), whatever it answered, so it is asked at most once
 	// each findEvery, and whether its hold was said, once a hold (#1380).
 	heldDispatched map[string]heldStart
+	// heldRefused is the same for each start sent whose answer was lost and that a refusal now
+	// holds (refuseStart, #1428): its network no longer covered, or its home never to be made.
+	heldRefused    map[string]heldStart
 	startHomeRetry map[string]startRetry
 	// homeRevokeSpent is the wall-clock time this pass has spent revoking keys owed their
 	// revocation, and homeRevokeRetry when each that failed is asked again (homes.go).
@@ -336,6 +339,7 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		startHomes:      map[string]startHomeMade{},
 		heldResumes:     map[string]bool{},
 		heldDispatched:  map[string]heldStart{},
+		heldRefused:     map[string]heldStart{},
 		startHomeRetry:  map[string]startRetry{},
 		homeRevokeRetry: map[string]startRetry{},
 		cloneAsked:      map[string]time.Time{}, cloneUnanswered: map[string]int{},
@@ -392,6 +396,9 @@ type CreateRequest struct {
 	// Asked is a task an MCP client asked with the create (#1623), recorded waiting for its owner
 	// with the workspace and asked of its agent only once they confirm it.
 	Asked *alloc.TaskAsk
+
+	// Host, when set, is the one host the workspace may be placed on, by its node name (#519).
+	Host string
 
 	// resumeHome is the home the resumed conversation is kept in, which the create needs.
 	resumeHome string
@@ -1042,6 +1049,7 @@ func (c *Requests) Create(ctx context.Context, req CreateRequest) (workspace.Wor
 		BaseImage:  c.cfg.BaseImage,
 		Task:       req.Task,
 		Asked:      req.Asked,
+		Host:       req.Host,
 	})
 
 	return ws, err
@@ -1120,6 +1128,16 @@ func (c *Requests) Fork(ctx context.Context, sourceID, name, branch, by string) 
 	return ws, err
 }
 
+// BaseImage is the image whose base golden a repository without one of its own starts from
+// (server.workspaces.base_image), empty for none.
+func (c *Requests) BaseImage() string {
+	if c.cfg == nil {
+		return ""
+	}
+
+	return c.cfg.BaseImage
+}
+
 // newestGolden is the golden a create on repository starts from: the most recently
 // published golden built for it, by GitHub's id for it; else, where server.workspaces names
 // a base image, the most recently published base golden of that image (#1588), from which
@@ -1151,8 +1169,10 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID == repositoryID &&
 			strings.EqualFold(g.Scope, repository):
 			err = own.offer(g)
+		// A BASE GOLDEN CARRYING A REPOSITORY'S ID is none, as the allocator holds a create to: one
+		// so recorded is never chosen over a base golden that may be used.
 		case g.Kind == workspace.GoldenBase && c.cfg.BaseImage != "" && g.Image == c.cfg.BaseImage &&
-			g.Scope == workspace.BaseScope(g.Image):
+			g.Scope == workspace.BaseScope(g.Image) && g.RepositoryID == 0:
 			err = base.offer(g)
 		}
 

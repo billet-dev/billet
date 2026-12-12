@@ -3491,6 +3491,10 @@
             "description": "Golden is the golden to restore from; empty is the newest published golden of the repository.",
             "type": "string"
           },
+          "host": {
+            "description": "Host is the host the workspace is placed on, by its node name (#519): placed there or refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any host with room.",
+            "type": "string"
+          },
           "name": {
             "description": "Name is a lowercase DNS label, unique among the owner's open workspaces.",
             "type": "string"
@@ -3732,6 +3736,68 @@
           "requested_at",
           "requested_by",
           "state"
+        ],
+        "type": "object"
+      },
+      "apiwire.HostChoice": {
+        "additionalProperties": false,
+        "description": "HostChoice is one host a create may name.",
+        "properties": {
+          "free_memory_bytes": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "free_vcpu": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "FreeVCPU and FreeMemoryBytes are what it has free now, shown only to the people who see the deployment's fleet; absent for everyone else."
+          },
+          "name": {
+            "description": "Name is its node name, which a create's host names.",
+            "type": "string"
+          },
+          "state": {
+            "description": "State is room, full or no_golden.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "state"
+        ],
+        "type": "object"
+      },
+      "apiwire.HostChoicesResponse": {
+        "additionalProperties": false,
+        "description": "HostChoicesResponse is the hosts a create of a repository may name (#519), each by the judgement a create naming it makes; a host such a create would find unavailable is not among them.",
+        "properties": {
+          "hosts": {
+            "description": "Hosts are by name.",
+            "items": {
+              "$ref": "#/components/schemas/apiwire.HostChoice"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "hosts"
         ],
         "type": "object"
       },
@@ -4731,6 +4797,10 @@
             ],
             "description": "SuspendHolders are the processes holding its owner's home its last suspension was refused for, and SuspendEnded those its last suspension ended at its owner's asking, whether it was then carried out or undone (#514 (d)): THE GUEST'S WORDS, as it named them, null for none."
           },
+          "suspend_refusal": {
+            "description": "SuspendRefusal says why its last suspend was answered without being carried out (#1430), in its owner's words; empty for none since a suspend was last asked.",
+            "type": "string"
+          },
           "token_refusal": {
             "description": "TokenRefusal says why its running VMM has no repository token, so a push from it fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none was refused.",
             "type": "string"
@@ -4785,6 +4855,7 @@
           "suspend_end_holders",
           "suspend_ended",
           "suspend_holders",
+          "suspend_refusal",
           "token_refusal",
           "updated_at"
         ],
@@ -12034,6 +12105,128 @@
           }
         },
         "summary": "Who the request is for and what they may see"
+      }
+    },
+    "/api/v1/workspace-hosts": {
+      "get": {
+        "operationId": "listWorkspaceHosts",
+        "parameters": [
+          {
+            "description": "owner/name",
+            "in": "query",
+            "name": "repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the golden the create names; empty is the one it would start from",
+            "in": "query",
+            "name": "golden",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "true when the create gives its agent a task, which needs a newer host",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.HostChoicesResponse"
+                }
+              }
+            },
+            "description": "The hosts a create of a repository may name, by the judgement a create naming each makes: room, full or no_golden, and free figures only for the people who see the deployment's fleet"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The hosts a create of a repository may name, by the judgement a create naming each makes: room, full or no_golden, and free figures only for the people who see the deployment's fleet"
       }
     },
     "/api/v1/workspaces": {

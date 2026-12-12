@@ -339,4 +339,235 @@ for incident in 169 176 175; do
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/billet.conf
 done
 
-echo "unit sandboxes: every strict unit started under its own sandbox and reached what its command needs, and #169, #175 and #176 are refused"
+# THE BROWSER GATEWAY, billet-gateway, STARTED FOR REAL (ADR-057): it needs nothing of
+# GitHub's and contacts nothing at its start, so its own command runs under its own
+# sandbox, and each refusal its unit makes is proved by its effect, read from outside:
+# what its namespace holds, and what a process in its cgroup may dial. Then each
+# refusal's directive is removed from the shipped unit in turn, and the gate must refuse
+# the unit for that directive's reason, so no check here holds by accident.
+gateway_address=$(hostname -I | tr ' ' '\n' | grep -v -e '^127\.' -e ':' -e '^$' | head -n 1)
+if [ -z "${gateway_address}" ]; then
+    fail "the container has no address of its own for the gateway to listen on"
+fi
+
+if ! id billet-gateway >/dev/null 2>&1; then
+    fail "the package did not make the billet-gateway account"
+fi
+
+cat >/etc/billet-gateway/gateway.yaml <<EOF
+listen: ${gateway_address}:3128
+state_dir: /var/lib/billet-gateway
+control_socket: /run/billet-gateway/control.sock
+node_uid: 0
+resolvers: [1.1.1.1:53]
+deny: []
+EOF
+chown root:billet-gateway /etc/billet-gateway/gateway.yaml
+chmod 0640 /etc/billet-gateway/gateway.yaml
+
+mkdir -p /run/billet /srv/jailer
+for path in /var/lib/billet/gateway-sandbox-probe /run/billet/gateway-sandbox-probe /srv/jailer/gateway-sandbox-probe; do
+    : >"${path}"
+done
+for path in /etc/billet/billet.yaml /etc/billet/app-private-key.pem /var/lib/billet/gateway-sandbox-probe /run/billet/gateway-sandbox-probe /srv/jailer/gateway-sandbox-probe; do
+    if [ ! -e "${path}" ]; then
+        fail "${path} is not on the host, so its absence in the gateway's namespace would prove nothing"
+    fi
+done
+if [ ! -s /etc/hosts ]; then
+    fail "the host's /etc/hosts is empty, so the gateway's would prove nothing"
+fi
+
+# gateway_sandbox starts the gateway and judges each refusal, setting why and
+# answering 1 at the first that does not hold; the gateway is stopped either way.
+gateway_sandbox() {
+    why=
+    systemctl stop billet-gateway.service billet-gateway.socket >/dev/null 2>&1 || true
+
+    if ! systemctl start billet-gateway.socket billet-gateway.service; then
+        journalctl -u billet-gateway.service -o cat --no-pager | tail -20 >&2
+        why="billet-gateway did not start under its sandbox"
+        return 1
+    fi
+
+    # Type=notify: active means it said READY=1, once both listeners were bound.
+    if [ "$(systemctl show --property=ActiveState --value billet-gateway.service)" != active ]; then
+        why="billet-gateway is not active under its sandbox"
+        gateway_stop
+        return 1
+    fi
+
+    key=/var/lib/billet-gateway/key.pem
+    if [ "$(stat -c '%U %a' "${key}" 2>/dev/null)" != "billet-gateway 600" ]; then
+        why="the gateway's key is not billet-gateway's alone at ${key}: $(stat -c '%U %a' "${key}" 2>&1)"
+        gateway_stop
+        return 1
+    fi
+
+    if [ "$(stat -c '%U %a' /run/billet-gateway 2>/dev/null)" != "root 755" ]; then
+        why="the gateway's socket directory is not root's 0755, which a node's proof requires"
+        gateway_stop
+        return 1
+    fi
+
+    pid=$(systemctl show --property=MainPID --value billet-gateway.service)
+    if [ -z "${pid}" ] || [ "${pid}" = 0 ]; then
+        why="systemd names no main process for billet-gateway"
+        gateway_stop
+        return 1
+    fi
+
+    # ITS OWN FILE IS IN ITS NAMESPACE, so the absences below are its view's and
+    # not a failed look.
+    if ! nsenter -t "${pid}" -m test -s /etc/billet-gateway/gateway.yaml; then
+        why="billet-gateway's own gateway.yaml could not be seen in its namespace, so no absence there proves anything"
+        gateway_stop
+        return 1
+    fi
+
+    # NONE OF BILLET'S STATE IN ITS NAMESPACE, even to root there.
+    for path in /etc/billet/billet.yaml /etc/billet/app-private-key.pem /var/lib/billet/gateway-sandbox-probe /run/billet/gateway-sandbox-probe /srv/jailer/gateway-sandbox-probe; do
+        if nsenter -t "${pid}" -m test -e "${path}"; then
+            why="${path} is in billet-gateway's namespace"
+            gateway_stop
+            return 1
+        fi
+    done
+
+    # AN EMPTY /etc/hosts, where the host's names something.
+    hosts=$(nsenter -t "${pid}" -m cat /etc/hosts | wc -c)
+    if [ "${hosts}" -ne 0 ]; then
+        why="billet-gateway reads an /etc/hosts of ${hosts} bytes, want none"
+        gateway_stop
+        return 1
+    fi
+
+    # NO LOOPBACK BY IP: a dial to an empty loopback port from a process put into
+    # its cgroup is never answered, where outside it is refused at once.
+    # IPAddressDeny drops the packets rather than failing the call, so the denied
+    # dial waits until it is given up (measured 2026-12-12, systemd 255:
+    # "Connection timed out", never EPERM); ten seconds bound the wait, and an
+    # answer of any kind fails the gate.
+    cgroup=/sys/fs/cgroup$(systemctl show --property=ControlGroup --value billet-gateway.service)
+    if [ ! -w "${cgroup}/cgroup.procs" ]; then
+        why="billet-gateway's cgroup ${cgroup} could not be entered"
+        gateway_stop
+        return 1
+    fi
+    outside=$(bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1 || true)
+    status=0
+    inside=$(timeout -k 2 10 bash -c 'echo $$ >"$1/cgroup.procs" && exec bash -c "exec 3<>/dev/tcp/127.0.0.1/9"' _ "${cgroup}" 2>&1) || status=$?
+    case "${outside}" in
+        *"Connection refused"*) ;;
+        *)
+            why="a dial to loopback outside the gateway's cgroup was not refused by an empty port: ${outside}"
+            gateway_stop
+            return 1
+            ;;
+    esac
+    case "${status}:${inside}" in
+        124:* | 137:* | *"timed out"* | *"Operation not permitted"*) ;;
+        *)
+            why="a dial to loopback inside billet-gateway's cgroup was answered (status ${status}): ${inside}"
+            gateway_stop
+            return 1
+            ;;
+    esac
+
+    gateway_stop
+    return 0
+}
+
+gateway_stop() {
+    systemctl stop billet-gateway.service billet-gateway.socket >/dev/null 2>&1 || true
+}
+
+if ! gateway_sandbox; then
+    fail "${why}"
+fi
+echo "ok   billet-gateway ran under its sandbox: its key its own, none of billet's state, an empty /etc/hosts, no loopback"
+
+gateway_unit=/usr/lib/systemd/system/billet-gateway.service
+cp "${gateway_unit}" /tmp/billet-gateway.service
+for directive in InaccessiblePaths BindReadOnlyPaths IPAddressDeny; do
+    sed "/^${directive}=/d" /tmp/billet-gateway.service >"${gateway_unit}"
+    if cmp -s "${gateway_unit}" /tmp/billet-gateway.service; then
+        cp /tmp/billet-gateway.service "${gateway_unit}"
+        fail "removing ${directive} did not change the shipped billet-gateway.service, so it proves nothing"
+    fi
+    systemctl daemon-reload
+
+    if gateway_sandbox; then
+        cp /tmp/billet-gateway.service "${gateway_unit}"
+        fail "the gate passed billet-gateway.service without ${directive}"
+    fi
+
+    case "${directive}" in
+        InaccessiblePaths) expected="is in billet-gateway's namespace" ;;
+        BindReadOnlyPaths) expected="reads an /etc/hosts of" ;;
+        IPAddressDeny) expected="inside billet-gateway's cgroup was answered" ;;
+    esac
+    case "${why}" in
+        *"${expected}"*) ;;
+        *)
+            cp /tmp/billet-gateway.service "${gateway_unit}"
+            fail "billet-gateway without ${directive} was refused, but not for its reason (want ${expected}): ${why}"
+            ;;
+    esac
+    echo "ok   billet-gateway without ${directive} is refused for its reason: ${why}"
+
+    cp /tmp/billet-gateway.service "${gateway_unit}"
+    systemctl daemon-reload
+done
+rm -f /var/lib/billet/gateway-sandbox-probe /run/billet/gateway-sandbox-probe /srv/jailer/gateway-sandbox-probe
+
+# AN UPGRADE RESTARTS A RUNNING GATEWAY ONTO ITS NEW BINARY, and starts none: the
+# package installed again over itself, as an upgrade runs its scripts, leaves a
+# stopped gateway stopped and a running one running under a new process.
+if ! timeout -k 10 300 dpkg -i /tmp/billet.deb >/tmp/reinstall.log 2>&1; then
+    tail -20 /tmp/reinstall.log >&2
+    fail "the package did not install over itself"
+fi
+if systemctl is-active --quiet billet-gateway.service; then
+    fail "an upgrade started billet-gateway, which was stopped"
+fi
+if ! systemctl start billet-gateway.socket billet-gateway.service; then
+    fail "billet-gateway did not start before the upgrade"
+fi
+before=$(systemctl show --property=MainPID --value billet-gateway.service)
+if ! timeout -k 10 300 dpkg -i /tmp/billet.deb >/tmp/reinstall.log 2>&1; then
+    tail -20 /tmp/reinstall.log >&2
+    fail "the package did not install over itself with the gateway running"
+fi
+after=$(systemctl show --property=MainPID --value billet-gateway.service)
+if ! systemctl is-active --quiet billet-gateway.service || [ "${after}" = 0 ] || [ "${after}" = "${before}" ]; then
+    fail "an upgrade did not restart the running billet-gateway (main process ${before}, then ${after})"
+fi
+echo "ok   an upgrade restarts a running billet-gateway (${before} -> ${after}) and starts a stopped one never"
+gateway_stop
+
+# THE PACKAGE'S REMOVAL STOPS AND DISABLES A RUNNING, ENABLED GATEWAY, last of
+# all, once nothing of the node's is left to drain; this is the run's last act,
+# since the package is gone after it.
+if ! systemctl enable --now billet-gateway.socket billet-gateway.service >/dev/null 2>&1; then
+    fail "billet-gateway could not be enabled before the removal"
+fi
+if ! timeout -k 10 300 dpkg -r billet >/tmp/remove.log 2>&1; then
+    tail -20 /tmp/remove.log >&2
+    fail "the package could not be removed with billet-gateway running"
+fi
+for unit in billet-gateway.service billet-gateway.socket; do
+    if systemctl is-active --quiet "${unit}"; then
+        fail "the package's removal left ${unit} active"
+    fi
+    # -L as well as -e: the removal takes the unit file a link left behind points to, and a
+    # dangling link is no file to -e, though a reinstall would enable the unit again by it.
+    wants_socket=/etc/systemd/system/sockets.target.wants/${unit}
+    wants_multi=/etc/systemd/system/multi-user.target.wants/${unit}
+    if [ -L "${wants_socket}" ] || [ -e "${wants_socket}" ] || [ -L "${wants_multi}" ] || [ -e "${wants_multi}" ]; then
+        fail "the package's removal left ${unit} enabled"
+    fi
+done
+echo "ok   the package's removal stops and disables a running, enabled billet-gateway"
+
+echo "unit sandboxes: every strict unit started under its own sandbox and reached what its command needs, billet-gateway ran under its own and goes with the package, and #169, #175 and #176 are refused"

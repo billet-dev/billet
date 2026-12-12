@@ -151,6 +151,10 @@ type CreateRequest struct {
 	// the workspace's owner in the create's transaction, never asked of its agent from here. Never
 	// beside Task.
 	Asked *TaskAsk
+	// Host, when set, is the host a create asks to be placed on, by its node name (#519, ADR-017's
+	// amendment of 2026-12-11): placed there or refused with a HostRefusal, never elsewhere. It
+	// binds this placement alone. Empty is any host with room. A fork names none.
+	Host string
 }
 
 // Task is a prompt a workspace's agent is asked, and the permission mode it runs it in, one a
@@ -397,7 +401,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			return err
 		}
 
-		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, req.ForkedFrom != "")
+		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, req.ForkedFrom != "", req.Host)
 		if err != nil {
 			return err
 		}
@@ -463,40 +467,29 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 // placeFromGolden places a workspace compute restored from golden: on a host of its store and
 // provider whose fingerprint is its, holding a copy where its store does not share it, at minWire
 // or later, one that forks where fork, with room; and says why none was, in a create's words. A
-// create and a recovery (#1688) are placed by it alike.
+// create and a recovery (#1688) are placed by it alike. host, when set, is the one host it may be
+// placed on, and a refusal is that host's HostRefusal.
 func (a *Allocator) placeFromGolden(ctx context.Context, tx *sql.Tx, q state.WriteOps, golden workspace.Golden,
-	minWire int, fork bool,
+	minWire int, fork bool, host string,
 ) (string, string, placementCost, error) {
-	matching, other, err := goldenFingerprintHosts(ctx, q, golden)
+	ch, err := readGoldenChoice(ctx, q, golden)
 	if err != nil {
 		return "", "", placementCost{}, err
 	}
+	other, present := ch.other, ch.present
 
-	// A GOLDEN NOT SHARED THROUGH ITS STORE IS RESTORED ONLY WHERE A COPY IS: a host
-	// of the same store that cannot fetch it would hold the workspace's charge in
-	// creating for good.
-	copies, err := q.ListGoldenCopies(ctx, golden.ID)
-	if err != nil {
-		return "", "", placementCost{}, fmt.Errorf("alloc: list golden %s's copies: %w", golden.ID, err)
-	}
-
-	present := map[string]bool{}
-	for _, cp := range copies {
-		present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
-	}
-
-	// fitsAs says a host whose fingerprint fingerprinted admits may run it, room aside.
 	fitsAs := func(minWire int, fingerprinted func(node string) bool) func(n nodeRow, c workspaceCaps) bool {
-		return func(n nodeRow, c workspaceCaps) bool {
-			return c.runs && n.wire >= max(WorkspaceWireVersion, minWire) &&
-				n.provider == golden.Provider &&
-				c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || present[n.name]) &&
-				(!fork || c.forks) && a.guestAdmits(c)
-		}
+		return a.goldenFitsAs(golden, ch, minWire, fork, fingerprinted)
 	}
 
 	fits := func(minWire int) func(n nodeRow, c workspaceCaps) bool {
-		return fitsAs(minWire, func(node string) bool { return matching[node] })
+		return a.goldenFits(golden, ch, minWire, fork)
+	}
+
+	// ONE HOST ASKED FOR IS PLACED THERE OR REFUSED FOR WHAT THAT HOST IS, never by the fleet-wide
+	// verdicts below: another host's room, wire or fingerprint says nothing of it.
+	if host != "" {
+		return a.placeOnHost(ctx, tx, golden, minWire, fork, host, fits(minWire), ch)
 	}
 
 	node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(minWire))
@@ -814,8 +807,13 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspa
 		}
 
 		if guarded {
+			saveable, err := savedRemovalTakes(ctx, q, ws)
+			if err != nil {
+				return err
+			}
+
 			switch {
-			case ws.State != workspace.StateRunning:
+			case !saveable:
 				return fmt.Errorf("%w: %w: workspace %s is %s; remove it with discard", ErrWorkspaceRefused,
 					ErrRemovalUnread, ws.ID, ws.ShownState())
 			case ws.Request != workspace.RequestNone:
@@ -1426,8 +1424,10 @@ func setComputeTx(ctx context.Context, q state.WriteOps, c workspace.Compute) (i
 // is written at a time (the ledger's unique index).
 func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (workspace.Generation, error) {
 	var (
-		gen        workspace.Generation
-		unsealable error
+		gen workspace.Generation
+		// answered is why the suspend was answered without being carried out, refused after the
+		// transaction that answers it commits.
+		answered error
 	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -1452,22 +1452,42 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 			return fmt.Errorf("%w: workspace %s's compute is %s, not running", ErrWorkspaceRefused, ws.ID, c.Phase)
 		}
 
-		// AND AGAIN WHERE THE GENERATION WOULD BE MADE, in its transaction: a host that
-		// registered since the request saying it no longer suspends is asked nothing; nor is one
-		// that could not resume it, below WorkspaceWireVersion (#1320).
-		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", suspendWire(ws.RequestEndHolders)); err != nil {
-			return err
-		}
-
 		// A SUSPEND NOTHING CAN SEAL IS ANSWERED, NOT HELD (#514): one an earlier billet
 		// recorded on a ledger with no sealing key would otherwise stand for ever, and its
 		// running workspace go without its renewals. Answered in this transaction, the
-		// workspace running on, and refused after it commits.
+		// workspace running on, and refused after it commits; judged first, since it is the
+		// deployment's word whatever its host can say.
 		if err := suspensionSealable(ctx, tx); errors.Is(err, ErrWorkspaceRefused) {
-			unsealable = err
+			answered = err
 
-			return a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: id, Epoch: epoch, To: workspace.StateRunning,
-				Answers: workspace.RequestSuspend})
+			return a.answerSuspendTx(ctx, q, ws, epoch, workspace.SuspendUnsealable)
+		} else if err != nil {
+			return err
+		}
+
+		// AND AGAIN WHERE THE GENERATION WOULD BE MADE, in its transaction: a host that
+		// registered since the request saying it no longer suspends is asked nothing; nor is one
+		// that could not resume it, below WorkspaceWireVersion (#1320). ONE THAT SAYS SO ANSWERS THE
+		// SUSPEND, NOT HOLDS IT (#1430): it would otherwise stand for ever, holding every later
+		// request behind it. A host that could not be asked, out of contact, holds it, since it may
+		// say otherwise.
+		floor := suspendWire(ws.RequestEndHolders)
+		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", floor); errors.Is(err, ErrHostCannot) {
+			why, rerr := suspendRefusalOf(ctx, tx, c.Node, floor)
+			if rerr != nil {
+				return rerr
+			}
+
+			// A HOST THAT RUNS NO WORKSPACES NOW CANNOT SAY: one not ready yet registers again once
+			// it is, so its suspend is held, never answered as one it refused, and said so.
+			if why == "" {
+				return fmt.Errorf("%w: host %s runs no workspaces now, so it cannot say whether it suspends one; "+
+					"the suspend waits for it", ErrWorkspaceRefused, c.Node)
+			}
+
+			answered = err
+
+			return a.answerSuspendTx(ctx, q, ws, epoch, why)
 		} else if err != nil {
 			return err
 		}
@@ -1493,11 +1513,72 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 			To: workspace.StateSuspending})
 	})
 
-	if err == nil && unsealable != nil {
-		return workspace.Generation{}, unsealable
+	if err == nil && answered != nil {
+		return workspace.Generation{}, answered
 	}
 
 	return gen, err
+}
+
+// suspendRefusalOf is why node's refusal of a suspend at floor answers it rather than holds it (#1430),
+// read in the caller's transaction: only the host's own word, a host in contact, cordoned or not, that
+// runs workspaces and said it does not suspend one, or speaks below the wire the suspend needs. One
+// that runs none now (a node not yet ready, which registers again once it is) cannot say: "", held.
+func suspendRefusalOf(ctx context.Context, tx querier, node string, floor int64) (workspace.SuspendRefusal, error) {
+	caps, err := readWorkspaceCaps(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+
+	c, ok := caps[node]
+	if !ok {
+		cordoned, err := readCordonedSuspendCaps(ctx, tx)
+		if err != nil {
+			return "", err
+		}
+
+		c, ok = cordoned[node]
+	}
+
+	switch {
+	case !ok || !c.runs:
+		return "", nil
+	case !c.suspends || c.wire < suspendWire(false):
+		return workspace.SuspendHostCannot, nil
+	case c.wire < floor:
+		return workspace.SuspendHostCannotEndHolders, nil
+	default:
+		return "", nil
+	}
+}
+
+// answerSuspendTx answers ws's suspend without carrying it out, the workspace running on, and records
+// why, in the caller's transaction, fenced on epoch.
+func (a *Allocator) answerSuspendTx(ctx context.Context, q state.WriteOps, ws workspace.Workspace, epoch int64,
+	why workspace.SuspendRefusal,
+) error {
+	if !why.Valid() {
+		return fmt.Errorf("%w: %q is not why a suspend is answered", ErrWorkspaceRefused, why)
+	}
+
+	if err := a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: ws.ID, Epoch: epoch, To: workspace.StateRunning,
+		Answers: workspace.RequestSuspend}); err != nil {
+		return err
+	}
+
+	if _, err := q.SetWorkspaceSuspendRefusal(ctx, ledgerdb.SetWorkspaceSuspendRefusalParams{
+		ID: ws.ID, SuspendRefusal: string(why),
+	}); err != nil {
+		return fmt.Errorf("alloc: record why the suspend of %s was answered: %w", ws.ID, err)
+	}
+
+	// AN EARLIER SUSPENSION'S HOLDERS ARE NOT THIS ONE'S: forgotten, so only why this one was answered
+	// is said.
+	if _, err := q.SetWorkspaceSuspendHolders(ctx, ledgerdb.SetWorkspaceSuspendHoldersParams{ID: ws.ID}); err != nil {
+		return fmt.Errorf("alloc: forget workspace %s's last suspension's holders: %w", ws.ID, err)
+	}
+
+	return nil
 }
 
 // CompleteGeneration records what a suspend captured, durably, from writing only.
@@ -1974,7 +2055,7 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 			}
 		}
 
-		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, false)
+		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, false, "")
 		if err != nil {
 			return err
 		}
@@ -2193,6 +2274,28 @@ func (a *Allocator) RefuseRemoval(ctx context.Context, id string, epoch int64, w
 	})
 }
 
+// savedRemovalTakes says whether ws's guarded removal may be taken, read in the caller's transaction:
+// a running workspace's, or a create's whose start was sent and its answer lost (its current compute
+// launching, #1428), whose guest may have run and hold its owner's work, which a refusal may hold
+// there for good, and which the ledger does not tell from one about to be sent again. Its guest
+// says whether its checkout is saved, as a running one's does; one that cannot say refuses the
+// removal.
+func savedRemovalTakes(ctx context.Context, q state.WriteOps, ws workspace.Workspace) (bool, error) {
+	switch {
+	case ws.State == workspace.StateRunning:
+		return true, nil
+	case ws.State != workspace.StateCreating || ws.CurrentCompute == "":
+		return false, nil
+	}
+
+	c, err := readComputeTx(ctx, q, ws.CurrentCompute)
+	if err != nil {
+		return false, err
+	}
+
+	return c.Phase == workspace.PhaseLaunching, nil
+}
+
 // DestroySavedStopped records a guarded removal carried out (#1039): its node stopped the
 // workspace's running VMM, computeID, once its guest, every write to its checkout held,
 // reported the checkout saved. In one transaction the workspace begins its destroy, as
@@ -2209,10 +2312,15 @@ func (a *Allocator) DestroySavedStopped(ctx context.Context, id string, epoch in
 			return err
 		}
 
+		saveable, err := savedRemovalTakes(ctx, q, ws)
+		if err != nil {
+			return err
+		}
+
 		switch {
 		case ws.Epoch != epoch:
 			return fmt.Errorf("%w: workspace %s is at epoch %d, not %d", ErrFenced, ws.ID, ws.Epoch, epoch)
-		case !ws.GuardedRemoval() || ws.State != workspace.StateRunning || ws.CurrentCompute != computeID:
+		case !ws.GuardedRemoval() || !saveable || ws.CurrentCompute != computeID:
 			return fmt.Errorf("%w: workspace %s carries no guarded removal of a VMM it runs on %s",
 				ErrWorkspaceRefused, ws.ID, computeID)
 		}
@@ -3104,6 +3212,7 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		SuspendHolders:    holdersFrom(r.SuspendHolders),
 		SuspendEnded:      holdersFrom(r.SuspendEndedHolders),
 		RemovalRefusal:    workspace.RemovalRefusal(r.RemovalRefusal),
+		SuspendRefusal:    workspace.SuspendRefusal(r.SuspendRefusal),
 		Ref:               r.Ref, Clone: workspace.CloneState(r.CloneState),
 		CloneRefusal: workspace.CloneRefusal(r.CloneRefusal),
 		Conversation: r.Conversation, ConversationResumed: r.ConversationResumed == 1,

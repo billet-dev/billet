@@ -233,7 +233,9 @@ The EFS file system this node carries its workspaces' owners' homes to when `ser
 
 ### `node.lambda_microvm` (required for lambda-microvm, refused otherwise)
 
-Not yet available (#1031). `region` (required): the AWS region its MicroVMs run in, which every request is signed for.
+Not yet available (#1031): it is refused until its connector is proved and its IAM is generated. `region` (required): the AWS region its MicroVMs run in, which every request is signed for. `egress_connector` (required): the deployment's egress network connector's ARN, in `region`, which every run names, so a session reaches only the gateway ([ADR-057](decisions/adr-057-managed-browser-backend.md)); the endpoint's ingress is AWS's managed connector, named from `region`. `gateway.address` (required): the gateway's IP address and port, which a session's forwarder dials by its literal: a unicast address of a host, never loopback, link-local or multicast. `gateway.control_socket` (required): the gateway's control socket, an absolute, clean path (`/run/billet-gateway/control.sock` where the package's unit serves it). `gateway.account` (required): the account the gateway runs as (`billet-gateway`, the package's), never root's, which the node holds the socket and its listening end to. Every run's maximum is Lambda's eight hours, which a session's lifetime, start and save bounds are held within before it is placed on such a node.
+
+`build` (required) is how its browser goldens are built, each a Lambda MicroVM image of its own: `base_image`, the ARN of AWS's managed MicroVM base image; `role`, the ARN of the role Lambda builds an image with, which reads its code artifact; `artifact_bucket`, the S3 bucket the node puts each image's code artifact in, under `billet-microvm-images/`; and `billet`, the absolute path of the `linux/amd64` billet an image runs, read at each build, since the image is x86_64 whatever the node's host is. An image is built only where `google-chrome` is accepted, by this node's `images.accept` or its control plane's.
 
 ### `node.codebuild` (required for codebuild, refused otherwise)
 

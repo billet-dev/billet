@@ -247,6 +247,22 @@ func BrowserScope(image string) string { return "browser:" + image }
 // a browser golden's: no repository's, and no browser golden's.
 func BaseScope(image string) string { return "base:" + image }
 
+// UnrestorableRebuildBy is who asked for the rebuild the control plane asks of golden once no host can
+// restore it any more (#1928), the one spelling: recorded on the rebuild, it is what durably says which
+// golden the rebuild replaces, whose retirement waits for it to publish.
+func UnrestorableRebuildBy(golden string) string { return unrestorableRebuild + golden }
+
+// UnrestorableRebuildOf is the golden a rebuild replaces when requestedBy is UnrestorableRebuildBy's, and
+// whether it is.
+func UnrestorableRebuildOf(requestedBy string) (string, bool) {
+	golden, ok := strings.CutPrefix(requestedBy, unrestorableRebuild)
+
+	return golden, ok && golden != ""
+}
+
+// unrestorableRebuild begins what UnrestorableRebuildBy records.
+const unrestorableRebuild = "billet: rebuild of a golden no host restores, "
+
 // RunnerScope is the scope a runner golden of tier is admitted for (#939), config's one spelling:
 // no repository's, browser golden's or base golden's, and the only one a node forks a runner from.
 func RunnerScope(tier string) string { return config.RunnerGoldenScope(tier) }
@@ -350,6 +366,9 @@ type Workspace struct {
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal
+	// SuspendRefusal is why its last suspend was answered without being carried out (#1430), empty
+	// for none since a suspend was last asked.
+	SuspendRefusal SuspendRefusal
 	// Conversation is the conversation billet asked its agent to start on (migration 109,
 	// #1037): a lower-case UUID billet made, begun under that id, or, where
 	// ConversationResumed, one of its owner's earlier workspaces held, resumed. It is what
@@ -452,6 +471,43 @@ func (ws *Workspace) WaitingStart() (string, string) {
 	}
 
 	return ws.StartWaiting, ws.StartWaitingSince
+}
+
+// SuspendRefusal is why a suspend was answered without being carried out (#1430), a closed set: its
+// request is cleared under the workspace's epoch and the workspace runs on, so its asker may ask
+// again once what refused it has passed.
+type SuspendRefusal string
+
+const (
+	// SuspendHostCannot is a host that registered, since the suspend was accepted, saying it no longer
+	// suspends a workspace, or below the wire a suspend needs.
+	SuspendHostCannot SuspendRefusal = "host_cannot"
+	// SuspendHostCannotEndHolders is a host that suspends a workspace, but speaks below the wire that
+	// ends the processes holding its owner's home first, which the suspend asked.
+	SuspendHostCannotEndHolders SuspendRefusal = "host_cannot_end_holders"
+	// SuspendUnsealable is a ledger with no sealing key, which no generation can be sealed under.
+	SuspendUnsealable SuspendRefusal = "unsealable"
+)
+
+// Valid says whether r is one of the closed set.
+func (r SuspendRefusal) Valid() bool {
+	return r == SuspendHostCannot || r == SuspendHostCannotEndHolders || r == SuspendUnsealable
+}
+
+// Describe says r in an owner's words, empty for none.
+func (r SuspendRefusal) Describe() string {
+	switch r {
+	case SuspendHostCannot:
+		return "its host no longer suspends a workspace; ask again once it does"
+	case SuspendHostCannotEndHolders:
+		return "its host does not end the processes holding its owner's home when it suspends; suspend it " +
+			"without ending them, or once its host is upgraded"
+	case SuspendUnsealable:
+		return "this deployment has no sealing key to seal its suspension under; an operator makes one " +
+			"(billet sealing key init)"
+	default:
+		return ""
+	}
 }
 
 // RemovalRefusal is why a guarded removal was refused when it was carried out (#1039): a
@@ -879,6 +935,17 @@ func CheckName(name string) error {
 	if !nameRule.MatchString(name) {
 		return fmt.Errorf("workspace: a workspace's name is a lowercase DNS label of 1 to 63 "+
 			"letters, digits and inner hyphens, and %q is not", bounded(name))
+	}
+
+	return nil
+}
+
+// CheckHost refuses a host a create asks for that is not a node's name as the configuration
+// holds one (#519): the one rule, config.ValidateNodeName's, whatever host it names.
+func CheckHost(host string) error {
+	if err := config.ValidateNodeName("host", host); err != nil {
+		return fmt.Errorf("workspace: a host is a node's name, a letter or digit then up to 63 letters, "+
+			"digits, dots, underscores and hyphens, and %q is not", bounded(host))
 	}
 
 	return nil

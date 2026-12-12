@@ -250,9 +250,13 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 
 // enforcesHosts says whether a node of provider enforces a browser session's list of allowed
 // hosts at its wire's step: a host that runs its guests itself does, on its own network rules
-// (#1031). A lambda-microvm node does not, until the deployment's gateway carries its sessions'
-// egress (ADR-057), so a listed session is never placed on one.
-func enforcesHosts(provider config.ProviderKind) bool { return provider.RunsOnHost() }
+// (#1031), and a lambda-microvm node does through the deployment's gateway (ADR-057), at which
+// it registers each session with its list before the session answers, the gateway refusing
+// every name the list does not hold. No lambda-microvm node ran a session before it did: the
+// kind was refused in a configuration until then.
+func enforcesHosts(provider config.ProviderKind) bool {
+	return provider.RunsOnHost() || provider == config.ProviderLambdaMicroVM
+}
 
 // lambdaMicroVMStopMargin is what a session on a Lambda MicroVM keeps of its MicroVM's life
 // past its lifetime, start and save: the controller's pass that asks its release once its

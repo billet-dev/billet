@@ -37,6 +37,17 @@ fi
 trap 'bash "$D/testceph-down.sh"; rm -rf -- "$B"' EXIT
 bash "$D/testceph-up.sh" || exit 1
 
+echo "== the bridge comes back at boot (#1922) $(date -u +%T)"
+[ "$(systemctl is-enabled "$TC_UNIT")" = enabled ] || { echo "$TC_UNIT is not enabled"; exit 1; }
+systemctl show "$TC_UNIT" -p Before -p WantedBy --value | tr ' ' '\n' | grep -x docker.service >/dev/null ||
+	{ echo "$TC_UNIT is not ordered before and wanted by docker.service"; exit 1; }
+# AS A REBOOT LEAVES IT: no bridge. The unit, started as boot starts it, makes it again.
+ip link del "$TC_BRIDGE"
+systemctl restart "$TC_UNIT" || { echo "$TC_UNIT did not run"; exit 1; }
+ip -4 addr show dev "$TC_BRIDGE" | grep "inet $TC_ADDR/" >/dev/null || { echo "$TC_UNIT did not make $TC_BRIDGE with $TC_ADDR"; exit 1; }
+ip link show "$TC_BRIDGE" | grep -w UP >/dev/null || { echo "$TC_BRIDGE is not up"; exit 1; }
+tc_ceph -s >/dev/null || { echo "the cluster does not answer after the bridge was made again"; exit 1; }
+
 echo "== the stand-in production generation g1 $(date -u +%T)"
 cp "$TC_CONF" "$TC_PROD_CONF"
 tc_ceph osd pool create standin 8 >/dev/null && tc_run rbd pool init standin

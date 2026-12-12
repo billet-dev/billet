@@ -113,6 +113,10 @@ func commands(lc *cli.Lifecycle) []cli.Command {
 			Run: setup.Migrate},
 		{Name: "broker", Summary: "hold App keys for deployments that hold none, and mint their installation tokens",
 			Run: setup.Broker},
+		{Name: "gateway", Summary: "carry managed browser sessions out, each held to its own list of hosts",
+			Run: func(ctx context.Context, env cli.Env, args []string) error {
+				return setup.Gateway(ctx, env, args, func() error { return host.NotifyReady(env) })
+			}},
 		{Name: "teardown", Summary: "delete the scale sets billet created on GitHub",
 			Run: fleetops.Teardown},
 		{Name: "decommission", Summary: "remove the ec2 instances and cache billet made outside Terraform",

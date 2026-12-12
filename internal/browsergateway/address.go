@@ -42,6 +42,10 @@ func public(a netip.Addr) bool {
 	return true
 }
 
+// Public is whether a is an address of the public internet by the rule a session's destination is
+// held to, which a gateway's own resolvers are held to as well.
+func Public(a netip.Addr) bool { return public(a) }
+
 // admitted is whether a session may reach a: a public address outside every prefix in deny (the
 // deployment's own addresses and what it denies).
 func admitted(a netip.Addr, deny []netip.Prefix) bool {

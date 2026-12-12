@@ -11,6 +11,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -96,7 +97,7 @@ func TestTheEdgeCreatesOnlyForThePersonWhoAsked(t *testing.T) {
 	}
 
 	_, err = e.Create(t.Context(), api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User + 1}, "acme/web",
-		"someone-else", "", "", "", false, nil)
+		"someone-else", "", "", "", "", false, nil)
 	if r := refusalOf(t, err); r.Status != http.StatusForbidden {
 		t.Errorf("a login resolved to another user: %+v", r)
 	}
@@ -105,7 +106,7 @@ func TestTheEdgeCreatesOnlyForThePersonWhoAsked(t *testing.T) {
 	}
 
 	ws, err := e.Create(t.Context(), api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}, "acme/web",
-		"second", "", "release/1", "", false, nil)
+		"second", "", "release/1", "", "", false, nil)
 	if err != nil {
 		t.Fatalf("a proved create: %v", err)
 	}
@@ -118,7 +119,7 @@ func TestTheEdgeCreatesOnlyForThePersonWhoAsked(t *testing.T) {
 
 	// NO GOLDEN OF ITS OWN IS SAID SO, never another repository's golden tried.
 	if _, err := e.Create(t.Context(), api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}, "acme/other",
-		"third", "", "", "", false, nil); refusalOf(t, err).Status != http.StatusConflict ||
+		"third", "", "", "", "", false, nil); refusalOf(t, err).Status != http.StatusConflict ||
 		!strings.Contains(refusalOf(t, err).Message, "no published golden of acme/other") {
 		t.Errorf("a repository with no golden: %v", err)
 	}
@@ -194,12 +195,71 @@ func TestACreateTakesItsRepositorysNewestGolden(t *testing.T) {
 	}
 
 	ws, err := edgeOver(t, a, grantedAccess{}).Create(t.Context(),
-		api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}, "acme/web", "newest", "", "", "", false, nil)
+		api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}, "acme/web", "newest", "", "", "", "", false, nil)
 	if err != nil {
 		t.Fatalf("a create naming no golden: %v", err)
 	}
 	if ws.GoldenID != newer.ID {
 		t.Errorf("the create took golden %s; the newest of acme/web, by its id, is %s", ws.GoldenID, newer.ID)
+	}
+}
+
+// A HOST A CREATE ASKS FOR REACHES THE ALLOCATOR'S PLACEMENT (#519): through the API's edge and the
+// workspace controller, placed on it, or refused there with its closed reason, never elsewhere.
+func TestAHostACreateAsksForIsWhereItIsPlaced(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _ := controllerOver(t)
+	publishGolden(t, ctl, a, "acme/web", provedOctocat.Repository)
+	owner := api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}
+	e := edgeOver(t, a, grantedAccess{})
+
+	ws, err := e.Create(t.Context(), owner, "acme/web", "pinned", "", "", ctlNode, "", false, nil)
+	if err != nil {
+		t.Fatalf("a create asking for %s: %v", ctlNode, err)
+	}
+	compute, err := a.WorkspaceCompute(t.Context(), ws.CurrentCompute)
+	if err != nil || compute.Node != ctlNode {
+		t.Errorf("placed on %q (%v); want %s", compute.Node, err, ctlNode)
+	}
+
+	_, err = e.Create(t.Context(), owner, "acme/web", "elsewhere", "", "", "nobody", "", false, nil)
+	if r := refusalOf(t, err); r.Status != http.StatusConflict || r.Code != apiwire.CodeHostUnavailable {
+		t.Errorf("a create asking for a host that is none: %+v; want 409 host_unavailable", r)
+	}
+}
+
+// THE HOST CHOICES ARE JUDGED FOR THE GOLDEN A CREATE WOULD START FROM (#519): its repository's newest,
+// named back by its id, the controller's host shown with room; a repository with no golden a create
+// could start from is api.ErrNoGoldenToChoose, and a golden of another repository named is too.
+func TestTheEdgesHostChoicesAreForTheGoldenACreateWouldStartFrom(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _ := controllerOver(t)
+	publishGolden(t, ctl, a, "acme/web", provedOctocat.Repository)
+	newer := publishGolden(t, ctl, a, "acme/web", provedOctocat.Repository)
+	theirs := publishGolden(t, ctl, a, "acme/other", provedOctocat.Repository+1)
+	owner := api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}
+	e := edgeOver(t, a, grantedAccess{})
+
+	choices, err := e.HostChoices(t.Context(), owner, "acme/web", "", false)
+	if err != nil || len(choices) != 1 || choices[0].Name != ctlNode || choices[0].Refusal != "" {
+		t.Errorf("acme/web's choices: %+v, %v; want %s with room", choices, err, ctlNode)
+	}
+	// NAMING THE NEWEST GOLDEN is the same question.
+	if named, err := e.HostChoices(t.Context(), owner, "acme/web", newer.ID, false); err != nil || len(named) != 1 {
+		t.Errorf("acme/web's choices naming %s: %+v, %v", newer.ID, named, err)
+	}
+	if !e.HostChoicesOffered() {
+		t.Error("a control plane running workspaces does not offer host choices")
+	}
+
+	if _, err := e.HostChoices(t.Context(), owner, "acme/none", "", false); !errors.Is(err, api.ErrNoGoldenToChoose) {
+		t.Errorf("a repository with no golden: %v; want api.ErrNoGoldenToChoose", err)
+	}
+	if _, err := e.HostChoices(t.Context(), owner, "acme/web", theirs.ID, false); !errors.Is(err,
+		api.ErrNoGoldenToChoose) {
+		t.Errorf("another repository's golden named: %v; want api.ErrNoGoldenToChoose", err)
 	}
 }
 
@@ -215,7 +275,7 @@ func TestACreateNamingAnotherRepositorysGoldenLearnsNothing(t *testing.T) {
 
 	var words []string
 	for _, golden := range []string{theirs.ID, strings.Repeat("f", 32)} {
-		_, err := ops.Create(t.Context(), owner, "acme/web", "named", golden, "", "", false, nil)
+		_, err := ops.Create(t.Context(), owner, "acme/web", "named", golden, "", "", "", false, nil)
 		r := refusalOf(t, err)
 		if r.Status != http.StatusConflict || strings.Contains(r.Message, "acme/other") {
 			t.Errorf("a create naming golden %s: %+v", golden, r)
@@ -333,6 +393,17 @@ func TestARefusalIsWordedHere(t *testing.T) {
 		if r.Status != tc.status || !strings.Contains(r.Message, tc.words) || strings.Contains(r.Message, "sekrit") ||
 			strings.Contains(r.Message, "Bad credentials") {
 			t.Errorf("%s: %+v", tc.name, r)
+		}
+	}
+
+	// A CREATE REFUSED ON THE HOST IT ASKED FOR (#519) says its closed reason as its code, in
+	// billet's own words, never the host's name; one wrapped as any error says the same.
+	for reason, code := range map[alloc.HostRefusal]string{alloc.HostFull: apiwire.CodeHostFull,
+		alloc.HostNoGolden: apiwire.CodeHostNoGolden, alloc.HostUnavailable: apiwire.CodeHostUnavailable} {
+		err := fmt.Errorf("record workspace on ubuntu-01: %w", &alloc.HostRefusedError{Reason: reason})
+		r := refusalOf(t, workspaceRefusal(err, "acme/web"))
+		if r.Status != http.StatusConflict || r.Code != code || strings.Contains(r.Message, "ubuntu-01") {
+			t.Errorf("%s: %+v", reason, r)
 		}
 	}
 

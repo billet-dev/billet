@@ -1,0 +1,32 @@
+# billet's browser gateway's control socket (ADR-057).
+#
+# NOT ENABLED OR STARTED BY THE PACKAGE. A node registers its managed browser
+# sessions here; the gateway is configured in /etc/billet-gateway/gateway.yaml
+# before anything listens:
+#
+#   systemctl enable --now billet-gateway.socket billet-gateway.service
+#
+[Unit]
+Description=billet browser gateway's control socket
+Documentation=https://billet.readthedocs.io/en/latest/deploying/browser-gateway.html
+
+[Socket]
+# SYSTEMD'S, IN A DIRECTORY ROOT HOLDS. The socket and its directory are root's,
+# made by systemd before the gateway starts, which a node's proof of the gateway
+# accepts (root's, or the gateway account's, and writable by no other account).
+# The service declares no RuntimeDirectory: a unit that declares a directory
+# removes it at its stop, and with it this listener's path.
+#
+# THIS PATH IS THE gateway.yaml's control_socket, byte for byte: the gateway
+# refuses a socket handed it at another path, so a spelling such as /var/run
+# fails its start rather than serving a path no node asks.
+ListenStream=/run/billet-gateway/control.sock
+DirectoryMode=0755
+
+# ANY ACCOUNT MAY CONNECT; THE GATEWAY ADMITS ONE. The kernel's record of the
+# peer (SO_PEERCRED) is the gate, read for every connection against node_uid.
+SocketMode=0666
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

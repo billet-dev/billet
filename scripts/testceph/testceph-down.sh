@@ -36,5 +36,6 @@ for c in "$TC_NAME-mds" "$TC_NAME-osd" "$TC_NAME-mgr" "$TC_NAME-mon"; do
 	fi
 done
 rm -rf -- "$TC_ROOT"
+bash "$(dirname "$0")/testceph-boot.sh" remove
 ip link del "$TC_BRIDGE" 2>/dev/null || true
 echo "$TC_NAME down"

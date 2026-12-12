@@ -82,6 +82,14 @@ func (h *fakeHost) RestartUplink(context.Context) error {
 	return h.record("restart-uplink")
 }
 
+func (h *fakeHost) RestartGateway(context.Context) error {
+	if h.rollingBack {
+		return h.record("restart-gateway-rollback")
+	}
+
+	return h.record("restart-gateway")
+}
+
 func (h *fakeHost) PreserveCurrent(_ context.Context, _ string) error {
 	return h.record("preserve")
 }
@@ -208,9 +216,10 @@ func TestAHealthyUpgradeRunsInOrder(t *testing.T) {
 		"clear-fence",
 		"start-services",
 		"prove-stable",
-		// THE UPLINK SHAPER LAST, once the binary it should run is final: it is a
-		// billet process nothing above stops, and it would otherwise go on running
-		// the release this replaced.
+		// THE GATEWAY AND THE UPLINK SHAPER LAST, once the binary they should run is
+		// final: each is a billet process nothing above stops, and would otherwise go
+		// on running the release this replaced.
+		"restart-gateway",
 		"restart-uplink",
 	}
 

@@ -14,6 +14,13 @@ const (
 	// every other conflict or could-not-tell by these words.
 	CodeUnsavedWork    = "unsaved_work"
 	CodeCheckoutUnread = "checkout_unread"
+	// CodeHostFull, CodeHostNoGolden and CodeHostUnavailable are a create refused on the host it
+	// asked for (#519), a closed set: a host that could run the workspace's golden with no room
+	// for it now; one that runs workspaces and cannot restore this golden; and every other host,
+	// a name that is none among them, so a refusal says nothing the host choices do not show.
+	CodeHostFull        = "host_full"
+	CodeHostNoGolden    = "host_no_golden"
+	CodeHostUnavailable = "host_unavailable"
 )
 
 // NoSuchRoute is the API's words for a path it serves nothing at: a client tells
@@ -82,6 +89,9 @@ type WorkspaceResponse struct {
 	// with its writes held, or it was not running (#1039). The workspace runs on. Empty
 	// when none was refused, or a removal was asked since.
 	RemovalRefusal string `json:"removal_refusal"`
+	// SuspendRefusal says why its last suspend was answered without being carried out (#1430), in
+	// its owner's words; empty for none since a suspend was last asked.
+	SuspendRefusal string `json:"suspend_refusal"`
 	// RemovalGuarded says the removal Request names is carried out only once its guest,
 	// its checkout's writes held, reports nothing unsaved, and is refused otherwise
 	// (#1039). False for a removal asked with discard, or of a workspace with nothing to
@@ -433,6 +443,39 @@ type CreateWorkspaceRequest struct {
 	// PermissionMode is how the agent asks for a tool's permission while it runs the task:
 	// auto (the default), acceptEdits or bypassPermissions; only beside Prompt.
 	PermissionMode string `json:"permission_mode,omitempty"`
+	// Host is the host the workspace is placed on, by its node name (#519): placed there or
+	// refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any
+	// host with room.
+	Host string `json:"host,omitempty"`
+}
+
+// The states a host a create may name is in (#519).
+const (
+	// HostRoom is a host a create naming it would be placed on now.
+	HostRoom = "room"
+	// HostFull is a host that would take it, with no room now.
+	HostFull = "full"
+	// HostNoGolden is a host that runs workspaces and cannot restore the golden.
+	HostNoGolden = "no_golden"
+)
+
+// HostChoicesResponse is the hosts a create of a repository may name (#519), each by the judgement a
+// create naming it makes; a host such a create would find unavailable is not among them.
+type HostChoicesResponse struct {
+	// Hosts are by name.
+	Hosts []HostChoice `json:"hosts"`
+}
+
+// HostChoice is one host a create may name.
+type HostChoice struct {
+	// Name is its node name, which a create's host names.
+	Name string `json:"name"`
+	// State is room, full or no_golden.
+	State string `json:"state"`
+	// FreeVCPU and FreeMemoryBytes are what it has free now, shown only to the people who see the
+	// deployment's fleet; absent for everyone else.
+	FreeVCPU        *int   `json:"free_vcpu,omitempty"`
+	FreeMemoryBytes *int64 `json:"free_memory_bytes,omitempty"`
 }
 
 // RecoverWorkspaceRequest is a recovery's request body, which may be absent (#1770).

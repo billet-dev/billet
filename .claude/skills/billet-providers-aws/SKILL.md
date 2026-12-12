@@ -75,6 +75,20 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).
 
+### lambda-microvm: [references/lambdamicrovm.md](references/lambdamicrovm.md)
+
+- **A run is recorded before it is sent, and only no record is a run that never was.**
+- **A client token names its MicroVM for good, and a replayed answer is the first one's.**
+- **A new MicroVM is listed and read at once, and TERMINATED comes in under two seconds.**
+- **A session is registered at the gateway only once its fork is proved and its forwarder holds its grant.**
+- **The gateway's registrations are held by the node, since the gateway keeps them in memory.**
+- **One bridge connection of a class a session.**
+- **A grant asked again is answered as it was.**
+- **A browser golden is a Lambda MicroVM image of its own, and its evidence is its record.**
+- **A golden build is recorded whole before anything is asked, and its artifact is put once.**
+- **A bridge stream is handed to the node as a net.Conn whose passed deadline ends it.**
+- **A run's life is Lambda's whole eight hours, never a node's choice.**
+
 ## Checklists
 
 **A new AWS call.** Sign it with billet's own signer, take credentials from `internal/awscreds`, and prove the values a real service refuses against a real account: a fake proves only the shape of a request ([references/shared.md](references/shared.md)). Keep the IAM that `awspolicy` generates and the terraform modules render equal (`tfpolicy`).

@@ -297,11 +297,12 @@ func TestAForkIsReleasedOnlyOnceItRunsWithItsOwnMetadata(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 
-	// PROVED UNIQUE, THEN RELEASED ONCE (#938): the proof leaves the guest held, and the
-	// release is a connection of its own.
+	// PROVED UNIQUE, ASKED ITS BARRIER'S STEPS, THEN RELEASED ONCE (#938, #1910): the proof leaves
+	// the guest held, the steps are asked between them, and the release is a connection of its own.
 	if events := h.hold.events(); !slices.Equal(events, []string{"held " + theInstance, "unique " + theInstance,
-		"held " + theInstance, "released " + theInstance}) {
-		t.Fatalf("the restore asked the hold %v, want the fork proved unique and then released once", events)
+		"held " + theInstance, "steps " + theInstance, "held " + theInstance, "released " + theInstance}) {
+		t.Fatalf("the restore asked the hold %v, want the fork proved unique, asked its steps and then released once",
+			events)
 	}
 
 	if stateAtRelease != stateRunning || !slices.ContainsFunc(atRelease, func(c string) bool {
@@ -677,6 +678,11 @@ func TestAReleaseAbandonedBeforeItsWriteIsNeverWritten(t *testing.T) {
 
 	h := newHarness(t)
 	publish(t, h, "gold-1", 0o444)
+
+	// A FORK ASKED NO STEPS (#1910), so the first held after its proof is its release's.
+	h.hold.mu.Lock()
+	h.hold.revision = guesthold.StepsRevision - 1
+	h.hold.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

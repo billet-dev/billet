@@ -244,6 +244,14 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	fork := &guesthold.Fork{
+		// HOW LONG EACH STEP OF THE BARRIER TOOK, answered once the fork proved itself (#1910).
+		Steps: func() []guesthold.StepTime {
+			if barrier == nil {
+				return nil
+			}
+
+			return barrier.Steps()
+		},
 		Unfit: func() string {
 			if barrier == nil {
 				return guesthold.RefusedUnsupported

@@ -125,14 +125,16 @@ func TestANodeHoldsTheSocketAndItsPeerApart(t *testing.T) {
 
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
-	if dir, err = filepath.EvalSymlinks(dir); err != nil || os.Chmod(dir, 0o777) != nil {
+	// NOBODY'S TO BIND IN, NEVER EVERYONE'S: handed to nobody while the helper binds, and back to
+	// root before the proof.
+	if dir, err = filepath.EvalSymlinks(dir); err != nil || os.Chmod(dir, 0o755) != nil || os.Chown(dir, nobody, nobody) != nil {
 		t.Fatal(err)
 	}
 
 	path := filepath.Join(dir, "control.sock")
 
-	// A COPY OF THIS BINARY NOBODY MAY RUN: the runner's own temporary directory may sit under a
-	// home nobody cannot search.
+	// A COPY OF THIS BINARY NOBODY MAY RUN, in a directory of root's alone: the runner's own
+	// temporary directory may sit under a home nobody cannot search.
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +145,18 @@ func TestANodeHoldsTheSocketAndItsPeerApart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bin := filepath.Join(dir, "helper")
+	binDir, err := os.MkdirTemp("", "gwb") //nolint:usetesting // root's own, which nobody may search
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(binDir) })
+
+	if err := os.Chmod(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Join(binDir, "helper")
 	if err := forkSafeWriteFile(bin, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +195,8 @@ func TestANodeHoldsTheSocketAndItsPeerApart(t *testing.T) {
 		t.Fatal("the helper never served")
 	}
 
-	if os.Chmod(dir, 0o755) != nil || os.Chown(path, gateway, gateway) != nil {
+	// THE DIRECTORY ROOT'S AGAIN, AND THE SOCKET THE GATEWAY'S, its name followed by no link.
+	if os.Chown(dir, 0, 0) != nil || os.Lchown(path, gateway, gateway) != nil {
 		t.Fatal("hand the socket to the gateway")
 	}
 

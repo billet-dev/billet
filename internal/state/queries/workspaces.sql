@@ -23,7 +23,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces WHERE id = @id;
 
 -- name: ListWorkspaces :many
@@ -36,7 +36,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces
  WHERE (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -53,7 +53,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0
    AND (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -70,7 +70,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id;
@@ -160,7 +160,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation AND conversation <> ''
    AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
@@ -171,13 +171,15 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
 -- Record an explicit request that names a workspace. Only an open workspace with no
 -- other request outstanding takes one; the same request again is the same act. Whether
 -- a destroy is guarded (#1039) is written with it, and a removal's last refusal is
--- forgotten when a removal is recorded again. Whether a suspend ends the holders of its
--- home (#514 (d)) is written with it too, and a suspend outstanding is asked again only
+-- forgotten when a removal is recorded again, as a suspend's is when a suspend is
+-- (#1430). Whether a suspend ends the holders of its home (#514 (d)) is written with it
+-- too, and a suspend outstanding is asked again only
 -- the same way, so a generation being written is asked of its node one way alone.
 UPDATE workspaces
    SET request = @request, requested_by = @requested_by, requested_at = @requested_at,
        request_guarded = @request_guarded, request_end_holders = @request_end_holders,
        removal_refusal = CASE WHEN @request = 'destroy' THEN '' ELSE removal_refusal END,
+       suspend_refusal = CASE WHEN @request = 'suspend' THEN '' ELSE suspend_refusal END,
        updated_at = @requested_at, epoch = epoch + 1
  WHERE id = @id AND state NOT IN ('destroyed', 'failed')
    AND (request = '' OR (request = @request AND request_end_holders = @request_end_holders));
@@ -222,6 +224,12 @@ UPDATE workspaces SET start_waiting = @start_waiting,
 -- epoch.
 UPDATE workspaces SET removal_refusal = @removal_refusal
  WHERE id = @id AND removal_refusal <> @removal_refusal;
+
+-- name: SetWorkspaceSuspendRefusal :execrows
+-- Why a suspend was answered without being carried out (#1430), a closed reason code. Written in
+-- the transaction that answers the suspend, whose own write moves the epoch.
+UPDATE workspaces SET suspend_refusal = @suspend_refusal
+ WHERE id = @id AND suspend_refusal <> @suspend_refusal;
 
 -- name: RecordWorkspaceActivity :execrows
 -- When a workspace was last seen doing something. An observation, which decides no
@@ -395,6 +403,16 @@ SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectur
        forks_workspaces, own_address
   FROM nodes
  WHERE live = 1 AND drained = 0
+ ORDER BY name;
+
+-- name: ListGoldenHolderHosts :many
+-- Every host not decommissioned that said it runs workspaces, in contact or not, draining,
+-- cordoned or neither, with its provider and golden store: the hosts whose word decides whether
+-- no host can restore a golden any more (#1928), since one of its own fingerprint keeps it
+-- whether or not it takes work now.
+SELECT name, provider, golden_store
+  FROM nodes
+ WHERE decommissioned_at = '' AND runs_workspaces = 1
  ORDER BY name;
 
 -- name: ListCordonedWorkspaceNodes :many

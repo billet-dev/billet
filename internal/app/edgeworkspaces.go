@@ -107,7 +107,7 @@ func (e *edgeWorkspaces) Get(ctx context.Context, id string) (workspace.Workspac
 }
 
 func (e *edgeWorkspaces) Create(ctx context.Context, owner api.WorkspaceOwner, repository, name, golden, ref,
-	resume string, acceptUnsettled bool, task *alloc.Task,
+	host, resume string, acceptUnsettled bool, task *alloc.Task,
 ) (workspace.Workspace, error) {
 	if !e.req.Configured() {
 		return workspace.Workspace{}, workspaceRefusal(workspacectl.ErrNotConfigured, repository)
@@ -123,7 +123,7 @@ func (e *edgeWorkspaces) Create(ctx context.Context, owner api.WorkspaceOwner, r
 
 	ws, err := e.req.Create(ctx, workspacectl.CreateRequest{Owner: owner.Login, Organisation: organisation,
 		Repository: repository, Name: name, GoldenID: golden, By: owner.Login, OwnerID: owner.ID, Ref: ref,
-		Resume: resume, AcceptUnsettled: acceptUnsettled, Task: task})
+		Host: host, Resume: resume, AcceptUnsettled: acceptUnsettled, Task: task})
 
 	named := repository
 	if named == "" {
@@ -242,6 +242,8 @@ func workspaceRefusal(err error, repository string) error {
 	case errors.Is(err, alloc.ErrNoCapacity):
 		return refuse(http.StatusConflict, api.CodeConflict,
 			"no host that runs workspaces has room for this one now; try again later")
+	case errors.Is(err, alloc.ErrHostRefused):
+		return hostRefusal(err)
 	case errors.Is(err, alloc.ErrRemovalUnread):
 		// COULD-NOT-TELL, as a read that failed is: the workspace stopped running after its
 		// checkout was read and before its removal was recorded (#1039).
@@ -253,6 +255,43 @@ func workspaceRefusal(err error, repository string) error {
 	}
 
 	return err
+}
+
+// HostChoicesOffered says this control plane runs workspaces.
+func (e *edgeWorkspaces) HostChoicesOffered() bool { return e.req.Configured() }
+
+// HostChoices is the hosts a create of repository naming golden (empty for the one it would start
+// from) may name (#519): the golden chosen and the hosts judged by the allocator in one snapshot, as
+// a create naming each would be. A repository with no golden a create could start from is
+// api.ErrNoGoldenToChoose.
+func (e *edgeWorkspaces) HostChoices(ctx context.Context, _ api.WorkspaceOwner, repository, golden string,
+	task bool,
+) ([]alloc.HostChoice, error) {
+	choices, err := e.a.HostChoices(ctx, alloc.ChoiceRequest{Repository: repository, Golden: golden,
+		BaseImage: e.req.BaseImage(), Task: task})
+	if errors.Is(err, alloc.ErrNoChoiceGolden) {
+		return nil, api.ErrNoGoldenToChoose
+	}
+
+	return choices, err
+}
+
+// hostRefusal is a create refused on the host it asked for, by its closed reason (#519), in billet's
+// own words, which never name the host, its wire or its room.
+func hostRefusal(err error) *api.Refusal {
+	refused, _ := errors.AsType[*alloc.HostRefusedError](err)
+
+	switch {
+	case refused != nil && refused.Reason == alloc.HostFull:
+		return &api.Refusal{Status: http.StatusConflict, Code: apiwire.CodeHostFull,
+			Message: "the host asked for has no room for this workspace now; choose another, or try again later"}
+	case refused != nil && refused.Reason == alloc.HostNoGolden:
+		return &api.Refusal{Status: http.StatusConflict, Code: apiwire.CodeHostNoGolden,
+			Message: "the host asked for cannot restore this workspace's golden; choose another"}
+	default:
+		return &api.Refusal{Status: http.StatusConflict, Code: apiwire.CodeHostUnavailable,
+			Message: "the host asked for cannot take a workspace now; choose another"}
+	}
 }
 
 // ledgerWords is a ledger refusal's own words, without the package's prefix.

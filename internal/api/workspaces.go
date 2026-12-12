@@ -60,7 +60,8 @@ type Workspaces interface {
 	// to write to it, its checkout cloned at ref, empty for the default branch. With
 	// resume, its agent resumes that conversation of the owner's (#1037), and an empty
 	// repository or ref is the one the conversation's workspace held.
-	Create(ctx context.Context, owner WorkspaceOwner, repository, name, golden, ref, resume string,
+	// host, when set, is the one host it may be placed on.
+	Create(ctx context.Context, owner WorkspaceOwner, repository, name, golden, ref, host, resume string,
 		acceptUnsettled bool, task *alloc.Task) (
 		workspace.Workspace, error)
 	// Fork records a fork of the source for its owner, once proved.
@@ -588,6 +589,10 @@ func (o *WorkspaceOps) create(ctx context.Context, g *webauth.Grant, req CreateW
 		return WorkspaceResponse{}, &Refusal{http.StatusBadRequest, CodeBadRequest,
 			"ref is a branch, a tag or a whole commit, as git names one, of at most 255 printable characters"}
 	}
+	if req.Host != "" && workspace.CheckHost(req.Host) != nil {
+		return WorkspaceResponse{}, &Refusal{http.StatusBadRequest, CodeBadRequest,
+			"host is a node's name: a letter or digit, then up to 63 letters, digits, dots, underscores and hyphens"}
+	}
 
 	task, refused := taskOf(req, resume)
 	if refused != nil {
@@ -604,11 +609,11 @@ func (o *WorkspaceOps) create(ctx context.Context, g *webauth.Grant, req CreateW
 		return WorkspaceResponse{}, refuseNoTaskRequests
 	case asking && task != nil:
 		// A CONNECTOR'S TASK WAITS FOR THE OWNER, recorded with the workspace, asked of nobody.
-		ws, err = tr.CreateAsked(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref,
+		ws, err = tr.CreateAsked(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, req.Host,
 			alloc.TaskAsk{Prompt: task.Prompt, Mode: task.Mode, Token: g.Principal.TokenID})
 	default:
-		ws, err = o.ws.Create(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, resume, req.AcceptUnsettled,
-			task)
+		ws, err = o.ws.Create(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, req.Host, resume,
+			req.AcceptUnsettled, task)
 	}
 
 	if err != nil {
@@ -925,6 +930,7 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 		TokenRefusal: ws.TokenRefusal.Describe(), SecretsRefusal: ws.SecretsRefusal.Describe(ws.GoldenID),
 		HomePersistRefusal: ws.HomePersistRefusal.Describe(ws.GoldenID),
 		RemovalRefusal:     ws.RemovalRefusal.Describe(), RemovalGuarded: ws.GuardedRemoval(),
+		SuspendRefusal:    ws.SuspendRefusal.Describe(),
 		SuspendEndHolders: ws.Request == workspace.RequestSuspend && ws.RequestEndHolders,
 		SuspendHolders:    holdersWords(ws.SuspendHolders), SuspendEnded: holdersWords(ws.SuspendEnded),
 		RecoveredAt: stamp(ws.RecoveredAt),

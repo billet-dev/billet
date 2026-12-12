@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/billet-dev/billet/deploy"
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
@@ -3273,6 +3274,28 @@ func (h *systemdHost) RestartUplink(ctx context.Context) error {
 		fmt.Fprintf(h.env.Stdout, "  restarted %s onto the installed billet (%s)\n", uplinkUnit, done.How)
 	} else {
 		fmt.Fprintf(h.env.Stdout, "  left %s alone: %s\n", uplinkUnit, done.How)
+	}
+
+	return nil
+}
+
+// RestartGateway restarts a running, enabled browser gateway onto the installed
+// billet, under the uplink's bound (systemd's default start and stop bounds, which
+// the gateway's unit narrows, and the settle window), and leaves one that is not
+// alone.
+func (h *systemdHost) RestartGateway(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, uplinkRestartBound)
+	defer cancel()
+
+	done, err := h.converge.RestartIfRunning(ctx, deploy.GatewayUnitName)
+	if err != nil {
+		return fmt.Errorf("restarting %s onto the installed billet: %w", deploy.GatewayUnitName, err)
+	}
+
+	if done.Restarted {
+		fmt.Fprintf(h.env.Stdout, "  restarted %s onto the installed billet (%s)\n", deploy.GatewayUnitName, done.How)
+	} else {
+		fmt.Fprintf(h.env.Stdout, "  left %s alone: %s\n", deploy.GatewayUnitName, done.How)
 	}
 
 	return nil
