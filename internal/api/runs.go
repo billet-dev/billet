@@ -67,8 +67,7 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 	}
 
 	// A REPOSITORY THE CALLER MAY NOT SEE holds no run they may see, whatever the ledger would say.
-	scope := g.Scope()
-	if !scope.Sees(repository) {
+	if !g.Scope().Sees(repository) {
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
 
 		return
@@ -81,6 +80,15 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 		return
 	}
 
+	// WHAT THE GRANT SEES NOW, AFTER THE READ: a grant narrowed while it ran has ended, and a
+	// repository it no longer sees is one whose run it may not be shown.
+	scope := g.Scope()
+	if !g.Holds() || !scope.Sees(repository) {
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
+
+		return
+	}
+
 	// THE CALLER'S AUTHORISATION FIRST, then the repository they asked for, row by row; THE BOUND
 	// ON WHAT THEY MAY SEE, and a scan that stopped at its own bound could-not-tell, so partial.
 	admitted := make([]alloc.JobSummary, 0, min(len(rows), maxRunJobs+1))
@@ -89,9 +97,11 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 			admitted = append(admitted, rows[i])
 		}
 	}
+	// A RUN OF NONE OF THEIRS IS NONE, however many rows of others' the scan met: a run wholly of
+	// another repository answers as one that does not exist.
 	partial := len(admitted) > maxRunJobs || len(rows) == runScan
 	admitted = admitted[:min(len(admitted), maxRunJobs)]
-	if len(admitted) == 0 && !partial {
+	if len(admitted) == 0 {
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
 
 		return

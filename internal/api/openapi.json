@@ -2704,7 +2704,7 @@
       },
       "api.RunAttempt": {
         "additionalProperties": false,
-        "description": "RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest start of its jobs, empty while none started; RunMillis is from that to the latest of its results reaching billet, null while any of its jobs has no start or no result, so an attempt still running is never given a length.",
+        "description": "RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest start of its jobs, empty while none started; RunMillis is from that to the latest of its results reaching billet, null while any of its jobs has no run by the list's rule (a start and a result, in order) or the run is partial, so an attempt still running, or one some of whose jobs are not shown, is never given a length.",
         "properties": {
           "attempt": {
             "format": "int64",
@@ -2744,7 +2744,7 @@
       },
       "api.RunJobs": {
         "additionalProperties": false,
-        "description": "RunJobs is one of GitHub's workflow runs as the caller may see it (#519): its jobs, attempt by attempt, each as the list shows a job.",
+        "description": "RunJobs is one of GitHub's workflow runs as the caller may see it (#519): the jobs that started in it, attempt by attempt, each as the list shows a job.",
         "properties": {
           "attempts": {
             "items": {
@@ -2756,7 +2756,7 @@
             ]
           },
           "partial": {
-            "description": "Partial says the run held more jobs than one read answers, so its newest are left out of every attempt.",
+            "description": "Partial says the caller may see more of the run's jobs than one answer holds, or a read could not tell, so its newest are left out, every count is at least what it says, and no attempt is given a length.",
             "type": "boolean"
           },
           "repository": {

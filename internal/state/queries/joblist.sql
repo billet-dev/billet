@@ -5,11 +5,16 @@
 -- The jobs that started in one of GitHub's workflow runs, as the list shows each
 -- (#519): its every attempt's, oldest assignment first, at most @max_rows.
 --
--- ONLY THE RUN A JOB STARTED IN, github_run_id, never run_id, the run its lease
--- was assigned: a pooled runner bought for one repository's run may run another
--- repository's job, and its assignment is not that job's. A job still waiting
--- is in no run here. The caller compares the repository in Go, as it decides who
--- may see each row.
+-- ONLY THE RUN A JOB STARTED IN, github_run_id with a start recorded, never
+-- run_id, the run its lease was assigned: a pooled runner bought for one
+-- repository's run may run another repository's job, and its assignment is not
+-- that job's; and a launch that failed writes its assigned run into
+-- github_run_id with no start, a job GitHub gives another runner. A job still
+-- waiting is in no run here. The caller compares the repository in Go, as it
+-- decides who may see each row.
+--
+-- A RUN'S ROWS ARE ITS JOBS, bounded by what GitHub runs in one workflow, so the
+-- sort after the run's index is of those alone.
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
        h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
@@ -29,7 +34,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        h.instance_type
   FROM job_history h
   LEFT JOIN job_usage u ON u.lease_id = h.lease_id
- WHERE h.github_run_id = @run_id
+ WHERE h.github_run_id = @run_id AND h.started_at IS NOT NULL
  ORDER BY h.queued_at, h.lease_id
  LIMIT CAST(@max_rows AS BIGINT);
 

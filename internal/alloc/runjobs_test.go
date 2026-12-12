@@ -6,8 +6,8 @@ import (
 )
 
 // A RUN'S JOBS ARE THE ONES THAT STARTED IN IT (#519): a pooled runner given another run's job is that
-// run's, never the one it was launched for, a job still waiting is in no run, oldest assignment first,
-// and a read holds at most what it is asked.
+// run's, never the one it was launched for, a job still waiting or whose launch failed is in no run,
+// oldest assignment first, and a read holds at most what it is asked.
 func TestARunsJobsAreTheOnesThatStartedInIt(t *testing.T) {
 	t.Parallel()
 
@@ -16,6 +16,7 @@ func TestARunsJobsAreTheOnesThatStartedInIt(t *testing.T) {
 	seedRerunRow(t, a, rerunRow{lease: "y-started", githubRunID: 31})
 	seedRerunRow(t, a, rerunRow{lease: "b-waiting", githubRunID: 99})
 	seedRerunRow(t, a, rerunRow{lease: "c-moved", githubRunID: 32})
+	seedRerunRow(t, a, rerunRow{lease: "d-failed-launch", githubRunID: 31})
 	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
 		// Z WAS ASSIGNED FIRST. B HAS NOT STARTED: no run recorded, its assigned one 31. C WAS LAUNCHED FOR 31
 		// and given 32's job.
@@ -24,6 +25,8 @@ func TestARunsJobsAreTheOnesThatStartedInIt(t *testing.T) {
 			`UPDATE job_history SET queued_at = '2026-12-01T00:00:01.000000000Z' WHERE lease_id = 'y-started'`,
 			`UPDATE job_history SET github_run_id = 0, run_id = 31, started_at = NULL WHERE lease_id = 'b-waiting'`,
 			`UPDATE job_history SET run_id = 31 WHERE lease_id = 'c-moved'`,
+			// D'S LAUNCH FAILED: its assigned run written as the one it started in, and no start.
+			`UPDATE job_history SET started_at = NULL WHERE lease_id = 'd-failed-launch'`,
 		} {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 				return err

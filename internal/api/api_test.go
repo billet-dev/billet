@@ -32,12 +32,15 @@ func stamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.0000
 // fakeJobs is the ledger as the API reads it: rows in memory, listed as
 // ListJobs lists them, and records by lease.
 type fakeJobs struct {
-	// runReads counts RunJobs' reads.
-	runReads int
-	mu       sync.Mutex
-	rows     []alloc.JobSummary
-	records  map[string]jobrecord.Record
-	err      error
+	// runReads counts RunJobs' reads, runLimit is the limit the last one asked, and onRunRead
+	// runs as one returns.
+	runReads  int
+	runLimit  int
+	onRunRead func()
+	mu        sync.Mutex
+	rows      []alloc.JobSummary
+	records   map[string]jobrecord.Record
+	err       error
 	// read counts the records read past their admission, listed the pages read.
 	read, listed int
 	// facts are the jobs Facts answers, partial whether it says the window held more,
@@ -304,6 +307,10 @@ func (f *fakeJobs) RunJobs(_ context.Context, run int64, limit int) ([]alloc.Job
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runReads++
+	f.runLimit = limit
+	if f.onRunRead != nil {
+		f.onRunRead()
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -928,7 +935,11 @@ func TestARunIsBoundedByWhatTheCallerMaySee(t *testing.T) {
 	}
 	read := func(rows []alloc.JobSummary) (int, api.RunJobs) {
 		var got api.RunJobs
-		code, body := get(t, newAPI(t, &fakeJobs{rows: rows}), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api")
+		fake := &fakeJobs{rows: rows}
+		code, body := get(t, newAPI(t, fake), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api")
+		if fake.runLimit != 2001 {
+			t.Errorf("the run was read with a limit of %d; want 2001", fake.runLimit)
+		}
 		if code == http.StatusOK {
 			if err := json.Unmarshal(body, &got); err != nil {
 				t.Fatal(err)
@@ -948,13 +959,55 @@ func TestARunIsBoundedByWhatTheCallerMaySee(t *testing.T) {
 	}
 	hidden := append(jobs(5, "acme/secret"), jobs(1000, "acme/api")...)
 	for i := range hidden[5:] {
+		hidden[5+i].LeaseID = lease(5000 + i)
 		hidden[5+i].QueuedAt = stamp(now.Add(time.Hour + time.Duration(i)*time.Second))
 	}
-	if code, got := read(hidden); code != http.StatusOK || got.Partial {
-		t.Errorf("a thousand of theirs and five hidden: %d, partial %v; want whole", code, got.Partial)
+	code, got = read(hidden)
+	var shown []string
+	for _, j := range got.Attempts[0].Jobs {
+		shown = append(shown, j.Lease)
 	}
-	if code, got := read(jobs(2001, "acme/secret")); code != http.StatusOK || !got.Partial {
-		t.Errorf("a scan that reached its bound on rows they may not see: %d, partial %v; want could-not-tell, partial", code, got.Partial)
+	var theirs []string
+	for i := range 1000 {
+		theirs = append(theirs, lease(5000+i))
+	}
+	if code != http.StatusOK || got.Partial || !slices.Equal(shown, theirs) {
+		t.Errorf("a thousand of theirs and five hidden: %d, partial %v, %d shown; want whole, every one of theirs", code,
+			got.Partial, len(shown))
+	}
+	// A RUN WHOLLY OF ANOTHER REPOSITORY, however large, answers as one that does not exist.
+	if code, _ := read(jobs(2001, "acme/secret")); code != http.StatusNotFound {
+		t.Errorf("a large run of a repository they may not see answered %d; want 404, as a run that does not exist", code)
+	}
+	if code, _ := read(nil); code != http.StatusNotFound {
+		t.Errorf("a run that does not exist answered %d; want 404", code)
+	}
+	mixed := append(jobs(2001, "acme/secret"), jobs(1, "acme/api")...)
+	mixed[2001].LeaseID, mixed[2001].QueuedAt = lease(9999), stamp(now.Add(-time.Hour))
+	if code, got := read(mixed); code != http.StatusOK || !got.Partial || len(got.Attempts[0].Jobs) != 1 {
+		t.Errorf("a scan that reached its bound with one of theirs: %d, partial %v; want could-not-tell, partial", code, got.Partial)
+	}
+}
+
+// A GRANT NARROWED WHILE A RUN WAS READ shows nothing of it (#519): the scope is read again after
+// the read, and a grant that narrowed has ended.
+func TestARunIsNotShownToAGrantNarrowedWhileItWasRead(t *testing.T) {
+	t.Parallel()
+
+	g := grantFor(t, "acme/api")
+	r := row(1, "acme/api", 1)
+	r.GitHubRunID, r.RunAttempt, r.StartedAt = 9, 1, r.QueuedAt
+	fake := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { g.Rescope(webauth.NewScope(nil, []string{"acme/web"})) }}
+	if code, body := get(t, newAPI(t, fake), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
+		t.Errorf("a grant narrowed while its run was read answered %d %s; want 404", code, body)
+	}
+
+	// NARROWED TO A SCOPE THAT STILL SEES THE REPOSITORY, the grant has ended all the same, and what
+	// it authorised ends with it.
+	both := grantFor(t, "acme/api", "acme/web")
+	still := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { both.Rescope(webauth.NewScope(nil, []string{"acme/api"})) }}
+	if code, body := get(t, newAPI(t, still), both, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
+		t.Errorf("a grant that ended while its run was read answered %d %s; want 404", code, body)
 	}
 }
 

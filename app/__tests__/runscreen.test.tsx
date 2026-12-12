@@ -107,7 +107,7 @@ describe("a run's page", () => {
     run.attempts = [{ ...run.attempts![1]!, run_ms: null }];
     const cp = aControlPlane(200, run);
     await render(<RunScreen run="4242" repository="acme/web" api={cp.api} ask={(c) => answer(c)} />);
-    expect(await screen.findByText(/holds more jobs than one read answers/)).toBeTruthy();
+    expect(await screen.findByText(/may exist than one read answers/)).toBeTruthy();
     expect(screen.getByText("at least 1, at least 1 failed")).toBeTruthy();
     expect(screen.getByText("not counted: not every job is shown")).toBeTruthy();
   });
@@ -138,5 +138,18 @@ describe("a run's page", () => {
     const facts = within(screen.getByLabelText("Facts"));
     expect(facts.getAllByText("not recorded")).toHaveLength(2);
     expect(facts.queryByText("not yet")).toBeNull();
+  });
+
+  it("says an answer of no attempt as no job of the run held, never failing to show", async () => {
+    const cp = aControlPlane(200, aRun({ partial: true, attempts: [] }));
+    await render(<RunScreen run="4242" repository="acme/web" api={cp.api} ask={(c) => answer(c)} />);
+    expect(await screen.findByText("No job of this run that you may see is held.")).toBeTruthy();
+  });
+
+  it("says a partial run's matrix as the legs shown, never as the whole matrix", async () => {
+    const cp = aControlPlane(200, aRun({ partial: true }));
+    await render(<RunScreen run="4242" repository="acme/web" api={cp.api} ask={(c) => answer(c)} />);
+    expect(await screen.findByLabelText("test, 2 legs shown")).toBeTruthy();
+    expect(screen.getByText("2 legs shown")).toBeTruthy();
   });
 });

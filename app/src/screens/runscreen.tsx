@@ -36,7 +36,15 @@ export function RunScreen({ run, repository, api, ask }: { run: string; reposito
         </Screen>
       );
     case "ok":
-      return <RunView run={answer.value} />;
+      // AN ANSWER OF NO ATTEMPT is no run the person may see, said so rather than read past.
+      return (answer.value.attempts ?? []).length > 0 ? (
+        <RunView run={answer.value} />
+      ) : (
+        <Screen>
+          <BackLink href="/jobs">Jobs</BackLink>
+          <Body muted>No job of this run that you may see is held.</Body>
+        </Screen>
+      );
   }
 }
 
@@ -128,17 +136,17 @@ function RunView({ run }: { run: RunJobs }) {
       {attempts.length > 1 ? (
         <Chips label="Attempt" options={attempts.map((a) => ({ value: String(a.attempt), title: a.attempt > 0 ? `#${a.attempt}` : "not recorded" }))} chosen={String(attempt.attempt)} onChoose={setChosen} />
       ) : null}
-      {run.partial ? <Body muted>This run holds more jobs than one read answers, so its newest are not shown.</Body> : null}
+      {run.partial ? <Body muted>More of this run's jobs may exist than one read answers, so its newest may not be shown, and every count is at least what it says.</Body> : null}
       <Heading>{attemptWords(attempt.attempt)}</Heading>
       {legsOf(jobs).map((leg) =>
         !leg.matrix ? (
           <JobRow key={leg.jobs[0]!.lease} job={leg.jobs[0]!} top={top} stacked={stacked} now={new Date()} />
         ) : (
-          <View key={`matrix:${leg.name}`} style={styles.matrix} role="group" aria-label={`${leg.name}, a matrix of ${leg.jobs.length}`}>
+          <View key={`matrix:${leg.name}`} style={styles.matrix} role="group" aria-label={`${leg.name}, ${run.partial ? `${leg.jobs.length} legs shown` : `a matrix of ${leg.jobs.length}`}`}>
             <View style={styles.matrixHead}>
               <StatusMark kind={jobStatus(leg.jobs[0]!.state, leg.jobs[0]!.result)} />
               <Text style={styles.matrixName}>{leg.name}</Text>
-              <Text style={styles.matrixCount}>{`matrix of ${leg.jobs.length}`}</Text>
+              <Text style={styles.matrixCount}>{run.partial ? `${leg.jobs.length} legs shown` : `matrix of ${leg.jobs.length}`}</Text>
             </View>
             {leg.jobs.map((j) => (
               <JobRow key={j.lease} job={j} top={top} stacked={stacked} now={new Date()} />
