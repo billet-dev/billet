@@ -319,3 +319,30 @@ func TestAnOwnerContradictedByItsRepositorysAnswerIsGrantedWholeNoLonger(t *test
 			"no longer", s.OwnerIDs(), s.RepositoryIDs())
 	}
 }
+
+// A CONTRADICTED OWNER'S EVERY BINDING GOES, ON EVERY ROUTE (#519): acme/api answering under owner 11
+// drops acme/web's answer under owner 10 though acme/web's own lookup failed, and another issuer's answers
+// under owner 10 too.
+func TestAContradictedOwnersEveryBindingGoesOnEveryRoute(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}, "acme/web": {FullName: "acme/web", ID: 502, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	grant := webauth.NewScope(nil, []string{"acme/api", "acme/web"})
+	other := webauth.NewScope(nil, []string{"acme/web"})
+	g.resolve(t.Context(), "corp", grant)
+	g.resolve(t.Context(), "partner", other)
+
+	delete(acme.repos, "acme/web")
+	acme.repos["acme/api"] = billetgithub.VisibleRepository{FullName: "acme/api", ID: 777, OwnerID: 11}
+	g.resolve(t.Context(), "corp", grant)
+	if s, _ := g.Of("corp", grant); s.SeesIDs(502, 10) || !s.SeesIDs(777, 11) {
+		t.Errorf("corp after acme/api answered under owner 11 = %v; want acme/web's owner-10 answer gone",
+			s.RepositoryIDs())
+	}
+	if s, _ := g.Of("partner", other); s.SeesIDs(502, 10) {
+		t.Errorf("another issuer kept acme/web under owner 10: %v", s.RepositoryIDs())
+	}
+}

@@ -149,13 +149,29 @@ func (g *issuerGrants) observe(route, key string, id, ownerID int64) {
 	g.observed[route][key] = observation{id: id, ownerID: ownerID, at: g.now()}
 }
 
-// contradict drops route's answer for owner where it is another id than ownerID.
-func (g *issuerGrants) contradict(route, owner string, ownerID int64) {
+// observeRepository records GitHub's answer for repository, owner's, and, in the same critical section
+// so nothing reads one without the other, drops every answer of every route its owner id contradicts:
+// the owner name answered as another account, and each of its repositories answered under another
+// owner id. A repository answered under another owner id says the name is another account's now.
+func (g *issuerGrants) observeRepository(route, repository, owner string, id, ownerID int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if o, ok := g.observed[route][ownerKey(owner)]; ok && o.id != ownerID {
-		delete(g.observed[route], ownerKey(owner))
+	if g.observed[route] == nil {
+		g.observed[route] = map[string]observation{}
+	}
+	g.observed[route][repositoryKey(repository)] = observation{id: id, ownerID: ownerID, at: g.now()}
+
+	under := repositoryKey(owner + "/")
+	for _, obs := range g.observed {
+		for key, o := range obs {
+			switch {
+			case key == ownerKey(owner) && o.id != ownerID:
+				delete(obs, key)
+			case strings.HasPrefix(key, under) && o.ownerID != ownerID:
+				delete(obs, key)
+			}
+		}
 	}
 }
 
@@ -251,11 +267,7 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 
 			continue
 		}
-		g.observe(route, repositoryKey(r), got.ID, got.OwnerID)
-		// AN OWNER WHOLE CONTRADICTED BY ITS REPOSITORY'S ANSWER is believed no longer, until GitHub
-		// answers for the owner again: a repository it names under another owner id says the name is
-		// another account's now.
-		g.contradict(route, owner, got.OwnerID)
+		g.observeRepository(route, r, owner, got.ID, got.OwnerID)
 	}
 
 	s, _ := g.Of(route, grant)

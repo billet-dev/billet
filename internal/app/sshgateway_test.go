@@ -948,3 +948,50 @@ func TestALoginIsAskedWhoseItIsOnlyOnceAKeyIsProved(t *testing.T) {
 		t.Errorf("authorising a proved key asked whose the login is %d times; want once", asked)
 	}
 }
+
+// WHOSE A LOGIN IS IS ASKED WITHIN THE RESERVE (#519): with the installation's budget down to its
+// reserve, authorising a proved key asks nothing and could not tell.
+func TestWhoseALoginIsIsAskedWithinTheReserve(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := c.authority()
+	admission, err := g.Admit(t.Context(), c.lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.records.mu.Lock()
+	c.records.remaining = 100
+	c.records.mu.Unlock()
+	if err := g.Authorize(t.Context(), c.lease, admission); !errors.Is(err, errReserve) {
+		t.Errorf("authorising with the budget at its reserve = %v; want the reserve", err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "identity") {
+			t.Errorf("whose the login is was asked with the budget at its reserve: %v", c.records.readsSoFar())
+		}
+	}
+}
+
+// A KEY LIST READ AGAIN IS ASKED ABOUT AGAIN (#519): the answer whose a login is vouches for the list
+// of keys it was asked with, and a different list asks again.
+func TestAKeyListReadAgainIsAskedAboutAgain(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := c.authority()
+	admission, err := g.Admit(t.Context(), c.lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Authorize(t.Context(), c.lease, admission); err != nil {
+		t.Fatal(err)
+	}
+	admission.Keys = append([]string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherKeyOfANewHolder"}, admission.Keys...)
+	c.records.mu.Lock()
+	c.records.owners = map[string]int64{"mona": 99}
+	c.records.mu.Unlock()
+	if err := g.Authorize(t.Context(), c.lease, admission); !errors.Is(err, sshattach.ErrRefused) {
+		t.Errorf("a new key list of a login now another account's = %v; want a refusal", err)
+	}
+}

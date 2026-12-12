@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -351,8 +353,11 @@ func (g *gatewayAuthority) Authorize(ctx context.Context, leaseID string, admiss
 	// THE LOGIN WHOSE KEY WAS PROVED STILL THE TRIGGERING ACCOUNT'S (#519): keys are listed by login,
 	// which GitHub gives another account once it is renamed, and a key of whoever holds the login now
 	// admits nobody. Asked only once a key is proved, within the installation's reserve.
+	// KEPT FOR THE KEY LIST IT VOUCHED FOR: a list read again is asked about again.
+	listed := sha256.Sum256([]byte(strings.Join(admission.Keys, "\n")))
 	_, err = keptRead(ctx, g, g.permits, "login/"+leaseID+"/"+admission.Login+"/"+
-		strconv.FormatInt(attempt.actor.ID, 10), maxAdmissions, keepFor(admissionFor, couldNotTellFor),
+		strconv.FormatInt(attempt.actor.ID, 10)+"/"+hex.EncodeToString(listed[:]), maxAdmissions,
+		keepFor(admissionFor, couldNotTellFor),
 		func(ctx context.Context) (struct{}, error) {
 			if server.InReserve(attempt.records, g.now()) {
 				return struct{}{}, errReserve
