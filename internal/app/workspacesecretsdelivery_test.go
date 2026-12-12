@@ -1776,9 +1776,13 @@ func TestARemovalThatKeepsFailingNeverSkipsADueMint(t *testing.T) {
 
 	attempts, _, _ := f.access.counts()
 
-	// PAST THE REFUSAL'S WAIT, THE MINT AND THE REMOVAL ARE BOTH DUE.
+	// PAST THE REFUSAL'S WAIT, THE MINT AND THE REMOVAL ARE BOTH DUE, and the removal's failure is
+	// answered beside the pass's.
 	f.clock.advance(github.RepositoryTokenRenewal + time.Second)
-	passes(t, f.ctl, 1)
+
+	if err := f.ctl.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "secrets from its guest") {
+		t.Fatalf("the pass answered %v, want the removal's failure among it", err)
+	}
 
 	if n, _, _ := f.access.counts(); n <= attempts {
 		t.Fatal("a running guest whose removal kept failing was minted no token when its renewal was due")
@@ -1798,13 +1802,23 @@ func TestARemovalThatKeepsFailingNeverSkipsADueMint(t *testing.T) {
 				findAt = i
 			}
 		case nodeapi.CommandWorkspaceDeliver:
+			// A REMOVAL IS A DELIVER OF AN EMPTY SET ALONE; the set that rides a token is the owner's.
+			token, emptySet := false, false
+
 			for _, d := range c.Workspace.Deliveries {
 				switch {
-				case d.Kind == nodeapi.DeliveryRepositoryToken && tokenAt < 0:
-					tokenAt = i
-				case d.Kind == nodeapi.DeliveryWorkspaceSecrets && removalAt < 0:
-					removalAt = i
+				case d.Kind == nodeapi.DeliveryRepositoryToken:
+					token = true
+				case d.Kind == nodeapi.DeliveryWorkspaceSecrets && d.Secrets != nil && len(d.Secrets.Entries) == 0:
+					emptySet = true
 				}
+			}
+
+			switch {
+			case token && tokenAt < 0:
+				tokenAt = i
+			case !token && emptySet && removalAt < 0:
+				removalAt = i
 			}
 		}
 	}
@@ -1815,8 +1829,8 @@ func TestARemovalThatKeepsFailingNeverSkipsADueMint(t *testing.T) {
 			"three", removalAt, tokenAt, findAt)
 	}
 
-	if removalAt >= findAt || tokenAt >= findAt {
-		t.Errorf("the token was handed over at %d and the removal at %d, after the pass's find at %d: the mint "+
-			"waited for the second sweep", tokenAt, removalAt, findAt)
+	if removalAt >= tokenAt || tokenAt >= findAt {
+		t.Errorf("the removal was sent at %d and the token handed over at %d, the pass's find at %d: want the "+
+			"removal, then the mint, both in the first sweep", removalAt, tokenAt, findAt)
 	}
 }
