@@ -610,6 +610,12 @@ func TestEdgeFleetViewersAreGitHubIDsAndNeedGitHubSignIn(t *testing.T) {
 	}
 	many += "]\n"
 
+	// ORGANISATIONS' OWNERS ALONE ARE A FLEET'S VIEWERS.
+	if cfg, err := Load(writeConfig(t, edgeYAML(goodEdge+"fleet:\n  org_admins: true\n"))); err != nil ||
+		!cfg.Server.Edge.Fleet.OrgAdmins || cfg.Server.Edge.FleetViewer(583231) {
+		t.Errorf("org_admins alone: %v", err)
+	}
+
 	for _, tc := range []struct{ name, block, want string }{
 		{"past the bound", many, "names 1001 people; at most 1000"},
 		{"nobody", "fleet:\n  viewers: []\n", "names nobody"},

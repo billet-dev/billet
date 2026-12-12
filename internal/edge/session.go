@@ -1124,6 +1124,10 @@ func (s *Server) reread(ctx context.Context, row *Session, l *live, now time.Tim
 		return refuseNoAccess
 	}
 
+	// THE OWNERSHIP ASKED AGAIN with what the person may see, BEFORE ANY LOCK IS TAKEN: one who
+	// stopped owning an organisation stops seeing the fleet by it at this recheck.
+	admin := s.orgAdminOf(ctx, token)
+
 	// ONLY ONTO THE GRANT THIS PROCESS STILL HOLDS FOR THE SESSION: a revocation
 	// the watch applied while GitHub was being read dropped it, and a new grant
 	// put on the dropped entry would serve the revoked session and be ended by
@@ -1145,6 +1149,7 @@ func (s *Server) reread(ctx context.Context, row *Session, l *live, now time.Tim
 	if !l.grant.Rescope(scope) {
 		l.grant = webauth.NewGrant(s.base, principalOf(row, false), scope, row.ExpiresAt) //nolint:contextcheck // a grant lives as long as the edge, not the request that made it
 	}
+	l.grant.SetOrgAdmin(admin)
 
 	return nil
 }

@@ -180,6 +180,12 @@ type GitHub interface {
 	VisibleRepositories(ctx context.Context, t github.UserToken) ([]string, error)
 }
 
+// OrgRoles is what a GitHub person's role in an organisation is read through
+// (*github.UserAuth).
+type OrgRoles interface {
+	OrgRoleOf(ctx context.Context, t github.UserToken, org string) (github.OrgRole, error)
+}
+
 // Verifier is one OpenID Connect issuer (*oidc.Issuer).
 type Verifier interface {
 	Name() string
@@ -227,8 +233,12 @@ type Options struct {
 	Served webauth.Scope
 	Store  SessionStore
 	// GitHub is nil when GitHub sign-in is not configured.
-	GitHub  GitHub
-	Issuers []Issuer
+	GitHub GitHub
+	// OrgRoles, when set, asks GitHub with a GitHub sign-in's own token whether the person owns
+	// each organisation Served holds whole, at the sign-in and at every recheck, and records the
+	// answer on the session's grant (#519 phase 5d); nil asks nothing.
+	OrgRoles OrgRoles
+	Issuers  []Issuer
 	// API is mounted at /api/v1/ behind authentication, and Schema served at
 	// /api/v1/openapi.json without it.
 	API    http.Handler

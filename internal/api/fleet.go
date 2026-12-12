@@ -99,43 +99,81 @@ type FleetReader interface {
 
 // fleetAccess is the fleet's reader and who sees it.
 type fleetAccess struct {
-	read   FleetReader
-	viewer func(githubID int64) bool
-	people perPerson
+	read      FleetReader
+	viewer    func(githubID int64) bool
+	orgAdmins bool
+	people    perPerson
 }
 
-// WithFleet serves the fleet to the people viewer says see it (server.edge.fleet.viewers),
-// and to nobody else.
-func WithFleet(read FleetReader, viewer func(githubID int64) bool) Option {
+// WithFleet serves the fleet to the people viewer says see it (server.edge.fleet.viewers), and,
+// where orgAdmins, to an owner of an organisation the deployment serves whole as GitHub said at
+// the person's sign-in or last recheck (server.edge.fleet.org_admins), and to nobody else.
+func WithFleet(read FleetReader, viewer func(githubID int64) bool, orgAdmins bool) Option {
 	return func(a *API) {
-		a.fleet = &fleetAccess{read: read, viewer: viewer,
+		a.fleet = &fleetAccess{read: read, viewer: viewer, orgAdmins: orgAdmins,
 			people: perPerson{now: a.now, span: time.Minute, limit: fleetPerMinute}}
 	}
 }
 
-// seesFleet says whether g is a person who sees the deployment's fleet: one GitHub knows by an
-// id the deployment names, present in a session. An application, a token billet minted (approved
-// for workspaces, which the fleet route refuses), and a person with no GitHub id never do, so the
-// session's flag never says what the route would refuse.
-func (a *API) seesFleet(g *webauth.Grant) bool {
-	if a.fleet == nil || g.IsApplication() || g.IsToken() {
-		return false
-	}
-	id, ok := g.Principal.GitHubID()
+// fleetSight is whether a grant sees the fleet: yes, no, or could-not-tell.
+type fleetSight int
 
-	return ok && a.fleet.viewer(id)
+const (
+	fleetNo fleetSight = iota
+	fleetYes
+	fleetUnknown
+)
+
+// fleetSightOf is whether g is a person who sees the deployment's fleet: one GitHub knows by an id
+// the deployment names, or, where it opts in, one GitHub said owns an organisation it serves
+// whole. Owning one is enough whatever the others answered; asked and unanswered with none owned
+// is could-not-tell, never not an owner. An application, a token billet minted (approved for
+// workspaces, which the fleet route refuses), and a person with no GitHub id never see it.
+func (a *API) fleetSightOf(g *webauth.Grant) fleetSight {
+	if a.fleet == nil || g.IsApplication() || g.IsToken() {
+		return fleetNo
+	}
+	if id, ok := g.Principal.GitHubID(); ok && a.fleet.viewer(id) {
+		return fleetYes
+	}
+	if !a.fleet.orgAdmins {
+		return fleetNo
+	}
+	admin := g.OrgAdmin()
+	switch {
+	case !admin.Asked:
+		return fleetNo
+	case len(admin.Of) > 0:
+		return fleetYes
+	case !admin.Known:
+		return fleetUnknown
+	default:
+		return fleetNo
+	}
 }
+
+// seesFleet says the grant sees the fleet, which the session's flag says: could-not-tell is
+// not yes.
+func (a *API) seesFleet(g *webauth.Grant) bool { return a.fleetSightOf(g) == fleetYes }
 
 var (
 	refuseFleetNotShown = &Refusal{http.StatusForbidden, CodeForbidden,
 		"the fleet is shown only to the people this deployment names as its fleet viewers"}
+	refuseFleetUntold = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+		"whether you own an organisation this deployment serves could not be read from GitHub; try again later"}
 	refuseFleetTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
 		"too many requests for the fleet just now; try again in a minute"}
 )
 
 // fleetRead answers the deployment's fleet to one of its viewers. It changes nothing.
 func (a *API) fleetRead(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
-	if !a.seesFleet(g) {
+	switch a.fleetSightOf(g) {
+	case fleetYes:
+	case fleetUnknown:
+		a.writeRefusal(w, refuseFleetUntold)
+
+		return
+	default:
 		a.writeRefusal(w, refuseFleetNotShown)
 
 		return

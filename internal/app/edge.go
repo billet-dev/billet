@@ -476,9 +476,15 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		if err != nil {
 			return edge.Options{}, nil, nil, err
 		}
-		opts.GitHub = github.NewUserAuth(g.ClientID, github.ClientSecret(secret))
+		auth := github.NewUserAuth(g.ClientID, github.ClientSecret(secret))
 		if githubBase != "" {
-			opts.GitHub = github.NewUserAuthAt(githubBase, githubBase, g.ClientID, github.ClientSecret(secret))
+			auth = github.NewUserAuthAt(githubBase, githubBase, g.ClientID, github.ClientSecret(secret))
+		}
+		opts.GitHub = auth
+		// THE OWNERS OF THE DEPLOYMENT'S ORGANISATIONS ASKED FOR, only where the fleet is shown them
+		// (#519 phase 5d): elsewhere nothing of a person's memberships is read.
+		if e.Fleet != nil && e.Fleet.OrgAdmins {
+			opts.OrgRoles = auth
 		}
 	}
 

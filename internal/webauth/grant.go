@@ -199,6 +199,7 @@ type Grant struct {
 
 	mu     sync.Mutex
 	scope  Scope
+	admin  OrgAdmin
 	done   context.Context //nolint:containedctx // the authorisation's life, which every request it allows derives from (ADR-017)
 	cancel context.CancelFunc
 }
@@ -353,6 +354,38 @@ func covers(wide, narrow Scope) bool {
 	}
 
 	return true
+}
+
+// OrgAdmin is what GitHub said of whether the person owns an organisation the deployment serves
+// whole (#519 phase 5d), as the edge last asked it: Of the organisations they own, Asked whether
+// it asked at all (it asks only a GitHub sign-in, with the person's own token, where the
+// deployment opts in), and Known whether every answer came. Asked and not Known is could-not-tell,
+// never not an owner. The zero value was never asked.
+type OrgAdmin struct {
+	Of    []string
+	Asked bool
+	Known bool
+}
+
+// SetOrgAdmin records what GitHub said of the person's ownership, as a sign-in or a recheck read
+// it. It widens and narrows nothing else of the grant.
+func (g *Grant) SetOrgAdmin(a OrgAdmin) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	a.Of = slices.Clone(a.Of)
+	g.admin = a
+}
+
+// OrgAdmin is what GitHub last said of the person's ownership.
+func (g *Grant) OrgAdmin() OrgAdmin {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	a := g.admin
+	a.Of = slices.Clone(a.Of)
+
+	return a
 }
 
 // Done is closed when the grant stops holding.
