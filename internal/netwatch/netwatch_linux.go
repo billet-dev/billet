@@ -69,31 +69,24 @@ type reader interface {
 func serve(ctx context.Context, r reader, changed func(lost bool)) error {
 	buf := make([]byte, 1<<16)
 
-	for {
+	for ctx.Err() == nil {
 		n, from, err := r.read(buf)
 
-		// ITS CONTEXT ENDED, the watch ends whatever its read answered.
-		if ctx.Err() != nil {
-			return nil
-		}
-
 		switch {
+		case ctx.Err() != nil:
+			// ITS CONTEXT ENDED: the watch ends whatever its read answered.
 		case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EINTR):
-			continue
 		case errors.Is(err, unix.ENOBUFS):
 			changed(true)
-
-			continue
 		case err != nil:
 			return fmt.Errorf("netwatch: read the route socket: %w", err)
 		case from != 0:
-			continue
-		}
-
-		if notices(buf[:n]) {
+		case notices(buf[:n]):
 			changed(false)
 		}
 	}
+
+	return nil
 }
 
 // notices says whether msgs, one read of the route socket, hold a change of an address or a route.
