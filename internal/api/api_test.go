@@ -590,6 +590,10 @@ func TestAListNarrowsToWhatWasAskedFor(t *testing.T) {
 	r2.WorkflowRef = "acme/api/.github/workflows/ci.yml@refs/heads/feature"
 	r4.WorkflowRef = "acme/api/.github/workflows/ci.yml@refs/heads/main@extra"
 	r3.Tier = "large"
+	// R1 SUCCEEDED, R2 FAILED, R3 RUNS, and R4 WAITS.
+	r1.Result, r1.StartedAt = "succeeded", r1.QueuedAt
+	r2.Result, r2.StartedAt = "failed", r2.QueuedAt
+	r3.StartedAt = r3.QueuedAt
 	a := newAPI(t, &fakeJobs{rows: []alloc.JobSummary{r1, r2, r3, r4}})
 	g := grantFor(t, "acme/api", "acme/web")
 
@@ -603,6 +607,13 @@ func TestAListNarrowsToWhatWasAskedFor(t *testing.T) {
 		"since=" + now.Add(-150*time.Second).Format(time.RFC3339):                {1, 2},
 		"until=" + now.Add(-150*time.Second).Format(time.RFC3339):                {3, 4},
 		"repository=acme/api&workflow=acme/api/.github/workflows/ci.yml&limit=1": {1},
+		"state=finished":                  {1, 2},
+		"state=running":                   {3},
+		"state=waiting":                   {4},
+		"state=ended":                     nil,
+		"result=failed":                   {2},
+		"state=finished&result=succeeded": {1},
+		"result=cancelled":                nil,
 	} {
 		code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+query)
 		got, _ := leasesOf(t, body)
@@ -722,6 +733,7 @@ func TestAListRefusesWhatItDoesNotUnderstand(t *testing.T) {
 		"limit=0", "limit=201", "limit=x", "since=yesterday",
 		"since=" + now.Format(time.RFC3339) + "&until=" + now.Add(-time.Hour).Format(time.RFC3339),
 		"cursor=!!", "cursor=e30", "tier=a&tier=b", "page=2", "%3Cscript%3E=1",
+		"state=done", "state=", "result=Failed", "result=", "result=" + strings.Repeat("a", 33), "state=running&result=failed",
 	} {
 		code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+query)
 		if code != http.StatusBadRequest || codeOf(t, body) != api.CodeBadRequest || strings.Contains(string(body), "<script>") {

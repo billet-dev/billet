@@ -7,13 +7,15 @@ import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-na
 
 import type { Api } from "../api/client";
 import { Refusal } from "../api/client";
-import { agoWords, durationWords, grouped, type Job, joulesWords, refWords, runUrl, shortDuration, when, windowOf, windows, workflowOf } from "../jobs/words";
+import { customSpan, presets, presetSpan, type RangeKey, type Span } from "../jobs/range";
+import { agoWords, durationWords, grouped, type Job, joulesWords, refWords, runUrl, shortDuration, when, workflowOf } from "../jobs/words";
 import { spanTop, WaitRunBar } from "../ui/charts";
 import { Body, Button, Chips, colors, Hint, Loading, OutLink, Refused, Screen, Title, ToolbarField } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
 import { jobStatus, StatusMark, toneOf, type StatusKind } from "../ui/status";
 import { radius, space, type } from "../ui/theme";
+import { JobsChart } from "./jobschart";
 
 // pageSize is how many jobs one page asks for.
 export const pageSize = 50;
@@ -21,15 +23,27 @@ export const pageSize = 50;
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
 // Filters are what the list is narrowed by, each as the API's parameter takes it; empty narrows
-// nothing.
+// nothing. range is a preset's name or custom, and from and to a custom range's ends as typed;
+// state and result a status chip's.
 export interface Filters {
   repository: string;
   workflow: string;
   tier: string;
-  days: string;
+  range: RangeKey;
+  from: string;
+  to: string;
+  state: string;
+  result: string;
 }
 
-const noFilters: Filters = { repository: "", workflow: "", tier: "", days: "7" };
+const noFilters: Filters = { repository: "", workflow: "", tier: "", range: "7d", from: "", to: "", state: "", result: "" };
+
+// spanOf is the window filters read a list over at now, or why they name none.
+function spanOf(f: Filters, now: Date): Span | string {
+  return f.range === "custom" ? customSpan(f.from, f.to) : (presetSpan(f.range, now) ?? "That window is not one the list is read over.");
+}
+
+const sameFilters = (a: Filters, b: Filters) => (Object.keys(a) as (keyof Filters)[]).every((k) => a[k] === b[k]);
 
 function asRefusal(err: unknown): Refusal {
   return err instanceof Refusal ? err : new Refusal(0, "failed", "The jobs could not be asked for.");
@@ -57,8 +71,10 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
   const [draft, setDraft] = useState<Filters>(noFilters);
   const [asked, setAsked] = useState<{ filters: Filters; since: string; until: string }>(() => ({
     filters: noFilters,
-    ...windowOf(Number(noFilters.days), now()),
+    ...(presetSpan(noFilters.range, now()) as Span),
   }));
+  // rangeWhy is why the custom range typed is none, empty while it is one.
+  const [rangeWhy, setRangeWhy] = useState("");
   const [more, setMore] = useState<Pages | null>(null);
   const [view, setView] = useState<ListView>("Jobs");
   const [moreBusy, setMoreBusy] = useState(false);
@@ -79,6 +95,8 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
     ...(asked.filters.repository ? { repository: asked.filters.repository } : {}),
     ...(asked.filters.workflow ? { workflow: asked.filters.workflow } : {}),
     ...(asked.filters.tier ? { tier: asked.filters.tier } : {}),
+    ...(asked.filters.state ? { state: asked.filters.state as "waiting" } : {}),
+    ...(asked.filters.result ? { result: asked.filters.result } : {}),
     since: over.since,
     until: over.until,
     limit: pageSize,
@@ -96,41 +114,51 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
     return { jobs: page.jobs ?? [], cursor: page.next_cursor, short: (page.jobs ?? []).length < pageSize, window: over };
   }, [asked]);
 
-  // THE COUNTS OF THE LIST'S REPOSITORY, TIER AND DAYS, read beside it and never in its way: a
+  // THE COUNTS OF THE LIST'S REPOSITORY, TIER AND WINDOW, read beside it and never in its way: a
   // count that cannot be read is said under the filters, and the list is shown whatever became of
-  // it. Their window ends when the control plane read it, up to a minute before the list's.
+  // it. Their window ends when the control plane read it, up to a minute before the list's. A
+  // range of the person's own is counted by nothing: the counts are read over the presets alone.
+  const custom = asked.filters.range === "custom";
   const [counts, recount, refreshCounts] = useLoad(
-    () =>
-      ask(
-        api.GET("/api/v1/jobs/counts", {
-          params: {
-            query: {
-              window: countsWindow[asked.filters.days as (typeof windows)[number]],
-              ...(asked.filters.repository ? { repository: asked.filters.repository } : {}),
-              ...(asked.filters.tier ? { tier: asked.filters.tier } : {}),
-            },
-          },
-        }),
-      ),
+    (): Promise<Counts | null> =>
+      custom
+        ? Promise.resolve(null)
+        : ask(
+            api.GET("/api/v1/jobs/counts", {
+              params: {
+                query: {
+                  window: asked.filters.range,
+                  ...(asked.filters.repository ? { repository: asked.filters.repository } : {}),
+                  ...(asked.filters.tier ? { tier: asked.filters.tier } : {}),
+                },
+              },
+            }),
+          ),
     [asked],
   );
 
-  // APPLIED AS IT IS GIVEN: a field when it is submitted or left, the days as they are pressed;
-  // filters the list already shows are not asked for again.
+  // APPLIED AS IT IS GIVEN: a field when it is submitted or left, a window or a status as it is
+  // pressed; filters the list already shows are not asked for again, and a custom range that is
+  // none is said and asks nothing.
   const applyFilters = (next: Filters) => {
     const filters = { ...next, repository: next.repository.trim(), workflow: next.workflow.trim(), tier: next.tier.trim() };
-    if (
-      filters.repository === asked.filters.repository &&
-      filters.workflow === asked.filters.workflow &&
-      filters.tier === asked.filters.tier &&
-      filters.days === asked.filters.days
-    ) {
+    const span = spanOf(filters, now());
+    if (typeof span === "string") {
+      setRangeWhy(filters.from === "" && filters.to === "" ? "" : span);
       return;
     }
-    setAsked({ filters, ...windowOf(Number(filters.days), now()) });
+    setRangeWhy("");
+    if (sameFilters(filters, asked.filters)) {
+      return;
+    }
+    setAsked({ filters, ...span });
   };
   const apply = () => applyFilters(draft);
-  const filtered = asked.filters.repository !== "" || asked.filters.workflow !== "" || asked.filters.tier !== "";
+  const choose = (change: Partial<Filters>) => {
+    setDraft({ ...draft, ...change });
+    applyFilters({ ...draft, ...change });
+  };
+  const filtered = asked.filters.repository !== "" || asked.filters.workflow !== "" || asked.filters.tier !== "" || asked.filters.state !== "";
 
   const pages: Pages | null = more ?? (first.state === "ok" ? first.value : null);
 
@@ -139,14 +167,15 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
   // over one unanswered, never while the page is hidden, and not once More has read older pages,
   // whose window the newest would no longer meet.
   // NOR WHILE MORE IS READING, whose answer the newest page's read would drop.
-  const live = more === null && !moreBusy && first.state === "ok";
+  // A RANGE OF THE PERSON'S OWN IS NEVER LIVE: it ends where they said.
+  const live = more === null && !moreBusy && first.state === "ok" && !custom;
   const refresh = useCallback(() => {
-    window.current = windowOf(Number(asked.filters.days), clock.current());
+    window.current = presetSpan(asked.filters.range, clock.current()) ?? window.current;
 
     return refreshFirst();
   }, [asked, refreshFirst]);
   usePoll(live, refresh, livePeriod);
-  usePoll(counts.state === "ok", refreshCounts, countsPeriod);
+  usePoll(counts.state === "ok" && !custom, refreshCounts, countsPeriod);
   const stale = first.state === "ok" ? first.stale : undefined;
 
   const loadMore = () => {
@@ -207,35 +236,40 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
         <ToolbarField label="Repository" value={draft.repository} onChange={(v) => setDraft({ ...draft, repository: v })} onApply={apply} placeholder="owner/name" />
         <ToolbarField label="Workflow" value={draft.workflow} onChange={(v) => setDraft({ ...draft, workflow: v })} onApply={apply} placeholder="workflow, @ref for one" width={240} />
         <ToolbarField label="Tier" value={draft.tier} onChange={(v) => setDraft({ ...draft, tier: v })} onApply={apply} placeholder="tier" width={110} />
-        <Chips
-          label="Assigned in the last"
-          options={dayChoices}
-          chosen={draft.days}
-          onChoose={(days) => {
-            setDraft({ ...draft, days });
-            applyFilters({ ...draft, days });
-          }}
-        />
+        <Chips label="Assigned in the last" options={rangeChoices} chosen={draft.range} onChoose={(range) => choose({ range: range as RangeKey })} />
+        {draft.range === "custom" ? (
+          <>
+            <ToolbarField label="From" value={draft.from} onChange={(v) => setDraft({ ...draft, from: v })} onApply={apply} placeholder="2026-12-10 09:00" width={150} />
+            <ToolbarField label="To" value={draft.to} onChange={(v) => setDraft({ ...draft, to: v })} onApply={apply} placeholder="2026-12-11" width={150} />
+          </>
+        ) : null}
         {filtered ? (
           <Pressable
             role="button"
             onPress={() => {
-              // THE DAYS STAY: Clear clears what narrows the window, not the window.
-              setDraft({ ...noFilters, days: asked.filters.days });
-              applyFilters({ ...noFilters, days: asked.filters.days });
+              // THE WINDOW STAYS: Clear clears what narrows the window, not the window.
+              const kept = { range: asked.filters.range, from: asked.filters.from, to: asked.filters.to };
+              setDraft({ ...noFilters, ...kept });
+              applyFilters({ ...noFilters, ...kept });
             }}
           >
             <Text style={styles.link}>Clear</Text>
           </Pressable>
         ) : null}
         <Hint about="the filters" align="end">
-          A repository is owner/name, compared without case. A workflow is owner/name/.github/workflows/file.yml, with @ref for one ref. A field applies when you press Enter or leave it; the days apply at once.
+          A repository is owner/name, compared without case. A workflow is owner/name/.github/workflows/file.yml, with @ref for one ref. A field applies when you press Enter or leave it; a window at once. A custom range is a day or a day and a time at each end, in your own time zone, and is read once, never live.
         </Hint>
       </View>
+      {rangeWhy !== "" ? <Text style={styles.why}>{rangeWhy}</Text> : null}
+      <FilterChips filters={asked.filters} onClear={(change) => choose(change)} />
 
-      {counts.state === "ok" ? <CountsStrip counts={counts.value} byWorkflow={asked.filters.workflow !== ""} /> : null}
-      {counts.state === "loading" ? <Text style={styles.muted}>Counting…</Text> : null}
-      {counts.state === "refused" ? <Refused refusal={counts.refusal} retry={recount} /> : null}
+      {custom ? <Text style={styles.muted}>The counts are kept for the last hour, six hours, day, week and month, not for a range of your own.</Text> : null}
+      {!custom && counts.state === "ok" && counts.value ? (
+        <CountsStrip counts={counts.value} byWorkflow={asked.filters.workflow !== ""} chosen={{ state: asked.filters.state, result: asked.filters.result }} onChoose={(status) => choose(status)} />
+      ) : null}
+      {!custom && counts.state === "loading" ? <Text style={styles.muted}>Counting…</Text> : null}
+      {!custom && counts.state === "refused" ? <Refused refusal={counts.refusal} retry={recount} /> : null}
+      {pages && pages.jobs.length > 0 ? <JobsChart jobs={pages.jobs} since={pages.window.since} until={pages.window.until} /> : null}
       {first.state === "loading" ? <Loading /> : null}
       {first.state === "refused" ? <Refused refusal={first.refusal} retry={reload} /> : null}
       {pages ? <JobListView pages={pages} view={view} onView={setView} now={now()} /> : null}
@@ -251,15 +285,51 @@ export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; 
 export const livePeriod = 30_000;
 export const countsPeriod = 60_000;
 
-// dayChoices are the windows a list is read over, as the chips say them.
-const dayChoices = [
-  { value: "1", title: "24h" },
-  { value: "7", title: "7d" },
-  { value: "30", title: "30d" },
-] as const;
+// rangeChoices are the windows a list is read over, as the chips say them, and a range of the
+// person's own.
+const rangeChoices = [...presets.map((p) => ({ value: p.value, title: p.title })), { value: "custom", title: "Custom" }];
 
-// countsWindow is the counts' window for the days the list was asked over.
-export const countsWindow: Record<(typeof windows)[number], string> = { "1": "24h", "7": "7d", "30": "30d" };
+// statusFilterOf is the state and result a count's kind narrows the list to, read from the groups
+// it counts: none where they are more than one (a result not known may be several of GitHub's
+// words), since the list takes one.
+export function statusFilterOf(c: Counts, kind: StatusKind): { state: string; result: string } | null {
+  const pairs = new Set((c.states ?? []).filter((s) => jobStatus(s.state, s.result) === kind).map((s) => `${s.state}\u0000${s.state === "finished" ? s.result : ""}`));
+  if (pairs.size !== 1) {
+    return null;
+  }
+  const [state, result] = [...pairs][0]!.split("\u0000") as [string, string];
+
+  return { state, result };
+}
+
+// filterChips are the active filters, each with the words its chip says and what clears it.
+export function filterChips(f: Filters): { key: string; words: string; clear: Partial<Filters> }[] {
+  const out: { key: string; words: string; clear: Partial<Filters> }[] = [];
+  if (f.repository) out.push({ key: "repository", words: `repository ${f.repository}`, clear: { repository: "" } });
+  if (f.workflow) out.push({ key: "workflow", words: `workflow ${workflowOf(f.workflow).file || f.workflow}`, clear: { workflow: "" } });
+  if (f.tier) out.push({ key: "tier", words: `tier ${f.tier}`, clear: { tier: "" } });
+  if (f.state) out.push({ key: "status", words: `status ${countWords[jobStatus(f.state, f.result)]}`, clear: { state: "", result: "" } });
+
+  return out;
+}
+
+// FilterChips are the list's active filters, each one pressed to let it go.
+function FilterChips({ filters, onClear }: { filters: Filters; onClear: (change: Partial<Filters>) => void }) {
+  const chips = filterChips(filters);
+  if (chips.length === 0) {
+    return null;
+  }
+
+  return (
+    <View style={styles.filterChips} role="group" aria-label="Filters">
+      {chips.map((c) => (
+        <Pressable key={c.key} role="button" aria-label={`Stop filtering by ${c.words}`} onPress={() => onClear(c.clear)} style={styles.filterChip}>
+          <Text style={styles.filterChipText}>{`${c.words}  ×`}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
 
 // countOrder is the order a count's kinds are said in: what needs a look first.
 const countOrder: StatusKind[] = ["failed", "running", "waiting", "ok", "cancelled", "ended", "unknown"];
@@ -279,19 +349,51 @@ export function countsByKind(c: Counts): [StatusKind, number][] {
   return order.filter((k) => by.has(k)).map((k) => [k, by.get(k)!]);
 }
 
-function CountsStrip({ counts, byWorkflow }: { counts: Counts; byWorkflow: boolean }) {
+function CountsStrip({
+  counts,
+  byWorkflow,
+  chosen,
+  onChoose,
+}: {
+  counts: Counts;
+  byWorkflow: boolean;
+  chosen: { state: string; result: string };
+  onChoose: (status: { state: string; result: string }) => void;
+}) {
   const kinds = countsByKind(counts);
 
   return (
     <View style={styles.countsLine}>
       <Text style={styles.countsTotal}>{`${counts.partial ? "At least " : ""}${grouped(counts.jobs)} ${counts.jobs === 1 ? "job" : "jobs"}`}</Text>
       <Text style={styles.muted}>{windowWords(counts.window)}</Text>
-      {kinds.map(([k, n]) => (
-        <View key={k} style={styles.count}>
-          <StatusMark kind={k} />
-          <Text style={styles.countText}>{`${grouped(n)} ${countWords[k]}`}</Text>
-        </View>
-      ))}
+      {kinds.map(([k, n]) => {
+        const status = statusFilterOf(counts, k);
+        const on = status !== null && status.state === chosen.state && status.result === chosen.result;
+        const body = (
+          <>
+            <StatusMark kind={k} />
+            <Text style={styles.countText}>{`${grouped(n)} ${countWords[k]}`}</Text>
+          </>
+        );
+
+        // A KIND THAT NAMES ONE STATE AND RESULT FILTERS THE LIST TO THEM, and pressed again lets it go.
+        return status ? (
+          <Pressable
+            key={k}
+            role="button"
+            aria-pressed={on}
+            aria-label={`${on ? "Stop showing only" : "Show only"} the jobs ${countWords[k]}`}
+            onPress={() => onChoose(on ? { state: "", result: "" } : status)}
+            style={[styles.count, styles.countButton, on ? styles.countOn : null]}
+          >
+            {body}
+          </Pressable>
+        ) : (
+          <View key={k} style={styles.count}>
+            {body}
+          </View>
+        );
+      })}
       {byWorkflow ? <Text style={styles.muted}>all workflows</Text> : null}
       <Hint about="the counts" align="end">
         {`The jobs you may see that were assigned in the window, counted as of ${when(counts.until)} and shared by everyone for a minute.${counts.partial ? " The jobs you may see in the window are more than one count reads, so each count is at least what it says." : ""}${byWorkflow ? " The counts are of every workflow; the list below is narrowed to one." : ""}`}
@@ -591,6 +693,12 @@ function RunGroup({ run, top, stacked, now }: { run: Run; top: number; stacked: 
 const styles = StyleSheet.create({
   // STACKED SO A HINT OPENS OVER WHAT FOLLOWS IT: each later row of the screen lower.
   header: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: space.s, zIndex: 4 },
+  why: { fontSize: type.small, color: colors.bad },
+  filterChips: { flexDirection: "row", flexWrap: "wrap", gap: space.s },
+  filterChip: { paddingHorizontal: space.s, paddingVertical: 2, borderRadius: radius, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.accentSoft },
+  filterChipText: { fontSize: type.small, color: colors.text },
+  countButton: { paddingHorizontal: space.xs, borderRadius: radius, borderWidth: 1, borderColor: "transparent" },
+  countOn: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
   headRight: { flexDirection: "row", alignItems: "center", gap: space.l },
   live: { flexDirection: "row", alignItems: "center", gap: 6 },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.ok },

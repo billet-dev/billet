@@ -9406,6 +9406,24 @@
             }
           },
           {
+            "description": "only jobs in this state: waiting, running, finished or ended",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only finished jobs with this result from GitHub, such as succeeded, failed or cancelled; lowercase letters and underscores, at most 32",
+            "in": "query",
+            "name": "result",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "only jobs billet was assigned at or after this time; default seven days before until",
             "in": "query",
             "name": "since",
@@ -9602,7 +9620,7 @@
         "operationId": "getJobCounts",
         "parameters": [
           {
-            "description": "the jobs assigned in the last 24h, 7d or 30d; default 7d",
+            "description": "the jobs assigned in the last 1h, 6h, 24h, 7d or 30d; default 7d",
             "in": "query",
             "name": "window",
             "required": false,

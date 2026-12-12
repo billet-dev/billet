@@ -34,6 +34,9 @@ var listParameters = []Parameter{
 	{Name: "workflow", Description: "only this workflow, owner/name/path for every ref or with @ref for one; " +
 		"its owner and name compared without case"},
 	{Name: "tier", Description: "only this tier"},
+	{Name: "state", Description: "only jobs in this state: waiting, running, finished or ended"},
+	{Name: "result", Description: "only finished jobs with this result from GitHub, such as succeeded, failed or cancelled; " +
+		"lowercase letters and underscores, at most 32"},
 	{Name: "since", Description: "only jobs billet was assigned at or after this time; default seven days before until",
 		Format: "date-time"},
 	{Name: "until", Description: "only jobs billet was assigned before this time; default now", Format: "date-time"},
@@ -137,6 +140,8 @@ type listQuery struct {
 	// workflow is the workflow without its ref, and ref its @ref, empty for
 	// every ref.
 	workflow, ref string
+	// state is the state asked for and result GitHub's result, each empty for any.
+	state, result string
 	limit         int
 	after         alloc.JobCursor
 }
@@ -199,11 +204,18 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 	}
 }
 
-// matches says a row is in the repository and workflow the caller asked for,
-// compared as GitHub compares names: the owner and name without case, a
-// workflow's path and ref exactly.
+// matches says a row is in the repository, workflow, state and result the
+// caller asked for, names compared as GitHub compares them: the owner and name
+// without case, a workflow's path and ref exactly. A state is the one the list
+// words a row with (jobState), a result GitHub's word exactly.
 func (q *listQuery) matches(row *alloc.JobSummary) bool {
 	if q.repository != "" && !strings.EqualFold(row.Repo, q.repository) {
+		return false
+	}
+	if q.state != "" && jobState(row) != q.state {
+		return false
+	}
+	if q.result != "" && row.Result != q.result {
 		return false
 	}
 	if q.workflow == "" {
@@ -244,7 +256,7 @@ func (a *API) readListQuery(r *http.Request) (listQuery, error) {
 			return listQuery{}, errors.New("a parameter is given more than once")
 		}
 		if !knownListParameter(k) {
-			return listQuery{}, errors.New("a parameter this list does not take is given; it takes repository, workflow, tier, since, until, limit and cursor")
+			return listQuery{}, errors.New("a parameter this list does not take is given; it takes repository, workflow, tier, state, result, since, until, limit and cursor")
 		}
 	}
 
@@ -265,6 +277,22 @@ func (a *API) readListQuery(r *http.Request) (listQuery, error) {
 	}
 	if s, ok := given(v, "tier"); ok {
 		q.filter.Tier = s
+	}
+	if s, ok := given(v, "state"); ok {
+		if s != JobWaiting && s != JobRunning && s != JobFinished && s != JobEnded {
+			return listQuery{}, errors.New("state must be waiting, running, finished or ended")
+		}
+		q.state = s
+	}
+	if s, ok := given(v, "result"); ok {
+		if !resultWord(s) {
+			return listQuery{}, errors.New("result must be lowercase letters and underscores, at most 32")
+		}
+		// A RESULT IS A FINISHED JOB'S: asked beside another state, it matches nothing, so it is refused.
+		if q.state != "" && q.state != JobFinished {
+			return listQuery{}, errors.New("result is only a finished job's, so state must be finished or not given")
+		}
+		q.result = s
 	}
 
 	until := a.now().UTC()
@@ -325,6 +353,21 @@ func knownListParameter(k string) bool {
 	}
 
 	return false
+}
+
+// resultWord says s is a word GitHub's results are written in: lowercase
+// letters and underscores, 1 to 32 of them.
+func resultWord(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for _, c := range s {
+		if (c < 'a' || c > 'z') && c != '_' {
+			return false
+		}
+	}
+
+	return true
 }
 
 // validRepository says s is owner/name.
