@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { runPath } from "../src/screens/jobs";
+import { runPath, runsOf } from "../src/screens/jobs";
 import { JobView } from "../src/screens/jobscreen";
 import { attemptWords, legsOf, RunScreen, type RunJobs } from "../src/screens/runscreen";
 import { aJob, aJobRecord } from "./fixtures";
@@ -159,5 +159,13 @@ describe("a run's page", () => {
     expect(screen.getByText("Every job of its run").props.href).toBe(runPath("acme/web", 4242));
     await rerender(<JobView rec={aJobRecord({ started_at: "" })} />);
     expect(screen.queryByText("Every job of its run")).toBeNull();
+  });
+
+  it("groups no job that never started under a run in the list, as its page counts none", () => {
+    const runs = runsOf([aJob({ lease: lease(1), run_id: 7, run_attempt: 1 }), aJob({ lease: lease(2), run_id: 7, run_attempt: 1, started_at: "" })]);
+    expect(runs.map((r) => [r.run, r.jobs.length])).toEqual([
+      [7, 1],
+      [0, 1],
+    ]);
   });
 });

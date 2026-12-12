@@ -78,11 +78,10 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 
 	// WHAT THE GRANT SEES NOW, AFTER THE READ AND BEFORE ITS ERROR: a grant narrowed or revoked
 	// while it ran has ended (and the read with it), and a repository it no longer sees is one whose
-	// run it may not be shown, which is 404 whatever became of the read.
+	// run it may not be shown, which is 404 whatever became of the read; a request that only ran
+	// out of time is could-not-tell.
 	scope := g.Scope()
-	if !stillAuthorised(r.Context(), g, a.now()) || !scope.Sees(repository) {
-		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
-
+	if !a.mayStillAnswerRun(w, r, g, repository) {
 		return
 	}
 	if err != nil {
@@ -95,7 +94,9 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 	// ON WHAT THEY MAY SEE, and a scan that stopped at its own bound could-not-tell, so partial.
 	admitted := make([]alloc.JobSummary, 0, min(len(rows), maxRunJobs+1))
 	for i := range rows {
-		if scope.Sees(rows[i].Repo) && strings.EqualFold(rows[i].Repo, repository) {
+		// A NAME NO REPOSITORY OF GITHUB'S HAS (outside printable ASCII, which the ledger's LOWER
+		// might fold otherwise than Go) is admitted to nobody.
+		if asciiName(rows[i].Repo) && scope.Sees(rows[i].Repo) && strings.EqualFold(rows[i].Repo, repository) {
 			admitted = append(admitted, rows[i])
 		}
 	}
@@ -147,14 +148,31 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 
 		return
 	}
-	if !stillAuthorised(r.Context(), g, a.now()) || !g.Scope().Sees(repository) {
-		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
-
+	if !a.mayStillAnswerRun(w, r, g, repository) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	WriteBody(w, append(body, '\n'))
+}
+
+// mayStillAnswerRun says the request may still be answered with the run, or answers it: 404
+// where the grant ended or no longer sees the repository (authority lost, the run then one that
+// does not exist to them), 503 where the request alone ran out of time.
+func (a *API) mayStillAnswerRun(w http.ResponseWriter, r *http.Request, g *webauth.Grant, repository string) bool {
+	refusal := afterRead(r.Context(), g, a.now())
+	switch {
+	case refusal == refuseGrantEnded || !g.Scope().Sees(repository):
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
+
+		return false
+	case refusal != nil:
+		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the run could not be read in time; try again")
+
+		return false
+	}
+
+	return true
 }
 
 // attemptSpan is an attempt's earliest start and its length, from the ledger's own

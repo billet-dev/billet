@@ -473,7 +473,9 @@ export function runsOf(jobs: Job[]): Run[] {
   const out: Run[] = [];
   const at = new Map<string, Run>();
   for (const job of jobs) {
-    if (job.run_id <= 0) {
+    // A JOB THAT NEVER STARTED IS IN NO RUN, as a run's page counts it: its run is its lease's
+    // assigned one, which a failed launch keeps.
+    if (job.run_id <= 0 || job.started_at === "") {
       out.push({ key: `lease:${job.lease}`, repository: job.repository, run: 0, attempt: 0, jobs: [job] });
       continue;
     }

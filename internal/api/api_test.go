@@ -1078,6 +1078,24 @@ func TestARunIsNotShownToAGrantNarrowedWhileItWasRead(t *testing.T) {
 	if code, body := get(t, newAPI(t, failed), revoked, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
 		t.Errorf("a read its grant's revocation ended answered %d %s; want 404", code, body)
 	}
+	// A REQUEST THAT ONLY RAN OUT OF TIME, its grant holding, is could-not-tell, never a run of none.
+	slow := grantFor(t, "acme/api")
+	timed := &fakeJobs{rows: []alloc.JobSummary{r}}
+	ctx, cancel := context.WithCancel(webauth.WithGrant(t.Context(), slow))
+	timed.onRunRead = cancel
+	rec := httptest.NewRecorder()
+	newAPI(t, timed).ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/runs/9?repository=acme/api", http.NoBody))
+	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), lease(1)) {
+		t.Errorf("a request that ran out of time answered %d %s; want 503 and no job", rec.Code, rec.Body.String())
+	}
+	// A ROW WHOSE NAME IS OUTSIDE ASCII, which the ledger's LOWER might fold to the name asked, is
+	// admitted to nobody.
+	kelvin := r
+	kelvin.Repo = "acme/api\u212a"
+	if code, _ := get(t, newAPI(t, &fakeJobs{rows: []alloc.JobSummary{kelvin}}), grantFor(t, "acme/api\u212a", "acme/apik"), "/api/v1/runs/{run}",
+		"/api/v1/runs/9?repository=acme/apik"); code != http.StatusNotFound {
+		t.Errorf("a row named outside ASCII was admitted: %d", code)
+	}
 	// A NAME GITHUB WOULD NOT GIVE is refused before anything is read.
 	if code, _ := get(t, newAPI(t, &fakeJobs{}), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/%C3%A1pi"); code != http.StatusBadRequest {
 		t.Errorf("a repository named outside ASCII answered %d; want 400", code)
