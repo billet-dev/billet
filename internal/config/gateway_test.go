@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -53,5 +54,52 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 		if _, err := ParseGateway("gateway.yaml", []byte(bad)); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want refused naming %s", why, err, c.says)
 		}
+	}
+}
+
+// THE PACKAGED EXAMPLE IS A FILE THE GATEWAY TAKES, AND ITS UNITS' OWN: it validates, its control
+// socket is the one billet-gateway.socket listens on (the gateway refuses another), and its state
+// directory is the unit's StateDirectory.
+func TestThePackagedGatewayFileIsItsUnits(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := LoadGateway("../../deploy/gateway.yaml")
+	if err != nil {
+		t.Fatalf("the packaged gateway.yaml: %v", err)
+	}
+
+	setting := func(file, key string) string {
+		t.Helper()
+
+		body, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var found []string
+
+		for line := range strings.Lines(string(body)) {
+			if v, ok := strings.CutPrefix(strings.TrimRight(line, "\n"), key+"="); ok {
+				found = append(found, v)
+			}
+		}
+
+		if len(found) != 1 {
+			t.Fatalf("%s names %s= %d times, want once", file, key, len(found))
+		}
+
+		return found[0]
+	}
+
+	if got := setting("../../deploy/billet-gateway.socket", "ListenStream"); got != cfg.ControlSocket {
+		t.Errorf("billet-gateway.socket listens on %q, and the packaged file names %q", got, cfg.ControlSocket)
+	}
+
+	if got := "/var/lib/" + setting("../../deploy/billet-gateway.service", "StateDirectory"); got != cfg.StateDir {
+		t.Errorf("billet-gateway.service's state directory is %q, and the packaged file names %q", got, cfg.StateDir)
+	}
+
+	if got := setting("../../deploy/billet-gateway.service", "ExecStart"); got != "/usr/bin/billet gateway serve --config /etc/billet-gateway/gateway.yaml" {
+		t.Errorf("billet-gateway.service runs %q", got)
 	}
 }

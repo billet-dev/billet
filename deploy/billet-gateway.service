@@ -1,0 +1,92 @@
+# billet's browser gateway: the one way out for managed browser sessions
+# (ADR-057), each connection held to its session's list of hosts.
+#
+# NOT ENABLED OR STARTED BY THE PACKAGE. It runs only once
+# /etc/billet-gateway/gateway.yaml says where sessions reach it, which node
+# account it admits, and which public resolvers it asks:
+#
+#   systemctl enable --now billet-gateway.socket billet-gateway.service
+#
+# The service is started on its own as well as by its socket: it serves its
+# sessions' TLS listener itself, which nothing but its own start opens.
+[Unit]
+Description=billet browser gateway
+Documentation=https://billet.readthedocs.io/en/latest/deploying/browser-gateway.html
+Requires=billet-gateway.socket
+After=billet-gateway.socket network-online.target
+Wants=network-online.target
+
+[Service]
+# READY=1 ONCE BOTH LISTENERS ARE BOUND: its sessions' and the control socket.
+Type=notify
+NotifyAccess=main
+
+# AN ACCOUNT OF ITS OWN, NEVER root AND NEVER billet. A node trusts the control
+# socket by this account, so it is a fixed one the package makes (never
+# DynamicUser, whose uid a node could not name), and the gateway refuses to run
+# as root or as the node's account.
+User=billet-gateway
+Group=billet-gateway
+UMask=0077
+
+ExecStart=/usr/bin/billet gateway serve --config /etc/billet-gateway/gateway.yaml
+
+# ITS KEY, made at its first start and never replaced: every session's grant
+# pins it. A real directory, its own, 0700: the gateway refuses a link.
+StateDirectory=billet-gateway
+StateDirectoryMode=0700
+
+# NOTHING TO DRAIN. A session's connections end with the gateway, and its node
+# registers it again at the gateway's next start.
+TimeoutStartSec=30
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=5s
+
+# NONE OF BILLET'S STATE. The server's ledger and keys, the node's state, the
+# App key and billet.yaml are not this account's to read anyway; these make the
+# paths absent in its namespace too, so a defect in the gateway cannot reach
+# them through a permission someone widened.
+InaccessiblePaths=-/var/lib/billet -/etc/billet -/run/billet -/srv/jailer
+ReadOnlyPaths=/etc/billet-gateway
+
+# NO NAME OF THE HOST'S. Go's resolver reads /etc/hosts before it asks the
+# configured resolvers, so the gateway reads an empty one: a session's name is
+# only ever what its public resolvers answer.
+BindReadOnlyPaths=/dev/null:/etc/hosts
+
+# NONE OF THE HOST'S OWN ADDRESSES BY IP, in or out: loopback, link-local (the
+# instance metadata service, its DNS at 169.254.169.253, and the time service
+# among them) and multicast, and EC2's IPv6 metadata and DNS addresses, which
+# are not link-local. Private ranges are not denied here, since sessions reach
+# the gateway from a VPC's private addresses; the gateway's own rule admits a
+# session only to a public address, and its configured deny the rest.
+IPAddressDeny=localhost link-local multicast fd00:ec2::254 fd00:ec2::253 fd00:ec2::123
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

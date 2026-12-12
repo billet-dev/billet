@@ -1,0 +1,32 @@
+# billet's browser gateway (ADR-057): copy to /etc/billet-gateway/gateway.yaml,
+# owned root:billet-gateway, mode 0640, and make it true for this host before
+# `systemctl enable --now billet-gateway.socket billet-gateway.service`.
+#
+# This is the gateway's own file, never a billet.yaml: it runs as an account of
+# its own that reads nothing of billet's.
+
+# Where sessions reach it: an IP literal of this host and a port, never every
+# address. Its own address is always denied to the sessions it carries.
+listen: 10.0.1.5:3128
+
+# Its key, made at its first start and never replaced; the unit's StateDirectory.
+state_dir: /var/lib/billet-gateway
+
+# Where nodes register their sessions: the socket billet-gateway.socket listens
+# on, byte for byte.
+control_socket: /run/billet-gateway/control.sock
+
+# The one node account it takes registrations from: 0 for a node run as root, as
+# the packaged billet-node.service runs it. Written out, never left to default.
+node_uid: 0
+
+# Public resolvers alone, never the host's stub, a link-local, private or VPC
+# resolver: every name a session asks for is resolved here, fully qualified.
+resolvers:
+  - 1.1.1.1:53
+  - 8.8.8.8:53
+
+# Prefixes no session reaches, beside every address that is not public: this
+# deployment's own public addresses (its control plane's, its nodes', its
+# gateway's), and anything else of its own a session must never reach.
+deny: []

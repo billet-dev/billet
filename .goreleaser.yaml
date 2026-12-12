@@ -98,6 +98,18 @@ nfpms:
       - src: deploy/billet-node.service
         dst: /usr/lib/systemd/system/billet-node.service
 
+      # THE BROWSER GATEWAY (ADR-057), NOT ENABLED EITHER: it runs as an account of
+      # its own, billet-gateway, which postinstall makes, from a file of its own,
+      # /etc/billet-gateway/gateway.yaml, which nothing seeds, since it names this
+      # host's own address. The example is kept beside billet.yaml's template, and
+      # for the same reason not under /usr/share/doc.
+      - src: deploy/billet-gateway.service
+        dst: /usr/lib/systemd/system/billet-gateway.service
+      - src: deploy/billet-gateway.socket
+        dst: /usr/lib/systemd/system/billet-gateway.socket
+      - src: deploy/gateway.yaml
+        dst: /usr/share/billet/gateway.yaml
+
       # NEITHER IS ENABLED BY THE PACKAGE, for the reason the server unit is not:
       # installing billet must not start copying a deployment's credentials
       # anywhere. `systemctl enable --now billet-backup.timer` is the operator's
