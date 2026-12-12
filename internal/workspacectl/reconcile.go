@@ -1021,9 +1021,19 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return err
 	}
 
+	// A RESUME NO HOST WAS HANDED WAITS (#1447), as one the gate holds before its claim does: a
+	// configuration narrowed between its claim and its dispatch would otherwise end it, sending the
+	// workspace to recovery with a generation no host was asked to load, which the configuration
+	// widened again resumes.
+	if refused != nil && ws.State == workspace.StateResuming && cmp.Phase == workspace.PhasePlaced {
+		return c.resumeNarrowed(ctx, ws, cmp, refused)
+	}
+
 	if refused != nil {
 		return c.refuseStart(ctx, ws, cmp, fmt.Errorf("workspace %s cannot be started: %w", ws.ID, refused))
 	}
+
+	delete(c.narrowedSaid, cmp.ID)
 
 	// A FULL WORKSPACE'S LIST IS EVERY PUBLIC DESTINATION, AND THE HOST'S NETWORKS AND THE
 	// OPERATOR'S DENY LIST ARE REFUSED TO EVERY WORKSPACE (#1320), which only a process at
@@ -1579,6 +1589,32 @@ func (c *Controller) forgetHold(ctx context.Context, ws workspace.Workspace, cmp
 // passes and the start is sent again, its owner removes the workspace without discard (taken only
 // once its guest reports its checkout saved, as a running one's is) or with it, or an operator
 // removes it.
+// resumeNarrowed holds a claimed resume no host was handed while the configuration refuses its start
+// (#1447), said on its workspace once a compute, in billet's words with the configuration's reason, and
+// in the log; its generation stays claimed and unspent, and the resume is sent once the configuration
+// covers it again.
+func (c *Controller) resumeNarrowed(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute,
+	refused error,
+) error {
+	if c.narrowedSaid[cmp.ID] {
+		return nil
+	}
+
+	words := "its start would be refused by server.workspaces now (" + refused.Error() + "); it resumes, its " +
+		"generation kept, once the configuration covers it again"
+
+	if err := c.alloc.NoteStartWaiting(ctx, ws.ID, cmp.ID, words, c.now()); err != nil {
+		return fmt.Errorf("record workspace %s's resume waiting on its configuration: %w", ws.ID, err)
+	}
+
+	c.narrowedSaid[cmp.ID] = true
+
+	c.log.Warn("a claimed resume waits: the configuration refuses its start now, and its generation is kept",
+		"workspace", ws.ID, "compute", cmp.ID, "error", refused)
+
+	return nil
+}
+
 func (c *Controller) refuseStart(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute, why error) error {
 	if cmp.Phase == workspace.PhaseLaunching {
 		if _, ok := c.wire.WorkspaceTargetOf(cmp.Node); !ok {
