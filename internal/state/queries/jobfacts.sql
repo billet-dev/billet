@@ -45,15 +45,15 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 
--- name: ListScopedJobFacts :many
--- ListJobFacts for one part of a person's scope, bounded by the same rows: the jobs of one
--- owner's every repository (@whole 0, @prefix 'owner/') or of one repository (@whole 1,
--- @prefix 'owner/name'), compared without case, as a grant compares a name (#519).
+-- name: ListJobFactsOfOwner :many
+-- ListJobFacts for one owner's every repository, bounded by the same rows: what a person's
+-- statistics are read again from, owner by owner and repository by repository, when the shared
+-- read of a window was cut (#519), so neither their figures nor whether they are partial say
+-- anything of another's jobs: another's job is a job that does not exist (ADR-035).
 --
--- READ ONLY WHEN THE SHARED READ WAS CUT, so a person's figures, and whether they are partial,
--- come from their own jobs and never from how many other people's jobs the window held:
--- another's job is a job that does not exist (ADR-035). substr and length, not LIKE, so a name
--- holding a pattern's characters matches only itself, on either engine.
+-- THE NAME AS A GRANT READS IT (webauth.Scope.Sees): @owner_prefix is 'owner/_%' and @nested
+-- 'owner/%/%', the owner a GitHub login checked in Go to hold no pattern character, so a name
+-- with nothing after its owner, or with a path past its repository, is never counted in it.
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
        h.workflow_ref, h.job_name,
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
@@ -80,8 +80,41 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
  WHERE h.started_at IS NOT NULL
    AND h.started_at >= CAST(@since AS TEXT)
    AND h.started_at < CAST(@until AS TEXT)
-   AND substr(LOWER(COALESCE(h.repo, '')), 1, CAST(@prefix_len AS BIGINT)) = CAST(@prefix AS TEXT)
-   AND (CAST(@whole AS BIGINT) = 0 OR length(COALESCE(h.repo, '')) = CAST(@prefix_len AS BIGINT))
+   AND LOWER(COALESCE(h.repo, '')) LIKE CAST(@owner_prefix AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) NOT LIKE CAST(@nested AS TEXT)
+ ORDER BY h.started_at DESC, h.lease_id DESC
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListJobFactsOfRepository :many
+-- ListJobFacts for one repository, compared without case, bounded by the same rows, for the
+-- same reason as ListJobFactsOfOwner.
+SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       h.workflow_ref, h.job_name,
+       CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
+            AS BIGINT) AS run_id,
+       h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
+       CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
+       COALESCE(u.unmeasured, '') AS unmeasured,
+       CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
+       CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
+       CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
+       CAST(COALESCE(u.guest_cpu_us, 0) AS BIGINT) AS guest_cpu_us,
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.oom_kills, 0) AS BIGINT) AS oom_kills,
+       CAST(COALESCE(u.cpu_some_us, 0) AS BIGINT) AS cpu_some_us,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache
+  FROM job_history h
+  LEFT JOIN job_usage u ON u.lease_id = h.lease_id
+ WHERE h.started_at IS NOT NULL
+   AND h.started_at >= CAST(@since AS TEXT)
+   AND h.started_at < CAST(@until AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) = CAST(@repo AS TEXT)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 

@@ -3,59 +3,90 @@ package alloc
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
+// The names a scoped read asks for: a GitHub owner, which holds no pattern character, and a
+// repository as GitHub names one, each lower-cased. A name outside them can name no job a grant
+// sees (webauth.Scope.Sees), and is not asked for.
+var (
+	scopeOwner      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	scopeRepository = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9._-]+$`)
+)
+
 // scopeEntry is one part of a person's scope as the scoped reads ask for it: an owner's every
-// repository, by the prefix "owner/", or one repository whole, each lower-cased.
+// repository, or one repository whole.
 type scopeEntry struct {
-	prefix string
-	whole  bool
+	owner string
+	repo  string
 }
 
-// scopeEntries is owners and repositories as the scoped reads ask for them, a repository whose
-// owner is listed whole left out, since its owner's read holds it.
+// scopeEntries is owners and repositories as the scoped reads ask for them, lower-cased, each
+// once, a repository whose owner is listed whole left out, since its owner's read holds it.
 func scopeEntries(owners, repos []string) []scopeEntry {
 	whole := map[string]bool{}
 	var out []scopeEntry
 	for _, o := range owners {
 		o = strings.ToLower(o)
-		if o == "" || whole[o] {
+		if !scopeOwner.MatchString(o) || whole[o] {
 			continue
 		}
 		whole[o] = true
-		out = append(out, scopeEntry{prefix: o + "/"})
+		out = append(out, scopeEntry{owner: o})
 	}
 	seen := map[string]bool{}
 	for _, r := range repos {
 		r = strings.ToLower(r)
-		owner, _, ok := strings.Cut(r, "/")
-		if !ok || whole[owner] || seen[r] {
+		owner, _, _ := strings.Cut(r, "/")
+		if !scopeRepository.MatchString(r) || whole[owner] || seen[r] {
 			continue
 		}
 		seen[r] = true
-		out = append(out, scopeEntry{prefix: r, whole: true})
+		out = append(out, scopeEntry{repo: r})
 	}
 
 	return out
 }
 
-func (e scopeEntry) wholeFlag() int64 {
-	if e.whole {
-		return 1
-	}
-
-	return 0
+// ownerPatterns are what an owner's queries match its every repository by, and exclude a name
+// with a path past its repository by, in that order.
+func ownerPatterns(owner string) (string, string) {
+	return owner + "/_%", owner + "/%/%"
 }
 
-// ScopedJobFacts is JobFacts for the jobs of owners' repositories and of repos alone, each read
-// to the same bound: what a person's statistics are counted from when the shared read of the
+// newest keeps the newest limit of kept and more, by its order, each lease once, and says
+// whether there were more than limit. It sorts and cuts as it goes, so a scope of many entries
+// holds at most limit and one entry's read at a time.
+func newest[T any](kept, more []T, limit int, lease func(*T) string, after func(a, b *T) bool) ([]T, bool) {
+	seen := make(map[string]bool, len(kept))
+	for i := range kept {
+		seen[lease(&kept[i])] = true
+	}
+	for i := range more {
+		if l := lease(&more[i]); !seen[l] {
+			seen[l] = true
+			kept = append(kept, more[i])
+		}
+	}
+	sort.Slice(kept, func(i, j int) bool { return after(&kept[i], &kept[j]) })
+	if len(kept) > limit {
+		cut := make([]T, limit)
+		copy(cut, kept)
+
+		return cut, true
+	}
+
+	return kept, false
+}
+
+// ScopedJobFacts is JobFacts for the jobs of owners' repositories and of repos alone, read to
+// one bound across them: what a person's statistics are counted from when the shared read of the
 // window was cut, so neither their figures nor whether they are partial say anything of
 // another's jobs. The bool is true when the person's own jobs in the window are more than the
 // bound, in which case their oldest are the ones left out.
@@ -66,31 +97,54 @@ func (a *Allocator) ScopedJobFacts(ctx context.Context, from, until time.Time, o
 
 func (a *Allocator) scopedJobFacts(ctx context.Context, from, until time.Time, owners, repos []string, limit int,
 ) ([]JobFact, bool, error) {
-	var out []JobFact
+	var (
+		kept    []JobFact
+		partial bool
+	)
 
-	partial := false
+	byLease := func(f *JobFact) string { return f.LeaseID }
+	newer := func(x, y *JobFact) bool {
+		if !x.StartedAt.Equal(y.StartedAt) {
+			return x.StartedAt.After(y.StartedAt)
+		}
+
+		return x.LeaseID > y.LeaseID
+	}
 
 	err := a.db.View(ctx, func(q querier) error {
-		byLease := map[string]bool{}
+		reads := state.ReadQueries(q)
 		for _, e := range scopeEntries(owners, repos) {
-			rows, err := state.ReadQueries(q).ListScopedJobFacts(ctx, ledgerdb.ListScopedJobFactsParams{
-				Since: ts(from), Until: ts(until), Prefix: e.prefix,
-				PrefixLen: int64(utf8.RuneCountInString(e.prefix)), Whole: e.wholeFlag(), MaxRows: int64(limit) + 1,
-			})
-			if err != nil {
-				return fmt.Errorf("alloc: list the jobs of a window in a scope: %w", err)
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			if len(rows) > limit {
-				rows, partial = rows[:limit], true
-			}
-			for i := range rows {
-				row := ledgerdb.ListJobFactsRow(rows[i])
-				if byLease[row.LeaseID] {
-					continue
+			var rows []ledgerdb.ListJobFactsRow
+			if e.owner != "" {
+				prefix, nested := ownerPatterns(e.owner)
+				got, err := reads.ListJobFactsOfOwner(ctx, ledgerdb.ListJobFactsOfOwnerParams{Since: ts(from),
+					Until: ts(until), OwnerPrefix: prefix, Nested: nested, MaxRows: int64(limit) + 1})
+				if err != nil {
+					return fmt.Errorf("alloc: list an owner's jobs of a window: %w", err)
 				}
-				byLease[row.LeaseID] = true
-				out = append(out, jobFactOf(&row))
+				for i := range got {
+					rows = append(rows, ledgerdb.ListJobFactsRow(got[i]))
+				}
+			} else {
+				got, err := reads.ListJobFactsOfRepository(ctx, ledgerdb.ListJobFactsOfRepositoryParams{Since: ts(from),
+					Until: ts(until), Repo: e.repo, MaxRows: int64(limit) + 1})
+				if err != nil {
+					return fmt.Errorf("alloc: list a repository's jobs of a window: %w", err)
+				}
+				for i := range got {
+					rows = append(rows, ledgerdb.ListJobFactsRow(got[i]))
+				}
 			}
+			more := make([]JobFact, 0, len(rows))
+			for i := range rows {
+				more = append(more, jobFactOf(&rows[i]))
+			}
+			var cut bool
+			kept, cut = newest(kept, more, limit, byLease, newer)
+			partial = partial || cut
 		}
 
 		return nil
@@ -99,54 +153,107 @@ func (a *Allocator) scopedJobFacts(ctx context.Context, from, until time.Time, o
 		return nil, false, err
 	}
 
-	// NEWEST FIRST AND TO THE BOUND, as the shared read is.
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].StartedAt.Equal(out[j].StartedAt) {
-			return out[i].StartedAt.After(out[j].StartedAt)
-		}
+	return kept, partial, nil
+}
 
-		return out[i].LeaseID > out[j].LeaseID
-	})
-	if len(out) > limit {
-		out, partial = out[:limit], true
-	}
-
-	return out, partial, nil
+// countedJob is one job as the scoped counts read it, before it is grouped.
+type countedJob struct {
+	lease, queuedAt string
+	count           JobStateCount
 }
 
 // ScopedJobStateCounts is CountJobStates for the jobs of owners' repositories and of repos
-// alone, each counted to the same bound, read when the shared count was cut, so a person's
-// counts and whether they are partial are their own jobs'.
+// alone, read to one bound across them and grouped after it, read when the shared count was cut,
+// so a person's counts and whether they are partial are their own jobs'.
 func (a *Allocator) ScopedJobStateCounts(ctx context.Context, from, until time.Time, owners, repos []string,
 ) ([]JobStateCount, bool, error) {
-	var out []JobStateCount
+	return a.scopedJobStateCounts(ctx, from, until, owners, repos, jobWaitsLimit)
+}
 
-	partial := false
+func (a *Allocator) scopedJobStateCounts(ctx context.Context, from, until time.Time, owners, repos []string,
+	limit int,
+) ([]JobStateCount, bool, error) {
+	var (
+		kept    []countedJob
+		partial bool
+	)
+
+	byLease := func(c *countedJob) string { return c.lease }
+	newer := func(x, y *countedJob) bool {
+		if x.queuedAt != y.queuedAt {
+			return x.queuedAt > y.queuedAt
+		}
+
+		return x.lease > y.lease
+	}
+	of := func(lease, queuedAt, repo, tier, result string, concluded, started int64) countedJob {
+		return countedJob{lease: lease, queuedAt: queuedAt, count: JobStateCount{Repo: repo, Tier: tier,
+			Result: result, Concluded: concluded != 0, Started: started != 0, Jobs: 1}}
+	}
 
 	err := a.db.View(ctx, func(q querier) error {
+		reads := state.ReadQueries(q)
 		for _, e := range scopeEntries(owners, repos) {
-			rows, err := state.ReadQueries(q).CountScopedJobStates(ctx, ledgerdb.CountScopedJobStatesParams{
-				Since: ts(from), Until: ts(until), Prefix: e.prefix,
-				PrefixLen: int64(utf8.RuneCountInString(e.prefix)), Whole: e.wholeFlag(),
-				MaxRows: int64(jobWaitsLimit) + 1,
-			})
-			if err != nil {
-				return fmt.Errorf("alloc: count the jobs of a window in a scope: %w", err)
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			var read int64
-			for i := range rows {
-				r := &rows[i]
-				read += r.Jobs
-				out = append(out, JobStateCount{Repo: r.Repo, Tier: r.Tier, Result: r.Result,
-					Concluded: r.Concluded != 0, Started: r.Started != 0, Jobs: r.Jobs})
+			var more []countedJob
+			if e.owner != "" {
+				prefix, nested := ownerPatterns(e.owner)
+				got, err := reads.ListCountedJobsOfOwner(ctx, ledgerdb.ListCountedJobsOfOwnerParams{Since: ts(from),
+					Until: ts(until), OwnerPrefix: prefix, Nested: nested, MaxRows: int64(limit) + 1})
+				if err != nil {
+					return fmt.Errorf("alloc: list an owner's counted jobs of a window: %w", err)
+				}
+				for i := range got {
+					r := &got[i]
+					more = append(more, of(r.LeaseID, r.QueuedAt, r.Repo, r.Tier, r.Result, r.Concluded, r.Started))
+				}
+			} else {
+				got, err := reads.ListCountedJobsOfRepository(ctx, ledgerdb.ListCountedJobsOfRepositoryParams{
+					Since: ts(from), Until: ts(until), Repo: e.repo, MaxRows: int64(limit) + 1})
+				if err != nil {
+					return fmt.Errorf("alloc: list a repository's counted jobs of a window: %w", err)
+				}
+				for i := range got {
+					r := &got[i]
+					more = append(more, of(r.LeaseID, r.QueuedAt, r.Repo, r.Tier, r.Result, r.Concluded, r.Started))
+				}
 			}
-			if read > int64(jobWaitsLimit) {
-				partial = true
-			}
+			var cut bool
+			kept, cut = newest(kept, more, limit, byLease, newer)
+			partial = partial || cut
 		}
 
 		return nil
 	})
+	if err != nil {
+		return nil, false, err
+	}
 
-	return out, partial, err
+	// GROUPED AFTER THE BOUND, as CountJobStates groups its rows.
+	type key struct {
+		repo, tier, result string
+		concluded, started bool
+	}
+	groups := map[key]*JobStateCount{}
+	var order []key
+	for i := range kept {
+		c := kept[i].count
+		k := key{c.Repo, c.Tier, c.Result, c.Concluded, c.Started}
+		if g := groups[k]; g != nil {
+			g.Jobs++
+
+			continue
+		}
+		cc := c
+		groups[k] = &cc
+		order = append(order, k)
+	}
+	out := make([]JobStateCount, 0, len(order))
+	for _, k := range order {
+		out = append(out, *groups[k])
+	}
+
+	return out, partial, nil
 }

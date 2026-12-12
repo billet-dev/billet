@@ -21,8 +21,11 @@ func TestACutWindowIsReadAgainAsTheCallersOwn(t *testing.T) {
 		withCaches(startedAt(2, "globex/secret", at, time.Second, time.Minute, "succeeded"), alloc.ImageCacheWarm, "", ""),
 	}
 
-	// CUT, AND THE CALLER'S OWN JOBS WHOLE: not partial, and only their own counted.
-	cut := &fakeJobs{partial: true, facts: facts}
+	// CUT, AND THE CALLER'S OWN JOBS WHOLE: not partial, only their own counted, and an older one
+	// of theirs the cut dropped counted too.
+	older := withCaches(startedAt(3, "acme/api", at.Add(-time.Hour), time.Second, time.Minute, "succeeded"),
+		alloc.ImageCacheCold, "", "")
+	cut := &fakeJobs{partial: true, facts: facts, scopedExtra: []alloc.JobFact{older}}
 	a, _ := statsAPI(t, cut)
 	for _, path := range []string{"/api/v1/jobs/stats", "/api/v1/jobs/trends", "/api/v1/jobs/energy", cachesPath} {
 		code, body := get(t, a, grantFor(t, "acme/api"), path, path+"?window=24h")
@@ -35,8 +38,9 @@ func TestACutWindowIsReadAgainAsTheCallersOwn(t *testing.T) {
 	}
 	code, body := get(t, a, grantFor(t, "acme/api"), cachesPath, cachesPath+"?window=24h")
 	c := cachesOf(t, code, body)
-	if c.Jobs != 1 || len(c.Repositories) != 1 || c.Repositories[0].Repository != "acme/api" {
-		t.Errorf("caches = %+v; want acme/api's one job", c)
+	if c.Jobs != 2 || len(c.Repositories) != 1 || c.Repositories[0].Repository != "acme/api" ||
+		c.Caches[0].Warm != 1 || c.Caches[0].Cold != 1 {
+		t.Errorf("caches = %+v; want acme/api's two jobs, the one the cut dropped among them", c)
 	}
 
 	// CUT, AND THE CALLER'S OWN JOBS PAST THE BOUND: partial.

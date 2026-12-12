@@ -48,7 +48,8 @@ func TestAScopedReadIsTheJobsOfItsScopeAlone(t *testing.T) {
 
 	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 << 30}, nil)
 	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
-	scopedHistory(t, a, base, "acme/api", "Acme/Web", "acmesecret/x", "globex/one", "globex/one-two", "initech/z")
+	scopedHistory(t, a, base, "acme/api", "Acme/Web", "acmesecret/x", "globex/one", "globex/one-two", "initech/z",
+		"acme/", "acme/a/b")
 
 	facts, partial, err := a.ScopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
 		[]string{"ACME"}, []string{"globex/one", "acme/api"})
@@ -96,5 +97,37 @@ func TestAScopedReadIsPartialOnlyPastItsOwnBound(t *testing.T) {
 		[]string{"acme", "globex"}, nil, 4)
 	if err != nil || !partial || len(facts) != 4 {
 		t.Errorf("six jobs in scope at a bound of four: %d, partial %t, %v; want four, partial", len(facts), partial, err)
+	}
+}
+
+// ONE BOUND ACROSS A SCOPE, however its entries split it: the newest jobs of every entry kept,
+// each lease named, and the counts grouped after the bound.
+func TestAScopedReadHoldsOneBoundAcrossItsEntries(t *testing.T) {
+	t.Parallel()
+
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 << 30}, nil)
+	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	scopedHistory(t, a, base, "acme/api", "globex/one", "acme/api", "globex/one")
+
+	facts, partial, err := a.scopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
+		nil, []string{"acme/api", "globex/one"}, 3)
+	var leases []string
+	for i := range facts {
+		leases = append(leases, facts[i].LeaseID)
+	}
+	want := []string{"lease-globex/one-1203", "lease-acme/api-1202", "lease-globex/one-1201"}
+	if err != nil || !partial || !slices.Equal(leases, want) {
+		t.Errorf("two repositories' four jobs at a bound of three: %v, partial %t, %v; want %v, partial",
+			leases, partial, err, want)
+	}
+
+	counts, partial, err := a.scopedJobStateCounts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
+		nil, []string{"acme/api", "globex/one"}, 3)
+	var total int64
+	for _, c := range counts {
+		total += c.Jobs
+	}
+	if err != nil || !partial || total != 3 || len(counts) != 2 {
+		t.Errorf("counts %+v, partial %t, %v; want three jobs in two groups, partial", counts, partial, err)
 	}
 }

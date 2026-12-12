@@ -100,7 +100,7 @@ func (a *API) jobCounts(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
 	// figures nor whether they are partial say anything of another's jobs.
-	if read, err = ownRead(r.Context(), g, read, a.jobs.ScopedCounts); err != nil {
+	if read, err = ownRead(r.Context(), g, read, a.counts.computing, a.jobs.ScopedCounts); err != nil {
 		if r.Context().Err() == nil {
 			a.writeRefusal(w, refuseCountsUnreadable)
 		}

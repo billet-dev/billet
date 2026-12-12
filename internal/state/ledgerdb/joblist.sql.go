@@ -85,67 +85,131 @@ func (q *Queries) CountJobStates(ctx context.Context, arg CountJobStatesParams) 
 	return items, nil
 }
 
-const countScopedJobStates = `-- name: CountScopedJobStates :many
-SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT) AS jobs
-  FROM (SELECT COALESCE(h.repo, '') AS repo, h.tier, h.result,
-               CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
-               CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
-          FROM job_history h
-         WHERE h.queued_at >= CAST($1 AS TEXT)
-           AND h.queued_at < CAST($2 AS TEXT)
-           AND substr(LOWER(COALESCE(h.repo, '')), 1, CAST($3 AS BIGINT)) = CAST($4 AS TEXT)
-           AND (CAST($5 AS BIGINT) = 0 OR length(COALESCE(h.repo, '')) = CAST($3 AS BIGINT))
-         ORDER BY h.queued_at DESC, h.lease_id DESC
-         LIMIT CAST($6 AS BIGINT)) w
- GROUP BY w.repo, w.tier, w.result, w.concluded, w.started
- ORDER BY w.repo, w.tier, w.result, w.concluded, w.started
+const listCountedJobsOfOwner = `-- name: ListCountedJobsOfOwner :many
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+  FROM job_history h
+ WHERE h.queued_at >= CAST($1 AS TEXT)
+   AND h.queued_at < CAST($2 AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) LIKE CAST($3 AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) NOT LIKE CAST($4 AS TEXT)
+ ORDER BY h.queued_at DESC, h.lease_id DESC
+ LIMIT CAST($5 AS BIGINT)
 `
 
-type CountScopedJobStatesParams struct {
-	Since     string
-	Until     string
-	PrefixLen int64
-	Prefix    string
-	Whole     int64
-	MaxRows   int64
+type ListCountedJobsOfOwnerParams struct {
+	Since       string
+	Until       string
+	OwnerPrefix string
+	Nested      string
+	MaxRows     int64
 }
 
-type CountScopedJobStatesRow struct {
+type ListCountedJobsOfOwnerRow struct {
+	LeaseID   string
+	QueuedAt  string
 	Repo      string
 	Tier      string
 	Result    string
 	Concluded int64
 	Started   int64
-	Jobs      int64
 }
 
-// CountJobStates for one part of a person's scope, bounded by the same rows, as
-// ListScopedJobFacts is for the statistics: one owner's every repository (@whole 0, @prefix
-// 'owner/') or one repository (@whole 1), compared without case. Read only when the shared
-// count was cut, so a person's counts, and whether they are partial, are their own jobs'.
-func (q *Queries) CountScopedJobStates(ctx context.Context, arg CountScopedJobStatesParams) ([]CountScopedJobStatesRow, error) {
-	rows, err := q.db.QueryContext(ctx, countScopedJobStates,
+// The jobs CountJobStates counts, for one owner's every repository, each by what its state is
+// worded from, newest assignment first and bounded by the same rows: read when the shared count
+// of a window was cut, merged with the rest of a person's scope under one bound and grouped in
+// Go (#519), so a person's counts and whether they are partial are their own jobs'. The owner as
+// ListJobFactsOfOwner matches it.
+func (q *Queries) ListCountedJobsOfOwner(ctx context.Context, arg ListCountedJobsOfOwnerParams) ([]ListCountedJobsOfOwnerRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCountedJobsOfOwner,
 		arg.Since,
 		arg.Until,
-		arg.PrefixLen,
-		arg.Prefix,
-		arg.Whole,
+		arg.OwnerPrefix,
+		arg.Nested,
 		arg.MaxRows,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []CountScopedJobStatesRow
+	var items []ListCountedJobsOfOwnerRow
 	for rows.Next() {
-		var i CountScopedJobStatesRow
+		var i ListCountedJobsOfOwnerRow
 		if err := rows.Scan(
+			&i.LeaseID,
+			&i.QueuedAt,
 			&i.Repo,
 			&i.Tier,
 			&i.Result,
 			&i.Concluded,
 			&i.Started,
-			&i.Jobs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCountedJobsOfRepository = `-- name: ListCountedJobsOfRepository :many
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+  FROM job_history h
+ WHERE h.queued_at >= CAST($1 AS TEXT)
+   AND h.queued_at < CAST($2 AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) = CAST($3 AS TEXT)
+ ORDER BY h.queued_at DESC, h.lease_id DESC
+ LIMIT CAST($4 AS BIGINT)
+`
+
+type ListCountedJobsOfRepositoryParams struct {
+	Since   string
+	Until   string
+	Repo    string
+	MaxRows int64
+}
+
+type ListCountedJobsOfRepositoryRow struct {
+	LeaseID   string
+	QueuedAt  string
+	Repo      string
+	Tier      string
+	Result    string
+	Concluded int64
+	Started   int64
+}
+
+// ListCountedJobsOfOwner for one repository, compared without case.
+func (q *Queries) ListCountedJobsOfRepository(ctx context.Context, arg ListCountedJobsOfRepositoryParams) ([]ListCountedJobsOfRepositoryRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCountedJobsOfRepository,
+		arg.Since,
+		arg.Until,
+		arg.Repo,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCountedJobsOfRepositoryRow
+	for rows.Next() {
+		var i ListCountedJobsOfRepositoryRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.QueuedAt,
+			&i.Repo,
+			&i.Tier,
+			&i.Result,
+			&i.Concluded,
+			&i.Started,
 		); err != nil {
 			return nil, err
 		}

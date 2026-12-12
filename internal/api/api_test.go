@@ -77,6 +77,9 @@ type fakeJobs struct {
 	scopedCountsPartial bool
 	scopedErr           error
 	scopesAsked         [][]string
+	// scopedExtra are jobs the scoped read finds that the shared read left out: the caller's
+	// older jobs a cut dropped.
+	scopedExtra []alloc.JobFact
 }
 
 func (f *fakeJobs) Series(_ context.Context, lease string, admit func(string) bool) (jobrecord.Series, error) {
@@ -177,7 +180,7 @@ func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, owners,
 	if f.scopedErr != nil {
 		return nil, false, f.scopedErr
 	}
-	facts := f.facts
+	facts := append(slices.Clone(f.facts), f.scopedExtra...)
 	if w, ok := f.windowsBy[until.UTC()]; ok {
 		facts = w.facts
 	}

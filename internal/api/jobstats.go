@@ -302,7 +302,7 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 
 	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
 	// figures nor whether they are partial say anything of another's jobs.
-	if read, err = ownRead(r.Context(), g, read, a.jobs.ScopedFacts); err != nil {
+	if read, err = ownRead(r.Context(), g, read, a.stats.computing, a.jobs.ScopedFacts); err != nil {
 		if r.Context().Err() == nil {
 			a.writeRefusal(w, refuseStatsUnreadable)
 		}
@@ -329,17 +329,23 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 	}
 	// THE WINDOW BEFORE THE SAME: one cut by every repository's jobs is read again as the
 	// caller's own, into this request's copy alone.
+	// WITHIN ITS OWN GRACE, so a window before that must be read again never holds back a current
+	// answer already in hand: not in time is said as it is for the shared read.
 	if got != nil && got.err == nil && got.read.partial {
-		scope := g.Scope()
-		facts, partial, err := a.jobs.ScopedFacts(r.Context(), got.read.since, got.read.until, scope.Owners(),
-			scope.Repositories())
+		ctx, cancel := context.WithTimeout(r.Context(), beforeGrace)
+		facts := windowRead[[]alloc.JobFact]{value: got.read.value.facts, partial: true, since: got.read.since,
+			until: got.read.until, readAt: got.read.readAt}
+		own, err := ownRead(ctx, g, facts, a.stats.computing, a.jobs.ScopedFacts)
+		cancel()
 		switch {
 		case r.Context().Err() != nil:
 			return
+		case errors.Is(err, context.DeadlineExceeded):
+			got = nil
 		case err != nil:
 			got.err = err
 		default:
-			got.read.value.facts, got.read.partial = facts, partial
+			got.read.value.facts, got.read.partial = own.value, own.partial
 		}
 	}
 

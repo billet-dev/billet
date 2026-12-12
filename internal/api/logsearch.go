@@ -247,7 +247,7 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
 	// figures nor whether they are partial say anything of another's jobs.
-	if read, err = ownRead(r.Context(), g, read, a.jobs.ScopedFacts); err != nil {
+	if read, err = ownRead(r.Context(), g, read, a.stats.computing, a.jobs.ScopedFacts); err != nil {
 		if r.Context().Err() == nil {
 			a.writeRefusal(w, refuseLogSearchUnreadable)
 		}
@@ -257,6 +257,14 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	jobs, ok := a.searchedJobs(r.Context(), g, q, read)
 	if !ok {
+		return
+	}
+	// NO JOB THE CALLER MAY SEE, NOTHING ASKED OF THE INDEX: an answer whole and empty, so whether
+	// it is partial is never the index's word about other jobs' days.
+	if len(jobs) == 0 {
+		WriteJSON(w, http.StatusOK, LogSearch{Notice: LogNotice, Window: q.window, Since: read.since.Format(time.RFC3339),
+			Until: read.until.Format(time.RFC3339), Partial: read.partial, Lines: []LogSearchLine{}})
+
 		return
 	}
 
