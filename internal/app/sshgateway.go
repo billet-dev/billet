@@ -519,6 +519,11 @@ func readAttempt(ctx context.Context, records attachRecords, job alloc.JobRecord
 		return attemptAnswer{}, err
 	}
 
+	// THE RESERVE ASKED AGAIN BEFORE THE SECOND READ: the job's record may have spent the installation
+	// down to it.
+	if server.InReserve(records, time.Now()) {
+		return attemptAnswer{}, errReserve
+	}
 	record, err := records.RunAttempt(ctx, owner, repository, runID, attempt)
 	if err != nil {
 		return attemptAnswer{}, fmt.Errorf("read the run attempt: %w", err)

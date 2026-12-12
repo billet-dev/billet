@@ -77,7 +77,7 @@ func TestASearchIsOfTheCallersJobsAlone(t *testing.T) {
 	if !specs[0].Since.Equal(now.Add(-24*time.Hour)) || specs[0].MaxHits != 50 || specs[0].MaxMatches != api.LogSearchMaxMatches {
 		t.Errorf("the search was %+v; want the last day, 50 lines and the bound on matches", specs[0])
 	}
-	if s.Matches != 2 || s.Partial || s.AtLeast || len(s.Lines) != 2 {
+	if s.Matches != 2 || s.Partial || s.AtLeast || s.MatchesInexact || len(s.Lines) != 2 {
 		t.Fatalf("answered %+v; want acme/api's two lines, whole", s)
 	}
 	l := s.Lines[0]
@@ -216,6 +216,11 @@ func TestASearchAnswersOnlyTheJobsItAskedFor(t *testing.T) {
 	s := mustSearch(t, searchAPI(t, jobs, logs), searchPath+"?q=error")
 	if len(s.Lines) != 1 || s.Lines[0].Lease != lease(1) || s.Lines[0].Text != "mine" {
 		t.Errorf("answered %+v; want lease 1's line alone", s.Lines)
+	}
+	// A COUNT THAT MAY INCLUDE A DROPPED JOB'S MATCHES SAYS SO (#519): lease 3's job, moved out of the
+	// caller's sight once its text was read, was counted and its line left out.
+	if !s.MatchesInexact {
+		t.Error("a count including a job dropped at its text's read was answered as an exact one")
 	}
 }
 

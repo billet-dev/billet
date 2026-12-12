@@ -31,6 +31,7 @@ function aSearch(over: Partial<LogSearch> = {}): LogSearch {
     until: "2026-12-08T12:00:00Z",
     matches: 2,
     at_least: false,
+    matches_inexact: false,
     partial: false,
     lines: [aLine(), aLine({ lease: lease(2), job: "build", line: 7, text: "", unread: "node_away", level: "warning" })],
     ...over,
@@ -125,9 +126,12 @@ describe("the search of jobs' logs", () => {
   });
 
   it("words its count and every reason a line was not read", () => {
-    expect(matchWords({ matches: 1, at_least: false })).toBe("1 line");
-    expect(matchWords({ matches: 0, at_least: false })).toBe("0 lines");
-    expect(matchWords({ matches: 10000, at_least: true })).toBe("10,000+ lines");
+    expect(matchWords({ matches: 1, at_least: false, matches_inexact: false })).toBe("1 line");
+    expect(matchWords({ matches: 0, at_least: false, matches_inexact: false })).toBe("0 lines");
+    expect(matchWords({ matches: 10000, at_least: true, matches_inexact: false })).toBe("10,000+ lines");
+    expect(matchWords({ matches: 3, at_least: false, matches_inexact: true })).toBe(
+      "3 lines, counting some you cannot see",
+    );
     expect(unreadWords("not_held")).toBe("text not read: its node no longer keeps this job's log");
     expect(unreadWords("not_in_time")).toBe("text not read in time");
     expect(unreadWords("unreadable")).toBe("text could not be read");

@@ -106,10 +106,13 @@ type LogSearch struct {
 	// it, the deployment's), or the search matched as many of their rows as one search
 	// reads, or ran out of its time, or the index holds no day as early as the window's
 	// start.
-	Matches int             `json:"matches"`
-	AtLeast bool            `json:"at_least"`
-	Partial bool            `json:"partial"`
-	Lines   []LogSearchLine `json:"lines"`
+	Matches int  `json:"matches"`
+	AtLeast bool `json:"at_least"`
+	// MatchesInexact says Matches may count lines of a job found, once its lines were read, to be
+	// one the caller may no longer see (#519): those lines are left out, and the count is no exact one.
+	MatchesInexact bool            `json:"matches_inexact"`
+	Partial        bool            `json:"partial"`
+	Lines          []LogSearchLine `json:"lines"`
 }
 
 // LogSearchLine is one matching line: WHAT THE JOB WROTE, as Text, or why it is not read
@@ -314,7 +317,7 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 			ReceivedAt: h.ReceivedAt.UTC().Format(time.RFC3339)})
 	}
 
-	out.Lines = a.searchText(r.Context(), g, out.Lines)
+	out.Lines, out.MatchesInexact = a.searchText(r.Context(), g, out.Lines)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -346,7 +349,7 @@ func (a *API) searchedJobs(ctx context.Context, g *webauth.Grant, q logSearchQue
 // lines in one read, within a budget in all and for each job, under the search's own place:
 // what is not read says why, from a closed set, and is never a line that does not exist. A
 // line whose job the caller may no longer see, or that the ledger no longer holds, is left out.
-func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearchLine) []LogSearchLine {
+func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearchLine) ([]LogSearchLine, bool) {
 	ctx, cancel := context.WithTimeout(ctx, logSearchTextBudget)
 	defer cancel()
 
@@ -372,7 +375,12 @@ func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearc
 		gone[lease] = !a.leaseText(ctx, g, lease, lines, at)
 	}
 
-	return slices.DeleteFunc(lines, func(l LogSearchLine) bool { return gone[l.Lease] })
+	dropped := false
+	for _, g := range gone {
+		dropped = dropped || g
+	}
+
+	return slices.DeleteFunc(lines, func(l LogSearchLine) bool { return gone[l.Lease] }), dropped
 }
 
 // leaseText reads one job's lines' text, in one read of its node; false is a job the caller

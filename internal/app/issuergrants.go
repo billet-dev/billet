@@ -249,7 +249,7 @@ func (g *issuerGrants) run(ctx context.Context, grants map[string]webauth.Scope)
 func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.Scope) webauth.Scope {
 	for _, o := range grant.Owners() {
 		reader := g.readerFor(o, "")
-		if reader == nil {
+		if reader == nil || g.inReserve(route, o, reader) {
 			continue
 		}
 		within, cancel := context.WithTimeout(ctx, issuerGrantsResolveWithin)
@@ -267,7 +267,7 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 	for _, r := range grant.Repositories() {
 		owner, name, _ := strings.Cut(r, "/")
 		reader := g.readerFor(owner, name)
-		if reader == nil {
+		if reader == nil || g.inReserve(route, r, reader) {
 			continue
 		}
 		within, cancel := context.WithTimeout(ctx, issuerGrantsResolveWithin)
@@ -285,6 +285,20 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 	s, _ := g.Of(route, grant)
 
 	return s
+}
+
+// inReserve says whether reader's installation is down to the reserve scheduling needs, when a lookup
+// of name asks nothing and its last answer is kept until stale, as every background reader of GitHub
+// keeps it.
+func (g *issuerGrants) inReserve(route, name string, reader billetgithub.NameIdentities) bool {
+	h, ok := reader.(server.RESTHeadroom)
+	if !ok || !server.InReserve(h, g.now()) {
+		return false
+	}
+	g.log.Warn("an issuer's name was not looked up while its installation is down to the reserve scheduling "+
+		"needs", "issuer", route, "name", name)
+
+	return true
 }
 
 // readerFor is the target serving owner's repository named repository (or, with none named, owner

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -420,4 +421,53 @@ func TestARepositorysOwnerIDMovingMovesItsGrantsGeneration(t *testing.T) {
 	if _, after := g.Of("corp", grant); after == before {
 		t.Errorf("acme/api's owner id moved from 10 to 11 and the generation stayed %d", before)
 	}
+}
+
+// AN ISSUER'S NAMES ARE NOT LOOKED UP WITHIN THE RESERVE (#519): an installation down to the reserve
+// scheduling needs is asked nothing, and its last answers are kept until stale.
+func TestAnIssuersNamesAreNotLookedUpWithinTheReserve(t *testing.T) {
+	t.Parallel()
+
+	acme := &budgetedNames{namesReader: namesReader{owners: map[string]int64{"acme": 10},
+		repos: map[string]billetgithub.VisibleRepository{"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}}},
+		remaining: 4000}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	grant := webauth.NewScope([]string{"acme"}, []string{"acme/api"})
+	if s := g.resolve(t.Context(), "corp", grant); !s.SeesIDs(501, 10) {
+		t.Fatal("the names were not resolved with budget to spare")
+	}
+	asked := acme.asked.Load()
+
+	acme.remaining = 100
+	if s := g.resolve(t.Context(), "corp", grant); !s.SeesIDs(501, 10) {
+		t.Error("the last answers were dropped while the installation was down to its reserve")
+	}
+	if n := acme.asked.Load(); n != asked {
+		t.Errorf("%d lookups were asked with the installation down to its reserve; want none", n-asked)
+	}
+}
+
+// budgetedNames is a namesReader with an installation budget, counting its lookups.
+type budgetedNames struct {
+	namesReader
+	remaining int64
+	asked     atomic.Int32
+}
+
+func (b *budgetedNames) RESTHeadroom() (int64, int64, time.Time, bool) {
+	return b.remaining, 5000, time.Now().Add(time.Hour), true
+}
+
+func (b *budgetedNames) OwnerIdentity(ctx context.Context, login string) (int64, error) {
+	b.asked.Add(1)
+
+	return b.namesReader.OwnerIdentity(ctx, login)
+}
+
+func (b *budgetedNames) RepositoryIdentity(ctx context.Context, owner, name string,
+) (billetgithub.VisibleRepository, error) {
+	b.asked.Add(1)
+
+	return b.namesReader.RepositoryIdentity(ctx, owner, name)
 }

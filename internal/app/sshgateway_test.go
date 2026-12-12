@@ -56,6 +56,8 @@ type fakeRecords struct {
 	// answers to come, in turn, before it.
 	owners       map[string]int64
 	ownerAnswers []int64
+	// spendOnJob, when set, has the job's read spend the installation down to its reserve.
+	spendOnJob bool
 }
 
 func (f *fakeRecords) read(what string) {
@@ -147,6 +149,11 @@ func (f *fakeRecords) RepositoryPermission(_ context.Context, _, _, login string
 func (f *fakeRecords) WorkflowJob(_ context.Context, _, _ string, jobID int64,
 ) (billetgithub.WorkflowJobRecord, error) {
 	f.read("job")
+	f.mu.Lock()
+	if f.spendOnJob {
+		f.remaining = 100
+	}
+	f.mu.Unlock()
 
 	if f.jobErr != nil {
 		return billetgithub.WorkflowJobRecord{}, f.jobErr
@@ -160,6 +167,9 @@ func (f *fakeRecords) WorkflowJob(_ context.Context, _, _ string, jobID int64,
 }
 
 func (f *fakeRecords) RESTHeadroom() (int64, int64, time.Time, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	return f.remaining, 5000, time.Now().Add(time.Hour), true
 }
 
@@ -1033,5 +1043,22 @@ func TestAKeyNeverProvedAuthorisesNothing(t *testing.T) {
 	}
 	if err := g.Authorize(t.Context(), c.lease, admission); !errors.Is(err, sshattach.ErrRefused) {
 		t.Errorf("an admission with no proved key = %v; want a refusal", err)
+	}
+}
+
+// THE RESERVE IS ASKED AGAIN BEFORE THE ATTEMPT'S SECOND READ (#519): a job's record that spent the
+// installation down to its reserve leaves the run attempt unread, could-not-tell.
+func TestTheReserveIsAskedAgainBeforeTheAttemptsSecondRead(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 0)
+	c.records.spendOnJob = true
+	if _, err := c.authority().Admit(t.Context(), c.lease); !errors.Is(err, errReserve) {
+		t.Errorf("an attempt whose job's read spent the budget to its reserve = %v; want the reserve", err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "attempt") {
+			t.Errorf("the run attempt was read with the budget at its reserve: %v", c.records.readsSoFar())
+		}
 	}
 }

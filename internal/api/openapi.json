@@ -2171,6 +2171,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "matches_inexact": {
+            "description": "MatchesInexact says Matches may count lines of a job found, once its lines were read, to be one the caller may no longer see (#519): those lines are left out, and the count is no exact one.",
+            "type": "boolean"
+          },
           "notice": {
             "type": "string"
           },
@@ -2192,6 +2196,7 @@
           "at_least",
           "lines",
           "matches",
+          "matches_inexact",
           "notice",
           "partial",
           "since",

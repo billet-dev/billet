@@ -1616,6 +1616,8 @@ export interface components {
              * @description Matches counts the lines that matched, past those answered; AtLeast says the search stopped counting at its bound. Partial says the search may have missed lines: the window held more of the deployment's jobs than one read takes (as the statistics say it, the deployment's), or the search matched as many of their rows as one search reads, or ran out of its time, or the index holds no day as early as the window's start.
              */
             matches: number;
+            /** @description MatchesInexact says Matches may count lines of a job found, once its lines were read, to be one the caller may no longer see (#519): those lines are left out, and the count is no exact one. */
+            matches_inexact: boolean;
             notice: string;
             partial: boolean;
             since: string;
