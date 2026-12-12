@@ -1120,10 +1120,10 @@ func TestAWorkspaceIsCreatedWithinTheConfiguredNetworkAndLaunchedWithIt(t *testi
 }
 
 // A NARROWED CONFIGURATION REACHES EVERY VMM STARTED AFTER IT (#976): a start the
-// configuration no longer covers is ended rather than sent or left waiting (refused when
-// no host was asked, stopped on the host's proof when a launch whose answer was lost may
-// have started it), a workspace already running is left as it is, and no fork of one
-// is recorded.
+// configuration no longer covers is never sent (refused when no host was asked; when a launch
+// whose answer was lost may have started it, settled by its host, which here says its VMM runs,
+// so it is held, never stopped on the refusal alone, #1428), a workspace already running is left
+// as it is, and no fork of one is recorded.
 func TestANarrowedNetworkReachesEveryLaterLaunchAndFork(t *testing.T) {
 	t.Parallel()
 
@@ -1185,20 +1185,29 @@ func TestANarrowedNetworkReachesEveryLaterLaunchAndFork(t *testing.T) {
 		t.Errorf("the start no host was asked for is %s (%v), want refused", c.Phase, err)
 	}
 
-	destroyed := false
+	destroyed, found := false, false
 
 	wire.mu.Lock()
 	for _, c := range wire.asked {
-		if c.Kind == nodeapi.CommandWorkspaceDestroy && c.Workspace.Compute == sent.CurrentCompute {
+		switch {
+		case c.Kind == nodeapi.CommandWorkspaceDestroy && c.Workspace.Compute == sent.CurrentCompute:
 			destroyed = true
+		case c.Kind == nodeapi.CommandWorkspaceFind && c.Workspace.Compute == sent.CurrentCompute:
+			found = true
 		}
 	}
+
+	hostSaysRunning := wire.found && wire.running
 	wire.mu.Unlock()
 
-	if c, err := a.WorkspaceCompute(ctx, sent.CurrentCompute); err != nil || !destroyed ||
-		c.Phase != workspace.PhaseGone || c.GoneProof != workspace.ProofTeardownStopped {
-		t.Errorf("the start whose answer was lost is %s on %q (%v, destroy asked %t), want stopped on the "+
-			"host's proof", c.Phase, c.GoneProof, err, destroyed)
+	if !hostSaysRunning {
+		t.Fatal("the host does not say the lost launch's VMM runs, so this proves nothing of a hold")
+	}
+
+	if c, err := a.WorkspaceCompute(ctx, sent.CurrentCompute); err != nil || !found || destroyed ||
+		c.Phase != workspace.PhaseLaunching {
+		t.Errorf("the start whose answer was lost is %s (%v, host asked %t, destroy asked %t), want held on "+
+			"its host's word that it runs", c.Phase, err, found, destroyed)
 	}
 
 	if got, err := a.Workspace(ctx, running.ID); err != nil || got.State != workspace.StateRunning {

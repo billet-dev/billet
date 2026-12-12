@@ -239,6 +239,9 @@ type Controller struct {
 	// became (dispatchedStartAnswerLost), whatever it answered, so it is asked at most once
 	// each findEvery, and whether its hold was said, once a hold (#1380).
 	heldDispatched map[string]heldStart
+	// heldRefused is the same for each start sent whose answer was lost and that a refusal now
+	// holds (refuseStart, #1428): its network no longer covered, or its home never to be made.
+	heldRefused    map[string]heldStart
 	startHomeRetry map[string]startRetry
 	// homeRevokeSpent is the wall-clock time this pass has spent revoking keys owed their
 	// revocation, and homeRevokeRetry when each that failed is asked again (homes.go).
@@ -336,6 +339,7 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		startHomes:      map[string]startHomeMade{},
 		heldResumes:     map[string]bool{},
 		heldDispatched:  map[string]heldStart{},
+		heldRefused:     map[string]heldStart{},
 		startHomeRetry:  map[string]startRetry{},
 		homeRevokeRetry: map[string]startRetry{},
 		cloneAsked:      map[string]time.Time{}, cloneUnanswered: map[string]int{},
