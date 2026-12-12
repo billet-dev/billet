@@ -12,9 +12,11 @@ import { BackLink, Body, colors, Field, Heading, Loading, OutLink, Refused, Scre
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
 import { jobStatus, StatusMark, toneOf } from "../ui/status";
+import { Facts } from "../ui/strip";
 import { tabIds, Tabs, type Tab } from "../ui/tabs";
 import { space, type } from "../ui/theme";
 import { JobLogView } from "./joblog";
+import { JobNetworkView } from "./jobnetwork";
 import { JobTerminalView } from "./jobterminal";
 import { JobUsageView } from "./jobusage";
 
@@ -57,6 +59,7 @@ export function JobScreen({ lease, api, ask, initial }: { lease: string; api: Ap
               memoryBytes={rec.value.memory_bytes}
               reportedAt={rec.value.usage?.recorded_at ?? ""}
               ended={rec.value.result !== "" || rec.value.conclusion !== ""}
+              steps={rec.value.guest?.report?.steps ?? []}
             />
           }
           terminal={<JobTerminalView lease={lease} api={api} ask={ask} />}
@@ -82,9 +85,9 @@ function mayHoldVM(rec: JobRecord): boolean {
 }
 
 // Part is one tab of a job's page.
-export type Part = "overview" | "log" | "usage" | "tests" | "terminal";
+export type Part = "overview" | "log" | "usage" | "network" | "tests" | "terminal";
 
-const parts: readonly Part[] = ["overview", "log", "usage", "tests", "terminal"];
+const parts: readonly Part[] = ["overview", "log", "usage", "network", "tests", "terminal"];
 
 // partOf is the tab a link names (?tab=terminal), or none for a word that names no tab.
 export function partOf(tab: string | string[] | undefined): Part | undefined {
@@ -126,7 +129,6 @@ export function JobView({
     setPart(k);
     setSeen((was) => (was.has(k) ? was : new Set([...was, k])));
   };
-  const workflow = workflowOf(rec.workflow_ref);
   const run = runUrl(rec.repository, rec.github_run_id, rec.run_attempt);
   // THE MARK IS GITHUB'S RESULT'S, and none while there is none: the record says no state of its
   // own, and the page words none from its times.
@@ -139,6 +141,10 @@ export function JobView({
   }
   if (usage) {
     tabs.push({ key: "usage", title: "Usage" });
+  }
+  // THE NETWORK IS THE HOST'S REPORT'S, so a job that never reached a host has none to show.
+  if (rec.node !== "" || rec.usage || rec.egress) {
+    tabs.push({ key: "network", title: "Network" });
   }
   tabs.push({
     key: "tests",
@@ -164,12 +170,7 @@ export function JobView({
   const mounted = new Set(tabs.filter((t) => t.key === shown || seen.has(t.key)).map((t) => t.key));
   const prefix = useId();
 
-  const facts = [
-    rec.repository || "(no repository recorded)",
-    [rec.head_branch, rec.head_sha.slice(0, 7)].filter((w) => w !== "").join(" · "),
-    workflow.file ? `${workflow.file}${workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}` : "",
-    `tier ${rec.tier}`,
-  ].filter((w) => w !== "");
+  const facts = factsOf(rec);
 
   return (
     <Screen>
@@ -182,7 +183,7 @@ export function JobView({
         <Text style={[styles.result, kind ? { color: toneOf(kind) } : null]}>
           {rec.result ? `GitHub's result: ${rec.result}` : rec.conclusion ? "Its lease ended with no result from GitHub recorded" : "No result from GitHub yet"}
         </Text>
-        <Text style={styles.fact}>{facts.join("  ·  ")}</Text>
+        <Facts items={facts} />
         {run ? <OutLink href={run}>{`Run ${rec.github_run_id}${rec.run_attempt > 0 ? `, attempt ${rec.run_attempt}` : ""} on GitHub`}</OutLink> : null}
       </View>
 
@@ -194,6 +195,7 @@ export function JobView({
             {t.key === "overview" ? <OverviewView rec={rec} /> : null}
             {t.key === "log" ? log : null}
             {t.key === "usage" ? usage : null}
+            {t.key === "network" ? <JobNetworkView rec={rec} /> : null}
             {t.key === "tests" ? <TestsView tests={rec.tests} /> : null}
             {t.key === "terminal" ? terminal : null}
           </TabPanel>
@@ -201,6 +203,27 @@ export function JobView({
       )}
     </Screen>
   );
+}
+
+// factsOf is the header's facts: when the job started, how long it waited and ran by the API's
+// own rules (none worked out here), where it came from and where it ran. A value the ledger does
+// not hold is left out, except the wait and the run, which say so.
+export function factsOf(rec: JobRecord): { label: string; value: string }[] {
+  const workflow = workflowOf(rec.workflow_ref);
+  const running = rec.started_at !== "" && rec.result === "" && rec.conclusion === "";
+  const all = [
+    { label: "Started", value: rec.started_at !== "" ? when(rec.started_at) : "not yet" },
+    { label: "Waited", value: rec.wait_ms !== null ? durationWords(rec.wait_ms) : "not recorded" },
+    { label: "Ran", value: rec.run_ms !== null ? durationWords(rec.run_ms) : running ? "still running" : "not recorded" },
+    { label: "Repository", value: rec.repository },
+    { label: "Branch", value: rec.head_branch },
+    { label: "Commit", value: rec.head_sha.slice(0, 7) },
+    { label: "Workflow", value: workflow.file ? `${workflow.file}${workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}` : "" },
+    { label: "Runner", value: `${rec.tier}, ${rec.vcpu} vCPU, ${bytesWords(rec.memory_bytes)}` },
+    { label: "Host", value: rec.node },
+  ];
+
+  return all.filter((f) => f.value !== "");
 }
 
 // TabPanel is one tab's content, labelled by its tab, hidden rather than unmounted while another
@@ -397,7 +420,6 @@ const styles = StyleSheet.create({
   titleLine: { flexDirection: "row", alignItems: "center", gap: space.s },
   facts: { gap: space.xs },
   result: { fontSize: type.body, fontWeight: "600", color: colors.text },
-  fact: { fontSize: 13, color: colors.text2 },
   panel: { gap: space.m },
   hidden: { display: "none" },
   // A suite's name is a path a 168px label would wrap, so it takes the row's spare width.

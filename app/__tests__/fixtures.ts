@@ -58,6 +58,8 @@ export function aJobRecord(over: Partial<JobRecord> = {}): JobRecord {
     assigned_at: "2026-12-06T10:00:00Z",
     started_at: "2026-12-06T10:00:02Z",
     finished_at: "2026-12-06T10:05:02Z",
+    wait_ms: 4000,
+    run_ms: 300_000,
     github_queued_at: "2026-12-06T09:59:58Z",
     github_scale_set_assigned_at: "",
     github_runner_assigned_at: "",
