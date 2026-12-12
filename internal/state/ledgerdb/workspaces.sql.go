@@ -31,6 +31,27 @@ func (q *Queries) ClaimWorkspaceGeneration(ctx context.Context, arg ClaimWorkspa
 	return result.RowsAffected()
 }
 
+const clearWorkspaceEgressClosed = `-- name: ClearWorkspaceEgressClosed :execrows
+UPDATE workspaces SET egress_closed = '', egress_closed_since = '', egress_closed_compute = ''
+ WHERE egress_closed_compute = $1 AND egress_closed_compute <> ''
+   AND EXISTS (SELECT 1 FROM workspace_computes c WHERE c.id = $1 AND c.node = $2)
+`
+
+type ClearWorkspaceEgressClosedParams struct {
+	CurrentCompute string
+	Node           string
+}
+
+// A workspace's node serves the compute its closure was said of (#1484), reported by the node charged
+// with it: nothing is said any more.
+func (q *Queries) ClearWorkspaceEgressClosed(ctx context.Context, arg ClearWorkspaceEgressClosedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearWorkspaceEgressClosed, arg.CurrentCompute, arg.Node)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const clearWorkspaceIdleWarning = `-- name: ClearWorkspaceIdleWarning :exec
 UPDATE workspaces SET idle_warned_at = ''
  WHERE id = $1 AND idle_warned_at != '' AND last_activity_at > idle_warned_at
@@ -774,7 +795,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id
@@ -841,6 +862,9 @@ func (q *Queries) ListOpenWorkspaces(ctx context.Context) ([]Workspace, error) {
 			&i.StartWaiting,
 			&i.StartWaitingSince,
 			&i.SuspendRefusal,
+			&i.EgressClosed,
+			&i.EgressClosedSince,
+			&i.EgressClosedCompute,
 		); err != nil {
 			return nil, err
 		}
@@ -1143,7 +1167,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -1216,6 +1240,9 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.StartWaiting,
 			&i.StartWaitingSince,
 			&i.SuspendRefusal,
+			&i.EgressClosed,
+			&i.EgressClosedSince,
+			&i.EgressClosedCompute,
 		); err != nil {
 			return nil, err
 		}
@@ -1293,7 +1320,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0 AND conversation = $2 AND conversation <> ''
    AND (CAST($3 AS BIGINT) = 0 OR conversation_home <> '')
@@ -1370,6 +1397,9 @@ func (q *Queries) ListWorkspacesOfConversation(ctx context.Context, arg ListWork
 			&i.StartWaiting,
 			&i.StartWaitingSince,
 			&i.SuspendRefusal,
+			&i.EgressClosed,
+			&i.EgressClosedSince,
+			&i.EgressClosedCompute,
 		); err != nil {
 			return nil, err
 		}
@@ -1392,7 +1422,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0
    AND (CAST($2 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -1468,6 +1498,9 @@ func (q *Queries) ListWorkspacesOfOwner(ctx context.Context, arg ListWorkspacesO
 			&i.StartWaiting,
 			&i.StartWaitingSince,
 			&i.SuspendRefusal,
+			&i.EgressClosed,
+			&i.EgressClosedSince,
+			&i.EgressClosedCompute,
 		); err != nil {
 			return nil, err
 		}
@@ -1548,7 +1581,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
   FROM workspaces WHERE id = $1
 `
 
@@ -1605,6 +1638,9 @@ func (q *Queries) ReadWorkspace(ctx context.Context, id string) (Workspace, erro
 		&i.StartWaiting,
 		&i.StartWaitingSince,
 		&i.SuspendRefusal,
+		&i.EgressClosed,
+		&i.EgressClosedSince,
+		&i.EgressClosedCompute,
 	)
 	return i, err
 }
@@ -1989,6 +2025,40 @@ type SetWorkspaceConversationHomeParams struct {
 // once, never cleared or moved, and it moves no epoch.
 func (q *Queries) SetWorkspaceConversationHome(ctx context.Context, arg SetWorkspaceConversationHomeParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setWorkspaceConversationHome, arg.ConversationHome, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setWorkspaceEgressClosed = `-- name: SetWorkspaceEgressClosed :execrows
+UPDATE workspaces SET egress_closed = $1,
+       egress_closed_since = CASE WHEN egress_closed_compute = $2 AND egress_closed_since <> ''
+                                  THEN egress_closed_since ELSE $3 END,
+       egress_closed_compute = $2
+ WHERE current_compute = $2
+   AND EXISTS (SELECT 1 FROM workspace_computes c WHERE c.id = $2 AND c.node = $4)
+   AND (egress_closed <> $1 OR egress_closed_compute <> $2)
+`
+
+type SetWorkspaceEgressClosedParams struct {
+	EgressClosed      string
+	CurrentCompute    string
+	EgressClosedSince string
+	Node              string
+}
+
+// That a workspace's node closed it, a closed reason, for the compute it was reported of while that
+// compute is the workspace's current one and charged to the reporting node (#1484). An observation,
+// which decides no transition, so it does not move the epoch. A closure already said of that compute
+// keeps its time, as a waiting start's does.
+func (q *Queries) SetWorkspaceEgressClosed(ctx context.Context, arg SetWorkspaceEgressClosedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setWorkspaceEgressClosed,
+		arg.EgressClosed,
+		arg.CurrentCompute,
+		arg.EgressClosedSince,
+		arg.Node,
+	)
 	if err != nil {
 		return 0, err
 	}

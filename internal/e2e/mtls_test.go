@@ -100,6 +100,10 @@ func (mtlsStore) RecordCacheObservation(context.Context, string, int64, alloc.Ca
 	return nil
 }
 
+func (mtlsStore) RecordWorkspaceEgress(context.Context, string, alloc.WorkspaceEgressReport) error {
+	return nil
+}
+
 func (mtlsStore) RecordCacheStoreState(context.Context, string, string, alloc.CacheStoreReport) error {
 	return nil
 }

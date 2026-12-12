@@ -2360,6 +2360,10 @@ export interface components {
             conversation_resumed: boolean;
             created_at: string;
             destroyed_at: string;
+            /** @description EgressClosed is that its node closed it because it cannot serve its network rules (#1484), in words: it reaches nothing until its node can serve them again, and is not ended for it. Empty unless it is running on the VMM its node said so of. */
+            egress_closed?: string;
+            /** @description EgressClosedSince is when its node first said so of that VMM. */
+            egress_closed_since?: string;
             forked_from: string;
             /** @description Golden is the golden snapshot it was restored from. */
             golden: string;

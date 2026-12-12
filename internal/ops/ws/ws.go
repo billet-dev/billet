@@ -593,6 +593,9 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 		fmt.Fprintf(out, "  waiting:     its host has not taken its resume since %s, and is asked again: %s\n",
 			ws.StartWaitingSince, ws.StartWaiting)
 	}
+	if ws.EgressClosed != "" {
+		fmt.Fprintf(out, "  egress:      since %s, %s\n", ws.EgressClosedSince, ws.EgressClosed)
+	}
 	if ws.TokenRefusal != "" {
 		fmt.Fprintf(out, "  repository token: none: %s\n", ws.TokenRefusal)
 	}

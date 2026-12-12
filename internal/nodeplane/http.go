@@ -122,6 +122,9 @@ type LeaseStore interface {
 	// RecordCacheStoreState keeps what a node's breaker says about its site's store,
 	// under the registration in force.
 	RecordCacheStoreState(ctx context.Context, node, incarnation string, report alloc.CacheStoreReport) error
+	// RecordWorkspaceEgress keeps which of a node's workspaces it closed and which it serves (#1484),
+	// each only for a compute the ledger charges that node.
+	RecordWorkspaceEgress(ctx context.Context, node string, report alloc.WorkspaceEgressReport) error
 	// RecordLeaseUsage keeps what the host measured a lease's job do, fenced on
 	// the epoch; the ledger keeps the first report.
 	RecordLeaseUsage(ctx context.Context, leaseID string, epoch int64,
@@ -474,6 +477,9 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	// process's word on its store would be taken as its replacement's.
 	mux.HandleFunc("POST /v1/nodes/{node}/cache-store", h.forNewWork(h.cacheStore))
 	mux.HandleFunc("POST /v1/nodes/{node}/memory", h.forNewWork(h.nodeMemory))
+	// forNewWork, BECAUSE A SUPERSEDED PROCESS'S WORD ON ITS WORKSPACES' RULES would be taken as its
+	// replacement's (#1484).
+	mux.HandleFunc("POST /v1/nodes/{node}/workspace-egress", h.forNewWork(h.workspaceEgress))
 	mux.HandleFunc("POST /v1/nodes/{node}/upgrade-claim", h.forNewWork(h.upgradeClaim))
 
 	if h.routes != nil {
@@ -1985,6 +1991,53 @@ func (h *handler) cacheStore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		writeStoreErr(w, err)
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// workspaceEgress keeps which of a node's workspaces its egress host closed, and why, and which it
+// serves (#1484): an observation each workspace's show says, which decides nothing. A report that is not
+// one is refused whole.
+func (h *handler) workspaceEgress(w http.ResponseWriter, r *http.Request) {
+	var req nodeapi.WorkspaceEgressRequest
+	if !decode(w, r, &req) {
+		return
+	}
+
+	// ONLY THE PROCESS REGISTERED HERE NOW, never one this plane has not seen since it started: a
+	// superseded process's word that a workspace is served would clear what its replacement said. Checked
+	// before the write, not inside it: a report that passed just before a replacement registered can land
+	// after the replacement's, and the next sweep's says it again.
+	if err := h.plane.HoldsRegistration(r.PathValue("node"), r.Header.Get(nodeapi.HeaderIncarnation)); err != nil {
+		writeStoreErr(w, err)
+
+		return
+	}
+
+	report := alloc.WorkspaceEgressReport{Closed: make(map[string]workspace.EgressClosedWhy, len(req.Closed)),
+		Served: req.Served}
+
+	for _, c := range req.Closed {
+		if _, twice := report.Closed[c.Compute]; twice {
+			writeErr(w, http.StatusBadRequest, nodeapi.CodeRefused, "a workspace egress report names a compute twice")
+
+			return
+		}
+
+		report.Closed[c.Compute] = workspace.EgressClosedWhy(c.Reason)
+	}
+
+	if err := report.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, nodeapi.CodeRefused, err.Error())
+
+		return
+	}
+
+	if err := h.store.RecordWorkspaceEgress(r.Context(), r.PathValue("node"), report); err != nil {
 		writeStoreErr(w, err)
 
 		return
