@@ -22,11 +22,11 @@ func TestTheEdgeCarriesACreatesTask(t *testing.T) {
 	e := edgeOver(t, a, grantedAccess{})
 	owner := api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}
 
-	if _, err := e.Create(t.Context(), owner, "acme/web", "plain", "", "", "", false, nil); err != nil {
+	if _, err := e.Create(t.Context(), owner, "acme/web", "plain", "", "", "", "", false, nil); err != nil {
 		t.Fatalf("a create with no task on a host at the workspace wire: %v", err)
 	}
 
-	_, err := e.Create(t.Context(), owner, "acme/web", "tasked", "", "", "", false,
+	_, err := e.Create(t.Context(), owner, "acme/web", "tasked", "", "", "", "", false,
 		&alloc.Task{Prompt: "Fix the flaky test.", Mode: schedule.PermissionAuto})
 	if r := refusalOf(t, err); r.Status != http.StatusConflict || !strings.Contains(r.Message, "an operator upgrades") {
 		t.Errorf("a tasked create with room only on an older host: %+v", r)

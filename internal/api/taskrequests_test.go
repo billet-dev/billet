@@ -52,7 +52,7 @@ func (s *askingWorkspaces) AskTask(_ context.Context, ws workspace.Workspace, as
 		PermissionMode: string(ask.Mode), State: workspace.TaskWaiting, AskedAt: time.Unix(0, 0)}, nil
 }
 
-func (s *askingWorkspaces) CreateAsked(_ context.Context, o api.WorkspaceOwner, repository, name, _, _ string,
+func (s *askingWorkspaces) CreateAsked(_ context.Context, o api.WorkspaceOwner, repository, name, _, _, _ string,
 	ask alloc.TaskAsk,
 ) (workspace.Workspace, error) {
 	s.amu.Lock()

@@ -121,8 +121,8 @@ func (f *fakeWorkspaces) Get(_ context.Context, id string) (workspace.Workspace,
 	return ws, nil
 }
 
-func (f *fakeWorkspaces) Create(_ context.Context, o api.WorkspaceOwner, repo, name, golden, ref, resume string,
-	acceptUnsettled bool, task *alloc.Task,
+func (f *fakeWorkspaces) Create(_ context.Context, o api.WorkspaceOwner, repo, name, golden, ref, host,
+	resume string, acceptUnsettled bool, task *alloc.Task,
 ) (workspace.Workspace, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -132,6 +132,9 @@ func (f *fakeWorkspaces) Create(_ context.Context, o api.WorkspaceOwner, repo, n
 	created := o.Login + " " + repo + " " + name + " " + golden
 	if ref != "" {
 		created += " ref=" + ref
+	}
+	if host != "" {
+		created += " host=" + host
 	}
 	if resume != "" {
 		created += " resume=" + resume
@@ -424,7 +427,8 @@ func TestRequestsAreRecordedForThePerson(t *testing.T) {
 		`{"repository":"acme/api","name":"x","golden":"nope"}`, `{"repository":"acme/api","name":"x","extra":1}`,
 		`{"name":"x"}`, `{"name":"x","resume":"` + strings.ToUpper(conversation) + `"}`,
 		`{"repository":"acme/api","name":"x","resume":""}`,
-		`{"repository":"api","name":"x","resume":"` + conversation + `"}`} {
+		`{"repository":"api","name":"x","resume":"` + conversation + `"}`,
+		`{"repository":"acme/api","name":"x","host":"../ws-2"}`, `{"repository":"acme/api","name":"x","host":"-ws"}`} {
 		if code, _ := send(t, a, me, http.MethodPost, "/api/v1/workspaces", "/api/v1/workspaces", bad); code != http.StatusBadRequest {
 			t.Errorf("%s: %d", bad, code)
 		}
@@ -432,6 +436,14 @@ func TestRequestsAreRecordedForThePerson(t *testing.T) {
 	if len(ws.created) != 2 {
 		t.Errorf("refused creates reached the backend: %v", ws.created)
 	}
+
+	// A HOST ASKED FOR (#519) is the backend's to place on.
+	code, body = send(t, a, me, http.MethodPost, "/api/v1/workspaces", "/api/v1/workspaces",
+		`{"repository":"acme/api","name":"pinned","host":"ubuntu-01"}`)
+	if code != http.StatusAccepted || len(ws.created) != 3 || ws.created[2] != "octocat acme/api pinned  host=ubuntu-01" {
+		t.Fatalf("a create asking for a host: %d %s, backend asked %v", code, body, ws.created)
+	}
+	ws.created = ws.created[:2]
 
 	for _, tc := range []struct{ method, pattern, path, want string }{
 		{http.MethodPost, "/api/v1/workspaces/{id}/suspend", "/suspend", "suspend " + wsID(1) + " octocat"},
