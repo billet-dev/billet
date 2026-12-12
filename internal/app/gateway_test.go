@@ -343,31 +343,19 @@ func TestAGatewaysStateAndStaleSocketAreItsOwn(t *testing.T) {
 		t.Errorf("a state directory that is a link: %v, want refused as one", err)
 	}
 
-	// A DIRECTORY ABOVE THE SOCKET'S ANOTHER ACCOUNT MAY WRITE, not sticky, refuses the bind: it
-	// could rename the socket's directory away.
-	above := filepath.Join(dir, "above")
-	inner := filepath.Join(above, "run")
+	// A DIRECTORY ABOVE THE SOCKET'S IS ROOT'S, as a node's proof requires, never merely the
+	// gateway's own (run unprivileged, the test's directories are its own account's).
+	if os.Geteuid() != 0 {
+		inner := filepath.Join(dir, "own", "run")
+		if err := os.MkdirAll(inner, 0o755); err != nil {
+			t.Fatal(err)
+		}
 
-	if os.Mkdir(above, 0o755) != nil || os.Chmod(above, 0o777) != nil || os.Mkdir(inner, 0o755) != nil {
-		t.Fatal("make a directory above another account may write")
+		if _, err := gatewayControlListener(t.Context(), filepath.Join(inner, "control.sock")); err == nil ||
+			!strings.Contains(err.Error(), filepath.Join(dir, "own")+" is not root's") {
+			t.Errorf("a directory above the gateway's own: %v, want refused as not root's", err)
+		}
 	}
-
-	if _, err := gatewayControlListener(t.Context(), filepath.Join(inner, "control.sock")); err == nil ||
-		!strings.Contains(err.Error(), above+" may be changed") {
-		t.Errorf("a directory above another account may write: %v, want refused by it", err)
-	}
-
-	// STICKY, it may: /tmp is.
-	if err := os.Chmod(above, 0o777|fs.ModeSticky); err != nil {
-		t.Fatal(err)
-	}
-
-	sticky, err := gatewayControlListener(t.Context(), filepath.Join(inner, "control.sock"))
-	if err != nil {
-		t.Fatalf("a sticky directory above: %v", err)
-	}
-
-	_ = sticky.Close()
 
 	// A CONTROL SOCKET'S DIRECTORY ANOTHER ACCOUNT MAY WRITE refuses the bind, and binds nothing.
 	open := filepath.Join(dir, "open")
@@ -617,4 +605,39 @@ func TestAGatewaysSocketDirectoryIsRootsOrItsOwn(t *testing.T) {
 	}
 
 	_ = l.Close()
+
+	// A DIRECTORY ABOVE THE SOCKET'S ANOTHER ACCOUNT MAY WRITE, not sticky, refuses the bind: it
+	// could rename the socket's directory away. Sticky, it may: /tmp is.
+	above := filepath.Join(dir, "above")
+	inner := filepath.Join(above, "run")
+
+	if os.Mkdir(above, 0o755) != nil || os.Chmod(above, 0o777) != nil || os.Mkdir(inner, 0o755) != nil {
+		t.Fatal("make a directory above another account may write")
+	}
+
+	if _, err := gatewayControlListener(t.Context(), filepath.Join(inner, "control.sock")); err == nil ||
+		!strings.Contains(err.Error(), above+" may be changed") {
+		t.Errorf("a directory above another account may write: %v, want refused by it", err)
+	}
+
+	if err := os.Chmod(above, 0o777|fs.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+
+	sticky, err := gatewayControlListener(t.Context(), filepath.Join(inner, "control.sock"))
+	if err != nil {
+		t.Fatalf("a sticky directory above: %v", err)
+	}
+
+	_ = sticky.Close()
+
+	// A DIRECTORY ABOVE NOBODY HOLDS is no root's, refused.
+	if err := os.Chown(above, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := gatewayControlListener(t.Context(), filepath.Join(inner, "control.sock")); err == nil ||
+		!strings.Contains(err.Error(), above+" is not root's") {
+		t.Errorf("a directory above nobody holds: %v, want refused as not root's", err)
+	}
 }
