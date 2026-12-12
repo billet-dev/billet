@@ -61,8 +61,9 @@ var ErrArtifactExists = errors.New("lambdamicrovm: the code artifact's key is al
 
 // build is what the node knows of one golden build, written before anything of it is asked and
 // removed once the build is settled. It holds the image's request whole (its deployment, base,
-// role and artifact's place), so a create asked again under its token is the same request whatever
-// the node's configuration says since.
+// role and artifact's place), so a create asked again is the same request whatever the node's
+// configuration says since, and the image a conflict names is proved built from this record's
+// artifact bytes by its version's artifact.
 type build struct {
 	Schema     int    `json:"schema"`
 	Name       string `json:"name"`
@@ -187,7 +188,7 @@ func (bs builds) names() ([]string, error) {
 
 // launchBuild starts spec's golden build: its record written before anything is asked, its
 // artifact put, then its image's first version asked under the record's token. Asked again, a
-// build is the one its record names.
+// build is the one its record names, its image the one its name holds once Lambda says so.
 func (p *Provider) launchBuild(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
 	if p.cfg.Build == nil {
 		return nil, fmt.Errorf("lambdamicrovm: %s asks a golden build, and this node is configured for none", spec.Name)
@@ -219,7 +220,8 @@ func (p *Provider) launchBuild(ctx context.Context, spec provider.Spec) (*provid
 	if b.Image == "" {
 		if err := p.startBuild(ctx, b); err != nil {
 			// A BUILD NOT PUT ASKED LAMBDA NOTHING, so it is forgotten and its launch started
-			// nothing; one put is asked again by its hold, under its token.
+			// nothing; one put is asked again by its capture or its hold, answered by the image its
+			// name holds where Lambda says the name is held.
 			if !b.Put {
 				err = errors.Join(err, p.bs.remove(b.Name))
 			}
@@ -333,8 +335,17 @@ func (p *Provider) putArtifact(ctx context.Context, b *build, artifact []byte) e
 }
 
 // askImage asks b's image under its token, the request its record holds, and records the answer.
+//
+// A CREATE ASKED AGAIN IS NEVER ANSWERED AS IT WAS FIRST: Lambda answers ConflictException to an
+// image's name asked again, under the same token with the same request in flight and after its
+// build alike, and under a new token (measured 2026-12-12). So a conflict is answered by the image
+// of the name itself, read by its ARN and taken only when its owner tag is this build's deployment.
 func (p *Provider) askImage(ctx context.Context, b *build) error {
 	v, err := p.cfg.Lambda.CreateImage(ctx, imageInput(b))
+	if errors.Is(err, awsmicrovm.ErrConflict) {
+		v, err = p.existingImage(ctx, b)
+	}
+
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: ask %s's image: %w", b.Name, err)
 	}
@@ -349,6 +360,68 @@ func (p *Provider) askImage(ctx context.Context, b *build) error {
 
 	return p.bs.put(b)
 }
+
+// existingImage is b's image as Lambda holds it, its name having been asked before: read by its
+// ARN (its base image's partition, the node's region and account), taken only when its owner tag
+// is b's deployment and its version was built from b's own artifact, its version its latest active
+// or failed one, or, still building, its first, 1.0 (every image's first version was, and a
+// building image's 1.0 read IN_PROGRESS by its ARN, measured 2026-12-12), each read before it is
+// answered. A NotFound is could-not-tell: the conflict just said the name is held. An image of the
+// name not this build's holds the build for good: no create of the name can be this build's, and
+// an operator ends it (a builder's lease name is the build's alone, so only an image made outside
+// billet, or a record restored past its image, comes to it).
+func (p *Provider) existingImage(ctx context.Context, b *build) (awsmicrovm.ImageVersion, error) {
+	account, err := p.accountID(ctx)
+	if err != nil {
+		return awsmicrovm.ImageVersion{}, err
+	}
+
+	partition, _, ok := strings.Cut(strings.TrimPrefix(b.BaseImage, "arn:"), ":")
+	if !ok || !strings.HasPrefix(b.BaseImage, "arn:") || partition == "" {
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("lambdamicrovm: %s's base image names no partition", b.Name)
+	}
+
+	arn := "arn:" + partition + ":lambda:" + p.cfg.Region + ":" + account + ":microvm-image:" + b.Name
+
+	img, err := p.cfg.Lambda.GetImage(ctx, arn)
+	if err != nil {
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("read the image its name holds: %w", err)
+	}
+
+	if img.Tags[OwnerTagKey] != b.Deployment {
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("the image %s's name holds does not carry its deployment's owner tag", b.Name)
+	}
+
+	version := firstVersion
+
+	switch {
+	case img.Active != "":
+		version = img.Active
+	case img.Failed != "":
+		version = img.Failed
+	}
+
+	v, err := p.cfg.Lambda.GetImageVersion(ctx, arn, version)
+	if err != nil {
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("read version %s of the image its name holds: %w", version, err)
+	}
+
+	// BUILT FROM THIS RECORD'S ARTIFACT BYTES, whose key names their digest: an image an earlier
+	// record of the same name made from other bytes is never this build's, whatever its tag; a read
+	// naming no artifact is could-not-tell.
+	switch want := imageInput(b).Artifact; v.Artifact {
+	case want:
+	case "":
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("the image %s's name holds named no code artifact", b.Name)
+	default:
+		return awsmicrovm.ImageVersion{}, fmt.Errorf("the image %s's name holds was built from another artifact", b.Name)
+	}
+
+	return awsmicrovm.ImageVersion{Image: arn, Version: version}, nil
+}
+
+// firstVersion is an image's first version, as every image's was (measured 2026-12-12, four images).
+const firstVersion = "1.0"
 
 func imageInput(b *build) awsmicrovm.ImageInput {
 	return awsmicrovm.ImageInput{
@@ -436,7 +509,7 @@ func (p *Provider) readEnded(ctx context.Context, b *build) (awsmicrovm.ImageVer
 
 // destroyBuild settles name's build, whose custody is its compute alone, which runs only while its
 // version builds: one whose artifact was never put asked Lambda nothing; one whose image's answer
-// was lost asks it again under its token, which names that image for good; one still building is
+// was lost asks it again, answered by the image its name holds (existingImage); one still building is
 // never stopped (Lambda cancels no build), nor one not found before it was seen ended
 // (could-not-tell). One ended is forgotten: a built image is kept, which is the golden, and an
 // image going is the reclaim's. A failed image never seen built, which no capture can have named,
@@ -513,8 +586,9 @@ func (p *Provider) GoldenHold(ctx context.Context, instance string) (provider.Go
 	}
 }
 
-// answeredBuild reads instance's build, asking its image again under its token where it was asked
-// and not answered (its launch's answer lost or refused partway): the node never asks a build's
+// answeredBuild reads instance's build, asking its image again where it was asked and not answered
+// (its launch's answer lost or refused partway), answered by the image its name holds where Lambda
+// says the name is held: the node never asks a build's
 // launch again once it is found running, only its hold or its capture, so they resume it. Its
 // caller holds the name's lock.
 func (p *Provider) answeredBuild(ctx context.Context, instance string) (*build, error) {

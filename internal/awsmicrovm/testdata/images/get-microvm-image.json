@@ -1,0 +1,13 @@
+{
+    "imageArn": "arn:aws:lambda:us-west-2:111122223333:microvm-image:woei282-i-a",
+    "name": "woei282-i-a",
+    "state": "CREATED",
+    "latestActiveImageVersion": "1.0",
+    "createdAt": "2026-12-12T05:52:11.078000-08:00",
+    "tags": {
+        "tag-1": "value-1",
+        "tag-2": "value-2",
+        "tag-3": "value-3"
+    },
+    "updatedAt": "2026-12-12T05:54:49.440000-08:00"
+}
