@@ -70,7 +70,7 @@ variable "control_plane_instance_type" {
 }
 
 variable "control_plane_ami" {
-  description = "The AMI for the control-plane instance (an Ubuntu image the junioryono.billet.host Ansible role supports). Empty resolves the latest Ubuntu 24.04 LTS for the architecture."
+  description = "The AMI for the control-plane instance (an Ubuntu image the billet_dev.billet.host Ansible role supports). Empty resolves the latest Ubuntu 24.04 LTS for the architecture."
   type        = string
   default     = ""
 }

@@ -13,7 +13,7 @@ import (
 func preludeFunction(t *testing.T, name string) string {
 	t.Helper()
 
-	raw, err := os.ReadFile(filepath.Join("..", "ansible_collections", "junioryono", "billet", "examples",
+	raw, err := os.ReadFile(filepath.Join("..", "ansible_collections", "billet_dev", "billet", "examples",
 		"pool-host-prelude", "prelude.sh"))
 	if err != nil {
 		t.Fatal(err)

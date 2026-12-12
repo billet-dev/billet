@@ -976,7 +976,7 @@ func TestCleanupRemovesOnlyWhatThisRunCreated(t *testing.T) {
 func TestTheActionAndCIPinOneAnsibleCore(t *testing.T) {
 	t.Parallel()
 
-	tests := filepath.Join("..", "ansible_collections", "junioryono", "billet", "tests")
+	tests := filepath.Join("..", "ansible_collections", "billet_dev", "billet", "tests")
 	for _, name := range []string{"ansible-core-version", "ansible-posix-version"} {
 		body, err := os.ReadFile(filepath.Join(tests, name))
 		if err != nil {
@@ -991,8 +991,8 @@ func TestTheActionAndCIPinOneAnsibleCore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ci.yml: %v", err)
 	}
-	if !strings.Contains(string(ci), "ansible_collections/junioryono/billet/tests/ansible-core-version") ||
-		!strings.Contains(string(ci), "ansible_collections/junioryono/billet/tests/ansible-posix-version") {
+	if !strings.Contains(string(ci), "ansible_collections/billet_dev/billet/tests/ansible-core-version") ||
+		!strings.Contains(string(ci), "ansible_collections/billet_dev/billet/tests/ansible-posix-version") {
 		t.Error("ci.yml does not install ansible-core and ansible.posix from the collection's pin files")
 	}
 	if strings.Contains(string(ci), "ansible-core==2.") || strings.Contains(string(ci), "ansible.posix:2.") {

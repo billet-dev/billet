@@ -11,7 +11,7 @@ A billet fleet is machines you converge with the collection billet ships: the co
 | `.github/workflows/fleet.yml` | Two jobs that call `billet-dev/billet/actions/converge-fleet`: a dry run on pull requests and the converge on the default branch. Below. |
 | Repository secrets | The converge's SSH key, the reach credentials for your route, and any connector tokens. |
 
-Nothing else: no playbook, no roles, no `requirements.yml`, no `ansible.cfg`, no wrapper script. The collection's own playbook, `junioryono.billet.fleet`, converges the control plane first, then the Linux nodes, then the Macs, which is the order a release must reach them in. A play of your own that CI must never run (a developer tool on a workstation, say) belongs in a separate file you run by hand, not in the fleet.
+Nothing else: no playbook, no roles, no `requirements.yml`, no `ansible.cfg`, no wrapper script. The collection's own playbook, `billet_dev.billet.fleet`, converges the control plane first, then the Linux nodes, then the Macs, which is the order a release must reach them in. A play of your own that CI must never run (a developer tool on a workstation, say) belongs in a separate file you run by hand, not in the fleet.
 
 ## The workflow
 

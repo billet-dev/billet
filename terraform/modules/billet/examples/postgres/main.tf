@@ -34,7 +34,7 @@ terraform {
 #
 # WHAT IS NOT HERE, AND WILL NOT BE: billet.yaml, the mTLS certificates and the
 # systemd units. ADR-004 puts those in the configuration layer — the
-# junioryono.billet.host Ansible role — and enrollment stays a human fingerprint
+# billet_dev.billet.host Ansible role — and enrollment stays a human fingerprint
 # comparison outside `terraform apply`. The outputs at the bottom are the
 # non-secret facts that role needs.
 
@@ -228,7 +228,7 @@ output "state_dsn_template" {
         --secret-id "$ARN" --query SecretString --output text \
         | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["username"], d["password"])')
 
-    The junioryono.billet.host role writes that into /etc/billet/server.env from
+    The billet_dev.billet.host role writes that into /etc/billet/server.env from
     `billet_server_environment` and puts EnvironmentFile= in the unit it renders —
     never a systemd drop-in, because the transactional host upgrade refuses
     effective drop-ins it cannot replace and recover.

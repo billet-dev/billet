@@ -160,7 +160,7 @@ func TestANamedRegistryMirrorAuthorityMustBeThere(t *testing.T) {
 func TestTheRoleInstallsTheAuthorityWhereTheNodeLooks(t *testing.T) {
 	t.Parallel()
 
-	vars, err := os.ReadFile(filepath.Join("..", "..", "ansible_collections", "junioryono", "billet",
+	vars, err := os.ReadFile(filepath.Join("..", "..", "ansible_collections", "billet_dev", "billet",
 		"roles", "host", "vars", "main.yml"))
 	if err != nil {
 		t.Fatalf("read the role's vars: %v", err)

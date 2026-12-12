@@ -1,0 +1,21 @@
+---
+# The deployment backup's own tasks against a real systemd. backup-schedule-check.sh
+# drives it: what is asserted is in that script, from what systemd says after.
+- name: Converge the deployment backup timer the way the host role does
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_server_should_run: true
+    billet_backup_timer: true
+    billet_backup_on_calendar: "{{ gate_on_calendar }}"
+    billet_backup_randomized_delay: 1s
+    billet_candidate_server_state_dir: "{{ gate_state_dir }}"
+    billet_server_environment_path: "{{ gate_state_dir }}/server.env"
+    billet_service_user: nobody
+    billet_service_group: nogroup
+  tasks:
+    - name: Install, schedule and enable the deployment backup timer
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: backup.yml

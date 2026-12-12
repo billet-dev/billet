@@ -7,7 +7,7 @@ description: "Load when touching any .tf, .tfvars or classification.json, intern
 
 ## What this area is
 
-Three layers own three things. Terraform creates cloud resources and returns narrow outputs; Ansible converges existing machines over SSH (packages, users, units, Firecracker, Ceph, bridges, the config, the upgrade transaction); billet owns live jobs, leases, identity, custody and drains. `docs/reference/decisions/adr-004-terraform-provider.md` defers a Terraform provider until billet has a configuration API, so `terraform/modules/billet` is an infrastructure module, and enrollment stays a human fingerprint comparison outside `terraform apply`. `ansible_collections/junioryono/billet` holds the `host` role (a Linux control plane and Firecracker compute host), `ssh_access` (the keys a converge connects with and sshd hardened only once they leave a way in), `cloudflared_connector` and `warp_connector` (the host halves of Routes C and D below) and `development_host` (a developer machine beside the runners), with examples under `examples/single-host-docker` and `examples/firecracker-host`.
+Three layers own three things. Terraform creates cloud resources and returns narrow outputs; Ansible converges existing machines over SSH (packages, users, units, Firecracker, Ceph, bridges, the config, the upgrade transaction); billet owns live jobs, leases, identity, custody and drains. `docs/reference/decisions/adr-004-terraform-provider.md` defers a Terraform provider until billet has a configuration API, so `terraform/modules/billet` is an infrastructure module, and enrollment stays a human fingerprint comparison outside `terraform apply`. `ansible_collections/billet_dev/billet` holds the `host` role (a Linux control plane and Firecracker compute host), `ssh_access` (the keys a converge connects with and sshd hardened only once they leave a way in), `cloudflared_connector` and `warp_connector` (the host halves of Routes C and D below) and `development_host` (a developer machine beside the runners), with examples under `examples/single-host-docker` and `examples/firecracker-host`.
 
 Each invariant below is one line here and stated in full, with the incident or measurement behind it, in the reference file its group names. Read the reference before changing anything the invariant covers. Controller retirement in the collection is its own skill, `billet-controller-retirement`.
 
@@ -53,7 +53,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 ### Reaching the fleet: [references/fleet-and-connectors.md](references/fleet-and-connectors.md)
 
 - **Reaching hosts is configuration management, not scheduling.**
-- **The shipped playbook `junioryono.billet.fleet` is the consumer's `site.yml`, and it runs the converge guard first in every play.**
+- **The shipped playbook `billet_dev.billet.fleet` is the consumer's `site.yml`, and it runs the converge guard first in every play.**
 - **The fleet playbook never applies an inventory older than the one a host last applied, and records each one it applied (#1651).**
 - **A Mac's configuration is converged by `macos_node`, as the node account, and a change the node reads is a drain.**
 - **The connector roles read a bearer token per host from the environment and refuse what a healthy-looking mistake would hide.**
@@ -80,7 +80,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 
 - `actions/convergefleet_test.go`: the action's scripts against fakes on PATH (`ansible-playbook`, `ansible`, `ansible-galaxy`, `nc`, `warp-cli`, `ssh-keyscan`, `sleep`), every refusal by its message and by what was not called, and the pin files against `ci.yml`.
 - `internal/tfclass/*_test.go` (`scripts/gates/terraform.sh classify`), `internal/tfpolicy` (the drift test), `scripts/codebuild_destroy_guard_test.go`, `terraform/modules/*/tests/*.tftest.hcl`, `terraform/modules/billet/modules/fleet-ec2/lambda/*_test.py`.
-- `ansible_collections/junioryono/billet/tests/*` (the scenario playbooks and shell checks), `scripts/check-module-sources.sh`.
+- `ansible_collections/billet_dev/billet/tests/*` (the scenario playbooks and shell checks), `scripts/check-module-sources.sh`.
 
 ## Related skills
 

@@ -203,11 +203,11 @@ jobs:
           # A COLLECTION INSTALLED FROM A GIT TAG STILL READS galaxy.yml. The
           # tag and that metadata must describe the same artifact, or Ansible
           # reports a different version from the one the operator pinned.
-          sed -E -i "s#^version: [0-9]+\.[0-9]+\.[0-9]+\$#version: ${COLLECTION_VERSION}#" ansible_collections/junioryono/billet/galaxy.yml
+          sed -E -i "s#^version: [0-9]+\.[0-9]+\.[0-9]+\$#version: ${COLLECTION_VERSION}#" ansible_collections/billet_dev/billet/galaxy.yml
           RELEASE_TAG="${TAG}" scripts/check-release-metadata.sh
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add actions/build-push-action/action.yml actions/setup-docker-builder/action.yml ansible_collections/junioryono/billet/galaxy.yml
+          git add actions/build-push-action/action.yml actions/setup-docker-builder/action.yml ansible_collections/billet_dev/billet/galaxy.yml
           if ! git diff --cached --quiet; then
             git commit -m "Release ${TAG}"
           fi

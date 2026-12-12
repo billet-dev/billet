@@ -19,7 +19,7 @@ import (
 func TestNodePrepareCheckRunsOnlyOnAThrowawayMachine(t *testing.T) {
 	t.Parallel()
 
-	script, err := filepath.Abs(filepath.Join("..", "ansible_collections", "junioryono", "billet", "tests",
+	script, err := filepath.Abs(filepath.Join("..", "ansible_collections", "billet_dev", "billet", "tests",
 		"node-prepare-check.sh"))
 	if err != nil {
 		t.Fatal(err)

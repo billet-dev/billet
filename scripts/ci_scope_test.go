@@ -236,7 +236,7 @@ func TestCIScopeSelectsTheFamiliesAChangeReaches(t *testing.T) {
 			change: func(t *testing.T, dir string) {
 				t.Helper()
 
-				mustWrite(t, dir, "ansible_collections/junioryono/billet/CLAUDE.md", "# collection\n")
+				mustWrite(t, dir, "ansible_collections/billet_dev/billet/CLAUDE.md", "# collection\n")
 			},
 			event: "pull_request", want: families("host_lifecycle", "postgres_command", "postgres_retirement"),
 			reason: "1 paths select",
@@ -480,7 +480,7 @@ func TestCIScopeMapsEachPathToItsFamilies(t *testing.T) {
 		{"scripts/amibuild.go", families("lint", "postgres", "replay")},
 		{"scripts/amibuild_test.go", families("lint")},
 		// The collection and the retirement shard checker.
-		{"ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
+		{"ansible_collections/billet_dev/billet/roles/host/tasks/main.yml",
 			families("host_lifecycle", "postgres_command", "postgres_retirement")},
 		{"scripts/check-retirement-shards.py", families("host_lifecycle", "postgres_retirement")},
 		// Packaging inputs.

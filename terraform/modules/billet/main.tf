@@ -2,7 +2,7 @@
 # needs: the network, the control-plane instance, the cache storage, and the IAM
 # role the compute assumes. It does NOT own billet.yaml, the mTLS certificates, or
 # the systemd units — ADR-004 keeps those with the configuration-management layer
-# (the junioryono.billet.host Ansible role). The module hands that layer the
+# (the billet_dev.billet.host Ansible role). The module hands that layer the
 # non-secret facts it needs as outputs; enrollment (a human fingerprint
 # comparison) stays outside terraform apply.
 #

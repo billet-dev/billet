@@ -66,7 +66,7 @@ fi
 
 echo "releasing the converge guard held as $holder"
 
-if ! ansible-playbook "${args[@]}" junioryono.billet.release_guard; then
+if ! ansible-playbook "${args[@]}" billet_dev.billet.release_guard; then
   echo "::error::the converge guard held as $holder could not be released on every host. Every later converge and every rollout dispatch refuses on a host that is still held: run 'billet converge-guard status' there, and 'billet converge-guard release --holder $holder' to clear it."
   exit 1
 fi

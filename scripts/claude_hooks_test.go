@@ -250,7 +250,7 @@ func TestTheEditHookRefusesGeneratedCodePublishedMigrationsAndSymlinkPaths(t *te
 		{"AGENTS.md", "committed symlink"},
 		{"agents.md", "committed symlink"},
 		{"internal/state/AGENTS.md", "committed symlink"},
-		{"ansible_collections/junioryono/billet/Agents.md", "committed symlink"},
+		{"ansible_collections/billet_dev/billet/Agents.md", "committed symlink"},
 		{"internal/state/CLAUDE.md", ""},
 		{"docs/agents.md.txt", ""},
 		{".AGENTS/skills/billet-state/SKILL.md", "committed symlink"},

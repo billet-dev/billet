@@ -1,0 +1,130 @@
+---
+# One dry run of the host role's verdict task, through a real `ansible-playbook
+# --check` (only that sets ansible_check_mode), against a scripted answerer that
+# records its arguments and its standard input and answers from the command's own
+# fixtures.
+- name: Start the case with nothing asked
+  ansible.builtin.file:
+    path: "{{ billet_gate_prediction_root.path }}/{{ item }}"
+    state: absent
+  loop: [calls, asked-stdin, drain-request]
+
+- name: Leave a drain request on the node's stop where the case says
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_prediction_root.path }}/drain-request"
+    content: "drain\n"
+    mode: "0644"
+  when: billet_gate_prediction_case.request | default(false)
+
+- name: Answer is-active as the case says
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_prediction_root.path }}/is-active"
+    content: "{{ billet_gate_prediction_case.active | default('inactive') }}\n"
+    mode: "0644"
+
+- name: Name the answer the case's answerer gives
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_prediction_root.path }}/case"
+    content: "{{ billet_gate_prediction_case.answer | default('keep') }}\n"
+    mode: "0644"
+
+- name: Write the dry run's play
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_prediction_root.path }}/check-play.yml"
+    mode: "0644"
+    content: |
+      - hosts: localhost
+        gather_facts: false
+        connection: local
+        # A SCRIPTED systemctl, which answers is-active as the case says.
+        environment:
+          PATH: "{{ billet_gate_prediction_root.path }}/bin:{{ lookup('ansible.builtin.env', 'PATH') }}"
+        tasks:
+          - name: Set the converge's other inputs the case names
+            ansible.builtin.set_fact:
+              billet_ending_become: false
+              billet_config_preview:
+                changed: {{ billet_gate_prediction_case.preview_changed | default(true) | bool | lower }}
+              billet_node_should_run: {{ billet_gate_prediction_case.should_run | default(true) | bool | lower }}
+              billet_node_prepare_only: {{ billet_gate_prediction_case.prepare_only | default(false) | bool | lower }}
+              billet_network_requires_drain: {{ billet_gate_prediction_case.network | default(false) | bool | lower }}
+              billet_endpoint_planned: {{ billet_gate_prediction_case.endpoint | default(false) | bool | lower }}
+              billet_previous_config: {{ {'node': {'stop': billet_gate_prediction_case.stop | default('')}} | to_json }}
+              billet_node_drain_request: "{{ billet_gate_prediction_root.path }}/drain-request"
+              billet_server_environment: {{ {'BILLET_X': '1'} if billet_gate_prediction_case.environment | default(false) else {} }}
+              billet_server_environment_install: {{ {'changed': billet_gate_prediction_case.environment | default(false)} | to_json }}
+              billet_exclusion_answerer: "{{ (billet_gate_prediction_root.path ~ '/billet') if billet_gate_prediction_case.answerer | default(true) else '' }}"
+              billet_ordinary_config_path: "{{ billet_gate_prediction_root.path }}/etc/billet.yaml"
+              billet_effective_config: {{ billet_gate_prediction_rendering | to_json }}
+              billet_node_drain_owed_dir: "{{ billet_gate_prediction_case.owed | default('') }}"
+              billet_unit_templates_by_unit: {{ {'billet-node.service': {'changed': billet_gate_prediction_case.unit_changed | default(false)}} | to_json }}
+              billet_binary_upgrade: {{ billet_gate_prediction_case.upgrade | default(false) | bool | lower }}
+              billet_firecracker_present: {{ billet_gate_prediction_case.firecracker_present | default(true) | bool | lower }}
+              billet_firecracker_links: {{ {'changed': billet_gate_prediction_case.links_changed | default(false)} | to_json }}
+              billet_binary_decision_unknown: {{ billet_gate_prediction_case.upgrade_unknown | default(false) | bool | lower }}
+
+          - name: Ask billet through the production task file
+            ansible.builtin.include_role:
+              name: billet_dev.billet.host
+              tasks_from: node-config-verdict
+
+          - name: Predict what the converge does to the node through the production task file
+            ansible.builtin.include_role:
+              name: billet_dev.billet.host
+              tasks_from: node-drain-prediction
+
+- name: Run the converge's dry run
+  ansible.builtin.command:
+    argv: [ansible-playbook, --check, -i, "localhost,", "{{ billet_gate_prediction_root.path }}/check-play.yml"]
+  register: billet_gate_prediction_run
+  changed_when: false
+  failed_when: false
+
+- name: Read what the answerer was asked
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_prediction_root.path }}/calls"
+  register: billet_gate_prediction_calls
+  failed_when: false
+
+- name: Read what the answerer was handed on its standard input
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_prediction_root.path }}/asked-stdin"
+  register: billet_gate_prediction_stdin
+  failed_when: false
+
+- name: Find any file the dry run wrote beside the configuration
+  ansible.builtin.find:
+    paths: "{{ billet_gate_prediction_root.path }}/etc"
+    hidden: true
+    file_type: any
+  register: billet_gate_prediction_etc
+
+- name: Hold the prediction and the asking to the case
+  vars:
+    billet_gate_asked: "{{ (billet_gate_prediction_calls.content | default('') | b64decode).splitlines() }}"
+    billet_gate_seen: "{{ billet_gate_prediction_stdin.content | default('') | b64decode }}"
+    billet_gate_said: "{{ billet_gate_prediction_run.stdout | default('') }}"
+  ansible.builtin.assert:
+    that:
+      - billet_gate_prediction_run.rc == 0
+      # THE PREDICTION SAID, once.
+      - >-
+        billet_gate_said | regex_findall('Node predicted: [a-z ]+[.]')
+        == ['Node predicted: ' ~ billet_gate_prediction_case.predicted ~ '.']
+      - billet_gate_asked | length == (1 if billet_gate_prediction_case.asked else 0)
+      - >-
+        not billet_gate_prediction_case.asked or
+        billet_gate_asked[0] == 'node config-change --installed ' ~ billet_gate_prediction_root.path
+        ~ '/etc/billet.yaml --candidate - --json'
+      # THE RENDERING WHOLE, after the role's header, which differs from the installed
+      # file (max_vcpu).
+      - >-
+        not billet_gate_prediction_case.asked or
+        (billet_gate_seen.splitlines()[0].startswith('# Rendered by the billet_dev.billet collection')
+         and (billet_gate_seen.splitlines()[1:] | join('\n') | from_yaml) == billet_gate_prediction_rendering)
+      # A DRY RUN WRITES NOTHING: the installed file alone.
+      - billet_gate_prediction_etc.files | map(attribute='path') | map('basename') | list == ['billet.yaml']
+    fail_msg: >-
+      {{ billet_gate_prediction_case.name }}: the dry run answered {{ billet_gate_prediction_run.rc }},
+      said {{ billet_gate_said | regex_findall('Node predicted: [a-z ]+[.]') }}, asked {{ billet_gate_asked }},
+      and left {{ billet_gate_prediction_etc.files | map(attribute='path') | list }}

@@ -18,7 +18,7 @@ import (
 
 // cordonFixturesRoot is where the host role's cordon parser reads what these commands
 // answer (node-cordon-answer.yml).
-const cordonFixturesRoot = "../../../ansible_collections/junioryono/billet/tests/fixtures/node-cordon"
+const cordonFixturesRoot = "../../../ansible_collections/billet_dev/billet/tests/fixtures/node-cordon"
 
 // runJSON runs a command as an operator named ops and decodes its one JSON answer.
 func runJSON(t *testing.T, cmd func(env cli.Env) error) (string, map[string]any) {

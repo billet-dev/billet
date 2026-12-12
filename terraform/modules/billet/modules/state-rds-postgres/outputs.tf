@@ -56,7 +56,7 @@ output "dsn_template" {
 }
 
 output "ssl_bundle_url" {
-  description = "Where the RDS certificate bundle for this region comes from. Install it at ssl_root_cert_path on the controller — the junioryono.billet.host role does it from billet_state_ca_bundle_src — or verify-full has nothing to verify against. Empty for an adopted endpoint, whose TLS is yours."
+  description = "Where the RDS certificate bundle for this region comes from. Install it at ssl_root_cert_path on the controller — the billet_dev.billet.host role does it from billet_state_ca_bundle_src — or verify-full has nothing to verify against. Empty for an adopted endpoint, whose TLS is yours."
   value       = local.create ? "https://truststore.pki.rds.amazonaws.com/${data.aws_region.this.region}/${data.aws_region.this.region}-bundle.pem" : ""
 }
 

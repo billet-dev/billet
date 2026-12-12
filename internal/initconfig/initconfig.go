@@ -1224,7 +1224,7 @@ func firecrackerNodeBlocks(trusted bool, h HostInputs) string {
 
 	return siteYAML(h) + fmt.Sprintf(`
   # THE MICROVM BACKEND. These name what the HOST must provide; billet does not
-  # create them. The junioryono.billet.host Ansible role installs the bridges and
+  # create them. The billet_dev.billet.host Ansible role installs the bridges and
   # bootstraps Ceph; the guest kernel below is yours to place. `+"`billet check`"+`
   # reports whichever is missing.
   firecracker:
