@@ -142,6 +142,40 @@ func (a *Allocator) ListJobs(ctx context.Context, f JobFilter, after JobCursor, 
 	return out, err
 }
 
+// ListRunJobs reads at most limit of the jobs that started in one of GitHub's
+// workflow runs in one repository, an ASCII owner/name compared without case,
+// every attempt's, oldest assignment first (ListRunJobSummaries). The caller
+// bounds and judges what it may show.
+func (a *Allocator) ListRunJobs(ctx context.Context, runID int64, repo string, limit int) ([]JobSummary, error) {
+	if runID <= 0 {
+		return nil, fmt.Errorf("alloc: run %d is not one GitHub numbers", runID)
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("alloc: a read of a run's jobs holds at least one, not %d", limit)
+	}
+
+	var out []JobSummary
+
+	err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ListRunJobSummaries(ctx, ledgerdb.ListRunJobSummariesParams{
+			RunID: runID, Repo: strings.ToLower(repo), MaxRows: int64(limit),
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: list the jobs of run %d: %w", runID, err)
+		}
+
+		out = make([]JobSummary, 0, len(rows))
+		for i := range rows {
+			row := ledgerdb.ListJobSummariesRow(rows[i])
+			out = append(out, jobSummaryOf(&row))
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
 func jobSummaryOf(r *ledgerdb.ListJobSummariesRow) JobSummary {
 	s := JobSummary{
 		LeaseID: r.LeaseID, Tier: r.Tier, Node: r.Node, Repo: r.Repo, WorkflowRef: r.WorkflowRef,
