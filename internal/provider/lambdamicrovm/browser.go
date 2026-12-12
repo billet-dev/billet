@@ -26,6 +26,12 @@ func (p *Provider) BrowserReady(ctx context.Context) error {
 		return fmt.Errorf("%w: the gateway does not answer: %w", provider.ErrWorkspaceNotReady, err)
 	}
 
+	// THE CONNECTOR, PROVED HERE TOO, so a refused one is said before a session asks for it; each
+	// session's run proves it again.
+	if _, err := p.proveConnector(ctx); err != nil {
+		return fmt.Errorf("%w: %w", provider.ErrWorkspaceNotReady, err)
+	}
+
 	return nil
 }
 
@@ -99,10 +105,15 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		return nil, fmt.Errorf("lambdamicrovm: %s's record is another session's", spec.Name)
 	}
 
-	if found && r.ID == "" {
-		if err := p.learnID(ctx, r); err != nil {
+	// A RUN BEING RELEASED IS SETTLED BELOW, never proved again first; one refused at its replay
+	// is released there, and a new run proved afresh follows it.
+	if found && r.ID == "" && !r.Releasing {
+		released, err := p.replay(ctx, r)
+		if err != nil {
 			return nil, err
 		}
+
+		found = !released
 	}
 
 	if found {
@@ -132,7 +143,14 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		}
 	}
 
-	r, err = p.newRecord(spec, image, version)
+	// THE CONNECTOR PROVED FOR THIS RUN, its version named, before the run is recorded: a record is
+	// asked again as it is, so what it names is decided here once.
+	egress, err := p.proveConnector(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	r, err = p.newRecord(spec, image, version, egress)
 	if err != nil {
 		return nil, err
 	}
@@ -154,6 +172,37 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 	}
 
 	return r, nil
+}
+
+// replay asks r's run again, its MicroVM not yet learned, once the connector version it names is
+// proved again: its groups and its VPC's DNS are no version's own, and the run may be sent only
+// now. A version refused now is a run that may already exist (its first send's answer was lost):
+// it is released, never resumed, through settle, which records it releasing before anything else,
+// learns its MicroVM by its token and ends it, so a later launch settles it again rather than
+// finishing it; once it is settled, replay answers it released, and the launch proves a new run.
+// A proof that could not tell sends nothing.
+func (p *Provider) replay(ctx context.Context, r *record) (bool, error) {
+	var proof error
+
+	if len(r.Egress) != 1 {
+		proof = fmt.Errorf("%w: %s's run names %d egress connectors", ErrConnectorRefused, r.Name, len(r.Egress))
+	} else {
+		proof = p.proveVersion(ctx, r.Egress[0])
+	}
+
+	switch {
+	case proof == nil:
+		return false, p.learnID(ctx, r)
+	case !errors.Is(proof, ErrConnectorRefused):
+		return false, proof
+	}
+
+	if err := p.settle(ctx, r); err != nil {
+		return false, errors.Join(proof,
+			fmt.Errorf("lambdamicrovm: release %s's run on a refused connector: %w", r.Name, err))
+	}
+
+	return true, nil
 }
 
 // finish hands r's session its grant over its bridge, once, and registers it at the gateway,

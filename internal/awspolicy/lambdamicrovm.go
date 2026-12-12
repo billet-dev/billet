@@ -8,6 +8,7 @@ import (
 	"github.com/billet-dev/billet/internal/archivestore"
 	"github.com/billet-dev/billet/internal/awsmicrovm"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider/ec2"
 	"github.com/billet-dev/billet/internal/provider/lambdamicrovm"
 )
 
@@ -87,7 +88,7 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 		lambdamicrovm.ImageNamePattern())
 	ownerKey := "aws:ResourceTag/" + lambdamicrovm.OwnerTagKey
 
-	stmts := make([]Statement, 0, 12)
+	stmts := make([]Statement, 0, 14)
 	stmts = append(stmts,
 		// THE LISTINGS, which IAM authorizes on no resource.
 		Statement{
@@ -109,11 +110,23 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 			Condition: ownerTagCondition(ownerKey, owner),
 		},
 		// THE TWO CONNECTORS A RUN NAMES, and nothing else: a run naming a connector is refused
-		// without this on it (measured 2026-12-05).
+		// without this on it (measured 2026-12-05). A run names the egress connector's version its
+		// launch proved, so its versions' qualified ARNs too.
 		Statement{
 			Sid: "BilletMicroVMPassConnectors", Effect: "Allow",
 			Action:   []string{awsmicrovm.ActionPassConnector},
-			Resource: []string{config.IngressConnector(region), m.EgressConnector},
+			Resource: []string{config.IngressConnector(region), m.EgressConnector, m.EgressConnector + ":*"},
+		},
+		// THE CONNECTOR'S PROOF (ADR-057): the connector read, on it alone, and where its interfaces
+		// are, whether their VPC answers DNS and what their groups let out, which EC2 authorizes on no
+		// resource.
+		Statement{
+			Sid: "BilletMicroVMConnectorRead", Effect: "Allow",
+			Action: awsmicrovm.ConnectorIAMActions(), Resource: []string{m.EgressConnector, m.EgressConnector + ":*"},
+		},
+		Statement{
+			Sid: "BilletMicroVMNetworkRead", Effect: "Allow",
+			Action: ec2.NetworkReadIAMActions(), Resource: []string{"*"},
 		},
 		// LAMBDA'S OWN WAY TO THE INTERNET, denied in every region, whatever else the role holds.
 		// Should the real test find a golden's create refused by it (a create naming no egress

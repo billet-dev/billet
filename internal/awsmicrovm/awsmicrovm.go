@@ -462,8 +462,13 @@ var endpointRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 // region and a 12-digit account.
 var imageARNRe = regexp.MustCompile(`^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:microvm-image:[^\s]+$`)
 
-// call sends one request and decodes a 2xx answer into out (nil for none).
+// call sends one request of the MicroVM API and decodes a 2xx answer into out (nil for none).
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, body any, out any) error {
+	return c.callAt(ctx, apiVersion, method, path, query, body, out)
+}
+
+// callAt is call for the API whose version path is version.
+func (c *Client) callAt(ctx context.Context, version, method, path string, query url.Values, body, out any) error {
 	var payload []byte
 
 	if body != nil {
@@ -475,7 +480,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 		payload = b
 	}
 
-	target := c.endpoint + apiVersion + path
+	target := c.endpoint + version + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
