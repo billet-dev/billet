@@ -52,8 +52,24 @@ const (
 	// imageReady bounds the image's ready hook; its validate hook is microvmimage's.
 	imageReady = 5 * time.Minute
 	// artifactPrefix is where the code artifacts are in the bucket.
-	artifactPrefix = "billet-microvm-images/"
+	artifactPrefix = ArtifactPrefix
 )
+
+// ArtifactPrefix is where a golden's code artifacts are in the bucket, each under its deployment
+// and its builder's name.
+const ArtifactPrefix = "billet-microvm-images/"
+
+// ArtifactPattern is every code artifact of deployment's as an IAM resource matches it ("*" for
+// every deployment's): what a node's grant puts and reads, so two deployments sharing a bucket never
+// write each other's.
+func ArtifactPattern(deployment string) string {
+	return ArtifactPrefix + deployment + "/" + ImageNamePattern()
+}
+
+// artifactKey is b's code artifact's key, for the artifact whose SHA-256 is sum.
+func artifactKey(b *build, sum string) string {
+	return artifactPrefix + b.Deployment + "/" + b.Name + "/" + sum + ".zip"
+}
 
 // ErrArtifactExists is a code artifact's key already written, which a bucket that writes no object
 // over another answers a put with.
@@ -253,7 +269,7 @@ func (p *Provider) newBuild(spec provider.Spec) (*build, error) {
 	// A REQUEST LAMBDA'S CLIENT WOULD REFUSE IS NEVER RECORDED, since a record is asked again until
 	// it is answered: its artifact's key as a digest's would name it.
 	probe := *b
-	probe.ArtifactKey = artifactPrefix + b.Name + "/" + strings.Repeat("0", 64) + ".zip"
+	probe.ArtifactKey = artifactKey(b, strings.Repeat("0", 64))
 
 	if err := imageInput(&probe).Check(); err != nil {
 		return nil, fmt.Errorf("lambdamicrovm: %s's image could never be asked: %w", spec.Name, err)
@@ -289,7 +305,7 @@ func (p *Provider) startBuild(ctx context.Context, b *build) error {
 
 		sum := sha256.Sum256(artifact)
 		b.ArtifactSHA = hex.EncodeToString(sum[:])
-		b.ArtifactKey = artifactPrefix + b.Name + "/" + b.ArtifactSHA + ".zip"
+		b.ArtifactKey = artifactKey(b, b.ArtifactSHA)
 
 		if err := p.bs.put(b); err != nil {
 			return err
