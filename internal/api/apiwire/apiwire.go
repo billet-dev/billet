@@ -71,6 +71,12 @@ type WorkspaceResponse struct {
 	// StartWaitingSince is when the wait StartWaiting names began: the hold of a create's start, or
 	// its host's first not attempting a resume.
 	StartWaitingSince string `json:"start_waiting_since,omitempty"`
+	// EgressClosed is that its node closed it because it cannot serve its network rules (#1484), in
+	// words: it reaches nothing until its node can serve them again, and is not ended for it. Empty
+	// unless it is running on the VMM its node said so of.
+	EgressClosed string `json:"egress_closed,omitempty"`
+	// EgressClosedSince is when its node first said so of that VMM.
+	EgressClosedSince string `json:"egress_closed_since,omitempty"`
 	// TokenRefusal says why its running VMM has no repository token, so a push from it
 	// fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none
 	// was refused.

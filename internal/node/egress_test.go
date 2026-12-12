@@ -33,6 +33,11 @@ type fakeEgressHost struct {
 	refusedIncomplete bool
 	refusedOK         bool
 	refusedAsked      []string
+	// routed is what Routed answers, routedOK false for could-not-tell (#1484).
+	routed   egress.RoutedState
+	routedOK bool
+	// routedBeforeReconcile says Routed was asked before any sweep judged the rules.
+	routedBeforeReconcile bool
 }
 
 func (f *fakeEgressHost) Refused(key string) ([]egress.Refused, bool, bool) {
@@ -83,6 +88,16 @@ func (f *fakeEgressHost) HandOver(context.Context) {
 	defer f.mu.Unlock()
 
 	f.handedOver++
+}
+
+func (f *fakeEgressHost) Routed() (egress.RoutedState, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	// ASKED ONLY ONCE THE SWEEP JUDGED THE RULES: what it says before then is the last sweep's.
+	f.routedBeforeReconcile = f.routedBeforeReconcile || len(f.reconciled) == 0
+
+	return f.routed, f.routedOK
 }
 
 // enforcingProvider is a backend that says it can enforce a list, and keeps the specs

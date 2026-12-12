@@ -537,6 +537,19 @@ func TestAWorkspaceIsClosedOrLeftWhileTheHostsNetworksCannotBeRead(t *testing.T)
 				t.Errorf("closed %t, want %t; scripts:\n%s", closed, c.closed, strings.Join(after, "\n"))
 			}
 
+			// AND SAID SO OF THE WORKSPACE (#1484), why from whether its own rules had gone; one left as
+			// it is, served.
+			state, ok := h.Routed()
+
+			switch want := map[bool]ClosedWhy{true: ClosedUnrestored, false: ClosedUnproved}[c.gone]; {
+			case !ok:
+				t.Error("the host said nothing of its workspaces")
+			case c.closed && state.Closed[guestKey] != want:
+				t.Errorf("a workspace closed while served was said %+v, want closed %q", state, want)
+			case !c.closed && (len(state.Closed) != 0 || !slices.Equal(state.Served, []string{guestKey})):
+				t.Errorf("a workspace left as it is was said %+v, want served", state)
+			}
+
 			for _, s := range after {
 				if strings.Contains(s, "@allow_"+guestKey+" accept") {
 					t.Errorf("rules were written from networks this sweep could not read:\n%s", s)
@@ -718,5 +731,38 @@ func TestAWorkspaceThisProcessClosedIsNotReportedAsRunOpen(t *testing.T) {
 
 	if h.live[guestKey].rec.rec.Incomplete {
 		t.Error("a workspace this process closed is reported as having run open")
+	}
+}
+
+// A LIVE CLOSE KEEPS WHY ITS WORKSPACE WAS CLOSED (#1484): a later sweep's close finds the drop in force
+// rather than the rules gone, and its rules that had gone are said so still; and a close whose drop nft
+// refused is said nothing of, never said to reach nothing.
+func TestALiveCloseKeepsWhyAndIsSaidOnlyOnceItsDropWentIn(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := aHost(t, f)
+	h.Prepare(t.Context())
+
+	if err := h.Attach(t.Context(), aWorkspace(), listed(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	h.lifecycle.Lock()
+	a := h.live[guestKey]
+	h.closeLive(t.Context(), a, errors.New("its rules went"), true)
+	h.closeLive(t.Context(), a, errors.New("its drop holds"), false)
+	h.lifecycle.Unlock()
+
+	if state, ok := h.Routed(); !ok || state.Closed[guestKey] != ClosedUnrestored {
+		t.Fatalf("a workspace whose rules had gone, closed again, was said %+v (%t)", state, ok)
+	}
+
+	h.lifecycle.Lock()
+	a.closedByUs = false
+	h.lifecycle.Unlock()
+
+	if state, ok := h.Routed(); !ok || len(state.Closed) != 0 || len(state.Served) != 0 {
+		t.Fatalf("a close whose drop never went in was said %+v (%t), want nothing", state, ok)
 	}
 }
