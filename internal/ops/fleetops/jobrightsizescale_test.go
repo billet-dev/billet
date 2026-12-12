@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"math/rand/v2"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -268,7 +269,8 @@ func TestRightsizeReadsTheReferenceWeekWithinItsGuard(t *testing.T) {
 func TestRightsizeReadsInPagesAndReadsTheHead(t *testing.T) {
 	t.Parallel()
 
-	f, err := parser.ParseFile(token.NewFileSet(), "jobrightsize.go", nil, 0)
+	// THE RULE IS internal/rightsize's, which reads every run's detail for the command.
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", "rightsize", "rightsize.go"), nil, 0)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -286,12 +288,12 @@ func TestRightsizeReadsInPagesAndReadsTheHead(t *testing.T) {
 
 	for _, want := range []string{"JobDetails", "JudgeGuestHead"} {
 		if !slices.Contains(called, want) {
-			t.Errorf("jobrightsize.go does not call %s", want)
+			t.Errorf("internal/rightsize does not call %s", want)
 		}
 	}
 	for _, banned := range []string{"LeaseUsageSeries", "LeaseGuestReport", "JudgeGuest", "ReadGuest", "Decode"} {
 		if slices.Contains(called, banned) {
-			t.Errorf("jobrightsize.go calls %s, which reads a run at a time or a report whole", banned)
+			t.Errorf("internal/rightsize calls %s, which reads a run at a time or a report whole", banned)
 		}
 	}
 }
