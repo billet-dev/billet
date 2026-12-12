@@ -18,8 +18,8 @@ import (
 )
 
 // uplinkSystemctl stands in for systemctl, answering `show` about the shaper's
-// unit, or the browser gateway's, with the given states and refusing a restart, and records each call
-// with the deadline it ran under.
+// unit, or the browser gateway's, with the given states and refusing a restart,
+// and records each call with the deadline it ran under.
 type uplinkSystemctl struct {
 	enabled, active string
 	calls           [][]string

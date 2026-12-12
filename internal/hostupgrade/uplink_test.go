@@ -160,4 +160,62 @@ func TestACommittedUpgradeWhoseServicesFailStillRestartsTheShaper(t *testing.T) 
 	if last := h.did[len(h.did)-1]; last != "restart-uplink" {
 		t.Fatalf("the committed upgrade ended with %q, want the shaper's restart:\n  %v", last, h.did)
 	}
+
+	if n := len(h.did); h.did[n-2] != "restart-gateway" {
+		t.Fatalf("the committed upgrade did not restart the gateway before the shaper:\n  %v", h.did)
+	}
+}
+
+// A FAILED OR PANICKING GATEWAY RESTART DECIDES NOTHING, as the shaper's does: the
+// upgrade stays committed, it is said with the command that finishes it, and the
+// shaper is still moved after it.
+func TestAFailedOrPanickingGatewayRestartLeavesTheUpgradeCommitted(t *testing.T) {
+	for name, h := range map[string]Host{
+		"failed":    &fakeHost{failAt: "restart-gateway"},
+		"panicking": &panickingGatewayHost{fakeHost: &fakeHost{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newJournal(t)
+
+			var logged bytes.Buffer
+
+			err := Run(t.Context(), Request{Journal: j, Host: h, Log: slog.New(slog.NewTextHandler(&logged, nil))})
+			if err != nil {
+				t.Fatalf("an upgrade whose only failure was the gateway's restart returned %v", err)
+			}
+
+			if j.Step != StepCommitted {
+				t.Fatalf("the journal records %s, want committed", j.Step)
+			}
+
+			did := didOf(h)
+			if last := did[len(did)-1]; last != "restart-uplink" {
+				t.Fatalf("the shaper's restart did not run after the gateway's:\n  %v", did)
+			}
+
+			if !strings.Contains(logged.String(), "systemctl restart billet-gateway.service") {
+				t.Errorf("the gateway's failed restart was not said with its command:\n%s", logged.String())
+			}
+		})
+	}
+}
+
+// panickingGatewayHost's gateway restart panics.
+type panickingGatewayHost struct{ *fakeHost }
+
+func (h *panickingGatewayHost) RestartGateway(context.Context) error {
+	h.did = append(h.did, "restart-gateway")
+
+	panic("the gateway's restart panicked")
+}
+
+func didOf(h Host) []string {
+	switch h := h.(type) {
+	case *fakeHost:
+		return h.did
+	case *panickingGatewayHost:
+		return h.did
+	}
+
+	return nil
 }

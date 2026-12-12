@@ -35,7 +35,7 @@ sudoedit /etc/billet-gateway/gateway.yaml
 | `resolvers` | public resolvers it asks every name of, fully qualified, as `IP:port`. Never the host's stub, a link-local, private or shared address, or a VPC's resolver, which a security group does not govern |
 | `deny` | prefixes no session reaches, beside every address that is not public: the deployment's own public addresses (its control plane's, its nodes', its Elastic IP) |
 
-Then deny it this host's own addresses, which only this host can name: its private address and, where it holds one, its Elastic IP. systemd judges what reaches the gateway by its source and what leaves by its destination, so sessions, which come from the VPC's other addresses, still reach it, and the gateway can no longer dial this host (the node's and the control plane's listeners among them). Anything on this host that dials the gateway's own `listen` address is refused as well, which nothing of billet's does. The packaged test does not apply this drop-in:
+Then deny it this host's own addresses, which only this host can name: its private address and, where it holds one, its Elastic IP. systemd judges what reaches the gateway by its source and what leaves by its destination, so sessions, which come from the VPC's other addresses, still reach it, and the gateway can no longer dial this host (the node's and the control plane's listeners among them). Anything on this host that dials the gateway's own `listen` address is refused as well, which nothing of billet's does. The packaged test does not apply this drop-in.
 
 ```bash
 sudo systemctl edit billet-gateway.service
@@ -52,7 +52,7 @@ Put the Elastic IP in `gateway.yaml`'s `deny` as well. Then start it:
 sudo systemctl enable --now billet-gateway.socket billet-gateway.service
 ```
 
-A package upgrade, and `billet host-upgrade` (the upgrade timer's rollouts among them), restarts a running gateway onto the new binary; its sessions' nodes register them again.
+A package upgrade restarts a running gateway onto the new binary, and `billet host-upgrade` (the upgrade timer's rollouts among them) a running, enabled one; its sessions' nodes register them again.
 
 The service reports ready only once both its listeners are bound. `journalctl -u billet-gateway` names its identity, the SHA-256 of its key's public key, which each session's grant pins.
 

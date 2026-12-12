@@ -560,7 +560,11 @@ for unit in billet-gateway.service billet-gateway.socket; do
     if systemctl is-active --quiet "${unit}"; then
         fail "the package's removal left ${unit} active"
     fi
-    if [ -e "/etc/systemd/system/sockets.target.wants/${unit}" ] || [ -e "/etc/systemd/system/multi-user.target.wants/${unit}" ]; then
+    # -L as well as -e: the removal takes the unit file a link left behind points to, and a
+    # dangling link is no file to -e, though a reinstall would enable the unit again by it.
+    wants_socket=/etc/systemd/system/sockets.target.wants/${unit}
+    wants_multi=/etc/systemd/system/multi-user.target.wants/${unit}
+    if [ -L "${wants_socket}" ] || [ -e "${wants_socket}" ] || [ -L "${wants_multi}" ] || [ -e "${wants_multi}" ]; then
         fail "the package's removal left ${unit} enabled"
     fi
 done

@@ -222,10 +222,10 @@ nfpms:
 
     scripts:
       # postinstall STARTS NOTHING. It reloads systemd, prepares the host, arms
-      # the two timers, and restarts a browser gateway only where one already runs,
-      # onto the binary just installed. Installing billet must
-      # not connect a machine to GitHub and start accepting other people's jobs;
-      # that is the administrator's decision, and it cannot be made before
+      # the two timers, and restarts a browser gateway only where one already
+      # runs, onto the binary just installed. Installing billet must not connect
+      # a machine to GitHub and start accepting other people's jobs; that is the
+      # administrator's decision, and it cannot be made before
       # /etc/billet/billet.yaml says something true.
       postinstall: deploy/scripts/postinstall.sh
       preremove: deploy/scripts/preremove.sh

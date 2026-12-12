@@ -270,8 +270,10 @@ if grep -q 'try-restart' /calls; then
 fi
 rm -f /calls
 IS_ACTIVE_EXIT=0 PATH="/shim:${PATH}" sh /postinstall.sh configure
-if ! grep -q '^systemctl try-restart billet-gateway.service$' /calls; then
-    echo "the package did not restart a running gateway onto its binary:" >&2
+restart_at=$(grep -n '^systemctl try-restart billet-gateway.service$' /calls | head -n 1 | cut -d: -f1)
+reload_before=$(head -n "${restart_at:-0}" /calls | grep -c '^systemctl daemon-reload$' || true)
+if [ -z "${restart_at}" ] || [ "${reload_before}" -eq 0 ]; then
+    echo "the package did not restart a running gateway onto its binary after a reload:" >&2
     cat /calls >&2
     exit 1
 fi

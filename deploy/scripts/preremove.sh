@@ -119,7 +119,6 @@ if [ -d /run/systemd/system ]; then
         fi
     fi
 
-
     # THE UPLINK SHAPER, where the host role installed it, stops while the binary
     # its ExecStopPost clears with is still here: afterwards nothing could remove
     # the CAKE it left on the uplink. Its record is forgotten only once that
