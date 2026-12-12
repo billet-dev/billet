@@ -1568,15 +1568,11 @@ func (c *Controller) carriesPublic(ctx context.Context, ws workspace.Workspace) 
 	}
 
 	network, refused, err := c.startNetwork(ctx, ws)
-
-	switch {
-	case err != nil:
+	if err != nil {
 		return false, err
-	case refused != nil:
-		return false, nil
 	}
 
-	return network.Level.Effective() == config.EgressFull, nil
+	return refused == nil && network.Level.Effective() == config.EgressFull, nil
 }
 
 // resumeWithoutClone ends a resumed create's start that would carry no clone, since GitHub
