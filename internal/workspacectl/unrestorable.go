@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -64,9 +63,6 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 		}
 	}
 
-	// ASKED IN THIS PASS, counted against the cap beside what was settling when it began.
-	asked := 0
-
 	// EVERY GOLDEN, FAILED AND REMOVED AMONG THEM, read only once one is found unrestorable, so a
 	// rebuild that failed still holds the next to its bound.
 	var all []workspace.Golden
@@ -82,26 +78,13 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 			continue
 		}
 
+		// A BUILD OF ITS SCOPE THAT BUILDS HOLDS IT, the rebuild loop's among them: it answers this too,
+		// and two builds of one scope would race to be its newest. A rebuild that loop only owes does not,
+		// since it may wait for rebuilds to be on, its interval or a declaration that opts in, which a
+		// golden no workspace is placed from cannot: the loop's ask waits for this one instead, and
+		// decides its own again once this is the newest.
 		if settlingOf(g, unsettled) {
 			continue
-		}
-
-		// A REPOSITORY WHOSE REBUILD THE REBUILD LOOP BUILDS is left to it: its rebuild, at the same
-		// default branch, answers this too, and two builds of one scope would race to be its newest. One
-		// it only owes does not hold this, since it may wait for rebuilds to be on, its interval or a
-		// declaration that opts in, which a golden no workspace is placed from cannot: the loop's ask
-		// waits for this one instead, and decides its own again once this is the newest.
-		if g.Kind == workspace.GoldenRepository {
-			row, _, err := r.alloc.GoldenRebuildOf(ctx, g.RepositoryID)
-			if err != nil {
-				errs = append(errs, err)
-
-				continue
-			}
-
-			if row.BuildingGolden != "" {
-				continue
-			}
 		}
 
 		lost, err := r.alloc.GoldenUnrestorable(ctx, *g)
@@ -126,7 +109,7 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 		}
 
 		// THE CAP READ BEFORE GITHUB IS ASKED: the rebuilds the rebuild loop moved to building, and
-		// these, each still building.
+		// these, each still building, the ones this pass asked among them.
 		count, err := r.alloc.GoldenRebuildsBuilding(ctx)
 		if err != nil {
 			errs = append(errs, err)
@@ -134,7 +117,7 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 			continue
 		}
 
-		count += asked + unrestorableBuilding(unsettled)
+		count += unrestorableBuilding(unsettled)
 
 		if count >= settings.MaxConcurrentBuilds {
 			r.unrestorableWaits[g.ID] = now.Add(settings.Poll)
@@ -166,8 +149,6 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 				"of it is placed", "golden", g.ID, "scope", g.Scope, "error", err, "retry_at",
 				r.unrestorableWaits[g.ID])
 		default:
-			asked++
-
 			// THE REBUILD COUNTS AT ONCE for the rest of the pass: its scope builds, and was rebuilt now.
 			unsettled = append(unsettled, rebuild)
 			all = append([]workspace.Golden{rebuild}, all...)
@@ -280,7 +261,7 @@ func supersededBy(rebuild *workspace.Golden, published []workspace.Golden) bool 
 }
 
 // sameScope says whether a and b are goldens of one scope: of one repository by GitHub's id, whatever
-// its name is now, or, for any other kind, of one scope by name.
+// its name is now, or, for any other kind, of one scope exactly, since an image's name is.
 func sameScope(a, b *workspace.Golden) bool {
 	if a.Kind != b.Kind {
 		return false
@@ -290,7 +271,7 @@ func sameScope(a, b *workspace.Golden) bool {
 		return a.RepositoryID > 0 && a.RepositoryID == b.RepositoryID
 	}
 
-	return strings.EqualFold(a.Scope, b.Scope)
+	return a.Scope == b.Scope
 }
 
 // createsStartFrom is every golden a create would start from now: each repository's newest, and the

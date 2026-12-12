@@ -434,7 +434,8 @@ func TestAnOwedRebuildWithRebuildsOffHoldsNothing(t *testing.T) {
 	}
 }
 
-// A REBUILD THE LOOP BUILDS HOLDS IT: that rebuild, at the same default branch, answers it.
+// A REBUILD THE LOOP BUILDS HOLDS IT, as any build of its scope does: that rebuild, at the same default
+// branch, answers it.
 func TestARebuildTheLoopBuildsHoldsIt(t *testing.T) {
 	t.Parallel()
 
@@ -571,5 +572,34 @@ func TestARebuildPublishedFirstIsKept(t *testing.T) {
 		if st := goldenState(t, h, id); st != want {
 			t.Errorf("golden %s is %s, want %s", id, st, want)
 		}
+	}
+}
+
+// ONE PASS ASKS AS MANY REBUILDS AS THE CAP LEAVES ROOM FOR, each counted once.
+func TestOnePassAsksWhatTheCapLeavesRoomFor(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{MaxConcurrentBuilds: 2})
+	h.cfg.BaseImage = netImage
+
+	admitted, err := AdmitBaseGolden(h.cfg, alloc.GoldenBuildRequest{Image: netImage, VCPU: 2,
+		Memory: 4 * config.GiB, RequestedBy: "test"})
+	if err != nil {
+		t.Fatalf("AdmitBaseGolden: %v", err)
+	}
+
+	built, _, err := h.a.RequestGoldenBuild(t.Context(), admitted)
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild: %v", err)
+	}
+
+	h.carried(t, built.ID, true)
+	h.declaresAt(optedIn, rebuildHead)
+	h.hostSays(t, h.golden, "sha256:another")
+	h.pass(t)
+
+	if repository, base := len(h.rebuildsOf(t, h.golden.ID)), len(h.rebuildsOf(t, built.ID)); repository != 1 ||
+		base != 1 {
+		t.Fatalf("a pass under a cap of two asked %d and %d rebuilds, want one of each", repository, base)
 	}
 }
