@@ -351,6 +351,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/rightsize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A tier recommended for each job the caller may see that started in a window, from what its runs measurably used, by the thresholds the report states */
+        get: operations["getJobRightsize"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/stats": {
         parameters: {
             query?: never;
@@ -1649,6 +1666,61 @@ export interface components {
             url?: string;
             /** @description ViewerURL is the page an end user is shown the view in (#1026, ADR-050): framed by one of the application's embed origins through billet's SDK, or opened in a mobile app's WebView, and handed the token afterwards, never in its URL. */
             viewer_url?: string;
+        };
+        /** @description RightsizeJob is one job's figures on its current tier and what they recommend, as `billet jobs rightsize` decides it (internal/rightsize). A figure with nothing behind it is null, never zero. */
+        "api.RightsizeJob": {
+            /** @description BusyP90 is CPU over the charged vCPUs at p90, and DemandP90 that CPU in whole cores. */
+            busy_p90: number | null;
+            confidence: string;
+            demand_p90: number | null;
+            /** @description GuestP95 is the most memory the job's own VM said it used at p95, over what it saw, which only ever advises; HostP95 the host's memory peak at p95 over the charged memory. */
+            guest_p95: number | null;
+            host_p95: number | null;
+            job: string;
+            /** Format: int64 */
+            memory_bytes: number;
+            /** @description MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither. */
+            memory_source: string;
+            /** Format: int64 */
+            not_measured: number;
+            /**
+             * Format: int64
+             * @description OOMKills is over the runs whose host counts them, and PressureP90 the share of the lease's life some task stalled for CPU at p90.
+             */
+            oom_kills: number;
+            /** Format: int64 */
+            other_shapes: number;
+            /** Format: int64 */
+            other_tiers: number;
+            pressure_p90: number | null;
+            reason: string;
+            /** @description Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none fits or none is asked for. */
+            recommendation: string;
+            recommended_tier: string;
+            repository: string;
+            /**
+             * Format: int64
+             * @description Samples is the measured runs on that tier at that shape, which the figures are over; OtherTiers and OtherShapes the runs elsewhere; NotMeasured the runs on it that could not be measured (no usage report, no series kept, or a series that did not cover the run).
+             */
+            samples: number;
+            /** @description Tier is the current tier, the tier of the job's newest run, and VCPU and MemoryBytes the shape that run was charged. */
+            tier: string;
+            /** Format: int64 */
+            vcpu: number;
+            workflow: string;
+        };
+        /** @description RightsizeReport is a tier recommended for each job the caller may see that started in a window. */
+        "api.RightsizeReport": {
+            covers: string;
+            jobs: components["schemas"]["api.RightsizeJob"][] | null;
+            /** @description Partial says the jobs the caller may see in the window are more than one read takes, so their oldest are left out. */
+            partial: boolean;
+            since: string;
+            /** @description Thresholds and Covers say what a recommendation is made by and what the figures are. */
+            thresholds: string;
+            until: string;
+            /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC. */
+            window: string;
         };
         /** @description ScopeResponse is the organisations seen whole and the single repositories seen, each lower-cased. */
         "api.ScopeResponse": {
@@ -5085,6 +5157,86 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobRightsize: {
+        parameters: {
+            query?: {
+                /** @description the jobs that started in the last 24h, 7d or 30d; default 7d */
+                window?: string;
+                /** @description only this repository, owner/name, compared without case */
+                repository?: string;
+                /** @description only this tier */
+                tier?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A tier recommended for each job the caller may see that started in a window, from what its runs measurably used, by the thresholds the report states */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.RightsizeReport"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

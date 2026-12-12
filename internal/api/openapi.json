@@ -2478,6 +2478,194 @@
         ],
         "type": "object"
       },
+      "api.RightsizeJob": {
+        "additionalProperties": false,
+        "description": "RightsizeJob is one job's figures on its current tier and what they recommend, as `billet jobs rightsize` decides it (internal/rightsize). A figure with nothing behind it is null, never zero.",
+        "properties": {
+          "busy_p90": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "BusyP90 is CPU over the charged vCPUs at p90, and DemandP90 that CPU in whole cores."
+          },
+          "confidence": {
+            "type": "string"
+          },
+          "demand_p90": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "guest_p95": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "GuestP95 is the most memory the job's own VM said it used at p95, over what it saw, which only ever advises; HostP95 the host's memory peak at p95 over the charged memory."
+          },
+          "host_p95": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "memory_source": {
+            "description": "MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither.",
+            "type": "string"
+          },
+          "not_measured": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "oom_kills": {
+            "description": "OOMKills is over the runs whose host counts them, and PressureP90 the share of the lease's life some task stalled for CPU at p90.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "other_shapes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "other_tiers": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pressure_p90": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recommendation": {
+            "description": "Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none fits or none is asked for.",
+            "type": "string"
+          },
+          "recommended_tier": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "samples": {
+            "description": "Samples is the measured runs on that tier at that shape, which the figures are over; OtherTiers and OtherShapes the runs elsewhere; NotMeasured the runs on it that could not be measured (no usage report, no series kept, or a series that did not cover the run).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tier": {
+            "description": "Tier is the current tier, the tier of the job's newest run, and VCPU and MemoryBytes the shape that run was charged.",
+            "type": "string"
+          },
+          "vcpu": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "busy_p90",
+          "confidence",
+          "demand_p90",
+          "guest_p95",
+          "host_p95",
+          "job",
+          "memory_bytes",
+          "memory_source",
+          "not_measured",
+          "oom_kills",
+          "other_shapes",
+          "other_tiers",
+          "pressure_p90",
+          "reason",
+          "recommendation",
+          "recommended_tier",
+          "repository",
+          "samples",
+          "tier",
+          "vcpu",
+          "workflow"
+        ],
+        "type": "object"
+      },
+      "api.RightsizeReport": {
+        "additionalProperties": false,
+        "description": "RightsizeReport is a tier recommended for each job the caller may see that started in a window.",
+        "properties": {
+          "covers": {
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/api.RightsizeJob"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "partial": {
+            "description": "Partial says the jobs the caller may see in the window are more than one read takes, so their oldest are left out.",
+            "type": "boolean"
+          },
+          "since": {
+            "type": "string"
+          },
+          "thresholds": {
+            "description": "Thresholds and Covers say what a recommendation is made by and what the figures are.",
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "covers",
+          "jobs",
+          "partial",
+          "since",
+          "thresholds",
+          "until",
+          "window"
+        ],
+        "type": "object"
+      },
       "api.ScopeResponse": {
         "additionalProperties": false,
         "description": "ScopeResponse is the organisations seen whole and the single repositories seen, each lower-cased.",
@@ -9445,6 +9633,113 @@
           }
         },
         "summary": "The energy of the jobs the caller may see that started in a window, each source apart: the whole window, bucket by bucket, and by tier, workflow, repository and host"
+      }
+    },
+    "/api/v1/jobs/rightsize": {
+      "get": {
+        "operationId": "getJobRightsize",
+        "parameters": [
+          {
+            "description": "the jobs that started in the last 24h, 7d or 30d; default 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this tier",
+            "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.RightsizeReport"
+                }
+              }
+            },
+            "description": "A tier recommended for each job the caller may see that started in a window, from what its runs measurably used, by the thresholds the report states"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "A tier recommended for each job the caller may see that started in a window, from what its runs measurably used, by the thresholds the report states"
       }
     },
     "/api/v1/jobs/stats": {
