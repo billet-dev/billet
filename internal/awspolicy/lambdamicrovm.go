@@ -122,7 +122,7 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 		// resource.
 		Statement{
 			Sid: "BilletMicroVMConnectorRead", Effect: "Allow",
-			Action: awsmicrovm.ConnectorIAMActions(), Resource: []string{m.EgressConnector},
+			Action: awsmicrovm.ConnectorIAMActions(), Resource: []string{m.EgressConnector, m.EgressConnector + ":*"},
 		},
 		Statement{
 			Sid: "BilletMicroVMNetworkRead", Effect: "Allow",

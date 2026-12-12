@@ -69,7 +69,22 @@ func TestTheClientReadsTheConnectorLambdaAnswered(t *testing.T) {
 		t.Errorf("a connector not there: %v, want ErrNotFound", err)
 	}
 
-	for _, arn := range []string{fixtureConnector + ":1", "nc-1", "arn:aws:lambda:us-west-2:111122223333:microvm-image:x"} {
+	// A VERSION'S READ BY ITS QUALIFIED ARN answers that version, held to the version asked.
+	if got, err := v1.GetConnector(t.Context(), fixtureConnector+":1"); err != nil || got.Version != 1 ||
+		got.VersionARN != fixtureConnector+":1" || len(got.Groups) != 1 {
+		t.Errorf("a version's read: %+v %v", got, err)
+	}
+
+	if _, err := v1.GetConnector(t.Context(), fixtureConnector+":2"); !errors.Is(err, ErrBadAnswer) {
+		t.Errorf("a version's read answered as another version: %v, want ErrBadAnswer", err)
+	}
+
+	if _, err := c.GetConnector(t.Context(), fixtureConnector+":1"); !errors.Is(err, ErrBadAnswer) {
+		t.Errorf("an unqualified answer to a version's read: %v, want ErrBadAnswer", err)
+	}
+
+	for _, arn := range []string{fixtureConnector + ":0", fixtureConnector + ":x", "nc-1",
+		"arn:aws:lambda:us-west-2:111122223333:microvm-image:x"} {
 		if _, err := c.GetConnector(t.Context(), arn); err == nil || errors.Is(err, ErrBadAnswer) {
 			t.Errorf("GetConnector(%s): %v, want refused before it is asked", arn, err)
 		}

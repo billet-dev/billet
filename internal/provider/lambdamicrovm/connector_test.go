@@ -47,9 +47,12 @@ func (n *fakeNetwork) SubnetVPCs(_ context.Context, ids []string) (map[string]st
 		return nil, n.err
 	}
 
+	// AS EC2 ANSWERS, a subnet it does not hold left out, never named with no VPC.
 	out := map[string]string{}
 	for _, id := range ids {
-		out[id] = n.vpcs[id]
+		if v, ok := n.vpcs[id]; ok {
+			out[id] = v
+		}
 	}
 
 	return out, nil
@@ -72,7 +75,9 @@ func (n *fakeNetwork) Egress(_ context.Context, groups []string) (map[string][]e
 
 	out := map[string][]ec2.EgressRule{}
 	for _, g := range groups {
-		out[g] = n.rules[g]
+		if rules, ok := n.rules[g]; ok {
+			out[g] = rules
+		}
 	}
 
 	return out, nil
@@ -136,6 +141,18 @@ func TestAConnectorTheProofRefusesRunsNothing(t *testing.T) {
 		{"its read refused", func(r *rig) { r.l.connectorErr = awsmicrovm.ErrAccessDenied }, false},
 		{"its subnets unread", func(r *rig) { r.network().err = errors.New("throttled") }, false},
 		{"two connectors configured", func(r *rig) { r.p.cfg.Egress = []string{testConnector, testConnector} }, true},
+		{"its version answered as another", func(r *rig) {
+			r.l.versions = map[string]awsmicrovm.Connector{testConnector + ":3": version(testConnector+":2",
+				[]string{"subnet-a"}, []string{"sg-a"})}
+		}, false},
+		{"a subnet answered no VPC", func(r *rig) {
+			r.l.versions = map[string]awsmicrovm.Connector{testConnector + ":3": version(testConnector+":3",
+				[]string{"subnet-a", "subnet-z"}, []string{"sg-a"})}
+		}, false},
+		{"a group not answered", func(r *rig) {
+			r.l.versions = map[string]awsmicrovm.Connector{testConnector + ":3": version(testConnector+":3",
+				[]string{"subnet-a"}, []string{"sg-a", "sg-z"})}
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,4 +249,179 @@ func TestTheConnectorsEgressIsTheGatewaysAlone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// egressOf is the connectors the run of the record named name was asked with.
+func (r *rig) egressOf(t *testing.T, name string) []string {
+	t.Helper()
+
+	rec := mustRecord(t, r.p, name)
+
+	r.l.mu.Lock()
+	defer r.l.mu.Unlock()
+
+	return r.l.inputs[rec.Token].Egress
+}
+
+// unsent records a run of spec that was never answered, naming version, as a crash between its
+// record and its send leaves it.
+func (r *rig) unsent(t *testing.T, spec provider.Spec, version string) {
+	t.Helper()
+
+	rec, err := r.p.newRecord(spec, testImage, "1.0", version)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.p.rs.put(rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A RECORDED RUN IS ASKED AGAIN NAMING THE VERSION IT RECORDED, proved again now, whatever version
+// is latest since: a record is asked again as it is.
+func TestARecordedRunIsAskedAgainWithItsVersionProvedAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-unsent", nil)
+	r.unsent(t, spec, testConnector+":3")
+	r.l.latest = 4
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := r.egressOf(t, spec.Name); len(got) != 1 || got[0] != testConnector+":3" {
+		t.Errorf("the recorded run was asked naming %v, want its recorded %s:3", got, testConnector)
+	}
+}
+
+// A RECORDED RUN WHOSE VERSION IS REFUSED NOW IS ENDED, NEVER FINISHED: its MicroVM, which its
+// first send may have made, is learned by its token and terminated, and the launch refused.
+func TestARecordedRunWhoseConnectorIsRefusedNowIsEnded(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-unsent", nil)
+	r.unsent(t, spec, testConnector+":3")
+	r.network().dns = true
+
+	if _, err := r.launch(t, spec); !errors.Is(err, ErrConnectorRefused) {
+		t.Fatalf("the launch: %v, want the connector refused", err)
+	}
+
+	rec := mustRecord(t, r.p, spec.Name)
+
+	r.l.mu.Lock()
+	vm, ok := r.l.vms[rec.ID]
+	r.l.mu.Unlock()
+
+	if rec.ID == "" || !ok || (vm.state != awsmicrovm.StateTerminating && vm.state != awsmicrovm.StateTerminated) {
+		t.Errorf("the run %q was not ended", rec.ID)
+	}
+
+	if got := strings.Join(r.order, " "); strings.Contains(got, "register") {
+		t.Errorf("a refused run went on to %q", got)
+	}
+}
+
+// A RECORDED RUN WHOSE PROOF CANNOT TELL IS NOT SENT: nothing is asked of Lambda.
+func TestARecordedRunWhoseProofCannotTellIsNotSent(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-unsent", nil)
+	r.unsent(t, spec, testConnector+":3")
+	r.network().err = errors.New("throttled")
+
+	_, err := r.launch(t, spec)
+	if err == nil || errors.Is(err, ErrConnectorRefused) {
+		t.Fatalf("the launch: %v, want could-not-tell", err)
+	}
+
+	r.l.mu.Lock()
+	runs := r.l.runs
+	r.l.mu.Unlock()
+
+	if runs != 0 {
+		t.Errorf("%d runs were made", runs)
+	}
+}
+
+// THE VERSION A RUN NAMES IS THE ONE JUDGED: an open group in the latest version's own
+// configuration refuses it, whatever the connector's unqualified read says.
+func TestTheVersionARunNamesIsTheOneJudged(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.l.versions = map[string]awsmicrovm.Connector{testConnector + ":3": {ARN: testConnector, Version: 3,
+		VersionARN: testConnector + ":3", State: awsmicrovm.ConnectorActive, Subnets: []string{"subnet-a"},
+		Groups: []string{"sg-open"}}}
+	r.network().rules["sg-open"] = []ec2.EgressRule{{Protocol: "-1", CIDRs: []string{"0.0.0.0/0"}}}
+
+	if _, err := r.launch(t, browserSpec(t, "billet-ws-open", nil)); !errors.Is(err, ErrConnectorRefused) {
+		t.Errorf("a launch whose version's group is open: %v, want refused", err)
+	}
+}
+
+// A RUN THAT ENDED IS FOLLOWED BY ONE PROVED AFRESH, naming the version latest now.
+func TestARunAfterOneEndedNamesTheVersionLatestNow(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-again", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	first := mustRecord(t, r.p, spec.Name)
+
+	r.l.mu.Lock()
+	r.l.vms[first.ID].state = awsmicrovm.StateTerminated
+	r.l.latest = 4
+	r.l.mu.Unlock()
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := r.egressOf(t, spec.Name); len(got) != 1 || got[0] != testConnector+":4" {
+		t.Errorf("the run after the ended one named %v, want %s:4", got, testConnector)
+	}
+}
+
+// A GATEWAY'S OWN PREFIX IS ITS ADDRESS'S: a /128 for an IPv6 one, a /32 for one written mapped.
+func TestTheGatewaysPrefixIsItsAddresss(t *testing.T) {
+	t.Parallel()
+
+	rule := func(cidr string, v6 bool) map[string][]ec2.EgressRule {
+		r := ec2.EgressRule{Protocol: "tcp", FromPort: 3128, ToPort: 3128, HasPorts: true}
+		if v6 {
+			r.IPv6CIDRs = []string{cidr}
+		} else {
+			r.CIDRs = []string{cidr}
+		}
+
+		return map[string][]ec2.EgressRule{"sg-a": {r}}
+	}
+
+	if err := judgeEgress(rule("2001:db8::10/128", true), netip.MustParseAddrPort("[2001:db8::10]:3128")); err != nil {
+		t.Errorf("an IPv6 gateway's /128: %v", err)
+	}
+
+	if err := judgeEgress(rule("203.0.113.10/32", false), netip.MustParseAddrPort("[::ffff:203.0.113.10]:3128")); err != nil {
+		t.Errorf("a gateway written mapped: %v", err)
+	}
+
+	if err := judgeEgress(rule("2001:db8::/64", true), netip.MustParseAddrPort("[2001:db8::10]:3128")); err == nil {
+		t.Error("an IPv6 gateway's /64 was admitted")
+	}
+}
+
+// version is a read of the connector's version versionARN, active, in subnets with groups.
+func version(versionARN string, subnets, groups []string) awsmicrovm.Connector {
+	return awsmicrovm.Connector{ARN: testConnector, Version: 3, VersionARN: versionARN,
+		State: awsmicrovm.ConnectorActive, Subnets: subnets, Groups: groups}
 }

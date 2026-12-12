@@ -106,7 +106,7 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 	}
 
 	if found && r.ID == "" {
-		if err := p.learnID(ctx, r); err != nil {
+		if err := p.replay(ctx, r); err != nil {
 			return nil, err
 		}
 	}
@@ -145,12 +145,10 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		return nil, err
 	}
 
-	r, err = p.newRecord(spec, image, version)
+	r, err = p.newRecord(spec, image, version, egress)
 	if err != nil {
 		return nil, err
 	}
-
-	r.Egress = []string{egress}
 
 	// RECORDED BEFORE IT IS SENT: from here the run may exist, and only its token finds it.
 	if err := p.rs.put(r); err != nil {
@@ -169,6 +167,36 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 	}
 
 	return r, nil
+}
+
+// replay asks r's run again, its MicroVM not yet learned, once the connector version it names is
+// proved again: its groups and its VPC's DNS are no version's own, and the run may be sent only
+// now. A version refused now is a run that may already exist (its first send's answer was lost):
+// its MicroVM is learned by its token and ended, and the launch refused. A proof that could not
+// tell sends nothing.
+func (p *Provider) replay(ctx context.Context, r *record) error {
+	if len(r.Egress) != 1 {
+		return fmt.Errorf("%w: %s's run names %d egress connectors", ErrConnectorRefused, r.Name, len(r.Egress))
+	}
+
+	proof := p.proveVersion(ctx, r.Egress[0])
+	if proof != nil && !errors.Is(proof, ErrConnectorRefused) {
+		return proof
+	}
+
+	if err := p.learnID(ctx, r); err != nil {
+		return errors.Join(proof, err)
+	}
+
+	if proof == nil {
+		return nil
+	}
+
+	if err := p.cfg.Lambda.Terminate(ctx, r.ID); err != nil && !errors.Is(err, awsmicrovm.ErrNotFound) {
+		return errors.Join(proof, fmt.Errorf("lambdamicrovm: end %s's run on a refused connector: %w", r.Name, err))
+	}
+
+	return proof
 }
 
 // finish hands r's session its grant over its bridge, once, and registers it at the gateway,

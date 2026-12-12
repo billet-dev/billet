@@ -62,8 +62,9 @@ const e2eConnector = "arn:aws:lambda:us-west-2:111122223333:network-connector:nc
 
 // GetConnector answers the deployment's connector, active, in the e2e network's one subnet and group.
 func (l *e2eLambda) GetConnector(_ context.Context, arn string) (awsmicrovm.Connector, error) {
-	return awsmicrovm.Connector{ARN: arn, Version: 1, VersionARN: arn + ":1", State: awsmicrovm.ConnectorActive,
-		Protocol: "IPv4", Subnets: []string{"subnet-a"}, Groups: []string{"sg-a"}}, nil
+	return awsmicrovm.Connector{ARN: e2eConnector, Version: 1, VersionARN: e2eConnector + ":1",
+		State: awsmicrovm.ConnectorActive, Protocol: "IPv4", Subnets: []string{"subnet-a"},
+		Groups: []string{"sg-a"}}, nil
 }
 
 // e2eNetwork is the connector's network as the proof admits it: a VPC with DNS off, its group

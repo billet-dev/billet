@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,8 +60,11 @@ func TestARunNamesOnlyAGoldenOfThisBackend(t *testing.T) {
 // replayed answer the first one; a token in flight answers ErrConflict; another request's
 // parameters under a token answer ErrValidation. Each MicroVM it makes serves a real bridge.
 type fakeLambda struct {
-	// connector, when set, is the connector's read; connectorErr its refusal.
+	// connector, when set, is every read of the connector; versions each version's own read;
+	// latest the version an unqualified read names (3 unless set); connectorErr its refusal.
 	connector    *awsmicrovm.Connector
+	versions     map[string]awsmicrovm.Connector
+	latest       int64
 	connectorErr error
 	t            *testing.T
 	mu           sync.Mutex
@@ -116,8 +120,28 @@ func (l *fakeLambda) GetConnector(_ context.Context, arn string) (awsmicrovm.Con
 		return *l.connector, nil
 	}
 
-	return awsmicrovm.Connector{ARN: arn, Version: 3, VersionARN: arn + ":3", State: awsmicrovm.ConnectorActive,
-		Protocol: "IPv4", Subnets: []string{"subnet-a", "subnet-b"}, Groups: []string{"sg-a"}}, nil
+	if c, ok := l.versions[arn]; ok {
+		return c, nil
+	}
+
+	latest := l.latest
+	if latest == 0 {
+		latest = 3
+	}
+
+	base, version := arn, strconv.FormatInt(latest, 10)
+	if b, v, ok := strings.Cut(strings.TrimPrefix(arn, testConnector), ":"); ok && b == "" {
+		base, version = testConnector, v
+	}
+
+	n, err := strconv.ParseInt(version, 10, 64)
+	if err != nil {
+		return awsmicrovm.Connector{}, awsmicrovm.ErrBadAnswer
+	}
+
+	return awsmicrovm.Connector{ARN: base, Version: n, VersionARN: base + ":" + version,
+		State: awsmicrovm.ConnectorActive, Protocol: "IPv4", Subnets: []string{"subnet-a", "subnet-b"},
+		Groups: []string{"sg-a"}}, nil
 }
 
 func newFakeLambda(t *testing.T, order *[]string) *fakeLambda {
@@ -558,7 +582,7 @@ func TestFindIsAbsentOnlyOnNoRecordOrTerminated(t *testing.T) {
 		t.Fatalf("no record: %v %v", found, err)
 	}
 
-	unsent, err := r.p.newRecord(spec, testImage, "1.0")
+	unsent, err := r.p.newRecord(spec, testImage, "1.0", testConnector+":3")
 	if err != nil || r.p.rs.put(unsent) != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +694,7 @@ func TestADestroyOfARunNeverAnsweredAsksItsToken(t *testing.T) {
 	r := newRig(t)
 	spec := browserSpec(t, "billet-ws-unsent", nil)
 
-	rec, err := r.p.newRecord(spec, testImage, "1.0")
+	rec, err := r.p.newRecord(spec, testImage, "1.0", testConnector+":3")
 	if err != nil || r.p.rs.put(rec) != nil {
 		t.Fatal(err)
 	}
@@ -696,7 +720,7 @@ func TestTheKeeperRegistersAgainWhatARestartedGatewayLost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pending, err := r.p.newRecord(browserSpec(t, "billet-ws-pending", nil), testImage, "1.0")
+	pending, err := r.p.newRecord(browserSpec(t, "billet-ws-pending", nil), testImage, "1.0", testConnector+":3")
 	if err != nil || r.p.rs.put(pending) != nil {
 		t.Fatal(err)
 	}
@@ -1241,7 +1265,7 @@ func TestARunFoundEndedIsAnsweredByItsRecordReadAgain(t *testing.T) {
 		r.l.onGet = nil
 		unlock = r.p.lock(spec.Name)
 
-		fresh, err := r.p.newRecord(spec, testImage, "1.0")
+		fresh, err := r.p.newRecord(spec, testImage, "1.0", testConnector+":3")
 		if err != nil {
 			t.Error(err)
 
@@ -1368,7 +1392,7 @@ func TestARunReplacedBeforeItsMarkIsNeverMarkedEnded(t *testing.T) {
 	old := mustRecord(t, r.p, spec.Name)
 	r.l.vms[old.ID].state = awsmicrovm.StateTerminated
 
-	fresh, err := r.p.newRecord(spec, testImage, "1.0")
+	fresh, err := r.p.newRecord(spec, testImage, "1.0", testConnector+":3")
 	if err != nil {
 		t.Fatal(err)
 	}

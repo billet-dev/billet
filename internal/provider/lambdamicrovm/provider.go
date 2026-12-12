@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -247,6 +248,8 @@ func New(cfg Config) (*Provider, error) {
 		return nil, errors.New("lambdamicrovm: no region")
 	case len(cfg.Egress) == 0:
 		return nil, errors.New("lambdamicrovm: no egress connector: a run without one would reach the internet around the gateway")
+	case slices.ContainsFunc(cfg.Egress, func(c string) bool { return !awsmicrovm.ValidConnector(c) }):
+		return nil, errors.New("lambdamicrovm: an egress connector is named by one connector's unqualified ARN")
 	case cfg.MaxDuration <= 0 || cfg.MaxDuration > config.LambdaMicroVMMaxLifetime:
 		return nil, fmt.Errorf("lambdamicrovm: a run's maximum of %s is not within Lambda's %s", cfg.MaxDuration,
 			config.LambdaMicroVMMaxLifetime)
@@ -674,9 +677,10 @@ func runInput(r *record) awsmicrovm.RunInput {
 	}
 }
 
-// newRecord is a fresh run for spec of image at version: its token, its secret, its
-// credential, and the payload its guest proves its fork with.
-func (p *Provider) newRecord(spec provider.Spec, image, version string) (*record, error) {
+// newRecord is a fresh run for spec of image at version, naming egress, the egress connector's
+// version proved for it: its token, its secret, its credential, and the payload its guest proves
+// its fork with.
+func (p *Provider) newRecord(spec provider.Spec, image, version, egress string) (*record, error) {
 	token, err := newToken()
 	if err != nil {
 		return nil, err
@@ -716,7 +720,7 @@ func (p *Provider) newRecord(spec provider.Spec, image, version string) (*record
 	return &record{
 		Schema: recordSchema, Name: spec.Name, Session: spec.Browser.SessionID, Token: token,
 		Image: image, ImageVersion: version, MaxSeconds: int64(p.cfg.MaxDuration / time.Second),
-		Ingress: p.cfg.Ingress, Egress: p.cfg.Egress, Payload: string(payload), Hosts: hosts,
+		Ingress: p.cfg.Ingress, Egress: []string{egress}, Payload: string(payload), Hosts: hosts,
 		Secret: hex.EncodeToString(secret[:]), Credential: hex.EncodeToString(cred.Reveal()),
 	}, nil
 }

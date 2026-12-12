@@ -38,28 +38,37 @@ type Connector struct {
 const ConnectorActive = "ACTIVE"
 
 var (
-	connectorARNRe = regexp.MustCompile(`^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[A-Za-z0-9_-]+$`)
-	connectorIDRe  = regexp.MustCompile(`^(subnet|sg)-[0-9a-f]{8,17}$`)
-	connectorState = []string{"PENDING", "ACTIVE", "INACTIVE", "FAILED", "DELETING", "DELETE_FAILED"}
+	connectorARNRe     = regexp.MustCompile(`^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[A-Za-z0-9_-]+$`)
+	connectorVersionRe = regexp.MustCompile(`^(arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[A-Za-z0-9_-]+):([1-9][0-9]{0,17})$`)
+	connectorIDRe      = regexp.MustCompile(`^(subnet|sg)-[0-9a-f]{8,17}$`)
+	connectorState     = []string{"PENDING", "ACTIVE", "INACTIVE", "FAILED", "DELETING", "DELETE_FAILED"}
 )
 
 // ValidConnector reports whether arn is one network connector's unqualified ARN.
 func ValidConnector(arn string) bool { return connectorARNRe.MatchString(arn) }
 
-// GetConnector reads the connector arn names, unqualified: its latest version, the version its
-// read answers with that version's configuration. An answer naming another connector, no
-// version, a version's ARN not its own, a configuration but a VPC egress one, or an id of a
-// shape EC2 never makes is ErrBadAnswer. Fields are as measured 2026-12-12: an unqualified read
-// answers LatestVersion and LatestVersionArn, never Version.
+// GetConnector reads a connector: by its unqualified ARN, its latest version's ARN with the
+// unqualified configuration, or by a version's qualified ARN, that version and its configuration.
+// An answer naming another connector or version, a configuration but a VPC egress one, or an id
+// of a shape EC2 never makes is ErrBadAnswer. Fields are as measured 2026-12-12: an unqualified
+// read answers LatestVersion and LatestVersionArn and no Version; a qualified one Version and
+// VersionArn and no LatestVersion.
 func (c *Client) GetConnector(ctx context.Context, arn string) (Connector, error) {
-	if !ValidConnector(arn) {
-		return Connector{}, errors.New("awsmicrovm: a connector is read by its unqualified ARN")
+	base, qualified := arn, ""
+	if m := connectorVersionRe.FindStringSubmatch(arn); m != nil {
+		base, qualified = m[1], m[2]
+	}
+
+	if !ValidConnector(base) {
+		return Connector{}, errors.New("awsmicrovm: a connector is read by its ARN, or a version's")
 	}
 
 	var w struct {
 		Arn              string
 		LatestVersion    int64
 		LatestVersionArn string
+		Version          int64
+		VersionArn       string
 		State            string
 		Configuration    map[string]struct {
 			NetworkProtocol string
@@ -75,8 +84,14 @@ func (c *Client) GetConnector(ctx context.Context, arn string) (Connector, error
 
 	vpc, ok := w.Configuration["VpcEgressConfiguration"]
 
+	version, versionARN := w.LatestVersion, w.LatestVersionArn
+	if qualified != "" {
+		version, versionARN = w.Version, w.VersionArn
+	}
+
 	switch {
-	case w.Arn != arn, w.LatestVersion < 1, w.LatestVersionArn != arn+":"+strconv.FormatInt(w.LatestVersion, 10),
+	case w.Arn != base, version < 1, versionARN != base+":"+strconv.FormatInt(version, 10),
+		qualified != "" && versionARN != arn,
 		!slices.Contains(connectorState, w.State), len(w.Configuration) != 1, !ok,
 		len(vpc.SubnetIDs) == 0, len(vpc.GroupIDs) == 0:
 		return Connector{}, ErrBadAnswer
@@ -101,7 +116,7 @@ func (c *Client) GetConnector(ctx context.Context, arn string) (Connector, error
 	}
 
 	return Connector{
-		ARN: w.Arn, Version: w.LatestVersion, VersionARN: w.LatestVersionArn, State: w.State,
+		ARN: w.Arn, Version: version, VersionARN: versionARN, State: w.State,
 		Protocol: vpc.NetworkProtocol, Subnets: vpc.SubnetIDs, Groups: vpc.GroupIDs,
 	}, nil
 }
