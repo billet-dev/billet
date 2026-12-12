@@ -2816,25 +2816,49 @@ func TestABarrierTimesTheBarriersPartsByUnit(t *testing.T) {
 		t.Errorf("identity's parts were %v, want %v", identity, want)
 	}
 
-	if !slices.Contains(restart, "systemd-reexec") || !slices.Contains(restart, "what-came") ||
-		!slices.Contains(restart, "own-files") || len(restart) < 4 {
-		t.Errorf("restart's parts were %v, want systemd's re-exec, each unit, what came and the own-files check", restart)
+	// EVERY UNIT BY ITS OWN NAME, in the order restarted or ended, between systemd's re-exec and what came.
+	if want := []string{"dbus.service", "systemd-reexec", "cron.service", "rsyslog.service", "snapd.service",
+		"systemd-journald.service", "systemd-networkd.service", "systemd-timesyncd.service", "what-came",
+		"own-files"}; !slices.Equal(restart, want) {
+		t.Errorf("restart's parts were %v, want %v", restart, want)
 	}
 
-	for _, name := range restart {
-		if strings.HasSuffix(name, ".service") || strings.HasSuffix(name, ".socket") {
-			return
+	// EACH PART ITS OWN SPAN, never the step's from its start: identity's parts add to no more than the
+	// step that holds them.
+	var parts, step time.Duration
+
+	for _, p := range g.b.Parts() {
+		if p.Step == "identity" {
+			parts += p.Took
 		}
 	}
 
-	t.Errorf("restart's parts %v name no unit it started again", restart)
+	for _, s := range g.b.Steps() {
+		if s.Name == "identity" {
+			step = s.Took
+		}
+	}
+
+	if parts > step {
+		t.Errorf("identity's parts add to %s, past the step's %s", parts, step)
+	}
 }
 
 // AND ONE REFUSED AT ITS FIRST STEP SAYS NO PART (#1986).
 func TestABarrierRefusedAtItsFirstStepTimesNoPart(t *testing.T) {
 	t.Parallel()
 
+	// A BARRIER THAT PASSED, then refused: what the pass timed is forgotten.
 	g := newGuest(t)
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused: %s", refusal)
+	}
+
+	if len(g.b.Parts()) == 0 {
+		t.Fatal("a passing barrier timed no part")
+	}
+
 	g.b.log = func() ([]Record, error) { return []Record{{Seq: 374, Message: "something else"}}, nil }
 
 	if _, refusal := g.b.Prove(t.Context(), g.clock, time.Now()); refusal != guesthold.RefusedReseed {
