@@ -111,6 +111,9 @@ export function NewWorkspaceView({
   const [mode, setMode] = useState<string>(defaultMode);
   const [hosts, setHosts] = useState<Hosts>({ state: "idle" });
   const [host, setHost] = useState("");
+  // asked is the size the person asked the hosts of, empty for the one a create would take: what
+  // finding the hosts again asks, whatever the last answer was.
+  const [asked, setAsked] = useState("");
 
   // WHAT THE CHOICES WERE ASKED FOR: a change to any of it is another question, which forgets the
   // choices and the host chosen from them in the same change, even if it is later changed back; and
@@ -120,6 +123,7 @@ export function NewWorkspaceView({
     generation.current++;
     setHosts({ state: "idle" });
     setHost("");
+    setAsked("");
   };
   const onRepository = (v: string) => {
     if (v.trim() !== repository.trim()) {
@@ -141,12 +145,15 @@ export function NewWorkspaceView({
   };
 
   // A SIZE IS ASKED FOR BY ASKING ITS HOSTS: the hosts shown are always those of the size the create
-  // asks for, which is the size the API judged them for.
-  const findHosts = (size = "") => {
+  // asks for, which is the size the API judged them for. A golden named is its own size, so a size is
+  // never asked beside it.
+  const findHosts = (size: string) => {
     const mine = ++generation.current;
+    const sized = golden.trim() === "" ? size : "";
     setHost("");
+    setAsked(sized);
     setHosts({ state: "loading" });
-    hostsFor(repository.trim(), golden.trim(), size, prompt.trim() !== "").then(
+    hostsFor(repository.trim(), golden.trim(), sized, prompt.trim() !== "").then(
       (choices) => {
         if (generation.current === mine) {
           setHosts({ state: "ok", choices });
@@ -169,7 +176,7 @@ export function NewWorkspaceView({
   const without = choices.filter((h) => h.state !== "room");
   const figures = choices.map(freeWords).filter((w) => w !== "");
   const chosen = withRoom.includes(host) ? host : "";
-  const sizes = hosts.state === "ok" ? (hosts.choices.sizes ?? []) : [];
+  const sizes = hosts.state === "ok" && golden.trim() === "" ? (hosts.choices.sizes ?? []) : [];
   const size = hosts.state === "ok" ? (hosts.choices.size ?? "") : "";
 
   return (
@@ -196,7 +203,7 @@ export function NewWorkspaceView({
       <Button
         title={current && hosts.state === "loading" ? "Finding hosts…" : current ? "Find hosts again" : "Find hosts"}
         disabled={!repositoryShaped(repository) || (current && hosts.state === "loading")}
-        onPress={() => findHosts(size)}
+        onPress={() => findHosts(asked)}
       />
       {current && hosts.state === "refused" ? <Refused refusal={hosts.refusal} /> : null}
       {sizes.length > 0 ? (

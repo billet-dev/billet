@@ -290,12 +290,33 @@ func (a *Allocator) LatestGoldenRequest(ctx context.Context, repositoryID int64)
 // repository has a published golden of its own since.
 func (a *Allocator) ApproveGoldenRequest(ctx context.Context, id string, req GoldenBuildRequest, by string,
 ) (workspace.Golden, error) {
-	if req.Kind != workspace.GoldenRepository || req.RepositoryID <= 0 || by == "" {
-		return workspace.Golden{}, fmt.Errorf("%w: an approval builds a repository's golden, named by GitHub's id, "+
-			"and names who approved it", ErrWorkspaceRefused)
+	goldens, err := a.ApproveGoldenRequestSizes(ctx, id, []GoldenBuildRequest{req}, by)
+	if err != nil {
+		return workspace.Golden{}, err
 	}
 
-	g, _, err := a.requestGoldenBuild(ctx, req, func(tx *sql.Tx, golden workspace.Golden) error {
+	return goldens[0], nil
+}
+
+// ApproveGoldenRequestSizes is ApproveGoldenRequest of a golden of each of reqs, one a size its
+// repository declares (#519), ALL IN THE TRANSACTION THAT MOVES THE REQUEST: the request is answered
+// by the first, and nothing is recorded unless every one is placed, so a size refused for room leaves
+// the request requested, to be approved again whole.
+func (a *Allocator) ApproveGoldenRequestSizes(ctx context.Context, id string, reqs []GoldenBuildRequest,
+	by string,
+) ([]workspace.Golden, error) {
+	for i := range reqs {
+		if reqs[i].Kind != workspace.GoldenRepository || reqs[i].RepositoryID <= 0 || by == "" ||
+			reqs[i].RepositoryID != reqs[0].RepositoryID {
+			return nil, fmt.Errorf("%w: an approval builds one repository's goldens, named by GitHub's id, "+
+				"and names who approved it", ErrWorkspaceRefused)
+		}
+	}
+
+	req := reqs[0]
+
+	goldens, _, err := a.requestGoldenBuilds(ctx, reqs, func(tx *sql.Tx, built []workspace.Golden) error {
+		golden := built[0]
 		q := state.WriteQueries(tx)
 
 		r, err := q.ReadGoldenRequest(ctx, id)
@@ -332,7 +353,7 @@ func (a *Allocator) ApproveGoldenRequest(ctx context.Context, id string, req Gol
 		return nil
 	})
 
-	return g, err
+	return goldens, err
 }
 
 // RefuseGoldenRequest refuses a requested request, for reason, by an operator or a pre-approval's

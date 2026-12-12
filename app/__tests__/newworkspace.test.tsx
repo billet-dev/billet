@@ -96,8 +96,9 @@ describe("a new workspace", () => {
 
   it("offers the repository's sizes, asks a size's hosts when it is chosen, and creates of the size judged", async () => {
     const create = jest.fn();
+    // EACH SIZE HAS HOSTS OF ITS OWN, so what is shown says which answer it is.
     const sized = (size: string): HostChoices => ({
-      ...someHosts,
+      hosts: [{ name: size === "large" ? "big-01" : "small-01", state: "room" }],
       size,
       sizes: [
         { name: "small", vcpu: 2, memory_bytes: 4 * 1024 ** 3 },
@@ -113,21 +114,41 @@ describe("a new workspace", () => {
     await screen.findByRole("button", { name: "large" });
     expect(screen.getByText("large: 8 vCPU and 16.0 GiB")).toBeTruthy();
 
-    // A HOST CHOSEN FOR ONE SIZE IS LET GO when another is asked for.
-    await fireEvent.press(screen.getByRole("button", { name: "ubuntu-01" }));
+    // A HOST CHOSEN FOR ONE SIZE IS LET GO when another is asked for, and only that size's hosts shown.
+    await fireEvent.press(screen.getByRole("button", { name: "small-01" }));
     await fireEvent.press(screen.getByRole("button", { name: "large" }));
     expect(hostsFor).toHaveBeenLastCalledWith("acme/web", "", "large", false);
-    await screen.findByRole("button", { name: "ubuntu-03" });
+    await screen.findByRole("button", { name: "big-01" });
+    expect(screen.queryByRole("button", { name: "small-01" })).toBeNull();
     await fireEvent.press(screen.getByRole("button", { name: "Create" }));
     expect(create).not.toHaveBeenCalled();
 
-    await fireEvent.press(screen.getByRole("button", { name: "ubuntu-03" }));
+    await fireEvent.press(screen.getByRole("button", { name: "big-01" }));
     await fireEvent.press(screen.getByRole("button", { name: "Create" }));
-    expect(create).toHaveBeenLastCalledWith({ repository: "acme/web", name: "fix-login", host: "ubuntu-03", size: "large" });
+    expect(create).toHaveBeenLastCalledWith({ repository: "acme/web", name: "fix-login", host: "big-01", size: "large" });
 
-    // FINDING HOSTS AGAIN asks the size the hosts were judged for.
+    // FINDING HOSTS AGAIN asks the size asked for.
     await fireEvent.press(screen.getByRole("button", { name: "Find hosts again" }));
     expect(hostsFor).toHaveBeenLastCalledWith("acme/web", "", "large", false);
+  });
+
+  it("asks no size beside a golden named, and offers none", async () => {
+    const hostsFor = jest.fn(
+      async (): Promise<HostChoices> => ({
+        hosts: [{ name: "small-01", state: "room" }],
+        size: "small",
+        sizes: [{ name: "small", vcpu: 2, memory_bytes: 4 * 1024 ** 3 }],
+      }),
+    );
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={hostsFor} />);
+
+    await typeIn();
+    await fireEvent.changeText(screen.getByLabelText("Golden (optional)"), "g-1");
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await screen.findByRole("button", { name: "small-01" });
+    expect(screen.queryByRole("button", { name: "small" })).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts again" }));
+    expect(hostsFor).toHaveBeenLastCalledWith("acme/web", "g-1", "", false);
   });
 
   it("asks the hosts again for another question, and lets go of the host chosen", async () => {

@@ -23,7 +23,7 @@ func sizedGolden(t *testing.T, id string, vcpu int, memory config.ByteSize, at s
 		if err != nil {
 			t.Fatal(err)
 		}
-		g.Sizes = string(raw)
+		g.Sizes, g.Application = string(raw), "{}"
 	}
 
 	return g
@@ -107,8 +107,107 @@ func TestACreateTakesTheSizeItNames(t *testing.T) {
 	if err != nil || len(starting) != 2 || starting[0].ID != "small-new" || starting[1].ID != "large-new" {
 		t.Errorf("starting: %+v, %v; want small-new and large-new", starting, err)
 	}
-	if g, err := stalestStarting(&own); err != nil || g.ID != "small-new" {
-		t.Errorf("the stalest: %+v, %v; want small-new", g, err)
+	if byPub, err := byPublication(&own); err != nil || len(byPub) != 2 || byPub[0].ID != "small-new" {
+		t.Errorf("by publication: %+v, %v; want small-new first", byPub, err)
+	}
+
+	// BY PUBLICATION, NEVER BY THE DECLARATION'S ORDER.
+	largeFirst := goldenspec.Sizes{smallLarge[1], smallLarge[0]}
+	var reversed ownGoldens
+	for _, g := range []*workspace.Golden{
+		sizedGolden(t, "small-early", 2, 4*config.GiB, "2026-12-01T00:00:00Z", largeFirst),
+		sizedGolden(t, "large-late", 8, 16*config.GiB, "2026-12-02T00:00:00Z", largeFirst),
+	} {
+		if err := reversed.offer(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if byPub, err := byPublication(&reversed); err != nil || len(byPub) != 2 || byPub[0].ID != "small-early" {
+		t.Errorf("by publication, declared large first: %+v, %v; want small-early first", byPub, err)
+	}
+
+	// A GOLDEN OF ITS IMAGE ALONE PUBLISHED SINCE says nothing of the sizes, which stay the declaration's.
+	if err := own.offer(sizedGolden(t, "plain-newest", 2, 4*config.GiB, "2026-12-05T00:00:00Z", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := own.choose("acme/web", sizeWant{Name: "large"}); err != nil || g == nil || g.ID != "large-new" {
+		t.Errorf("large named after a plain golden: %+v, %v; want large-new", g, err)
+	}
+	if name, err := own.NameOf(*sizedGolden(t, "x", 8, 16*config.GiB, "2026-12-01T00:00:00Z", nil)); err != nil ||
+		name != "large" {
+		t.Errorf("the name of a golden of large's shape: %q, %v; want large", name, err)
+	}
+}
+
+// A WORKSPACE'S SHAPE IS KEPT WHERE ITS GOLDEN RECORDED SIZES OR ITS REPOSITORY DECLARES THEM NOW (#519),
+// a golden built before sizes among them, and is any shape where neither, as before sizes.
+func TestAWorkspacesShapeIsKeptWhereSizesAreDeclared(t *testing.T) {
+	t.Parallel()
+
+	// OF THE SECOND DECLARED SIZE'S SHAPE, so keeping it is never the first declared size's golden.
+	legacy := sizedGolden(t, "legacy", 8, 16*config.GiB, "2026-12-01T00:00:00Z", nil)
+
+	var declared ownGoldens
+	for _, g := range []*workspace.Golden{legacy,
+		sizedGolden(t, "small", 2, 4*config.GiB, "2026-12-03T00:00:00Z", smallLarge)} {
+		if err := declared.offer(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g, err := declared.choose("acme/web", lineageOf(*legacy)); err != nil || g == nil || g.ID != "legacy" {
+		t.Errorf("a legacy golden's lineage where sizes are declared now: %+v, %v; want legacy kept", g, err)
+	}
+
+	// A GOLDEN THAT RECORDED SIZES KEEPS ITS SHAPE where its repository declares none now.
+	kept := sizedGolden(t, "kept", 2, 4*config.GiB, "2026-12-01T00:00:00Z", smallLarge)
+	undeclared := sizedGolden(t, "undeclared", 8, 16*config.GiB, "2026-12-03T00:00:00Z", nil)
+	undeclared.Application = "{}"
+
+	var dropped ownGoldens
+	for _, g := range []*workspace.Golden{kept, undeclared} {
+		if err := dropped.offer(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g, err := dropped.choose("acme/web", lineageOf(*kept)); err != nil || g == nil || g.ID != "kept" {
+		t.Errorf("a sized golden's lineage where none is declared now: %+v, %v; want kept", g, err)
+	}
+
+	var plain ownGoldens
+	for _, g := range []*workspace.Golden{legacy,
+		sizedGolden(t, "bigger", 8, 16*config.GiB, "2026-12-03T00:00:00Z", nil)} {
+		if err := plain.offer(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g, err := plain.choose("acme/web", lineageOf(*legacy)); err != nil || g == nil || g.ID != "bigger" {
+		t.Errorf("a legacy golden's lineage where none is declared: %+v, %v; want the newest, bigger", g, err)
+	}
+
+	if w := lineageOf(workspace.Golden{Kind: workspace.GoldenBase, VCPU: 2, Memory: 4 * config.GiB}); w.VCPU != 0 {
+		t.Errorf("a base golden's lineage is %+v; want none", w)
+	}
+}
+
+// A PASS WORKS ON THE GOLDEN ITS OWED REBUILD WAS OWED AGAINST, else the stalest not at the head last read,
+// else the stalest (#519).
+func TestAPassWorksOnTheSizeThatNeedsIt(t *testing.T) {
+	t.Parallel()
+
+	at := func(id, commit string) watched {
+		return watched{newest: workspace.Golden{ID: id, ApplicationCommit: commit}}
+	}
+	candidates := []watched{at("a", "head"), at("b", "old"), at("c", "old")}
+
+	if got := choose(candidates, workspace.GoldenRebuild{Head: "head"}); got.newest.ID != "b" {
+		t.Errorf("the stalest at the head is passed over: %s; want b", got.newest.ID)
+	}
+	if got := choose(candidates, workspace.GoldenRebuild{Head: "head", QueuedCommit: "head",
+		QueuedAgainst: "c"}); got.newest.ID != "c" {
+		t.Errorf("an owed rebuild: %s; want c, the one it was owed against", got.newest.ID)
+	}
+	if got := choose(candidates[:1], workspace.GoldenRebuild{Head: "head"}); got.newest.ID != "a" {
+		t.Errorf("all at the head: %s; want a, the stalest", got.newest.ID)
 	}
 }
 
@@ -138,6 +237,10 @@ func TestABuildIsOneGoldenEachDeclaredSize(t *testing.T) {
 
 	if one, err := sizedBuilds(cfg, admitted, nil, true); err != nil || len(one) != 1 {
 		t.Errorf("an approval of a repository declaring none: %+v, %v; want its own shape", one, err)
+	}
+	if _, err := sizedBuilds(cfg, alloc.GoldenBuildRequest{Scope: "acme/web", VCPU: 16, Memory: 4 * config.GiB}, nil,
+		true); !errors.Is(err, alloc.ErrWorkspaceRefused) || !strings.Contains(err.Error(), "max_vcpu") {
+		t.Errorf("a shape past the deployment's where none is declared: %v; want refused naming max_vcpu", err)
 	}
 	if _, err := sizedBuilds(cfg, alloc.GoldenBuildRequest{Scope: "acme/web"}, nil, true); !errors.Is(err,
 		alloc.ErrWorkspaceRefused) || !strings.Contains(err.Error(), "declares no sizes") {
@@ -179,5 +282,52 @@ func TestARebuildIsOfItsOwnSizeWhileDeclared(t *testing.T) {
 	}
 	if got := rebuildOfShape(builds, 4, 8*config.GiB); got.VCPU != 2 {
 		t.Errorf("its own size dropped: %d vCPU, want the first declared's 2", got.VCPU)
+	}
+}
+
+// A SHAPE KEPT IS NEVER THE BASE GOLDEN'S OF ANOTHER SHAPE (#519): a recovery of a size its repository
+// declared is at that size or refused; the base of its shape, and any base where no shape is kept, as
+// before sizes.
+func TestAKeptShapeIsNeverTheBaseOfAnother(t *testing.T) {
+	t.Parallel()
+
+	h := newNetworkHarness(t, ceiling)
+	h.cfg.BaseImage = netImage
+	base := h.publishBase(t)
+	ctx := t.Context()
+
+	if _, err := h.req.newestGoldenIn(ctx, netRepository, netRepoID, "", sizeWant{VCPU: 4, Memory: 8 * config.GiB,
+		Kept: true}); !errors.Is(err, ErrNoGolden) || !strings.Contains(err.Error(), "its workspace's size") {
+		t.Errorf("a kept shape the base is not: %v; want refused naming its size", err)
+	}
+
+	for name, want := range map[string]sizeWant{
+		"the base's own shape kept": {VCPU: base.VCPU, Memory: base.Memory, Kept: true},
+		"a shape not kept":          {VCPU: 4, Memory: 8 * config.GiB},
+	} {
+		if g, err := h.req.newestGoldenIn(ctx, netRepository, netRepoID, "", want); err != nil || g.ID != base.ID {
+			t.Errorf("%s: %s, %v; want the base %s", name, g.ID, err, base.ID)
+		}
+	}
+}
+
+// A REBUILD OF A GOLDEN NO HOST COULD RESTORE IS SUPERSEDED ONLY BY ITS OWN SIZE'S LATER CHOICE (#519): a
+// golden of another size asked after it and published before it holds nothing of its size.
+func TestAnUnrestorableRebuildIsSupersededOnlyWithinItsSize(t *testing.T) {
+	t.Parallel()
+
+	golden := func(id string, vcpu int, created, published string) workspace.Golden {
+		return workspace.Golden{ID: id, Kind: workspace.GoldenRepository, RepositoryID: 7, VCPU: vcpu,
+			Memory: config.ByteSize(vcpu) * config.GiB, CreatedAt: created, PublishedAt: published}
+	}
+	rebuild := golden("rebuild", 2, "2026-12-01T00:00:00Z", "2026-12-01T03:00:00Z")
+
+	if supersededBy(&rebuild, []workspace.Golden{rebuild,
+		golden("large", 8, "2026-12-01T01:00:00Z", "2026-12-01T02:00:00Z")}) {
+		t.Error("another size's later golden superseded the rebuild")
+	}
+	if !supersededBy(&rebuild, []workspace.Golden{rebuild,
+		golden("small", 2, "2026-12-01T01:00:00Z", "2026-12-01T02:00:00Z")}) {
+		t.Error("its own size's later golden did not supersede the rebuild")
 	}
 }

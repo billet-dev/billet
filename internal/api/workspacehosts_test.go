@@ -48,8 +48,8 @@ func (h *hostingWorkspaces) HostChoices(_ context.Context, o api.WorkspaceOwner,
 		during()
 	}
 
-	set := alloc.HostChoiceSet{Hosts: choices, Sizes: sizes}
-	if len(sizes) > 0 {
+	set := alloc.HostChoiceSet{Hosts: choices, Sizes: sizes, Size: size}
+	if size == "" && len(sizes) > 0 {
 		set.Size = sizes[0].Name
 	}
 
@@ -169,7 +169,7 @@ func TestTheHostChoicesSayTheSizes(t *testing.T) {
 	if err := json.Unmarshal(body, &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Size != "small" || len(out.Sizes) != 2 || out.Sizes[1].Name != "large" || out.Sizes[1].VCPU != 8 ||
+	if out.Size != "large" || len(out.Sizes) != 2 || out.Sizes[1].Name != "large" || out.Sizes[1].VCPU != 8 ||
 		out.Sizes[1].MemoryBytes != int64(16*config.GiB) {
 		t.Errorf("the sizes answered: %s", body)
 	}

@@ -48,9 +48,10 @@ type Rebuilds struct {
 	every  time.Duration
 
 	// polled is when each repository was last asked, by GitHub's id, in this process: a
-	// restart asks each again at once. comparedWith is the golden commit the head its row
-	// records was compared with, in this process, so GitHub's tag for that head is sent only
-	// while the newest golden is still built at that commit.
+	// restart asks each again at once. comparedWith is the golden the head its row records was
+	// compared with, by its id, in this process, so GitHub's tag for that head is sent only while
+	// the same golden is compared: another size's golden at the same commit was never compared
+	// with it (#519), and its staleness is not what the last answer said.
 	polled       map[int64]time.Time
 	comparedWith map[int64]string
 	// waitUntil is when a repository's owed rebuild is asked again, in this process, after
@@ -132,8 +133,11 @@ func (r *Rebuilds) Run(ctx context.Context) {
 
 // watched is one repository whose newest golden was built from a declaration.
 type watched struct {
-	newest  workspace.Golden
-	rebuild goldenspec.Rebuild
+	newest workspace.Golden
+	// starting is every golden of the repository a create could start from (#519), one a size,
+	// which a rebuild of a size its declaration dropped takes its new size's image and network from.
+	starting []workspace.Golden
+	rebuild  goldenspec.Rebuild
 	// optedIn says the newest golden's declaration said rebuild; one that did not is still
 	// watched for the declaration itself, which may opt in.
 	optedIn bool
@@ -186,11 +190,11 @@ func (r *Rebuilds) Pass(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// watched is each repository whose golden a create could start from was built from a declaration, by
-// GitHub's id: where its repository declares sizes (#519), the size whose newest golden was published
-// longest ago, so each pass that rebuilds one leaves the next for another, and every size is rebuilt
-// in turn; else the newest, as a create reads it.
-func (r *Rebuilds) watched(ctx context.Context) (map[int64]watched, error) {
+// watched is each repository with a golden a create could start from that was built from a
+// declaration, by GitHub's id, and each such golden of it, the one published longest ago first:
+// where its repository declares sizes (#519), one a size, else the newest, as a create reads it. A
+// pass works on one of them (choose), so a repository is asked GitHub once a poll whatever its sizes.
+func (r *Rebuilds) watched(ctx context.Context) (map[int64][]watched, error) {
 	published, err := r.alloc.PublishedGoldens(ctx)
 	if err != nil {
 		return nil, err
@@ -213,34 +217,72 @@ func (r *Rebuilds) watched(ctx context.Context) (map[int64]watched, error) {
 		}
 	}
 
-	out := map[int64]watched{}
+	out := map[int64][]watched{}
 
 	for id, own := range newest {
-		g, err := stalestStarting(own)
+		starting, err := byPublication(own)
 		if err != nil {
 			return nil, err
 		}
 
-		if g.Application == "" || !commitOf(g.ApplicationCommit) {
-			continue
-		}
-
-		w := watched{newest: g, rebuild: goldenspec.Rebuild{WhenChanged: []string{}}}
-
-		if g.Rebuild != "" {
-			rebuild, err := goldenspec.DecodeRebuild([]byte(g.Rebuild))
-			if err != nil {
-				r.log.Warn("a golden's recorded rebuild does not read; its repository is watched for its "+
-					"declaration alone", "golden", g.ID, "error", err)
-			} else {
-				w.rebuild, w.optedIn = rebuild, true
+		// ONLY A GOLDEN BUILT FROM A DECLARATION AT A COMMIT IS COMPARED: one of its image alone, a
+		// size an older golden still holds, is passed over, never the repository's other sizes with it.
+		for i := range starting {
+			g := starting[i]
+			if g.Application == "" || !commitOf(g.ApplicationCommit) {
+				continue
 			}
-		}
 
-		out[id] = w
+			w := watched{newest: g, starting: starting, rebuild: goldenspec.Rebuild{WhenChanged: []string{}}}
+
+			if g.Rebuild != "" {
+				rebuild, err := goldenspec.DecodeRebuild([]byte(g.Rebuild))
+				if err != nil {
+					r.log.Warn("a golden's recorded rebuild does not read; its repository is watched for its "+
+						"declaration alone", "golden", g.ID, "error", err)
+				} else {
+					w.rebuild, w.optedIn = rebuild, true
+				}
+			}
+
+			out[id] = append(out[id], w)
+		}
 	}
 
 	return out, nil
+}
+
+// choose is the one of a repository's watched goldens a pass works on (#519): the one its owed
+// rebuild was owed against while it is one of them, so an owed rebuild is asked as it was owed; else
+// the one published longest ago not built at the head last read, so a size already at the head
+// never holds the others back; else the one published longest ago, whose cadence comes first.
+func choose(candidates []watched, row workspace.GoldenRebuild) watched {
+	if row.QueuedCommit != "" {
+		for i := range candidates {
+			if candidates[i].newest.ID == row.QueuedAgainst {
+				return candidates[i]
+			}
+		}
+	}
+
+	for i := range candidates {
+		if candidates[i].newest.ApplicationCommit != row.Head {
+			return candidates[i]
+		}
+	}
+
+	return candidates[0]
+}
+
+// ofShape is the golden of goldens of vcpu and memory, nil for none.
+func ofShape(goldens []workspace.Golden, vcpu int, memory config.ByteSize) *workspace.Golden {
+	for i := range goldens {
+		if goldens[i].VCPU == vcpu && goldens[i].Memory == memory {
+			return &goldens[i]
+		}
+	}
+
+	return nil
 }
 
 // rebuildOfShape is the build of builds of vcpu and memory, or the first where none is.
@@ -254,44 +296,43 @@ func rebuildOfShape(builds []alloc.GoldenBuildRequest, vcpu int, memory config.B
 	return builds[0]
 }
 
-// stalestStarting is the golden of own a create could start from that was published longest ago (#519):
-// of one size, or of none declared, the newest itself.
-func stalestStarting(own *ownGoldens) (workspace.Golden, error) {
+// byPublication is every golden of own a create could start from (#519), the one published longest ago
+// first, two published at once in the order they were offered. A time that does not read is the
+// ledger's fault, and an error.
+func byPublication(own *ownGoldens) ([]workspace.Golden, error) {
 	starting, err := own.starting()
 	if err != nil {
-		return workspace.Golden{}, err
+		return nil, err
 	}
 
-	if len(starting) == 0 {
-		return *own.Newest(), nil
-	}
-
-	stalest, at := starting[0], time.Time{}
+	at := make(map[string]time.Time, len(starting))
 
 	for i := range starting {
 		g := &starting[i]
+
 		when, err := time.Parse(time.RFC3339Nano, g.PublishedAt)
 		if err != nil {
-			return workspace.Golden{}, fmt.Errorf("workspacectl: golden %s's publication time %q: %w", g.ID,
-				g.PublishedAt, err)
+			return nil, fmt.Errorf("workspacectl: golden %s's publication time %q: %w", g.ID, g.PublishedAt, err)
 		}
 
-		if i == 0 || when.Before(at) {
-			stalest, at = *g, when
-		}
+		at[g.ID] = when
 	}
 
-	return stalest, nil
+	slices.SortStableFunc(starting, func(x, y workspace.Golden) int { return at[x.ID].Compare(at[y.ID]) })
+
+	return starting, nil
 }
 
 // repository polls one repository when due, owes it what is stale, and asks what it owes.
-func (r *Rebuilds) repository(ctx context.Context, settings config.GoldenSettings, w watched) error {
-	id := w.newest.RepositoryID
+func (r *Rebuilds) repository(ctx context.Context, settings config.GoldenSettings, candidates []watched) error {
+	id := candidates[0].newest.RepositoryID
 
 	row, _, err := r.alloc.GoldenRebuildOf(ctx, id)
 	if err != nil {
 		return err
 	}
+
+	w := choose(candidates, row)
 
 	// WHILE ONE BUILDS NOTHING IS DECIDED: its golden, once published, is the newest a later
 	// change is compared with, so a change it already holds is never owed again.
@@ -334,7 +375,7 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 	// a comparison with another golden's commit says nothing of this one's, so a newer golden,
 	// or a process that never compared, asks plainly and compares again.
 	etag := ""
-	if r.comparedWith[g.RepositoryID] == g.ApplicationCommit {
+	if r.comparedWith[g.RepositoryID] == g.ID {
 		etag = row.HeadETag
 	}
 
@@ -385,7 +426,7 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 		}
 	}
 
-	r.comparedWith[g.RepositoryID] = g.ApplicationCommit
+	r.comparedWith[g.RepositoryID] = g.ID
 
 	return nil
 }
@@ -535,6 +576,22 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 	var admitted alloc.GoldenBuildRequest
 	if err == nil {
 		admitted = rebuildOfShape(builds, g.VCPU, g.Memory)
+	}
+
+	// A SIZE DROPPED IS REBUILT AS ANOTHER WITH THAT SIZE'S OWN IMAGE AND NETWORK where it has a
+	// golden, admitted again with them, so an operator's network for the dropped size never reaches it.
+	if err == nil && (admitted.VCPU != g.VCPU || admitted.Memory != g.Memory) {
+		if t := ofShape(w.starting, admitted.VCPU, admitted.Memory); t != nil {
+			again := req
+			again.Image, again.VCPU, again.Memory = t.Image, t.VCPU, t.Memory
+
+			if again.Network, err = operatorsNetwork(*t); err != nil {
+				return r.refuse(ctx, w, row, fmt.Sprintf("golden %s's recorded network does not read: %v", t.ID,
+					err))
+			}
+
+			admitted, err = AdmitGoldenBuild(ctx, r.cfg, r.access, again, DeclarationRead{})
+		}
 	}
 
 	switch {
@@ -716,14 +773,6 @@ func (r *Rebuilds) requests(ctx context.Context, settings config.GoldenSettings)
 
 		built, err := ApproveGoldenRequest(ctx, r.cfg, r.access, r.alloc, req.ID, alloc.GoldenBuildRequest{
 			Image: entry.Image, VCPU: entry.VCPU, Memory: entry.Memory}, "pre-approved")
-
-		// APPROVED WITH ITS FIRST SIZE, a further size refused after it is said, and the operator's
-		// next build of the repository builds it (#519): the request is answered.
-		if len(built) > 0 && err != nil {
-			r.log.Warn("a pre-approved request's first golden is building, and a further size of it was not",
-				"request", req.ID, "repository", req.Scope, "golden", built[0].ID, "reason", err)
-			err = nil
-		}
 
 		switch {
 		case err != nil && ctx.Err() != nil:

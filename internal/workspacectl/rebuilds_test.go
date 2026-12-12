@@ -318,8 +318,21 @@ func TestARebuildIsOfItsGoldensSize(t *testing.T) {
 		t.Fatalf("the rebuild is of %d vCPU and %s, recording %q; want its golden's own size", small.VCPU,
 			small.Memory, small.Sizes)
 	}
+	// PUBLISHED AFTER THE HARNESS'S GOLDEN OF ITS SHAPE, never at the same instant, so it is that
+	// shape's newest by its time and not by its id.
+	h.advance(time.Minute)
 	h.carried(t, small.ID, true)
 	h.pass(t)
+
+	// THE SIZE IT BECOMES HAS A GOLDEN OF ITS OWN, with an operator's network of its own.
+	h.advance(time.Minute)
+	narrow := &workspace.Network{Allow: []string{"api.example.com"}, PreviewPorts: []uint16{}}
+	ownLarge, err := h.req.BuildGolden(t.Context(), alloc.GoldenBuildRequest{Scope: netRepository, Image: h.image,
+		VCPU: 2, Memory: 8 * config.GiB, RequestedBy: "test", Network: narrow}, DeclarationRead{})
+	if err != nil {
+		t.Fatalf("BuildGolden of large: %v", err)
+	}
+	h.carried(t, ownLarge.ID, true)
 
 	// THE HEAD DROPS ITS SIZE: the first it declares is built, and the small golden stays published.
 	h.advance(2 * time.Hour)
@@ -335,6 +348,10 @@ func TestARebuildIsOfItsGoldensSize(t *testing.T) {
 	if large.VCPU != 2 || large.Memory != 8*config.GiB {
 		t.Fatalf("the rebuild is of %d vCPU and %s; want the size still declared", large.VCPU, large.Memory)
 	}
+	if large.Network != ownLarge.Network || large.Network == small.Network {
+		t.Errorf("the rebuild's network is %q; want the large size's own, %q, never the small's, %q", large.Network,
+			ownLarge.Network, small.Network)
+	}
 	h.carried(t, large.ID, true)
 	h.pass(t)
 
@@ -343,6 +360,105 @@ func TestARebuildIsOfItsGoldensSize(t *testing.T) {
 	}
 	if st := goldenState(t, h, small.ID); st != workspace.GoldenPublished {
 		t.Errorf("the dropped size's golden is %s; another size's rebuild retires none of it", st)
+	}
+}
+
+// EVERY SIZE IS REBUILT AT ONE HEAD (#519): once one size's rebuild publishes at the head, the next
+// size, still at the old commit, is compared again, plainly, never answered by the tag the last
+// comparison of another golden earned.
+func TestEverySizeIsRebuiltAtOneHead(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.cfg.MaxVCPU, h.cfg.MaxMemory = 8, 16*config.GiB
+
+	sized := optedIn + "sizes:\n  - {name: small, vcpu: 2, memory: 4GiB}\n  - {name: large, vcpu: 4, memory: 8GiB}\n"
+	h.declaresAt(sized, appCommit)
+
+	for _, shape := range []struct {
+		vcpu   int
+		memory config.ByteSize
+	}{{2, 4 * config.GiB}, {4, 8 * config.GiB}} {
+		h.advance(time.Minute)
+
+		g, err := h.req.BuildGolden(ctx, alloc.GoldenBuildRequest{Scope: netRepository, Image: h.image,
+			VCPU: shape.vcpu, Memory: shape.memory, RequestedBy: "test"}, DeclarationRead{})
+		if err != nil {
+			t.Fatalf("BuildGolden of %d vCPU: %v", shape.vcpu, err)
+		}
+
+		h.carried(t, g.ID, true)
+	}
+
+	h.advance(time.Minute)
+	h.changes.answers(rebuildHead, false, goldenspec.Path)
+	h.declaresAt(sized, rebuildHead)
+
+	rebuilt := map[int]bool{}
+
+	for round := range 2 {
+		h.pass(t)
+
+		row := h.row(t)
+		if row.BuildingGolden == "" {
+			t.Fatalf("round %d: nothing builds; the row is %+v, the reads %v", round, row, h.changes.reads())
+		}
+
+		g, err := h.a.Golden(ctx, row.BuildingGolden)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rebuilt[g.VCPU] = true
+
+		h.advance(time.Minute)
+		h.carried(t, g.ID, true)
+		h.advance(2 * time.Hour)
+	}
+
+	if !rebuilt[2] || !rebuilt[4] {
+		t.Errorf("the sizes rebuilt at the head: %v; want both", rebuilt)
+	}
+}
+
+// A SIZE WHOSE NEWEST GOLDEN IS OF ITS IMAGE ALONE HOLDS NO OTHER SIZE BACK (#519): it is passed over,
+// and the repository's other sizes are compared and rebuilt.
+func TestAPlainSizeHoldsNoOtherBack(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.cfg.MaxVCPU, h.cfg.MaxMemory = 8, 16*config.GiB
+
+	sized := optedIn + "sizes:\n  - {name: small, vcpu: 2, memory: 4GiB}\n  - {name: large, vcpu: 4, memory: 8GiB}\n"
+	h.declaresAt(sized, appCommit)
+
+	// THE SMALL SIZE'S NEWEST, PUBLISHED FIRST, OF ITS IMAGE ALONE.
+	h.advance(time.Minute)
+	plain, err := h.req.BuildGolden(ctx, alloc.GoldenBuildRequest{Scope: netRepository, Image: h.image, VCPU: 2,
+		Memory: 4 * config.GiB, RequestedBy: "test"}, DeclarationRead{Plain: true})
+	if err != nil {
+		t.Fatalf("BuildGolden plain: %v", err)
+	}
+	h.carried(t, plain.ID, true)
+
+	h.advance(time.Minute)
+	large, err := h.req.BuildGolden(ctx, alloc.GoldenBuildRequest{Scope: netRepository, Image: h.image, VCPU: 4,
+		Memory: 8 * config.GiB, RequestedBy: "test"}, DeclarationRead{})
+	if err != nil {
+		t.Fatalf("BuildGolden large: %v", err)
+	}
+	h.carried(t, large.ID, true)
+
+	h.advance(time.Minute)
+	h.changes.answers(rebuildHead, false, goldenspec.Path)
+	h.declaresAt(sized, rebuildHead)
+	h.pass(t)
+
+	row := h.row(t)
+	if row.BuildingGolden == "" || row.Replaces != large.ID {
+		t.Fatalf("after a change, the row is %+v; want the large size rebuilt, replacing %s", row, large.ID)
 	}
 }
 

@@ -276,8 +276,11 @@ func TestAnApprovalBuildsEveryDeclaredSize(t *testing.T) {
 	}
 
 	before := h.access.read.Load()
+
+	// A SHAPE THE REQUEST NAMES BEYOND THE DEPLOYMENT'S IS NEVER BUILT, every size being the
+	// declaration's, so it refuses nothing.
 	built, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{Image: netImage,
-		VCPU: 2, Memory: 4 * config.GiB}, "ops")
+		VCPU: 64, Memory: 256 * config.GiB}, "ops")
 	if err != nil || len(built) != 2 {
 		t.Fatalf("ApproveGoldenRequest: %+v, %v; want two goldens", built, err)
 	}

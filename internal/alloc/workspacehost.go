@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -230,7 +231,9 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (ch
 			return choiceGolden{}, ErrNoChoiceGolden
 		}
 
-		return choiceGolden{golden: g, minWire: choiceWire(WorkspaceWireVersion, req), size: SizeOf(g)}, nil
+		// ITS OWN SIZE, NAMED BY NOTHING: a create naming a golden names no size, and the golden is
+		// read itself, so nothing else of its repository decides its answer.
+		return choiceGolden{golden: g, minWire: choiceWire(WorkspaceWireVersion, req)}, nil
 	}
 
 	rows, err := q.ListPublishedGoldens(ctx)
@@ -238,8 +241,11 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (ch
 		return choiceGolden{}, fmt.Errorf("alloc: list published goldens: %w", err)
 	}
 
+	// ONE REPOSITORY'S GOLDENS, BY GITHUB'S ID, never two repositories' mixed (#519): of the
+	// repositories the name has named, the one whose newest golden was published last, the name's
+	// newest holder as far as the ledger knows. Its sizes are what the answer says.
 	var (
-		own  RepositoryGoldens
+		byID = map[int64]*RepositoryGoldens{}
 		base newestGolden
 	)
 
@@ -250,7 +256,11 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (ch
 		// RECORDED WITHOUT GITHUB'S ID, a golden is none a create could start from.
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0 &&
 			strings.EqualFold(g.Scope, req.Repository):
-			err = own.Offer(g)
+			if byID[g.RepositoryID] == nil {
+				byID[g.RepositoryID] = &RepositoryGoldens{}
+			}
+
+			err = byID[g.RepositoryID].Offer(g)
 		case g.Kind == workspace.GoldenBase && req.BaseImage != "" && g.Image == req.BaseImage &&
 			g.Scope == workspace.BaseScope(g.Image) && g.RepositoryID == 0:
 			err = base.offer(g)
@@ -259,6 +269,11 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (ch
 		if err != nil {
 			return choiceGolden{}, err
 		}
+	}
+
+	own, err := latestHolder(byID)
+	if err != nil {
+		return choiceGolden{}, err
 	}
 
 	chosen, err := own.Choose(req.Repository, GoldenSize{Name: req.Size})
@@ -274,7 +289,12 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (ch
 			return choiceGolden{}, err
 		}
 
-		return choiceGolden{golden: *chosen, minWire: choiceWire(WorkspaceWireVersion, req), size: SizeOf(*chosen),
+		size, err := own.NameOf(*chosen)
+		if err != nil {
+			return choiceGolden{}, err
+		}
+
+		return choiceGolden{golden: *chosen, minWire: choiceWire(WorkspaceWireVersion, req), size: size,
 			sizes: sizes}, nil
 	case req.Size != "":
 		return choiceGolden{}, ErrNoChoiceGolden
@@ -285,6 +305,35 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (ch
 	}
 
 	return choiceGolden{}, ErrNoChoiceGolden
+}
+
+// latestHolder is the goldens of the repository of byID whose newest golden was published last, an
+// empty one where there is none. A publication time that does not read is the ledger's fault.
+func latestHolder(byID map[int64]*RepositoryGoldens) (*RepositoryGoldens, error) {
+	var (
+		latest *RepositoryGoldens
+		at     time.Time
+	)
+
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		own := byID[id]
+
+		when, err := time.Parse(time.RFC3339Nano, own.Newest().PublishedAt)
+		if err != nil {
+			return nil, fmt.Errorf("alloc: golden %s's publication time %q: %w", own.Newest().ID,
+				own.Newest().PublishedAt, err)
+		}
+
+		if latest == nil || when.After(at) {
+			latest, at = own, when
+		}
+	}
+
+	if latest == nil {
+		return &RepositoryGoldens{}, nil
+	}
+
+	return latest, nil
 }
 
 // choiceWire is floor, raised to a task's where req gives one: a task rides its first launch, which

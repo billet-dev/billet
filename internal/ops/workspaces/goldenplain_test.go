@@ -31,3 +31,28 @@ func TestAPlainBuildTakesNoRefAndIsNoBrowsers(t *testing.T) {
 		}
 	}
 }
+
+// A SHAPE IS NAMED BY THE FLAGS GIVEN, WHOLE AND MORE THAN ZERO (#519): one without the other, or a zero
+// given, is refused rather than read as no shape, which would build every size the repository declares.
+func TestABuildsShapeIsTheFlagsGiven(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		args []string
+		says string
+	}{
+		"--vcpu alone":        {[]string{"--vcpu", "2"}, "name both, or neither"},
+		"--memory alone":      {[]string{"--memory", "4GiB"}, "name both, or neither"},
+		"a zero --vcpu":       {[]string{"--vcpu", "0", "--memory", "4GiB"}, "each more than zero"},
+		"--size with a shape": {[]string{"--size", "small", "--vcpu", "2", "--memory", "4GiB"}, "not with --vcpu"},
+		"--size with --plain": {[]string{"--size", "small", "--plain"}, "not with --base, --browser or --plain"},
+	} {
+		var out bytes.Buffer
+
+		err := buildGolden(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, append(c.args, "--scope", "acme/web",
+			"--image", "img", "--config", "/nonexistent/billet.yaml"))
+		if err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s = %v, want it refused saying %q", name, err, c.says)
+		}
+	}
+}

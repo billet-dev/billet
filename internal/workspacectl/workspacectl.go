@@ -1211,6 +1211,12 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 	case want.Name != "":
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: %s has no golden of its own, so none of size %q",
 			alloc.ErrWorkspaceRefused, ErrNoGolden, alloc.ErrNoGoldenOfSize, repository, want.Name)
+	case want.Kept && base.golden != nil && (base.golden.VCPU != want.VCPU || base.golden.Memory != want.Memory):
+		// A SHAPE KEPT IS NEVER CHANGED BY THE BASE (#519): a workspace of a size its repository
+		// declared is recovered at that size or not at all.
+		return workspace.Golden{}, fmt.Errorf("%w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
+			"is published here, and the base golden is %d vCPU and %s", alloc.ErrWorkspaceRefused, ErrNoGolden,
+			repository, want.VCPU, want.Memory, base.golden.VCPU, base.golden.Memory)
 	case base.golden != nil:
 		return *base.golden, nil
 	case c.cfg.BaseImage == "":
@@ -1597,8 +1603,9 @@ func admitGoldenBuilds(ctx context.Context, cfg *config.WorkspacesConfig, access
 			alloc.ErrWorkspaceRefused, req.Image)
 	}
 
-	// EVERY SIZE IS HELD TO THE SHAPE ONCE IT IS READ; a shape named is held to it now.
-	if req.VCPU != 0 || req.Memory != 0 {
+	// EVERY SIZE IS HELD TO THE SHAPE ONCE IT IS READ, and a shape built where none is declared then
+	// (sizedBuilds); a shape named for itself is held to it now.
+	if !every && (req.VCPU != 0 || req.Memory != 0) {
 		if err := cfg.FitsGoldenShape(req.VCPU, req.Memory); err != nil {
 			return nil, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
 		}
@@ -1661,6 +1668,10 @@ func sizedBuilds(cfg *config.WorkspacesConfig, admitted alloc.GoldenBuildRequest
 
 	switch {
 	case every && len(sizes) == 0 && admitted.VCPU != 0:
+		if err := cfg.FitsGoldenShape(admitted.VCPU, admitted.Memory); err != nil {
+			return nil, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+		}
+
 		return []alloc.GoldenBuildRequest{admitted}, nil
 	case every && len(sizes) == 0:
 		return nil, fmt.Errorf("%w: %s declares no sizes, so a build names its vCPU and memory",

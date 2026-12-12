@@ -226,8 +226,9 @@ func (r *Rebuilds) retireReplaced(ctx context.Context, published []workspace.Gol
 	return errs, retired
 }
 
-// supersededBy says whether a golden of rebuild's scope asked after it was published before it: the
-// later choice, which the rebuild, published after it, would otherwise displace as its scope's newest.
+// supersededBy says whether a golden of rebuild's lineage asked after it was published before it: the
+// later choice, which the rebuild, published after it, would otherwise displace as its lineage's
+// newest. Another size's golden is no later choice of this one's (#519).
 // One published after the rebuild is its scope's newest already, and retires nothing. Times that do not
 // read supersede nothing.
 func supersededBy(rebuild *workspace.Golden, published []workspace.Golden) bool {
@@ -243,7 +244,7 @@ func supersededBy(rebuild *workspace.Golden, published []workspace.Golden) bool 
 
 	for i := range published {
 		p := &published[i]
-		if p.ID == rebuild.ID || !sameScope(p, rebuild) {
+		if p.ID == rebuild.ID || !sameLineage(p, rebuild) {
 			continue
 		}
 
@@ -274,7 +275,18 @@ func sameScope(a, b *workspace.Golden) bool {
 	return a.Scope == b.Scope
 }
 
-// createsStartFrom is every golden a create would start from now: each repository's newest, and the
+// sameLineage says whether a and b are goldens of one lineage: of one scope, and, for a repository's,
+// of one shape (#519), since each size its repository declares is a golden of its own.
+func sameLineage(a, b *workspace.Golden) bool {
+	if !sameScope(a, b) {
+		return false
+	}
+
+	return a.Kind != workspace.GoldenRepository || (a.VCPU == b.VCPU && a.Memory == b.Memory)
+}
+
+// createsStartFrom is every golden a create would start from now: each repository's newest of each
+// size it declares (#519), or its newest where it declares none, and the
 // newest base golden of server.workspaces.base_image, none of them retired.
 func (r *Rebuilds) createsStartFrom(published []workspace.Golden, retired map[string]bool) ([]workspace.Golden, error) {
 	repositories := map[int64]*ownGoldens{}

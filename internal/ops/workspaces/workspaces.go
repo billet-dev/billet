@@ -584,13 +584,22 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 		}
 	}
 
-	// A SHAPE IS NAMED WHOLE OR NOT AT ALL: neither builds every size the declaration declares
-	// (#519), and --size names one of them.
+	// A SHAPE IS NAMED WHOLE OR NOT AT ALL, BY THE FLAGS GIVEN, never by their values: neither builds
+	// every size the declaration declares (#519), and --size names one of them, while a shape given is
+	// held to being one, so --vcpu 0 is refused rather than read as no shape.
+	var vcpuGiven, memoryGiven bool
+	fs.Visit(func(f *flag.Flag) {
+		vcpuGiven = vcpuGiven || f.Name == "vcpu"
+		memoryGiven = memoryGiven || f.Name == "memory"
+	})
+
 	switch {
-	case (*vcpu == 0) != (mem == 0):
+	case vcpuGiven != memoryGiven:
 		return errors.New("--vcpu and --memory name a golden's shape together; name both, or neither to build the " +
 			"sizes the repository's .billet/golden.yaml declares")
-	case *sizeName != "" && *vcpu != 0:
+	case vcpuGiven && (*vcpu <= 0 || mem <= 0):
+		return errors.New("--vcpu and --memory name a golden's shape, each more than zero")
+	case *sizeName != "" && vcpuGiven:
 		return errors.New("--size names a size the declaration declares, whose shape is its own: not with --vcpu " +
 			"or --memory")
 	case *sizeName != "" && (*base || *browser || *plain):
@@ -695,15 +704,15 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 	}
 	defer closeDB()
 
-	// ONE GOLDEN A SIZE, each recorded as it is asked: a size refused for room is said, and the
-	// sizes recorded before it stand.
-	for i := range admitted {
-		req := &admitted[i]
-		g, _, err := a.RequestGoldenBuild(ctx, *req)
-		if err != nil {
-			return fmt.Errorf("the golden of %d vCPU and %s: %w", req.VCPU, req.Memory, err)
-		}
+	// ONE GOLDEN A SIZE, ALL RECORDED OR NONE (#519): a size refused for room records nothing, and
+	// the build is asked again whole.
+	built, err := a.RequestGoldenBuilds(ctx, admitted)
+	if err != nil {
+		return err
+	}
 
+	for i := range built {
+		g := &built[i]
 		fmt.Fprintf(env.Stdout, "Recorded golden %s of %s (%d vCPU, %s) on %s; the control plane builds and "+
 			"publishes it.\n", g.ID, g.Scope, g.VCPU, g.Memory, g.Node)
 	}
