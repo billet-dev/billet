@@ -852,7 +852,12 @@ func TestARestoreSaysItsGuestsBarrierSteps(t *testing.T) {
 				}
 
 				if rec["msg"] == "restored a fork" {
-					said, _ = rec["guest_steps"].(string)
+					v, ok := rec["guest_steps"].(string)
+					if !ok {
+						t.Fatalf("the line says guest_steps %v, want a string", rec["guest_steps"])
+					}
+
+					said = v
 				}
 			}
 

@@ -130,7 +130,9 @@ func TestStepsAreReadWholeOrNotAtAll(t *testing.T) {
 				return
 			}
 
-			_, _ = io.WriteString(guest, c.answer+"\n")
+			if _, err := io.WriteString(guest, c.answer+"\n"); err != nil {
+				return
+			}
 		}()
 
 		if steps, err := AskSteps(node); !errors.Is(err, c.want) || steps != nil {
