@@ -208,14 +208,15 @@ UPDATE workspaces SET start_waiting = '', start_waiting_since = ''
 
 -- name: SetWorkspaceStartWaiting :execrows
 -- Why a resume its host keeps not attempting waits, and since when, for the workspace's current
--- compute while it resumes (#1687's follow-up). An observation, which decides no transition, so it
--- does not move the epoch.
+-- compute while it resumes (#1687's follow-up), or why a create's start, sent and its answer lost,
+-- is held while its VMM runs (#1428). An observation, which decides no transition, so it does not
+-- move the epoch.
 -- A note already there keeps its time: a restarted controller or node begins its run again, and the
 -- resume has waited since the first.
 UPDATE workspaces SET start_waiting = @start_waiting,
        start_waiting_since = CASE WHEN start_waiting_since = '' THEN @start_waiting_since
                                   ELSE start_waiting_since END
- WHERE id = @id AND current_compute = @current_compute AND state = 'resuming'
+ WHERE id = @id AND current_compute = @current_compute AND state IN ('creating', 'resuming')
    AND (start_waiting <> @start_waiting OR start_waiting_since = '');
 
 -- name: SetWorkspaceRemovalRefusal :execrows
