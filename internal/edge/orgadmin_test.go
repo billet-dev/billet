@@ -300,3 +300,49 @@ func TestASignInWhoseTokenIsRefusedForOwnershipIsRefused(t *testing.T) {
 			cb.Body, r.store.only() != nil)
 	}
 }
+
+// A RECHECK WHOSE SESSION WAS DROPPED WHILE OWNERSHIP WAS READ IS NOT ANSWERED AS RECHECKED
+// (#519 phase 5d): taken out of what this process holds, its grant not yet ended, the grant it
+// would serve still holds ownership nobody asked about again.
+func TestARecheckWhoseSessionWasDroppedDuringTheOwnershipReadIsRefused(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		roles := &fakeOrgRoles{roles: map[string]github.OrgRole{"acme": github.OrgAdmin}}
+		r := newRig(t, nil)
+		r.orgRoles = roles
+		r.restart(t.Context(), r.clock.Now)
+		r.signIn()
+
+		row := r.store.only()
+		r.srv.mu.Lock()
+		l := r.srv.live[row.ID]
+		r.srv.mu.Unlock()
+
+		gate, asking := make(chan struct{}), make(chan struct{}, 4)
+		released := false
+		defer func() {
+			if !released {
+				close(gate)
+			}
+		}()
+		roles.mu.Lock()
+		roles.gate, roles.asking = gate, asking
+		roles.mu.Unlock()
+		r.clock.advance(6 * time.Minute)
+
+		got := make(chan *refusal, 1)
+		go func() { got <- r.srv.recheck(t.Context(), row, l, r.clock.Now()) }()
+		<-asking
+
+		r.srv.mu.Lock()
+		delete(r.srv.live, row.ID)
+		r.srv.mu.Unlock()
+
+		released = true
+		close(gate)
+		if refused := <-got; refused != refuseNoSession {
+			t.Errorf("the recheck answered %+v; want refuseNoSession", refused)
+		}
+	})
+}

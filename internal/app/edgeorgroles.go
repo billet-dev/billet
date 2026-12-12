@@ -66,19 +66,24 @@ func newEdgeOrgRoles(cfg *config.Config, members memberships) *edgeOrgRoles {
 	return &edgeOrgRoles{members: members, now: time.Now, proved: map[string]orgProof{},
 		flying: map[string]*orgProofCall{},
 		prove: func(ctx context.Context, login string) (github.Account, error) {
-			return proveWholeOrganisation(ctx, cfg, login)
+			return proveWholeOrganisation(ctx, cfg, login, proveAccountAmong)
 		}}
 }
 
-// proveWholeOrganisation is the account at login as the installations of the targets serving that
-// organisation whole prove it, by ResolveServedOwner's rule; a repository target is never asked.
-func proveWholeOrganisation(ctx context.Context, cfg *config.Config, login string) (github.Account, error) {
+// accountProver is proveAccountAmong's shape: the account at a login as some targets prove it.
+type accountProver func(ctx context.Context, cfg *config.Config, login string, targets []config.GitHubTarget,
+) (github.Account, error)
+
+// proveWholeOrganisation is the account at login as among proves it from the targets serving that
+// organisation whole, by ResolveServedOwner's rule; a repository target is never asked.
+func proveWholeOrganisation(ctx context.Context, cfg *config.Config, login string, among accountProver,
+) (github.Account, error) {
 	whole := wholeOrganisationTargets(cfg.GitHubTargets(), login)
 	if len(whole) == 0 {
 		return github.Account{}, fmt.Errorf("no target serves the organisation %s whole", login)
 	}
 
-	return proveAccountAmong(ctx, cfg, login, whole)
+	return among(ctx, cfg, login, whole)
 }
 
 // wholeOrganisationTargets is the targets serving the organisation at login whole, never one of
@@ -193,6 +198,9 @@ func (o *edgeOrgRoles) run(ctx context.Context, key, login string, c *orgProofCa
 	select {
 	case proof = <-answered:
 	case <-ctx.Done():
+	}
+	// AN ANSWER AT OR PAST THE BOUND IS NOT KEPT, whichever the select took when both were ready.
+	if ctx.Err() != nil {
 		proof = orgProof{err: fmt.Errorf("proving %s: %w", login, ctx.Err())}
 	}
 
