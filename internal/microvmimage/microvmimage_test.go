@@ -23,15 +23,20 @@ func TestAnImagesContextIsItsDockerfileAndBillet(t *testing.T) {
 		t.Errorf("a context without google-chrome accepted: %v, want ErrNoChrome", err)
 	}
 
-	// ONLY A LINUX/AMD64 EXECUTABLE: none, not an ELF, another machine's, or a library.
-	for why, bin := range map[string][]byte{
-		"no billet":       nil,
-		"not an ELF":      []byte("the billet binary"),
-		"arm64's":         elfHeader(elf.EM_AARCH64, elf.ET_EXEC),
-		"a shared object": elfHeader(elf.EM_X86_64, elf.ET_DYN),
+	// ONLY A STATIC LINUX/AMD64 EXECUTABLE: none, not an ELF, another machine's, a library, or one
+	// asking for a dynamic loader, each refused for what it is.
+	for why, c := range map[string]struct {
+		bin  []byte
+		says string
+	}{
+		"no billet":       {nil, "no billet binary"},
+		"not an ELF":      {[]byte("the billet binary"), "not an ELF executable"},
+		"arm64's":         {elfHeader(elf.EM_AARCH64, elf.ET_EXEC), "not a linux/amd64 executable"},
+		"a shared object": {elfHeader(elf.EM_X86_64, elf.ET_DYN), "not a linux/amd64 executable"},
+		"a dynamic one":   {withInterp(elfHeader(elf.EM_X86_64, elf.ET_EXEC)), "not a static executable"},
 	} {
-		if _, err := Context(Options{Billet: bin, ChromeAccepted: true}); err == nil {
-			t.Errorf("a context with %s was made", why)
+		if _, err := Context(Options{Billet: c.bin, ChromeAccepted: true}); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("a context with %s: %v, want it refused saying %q", why, err, c.says)
 		}
 	}
 
@@ -130,4 +135,18 @@ func elfHeader(machine elf.Machine, typ elf.Type) []byte {
 	binary.LittleEndian.PutUint16(h[58:], 64)
 
 	return h
+}
+
+// withInterp is header h with one program header, PT_INTERP: what a dynamically linked
+// executable carries.
+func withInterp(h []byte) []byte {
+	ph := make([]byte, 56)
+	binary.LittleEndian.PutUint32(ph[0:], uint32(elf.PT_INTERP))
+
+	out := append(append([]byte{}, h...), ph...)
+	binary.LittleEndian.PutUint64(out[32:], 64)
+	binary.LittleEndian.PutUint16(out[54:], 56)
+	binary.LittleEndian.PutUint16(out[56:], 1)
+
+	return out
 }

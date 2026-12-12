@@ -73,7 +73,9 @@ func TestARealMicroVMImageBuildsAndRunsItsAgent(t *testing.T) {
 	unzip(t, art, dir)
 
 	// A TAG OF THIS RUN'S OWN, on a shared host, and EVERY LAYER BUILT AGAIN: Chrome's package is
-	// Google's current one, which a cached layer would hide from the build's own check.
+	// Google's current one, which a cached layer would hide from the build's own check. The build
+	// cache's records are the host's daemon's to collect: nothing filters them to one build, and the
+	// cache is every session's.
 	unique := itoa(uint32(os.Getpid())) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	tag := "billet-test-microvm-image:" + unique
 	t.Cleanup(func() { _ = exec.Command("docker", "rmi", "-f", tag).Run() }) //nolint:noctx,errcheck // cleanup past the test's context

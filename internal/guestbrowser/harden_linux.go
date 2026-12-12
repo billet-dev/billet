@@ -339,7 +339,7 @@ const maxLink = 4096
 
 // link admits a link at rel/name in the directory fd only when root owns it and its target,
 // read once, is relative and stays inside Chrome's directory, or is absolute, outside Chrome's
-// directory, and leads to a plain file root's alone (plainRoots): the walk takes only Chrome's
+// directory as it resolves, and leads to a plain file root's alone (plainRoots): the walk takes only Chrome's
 // directory, so a link out of it is admitted only on that proof of what it reaches. Google's rpm
 // makes such links to the system's NSS libraries (libnss3.so.1d and its kin, to /lib64; read on
 // Amazon Linux 2023, 2026-12-12), which its deb does not. An absolute link into Chrome's own
@@ -367,12 +367,8 @@ func (w *unsharing) link(fd int, rel, name string, st unix.Stat_t) error {
 	target := string(buf[:n])
 
 	if filepath.IsAbs(target) {
-		if target == w.dir || strings.HasPrefix(target, w.dir+"/") {
-			return fmt.Errorf("guestbrowser: the link %s in Chrome's directory names its own directory absolutely", filepath.Join(rel, name))
-		}
-
-		if err := plainRoots(target, w.owner); err != nil {
-			return fmt.Errorf("guestbrowser: the link %s in Chrome's directory leads out of it, to nothing root's alone: %w",
+		if err := plainRoots(target, w.owner, w.dir); err != nil {
+			return fmt.Errorf("guestbrowser: the link %q in Chrome's directory leads out of it, to nothing root's alone: %w",
 				filepath.Join(rel, name), err)
 		}
 
@@ -463,25 +459,28 @@ func pathTaken(marker string, owner uint32, chrome string) (bool, error) {
 }
 
 // plainRoots answers nil only for a path, absolute and clean, that leads to a regular file root
-// (or owner, in tests) owns, on a path no other account may change (rootsAlone), that is neither
-// set-ID nor carries a file capability: a file a link out of Chrome's directory may lead to.
-func plainRoots(path string, owner uint32) error {
+// (or owner, in tests) owns, on a path no other account may change (rootsAlone), outside the
+// directory outside (itself named without a link) as the path resolves, neither set-ID nor
+// carrying a file capability: a file a link out of Chrome's directory may lead to.
+func plainRoots(path string, owner uint32, outside string) error {
 	resolved, info, ok, err := rootsAlone(path, owner)
 
 	switch {
 	case err != nil:
 		return err
 	case !ok:
-		return fmt.Errorf("%s is not there", path)
+		return fmt.Errorf("%q is not there", path)
+	case resolved == outside || strings.HasPrefix(resolved, outside+"/"):
+		return fmt.Errorf("%q leads into Chrome's own directory", path)
 	case !info.Mode().IsRegular():
-		return fmt.Errorf("%s is not a regular file", path)
+		return fmt.Errorf("%q is not a regular file", path)
 	case info.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0:
-		return fmt.Errorf("%s is set-ID", path)
+		return fmt.Errorf("%q is set-ID", path)
 	}
 
 	if _, err := unix.Getxattr(resolved, "security.capability", nil); !errors.Is(err, unix.ENODATA) {
 		if err == nil {
-			return fmt.Errorf("%s carries file capabilities", path)
+			return fmt.Errorf("%q carries file capabilities", path)
 		}
 
 		if !errors.Is(err, unix.ENOTSUP) {

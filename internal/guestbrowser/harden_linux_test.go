@@ -3,6 +3,7 @@
 package guestbrowser
 
 import (
+	"encoding/binary"
 	"errors"
 	"io/fs"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // chromeTree is a billet image's Chrome as GitHub's modes leave it (#1022): its directory,
@@ -192,8 +195,16 @@ func TestHardenAdmitsALinkToAFileRootsAlone(t *testing.T) {
 		"a set-ID file":                            {func(string) string { return setID }, "is set-ID"},
 		"nothing there":                            {func(string) string { return filepath.Join(lib64, "none.so") }, "is not there"},
 		"a path not clean":                         {func(string) string { return lib64 + "//libnss3.so" }, "not an absolute, clean path"},
-		"Chrome's own directory": {func(chrome string) string { return filepath.Join(filepath.Dir(chrome), "locales") },
-			"names its own directory absolutely"},
+		"Chrome's own directory": {func(chrome string) string { return filepath.Join(filepath.Dir(chrome), "locales", "en-US.pak") },
+			"leads into Chrome's own directory"},
+		"Chrome's own directory through a link elsewhere": {func(chrome string) string {
+			via := filepath.Join(lib64, "via-"+filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(chrome))))))
+			if err := os.Symlink(filepath.Dir(chrome), via); err != nil {
+				t.Fatal(err)
+			}
+
+			return filepath.Join(via, "locales", "en-US.pak")
+		}, "leads into Chrome's own directory"},
 	} {
 		_, other := chromeTree(t)
 
@@ -437,5 +448,43 @@ func TestAWalkThatStoppedLeavesNoProof(t *testing.T) {
 
 	if _, err := os.Lstat(proof); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a walk that stopped left the proof (%v)", err)
+	}
+}
+
+// A LINK OUT TO A FILE CARRYING A CAPABILITY IS REFUSED, as a set-ID one is: the kernel would grant
+// it more at exec than its account holds. Root alone may set the attribute.
+func TestHardenRefusesALinkToAFileWithACapability(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which alone may give a file a capability")
+	}
+
+	_, chrome := chromeTree(t)
+
+	lib64 := t.TempDir()
+	if err := os.Chmod(lib64, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	lib := filepath.Join(lib64, "libcap.so")
+	if err := forkSafeWriteFile(lib, []byte("x"), 0o755); err != nil || os.Chmod(lib, 0o755) != nil {
+		t.Fatal(err)
+	}
+
+	// VFS_CAP_REVISION_2, CAP_NET_BIND_SERVICE permitted: what setcap writes for cap_net_bind_service=p.
+	capability := make([]byte, 20)
+	binary.LittleEndian.PutUint32(capability[0:], 0x02000000)
+	binary.LittleEndian.PutUint32(capability[4:], 1<<10)
+
+	if err := unix.Setxattr(lib, "security.capability", capability, 0); err != nil {
+		t.Skipf("this filesystem takes no file capability: %v", err)
+	}
+
+	if err := os.Symlink(lib, filepath.Join(filepath.Dir(chrome), "libout.so")); err != nil {
+		t.Fatal(err)
+	}
+
+	err := harden(chrome, 0, filepath.Join(t.TempDir(), "proof"))
+	if err == nil || !strings.Contains(err.Error(), "carries file capabilities") {
+		t.Errorf("a link to a file carrying a capability: %v, want it refused for that", err)
 	}
 }

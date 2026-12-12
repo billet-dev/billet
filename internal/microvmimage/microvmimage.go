@@ -53,7 +53,8 @@ var ErrNoChrome = errors.New("microvmimage: google-chrome is not accepted, so no
 
 // Options are what one image's context is built from.
 type Options struct {
-	// Billet is the billet binary the image runs, a static linux/amd64 one.
+	// Billet is the billet binary the image runs: a static, non-PIE linux/amd64 executable, as
+	// billet's release builds it (CGO_ENABLED=0, Go's default build mode).
 	Billet []byte
 	// ChromeAccepted is the deployment's acceptance of the google-chrome component.
 	ChromeAccepted bool
@@ -144,6 +145,12 @@ func linuxAMD64(billet []byte) error {
 	if f.Machine != elf.EM_X86_64 || f.Class != elf.ELFCLASS64 || f.Type != elf.ET_EXEC ||
 		(f.OSABI != elf.ELFOSABI_NONE && f.OSABI != elf.ELFOSABI_LINUX) {
 		return fmt.Errorf("microvmimage: the billet binary is %v %v %v, not a linux/amd64 executable", f.Class, f.Machine, f.Type)
+	}
+
+	for _, p := range f.Progs {
+		if p.Type == elf.PT_INTERP {
+			return errors.New("microvmimage: the billet binary asks for a dynamic loader, so it is not a static executable")
+		}
 	}
 
 	return nil
