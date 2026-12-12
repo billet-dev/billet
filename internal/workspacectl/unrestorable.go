@@ -277,7 +277,7 @@ func sameScope(a, b *workspace.Golden) bool {
 // createsStartFrom is every golden a create would start from now: each repository's newest, and the
 // newest base golden of server.workspaces.base_image, none of them retired.
 func (r *Rebuilds) createsStartFrom(published []workspace.Golden, retired map[string]bool) ([]workspace.Golden, error) {
-	repositories := map[int64]*newestOf{}
+	repositories := map[int64]*ownGoldens{}
 
 	var base newestOf
 
@@ -292,7 +292,7 @@ func (r *Rebuilds) createsStartFrom(published []workspace.Golden, retired map[st
 		switch {
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0:
 			if repositories[g.RepositoryID] == nil {
-				repositories[g.RepositoryID] = &newestOf{}
+				repositories[g.RepositoryID] = &ownGoldens{}
 			}
 
 			err = repositories[g.RepositoryID].offer(g)
@@ -308,8 +308,14 @@ func (r *Rebuilds) createsStartFrom(published []workspace.Golden, retired map[st
 
 	var out []workspace.Golden
 
-	for _, n := range repositories {
-		out = append(out, *n.golden)
+	// EVERY SIZE'S NEWEST (#519), each a golden a create may start from.
+	for _, own := range repositories {
+		starting, err := own.starting()
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, starting...)
 	}
 
 	if base.golden != nil {

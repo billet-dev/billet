@@ -22,10 +22,17 @@ export default function NewWorkspace() {
     );
   };
 
-  const hostsFor = (repository: string, golden: string, task: boolean) =>
+  const hostsFor = (repository: string, golden: string, size: string, task: boolean) =>
     ask(
       api.GET("/api/v1/workspace-hosts", {
-        params: { query: { repository, ...(golden !== "" ? { golden } : {}), ...(task ? { task: "true" } : {}) } },
+        params: {
+          query: {
+            repository,
+            ...(golden !== "" ? { golden } : {}),
+            ...(size !== "" ? { size } : {}),
+            ...(task ? { task: "true" } : {}),
+          },
+        },
       }),
     );
 

@@ -65,7 +65,7 @@ func TestTheHostChoicesAreTheCreatesOwnJudgement(t *testing.T) {
 		}
 
 		out := ""
-		for _, c := range got {
+		for _, c := range got.Hosts {
 			state := string(c.Refusal)
 			if state == "" {
 				state = "room"
@@ -152,7 +152,7 @@ func TestTheHostChoicesJudgeTheGoldenACreateWouldStartFrom(t *testing.T) {
 
 		got, err := a.HostChoices(t.Context(), req)
 		out := ""
-		for _, c := range got {
+		for _, c := range got.Hosts {
 			out += c.Name + " "
 		}
 
@@ -205,8 +205,8 @@ func chosen(t *testing.T, a *Allocator, req ChoiceRequest) (string, error) {
 	var id string
 
 	err := a.db.ViewSnapshot(t.Context(), func(tx querier) error {
-		g, _, err := choiceGoldenTx(t.Context(), state.ReadQueries(tx), req)
-		id = g.ID
+		c, err := choiceGoldenTx(t.Context(), state.ReadQueries(tx), req)
+		id = c.golden.ID
 
 		return err
 	})
@@ -301,5 +301,10 @@ func TestTheHostChoicesReadANamedGoldenItselfAndAUsableBase(t *testing.T) {
 	if id, err := chosen(t, b, ChoiceRequest{Repository: "acme/none", BaseImage: wsImage}); err != nil ||
 		id != usable.ID {
 		t.Errorf("the base chosen: %s, %v; want %s, the one that may be used", id, err, usable.ID)
+	}
+	// THE BASE IS NO SIZE'S: a size asked of a repository without a golden of its own has no choices.
+	if _, err := chosen(t, b, ChoiceRequest{Repository: "acme/none", BaseImage: wsImage, Size: "small"}); !errors.Is(err,
+		ErrNoChoiceGolden) {
+		t.Errorf("a size where only the base is published: %v; want ErrNoChoiceGolden", err)
 	}
 }

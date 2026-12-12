@@ -766,7 +766,11 @@ type Golden struct {
 	// Rebuild is the rebuild its declaration opted in to (#1588), goldenspec.Rebuild's
 	// canonical encoding, recorded with the application and never apart from it; empty for
 	// none.
-	Rebuild     string
+	Rebuild string
+	// Sizes is the sizes its declaration declared (#519), goldenspec.Sizes's canonical encoding,
+	// recorded with the application and never apart from it, its own shape one of them; empty for
+	// none.
+	Sizes       string
 	RequestedBy string
 	CreatedAt   string
 	PublishedAt string

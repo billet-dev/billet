@@ -122,33 +122,50 @@ func (c *Requests) GoldenRequestOfRequester(ctx context.Context, id string, requ
 	return r, nil
 }
 
-// ApproveGoldenRequest approves a request by building its repository's first golden of req's
-// image and shape, and req's network when it names one: admitted as an operator's build is
-// (AdmitGoldenBuild), its declaration read at the default branch; then recorded with the
-// request's move in one transaction (alloc.ApproveGoldenRequest), which refuses a repository that
-// is not the request's by GitHub's id. by names who approved it.
+// ApproveGoldenRequest approves a request by building its repository's first goldens: every size its
+// declaration declares (#519), or, where it declares none, one of req's shape; each of req's image,
+// and req's network when it names one, admitted as an operator's build is (AdmitGoldenBuilds), its
+// declaration read once at the default branch. The first is recorded with the request's move in one
+// transaction (alloc.ApproveGoldenRequest), which refuses a repository that is not the request's by
+// GitHub's id; each further size is recorded after it, a size refused for room said and the ones
+// recorded before it standing. by names who approved it.
 func ApproveGoldenRequest(ctx context.Context, cfg *config.WorkspacesConfig, access WriteAccess, a *alloc.Allocator,
 	id string, req alloc.GoldenBuildRequest, by string,
-) (workspace.Golden, error) {
+) ([]workspace.Golden, error) {
 	r, err := a.GoldenRequest(ctx, id)
 	if err != nil {
-		return workspace.Golden{}, err
+		return nil, err
 	}
 
 	if r.State != workspace.GoldenRequestRequested {
-		return workspace.Golden{}, fmt.Errorf("%w: golden request %s is %s, not requested", alloc.ErrWorkspaceRefused,
+		return nil, fmt.Errorf("%w: golden request %s is %s, not requested", alloc.ErrWorkspaceRefused,
 			id, r.State)
 	}
 
 	req.Kind, req.Scope = workspace.GoldenRepository, r.Scope
 	req.RequestedBy = fmt.Sprintf("%s, approving %s's request %s", by, r.RequestedBy, r.ID)
 
-	admitted, err := AdmitGoldenBuild(ctx, cfg, access, req, DeclarationRead{})
+	admitted, err := AdmitGoldenBuilds(ctx, cfg, access, req, DeclarationRead{EverySize: true})
 	if err != nil {
-		return workspace.Golden{}, err
+		return nil, err
 	}
 
 	// A NAME THAT NOW NAMES ANOTHER REPOSITORY is refused by the ledger, which holds the
 	// admitted repository's id to the request's in the transaction that would build it.
-	return a.ApproveGoldenRequest(ctx, id, admitted, by)
+	first, err := a.ApproveGoldenRequest(ctx, id, admitted[0], by)
+	if err != nil {
+		return nil, err
+	}
+
+	out := []workspace.Golden{first}
+	for i := 1; i < len(admitted); i++ {
+		more := &admitted[i]
+		g, _, err := a.RequestGoldenBuild(ctx, *more)
+		if err != nil {
+			return out, fmt.Errorf("the golden of %d vCPU and %s: %w", more.VCPU, more.Memory, err)
+		}
+		out = append(out, g)
+	}
+
+	return out, nil
 }

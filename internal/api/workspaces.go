@@ -60,8 +60,9 @@ type Workspaces interface {
 	// to write to it, its checkout cloned at ref, empty for the default branch. With
 	// resume, its agent resumes that conversation of the owner's (#1037), and an empty
 	// repository or ref is the one the conversation's workspace held.
-	// host, when set, is the one host it may be placed on.
-	Create(ctx context.Context, owner WorkspaceOwner, repository, name, golden, ref, host, resume string,
+	// host, when set, is the one host it may be placed on, and size the size of the repository's
+	// golden it starts from.
+	Create(ctx context.Context, owner WorkspaceOwner, repository, name, golden, ref, host, size, resume string,
 		acceptUnsettled bool, task *alloc.Task) (
 		workspace.Workspace, error)
 	// Fork records a fork of the source for its owner, once proved.
@@ -593,6 +594,16 @@ func (o *WorkspaceOps) create(ctx context.Context, g *webauth.Grant, req CreateW
 		return WorkspaceResponse{}, &Refusal{http.StatusBadRequest, CodeBadRequest,
 			"host is a node's name: a letter or digit, then up to 63 letters, digits, dots, underscores and hyphens"}
 	}
+	// A SIZE IS ITS REPOSITORY'S TO NAME: the control plane refuses one it does not declare, so this
+	// bounds only what is carried there.
+	if !printableWord(req.Size, 32) {
+		return WorkspaceResponse{}, &Refusal{http.StatusBadRequest, CodeBadRequest,
+			"size is a size's name, at most 32 printable characters"}
+	}
+	if req.Size != "" && req.Golden != "" {
+		return WorkspaceResponse{}, &Refusal{http.StatusBadRequest, CodeBadRequest,
+			"a create names a golden or a size, not both"}
+	}
 
 	task, refused := taskOf(req, resume)
 	if refused != nil {
@@ -609,10 +620,10 @@ func (o *WorkspaceOps) create(ctx context.Context, g *webauth.Grant, req CreateW
 		return WorkspaceResponse{}, refuseNoTaskRequests
 	case asking && task != nil:
 		// A CONNECTOR'S TASK WAITS FOR THE OWNER, recorded with the workspace, asked of nobody.
-		ws, err = tr.CreateAsked(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, req.Host,
+		ws, err = tr.CreateAsked(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, req.Host, req.Size,
 			alloc.TaskAsk{Prompt: task.Prompt, Mode: task.Mode, Token: g.Principal.TokenID})
 	default:
-		ws, err = o.ws.Create(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, req.Host, resume,
+		ws, err = o.ws.Create(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, req.Host, req.Size, resume,
 			req.AcceptUnsettled, task)
 	}
 
@@ -621,6 +632,21 @@ func (o *WorkspaceOps) create(ctx context.Context, g *webauth.Grant, req CreateW
 	}
 
 	return o.answer(&ws), nil
+}
+
+// printableWord says s is at most n bytes of printable ASCII without a space, empty included.
+func printableWord(s string, n int) bool {
+	if len(s) > n {
+		return false
+	}
+
+	for i := range len(s) {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+
+	return true
 }
 
 // promptWords is schedule.CheckPrompt's refusal as a create's task is told it: its own words,

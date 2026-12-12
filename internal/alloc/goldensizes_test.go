@@ -1,0 +1,170 @@
+package alloc
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/workspace"
+)
+
+// sizedRequest is rebuildRequest of vcpu and memory, recording the sizes small (2, 4GiB) and medium
+// (4, 8GiB).
+func sizedRequest(t *testing.T, commit string, vcpu int, memory config.ByteSize) GoldenBuildRequest {
+	t.Helper()
+
+	raw, err := goldenspec.Sizes{{Name: "small", VCPU: 2, Memory: 4 * config.GiB},
+		{Name: "medium", VCPU: 4, Memory: 8 * config.GiB}}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := rebuildRequest(t, commit)
+	req.VCPU, req.Memory, req.Sizes = vcpu, memory, string(raw)
+
+	return req
+}
+
+// A GOLDEN'S SIZES ARE RECORDED WITH ITS DECLARATION, AND ITS SHAPE IS ONE OF THEM (#519); A REBUILD OF
+// ONE SIZE retires only the golden of its size it replaced, and is superseded only by a golden of its
+// size published since it was asked, never by another size's.
+func TestAGoldensSizeIsItsLineage(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	// A SHAPE NO SIZE DECLARES is refused, and a list that does not read back.
+	if _, _, err := a.RequestGoldenBuild(ctx, sizedRequest(t, appCommit, 3, 6*config.GiB)); !errors.Is(err,
+		ErrWorkspaceRefused) || !strings.Contains(err.Error(), "none of the sizes") {
+		t.Fatalf("a shape no size declares: %v", err)
+	}
+	bad := sizedRequest(t, appCommit, 2, 4*config.GiB)
+	bad.Sizes = `[{"name":"Small","vcpu":2,"memory":4294967296}]`
+	if _, _, err := a.RequestGoldenBuild(ctx, bad); !errors.Is(err, ErrWorkspaceRefused) {
+		t.Fatalf("sizes that do not read back: %v", err)
+	}
+	plain := sizedRequest(t, appCommit, 2, 4*config.GiB)
+	plain.Application, plain.ApplicationCommit, plain.ApplicationDigest, plain.Rebuild = "", "", "", ""
+	if _, _, err := a.RequestGoldenBuild(ctx, plain); !errors.Is(err, ErrWorkspaceRefused) ||
+		!strings.Contains(err.Error(), "sizes are its declaration's") {
+		t.Fatalf("sizes without a declaration: %v", err)
+	}
+
+	small, _, err := a.RequestGoldenBuild(ctx, sizedRequest(t, appCommit, 2, 4*config.GiB))
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild small: %v", err)
+	}
+	small = builtAndPublished(t, a, small)
+	if !strings.Contains(small.Sizes, `"name":"medium"`) {
+		t.Fatalf("the golden records sizes %q", small.Sizes)
+	}
+
+	medium, _, err := a.RequestGoldenBuild(ctx, sizedRequest(t, appCommit, 4, 8*config.GiB))
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild medium: %v", err)
+	}
+	medium = builtAndPublished(t, a, medium)
+
+	// THE SMALL SIZE'S REBUILD, a medium golden published while it builds.
+	if queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
+		small.ID); err != nil || !queued {
+		t.Fatalf("QueueGoldenRebuild = %v, %v", queued, err)
+	}
+	g, err := a.RequestGoldenRebuild(ctx, sizedRequest(t, headTwo, 2, 4*config.GiB), headTwo, small.ID, 2)
+	if err != nil {
+		t.Fatalf("RequestGoldenRebuild: %v", err)
+	}
+	newer, _, err := a.RequestGoldenBuild(ctx, sizedRequest(t, headTwo, 4, 8*config.GiB))
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild medium again: %v", err)
+	}
+	builtAndPublished(t, a, newer)
+	builtAndPublished(t, a, g)
+
+	got, err := a.SettleGoldenRebuild(ctx, rebuildRepo)
+	if err != nil {
+		t.Fatalf("SettleGoldenRebuild: %v", err)
+	}
+	if got.Outcome != workspace.RebuildPublished || got.Golden != g.ID || got.Retired != small.ID {
+		t.Fatalf("settled %+v; want published, retiring the small golden it replaced", got)
+	}
+	if st := goldenOf(t, a, medium.ID).State; st != workspace.GoldenPublished {
+		t.Errorf("the medium golden is %s; another size's rebuild retires none of it", st)
+	}
+	if st := goldenOf(t, a, g.ID).State; st != workspace.GoldenPublished {
+		t.Errorf("the small rebuild is %s; a medium golden published since supersedes none of it", st)
+	}
+
+	// A SIZE ITS DECLARATION DROPPED: asked against the medium golden, the rebuild is of the small size,
+	// and retires none of the medium's.
+	if queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headThree, workspace.RebuildChanged,
+		newer.ID); err != nil || !queued {
+		t.Fatalf("QueueGoldenRebuild against medium = %v, %v", queued, err)
+	}
+	other, err := a.RequestGoldenRebuild(ctx, sizedRequest(t, headThree, 2, 4*config.GiB), headThree, newer.ID, 2)
+	if err != nil {
+		t.Fatalf("RequestGoldenRebuild of another size: %v", err)
+	}
+	builtAndPublished(t, a, other)
+
+	got, err = a.SettleGoldenRebuild(ctx, rebuildRepo)
+	if err != nil || got.Outcome != workspace.RebuildPublished || got.Retired != "" {
+		t.Fatalf("settled %+v, %v; want published, retiring nothing", got, err)
+	}
+	if st := goldenOf(t, a, newer.ID).State; st != workspace.GoldenPublished {
+		t.Errorf("the medium golden is %s; a rebuild of another size retires none of it", st)
+	}
+}
+
+// THE HOST CHOICES ARE JUDGED FOR THE SIZE ASKED FOR, BY THE RULE A CREATE CHOOSES BY (#519): none asked
+// is the first declared size that has a golden; the sizes said are those with a golden, in order; a
+// size the repository has no golden of, or one beside a golden named, has no choices.
+func TestTheHostChoicesAreJudgedForTheSizeAskedFor(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	medium, _, err := a.RequestGoldenBuild(ctx, sizedRequest(t, appCommit, 4, 8*config.GiB))
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild medium: %v", err)
+	}
+	medium = builtAndPublished(t, a, medium)
+
+	set, err := a.HostChoices(ctx, ChoiceRequest{Repository: rebuildScope})
+	if err != nil || set.Size != "medium" || len(set.Sizes) != 1 || set.Sizes[0].Name != "medium" {
+		t.Fatalf("only medium published: %+v, %v; want medium judged and offered alone", set, err)
+	}
+
+	small, _, err := a.RequestGoldenBuild(ctx, sizedRequest(t, appCommit, 2, 4*config.GiB))
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild small: %v", err)
+	}
+	builtAndPublished(t, a, small)
+
+	if set, err = a.HostChoices(ctx, ChoiceRequest{Repository: rebuildScope}); err != nil || set.Size != "small" ||
+		len(set.Sizes) != 2 || set.Sizes[0].Name != "small" || set.Sizes[1].Name != "medium" {
+		t.Errorf("both published, none asked: %+v, %v; want small judged, small and medium offered", set, err)
+	}
+	if set, err = a.HostChoices(ctx, ChoiceRequest{Repository: rebuildScope, Size: "medium"}); err != nil ||
+		set.Size != "medium" {
+		t.Errorf("medium asked: %+v, %v; want medium judged", set, err)
+	}
+	if set, err = a.HostChoices(ctx, ChoiceRequest{Repository: rebuildScope, Golden: medium.ID}); err != nil ||
+		set.Size != "medium" {
+		t.Errorf("medium's golden named: %+v, %v; want its size said", set, err)
+	}
+
+	for name, req := range map[string]ChoiceRequest{
+		"a size not declared":          {Repository: rebuildScope, Size: "large"},
+		"a size of another":            {Repository: "acme/other", Size: "small"},
+		"a size beside a golden named": {Repository: rebuildScope, Size: "small", Golden: medium.ID},
+	} {
+		if _, err := a.HostChoices(ctx, req); !errors.Is(err, ErrNoChoiceGolden) {
+			t.Errorf("%s: %v; want ErrNoChoiceGolden", name, err)
+		}
+	}
+}

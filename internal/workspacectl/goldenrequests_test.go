@@ -260,6 +260,44 @@ func TestAPreApprovedRequestGitHubCouldNotAdmitWaits(t *testing.T) {
 	}
 }
 
+// AN APPROVAL OF A REPOSITORY THAT DECLARES SIZES BUILDS EVERY ONE (#519), whatever shape it was asked
+// with, from one read of the declaration: the request approved with the first, each golden of its own
+// shape and recording the sizes.
+func TestAnApprovalBuildsEveryDeclaredSize(t *testing.T) {
+	t.Parallel()
+
+	h := newNetworkHarness(t, ceiling)
+	h.cfg.MaxVCPU, h.cfg.MaxMemory = 8, 16*config.GiB
+	h.declares(appDeclaration + "sizes:\n  - {name: small, vcpu: 2, memory: 4GiB}\n  - {name: large, vcpu: 4, memory: 8GiB}\n")
+
+	r, _, err := h.req.RequestGolden(t.Context(), asked(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before := h.access.read.Load()
+	built, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{Image: netImage,
+		VCPU: 2, Memory: 4 * config.GiB}, "ops")
+	if err != nil || len(built) != 2 {
+		t.Fatalf("ApproveGoldenRequest: %+v, %v; want two goldens", built, err)
+	}
+	if built[0].VCPU != 2 || built[0].Memory != 4*config.GiB || built[1].VCPU != 4 || built[1].Memory != 8*config.GiB {
+		t.Errorf("the goldens are %d/%s and %d/%s; want small then large", built[0].VCPU, built[0].Memory,
+			built[1].VCPU, built[1].Memory)
+	}
+	for _, g := range built {
+		if !strings.Contains(g.Sizes, `"name":"small"`) || !strings.Contains(g.Sizes, `"name":"large"`) {
+			t.Errorf("golden %s records sizes %q", g.ID, g.Sizes)
+		}
+	}
+	if n := h.access.read.Load() - before; n != 1 {
+		t.Errorf("the declaration was read %d times, want once", n)
+	}
+	if got := requestOf(t, h, r.ID); got.GoldenID != built[0].ID {
+		t.Errorf("the request is answered by %s, want the first size's %s", got.GoldenID, built[0].ID)
+	}
+}
+
 // AN OPERATOR APPROVES A REQUEST BY ITS BUILD, admitted as their own build is; a request no longer
 // requested builds nothing.
 func TestAnOperatorApprovesARequestByItsBuild(t *testing.T) {
@@ -284,11 +322,12 @@ func TestAnOperatorApprovesARequestByItsBuild(t *testing.T) {
 		t.Fatalf("a refused approval left the request %s", got.State)
 	}
 
-	g, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{Image: netImage,
+	built, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{Image: netImage,
 		VCPU: 2, Memory: 4 * config.GiB, Network: &workspace.Network{Allow: []string{"api.example.com"}}}, "ops")
-	if err != nil {
-		t.Fatalf("ApproveGoldenRequest: %v", err)
+	if err != nil || len(built) != 1 {
+		t.Fatalf("ApproveGoldenRequest: %+v, %v; want one golden", built, err)
 	}
+	g := built[0]
 
 	if got := requestOf(t, h, r.ID); got.State != workspace.GoldenRequestBuilding || got.GoldenID != g.ID ||
 		got.DecidedBy != "ops" || got.Memory != 4*config.GiB || !strings.Contains(got.Network, "api.example.com") {

@@ -64,7 +64,15 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		c.noteRecoveryDiscarded(ws)
 	}
 
-	golden, err := c.newestGoldenIn(ctx, ws.Repository, ws.RepositoryID, store)
+	// OF THE WORKSPACE'S OWN SIZE where its golden had one (#519): a recovery never changes its shape.
+	want := sizeWant{}
+	if from, ferr := c.alloc.Golden(ctx, ws.GoldenID); ferr == nil && from.Kind == workspace.GoldenRepository {
+		want = lineageOf(from)
+	} else if ferr != nil && !errors.Is(ferr, alloc.ErrGoldenNotFound) {
+		return ferr
+	}
+
+	golden, err := c.newestGoldenIn(ctx, ws.Repository, ws.RepositoryID, store, want)
 	if errors.Is(err, ErrNoGolden) {
 		return c.refuseRecovery(ctx, ws, "no golden of "+ws.Repository+", nor a base golden, is published in the store "+
 			"its checkout is in ("+store+"); build one, then recover it again")

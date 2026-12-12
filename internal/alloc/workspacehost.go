@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/goldenspec"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -114,13 +115,24 @@ type HostChoice struct {
 var ErrNoChoiceGolden = errors.New("alloc: no golden a create of the repository could start from")
 
 // ChoiceRequest is what the host choices of a create are asked for (#519): its repository by name, the
-// golden it names (empty for the one it would start from), the deployment's base image, and whether
-// it gives its agent a task.
+// golden it names or the size it asks for (both empty for the one it would start from), the
+// deployment's base image, and whether it gives its agent a task.
 type ChoiceRequest struct {
 	Repository string
 	Golden     string
+	Size       string
 	BaseImage  string
 	Task       bool
+}
+
+// HostChoiceSet is the host choices and the sizes they are judged among (#519): the hosts, by name; the
+// size of the golden they were judged for, empty where its repository declares none; and every size
+// its repository declares that has a published golden, in the declaration's order, which a create
+// may ask for instead.
+type HostChoiceSet struct {
+	Hosts []HostChoice
+	Size  string
+	Sizes goldenspec.Sizes
 }
 
 // HostChoices is every host a create of req would be placed on or refused full or without its
@@ -136,16 +148,21 @@ type ChoiceRequest struct {
 // until the new one publishes its own: its hosts' states, never a golden's id or anything of the
 // repository, and a create judges again by its own proof. A publication time that does not read is
 // the ledger's fault, and refuses the read rather than choose another golden than a create would.
-func (a *Allocator) HostChoices(ctx context.Context, req ChoiceRequest) ([]HostChoice, error) {
+func (a *Allocator) HostChoices(ctx context.Context, req ChoiceRequest) (HostChoiceSet, error) {
 	var out []HostChoice
+
+	var set HostChoiceSet
 
 	err := a.db.ViewSnapshot(ctx, func(tx querier) error {
 		q := state.ReadQueries(tx)
 
-		golden, minWire, err := choiceGoldenTx(ctx, q, req)
+		chosen, err := choiceGoldenTx(ctx, q, req)
 		if err != nil {
 			return err
 		}
+
+		golden, minWire := chosen.golden, chosen.minWire
+		set.Size, set.Sizes = chosen.size, chosen.sizes
 
 		ch, err := readGoldenChoice(ctx, q, golden)
 		if err != nil {
@@ -171,41 +188,60 @@ func (a *Allocator) HostChoices(ctx context.Context, req ChoiceRequest) ([]HostC
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return HostChoiceSet{}, err
 	}
 
 	slices.SortFunc(out, func(x, y HostChoice) int { return strings.Compare(x.Name, y.Name) })
+	set.Hosts = out
 
-	return out, nil
+	return set, nil
+}
+
+// choiceGolden is the golden a create of a ChoiceRequest would start from, the oldest wire a host must
+// speak to take it, and the sizes it is chosen among.
+type choiceGolden struct {
+	golden  workspace.Golden
+	minWire int
+	size    string
+	sizes   goldenspec.Sizes
 }
 
 // choiceGoldenTx is the golden req's create would start from, read in the caller's snapshot, and the
-// oldest wire a host must speak to take it: a base golden's, and a task's, raise it.
-func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (workspace.Golden, int, error) {
+// oldest wire a host must speak to take it: a base golden's, and a task's, raise it. A size asked for
+// is chosen by the rule a create chooses it by (RepositoryGoldens), and one the repository has no
+// golden of is ErrNoChoiceGolden, as a create of it would be refused.
+func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (choiceGolden, error) {
 	// A GOLDEN NAMED IS READ ITSELF, as a create naming it reads it, and taken only when it is a
 	// published golden of the repository, recorded with GitHub's id: no other golden's record decides
 	// it.
 	if req.Golden != "" {
+		if req.Size != "" {
+			return choiceGolden{}, ErrNoChoiceGolden
+		}
+
 		g, err := readGoldenTx(ctx, q, req.Golden)
 		switch {
 		case errors.Is(err, ErrGoldenNotFound):
-			return workspace.Golden{}, 0, ErrNoChoiceGolden
+			return choiceGolden{}, ErrNoChoiceGolden
 		case err != nil:
-			return workspace.Golden{}, 0, err
+			return choiceGolden{}, err
 		case g.State != workspace.GoldenPublished || g.Kind != workspace.GoldenRepository ||
 			g.RepositoryID <= 0 || !strings.EqualFold(g.Scope, req.Repository):
-			return workspace.Golden{}, 0, ErrNoChoiceGolden
+			return choiceGolden{}, ErrNoChoiceGolden
 		}
 
-		return g, choiceWire(WorkspaceWireVersion, req), nil
+		return choiceGolden{golden: g, minWire: choiceWire(WorkspaceWireVersion, req), size: SizeOf(g)}, nil
 	}
 
 	rows, err := q.ListPublishedGoldens(ctx)
 	if err != nil {
-		return workspace.Golden{}, 0, fmt.Errorf("alloc: list published goldens: %w", err)
+		return choiceGolden{}, fmt.Errorf("alloc: list published goldens: %w", err)
 	}
 
-	var own, base newestGolden
+	var (
+		own  RepositoryGoldens
+		base newestGolden
+	)
 
 	for i := range rows {
 		g := goldenFrom(rows[i])
@@ -214,27 +250,41 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (wo
 		// RECORDED WITHOUT GITHUB'S ID, a golden is none a create could start from.
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0 &&
 			strings.EqualFold(g.Scope, req.Repository):
-			err = own.offer(g)
+			err = own.Offer(g)
 		case g.Kind == workspace.GoldenBase && req.BaseImage != "" && g.Image == req.BaseImage &&
 			g.Scope == workspace.BaseScope(g.Image) && g.RepositoryID == 0:
 			err = base.offer(g)
 		}
 
 		if err != nil {
-			return workspace.Golden{}, 0, err
+			return choiceGolden{}, err
 		}
 	}
 
+	chosen, err := own.Choose(req.Repository, GoldenSize{Name: req.Size})
+
 	switch {
-	case own.golden != nil:
-		return *own.golden, choiceWire(WorkspaceWireVersion, req), nil
+	case errors.Is(err, ErrNoGoldenOfSize):
+		return choiceGolden{}, ErrNoChoiceGolden
+	case err != nil:
+		return choiceGolden{}, err
+	case chosen != nil:
+		_, sizes, err := own.Starting()
+		if err != nil {
+			return choiceGolden{}, err
+		}
+
+		return choiceGolden{golden: *chosen, minWire: choiceWire(WorkspaceWireVersion, req), size: SizeOf(*chosen),
+			sizes: sizes}, nil
+	case req.Size != "":
+		return choiceGolden{}, ErrNoChoiceGolden
 	case base.golden != nil:
 		// A WORKSPACE FROM THE BASE GOLDEN asks its guest to run its repository's setup, which only
 		// a host at its wire carries (#1588).
-		return *base.golden, choiceWire(BaseWorkspaceWireVersion, req), nil
+		return choiceGolden{golden: *base.golden, minWire: choiceWire(BaseWorkspaceWireVersion, req)}, nil
 	}
 
-	return workspace.Golden{}, 0, ErrNoChoiceGolden
+	return choiceGolden{}, ErrNoChoiceGolden
 }
 
 // choiceWire is floor, raised to a task's where req gives one: a task rides its first launch, which

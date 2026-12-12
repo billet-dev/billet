@@ -1,5 +1,6 @@
 // A new workspace: a repository, a name, the ref its checkout is cloned at, the task its agent is
-// asked, and the host it runs on, chosen among those the API says a create may name. What may be
+// asked, the size of its repository's golden it starts from where the repository declares sizes, and
+// the host it runs on, chosen among those the API says a create of that size may name. What may be
 // created is the API's to decide, and its refusal is shown in its words.
 import { useRef, useState } from "react";
 
@@ -12,6 +13,7 @@ import { Body, Button, Choice, Input, Refused, Screen, Title } from "../ui/kit";
 export type CreateRequest = components["schemas"]["apiwire.CreateWorkspaceRequest"];
 export type HostChoices = components["schemas"]["apiwire.HostChoicesResponse"];
 export type HostChoice = components["schemas"]["apiwire.HostChoice"];
+export type SizeChoice = components["schemas"]["apiwire.GoldenSizeChoice"];
 
 export interface CreateFields {
   repository: string;
@@ -21,6 +23,7 @@ export interface CreateFields {
   prompt: string;
   mode: string;
   host: string;
+  size: string;
 }
 
 // createRequestOf is the API's request for a form's fields: each trimmed but the task, which is
@@ -42,6 +45,9 @@ export function createRequestOf(fields: CreateFields): CreateRequest {
   if (fields.host !== "") {
     req.host = fields.host;
   }
+  if (fields.size !== "" && req.golden === undefined) {
+    req.size = fields.size;
+  }
 
   return req;
 }
@@ -61,6 +67,11 @@ export function hostWords(h: HostChoice): string {
     default:
       return h.name;
   }
+}
+
+// sizeWords is one size a repository declares, by its name and shape.
+export function sizeWords(z: SizeChoice): string {
+  return `${z.name}: ${z.vcpu} vCPU and ${bytesWords(z.memory_bytes)}`;
 }
 
 // freeWords is a host's free figures, shown only where the API answered them (to the people who see
@@ -88,8 +99,9 @@ export function NewWorkspaceView({
   onCreate: (req: CreateRequest) => void;
   busy: boolean;
   refusal: Refusal | null;
-  // hostsFor asks the API which hosts a create of repository naming golden, with a task or not, may name.
-  hostsFor: (repository: string, golden: string, task: boolean) => Promise<HostChoices>;
+  // hostsFor asks the API which hosts a create of repository naming golden or asking for size, with a
+  // task or not, may name.
+  hostsFor: (repository: string, golden: string, size: string, task: boolean) => Promise<HostChoices>;
 }) {
   const [repository, setRepository] = useState("");
   const [name, setName] = useState("");
@@ -128,11 +140,13 @@ export function NewWorkspaceView({
     setPrompt(v);
   };
 
-  const findHosts = () => {
+  // A SIZE IS ASKED FOR BY ASKING ITS HOSTS: the hosts shown are always those of the size the create
+  // asks for, which is the size the API judged them for.
+  const findHosts = (size = "") => {
     const mine = ++generation.current;
     setHost("");
     setHosts({ state: "loading" });
-    hostsFor(repository.trim(), golden.trim(), prompt.trim() !== "").then(
+    hostsFor(repository.trim(), golden.trim(), size, prompt.trim() !== "").then(
       (choices) => {
         if (generation.current === mine) {
           setHosts({ state: "ok", choices });
@@ -155,6 +169,8 @@ export function NewWorkspaceView({
   const without = choices.filter((h) => h.state !== "room");
   const figures = choices.map(freeWords).filter((w) => w !== "");
   const chosen = withRoom.includes(host) ? host : "";
+  const sizes = hosts.state === "ok" ? (hosts.choices.sizes ?? []) : [];
+  const size = hosts.state === "ok" ? (hosts.choices.size ?? "") : "";
 
   return (
     <Screen>
@@ -180,9 +196,24 @@ export function NewWorkspaceView({
       <Button
         title={current && hosts.state === "loading" ? "Finding hosts…" : current ? "Find hosts again" : "Find hosts"}
         disabled={!repositoryShaped(repository) || (current && hosts.state === "loading")}
-        onPress={findHosts}
+        onPress={() => findHosts(size)}
       />
       {current && hosts.state === "refused" ? <Refused refusal={hosts.refusal} /> : null}
+      {sizes.length > 0 ? (
+        <>
+          <Choice
+            label="Size"
+            options={sizes.map((z) => z.name)}
+            chosen={size === "" ? [] : [size]}
+            onChoose={(z) => findHosts(z)}
+          />
+          {sizes.map((z) => (
+            <Body muted key={z.name}>
+              {sizeWords(z)}
+            </Body>
+          ))}
+        </>
+      ) : null}
       {current && hosts.state === "ok" && withRoom.length > 0 ? (
         <Choice label="Host" options={withRoom} chosen={chosen === "" ? [] : [chosen]} onChoose={setHost} />
       ) : null}
@@ -204,7 +235,7 @@ export function NewWorkspaceView({
         title={busy ? "Creating…" : "Create"}
         kind="primary"
         disabled={busy || repository.trim() === "" || name.trim() === "" || chosen === ""}
-        onPress={() => onCreate(createRequestOf({ repository, name, ref, golden, prompt, mode, host: chosen }))}
+        onPress={() => onCreate(createRequestOf({ repository, name, ref, golden, prompt, mode, host: chosen, size }))}
       />
     </Screen>
   );

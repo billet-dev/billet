@@ -62,6 +62,10 @@ type GoldenBuildRequest struct {
 	// Rebuild is the rebuild the application's declaration opted in to (#1588),
 	// goldenspec.Rebuild's canonical encoding; only with an application, and empty for none.
 	Rebuild string
+	// Sizes is the sizes the application's declaration declares (#519), goldenspec.Sizes's
+	// canonical encoding; only with an application, the build's own shape one of them, and empty
+	// for none.
+	Sizes string
 	// Tier is the label of the tier a runner golden is its runners' (#939): required of a runner
 	// golden, judged by the tier as this allocator's own configuration holds it, whose image and shape
 	// the golden must have and whose builder is placed only where the tier could run; refused of every
@@ -361,7 +365,7 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			Provider: provider, BuilderCompute: computeID, Node: node, StoreID: chosen.store,
 			Snapshot: goldenID, State: workspace.GoldenBuilding, RequestedBy: req.RequestedBy, CreatedAt: now,
 			Network: network, Application: req.Application, ApplicationCommit: req.ApplicationCommit,
-			ApplicationDigest: req.ApplicationDigest, Rebuild: req.Rebuild, RootDisk: req.Disk,
+			ApplicationDigest: req.ApplicationDigest, Rebuild: req.Rebuild, Sizes: req.Sizes, RootDisk: req.Disk,
 		}
 
 		if err := q.InsertGolden(ctx, ledgerdb.InsertGoldenParams{
@@ -371,6 +375,7 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			CreatedAt: now, RepositoryID: golden.RepositoryID, Kind: string(golden.Kind), Network: golden.Network,
 			Application: golden.Application, ApplicationCommit: golden.ApplicationCommit,
 			ApplicationDigest: golden.ApplicationDigest, Rebuild: golden.Rebuild, RootBytes: int64(golden.RootDisk),
+			Sizes: golden.Sizes,
 		}); err != nil {
 			return fmt.Errorf("alloc: record golden of %s: %w", req.Scope, err)
 		}
@@ -409,6 +414,11 @@ var digestRule = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // digest it was read with; nil, none at all, is a golden of its image alone.
 func checkApplication(req GoldenBuildRequest) (*goldenspec.Spec, error) {
 	if req.Application == "" && req.ApplicationCommit == "" && req.ApplicationDigest == "" {
+		if req.Sizes != "" {
+			return nil, fmt.Errorf("%w: a golden's sizes are its declaration's, and it names none",
+				ErrWorkspaceRefused)
+		}
+
 		if req.Rebuild != "" {
 			return nil, fmt.Errorf("%w: a golden's rebuild is its declaration's, and it names none",
 				ErrWorkspaceRefused)
@@ -422,6 +432,20 @@ func checkApplication(req GoldenBuildRequest) (*goldenspec.Spec, error) {
 	if req.Rebuild != "" {
 		if _, err := goldenspec.DecodeRebuild([]byte(req.Rebuild)); err != nil {
 			return nil, fmt.Errorf("%w: the golden's rebuild: %w", ErrWorkspaceRefused, err)
+		}
+	}
+
+	// SIZES RECORDED READ BACK, AND THE BUILD IS ONE OF THEM (#519): a golden's size is the declared
+	// one of its shape, so a shape no size declares would be a golden of no size.
+	if req.Sizes != "" {
+		sizes, err := goldenspec.DecodeSizes([]byte(req.Sizes))
+		if err != nil {
+			return nil, fmt.Errorf("%w: the golden's sizes: %w", ErrWorkspaceRefused, err)
+		}
+
+		if _, ok := sizes.Shaped(req.VCPU, req.Memory); !ok {
+			return nil, fmt.Errorf("%w: a golden of %d vCPU and %s is none of the sizes its declaration declares",
+				ErrWorkspaceRefused, req.VCPU, req.Memory)
 		}
 	}
 
@@ -1158,7 +1182,7 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		RequestedBy: r.RequestedBy, CreatedAt: r.CreatedAt, PublishedAt: r.PublishedAt,
 		RetiredAt: r.RetiredAt, RemovedAt: r.RemovedAt, Detail: r.Detail, Network: r.Network,
 		Application: r.Application, ApplicationCommit: r.ApplicationCommit, ApplicationDigest: r.ApplicationDigest,
-		Rebuild: r.Rebuild, Components: components, BarrierRevision: int(r.BarrierRevision),
+		Rebuild: r.Rebuild, Sizes: r.Sizes, Components: components, BarrierRevision: int(r.BarrierRevision),
 		RootDisk: config.ByteSize(r.RootBytes),
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,

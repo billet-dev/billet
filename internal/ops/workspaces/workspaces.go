@@ -538,8 +538,11 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 		"every repository without a golden of its own starts its workspaces from once server.workspaces.base_image "+
 		"names its image; each clones its repository and runs its setup; no --scope, --ref or --plain")
 	image := fs.String("image", "", "the image the golden boots, one server.workspaces.golden_images names (required)")
-	vcpu := fs.Int("vcpu", 0, "the golden's vCPUs, and every workspace's restored from it (required)")
-	memory := fs.String("memory", "", "the golden's memory, such as 8GiB (required)")
+	vcpu := fs.Int("vcpu", 0, "the golden's vCPUs, and every workspace's restored from it; with --memory, or "+
+		"neither to build every size the repository's .billet/golden.yaml declares (#519)")
+	memory := fs.String("memory", "", "the golden's memory, such as 8GiB; with --vcpu, or neither")
+	sizeName := fs.String("size", "", "with neither --vcpu nor --memory, build only the size the repository's "+
+		".billet/golden.yaml declares by this name (#519)")
 	by := fs.String("by", "", "who is asking, recorded with the build")
 	ref := fs.String("ref", "", "the branch or tag whose .billet/golden.yaml is read and held to every rule (#518); "+
 		"empty is the default branch, where a repository without one builds a golden of its image alone; a "+
@@ -574,9 +577,25 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	mem, err := config.ParseByteSize(*memory)
-	if err != nil {
-		return fmt.Errorf("--memory: %w", err)
+	var mem config.ByteSize
+	if *memory != "" {
+		if mem, err = config.ParseByteSize(*memory); err != nil {
+			return fmt.Errorf("--memory: %w", err)
+		}
+	}
+
+	// A SHAPE IS NAMED WHOLE OR NOT AT ALL: neither builds every size the declaration declares
+	// (#519), and --size names one of them.
+	switch {
+	case (*vcpu == 0) != (mem == 0):
+		return errors.New("--vcpu and --memory name a golden's shape together; name both, or neither to build the " +
+			"sizes the repository's .billet/golden.yaml declares")
+	case *sizeName != "" && *vcpu != 0:
+		return errors.New("--size names a size the declaration declares, whose shape is its own: not with --vcpu " +
+			"or --memory")
+	case *sizeName != "" && (*base || *browser || *plain):
+		return errors.New("--size names a size a repository's .billet/golden.yaml declares: not with --base, " +
+			"--browser or --plain")
 	}
 
 	// A BASE GOLDEN IS NO REPOSITORY'S EITHER (#1588), and it is not a browser's.
@@ -654,12 +673,18 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 	// GitHub's id through the target's workspaces App (#512), every workspace restored from
 	// it compared with that id. A refused build opens no ledger, and a GitHub slow to answer
 	// holds none.
-	admitted, err := workspacectl.AdmitGoldenBuild(ctx, block, app.NewWorkspaceAccess(cfg), alloc.GoldenBuildRequest{
+	admitted, err := workspacectl.AdmitGoldenBuilds(ctx, block, app.NewWorkspaceAccess(cfg), alloc.GoldenBuildRequest{
 		Scope: *scope, Image: *image, VCPU: *vcpu, Memory: mem, RequestedBy: operatorName(*by),
 		Network: buildNetwork(egress, ports, *empty, shape),
 	}, workspacectl.DeclarationRead{Ref: *ref, Plain: *plain})
 	if err != nil {
 		return err
+	}
+
+	if *sizeName != "" {
+		if admitted, err = workspacectl.BuildOfSize(admitted, *sizeName); err != nil {
+			return err
+		}
 	}
 
 	// THE CONFIG ALREADY LOADED, not the path read again: the admission and the ledger the
@@ -670,13 +695,18 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 	}
 	defer closeDB()
 
-	g, _, err := a.RequestGoldenBuild(ctx, admitted)
-	if err != nil {
-		return err
-	}
+	// ONE GOLDEN A SIZE, each recorded as it is asked: a size refused for room is said, and the
+	// sizes recorded before it stand.
+	for i := range admitted {
+		req := &admitted[i]
+		g, _, err := a.RequestGoldenBuild(ctx, *req)
+		if err != nil {
+			return fmt.Errorf("the golden of %d vCPU and %s: %w", req.VCPU, req.Memory, err)
+		}
 
-	fmt.Fprintf(env.Stdout, "Recorded golden %s of %s on %s; the control plane builds and publishes it.\n",
-		g.ID, g.Scope, g.Node)
+		fmt.Fprintf(env.Stdout, "Recorded golden %s of %s (%d vCPU, %s) on %s; the control plane builds and "+
+			"publishes it.\n", g.ID, g.Scope, g.VCPU, g.Memory, g.Node)
+	}
 
 	return nil
 }

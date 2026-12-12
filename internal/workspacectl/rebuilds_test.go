@@ -13,6 +13,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/goldenspec"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -290,6 +291,58 @@ func TestAWatchedChangeRebuildsTheGolden(t *testing.T) {
 
 	if got := h.row(t); got.LastOutcome != workspace.RebuildPublished || got.LastGolden != rebuilt.ID {
 		t.Fatalf("after the publish, the row is %+v", got)
+	}
+}
+
+// A REBUILD IS OF ITS GOLDEN'S OWN SIZE WHILE THE DECLARATION AT THE HEAD DECLARES IT, and of the first it
+// declares once it does not (#519): the golden of the dropped size is retired by nothing, and the size
+// is never asked again.
+func TestARebuildIsOfItsGoldensSize(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.cfg.MaxVCPU, h.cfg.MaxMemory = 8, 16*config.GiB
+
+	// THE GOLDEN'S SHAPE (2 vCPU, 4GiB) IS THE SECOND SIZE, and the first has its vCPUs and not its memory.
+	both := optedIn + "sizes:\n  - {name: large, vcpu: 2, memory: 8GiB}\n  - {name: small, vcpu: 2, memory: 4GiB}\n"
+	h.changes.answers(rebuildHead, false, goldenspec.Path)
+	h.declaresAt(both, rebuildHead)
+	h.pass(t)
+
+	row := h.row(t)
+	small, err := h.a.Golden(t.Context(), row.BuildingGolden)
+	if err != nil {
+		t.Fatalf("the rebuild: %+v, %v", row, err)
+	}
+	if small.VCPU != 2 || small.Memory != 4*config.GiB || !strings.Contains(small.Sizes, `"large"`) {
+		t.Fatalf("the rebuild is of %d vCPU and %s, recording %q; want its golden's own size", small.VCPU,
+			small.Memory, small.Sizes)
+	}
+	h.carried(t, small.ID, true)
+	h.pass(t)
+
+	// THE HEAD DROPS ITS SIZE: the first it declares is built, and the small golden stays published.
+	h.advance(2 * time.Hour)
+	h.changes.answers(rebuildLaterHead, false, goldenspec.Path)
+	h.declaresAt(optedIn+"sizes:\n  - {name: large, vcpu: 2, memory: 8GiB}\n", rebuildLaterHead)
+	h.pass(t)
+
+	row = h.row(t)
+	large, err := h.a.Golden(t.Context(), row.BuildingGolden)
+	if err != nil || row.Replaces != small.ID {
+		t.Fatalf("the rebuild after the size was dropped: %+v, %v", row, err)
+	}
+	if large.VCPU != 2 || large.Memory != 8*config.GiB {
+		t.Fatalf("the rebuild is of %d vCPU and %s; want the size still declared", large.VCPU, large.Memory)
+	}
+	h.carried(t, large.ID, true)
+	h.pass(t)
+
+	if got := h.row(t); got.LastOutcome != workspace.RebuildPublished || got.LastGolden != large.ID {
+		t.Fatalf("after the publish, the row is %+v", got)
+	}
+	if st := goldenState(t, h, small.ID); st != workspace.GoldenPublished {
+		t.Errorf("the dropped size's golden is %s; another size's rebuild retires none of it", st)
 	}
 }
 
