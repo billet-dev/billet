@@ -84,7 +84,7 @@ func (b *backend) Get(ctx context.Context, id string) (workspace.Workspace, erro
 	return workspace.Workspace{}, api.ErrNoWorkspace
 }
 
-func (b *backend) Create(_ context.Context, o api.WorkspaceOwner, repo, name, _, ref, host, resume string, _ bool,
+func (b *backend) Create(_ context.Context, o api.WorkspaceOwner, repo, name, _, ref, host, _, resume string, _ bool,
 	_ *alloc.Task,
 ) (workspace.Workspace, error) {
 	b.mu.Lock()
