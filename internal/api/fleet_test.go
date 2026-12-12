@@ -19,15 +19,26 @@ type fakeFleet struct {
 	fleet api.Fleet
 	err   error
 	reads int
+	// during runs as the fleet is read.
+	during func()
 }
 
 func (f *fakeFleet) Fleet(context.Context) (api.Fleet, error) {
 	f.reads++
+	if f.during != nil {
+		f.during()
+	}
 
 	return f.fleet, f.err
 }
 
 func fleetAPI(t *testing.T, f api.FleetReader, viewers ...int64) *api.API {
+	t.Helper()
+
+	return fleetAPIOf(t, f, false, viewers...)
+}
+
+func fleetAPIOf(t *testing.T, f api.FleetReader, orgAdmins bool, viewers ...int64) *api.API {
 	t.Helper()
 
 	viewer := func(id int64) bool {
@@ -39,7 +50,7 @@ func fleetAPI(t *testing.T, f api.FleetReader, viewers ...int64) *api.API {
 
 		return false
 	}
-	a, err := api.New(&fakeJobs{}, nil, nil, nil, func() time.Time { return now }, api.WithFleet(f, viewer))
+	a, err := api.New(&fakeJobs{}, nil, nil, nil, func() time.Time { return now }, api.WithFleet(f, viewer, orgAdmins))
 	if err != nil {
 		t.Fatalf("api.New: %v", err)
 	}
@@ -161,5 +172,75 @@ func TestAFleetThatCannotBeReadIsUnavailable(t *testing.T) {
 	code, body := get(t, a, fleetPersonGrant(t, "583231"), fleetPattern, fleetPattern)
 	if code != http.StatusServiceUnavailable || codeOf(t, body) != api.CodeUnavailable {
 		t.Errorf("answered %d %s, want 503 unavailable", code, body)
+	}
+}
+
+// AN OWNER OF AN ORGANISATION THE DEPLOYMENT SERVES SEES THE FLEET WHERE IT OPTS IN (#519 phase
+// 5d), as GitHub said at their sign-in or last recheck: owning one is enough whatever the others
+// answered; asked and unanswered with none owned is could-not-tell (503), never not an owner, and
+// never yes in the session's flag; a person never asked, and a deployment that does not opt in,
+// show it to nobody by ownership.
+func TestAnOrganisationsOwnerSeesTheFleetWhereTheDeploymentOptsIn(t *testing.T) {
+	t.Parallel()
+
+	owner := func(admin webauth.OrgAdmin) *webauth.Grant {
+		g := fleetPersonGrant(t, "1001")
+		g.SetOrgAdmin(admin)
+
+		return g
+	}
+	f := &fakeFleet{}
+	a := fleetAPIOf(t, f, true, 583231)
+
+	for name, tc := range map[string]struct {
+		g       *webauth.Grant
+		code    int
+		session bool
+	}{
+		"an owner":                {owner(webauth.OrgAdmin{Of: []string{"acme"}, Asked: true, Known: true}), http.StatusOK, true},
+		"an owner, others untold": {owner(webauth.OrgAdmin{Of: []string{"acme"}, Asked: true}), http.StatusOK, true},
+		"no owner, untold":        {owner(webauth.OrgAdmin{Asked: true}), http.StatusServiceUnavailable, false},
+		"no owner, told":          {owner(webauth.OrgAdmin{Asked: true, Known: true}), http.StatusForbidden, false},
+		"never asked":             {owner(webauth.OrgAdmin{}), http.StatusForbidden, false},
+		"a listed viewer, untold": {func() *webauth.Grant {
+			g := fleetPersonGrant(t, "583231")
+			g.SetOrgAdmin(webauth.OrgAdmin{Asked: true})
+			return g
+		}(), http.StatusOK, true},
+	} {
+		code, body := get(t, a, tc.g, fleetPattern, fleetPattern)
+		if code != tc.code {
+			t.Errorf("%s: %d %s, want %d", name, code, body, tc.code)
+		}
+		// COULD-NOT-TELL SAYS SO by a code of its own, which the app reads as access withdrawn.
+		if code == http.StatusServiceUnavailable && codeOf(t, body) != api.CodeAccessUntold {
+			t.Errorf("%s: code %s, want %s", name, codeOf(t, body), api.CodeAccessUntold)
+		}
+		if got := sessionFleet(t, a, tc.g); got != tc.session {
+			t.Errorf("%s: the session says fleet %v, want %v", name, got, tc.session)
+		}
+	}
+
+	// A DEPLOYMENT THAT DOES NOT OPT IN shows it to no owner.
+	off := fleetAPIOf(t, &fakeFleet{}, false, 583231)
+	if code, _ := get(t, off, owner(webauth.OrgAdmin{Of: []string{"acme"}, Asked: true, Known: true}), fleetPattern,
+		fleetPattern); code != http.StatusForbidden {
+		t.Errorf("an owner where the deployment does not opt in: %d, want 403", code)
+	}
+}
+
+// A GRANT ENDED WHILE THE FLEET WAS READ IS TOLD SO (#519 phase 5d), whether the read then answered
+// or failed with it: never shown the fleet, and never told a read failed, which the app would
+// answer by keeping what it showed.
+func TestAFleetReadWhoseGrantEndedIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, readErr := range map[string]error{"answered": nil, "failed": context.Canceled} {
+		g := fleetPersonGrant(t, "583231")
+		f := &fakeFleet{err: readErr, during: g.End}
+		code, body := get(t, fleetAPI(t, f, 583231), g, fleetPattern, fleetPattern)
+		if code != http.StatusUnauthorized || codeOf(t, body) != api.CodeUnauthenticated {
+			t.Errorf("%s: %d %s; want 401", name, code, body)
+		}
 	}
 }

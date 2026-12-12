@@ -71,7 +71,11 @@ type EdgeConfig struct {
 type EdgeFleetConfig struct {
 	// Viewers are GitHub's numeric ids for the people who see it, never logins, which a
 	// person can give up and another take.
-	Viewers GitHubUserIDs `yaml:"viewers"`
+	Viewers GitHubUserIDs `yaml:"viewers,omitempty"`
+	// OrgAdmins also shows it to the owners of every organisation the deployment serves whole,
+	// as GitHub says at their sign-in and each recheck, which needs the sign-in App's
+	// organisation permission "Members: read" (#519 phase 5d).
+	OrgAdmins bool `yaml:"org_admins,omitempty"`
 }
 
 // GitHubUserIDs is a list of GitHub user ids, each held to GitHubUserID's spelling, a null
@@ -507,9 +511,9 @@ func (e *EdgeConfig) fleetErrors() []error {
 	}
 
 	switch {
-	case len(f.Viewers) == 0:
-		errs = append(errs, errors.New("server.edge.fleet.viewers names nobody; name at least one GitHub "+
-			"user id, or remove server.edge.fleet"))
+	case len(f.Viewers) == 0 && !f.OrgAdmins:
+		errs = append(errs, errors.New("server.edge.fleet names nobody; name a GitHub user id in viewers, set "+
+			"org_admins, or remove server.edge.fleet"))
 	case len(f.Viewers) > MaxFleetViewers:
 		errs = append(errs, fmt.Errorf("server.edge.fleet.viewers names %d people; at most %d",
 			len(f.Viewers), MaxFleetViewers))

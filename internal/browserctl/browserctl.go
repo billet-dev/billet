@@ -146,16 +146,9 @@ type StartRequest struct {
 	AllowedHosts []string
 }
 
-// DefaultIdentity is the identity a session that names none starts with: a desktop
-// browser in English, at UTC.
-func DefaultIdentity() guestbrowser.Identity {
-	return guestbrowser.Identity{
-		Locale: "en-US", Languages: []string{"en-US", "en"}, Timezone: "UTC",
-		Screen: guestbrowser.Size{Width: 1920, Height: 1080}, Window: guestbrowser.Size{Width: 1280, Height: 800},
-		Scale: 1, Device: guestbrowser.DeviceDesktop, Mode: guestbrowser.ModeHeadful,
-		Rendering: guestbrowser.RenderingSoftware,
-	}
-}
+// DefaultIdentity is the identity a session that names none starts with
+// (guestbrowser.DefaultIdentity).
+func DefaultIdentity() guestbrowser.Identity { return guestbrowser.DefaultIdentity() }
 
 // Start records a session for the controller to start: its identity checked as its
 // engine will read it, its timeouts within server.browsers', from the newest browser

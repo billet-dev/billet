@@ -43,6 +43,14 @@ func ResolveServedOwner(ctx context.Context, cfg *config.Config, login string) (
 			"to one of %s", strconv.Quote(login), strings.Join(slices.Compact(served), ", "))
 	}
 
+	return proveAccountAmong(ctx, cfg, login, matching)
+}
+
+// proveAccountAmong is the account at login as the installations of matching prove it, by
+// ResolveServedOwner's rule: any one's proof, refused on any answer that contradicts the login
+// or on two different accounts named at it.
+func proveAccountAmong(ctx context.Context, cfg *config.Config, login string, matching []config.GitHubTarget,
+) (github.Account, error) {
 	var (
 		proved *github.Account
 		failed []error
@@ -51,6 +59,9 @@ func ResolveServedOwner(ctx context.Context, cfg *config.Config, login string) (
 		observed []int64
 	)
 	for _, target := range matching {
+		if err := ctx.Err(); err != nil {
+			return github.Account{}, err
+		}
 		cred, err := TargetCredentialOf(ctx, cfg, target)
 		if err != nil {
 			failed = append(failed, err)

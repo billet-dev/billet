@@ -17,7 +17,8 @@ func fleetOption(cfg *config.Config, a *alloc.Allocator) (api.Option, bool) {
 	}
 	edge := cfg.Server.Edge
 
-	return api.WithFleet(&edgeFleet{jobs: a, server: cfg.Server, now: time.Now}, edge.FleetViewer), true
+	return api.WithFleet(&edgeFleet{jobs: a, server: cfg.Server, now: time.Now}, edge.FleetViewer,
+		edge.Fleet.OrgAdmins), true
 }
 
 // fleetLedger is what the fleet reads of the ledger.

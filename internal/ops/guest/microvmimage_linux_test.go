@@ -3,7 +3,9 @@ package guest
 import (
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/billet-dev/billet/internal/guestmicrovm"
 	"github.com/billet-dev/billet/internal/microvmimage"
 )
 
@@ -25,6 +27,16 @@ func TestTheImageMakesTheAccountsAndPortsTheAgentUses(t *testing.T) {
 
 	if len(made) != 3 {
 		t.Errorf("the image makes %d accounts, the session runs 3", len(made))
+	}
+
+	// THE IMAGE GIVES /RUN LONGER THAN THE AGENT TAKES TO ANSWER IT, within Lambda's 60 s.
+	if microvmimage.RunTimeout <= guestmicrovm.RunWithin || microvmimage.RunTimeout > 60*time.Second {
+		t.Errorf("the image gives /run %s, the agent may take %s to answer it", microvmimage.RunTimeout, guestmicrovm.RunWithin)
+	}
+
+	// THE IMAGE GIVES /VALIDATE LONGER THAN THE AGENT EVER TAKES on it.
+	if microvmimage.ValidateTimeout <= guestmicrovm.ValidateWithin {
+		t.Errorf("the image gives /validate %s, the agent may take %s", microvmimage.ValidateTimeout, guestmicrovm.ValidateWithin)
 	}
 
 	for flag, c := range map[string]struct {

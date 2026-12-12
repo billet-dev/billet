@@ -2904,7 +2904,7 @@
             "type": "string"
           },
           "fleet": {
-            "description": "Fleet says they see the deployment's fleet (server.edge.fleet.viewers).",
+            "description": "Fleet says they see the deployment's fleet (server.edge.fleet.viewers, or org_admins as GitHub said; false when it could not say).",
             "type": "boolean"
           },
           "github_id": {
@@ -8850,7 +8850,7 @@
                 }
               }
             },
-            "description": "The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names"
+            "description": "The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names and, with org_admins, to the owners of the organisations served whole as GitHub said at the sign-in or the last recheck (503 access_untold when it could not say)"
           },
           "400": {
             "content": {
@@ -8903,7 +8903,7 @@
             "description": "who the caller is, what they may see, or what they asked for could not be read just now"
           }
         },
-        "summary": "The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names"
+        "summary": "The deployment's hosts, what the ledger charges each, and each tier's queue; only to the people server.edge.fleet.viewers names and, with org_admins, to the owners of the organisations served whole as GitHub said at the sign-in or the last recheck (503 access_untold when it could not say)"
       }
     },
     "/api/v1/golden-requests": {

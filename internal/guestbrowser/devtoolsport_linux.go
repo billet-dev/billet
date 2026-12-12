@@ -51,7 +51,7 @@ var errNotListening = errors.New("guestbrowser: nothing answers at the DevTools 
 // A port nothing answers at yet is asked again within the bound; anything else is
 // could-not-tell, refused.
 func (e *Engine) provePort(ctx context.Context, b *browser) error {
-	ctx, cancel := context.WithTimeout(ctx, portFileBound)
+	ctx, cancel := context.WithTimeout(ctx, e.firstStart(portFileBound))
 	defer cancel()
 
 	var created struct {

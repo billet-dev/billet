@@ -31,6 +31,7 @@ var defaultMicroVMLayout = microvmLayout{
 	Policy:        "/etc/opt/chrome/policies/managed",
 	Egress:        "/run/billet/egress",
 	MachineID:     "/etc/machine-id",
+	Scratch:       []string{"/tmp", "/var/tmp", "/dev/shm"},
 	Chrome:        defaultBrowserChrome,
 	Xvfb:          defaultBrowserXvfb,
 	Marker:        "/run/billet/browser-path",
@@ -124,7 +125,8 @@ func agentMicroVM(ctx context.Context, env cli.Env, hooksAddr, bridgeAddr, dir s
 	}
 
 	// NO HOOK IS TAKEN FROM HERE, and a hook under way ends with the session: the agent's end waits
-	// for it under the agent's own lock, then stops the session within the session's own bound.
+	// for it under the agent's own lock (a /validate's whole, which ends its own session), then
+	// stops the session within the session's own bound.
 	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentHooksClose)
 	defer cancel()
 

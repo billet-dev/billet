@@ -633,7 +633,7 @@ func (a *whoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	encodeAnswer(w, map[string]any{"subject": g.Principal.Subject, "kind": g.Principal.Kind,
 		"repositories": g.Scope().Repositories(), "owners": g.Scope().Owners(), "github": login, "github_id": id,
 		"application": g.Principal.ApplicationID, "key": g.Principal.KeyID, "scopes": g.Scopes,
-		"own_hand": g.OwnHand(), "token_client": g.Principal.TokenClient})
+		"own_hand": g.OwnHand(), "token_client": g.Principal.TokenClient, "org_admin": g.OrgAdmin()})
 }
 
 type rig struct {
@@ -647,6 +647,9 @@ type rig struct {
 	h      http.Handler
 	// browsers are the browsers a test recorded by their session's id.
 	browsers map[string]signedIn
+	// orgRoles, when set before a restart, is what the edge asks a GitHub person's
+	// ownership through.
+	orgRoles OrgRoles
 	// proxy, when set, is an identity-aware proxy's issuer the edge also trusts,
 	// "access", whose people may link GitHub and so whose cookie is never read;
 	// elsewhere is a second, whose grant covers nothing served; plain a third,
@@ -687,8 +690,9 @@ func (r *rig) restart(ctx context.Context, now func() time.Time) {
 	}
 
 	srv, err := New(ctx, Options{Origin: origin, Secure: true, Lifetime: 12 * time.Hour, Recheck: 5 * time.Minute,
-		Served: webauth.NewScope([]string{"acme"}, nil), Store: r.store, GitHub: r.gh, Issuers: issuers,
-		API: r.api, Schema: []byte(`{}`), Now: now, Log: slog.New(slog.DiscardHandler)})
+		Served: webauth.NewScope([]string{"acme"}, nil), Store: r.store, GitHub: r.gh, OrgRoles: r.orgRoles,
+		Issuers: issuers,
+		API:     r.api, Schema: []byte(`{}`), Now: now, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		r.t.Fatalf("New: %v", err)
 	}

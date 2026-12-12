@@ -107,13 +107,14 @@ describe("the fleet's screen", () => {
     jest.useFakeTimers();
     try {
       let status = 200;
+      let code = "unavailable";
       const fetchImpl = (async () => {
         if (status === 200) {
           return new Response(JSON.stringify(aFleet()), { status: 200, headers: { "Content-Type": "application/json" } });
         }
         const message = status === 403 ? "the fleet is shown only to the people this deployment names as its fleet viewers" : "the fleet could not be read; try again";
 
-        return new Response(JSON.stringify({ error: { code: status === 403 ? "forbidden" : "unavailable", message } }), {
+        return new Response(JSON.stringify({ error: { code: status === 403 ? "forbidden" : code, message } }), {
           status,
           headers: { "Content-Type": "application/json" },
         });
@@ -135,6 +136,35 @@ describe("the fleet's screen", () => {
       });
       expect(screen.queryByText("● draining")).toBeNull();
       expect(screen.getByText("the fleet is shown only to the people this deployment names as its fleet viewers")).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("ends what it showed when GitHub could not say the reader still owns an organisation", async () => {
+    jest.useFakeTimers();
+    try {
+      let status = 200;
+      const fetchImpl = (async () => {
+        if (status === 200) {
+          return new Response(JSON.stringify(aFleet()), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+
+        return new Response(JSON.stringify({ error: { code: "access_untold", message: "whether you own it could not be read" } }), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+      const api = newApi("https://billet.example.com", fetchImpl);
+      await render(<FleetScreen api={api} ask={(c) => answer(c)} now={() => now} />);
+      await screen.findByText("● draining");
+
+      status = 503;
+      await act(async () => {
+        jest.advanceTimersByTime(5_000);
+      });
+      expect(screen.queryByText("● draining")).toBeNull();
+      expect(screen.getByText("whether you own it could not be read")).toBeTruthy();
     } finally {
       jest.useRealTimers();
     }

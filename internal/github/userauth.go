@@ -551,10 +551,12 @@ func (u *UserAuth) get(ctx context.Context, t UserToken, endpoint string) ([]byt
 
 	status, _, body, err := exchange(ctx, u.client, u.request, http.MethodGet, endpoint, t.Access.Reveal(), nil)
 	switch {
-	case err != nil:
-		return nil, fmt.Errorf("github: read %s: %w", pathOf(endpoint), err)
+	// A 401 GITHUB SENT IS ITS WORD whatever became of the body after it: a refusal of the
+	// person's token, never a read that failed.
 	case status == http.StatusUnauthorized:
 		return nil, ErrSignInAgain
+	case err != nil:
+		return nil, fmt.Errorf("github: read %s: %w", pathOf(endpoint), err)
 	case status != http.StatusOK:
 		return nil, fmt.Errorf("github: read %s: %w", pathOf(endpoint), apiErrorWithout(status, body, t.Access.Reveal()))
 	case carries(body, t.Access.Reveal()):
