@@ -352,3 +352,33 @@ func TestACaptureNamesWhatItsGenerationCarries(t *testing.T) {
 			"recorded", ev.Components, err)
 	}
 }
+
+// A CAPTURE ITS STORE REFUSED BEFORE ANYTHING WAS MADE IS NOT NAMED BY ITS JAIL (#1914): the generation
+// exists nowhere, so the record stops naming it and the teardown asks nothing about it.
+func TestACaptureRefusedBeforeAnythingWasMadeIsForgotten(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.launchGolden(t)
+
+	h.disk.mu.Lock()
+	h.disk.captureNotMade = true
+	h.disk.mu.Unlock()
+
+	if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); !errors.Is(err, ErrCaptureNotMade) {
+		t.Fatalf("Capture = %v, want the capture refused before anything was made", err)
+	}
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || len(res.Captures) != 0 {
+		t.Fatalf("the jail records %v (%v), want no generation of a capture that made nothing", res.Captures, err)
+	}
+
+	if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+
+	if s := h.disk.captureState(); len(s.removed) != 0 {
+		t.Errorf("the teardown asked to remove %v, of a capture that made nothing", s.removed)
+	}
+}

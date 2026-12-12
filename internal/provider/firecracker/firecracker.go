@@ -227,6 +227,8 @@ type Provider struct {
 
 	// egress puts each guest's network policy on its tap; nil refuses a listed one.
 	egress *egress.Host
+	// phaseNow is the clock a restore's phases are timed on, the wall clock when nil (phaseTime).
+	phaseNow func() time.Time
 
 	// execPath and execName are the firecracker binary with its symlinks already
 	// followed, and the directory name the jailer derives from it.
