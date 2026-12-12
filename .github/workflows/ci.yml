@@ -1648,6 +1648,16 @@ jobs:
           for t in TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut TestAMicroVMEngineNotStartedAsItsAgentStartsItServesNothing TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole TestAMicroVMSessionWhoseEngineEndsAtOnceFailsItsStart TestAMicroVMSessionWhoseForwarderCannotServeRefusesItsGrant TestAMicroVMForwarderCarriesAConnectionToThePinnedGatewayNarrowedToNothing TestAMicroVMForwarderWithoutAWholeGrantServesNothing TestTheAgentAsPID1ReapsOrphansAndNeverItsOwn TestAMicroVMSessionWhosePathsAreNotRootsStartsNoEngine TestAMicroVMValidationThatCannotStartChromeEndsWholeAndScrubs; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guest.out" || { echo "$t did not pass"; exit 1; }
           done
+          # The browser gateway's control socket: a node holds the socket's owner and its peer
+          # apart, each proof refusing alone.
+          cd ../../..
+          go test -c -o "$RUNNER_TEMP/browsergateway.test" ./internal/browsergateway
+          cd internal/browsergateway
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/browsergateway.test" -test.count=1 -test.v -test.run '^(TestANodeHoldsTheSocketAndItsPeerApart)$' > "$RUNNER_TEMP/browsergateway.out" 2>&1 || { cat "$RUNNER_TEMP/browsergateway.out"; exit 1; }
+          cat "$RUNNER_TEMP/browsergateway.out"
+          for t in TestANodeHoldsTheSocketAndItsPeerApart; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/browsergateway.out" || { echo "$t did not pass"; exit 1; }
+          done
 
       # Measure unit effects and command readers against disposable systemd 255.
       # Compile as the runner; run as root from each package's directory.

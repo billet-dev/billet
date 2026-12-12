@@ -1,0 +1,406 @@
+package browsergateway
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/billet-dev/billet/internal/peercred"
+)
+
+// The control channel's bounds: one request and one answer a connection, each at most maxControl
+// bytes, within controlWait.
+const (
+	maxControl  = 64 << 10
+	controlWait = 10 * time.Second
+)
+
+// The control channel's operations.
+const (
+	opRegister   = "register"
+	opForget     = "forget"
+	opRegistered = "registered"
+	opIdentity   = "identity"
+)
+
+// controlRequest is one request on the control channel. A registration names its session's digest
+// and either Open (every public host) or Hosts (its list), never both and never neither.
+type controlRequest struct {
+	Op     string   `json:"op"`
+	Digest string   `json:"digest,omitempty"`
+	Open   bool     `json:"open,omitempty"`
+	Hosts  []string `json:"hosts,omitempty"`
+}
+
+// controlAnswer is the gateway's answer: an error's kind, or what was asked.
+type controlAnswer struct {
+	Error    string   `json:"error,omitempty"`
+	Digests  []string `json:"digests,omitempty"`
+	Identity string   `json:"identity,omitempty"`
+}
+
+// The kinds of a refusal on the control channel.
+const (
+	controlRefusedRequest    = "request"
+	controlRefusedRule       = "rule"
+	controlRefusedRegistrant = "registrant"
+)
+
+// ErrControl is a request the gateway refused, or an answer the client could not read.
+var ErrControl = errors.New("browsergateway: the control channel refused")
+
+// ControlServer serves a gateway's control channel on a Unix socket: a node registers, forgets and
+// reads back its sessions, and asks the gateway's identity (the SHA-256 of its key's public key,
+// which a session's grant pins). Each connection's peer is the registrant, by its uid as the
+// kernel recorded it, and only a uid admit admits is answered at all.
+type ControlServer struct {
+	Registry *Registry
+	Identity [32]byte
+	Admit    func(uid int) bool
+	Log      *slog.Logger
+}
+
+// Serve serves l until ctx ends.
+func (s *ControlServer) Serve(ctx context.Context, l *net.UnixListener) error {
+	if s.Registry == nil || s.Admit == nil || s.Log == nil {
+		return errors.New("browsergateway: a control server needs its registry, its admission and its log")
+	}
+
+	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
+	defer stop()
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	for {
+		conn, err := l.AcceptUnix()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+
+			time.Sleep(10 * time.Millisecond)
+
+			continue
+		}
+
+		wg.Go(func() { s.handle(conn) })
+	}
+}
+
+// handle is one control connection: its peer proved and admitted, then one request answered.
+func (s *ControlServer) handle(conn *net.UnixConn) {
+	defer conn.Close()
+
+	if err := conn.SetDeadline(time.Now().Add(controlWait)); err != nil {
+		return
+	}
+
+	// THE PEER AS THE KERNEL RECORDED IT, never as a request names itself: it is the registrant.
+	uid, err := peercred.UID(conn)
+	if err != nil || !s.Admit(uid) {
+		return
+	}
+
+	registrant := "uid:" + strconv.Itoa(uid)
+
+	req, err := readControl[controlRequest](conn)
+	if err != nil {
+		writeControl(conn, controlAnswer{Error: controlRefusedRequest})
+
+		return
+	}
+
+	writeControl(conn, s.answer(registrant, req))
+}
+
+// answer carries out req for registrant.
+func (s *ControlServer) answer(registrant string, req controlRequest) controlAnswer {
+	switch req.Op {
+	case opIdentity:
+		if req.Digest != "" || req.Open || req.Hosts != nil {
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		return controlAnswer{Identity: hex.EncodeToString(s.Identity[:])}
+	case opRegistered:
+		if req.Digest != "" || req.Open || req.Hosts != nil {
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		ds := s.Registry.Registered(registrant)
+		out := make([]string, 0, len(ds))
+
+		for _, d := range ds {
+			out = append(out, hex.EncodeToString(d[:]))
+		}
+
+		return controlAnswer{Digests: out}
+	}
+
+	d, ok := parseDigest(req.Digest)
+	if !ok {
+		return controlAnswer{Error: controlRefusedRequest}
+	}
+
+	switch req.Op {
+	case opForget:
+		if req.Open || req.Hosts != nil {
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		s.Registry.Forget(registrant, d)
+
+		return controlAnswer{}
+	case opRegister:
+		// OPEN OR A LIST, NEVER BOTH AND NEVER NEITHER: a list naming nothing is no rule.
+		if req.Open == (req.Hosts != nil) {
+			return controlAnswer{Error: controlRefusedRule}
+		}
+
+		rule := Rule{Hosts: req.Hosts}
+
+		switch err := s.Registry.Register(registrant, d, rule); {
+		case errors.Is(err, ErrRule):
+			return controlAnswer{Error: controlRefusedRule}
+		case errors.Is(err, ErrRegistrant):
+			return controlAnswer{Error: controlRefusedRegistrant}
+		case err != nil:
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		return controlAnswer{}
+	}
+
+	return controlAnswer{Error: controlRefusedRequest}
+}
+
+// parseDigest is a digest in lower-case hex, exactly.
+func parseDigest(s string) (Digest, bool) {
+	var d Digest
+
+	if len(s) != 2*len(d) {
+		return d, false
+	}
+
+	b, err := hex.DecodeString(s)
+	if err != nil || hex.EncodeToString(b) != s {
+		return d, false
+	}
+
+	copy(d[:], b)
+
+	return d, true
+}
+
+// readControl reads one control message from r: one JSON value on one line, at most maxControl
+// bytes, with no field its type lacks and nothing after it.
+func readControl[T any](r io.Reader) (T, error) {
+	var v T
+
+	line, err := bufio.NewReaderSize(io.LimitReader(r, maxControl+1), 4096).ReadBytes('\n')
+	if err != nil || len(line) > maxControl {
+		return v, fmt.Errorf("%w: a message that is not one line within its bound", ErrControl)
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&v); err != nil {
+		return v, fmt.Errorf("%w: a message that is not one: %w", ErrControl, err)
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return v, fmt.Errorf("%w: something after a message", ErrControl)
+	}
+
+	return v, nil
+}
+
+// writeControl writes v as one line. A connection that cannot take it ends either way.
+func writeControl(w io.Writer, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+
+	_, _ = w.Write(append(b, '\n')) //nolint:errcheck // the connection ends after it whatever it answered
+}
+
+// Control is a node's end of a gateway's control channel: the socket at Path, which only the
+// gateway's account (GatewayUID) may hold, in a directory only root may change. Every call proves
+// both before it asks, and the peer it reaches after, so what the node learns (the identity its
+// grants pin) is the gateway's own.
+type Control struct {
+	Path       string
+	GatewayUID int
+	// dirOwner is whom, besides root, the socket's directory and every one above it may belong to:
+	// root alone in production, and the test's own account in tests.
+	dirOwner int
+}
+
+// NewControl is the control channel at path, held by the gateway's account gatewayUID.
+func NewControl(path string, gatewayUID int) *Control {
+	return &Control{Path: path, GatewayUID: gatewayUID}
+}
+
+// ErrNotTheGateway is a socket, its directory, or its peer that is not proved the gateway's.
+var ErrNotTheGateway = errors.New("browsergateway: the control socket is not proved the gateway's")
+
+// ask sends req and reads its answer.
+func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, error) {
+	if err := c.prove(); err != nil {
+		return controlAnswer{}, err
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, controlWait)
+	defer cancel()
+
+	raw, err := (&net.Dialer{}).DialContext(cctx, "unix", c.Path)
+	if err != nil {
+		return controlAnswer{}, fmt.Errorf("browsergateway: reach the gateway's control channel: %w", err)
+	}
+	defer raw.Close()
+
+	conn, ok := raw.(*net.UnixConn)
+	if !ok {
+		return controlAnswer{}, ErrNotTheGateway
+	}
+
+	if d, ok := cctx.Deadline(); ok {
+		if err := conn.SetDeadline(d); err != nil {
+			return controlAnswer{}, err
+		}
+	}
+
+	// THE PEER IS THE GATEWAY'S ACCOUNT, as the kernel recorded it.
+	if uid, err := peercred.UID(conn); err != nil || uid != c.GatewayUID {
+		return controlAnswer{}, fmt.Errorf("%w: its peer", ErrNotTheGateway)
+	}
+
+	b, err := json.Marshal(req)
+	if err != nil {
+		return controlAnswer{}, err
+	}
+
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		return controlAnswer{}, fmt.Errorf("browsergateway: ask the gateway: %w", err)
+	}
+
+	ans, err := readControl[controlAnswer](conn)
+	if err != nil {
+		return controlAnswer{}, err
+	}
+
+	if ans.Error != "" {
+		return ans, fmt.Errorf("%w: %s", ErrControl, ans.Error)
+	}
+
+	return ans, nil
+}
+
+// prove holds the socket to the gateway's account and its directory, and every one above it, to
+// root's alone (dirOwner's in tests): a socket another account could replace is none to believe.
+func (c *Control) prove() error {
+	if !filepath.IsAbs(c.Path) || filepath.Clean(c.Path) != c.Path {
+		return fmt.Errorf("%w: not an absolute, clean path", ErrNotTheGateway)
+	}
+
+	info, err := os.Lstat(c.Path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotTheGateway, err)
+	}
+
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || info.Mode()&fs.ModeSocket == 0 || int(st.Uid) != c.GatewayUID {
+		return fmt.Errorf("%w: the socket", ErrNotTheGateway)
+	}
+
+	for dir := filepath.Dir(c.Path); ; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrNotTheGateway, err)
+		}
+
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || !info.IsDir() || (st.Uid != 0 && int(st.Uid) != c.dirOwner) || info.Mode().Perm()&0o022 != 0 &&
+			(dir == filepath.Dir(c.Path) || info.Mode()&fs.ModeSticky == 0) {
+			return fmt.Errorf("%w: a directory another account may change", ErrNotTheGateway)
+		}
+
+		if dir == "/" {
+			return nil
+		}
+	}
+}
+
+// Register registers the session d names with the gateway: every public host when hosts is nil,
+// or exactly the hosts listed.
+func (c *Control) Register(ctx context.Context, d Digest, hosts []string) error {
+	req := controlRequest{Op: opRegister, Digest: hex.EncodeToString(d[:]), Open: hosts == nil, Hosts: hosts}
+	if hosts != nil && len(hosts) == 0 {
+		return fmt.Errorf("%w: a list naming no host", ErrRule)
+	}
+
+	_, err := c.ask(ctx, req)
+
+	return err
+}
+
+// Forget has the gateway forget the session d names, ending what it holds open.
+func (c *Control) Forget(ctx context.Context, d Digest) error {
+	_, err := c.ask(ctx, controlRequest{Op: opForget, Digest: hex.EncodeToString(d[:])})
+
+	return err
+}
+
+// Registered is every session this node holds at the gateway.
+func (c *Control) Registered(ctx context.Context) ([]Digest, error) {
+	ans, err := c.ask(ctx, controlRequest{Op: opRegistered})
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]Digest, 0, len(ans.Digests))
+
+	for _, s := range ans.Digests {
+		d, ok := parseDigest(s)
+		if !ok {
+			return nil, fmt.Errorf("%w: a digest that is not one", ErrControl)
+		}
+
+		out = append(out, d)
+	}
+
+	return out, nil
+}
+
+// Identity is the SHA-256 of the gateway's key's public key, which a session's grant pins.
+func (c *Control) Identity(ctx context.Context) ([32]byte, error) {
+	var id [32]byte
+
+	ans, err := c.ask(ctx, controlRequest{Op: opIdentity})
+	if err != nil {
+		return id, err
+	}
+
+	d, ok := parseDigest(ans.Identity)
+	if !ok {
+		return id, fmt.Errorf("%w: an identity that is not one", ErrControl)
+	}
+
+	return d, nil
+}
