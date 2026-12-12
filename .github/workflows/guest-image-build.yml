@@ -179,7 +179,10 @@ jobs:
           # debootstrap STAYS WHILE A BUILDABLE RELEASE STILL USES IT: this job
           # checks out the stable release's tree, whose build script may be the
           # debootstrap one until a release carries the runner-images build.
-          sudo apt-get update
+          # UBUNTU'S SOURCES ALONE, as ci.yml's apt steps say: a source the runner's image
+          # ships and no package here comes from answered 403 on 2026-12-11.
+          ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
+          sudo apt-get "${ubuntu_only[@]}" update
           sudo apt-get install -y --no-install-recommends \
             systemd-container xz-utils debootstrap e2fsprogs jq zstd unzip \
             build-essential flex bison libelf-dev libssl-dev bc \
