@@ -44,6 +44,9 @@ type Lambda interface {
 	CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error)
 	GetImageVersion(ctx context.Context, image, version string) (awsmicrovm.ImageVersion, error)
 	DeleteImage(ctx context.Context, image string) error
+	ListImages(ctx context.Context, prefix string) ([]awsmicrovm.Image, error)
+	GetImage(ctx context.Context, image string) (awsmicrovm.Image, error)
+	List(ctx context.Context, image, version string) ([]awsmicrovm.MicroVM, error)
 }
 
 // Gateway is the node's end of the gateway's control channel; *browsergateway.Control is one.
@@ -115,6 +118,7 @@ var (
 	_ provider.GoldenFingerprinter = (*Provider)(nil)
 	_ provider.GoldenSharer        = (*Provider)(nil)
 	_ provider.GoldenFetcher       = (*Provider)(nil)
+	_ provider.GoldenReclaimer     = (*Provider)(nil)
 	_ provider.GoldenCapturer      = (*Provider)(nil)
 	_ provider.GoldenBuildHolder   = (*Provider)(nil)
 	_ provider.GoldenRemover       = (*Provider)(nil)

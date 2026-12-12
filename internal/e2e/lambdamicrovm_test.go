@@ -110,6 +110,17 @@ func (l *e2eLambda) GetImageVersion(_ context.Context, image, version string) (a
 
 func (l *e2eLambda) DeleteImage(context.Context, string) error { return nil }
 
+// ListImages, GetImage and List are the reclaim's, which this deployment's one golden never asks.
+func (l *e2eLambda) ListImages(context.Context, string) ([]awsmicrovm.Image, error) { return nil, nil }
+
+func (l *e2eLambda) GetImage(context.Context, string) (awsmicrovm.Image, error) {
+	return awsmicrovm.Image{}, awsmicrovm.ErrNotFound
+}
+
+func (l *e2eLambda) List(context.Context, string, string) ([]awsmicrovm.MicroVM, error) {
+	return nil, nil
+}
+
 func (l *e2eLambda) Run(_ context.Context, in awsmicrovm.RunInput) (awsmicrovm.MicroVM, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
