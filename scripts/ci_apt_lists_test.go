@@ -82,10 +82,17 @@ func TestTheHostLifecycleJobRefreshesAptBeforeItsFirstGate(t *testing.T) {
 const aptFetch = `apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get ` +
 	`-o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }`
 
+// ubuntuOnly is ci.yml's choice of the sources an update asks, character for character:
+// Ubuntu's own alone, named as the only source list with list cleanup off, or every source
+// on a runner with no ubuntu.sources. packages.microsoft.com answered 403 on 2026-12-11
+// and failed `apt-get update` (exit 100) for a source no job installs from.
+const ubuntuOnly = `ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- ` +
+	`-o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()`
+
 // refreshesUnconditionally reports a step that is EXACTLY the refresh: no `if:`,
 // no continue-on-error, and a script whose commands are the source rewrite, the
-// bounded update's definition, the update and the presence check, in that order,
-// and nothing else.
+// bounded update's definition, the choice of sources, the update and the presence
+// check, in that order, and nothing else.
 //
 // EQUALITY, NOT A SEARCH, because every searching version of this could be
 // satisfied by a script that refreshes nothing: an early exit before the update
@@ -105,15 +112,16 @@ func refreshesUnconditionally(step workflowStep) bool {
 		}
 	}
 
-	return len(commands) == 4 &&
+	return len(commands) == 5 &&
 		strings.HasPrefix(commands[0], "sudo sed -i ") &&
 		strings.HasSuffix(commands[0], " /etc/apt/sources.list.d/ubuntu.sources") &&
 		// The rewrite is one command: a separator or a comment in it could end the
 		// script before the update while keeping the prefix and the suffix.
 		!strings.ContainsAny(commands[0], ";&|#") &&
 		commands[1] == aptFetch &&
-		commands[2] == "apt_fetch update" &&
-		commands[3] == "ls /var/lib/apt/lists/*InRelease >/dev/null"
+		commands[2] == ubuntuOnly &&
+		commands[3] == `apt_fetch "${ubuntu_only[@]}" update` &&
+		commands[4] == "ls /var/lib/apt/lists/*InRelease >/dev/null"
 }
 
 // usesAptOrAGate reports a step that installs a package or runs a gate script
@@ -163,9 +171,10 @@ func TestRefreshesUnconditionallyRefusesTheShapesThatSkipTheUpdate(t *testing.T)
 	const (
 		rewrite = "sudo sed -i -e 's,^URIs: x$,URIs: y,' /etc/apt/sources.list.d/ubuntu.sources\n"
 		fetch   = aptFetch + "\n"
-		update  = "apt_fetch update\n"
+		only    = ubuntuOnly + "\n"
+		update  = `apt_fetch "${ubuntu_only[@]}" update` + "\n"
 		check   = "ls /var/lib/apt/lists/*InRelease >/dev/null\n"
-		good    = rewrite + fetch + update + check
+		good    = rewrite + fetch + only + update + check
 	)
 
 	for _, tc := range []struct {
@@ -181,16 +190,20 @@ func TestRefreshesUnconditionallyRefusesTheShapesThatSkipTheUpdate(t *testing.T)
 		},
 		{"conditional", workflowStep{If: "matrix.group == 'roles'", Run: good}, false},
 		{"allowed to fail", workflowStep{Run: good, ContinueOnError: true}, false},
-		{"no index check", workflowStep{Run: rewrite + fetch + update}, false},
-		{"the check in a comment", workflowStep{Run: rewrite + fetch + update + "# " + check}, false},
-		{"the check before the update", workflowStep{Run: rewrite + fetch + check + update}, false},
-		{"an exit between the update and the check", workflowStep{Run: rewrite + fetch + update + "exit 0\n" + check}, false},
-		{"an update with no bound", workflowStep{Run: rewrite + "sudo apt-get update\n" + check}, false},
-		{"an apt_fetch that fetches nothing", workflowStep{Run: rewrite + "apt_fetch() { return 0; }\n" + update + check}, false},
+		{"no index check", workflowStep{Run: rewrite + fetch + only + update}, false},
+		{"the check in a comment", workflowStep{Run: rewrite + fetch + only + update + "# " + check}, false},
+		{"the check before the update", workflowStep{Run: rewrite + fetch + only + check + update}, false},
+		{"an exit between the update and the check", workflowStep{Run: rewrite + fetch + only + update + "exit 0\n" + check}, false},
+		{"an update with no bound", workflowStep{Run: rewrite + only + "sudo apt-get update\n" + check}, false},
+		{"an apt_fetch that fetches nothing", workflowStep{Run: rewrite + "apt_fetch() { return 0; }\n" + only + update + check}, false},
+		// EVERY SOURCE ASKED, the shape a source answering 403 failed (2026-12-11), or the
+		// update without the line that chooses its sources.
+		{"an update of every source", workflowStep{Run: rewrite + fetch + "apt_fetch update\n" + check}, false},
+		{"the sources line left out", workflowStep{Run: rewrite + fetch + update + check}, false},
 		{
 			"an exit hidden in the rewrite",
 			workflowStep{Run: "sudo sed -i -e '' /etc/apt/sources.list.d/ubuntu.sources; exit 0 # /etc/apt/sources.list.d/ubuntu.sources\n" +
-				fetch + update + check},
+				fetch + only + update + check},
 			false,
 		},
 		{"a heredoc that never runs", workflowStep{Run: ": <<'NOT_EXECUTED'\n" + good + "NOT_EXECUTED\n"}, false},

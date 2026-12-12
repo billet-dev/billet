@@ -231,6 +231,13 @@ jobs:
       # install came from the second in 4 s; a lenient update passes). The
       # rewrite matches the archive line's exact spelling (and ports.ubuntu.com's,
       # for an arm64 runner), so any other source is left alone.
+      # AN UPDATE ASKS ONLY THE SOURCES THE STEP INSTALLS FROM: Ubuntu's own (ubuntu.sources),
+      # and PostgreSQL's where a step adds it, each named alone with list cleanup off, never
+      # every source the runner's image ships. On 2026-12-11 packages.microsoft.com answered
+      # 403 and failed main's host-lifecycle (roles) and a PR's test-postgres-command in
+      # `apt-get update` (exit 100), a source no job installs from; measured in ubuntu:24.04
+      # the same day, an update naming ubuntu.sources alone passes beside it and fetches
+      # Ubuntu's lists. A runner with no ubuntu.sources updates as before.
       # WHAT apt FETCHES IS BOUNDED AND RETRIED, WHAT dpkg INSTALLS IS ONLY BOUNDED.
       # A connection the fleet's uplink stops answering after its handshake (#818) is
       # not always ended by apt's own timeouts: host-lifecycle (retirement) on #854's
@@ -253,7 +260,8 @@ jobs:
           [ "$(dpkg-query -W -f '${db:Status-Status}' apparmor 2>/dev/null)" = installed ] && { echo "apparmor already installed"; exit 0; }
           sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
           apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
-          apt_fetch update
+          ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
+          apt_fetch "${ubuntu_only[@]}" update
           apt_fetch install -y --download-only --no-install-recommends apparmor
           sudo timeout -v -k 10 600 apt-get install -y --no-download --no-install-recommends apparmor
 
@@ -265,7 +273,8 @@ jobs:
           [ "$(dpkg-query -W -f '${db:Status-Status}' haproxy 2>/dev/null)" = installed ] && { echo "haproxy already installed"; exit 0; }
           sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
           apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
-          apt_fetch update
+          ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
+          apt_fetch "${ubuntu_only[@]}" update
           apt_fetch install -y --download-only --no-install-recommends haproxy
           sudo timeout -v -k 10 600 apt-get install -y --no-download --no-install-recommends haproxy
           sudo systemctl stop haproxy || true
@@ -630,7 +639,10 @@ jobs:
           . /etc/os-release
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" |
             sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
-          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -qq
+          ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
+          pgdg_only=(-o Dir::Etc::sourcelist=sources.list.d/pgdg.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${ubuntu_only[@]}" update -qq
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${pgdg_only[@]}" update -qq
           sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq postgresql-client-18
           version=$(/usr/lib/postgresql/18/bin/pg_dump --version)
           case "$version" in *'(PostgreSQL) 18.'*) ;; *) echo "installed $version, want 18" >&2; exit 1 ;; esac
@@ -760,7 +772,10 @@ jobs:
           . /etc/os-release
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" |
             sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
-          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -qq
+          ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
+          pgdg_only=(-o Dir::Etc::sourcelist=sources.list.d/pgdg.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${ubuntu_only[@]}" update -qq
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${pgdg_only[@]}" update -qq
           sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq postgresql-client-18
           version=$(/usr/lib/postgresql/18/bin/pg_dump --version)
           case "$version" in *'(PostgreSQL) 18.'*) ;; *) echo "installed $version, want 18" >&2; exit 1 ;; esac
@@ -1250,7 +1265,8 @@ jobs:
         run: |
           sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
           apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
-          apt_fetch update
+          ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
+          apt_fetch "${ubuntu_only[@]}" update
           ls /var/lib/apt/lists/*InRelease >/dev/null
 
       # The check-mode scenario pins /usr/bin/python3, and the apt module in
@@ -1641,7 +1657,8 @@ jobs:
         run: |
           if [ "$(dpkg-query -W -f '${db:Status-Status}' python3-jinja2 2>/dev/null)" != installed ]; then
             sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
-            sudo timeout -v -k 10 300 apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+            ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
+            sudo timeout -v -k 10 300 apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${ubuntu_only[@]}" update
             sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends python3-jinja2
           fi
           sudo /usr/bin/python3 -c 'import jinja2'
