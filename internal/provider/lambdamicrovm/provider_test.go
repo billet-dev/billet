@@ -48,6 +48,8 @@ type fakeLambda struct {
 	beforeRun func(token string)
 	getErr    error
 	order     *[]string
+	// stuck keeps a terminated MicroVM TERMINATING, never TERMINATED.
+	stuck bool
 }
 
 type fakeVM struct {
@@ -55,10 +57,13 @@ type fakeVM struct {
 	srv      *httptest.Server
 	payload  guestmicrovm.RunPayload
 	granted  chan microvmegress.Grant
+	grants   int
 	runAfter int
 }
 
 func newFakeLambda(t *testing.T, order *[]string) *fakeLambda {
+	t.Helper()
+
 	return &fakeLambda{t: t, byToken: map[string]string{}, inputs: map[string]awsmicrovm.RunInput{},
 		vms: map[string]*fakeVM{}, order: order}
 }
@@ -123,19 +128,26 @@ func (l *fakeLambda) newVM(in awsmicrovm.RunInput) *fakeVM {
 
 			if s == microvmbridge.StreamEgress {
 				g, err := microvmegress.ReadGrant(ours)
-				if err != nil {
-					_, _ = io.WriteString(ours, "refused\n")
 
-					return
+				// THE AGENT TAKES ONE GRANT, as the real one does: a second is refused.
+				vm.grants++
+				answer := "ok\n"
+				if err != nil || vm.grants > 1 {
+					answer = "refused\n"
+				} else {
+					vm.granted <- g
 				}
 
-				vm.granted <- g
-				_, _ = io.WriteString(ours, "ok\n")
+				if _, err := io.WriteString(ours, answer); err != nil {
+					return
+				}
 
 				return
 			}
 
-			_, _ = io.Copy(ours, ours)
+			if _, err := io.Copy(ours, ours); err != nil {
+				return
+			}
 		}()
 
 		return theirs, nil
@@ -168,7 +180,7 @@ func (l *fakeLambda) Get(_ context.Context, id string) (awsmicrovm.MicroVM, erro
 		}
 	}
 
-	if vm.state == awsmicrovm.StateTerminating {
+	if vm.state == awsmicrovm.StateTerminating && !l.stuck {
 		vm.state = awsmicrovm.StateTerminated
 	}
 
@@ -361,7 +373,11 @@ func TestALaunchRecordsItsRunBeforeItIsSentAndRegistersItLast(t *testing.T) {
 
 	select {
 	case g := <-vm.granted:
-		cred, _ := rec.credential()
+		cred, err := rec.credential()
+		if err != nil {
+			t.Fatal(err)
+		}
+
 		if !g.Credential.Equal(cred) || g.Gateway != r.p.cfg.GatewayAddress || g.Identity != r.g.identity {
 			t.Errorf("the guest was granted %v %v %x, not the session's own", g.Credential, g.Gateway, g.Identity)
 		}
@@ -369,12 +385,16 @@ func TestALaunchRecordsItsRunBeforeItIsSentAndRegistersItLast(t *testing.T) {
 		t.Fatal("the guest's forwarder was never granted")
 	}
 
-	d, _ := digestOf(rec)
+	d := mustDigest(t, rec)
 	if hosts, ok := r.g.held[d]; !ok || strings.Join(hosts, ",") != "example.com" {
 		t.Errorf("the gateway holds %v for the session, want its list", r.g.held)
 	}
 
-	secret, _ := rec.secret()
+	secret, err := rec.secret()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if want := sha256.Sum256(secret[:]); vm.payload.Digest != hex.EncodeToString(want[:]) {
 		t.Error("the run's payload names another secret than the bridge's")
 	}
@@ -416,14 +436,14 @@ func TestARunThatEndedIsFollowedByOneOfANewToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	first, _, _ := r.p.rs.get(spec.Name)
+	first := mustRecord(t, r.p, spec.Name)
 	r.l.vms[first.ID].state = awsmicrovm.StateTerminated
 
 	if _, err := r.launch(t, spec); err != nil {
 		t.Fatalf("a launch after its run ended: %v", err)
 	}
 
-	second, _, _ := r.p.rs.get(spec.Name)
+	second := mustRecord(t, r.p, spec.Name)
 	if second.Token == first.Token || second.ID == first.ID {
 		t.Errorf("the run after an ended one kept its token or its MicroVM: %s %s", second.Token, second.ID)
 	}
@@ -469,7 +489,7 @@ func TestFindIsAbsentOnlyOnNoRecordOrTerminated(t *testing.T) {
 	}
 
 	r.l.getErr = nil
-	rec, _, _ := r.p.rs.get(spec.Name)
+	rec := mustRecord(t, r.p, spec.Name)
 	r.l.vms[rec.ID].state = awsmicrovm.StateTerminated
 
 	if _, found, err := r.p.Find(t.Context(), spec.Name); found || err != nil {
@@ -495,7 +515,7 @@ func TestADestroyForgetsFirstAndIsStoppedOnlyOnTerminated(t *testing.T) {
 		t.Fatalf("a destroy the gateway could not be told of: %v, %v; want requested", td, err)
 	}
 
-	if _, found, _ := r.p.rs.get(spec.Name); !found {
+	if !hasRecord(t, r.p, spec.Name) {
 		t.Fatal("a destroy that failed removed its record")
 	}
 
@@ -510,7 +530,7 @@ func TestADestroyForgetsFirstAndIsStoppedOnlyOnTerminated(t *testing.T) {
 		t.Errorf("a destroy asked %q, want the gateway's forget before the terminate", got)
 	}
 
-	if _, found, _ := r.p.rs.get(spec.Name); found {
+	if hasRecord(t, r.p, spec.Name) {
 		t.Error("a destroy proved left its record")
 	}
 }
@@ -559,9 +579,9 @@ func TestTheKeeperRegistersAgainWhatARestartedGatewayLost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec, _, _ := r.p.rs.get(spec.Name)
-	d, _ := digestOf(rec)
-	pd, _ := digestOf(pending)
+	rec := mustRecord(t, r.p, spec.Name)
+	d := mustDigest(t, rec)
+	pd := mustDigest(t, pending)
 
 	if hosts, ok := r.g.held[d]; !ok || strings.Join(hosts, ",") != "example.com" {
 		t.Errorf("the restarted gateway holds %v, want the session again with its list", r.g.held)
@@ -623,4 +643,104 @@ func TestALambdaMicroVMProviderRunsNoJob(t *testing.T) {
 	if err := r.p.Accepts(provider.TrustUnknown); err == nil {
 		t.Error("work of unknown trust was accepted")
 	}
+}
+
+// A DESTROY WHOSE MICROVM NEVER SAYS TERMINATED IS NOT STOPPED: its record stays, and it is asked
+// again; nothing short of AWS's TERMINATED settles it.
+func TestADestroyWithoutTerminatedKeepsItsRecord(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-stuck", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	r.l.stuck = true
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	if td, err := r.p.Destroy(ctx, spec.Name); err == nil || td != provider.TeardownRequested {
+		t.Fatalf("a destroy whose MicroVM stayed TERMINATING: %v, %v; want requested", td, err)
+	}
+
+	if !hasRecord(t, r.p, spec.Name) {
+		t.Error("a destroy without TERMINATED removed its record")
+	}
+}
+
+// THE KEEPER ASKS NOTHING OF A GATEWAY THAT HOLDS EVERY SESSION.
+func TestTheKeeperAsksNothingOfAGatewayThatHoldsEverySession(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	if _, err := r.launch(t, browserSpec(t, "billet-ws-held", nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	r.order = nil
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(r.order) != 0 {
+		t.Errorf("the keeper asked %v of a gateway holding every session", r.order)
+	}
+}
+
+// A LAUNCH OVER ANOTHER SESSION'S RECORD IS REFUSED: a name's run is one session's.
+func TestALaunchOverAnotherSessionsRecordIsRefused(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-mine", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	other := spec
+	other.Browser = &provider.BrowserSpec{SessionID: strings.Repeat("d", 32)}
+	other.Workspace = &provider.WorkspaceSpec{WorkspaceID: other.Browser.SessionID}
+
+	if _, err := r.launch(t, other); err == nil || !strings.Contains(err.Error(), "another session's") {
+		t.Errorf("a launch over another session's record: %v, want refused", err)
+	}
+}
+
+func mustRecord(t *testing.T, p *Provider, name string) *record {
+	t.Helper()
+
+	r, found, err := p.rs.get(name)
+	if err != nil || !found {
+		t.Fatalf("%s's record: %v, %v", name, found, err)
+	}
+
+	return r
+}
+
+func hasRecord(t *testing.T, p *Provider, name string) bool {
+	t.Helper()
+
+	_, found, err := p.rs.get(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return found
+}
+
+func mustDigest(t *testing.T, r *record) browsergateway.Digest {
+	t.Helper()
+
+	d, err := digestOf(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return d
 }

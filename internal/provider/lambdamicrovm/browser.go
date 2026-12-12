@@ -46,7 +46,8 @@ func (p *Provider) LaunchBrowser(
 		return nil, err
 	}
 
-	defer p.lock(spec.Name)()
+	unlock := p.lock(spec.Name)
+	defer unlock()
 
 	r, err := p.runFor(ctx, spec, image, version)
 	if err != nil {
@@ -292,7 +293,7 @@ func (p *Provider) dropConns(name string) {
 const microvmBridgePort = microvmimage.BridgePort
 
 // portHeader names the endpoint's port a request is for (measured 2026-12-05).
-const portHeader = "X-aws-proxy-port"
+const portHeader = "X-Aws-Proxy-Port"
 
 // streams names each engine port's stream on the bridge.
 var streams = map[int]microvmbridge.Stream{

@@ -234,7 +234,8 @@ func (p *Provider) List(ctx context.Context) ([]*provider.Instance, error) {
 // proved TERMINATED, then its record removed. Stopped only on that proof; anything short of it
 // is requested and an error, its record kept for the next ask.
 func (p *Provider) Destroy(ctx context.Context, name string) (provider.Teardown, error) {
-	defer p.lock(name)()
+	unlock := p.lock(name)
+	defer unlock()
 
 	r, found, err := p.rs.get(name)
 	if err != nil {
@@ -310,10 +311,8 @@ func (p *Provider) await(ctx context.Context, id string, wait time.Duration,
 			return vm, nil
 		}
 
-		select {
-		case <-ctx.Done():
-			return vm, fmt.Errorf("its MicroVM is %s after %s: %w", vm.State, wait, ctx.Err())
-		case <-time.After(pollEvery):
+		if err := sleepCtx(ctx, pollEvery); err != nil {
+			return vm, fmt.Errorf("its MicroVM is %s after %s: %w", vm.State, wait, err)
 		}
 	}
 }
@@ -370,10 +369,8 @@ func (p *Provider) learnID(ctx context.Context, r *record) error {
 			break
 		}
 
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second):
+		if err := sleepCtx(ctx, time.Second); err != nil {
+			return err
 		}
 	}
 
@@ -439,7 +436,7 @@ func (p *Provider) newRecord(spec provider.Spec, image, version string) (*record
 
 // snapshotOf reads a golden's snapshot as this backend names one: an image's ARN and its
 // version, joined by an @.
-func snapshotOf(snapshot string) (image, version string, err error) {
+func snapshotOf(snapshot string) (string, string, error) {
 	image, version, ok := strings.Cut(snapshot, "@")
 	if !ok || image == "" || version == "" || strings.ContainsAny(version, "@ \t\r\n") ||
 		!strings.HasPrefix(image, "arn:aws:lambda:") || !strings.Contains(image, ":microvm-image:") {
@@ -447,4 +444,17 @@ func snapshotOf(snapshot string) (image, version string, err error) {
 	}
 
 	return image, version, nil
+}
+
+// sleepCtx waits d, or less if ctx ends first, which it answers.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }

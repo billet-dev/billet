@@ -165,7 +165,9 @@ func (rs records) put(r *record) error {
 		return err
 	}
 
-	body, err := json.Marshal(r)
+	// THE SECRET AND THE CREDENTIAL ARE WRITTEN, to a file root's alone, 0600: a node that restarted
+	// reaches its sessions and registers them again by them.
+	body, err := json.Marshal(r) //nolint:gosec // the record is the one place they are kept, root's alone
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: encode %s's run record: %w", r.Name, err)
 	}
