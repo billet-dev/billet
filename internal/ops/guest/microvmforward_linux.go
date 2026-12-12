@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -99,9 +100,11 @@ func readGrant(fd uintptr) (microvmegress.Grant, error) {
 		return microvmegress.Grant{}, fmt.Errorf("%w: %w", errNoGrant, err)
 	}
 
-	// THE GRANT ALONE: anything after it is no grant the agent wrote.
-	if n, _ := f.Read(make([]byte, 1)); n != 0 {
-		return microvmegress.Grant{}, fmt.Errorf("%w: something after it", errNoGrant)
+	// THE GRANT ALONE: anything after it is no grant the agent wrote, and a pipe that cannot say
+	// it ended is could-not-tell.
+	extra, rerr := f.Read(make([]byte, 1))
+	if extra != 0 || !errors.Is(rerr, io.EOF) {
+		return microvmegress.Grant{}, fmt.Errorf("%w: something after it, or no end", errNoGrant)
 	}
 
 	return g, nil

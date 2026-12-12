@@ -2,6 +2,7 @@ package guest
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http/httptest"
@@ -30,6 +32,7 @@ import (
 	"github.com/billet-dev/billet/internal/guestcgroup"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
 	"github.com/billet-dev/billet/internal/microvmbridge"
+	"github.com/billet-dev/billet/internal/microvmegress"
 	"github.com/billet-dev/billet/internal/relay/mux"
 )
 
@@ -101,7 +104,7 @@ func runSessionStandIn() int {
 		BrowserDir: filepath.Join(a.Root, "browser"), Policy: filepath.Join(a.Root, "policy"),
 		Egress: filepath.Join(a.Root, "egress"), MachineID: filepath.Join(a.Root, "machine-id"),
 		DmesgRestrict: filepath.Join(a.Root, "dmesg_restrict"), CgroupMount: cgroups, AgentLeaf: "billet-agent",
-		Subtree: "billet-browser",
+		Subtree: "billet-browser", ForwarderLeaf: "billet-egress",
 	}, a.Bin, testLimits, l, os.Stderr, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err != nil {
 		fmt.Println("stand-in:", err)
@@ -126,6 +129,9 @@ func runSessionStandIn() int {
 
 	_, err = os.Stat(filepath.Join(cgroups, "billet-browser"))
 	fmt.Println("subtree gone:", errors.Is(err, os.ErrNotExist))
+
+	_, err = os.Stat(filepath.Join(cgroups, "billet-egress"))
+	fmt.Println("forwarder leaf gone:", errors.Is(err, os.ErrNotExist))
 
 	return 0
 }
@@ -335,6 +341,10 @@ func (r *sessionRun) stop() {
 	if got := r.next("subtree gone"); got != "true" {
 		r.t.Errorf("the engine's subtree after the stop: gone %s", got)
 	}
+
+	if got := r.next("forwarder leaf gone"); got != "true" {
+		r.t.Errorf("the forwarder's leaf after the stop: gone %s", got)
+	}
 }
 
 // A MICROVM'S SESSION, AS ITS AGENT RUNS IT, SERVES THE ENGINE THROUGH THE BRIDGE AND ENDS WHOLE:
@@ -453,6 +463,96 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 		} else {
 			_ = bs.Close()
 		}
+	}
+
+	// THE NODE HANDS THE GRANT on the agent's own stream, answered once the forwarder is started;
+	// a second grant is refused, whatever it says.
+	gateway, identity, named := pinnedGateway(t)
+
+	cred, err := microvmegress.NewCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	grant, err := microvmegress.AppendGrant(nil, microvmegress.Grant{Credential: cred, Gateway: gateway, Identity: identity})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hand := func() string {
+		t.Helper()
+
+		es, err := session.Open(ctx, []byte(microvmbridge.StreamEgress))
+		if err != nil {
+			t.Fatalf("the egress stream: %v", err)
+		}
+
+		defer func() { _ = es.Close() }()
+
+		if _, err := es.Write(grant); err != nil {
+			t.Fatal(err)
+		}
+
+		answer, err := bufio.NewReader(es).ReadString('\n')
+		if err != nil {
+			t.Fatalf("the agent's answer on the egress stream: %v\n%s", err, r.log())
+		}
+
+		return answer
+	}
+
+	if got := hand(); got != egressStarted {
+		t.Fatalf("the grant was answered %q\n%s", got, r.log())
+	}
+
+	if got := hand(); got != egressRefused {
+		t.Errorf("a second grant was answered %q, want it refused", got)
+	}
+
+	// THE WHOLE WAY OUT: from the engine's network namespace, the relay, the forwarder, and the
+	// gateway the grant pins, named the session's credential, the bytes coming back unread.
+	inNetns(t, pid, func() {
+		var c net.Conn
+
+		for deadline := time.Now().Add(10 * time.Second); ; {
+			c, err = (&net.Dialer{}).DialContext(ctx, "tcp", "127.0.0.1:9223")
+			if err == nil || time.Now().After(deadline) {
+				break
+			}
+
+			time.Sleep(50 * time.Millisecond)
+		}
+
+		if err != nil {
+			t.Errorf("the relay: %v", err)
+
+			return
+		}
+
+		defer func() { _ = c.Close() }()
+
+		sent := []byte("CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+		if _, err := c.Write(sent); err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck // a read past it fails below
+
+		got := make([]byte, len(sent))
+		if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, sent) {
+			t.Errorf("the way out: %q, %v; want %q\n%s", got, err, sent, r.log())
+		}
+	})
+
+	select {
+	case n := <-named:
+		if !n.Equal(cred) {
+			t.Error("the gateway was named another credential")
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the gateway was named no credential")
 	}
 
 	// ANOTHER SECRET IS REFUSED.

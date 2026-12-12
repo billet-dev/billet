@@ -33,6 +33,7 @@ const asForwarderAgentEnv = "BILLET_TEST_MICROVM_FORWARDER_AGENT"
 // forwarderStandInArgs is what the test hands the stand-in, as JSON in asForwarderAgentEnv.
 type forwarderStandInArgs struct {
 	Passwd, Group, Bin string
+	Extra              []string
 }
 
 // runForwarderStandIn mounts its own /proc and the test's accounts, starts the forwarder as root
@@ -62,7 +63,7 @@ func runForwarderStandIn() int {
 		}
 	}
 
-	cmd := exec.Command(a.Bin, "guest", "microvm", "forward") //nolint:noctx // the stand-in lives as long as the forwarder
+	cmd := exec.Command(a.Bin, append([]string{"guest", "microvm", "forward"}, a.Extra...)...) //nolint:noctx // the stand-in lives as long as the forwarder
 	cmd.Env = []string{}
 	cmd.ExtraFiles = []*os.File{os.NewFile(3, "listener"), os.NewFile(4, "grant")}
 	cmd.Stderr = os.Stderr
@@ -130,7 +131,7 @@ func pinnedGateway(t *testing.T) (netip.AddrPort, [32]byte, <-chan microvmegress
 // startForwarder starts the forwarder through its stand-in, handed a listener at a path of the
 // test's and grant on its pipe; it answers the listener's path, the forwarder's host pid (0 if it
 // never ran), the stand-in's ending and its log.
-func startForwarder(t *testing.T, grant []byte) (string, int, <-chan error, func() string) {
+func startForwarder(t *testing.T, grant []byte, extra ...string) (string, int, <-chan error, func() string) {
 	t.Helper()
 
 	self, err := os.Executable()
@@ -186,7 +187,7 @@ func startForwarder(t *testing.T, grant []byte) (string, int, <-chan error, func
 
 	passwd, group := testAccounts(t)
 
-	args, err := json.Marshal(forwarderStandInArgs{Passwd: passwd, Group: group, Bin: bin})
+	args, err := json.Marshal(forwarderStandInArgs{Passwd: passwd, Group: group, Bin: bin, Extra: extra})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,8 +344,9 @@ func TestAMicroVMForwarderCarriesAConnectionToThePinnedGatewayNarrowedToNothing(
 	}
 }
 
-// A FORWARDER WITHOUT A WHOLE GRANT SERVES NOTHING: none, one cut short, or one with something
-// after it.
+// A FORWARDER WITHOUT A WHOLE GRANT, OR ITS NARROWING, SERVES NOTHING: no grant, one cut short, one
+// with something after it, or a narrowed stage started without its first stage's narrowing,
+// whatever its flag says.
 func TestAMicroVMForwarderWithoutAWholeGrantServesNothing(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("run as root, which starts the forwarder and narrows it")
@@ -362,12 +364,17 @@ func TestAMicroVMForwarderWithoutAWholeGrantServesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for why, grant := range map[string][]byte{
-		"none":               nil,
-		"one cut short":      whole[:len(whole)-1],
-		"something after it": append(bytes.Clone(whole), 0),
+	for why, c := range map[string]struct {
+		grant []byte
+		extra []string
+		said  string
+	}{
+		"no grant":                        {nil, nil, "no grant"},
+		"a grant cut short":               {whole[:len(whole)-1], nil, "no grant"},
+		"something after the grant":       {append(bytes.Clone(whole), 0), nil, "no grant"},
+		"a narrowed stage never narrowed": {whole, []string{"--narrowed"}, "not narrowed"},
 	} {
-		_, _, exited, logOf := startForwarder(t, grant)
+		_, _, exited, logOf := startForwarder(t, c.grant, c.extra...)
 
 		select {
 		case err := <-exited:
@@ -375,7 +382,7 @@ func TestAMicroVMForwarderWithoutAWholeGrantServesNothing(t *testing.T) {
 				t.Errorf("%s: the forwarder ended cleanly, as if it had served", why)
 			}
 
-			if !strings.Contains(logOf(), "no grant") {
+			if !strings.Contains(logOf(), c.said) {
 				t.Errorf("%s: the forwarder said:\n%s", why, logOf())
 			}
 		case <-time.After(30 * time.Second):

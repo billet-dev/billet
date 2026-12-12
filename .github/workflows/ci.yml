@@ -1622,13 +1622,14 @@ jobs:
           done
           # A MicroVM's engine started as its agent starts it: narrowed, in its own network
           # namespace, relaying out under its real filter; and none served without the agent's word
-          # or the narrowing it skipped; and the agent's session around it, reached through its bridge.
+          # or the narrowing it skipped; the agent's session around it, reached through its bridge, and its
+          # forwarder, narrowed to nothing, out to the gateway its grant pins.
           cd ../..
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/guest.test" ./internal/ops/guest
           cd internal/ops/guest
-          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guest.test" -test.count=1 -test.v -test.run '^(TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut|TestAMicroVMEngineNotStartedAsItsAgentStartsItServesNothing|TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole|TestAMicroVMSessionWhoseEngineEndsAtOnceFailsItsStart)$' > "$RUNNER_TEMP/guest.out" 2>&1 || { cat "$RUNNER_TEMP/guest.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guest.test" -test.count=1 -test.v -test.run '^(TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut|TestAMicroVMEngineNotStartedAsItsAgentStartsItServesNothing|TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole|TestAMicroVMSessionWhoseEngineEndsAtOnceFailsItsStart|TestAMicroVMForwarderCarriesAConnectionToThePinnedGatewayNarrowedToNothing|TestAMicroVMForwarderWithoutAWholeGrantServesNothing)$' > "$RUNNER_TEMP/guest.out" 2>&1 || { cat "$RUNNER_TEMP/guest.out"; exit 1; }
           cat "$RUNNER_TEMP/guest.out"
-          for t in TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut TestAMicroVMEngineNotStartedAsItsAgentStartsItServesNothing TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole TestAMicroVMSessionWhoseEngineEndsAtOnceFailsItsStart; do
+          for t in TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut TestAMicroVMEngineNotStartedAsItsAgentStartsItServesNothing TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole TestAMicroVMSessionWhoseEngineEndsAtOnceFailsItsStart TestAMicroVMForwarderCarriesAConnectionToThePinnedGatewayNarrowedToNothing TestAMicroVMForwarderWithoutAWholeGrantServesNothing; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guest.out" || { echo "$t did not pass"; exit 1; }
           done
 

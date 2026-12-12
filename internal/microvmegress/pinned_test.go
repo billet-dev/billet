@@ -61,7 +61,12 @@ func TestAPinnedDialerReachesOnlyThePinnedGateway(t *testing.T) {
 
 	defer func() { _ = c.Close() }()
 
-	if state := c.(*tls.Conn).ConnectionState(); state.Version != tls.VersionTLS13 {
+	tc, isTLS := c.(*tls.Conn)
+	if !isTLS {
+		t.Fatalf("a pinned connection is a %T", c)
+	}
+
+	if state := tc.ConnectionState(); state.Version != tls.VersionTLS13 {
 		t.Errorf("TLS version %x, want 1.3", state.Version)
 	}
 
@@ -79,6 +84,34 @@ func TestAPinnedDialerReachesOnlyThePinnedGateway(t *testing.T) {
 
 	if _, err := PinnedDialer(Grant{Credential: marked(t), Gateway: addr, Identity: other})(ctx); !errors.Is(err, ErrGatewayIdentity) {
 		t.Errorf("a gateway holding another key: %v, want ErrGatewayIdentity", err)
+	}
+
+	// A GATEWAY THAT SPEAKS NOTHING PAST TLS 1.2, its key the pinned one, is refused all the same.
+	old, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: gw.TLS.Certificates, MaxVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = old.Close() })
+
+	go func() {
+		for {
+			c, err := old.Accept()
+			if err != nil {
+				return
+			}
+
+			go func() {
+				defer func() { _ = c.Close() }()
+
+				_ = c.(*tls.Conn).HandshakeContext(t.Context()) //nolint:errcheck // the client refuses it
+			}()
+		}
+	}()
+
+	if _, err := PinnedDialer(Grant{Credential: marked(t), Gateway: netip.MustParseAddrPort(old.Addr().String()),
+		Identity: pinned})(ctx); err == nil {
+		t.Error("a gateway speaking TLS 1.2 was taken")
 	}
 
 	// A PLAIN LISTENER, no TLS at all, is no gateway either.

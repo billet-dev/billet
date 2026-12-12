@@ -45,7 +45,7 @@ func (c Class) String() string {
 	}
 }
 
-// Stream is what an open names: one of the engine's ports.
+// Stream is what an open names: one of the engine's ports, or the agent's own egress stream.
 type Stream string
 
 const (
@@ -53,13 +53,17 @@ const (
 	StreamCDP     Stream = "cdp"
 	StreamView    Stream = "view"
 	StreamInput   Stream = "input"
+	// StreamEgress is the agent's own, never the engine's: the node writes the session's egress
+	// grant on it once (microvmegress.Grant), and the agent answers one line, "ok" once the
+	// forwarder is started, "refused" otherwise.
+	StreamEgress Stream = "egress"
 )
 
 // Carries says class carries stream: each connection a closed set of its own.
 func (c Class) Carries(s Stream) bool {
 	switch c {
 	case Interactive:
-		return s == StreamControl || s == StreamCDP
+		return s == StreamControl || s == StreamCDP || s == StreamEgress
 	case Bulk:
 		return s == StreamView || s == StreamInput
 	default:
