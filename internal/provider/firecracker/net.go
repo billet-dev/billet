@@ -256,8 +256,8 @@ func (p *Provider) EgressReady() error {
 // built without an egress host holds no exclusion, so it may change nothing namespace-wide.
 //
 // READ WITHOUT A LOCK THAT ORDERS IT AGAINST Host.Close, which is safe because the node
-// closes its egress host only after its runtime, and every caller here, has returned
-// (internal/app's stopEgress, deferred after the runtime's Run).
+// closes its egress host only after its runtime and its watch of the host's networks (#1467),
+// every caller here, have returned (internal/app's stopEgress, deferred before both).
 func (p *Provider) ownedElsewhere() error {
 	if p.egress == nil {
 		return fmt.Errorf("%w: this provider was built without one", egress.ErrNotReady)
