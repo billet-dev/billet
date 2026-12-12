@@ -60,7 +60,7 @@ describe("a job's series, drawn", () => {
     await render(<SeriesView series={energy} vcpu={2} memoryBytes={4 << 30} />);
     expect(screen.getByText("Energy")).toBeTruthy();
     expect(screen.getByText("3.0 kJ in all")).toBeTruthy();
-    expect(screen.getByText(/power: peak 1440\.0 W, average 750\.0 W/)).toBeTruthy();
+    expect(screen.getByText(/power: highest 2s mean 1440\.0 W, average 750\.0 W/)).toBeTruthy();
 
     await render(<SeriesView series={aSeries()} vcpu={2} memoryBytes={4 << 30} />);
     expect(screen.getAllByText("Not measured by its host.").length).toBeGreaterThan(0);

@@ -108,9 +108,14 @@ export function SeriesView({
   const unseen = unseenAcross([cpu]);
   // THINNED, a step is a stretch of several samples, so its rate is that stretch's mean, never a
   // sample's.
-  const spacing = span / (points.length - 1);
-  const thinned = points.length < series.samples || spacing > 1.5 * series.interval_ms;
-  const stretch = thinned ? spanWords(spacing, durationWords) : "";
+  // THINNED where fewer points are drawn than were kept, or where most of the kept intervals are wider
+  // than the host's sampling: the control plane keeps a series a point every 5 seconds (#519), while
+  // a gap the host did not see widens one interval alone.
+  const spacings = points.slice(1).map((p, i) => p.offset_ms - points[i]!.offset_ms);
+  const wide = spacings.filter((d) => d > 1.5 * series.interval_ms).length;
+  const thinned = points.length < series.samples || wide * 2 > spacings.length;
+  const typical = [...spacings].sort((x, y) => x - y)[Math.floor(spacings.length / 2)] ?? 0;
+  const stretch = thinned ? spanWords(points.length < series.samples ? span / (points.length - 1) : typical, durationWords) : "";
 
   return (
     <View style={styles.charts}>
