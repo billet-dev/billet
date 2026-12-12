@@ -91,6 +91,27 @@ func TestAnImageListingThatIsNotWholeIsAnError(t *testing.T) {
 	}
 }
 
+// A PAGER THAT HANDS A NEW TOKEN EVERY PAGE AND NOTHING NEW ON IT IS NO LISTING.
+func TestAnImagePagerThatDoesNotAdvanceIsAnError(t *testing.T) {
+	t.Parallel()
+
+	page := 0
+
+	c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		page++
+		_, _ = io.WriteString(w, `{"items":[`+imageItem("billet-a", "CREATED")+ //nolint:errcheck // the client's reading is the assertion
+			`],"nextToken":"p`+fmt.Sprint(page)+`"}`)
+	})
+
+	if got, err := c.ListImages(t.Context(), "billet-"); !errors.Is(err, ErrBadAnswer) {
+		t.Errorf("a pager that does not advance listed %+v, %v; want ErrBadAnswer", got, err)
+	}
+
+	if page != 2 {
+		t.Errorf("%d pages were asked, want the second refused", page)
+	}
+}
+
 // AN IMAGE IS READ WITH ITS TAGS, held to the ARN it was asked by.
 func TestAnImageIsReadWithItsTags(t *testing.T) {
 	t.Parallel()

@@ -144,6 +144,8 @@ func TestGoldenImagesAreListedByTheirOwnerTags(t *testing.T) {
 	unread := br.images.plant(provider.InstanceName("0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"), ownerTags("deployment-1"),
 		awsmicrovm.VersionSuccessful)
 	br.images.plant("someone-elses-image", nil, awsmicrovm.VersionSuccessful)
+	br.images.plant("billet-scratch", ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	br.images.plant("billet-", ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
 
 	br.images.getImageErr[unread] = errors.New("throttled")
 	_ = another
@@ -160,7 +162,9 @@ func TestGoldenImagesAreListedByTheirOwnerTags(t *testing.T) {
 
 	own := strings.TrimPrefix(testBuilder, "billet-")
 
-	if len(got) != 3 || got[own].Deployment != "deployment-1" || !got[own].Read ||
+	// BILLET-SCRATCH IS ITS OWN BUILDER'S, its tag proving it this deployment's; BILLET- NAMES NONE.
+	if len(got) != 4 || got[own].Deployment != "deployment-1" || !got[own].Read ||
+		got["scratch"].Deployment != "deployment-1" ||
 		got[otherBuilder].Deployment != "deployment-2" || got["0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"].Deployment != "" ||
 		got["0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"].Read {
 		t.Errorf("the store's goldens: %+v", got)
@@ -179,22 +183,22 @@ func TestGoldenImagesAreListedByTheirOwnerTags(t *testing.T) {
 func TestAReclaimDeletesOnlyAnImageProvedItsOwnAndUnused(t *testing.T) {
 	t.Parallel()
 
-	reclaim := func(br *buildRig, builder string) (error, []string) {
+	reclaim := func(br *buildRig, builder string) ([]string, error) {
 		br.order = nil
 		err := br.p.ReclaimGolden(t.Context(), builder)
 
-		return err, br.order
+		return br.order, err
 	}
 
 	// OURS, BUILT AND RUN BY NOTHING: deleted.
 	br := newBuildRig(t)
 	br.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
 
-	if err, order := reclaim(br, otherBuilder); err != nil || strings.Join(order, " ") != "delete-image" {
+	if order, err := reclaim(br, otherBuilder); err != nil || strings.Join(order, " ") != "delete-image" {
 		t.Errorf("an unused image of ours: %v %v, want it deleted", err, order)
 	}
 
-	if err, order := reclaim(br, otherBuilder); err != nil || len(order) != 0 {
+	if order, err := reclaim(br, otherBuilder); err != nil || len(order) != 0 {
 		t.Errorf("an image already gone: %v %v, want nothing to reclaim", err, order)
 	}
 
@@ -203,7 +207,7 @@ func TestAReclaimDeletesOnlyAnImageProvedItsOwnAndUnused(t *testing.T) {
 		other := newBuildRig(t)
 		other.images.plant(provider.InstanceName(otherBuilder), tags, awsmicrovm.VersionSuccessful)
 
-		if err, order := reclaim(other, otherBuilder); err == nil || errors.Is(err, provider.ErrGoldenInUse) ||
+		if order, err := reclaim(other, otherBuilder); err == nil || errors.Is(err, provider.ErrGoldenInUse) ||
 			len(order) != 0 {
 			t.Errorf("an image %s: %v %v, want refused", name, err, order)
 		}
@@ -215,7 +219,7 @@ func TestAReclaimDeletesOnlyAnImageProvedItsOwnAndUnused(t *testing.T) {
 	unnamed.p.cfg.Build.Deployment = ""
 	unnamed.images.plant(provider.InstanceName(otherBuilder), nil, awsmicrovm.VersionSuccessful)
 
-	if err, order := reclaim(unnamed, otherBuilder); err == nil || len(order) != 0 {
+	if order, err := reclaim(unnamed, otherBuilder); err == nil || len(order) != 0 {
 		t.Errorf("a reclaim with no deployment: %v %v, want refused", err, order)
 	}
 
@@ -223,18 +227,24 @@ func TestAReclaimDeletesOnlyAnImageProvedItsOwnAndUnused(t *testing.T) {
 	building := newBuildRig(t)
 	building.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionInProgress)
 
-	if err, order := reclaim(building, otherBuilder); !errors.Is(err, provider.ErrGoldenInUse) || len(order) != 0 {
+	if order, err := reclaim(building, otherBuilder); !errors.Is(err, provider.ErrGoldenInUse) || len(order) != 0 {
 		t.Errorf("an image still building: %v %v, want in use", err, order)
 	}
 
-	// THIS NODE'S OWN BUILD, recorded and not settled: in use.
+	// THIS NODE'S OWN BUILD, recorded and not settled, its image built: in use by its record alone.
 	held := newBuildRig(t)
 
 	if _, err := held.launchBuild(t); err != nil {
 		t.Fatal(err)
 	}
 
-	if err, order := reclaim(held, strings.TrimPrefix(testBuilder, "billet-")); !errors.Is(err, provider.ErrGoldenInUse) ||
+	for range 2 {
+		if _, err := held.p.GoldenHold(t.Context(), testBuilder); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if order, err := reclaim(held, strings.TrimPrefix(testBuilder, "billet-")); !errors.Is(err, provider.ErrGoldenInUse) ||
 		len(order) != 0 {
 		t.Errorf("a build this node holds: %v %v, want in use", err, order)
 	}
@@ -250,7 +260,7 @@ func TestAReclaimDeletesOnlyAnImageProvedItsOwnAndUnused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err, order := reclaim(running, otherBuilder); !errors.Is(err, provider.ErrGoldenInUse) || len(order) != 0 {
+	if order, err := reclaim(running, otherBuilder); !errors.Is(err, provider.ErrGoldenInUse) || len(order) != 0 {
 		t.Errorf("an image a MicroVM runs from: %v %v, want in use", err, order)
 	}
 }

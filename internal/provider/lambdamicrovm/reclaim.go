@@ -122,8 +122,8 @@ func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 			return fmt.Errorf("lambdamicrovm: list the MicroVMs of %s's image: %w", name, err)
 		}
 
-		for _, vm := range vms {
-			if vm.State != awsmicrovm.StateTerminated {
+		for i := range vms {
+			if vms[i].State != awsmicrovm.StateTerminated {
 				return fmt.Errorf("%w: a MicroVM still runs from %s's image", provider.ErrGoldenInUse, name)
 			}
 		}
