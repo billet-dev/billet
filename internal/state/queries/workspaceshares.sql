@@ -31,7 +31,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces
  WHERE id IN (SELECT workspace_id FROM workspace_shares
                WHERE grantee_kind = 'person' AND grantee_id = @grantee_id AND grantee_id > 0)

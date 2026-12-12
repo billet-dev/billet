@@ -145,9 +145,9 @@ func TestTheEvictCommandEvictsOnlyWhenNotADryRun(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked []ceph.EvictGoal
-			openPoolEvictor = func(cfg *config.CephConfig) (poolEvictor, error) {
-				if cfg.CachePool != "billet-cache" {
-					t.Errorf("the store was opened for %q, not the configured pool", cfg.CachePool)
+			openPoolEvictor = func(cfg *config.Config) (poolEvictor, error) {
+				if cfg.Node.Ceph.CachePool != "billet-cache" {
+					t.Errorf("the store was opened for %q, not the configured pool", cfg.Node.Ceph.CachePool)
 				}
 
 				return poolFake{reading: ceph.PoolReading{Fill: 0.6, Stored: 3 << 40, StoredRead: true},

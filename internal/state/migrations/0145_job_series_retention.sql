@@ -1,4 +1,4 @@
--- migration 144: job_series_retention
+-- migration 145: job_series_retention
 --
 -- A JOB'S SERIES IS KEPT LONGER THAN ITS OTHER DETAIL, AND ITS RETIREMENT IS
 -- RECORDED APART (#519). The jobs pages read a fortnight of runs, so a job's

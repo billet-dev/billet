@@ -653,6 +653,10 @@ func (c *Client) DiscardSuspended(ctx context.Context, generation, deployment, w
 			"of the trash", generation, handle)
 	}
 
+	if err := c.recordDiscard(ctx, handle, deployment); err != nil {
+		return err
+	}
+
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("trash", "mv", handle)...); err != nil {
 		if !isNoSuchFile(err) {
 			return fmt.Errorf("ceph: move %s to the trash: %w", handle, err)

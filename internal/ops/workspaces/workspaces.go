@@ -176,7 +176,9 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 		fmt.Fprintf(out, "  recovery:    %s\n", ws.Recovery)
 	}
 
-	if waiting, since := ws.WaitingStart(); waiting != "" {
+	if waiting, since := ws.WaitingStart(); waiting != "" && ws.State == workspace.StateCreating {
+		fmt.Fprintf(out, "  waiting:     since %s: %s\n", since, waiting)
+	} else if waiting != "" {
 		fmt.Fprintf(out, "  waiting:     its host has not taken its resume since %s, and is asked again: %s\n", since,
 			waiting)
 	}
@@ -206,6 +208,10 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 
 	if ws.Request == workspace.RequestSuspend && ws.RequestEndHolders {
 		fmt.Fprintf(out, "  suspend:     ends the processes holding its owner's home first\n")
+	}
+
+	if ws.SuspendRefusal != "" {
+		fmt.Fprintf(out, "  suspend:     its last was answered without being carried out: %s\n", ws.SuspendRefusal.Describe())
 	}
 
 	printHolders(out, "holding its owner's home when its last suspension was refused", ws.SuspendHolders)

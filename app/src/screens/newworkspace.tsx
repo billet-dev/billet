@@ -112,8 +112,9 @@ export function NewWorkspaceView({
   const [hosts, setHosts] = useState<Hosts>({ state: "idle" });
   const [host, setHost] = useState("");
   // asked is the size the person asked the hosts of, empty for the one a create would take: what
-  // finding the hosts again asks, unless it was refused (a size no longer declared, say), when the
-  // hosts are asked again of the size a create would take, and the sizes there are now with them.
+  // finding the hosts again asks, unless the answer was that no golden of it is published (409, a
+  // size no longer declared, say), when the hosts are asked again of the size a create would take,
+  // and the sizes there are now with them; an answer that could not be had asks the same again.
   const [asked, setAsked] = useState("");
 
   // WHAT THE CHOICES WERE ASKED FOR: a change to any of it is another question, which forgets the
@@ -204,7 +205,7 @@ export function NewWorkspaceView({
       <Button
         title={current && hosts.state === "loading" ? "Finding hosts…" : current ? "Find hosts again" : "Find hosts"}
         disabled={!repositoryShaped(repository) || (current && hosts.state === "loading")}
-        onPress={() => findHosts(hosts.state === "refused" ? "" : asked)}
+        onPress={() => findHosts(hosts.state === "refused" && hosts.refusal.status === 409 ? "" : asked)}
       />
       {current && hosts.state === "refused" ? <Refused refusal={hosts.refusal} /> : null}
       {sizes.length > 0 ? (

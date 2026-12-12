@@ -4798,11 +4798,11 @@
             ]
           },
           "start_waiting": {
-            "description": "StartWaiting is what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is resuming now.",
+            "description": "StartWaiting is why its create's start, sent and its answer lost, is held while its VMM runs (#1428), or what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is creating or resuming now.",
             "type": "string"
           },
           "start_waiting_since": {
-            "description": "StartWaitingSince is when its host began not attempting the resume StartWaiting names.",
+            "description": "StartWaitingSince is when the wait StartWaiting names began: the hold of a create's start, or its host's first not attempting a resume.",
             "type": "string"
           },
           "state": {
@@ -4837,6 +4837,10 @@
               }
             ],
             "description": "SuspendHolders are the processes holding its owner's home its last suspension was refused for, and SuspendEnded those its last suspension ended at its owner's asking, whether it was then carried out or undone (#514 (d)): THE GUEST'S WORDS, as it named them, null for none."
+          },
+          "suspend_refusal": {
+            "description": "SuspendRefusal says why its last suspend was answered without being carried out (#1430), in its owner's words; empty for none since a suspend was last asked.",
+            "type": "string"
           },
           "token_refusal": {
             "description": "TokenRefusal says why its running VMM has no repository token, so a push from it fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none was refused.",
@@ -4892,6 +4896,7 @@
           "suspend_end_holders",
           "suspend_ended",
           "suspend_holders",
+          "suspend_refusal",
           "token_refusal",
           "updated_at"
         ],

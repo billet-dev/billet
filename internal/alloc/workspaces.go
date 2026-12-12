@@ -1424,8 +1424,10 @@ func setComputeTx(ctx context.Context, q state.WriteOps, c workspace.Compute) (i
 // is written at a time (the ledger's unique index).
 func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (workspace.Generation, error) {
 	var (
-		gen        workspace.Generation
-		unsealable error
+		gen workspace.Generation
+		// answered is why the suspend was answered without being carried out, refused after the
+		// transaction that answers it commits.
+		answered error
 	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -1450,22 +1452,42 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 			return fmt.Errorf("%w: workspace %s's compute is %s, not running", ErrWorkspaceRefused, ws.ID, c.Phase)
 		}
 
-		// AND AGAIN WHERE THE GENERATION WOULD BE MADE, in its transaction: a host that
-		// registered since the request saying it no longer suspends is asked nothing; nor is one
-		// that could not resume it, below WorkspaceWireVersion (#1320).
-		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", suspendWire(ws.RequestEndHolders)); err != nil {
-			return err
-		}
-
 		// A SUSPEND NOTHING CAN SEAL IS ANSWERED, NOT HELD (#514): one an earlier billet
 		// recorded on a ledger with no sealing key would otherwise stand for ever, and its
 		// running workspace go without its renewals. Answered in this transaction, the
-		// workspace running on, and refused after it commits.
+		// workspace running on, and refused after it commits; judged first, since it is the
+		// deployment's word whatever its host can say.
 		if err := suspensionSealable(ctx, tx); errors.Is(err, ErrWorkspaceRefused) {
-			unsealable = err
+			answered = err
 
-			return a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: id, Epoch: epoch, To: workspace.StateRunning,
-				Answers: workspace.RequestSuspend})
+			return a.answerSuspendTx(ctx, q, ws, epoch, workspace.SuspendUnsealable)
+		} else if err != nil {
+			return err
+		}
+
+		// AND AGAIN WHERE THE GENERATION WOULD BE MADE, in its transaction: a host that
+		// registered since the request saying it no longer suspends is asked nothing; nor is one
+		// that could not resume it, below WorkspaceWireVersion (#1320). ONE THAT SAYS SO ANSWERS THE
+		// SUSPEND, NOT HOLDS IT (#1430): it would otherwise stand for ever, holding every later
+		// request behind it. A host that could not be asked, out of contact, holds it, since it may
+		// say otherwise.
+		floor := suspendWire(ws.RequestEndHolders)
+		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", floor); errors.Is(err, ErrHostCannot) {
+			why, rerr := suspendRefusalOf(ctx, tx, c.Node, floor)
+			if rerr != nil {
+				return rerr
+			}
+
+			// A HOST THAT RUNS NO WORKSPACES NOW CANNOT SAY: one not ready yet registers again once
+			// it is, so its suspend is held, never answered as one it refused, and said so.
+			if why == "" {
+				return fmt.Errorf("%w: host %s runs no workspaces now, so it cannot say whether it suspends one; "+
+					"the suspend waits for it", ErrWorkspaceRefused, c.Node)
+			}
+
+			answered = err
+
+			return a.answerSuspendTx(ctx, q, ws, epoch, why)
 		} else if err != nil {
 			return err
 		}
@@ -1491,11 +1513,72 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 			To: workspace.StateSuspending})
 	})
 
-	if err == nil && unsealable != nil {
-		return workspace.Generation{}, unsealable
+	if err == nil && answered != nil {
+		return workspace.Generation{}, answered
 	}
 
 	return gen, err
+}
+
+// suspendRefusalOf is why node's refusal of a suspend at floor answers it rather than holds it (#1430),
+// read in the caller's transaction: only the host's own word, a host in contact, cordoned or not, that
+// runs workspaces and said it does not suspend one, or speaks below the wire the suspend needs. One
+// that runs none now (a node not yet ready, which registers again once it is) cannot say: "", held.
+func suspendRefusalOf(ctx context.Context, tx querier, node string, floor int64) (workspace.SuspendRefusal, error) {
+	caps, err := readWorkspaceCaps(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+
+	c, ok := caps[node]
+	if !ok {
+		cordoned, err := readCordonedSuspendCaps(ctx, tx)
+		if err != nil {
+			return "", err
+		}
+
+		c, ok = cordoned[node]
+	}
+
+	switch {
+	case !ok || !c.runs:
+		return "", nil
+	case !c.suspends || c.wire < suspendWire(false):
+		return workspace.SuspendHostCannot, nil
+	case c.wire < floor:
+		return workspace.SuspendHostCannotEndHolders, nil
+	default:
+		return "", nil
+	}
+}
+
+// answerSuspendTx answers ws's suspend without carrying it out, the workspace running on, and records
+// why, in the caller's transaction, fenced on epoch.
+func (a *Allocator) answerSuspendTx(ctx context.Context, q state.WriteOps, ws workspace.Workspace, epoch int64,
+	why workspace.SuspendRefusal,
+) error {
+	if !why.Valid() {
+		return fmt.Errorf("%w: %q is not why a suspend is answered", ErrWorkspaceRefused, why)
+	}
+
+	if err := a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: ws.ID, Epoch: epoch, To: workspace.StateRunning,
+		Answers: workspace.RequestSuspend}); err != nil {
+		return err
+	}
+
+	if _, err := q.SetWorkspaceSuspendRefusal(ctx, ledgerdb.SetWorkspaceSuspendRefusalParams{
+		ID: ws.ID, SuspendRefusal: string(why),
+	}); err != nil {
+		return fmt.Errorf("alloc: record why the suspend of %s was answered: %w", ws.ID, err)
+	}
+
+	// AN EARLIER SUSPENSION'S HOLDERS ARE NOT THIS ONE'S: forgotten, so only why this one was answered
+	// is said.
+	if _, err := q.SetWorkspaceSuspendHolders(ctx, ledgerdb.SetWorkspaceSuspendHoldersParams{ID: ws.ID}); err != nil {
+		return fmt.Errorf("alloc: forget workspace %s's last suspension's holders: %w", ws.ID, err)
+	}
+
+	return nil
 }
 
 // CompleteGeneration records what a suspend captured, durably, from writing only.
@@ -3129,6 +3212,7 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		SuspendHolders:    holdersFrom(r.SuspendHolders),
 		SuspendEnded:      holdersFrom(r.SuspendEndedHolders),
 		RemovalRefusal:    workspace.RemovalRefusal(r.RemovalRefusal),
+		SuspendRefusal:    workspace.SuspendRefusal(r.SuspendRefusal),
 		Ref:               r.Ref, Clone: workspace.CloneState(r.CloneState),
 		CloneRefusal: workspace.CloneRefusal(r.CloneRefusal),
 		Conversation: r.Conversation, ConversationResumed: r.ConversationResumed == 1,
@@ -3299,10 +3383,10 @@ func boolInt(b bool) int64 {
 }
 
 // NoteStartWaiting records why workspace id's resume on its current compute, computeID, keeps
-// being answered not attempted by its host, and since when (#1687's follow-up), bounded: an
-// observation of a workspace still resuming on that compute, which moves no epoch
-// and decides nothing. A workspace that has moved on records nothing; a host that gave no reason
-// is said so.
+// being answered not attempted by its host, or why its create's start, sent and its answer lost, is
+// held while its VMM runs (#1428), and since when (#1687's follow-up), bounded: an observation of a
+// workspace still resuming or creating on that compute, which moves no epoch and decides nothing.
+// A workspace that has moved on records nothing; a host that gave no reason is said so.
 func (a *Allocator) NoteStartWaiting(ctx context.Context, id, computeID, why string, since time.Time) error {
 	if why == "" {
 		why = "its host gave no reason"
@@ -3314,6 +3398,18 @@ func (a *Allocator) NoteStartWaiting(ctx context.Context, id, computeID, why str
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: record workspace %s's waiting start: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
+// ForgetStartWaiting clears what workspace id's start was recorded waiting for (#1428), its hold
+// over though the start has not run yet: an observation, which moves no epoch and decides nothing.
+func (a *Allocator) ForgetStartWaiting(ctx context.Context, id string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := state.WriteQueries(tx).ClearWorkspaceStartWaiting(ctx, id); err != nil {
+			return fmt.Errorf("alloc: clear workspace %s's waiting start: %w", id, err)
 		}
 
 		return nil

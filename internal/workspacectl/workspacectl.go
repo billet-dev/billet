@@ -1022,7 +1022,7 @@ func (c *Requests) Create(ctx context.Context, req CreateRequest) (workspace.Wor
 	// is told to nobody, whatever id a request names.
 	var golden workspace.Golden
 	if req.GoldenID == "" {
-		golden, err = c.newestGoldenIn(ctx, req.Repository, proved.Repository, "", sizeWant{Name: req.Size})
+		golden, err = c.newestGoldenIn(ctx, req.Repository, proved.Repository, sizeWant{Name: req.Size})
 	} else {
 		golden, err = c.ownGolden(ctx, req.GoldenID, req.Repository, proved.Repository)
 	}
@@ -1155,22 +1155,33 @@ func (c *Requests) BaseImage() string {
 // the workspace clones its repository and runs its setup; else none, refused naming how
 // either is made.
 func (c *Requests) newestGolden(ctx context.Context, repository string, repositoryID int64) (workspace.Golden, error) {
-	return c.newestGoldenIn(ctx, repository, repositoryID, "", sizeWant{})
+	return c.newestGoldenIn(ctx, repository, repositoryID, sizeWant{})
 }
 
-// newestGoldenIn is newestGolden among the goldens of store alone, any store's where it is empty:
-// a recovery's, whose checkout is in one store (#1688).
-func (c *Requests) newestGoldenIn(ctx context.Context, repository string, repositoryID int64, store string,
-	want sizeWant,
+// newestGoldenIn is newestGolden of the size want asks for (#519), read now.
+func (c *Requests) newestGoldenIn(ctx context.Context, repository string, repositoryID int64, want sizeWant,
 ) (workspace.Golden, error) {
 	published, err := c.alloc.PublishedGoldens(ctx)
 	if err != nil {
 		return workspace.Golden{}, err
 	}
 
+	return c.newestGoldenAmong(published, repository, repositoryID, "", want)
+}
+
+// newestGoldenAmong is newestGoldenIn over published, one read of the ledger a caller may have
+// decided other things from too, among the goldens of store alone, any store's where it is empty: a
+// recovery's, whose checkout is in one store (#1688).
+func (c *Requests) newestGoldenAmong(published []workspace.Golden, repository string, repositoryID int64,
+	store string, want sizeWant,
+) (workspace.Golden, error) {
+	var err error
+
+	// base is the base golden a create or a recovery may take: of a kept shape, the newest of that
+	// shape (#519), else the newest; anyBase the newest whatever its shape, which a refusal names.
 	var (
-		own  ownGoldens
-		base newestOf
+		own           ownGoldens
+		base, anyBase newestOf
 	)
 
 	for i := range published {
@@ -1187,7 +1198,10 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 		// so recorded is never chosen over a base golden that may be used.
 		case g.Kind == workspace.GoldenBase && c.cfg.BaseImage != "" && g.Image == c.cfg.BaseImage &&
 			g.Scope == workspace.BaseScope(g.Image) && g.RepositoryID == 0:
-			err = base.offer(g)
+			err = anyBase.offer(g)
+			if err == nil && (!want.Kept || want.VCPU <= 0 || (g.VCPU == want.VCPU && g.Memory == want.Memory)) {
+				err = base.offer(g)
+			}
 		}
 
 		if err != nil {
@@ -1205,18 +1219,25 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 	switch {
 	case chosen != nil:
 		return *chosen, nil
+	case want.Kept && want.VCPU > 0 && base.golden != nil:
+		// A KEPT SHAPE A BASE GOLDEN IS, where the repository has none of it here (#519).
+		return *base.golden, nil
+	case own.Newest() != nil && want.Kept:
+		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
+			"is published here", alloc.ErrWorkspaceRefused, ErrNoGolden, errShapeKept, repository, want.VCPU,
+			want.Memory)
 	case own.Newest() != nil:
 		return workspace.Golden{}, fmt.Errorf("%w: %w: no golden of %s of the size its workspace has is published",
 			alloc.ErrWorkspaceRefused, ErrNoGolden, repository)
 	case want.Name != "":
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: %s has no golden of its own, so none of size %q",
 			alloc.ErrWorkspaceRefused, ErrNoGolden, alloc.ErrNoGoldenOfSize, repository, want.Name)
-	case want.Kept && base.golden != nil && (base.golden.VCPU != want.VCPU || base.golden.Memory != want.Memory):
+	case want.Kept && want.VCPU > 0 && anyBase.golden != nil:
 		// A SHAPE KEPT IS NEVER CHANGED BY THE BASE (#519): a workspace of a size its repository
 		// declared is recovered at that size or not at all.
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
 			"is published here, and the base golden is %d vCPU and %s", alloc.ErrWorkspaceRefused, ErrNoGolden,
-			errShapeKept, repository, want.VCPU, want.Memory, base.golden.VCPU, base.golden.Memory)
+			errShapeKept, repository, want.VCPU, want.Memory, anyBase.golden.VCPU, anyBase.golden.Memory)
 	case base.golden != nil:
 		return *base.golden, nil
 	case c.cfg.BaseImage == "":
@@ -1262,12 +1283,9 @@ func (c *Requests) NewerGolden(ctx context.Context, ws workspace.Workspace) (*wo
 		}
 	}
 
-	// OF THE WORKSPACE'S OWN SIZE where its golden had one (#519): another size is no newer version
-	// of what it runs. A workspace from the base golden is compared with the size a create would take.
-	want := sizeWant{}
-	if from.Kind == workspace.GoldenRepository {
-		want = lineageOf(from)
-	}
+	// OF THE WORKSPACE'S OWN SIZE where its golden recorded sizes or its repository declares them
+	// (#519), a base golden's shape among them: another size is no newer version of what it runs.
+	want := lineageOf(from)
 
 	newer, err := own.choose(ws.Repository, want)
 	if err != nil || newer == nil || newer.ID == ws.GoldenID {

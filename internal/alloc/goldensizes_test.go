@@ -267,3 +267,136 @@ func TestABatchIsPlacedLargestFirst(t *testing.T) {
 		t.Errorf("placed in the order %v; want %v", got, want)
 	}
 }
+
+// A BATCH PLACED LARGEST FIRST FITS WHERE ASKING ORDER WOULD NOT (#519): two builders, one per host, the
+// small size asked first, are both placed on an idle fleet of a small host and a large one.
+func TestABatchFitsAFleetThatAskingOrderWouldNot(t *testing.T) {
+	ctx := t.Context()
+
+	// A CEILING THAT HOLDS BOTH, so only the hosts decide, AND SPREAD, which puts a build on the host
+	// with the most room: the small size, asked first and placed first, would take the large host.
+	a := newBareAllocator(t, Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB},
+		[]config.Tier{tier("small", 2, 4*config.GiB)}, WithPlacement(config.PlacementSpread))
+
+	for _, host := range []struct {
+		name   string
+		vcpu   int
+		memory config.ByteSize
+	}{{wsHost, 8, 16 * config.GiB}, {"ws-small", 4, 8 * config.GiB}} {
+		reg := testRegistration(host.name, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = host.vcpu, host.memory
+		reg.WireMax, reg.WireVersion = RefusedGoldenWireVersion, RefusedGoldenWireVersion
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+		if _, err := a.RegisterNode(ctx, reg); err != nil {
+			t.Fatalf("RegisterNode %s: %v", host.name, err)
+		}
+	}
+
+	raw, err := goldenspec.Sizes{{Name: "small", VCPU: 2, Memory: 4 * config.GiB},
+		{Name: "huge", VCPU: 8, Memory: 16 * config.GiB}}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sized := func(vcpu int, memory config.ByteSize) GoldenBuildRequest {
+		req := rebuildRequest(t, appCommit)
+		req.VCPU, req.Memory, req.Sizes = vcpu, memory, string(raw)
+
+		return req
+	}
+
+	built, err := a.RequestGoldenBuilds(ctx, []GoldenBuildRequest{sized(2, 4*config.GiB), sized(8, 16*config.GiB)})
+	if err != nil || len(built) != 2 {
+		t.Fatalf("RequestGoldenBuilds: %+v, %v; want both placed", built, err)
+	}
+	if built[0].VCPU != 2 || built[0].Node != "ws-small" || built[1].VCPU != 8 || built[1].Node != wsHost {
+		t.Errorf("placed %d vCPU on %s and %d vCPU on %s; want them in the order asked, the small on ws-small",
+			built[0].VCPU, built[0].Node, built[1].VCPU, built[1].Node)
+	}
+}
+
+// A BATCH LARGEST FIRST CANNOT PLACE IS PLACED IN THE ORDER ASKED (#519): shapes of two dimensions may fit
+// only so, and the batch is refused only when neither order fits.
+func TestABatchTriesTheOrderAskedToo(t *testing.T) {
+	ctx := t.Context()
+
+	a := newBareAllocator(t, Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB},
+		[]config.Tier{tier("small", 2, 4*config.GiB)})
+
+	for _, host := range []struct {
+		name   string
+		vcpu   int
+		memory config.ByteSize
+	}{{"ws-a", 8, 16 * config.GiB}, {"ws-b", 8, 4 * config.GiB}} {
+		reg := testRegistration(host.name, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = host.vcpu, host.memory
+		reg.WireMax, reg.WireVersion = RefusedGoldenWireVersion, RefusedGoldenWireVersion
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+		if _, err := a.RegisterNode(ctx, reg); err != nil {
+			t.Fatalf("RegisterNode %s: %v", host.name, err)
+		}
+	}
+
+	raw, err := goldenspec.Sizes{{Name: "deep", VCPU: 4, Memory: 16 * config.GiB},
+		{Name: "wide", VCPU: 8, Memory: 4 * config.GiB}}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sized := func(vcpu int, memory config.ByteSize) GoldenBuildRequest {
+		req := rebuildRequest(t, appCommit)
+		req.VCPU, req.Memory, req.Sizes = vcpu, memory, string(raw)
+
+		return req
+	}
+
+	built, err := a.RequestGoldenBuilds(ctx, []GoldenBuildRequest{sized(4, 16*config.GiB), sized(8, 4*config.GiB)})
+	if err != nil || len(built) != 2 {
+		t.Fatalf("RequestGoldenBuilds: %+v, %v; want both placed", built, err)
+	}
+	if built[0].Node != "ws-a" || built[1].Node != "ws-b" {
+		t.Errorf("placed deep on %s and wide on %s; want ws-a and ws-b", built[0].Node, built[1].Node)
+	}
+}
+
+// A BATCH IS TRIED LARGEST FIRST BEFORE THE ORDER ASKED (#519): where both fit, spread places the large
+// size on the host with the most room and the small one beside it, which asking order would not.
+func TestABatchIsTriedLargestFirstBeforeTheOrderAsked(t *testing.T) {
+	ctx := t.Context()
+
+	a := newBareAllocator(t, Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB},
+		[]config.Tier{tier("small", 2, 4*config.GiB)}, WithPlacement(config.PlacementSpread))
+
+	for _, host := range []struct {
+		name   string
+		vcpu   int
+		memory config.ByteSize
+	}{{"ws-a", 8, 16 * config.GiB}, {"ws-b", 6, 12 * config.GiB}} {
+		reg := testRegistration(host.name, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = host.vcpu, host.memory
+		reg.WireMax, reg.WireVersion = RefusedGoldenWireVersion, RefusedGoldenWireVersion
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+		if _, err := a.RegisterNode(ctx, reg); err != nil {
+			t.Fatalf("RegisterNode %s: %v", host.name, err)
+		}
+	}
+
+	raw, err := goldenspec.Sizes{{Name: "small", VCPU: 2, Memory: 4 * config.GiB},
+		{Name: "large", VCPU: 4, Memory: 8 * config.GiB}}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sized := func(vcpu int, memory config.ByteSize) GoldenBuildRequest {
+		req := rebuildRequest(t, appCommit)
+		req.VCPU, req.Memory, req.Sizes = vcpu, memory, string(raw)
+
+		return req
+	}
+
+	built, err := a.RequestGoldenBuilds(ctx, []GoldenBuildRequest{sized(2, 4*config.GiB), sized(4, 8*config.GiB)})
+	if err != nil || len(built) != 2 {
+		t.Fatalf("RequestGoldenBuilds: %+v, %v", built, err)
+	}
+	if built[0].Node != "ws-b" || built[1].Node != "ws-a" {
+		t.Errorf("placed small on %s and large on %s; want ws-b and ws-a, the large placed first", built[0].Node,
+			built[1].Node)
+	}
+}

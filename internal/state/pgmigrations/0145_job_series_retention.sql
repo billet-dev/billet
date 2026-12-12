@@ -1,6 +1,6 @@
--- migration 144: job_series_retention, for PostgreSQL
+-- migration 145: job_series_retention, for PostgreSQL
 --
--- The twin of migrations/0144_job_series_retention.sql.
+-- The twin of migrations/0145_job_series_retention.sql.
 --
 -- It carries that file's statements with SQLite's spellings translated and
 -- nothing else changed, so the two read side by side. The reasoning lives

@@ -166,8 +166,10 @@ func TestAnUnsealableSuspendRecordedEarlierIsAnsweredWhenBegun(t *testing.T) {
 	}
 
 	got := wsOf(t, a, ws.ID)
-	if got.State != workspace.StateRunning || got.Request != workspace.RequestNone {
-		t.Fatalf("the workspace is %s with request %q, want running with none outstanding", got.State, got.Request)
+	if got.State != workspace.StateRunning || got.Request != workspace.RequestNone ||
+		got.SuspendRefusal != workspace.SuspendUnsealable {
+		t.Fatalf("the workspace is %s with request %q and refusal %q, want running with none outstanding and %q",
+			got.State, got.Request, got.SuspendRefusal, workspace.SuspendUnsealable)
 	}
 
 	if gens, err := a.Generations(t.Context(), ws.ID); err != nil || len(gens) != 0 {

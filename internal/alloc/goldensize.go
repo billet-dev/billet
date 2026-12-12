@@ -13,13 +13,15 @@ import (
 // GoldenSize is which of a repository's goldens is wanted (#519): a size by the name its repository
 // declares it by, or a shape (a recovery's or a newer golden's, its workspace's own), or neither, the
 // first declared size that has a golden, or, where none is declared, the newest. A shape is kept
-// where its golden recorded sizes (Kept) or its repository declares sizes now, and is any shape
-// otherwise, as before sizes.
+// where its golden recorded sizes (Kept) or the goldens offered declare sizes now, and is any shape
+// otherwise, as before sizes; where Decided, Kept alone says, decided over goldens the ones offered
+// may not all be (a recovery's, over every store).
 type GoldenSize struct {
-	Name   string
-	VCPU   int
-	Memory config.ByteSize
-	Kept   bool
+	Name    string
+	VCPU    int
+	Memory  config.ByteSize
+	Kept    bool
+	Decided bool
 }
 
 // ErrNoGoldenOfSize is a size asked for that its repository does not declare, or declares with no
@@ -119,8 +121,14 @@ func (o *RepositoryGoldens) Choose(repository string, want GoldenSize) (*workspa
 		return nil, err
 	}
 
-	if want.VCPU > 0 && (want.Kept || len(sizes) > 0) {
+	if want.VCPU > 0 && (want.Kept || (!want.Decided && len(sizes) > 0)) {
 		return o.newestOfShape(want.VCPU, want.Memory)
+	}
+
+	// A SHAPE DECIDED NOT KEPT takes the newest, whatever sizes the goldens offered declare, a shape
+	// known or not.
+	if want.Decided && !want.Kept {
+		return o.newest.golden, nil
 	}
 
 	if want.Name != "" {
@@ -200,14 +208,11 @@ func (o *RepositoryGoldens) Starting() ([]workspace.Golden, goldenspec.Sizes, er
 	return out, of, nil
 }
 
-// LineageOf is the size the next golden of a workspace from g is chosen within: a repository's golden's
-// own shape, kept where it recorded sizes, and kept too where its repository declares sizes when the
-// next is chosen, though g was built before sizes; a base golden's, none.
+// LineageOf is the size the next golden of a workspace from g is chosen within: g's own shape, kept
+// where g recorded sizes (a base golden never does, sizes being a declaration's), and kept too where
+// its repository declares sizes when the next is chosen, a golden built before sizes and a base
+// golden among them.
 func LineageOf(g workspace.Golden) GoldenSize {
-	if g.Kind != workspace.GoldenRepository {
-		return GoldenSize{}
-	}
-
 	return GoldenSize{VCPU: g.VCPU, Memory: g.Memory, Kept: g.Sizes != ""}
 }
 
