@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
@@ -46,4 +47,52 @@ func testScope(owners, repos []string) webauth.Scope {
 	}
 
 	return webauth.NewScopeOf(os, rs)
+}
+
+// unproved is a row's admission a test leaves not proved: its name, no ids.
+func unproved(repo string) alloc.JobRepository { return alloc.JobRepository{Name: repo} }
+
+// provedRows, provedFacts, provedCounts and provedReport are a fake's rows as the ledger reads them,
+// each proved by idsOf its repository where its test set no admission of its own.
+func provedRows(rows []alloc.JobSummary) []alloc.JobSummary {
+	for i := range rows {
+		if rows[i].Admission == (alloc.JobRepository{}) {
+			rows[i].Admission = provedJob(rows[i].Repo)
+		}
+	}
+
+	return rows
+}
+
+func provedFacts(facts []alloc.JobFact) []alloc.JobFact {
+	for i := range facts {
+		if facts[i].Admission == (alloc.JobRepository{}) {
+			facts[i].Admission = provedJob(facts[i].Repo)
+		}
+	}
+
+	return facts
+}
+
+func provedCounts(counts []alloc.JobStateCount) []alloc.JobStateCount {
+	for i := range counts {
+		if counts[i].Admission == (alloc.JobRepository{}) {
+			counts[i].Admission = provedJob(counts[i].Repo)
+		}
+	}
+
+	return counts
+}
+
+func provedReport(r api.RightsizeReport) api.RightsizeReport {
+	jobs := make([]api.RightsizeJob, len(r.Jobs))
+	copy(jobs, r.Jobs)
+	for i := range jobs {
+		if jobs[i].Admission == (alloc.JobRepository{}) {
+			jobs[i].Admission = provedJob(jobs[i].Repository)
+		}
+	}
+	r.Jobs = jobs
+
+	return r
 }

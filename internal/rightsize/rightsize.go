@@ -237,14 +237,15 @@ func Build(ctx context.Context, details Details, tiers []config.Tier, facts []al
 	}
 
 	type jobKey struct {
-		admission     alloc.JobRepository
+		repo          string
+		ids           alloc.RepositoryIDs
 		workflow, job string
 	}
 
 	grouped := map[jobKey][]*alloc.JobFact{}
 	for i := range facts {
 		f := &facts[i]
-		k := jobKey{f.Admission, f.Workflow(), f.JobName}
+		k := jobKey{f.Repo, f.Admission.IDs, f.Workflow(), f.JobName}
 		grouped[k] = append(grouped[k], f)
 	}
 
@@ -299,7 +300,8 @@ func Build(ctx context.Context, details Details, tiers []config.Tier, facts []al
 
 	out := Report{From: from, Until: until, Partial: partial}
 	for k, runs := range grouped {
-		out.Jobs = append(out.Jobs, rightsizeJobOf(k.admission, k.workflow, k.job, newest[k], runs, read, tiers))
+		out.Jobs = append(out.Jobs, rightsizeJobOf(alloc.JobRepository{Name: k.repo, IDs: k.ids}, k.workflow, k.job,
+			newest[k], runs, read, tiers))
 	}
 	slices.SortFunc(out.Jobs, func(x, y Job) int {
 		return cmp.Or(cmp.Compare(x.Repository, y.Repository), cmp.Compare(x.Workflow, y.Workflow),

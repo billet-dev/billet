@@ -122,7 +122,7 @@ func (f *fakeJobs) Counts(_ context.Context, from, until time.Time) ([]alloc.Job
 		return nil, false, f.countsErr
 	}
 
-	return slices.Clone(f.counts), f.countsPartial, nil
+	return provedCounts(slices.Clone(f.counts)), f.countsPartial, nil
 }
 
 func (f *fakeJobs) countReads() [][2]time.Time {
@@ -153,13 +153,13 @@ func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if w, ok := f.windowsBy[until.UTC()]; ok {
-		return slices.Clone(w.facts), w.partial, w.err
+		return provedFacts(slices.Clone(w.facts)), w.partial, w.err
 	}
 	if f.factsErr != nil {
 		return nil, false, f.factsErr
 	}
 
-	return slices.Clone(f.facts), f.partial, nil
+	return provedFacts(slices.Clone(f.facts)), f.partial, nil
 }
 
 // inScope says repo is one of owners' or one of repos, without case, as the scoped reads ask.
@@ -201,7 +201,7 @@ func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, owners,
 		}
 	}
 
-	return out, f.scopedPartial, nil
+	return provedFacts(out), f.scopedPartial, nil
 }
 
 // ScopedCounts answers the counts in the scope asked, with scopedCountsPartial.
@@ -218,7 +218,7 @@ func (f *fakeJobs) ScopedCounts(_ context.Context, from, until time.Time, owners
 		}
 	}
 
-	return out, f.scopedCountsPartial, nil
+	return provedCounts(out), f.scopedCountsPartial, nil
 }
 
 // fakeWindow is what Facts answers for one window, by its end, in place of facts, partial and
@@ -303,12 +303,12 @@ func (f *fakeJobs) List(_ context.Context, flt alloc.JobFilter, after alloc.JobC
 		}
 	}
 
-	return out, nil
+	return provedRows(out), nil
 }
 
 // RunJobs is at most limit of the rows whose run is run, oldest assignment first,
 // every repository's.
-func (f *fakeJobs) RunJobs(_ context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error) {
+func (f *fakeJobs) RunJobs(_ context.Context, run int64, limit int) ([]alloc.JobSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runReads++
@@ -321,15 +321,15 @@ func (f *fakeJobs) RunJobs(_ context.Context, run int64, repo string, limit int)
 	}
 
 	var out []alloc.JobSummary
-	// AS THE QUERY READS: the run's jobs that started, of the repository asked, lower-cased.
+	// AS THE QUERY READS: the run's jobs that started, every repository's.
 	for i := range f.rows {
-		if f.rows[i].GitHubRunID == run && f.rows[i].StartedAt != "" && strings.EqualFold(f.rows[i].Repo, repo) {
+		if f.rows[i].GitHubRunID == run && f.rows[i].StartedAt != "" {
 			out = append(out, f.rows[i])
 		}
 	}
 	slices.SortStableFunc(out, func(a, b alloc.JobSummary) int { return strings.Compare(a.QueuedAt, b.QueuedAt) })
 
-	return out[:min(len(out), limit)], nil
+	return provedRows(out[:min(len(out), limit)]), nil
 }
 
 // Record admits the job on its repository before counting it read, as

@@ -95,7 +95,9 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 	// at its own bound could-not-tell, so partial.
 	admitted := make([]alloc.JobSummary, 0, min(len(rows), maxRunJobs+1))
 	for i := range rows {
-		if admit(rows[i].Admission) && strings.EqualFold(rows[i].Repo, repository) {
+		// A NAME NO REPOSITORY OF GITHUB'S HAS (outside printable ASCII, which Go's folding would
+		// match otherwise than GitHub's) is admitted to nobody.
+		if asciiName(rows[i].Repo) && admit(rows[i].Admission) && strings.EqualFold(rows[i].Repo, repository) {
 			admitted = append(admitted, rows[i])
 		}
 	}

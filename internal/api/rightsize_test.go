@@ -31,14 +31,14 @@ func (f *fakeRightsizer) Report(context.Context, time.Time, time.Time) (api.Righ
 		f.onReport()
 	}
 
-	return f.report, f.err
+	return provedReport(f.report), f.err
 }
 
 func (f *fakeRightsizer) ScopedReport(_ context.Context, _, _ time.Time, owners, repos []string,
 ) (api.RightsizeReport, error) {
 	f.scopes = append(f.scopes, append(append([]string{}, owners...), repos...))
 
-	return f.scoped, f.scopedErr
+	return provedReport(f.scoped), f.scopedErr
 }
 
 func rightsizeAPI(t *testing.T, r api.Rightsizer) *api.API {
