@@ -234,7 +234,7 @@ func refuseNewAppFlags(fs *flag.FlagSet) error {
 
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "key-path", "name", "port", "actions-read", "actions-write":
+		case "key-path", "name", "port", "actions-read", "actions-write", "pull-requests-read":
 			given = append(given, "--"+f.Name)
 		}
 	})
@@ -331,6 +331,14 @@ func shareApp(ctx context.Context, env cli.Env, plan configEdit, identity GitHub
 	if problems := inst.PermissionMismatches(github.ScopeRepository, actions); len(problems) > 0 {
 		return fmt.Errorf("installation %d's permissions differ from what billet requested:\n  %s",
 			inst.ID, strings.Join(problems, "\n  "))
+	}
+
+	// THE CODE IT EXPOSES IS SAID OUT LOUD (#1733), before the config is written: an App holding pull
+	// requests read reads every pull request's changed files' patches, now this repository's too.
+	if inst.ReadsPullRequests() {
+		fmt.Fprintf(env.Stdout, "The App holds pull requests read, so it can now read every pull request of %s, each "+
+			"changed file's patch\nincluded. billet reads only the list of closed pull requests, and never a pull "+
+			"request's files.\n\n", identity.Repository)
 	}
 
 	if err := ReplaceConfig(env, plan.path, plan.body, rendered); err != nil {

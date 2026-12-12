@@ -198,6 +198,25 @@ func Permissions(scope Scope, actions ActionsAccess) map[string]string {
 	return out
 }
 
+// ManifestPermissions is the set a runner App's manifest requests: Permissions', with
+// `pull_requests: read` where pullRequests asks for it (#1733). That is what retires a
+// ref-scoped tier's caches when its pull request closes. It is asked only where it is
+// requested, and never by a token billet mints, since a mint asking for what its
+// installation lacks fails: the closed-pull read uses the installation's own grant.
+//
+// IT EXPOSES CODE, AND THAT IS SAID: a token holding it reads each changed file's patch
+// through a pull request's file list (measured 2026-12-12: 200, 30 files, 211,990 bytes of
+// patch, while the `.diff` media type and the contents API answer 403). billet reads only
+// the closed list, which carries no patch.
+func ManifestPermissions(scope Scope, actions ActionsAccess, pullRequests bool) map[string]string {
+	out := Permissions(scope, actions)
+	if pullRequests {
+		out[pullRequestsPermission] = pullRequestsReadLevel
+	}
+
+	return out
+}
+
 // Manifest is the app registration billet asks GitHub to create.
 // Field order follows GitHub's documented parameter table.
 type Manifest struct {

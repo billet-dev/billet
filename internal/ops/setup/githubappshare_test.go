@@ -374,6 +374,8 @@ func TestTheAppToShareIsNamedWhenThereAreSeveral(t *testing.T) {
 			refuse: "--key-path shape a new App"},
 		"--actions-write on a share": {args: []string{"--app", "tools", "--actions-write"},
 			refuse: "--actions-write shape a new App"},
+		"--pull-requests-read on a share": {args: []string{"--app", "tools", "--pull-requests-read"},
+			refuse: "--pull-requests-read shape a new App"},
 		"--app with --new-app": {args: []string{"--app", "tools", "--new-app"}, refuse: "pass one"},
 	} {
 		t.Run(name, func(t *testing.T) {
