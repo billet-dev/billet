@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 // by a fake that refuses on asking, under a configuration that allows one host, which a test
 // narrows as an operator's restart would.
 func lostLaunchController(t *testing.T) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *fakeHomes,
-	*config.WorkspacesConfig,
+	*config.WorkspacesConfig, *tokenClock,
 ) {
 	t.Helper()
 
@@ -34,7 +35,7 @@ func lostLaunchController(t *testing.T) (*workspacectl.Controller, *alloc.Alloca
 	wire.homes = []string{config.HomesEFS}
 	wire.mu.Unlock()
 
-	return ctl, a, wire, homes, cfg
+	return ctl, a, wire, homes, cfg, clock
 }
 
 // A START WHOSE LAUNCH WAS SENT AND ITS ANSWER LOST IS NEVER STOPPED ON A REFUSAL ALONE (#1428):
@@ -62,7 +63,7 @@ func TestALostLaunchIsSettledByItsHostNotEndedOnARefusal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			ctl, a, wire, homes, cfg := lostLaunchController(t)
+			ctl, a, wire, homes, cfg, clock := lostLaunchController(t)
 			ctx := t.Context()
 
 			wire.mu.Lock()
@@ -123,6 +124,23 @@ func TestALostLaunchIsSettledByItsHostNotEndedOnARefusal(t *testing.T) {
 				if got := wire.count(nodeapi.CommandWorkspaceDestroy) - stops; got != 0 {
 					t.Errorf("a held start was stopped %d times", got)
 				}
+
+				// PAST ITS PACE ITS HOST IS ASKED AGAIN, and a VMM that died meanwhile is stopped on the
+				// host's word.
+				wire.mu.Lock()
+				wire.found, wire.running = false, false
+				wire.mu.Unlock()
+
+				clock.advance(time.Minute)
+				passes(t, ctl, 1)
+
+				if got := wire.count(nodeapi.CommandWorkspaceFind) - finds; got != 1 {
+					t.Errorf("past its pace a held start's host was asked %d times, want once", got)
+				}
+
+				if got, err := a.WorkspaceCompute(ctx, ws.CurrentCompute); err != nil || got.Phase != workspace.PhaseGone {
+					t.Errorf("a held start whose VMM died is %s (%v), want stopped", got.Phase, err)
+				}
 			}
 		})
 	}
@@ -133,7 +151,7 @@ func TestALostLaunchIsSettledByItsHostNotEndedOnARefusal(t *testing.T) {
 func TestAHeldLostLaunchIsSentAgainOnceItsRefusalPasses(t *testing.T) {
 	t.Parallel()
 
-	ctl, a, wire, _, cfg := lostLaunchController(t)
+	ctl, a, wire, _, cfg, clock := lostLaunchController(t)
 
 	wire.mu.Lock()
 	wire.loseLaunch = true
@@ -154,6 +172,14 @@ func TestAHeldLostLaunchIsSentAgainOnceItsRefusalPasses(t *testing.T) {
 
 	cfg.Network.Egress.Allow = []string{"example.com"}
 
+	// WITHIN ITS PACE IT WAITS, its whole start with it.
+	passes(t, ctl, 1)
+
+	if got := wire.count(nodeapi.CommandWorkspaceLaunch) - launches; got != 0 {
+		t.Fatalf("a held start was sent %d times within its pace", got)
+	}
+
+	clock.advance(time.Minute)
 	passes(t, ctl, 1)
 
 	if got := wire.count(nodeapi.CommandWorkspaceLaunch) - launches; got != 1 {
@@ -171,7 +197,7 @@ func TestAHeldLostLaunchIsSentAgainOnceItsRefusalPasses(t *testing.T) {
 func TestAStartNeverSentIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 
-	ctl, a, wire, _, cfg := lostLaunchController(t)
+	ctl, a, wire, _, cfg, _ := lostLaunchController(t)
 
 	cfg.Network.Egress.Allow = []string{"example.com"}
 
@@ -193,5 +219,84 @@ func TestAStartNeverSentIsRefusedAtOnce(t *testing.T) {
 
 	if got := wire.count(nodeapi.CommandWorkspaceFind) - finds; got != 0 {
 		t.Fatalf("a start never sent had its host asked %d times", got)
+	}
+}
+
+// ITS OWNER MAY REMOVE A HELD START WITHOUT DISCARD (#1428): its guest may hold their work, so the
+// removal is taken, and carried out only once its guest reports its checkout saved, as a running
+// workspace's is; one unsaved is refused, and the start stays held. A start no host was handed has
+// nothing to save, and is never removed so.
+func TestAHeldLostLaunchIsRemovedOnlyOnceItsCheckoutIsSaved(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		unsaved bool
+		want    workspace.State
+	}{
+		{"saved", false, workspace.StateDestroying},
+		{"unsaved", true, workspace.StateCreating},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctl, a, wire, _, cfg, _ := lostLaunchController(t)
+			ctx := t.Context()
+
+			wire.mu.Lock()
+			wire.loseLaunch = true
+			wire.mu.Unlock()
+
+			ws := createdWorkspace(t, ctl, a, "held")
+			passes(t, ctl, 1)
+
+			cfg.Network.Egress.Allow = []string{}
+
+			wire.mu.Lock()
+			wire.found, wire.running = true, true
+
+			if tc.unsaved {
+				wire.removal = &nodeapi.WorkspaceResult{CheckoutUnsaved: true}
+			}
+			wire.mu.Unlock()
+
+			passes(t, ctl, 1)
+
+			if err := a.RequestRemoval(ctx, ws.ID, "octocat", true); err != nil {
+				t.Fatalf("a held start's owner could not remove it without discard: %v", err)
+			}
+
+			saved := wire.count(nodeapi.CommandWorkspaceDestroySaved)
+			passes(t, ctl, 1)
+
+			if got := wire.count(nodeapi.CommandWorkspaceDestroySaved) - saved; got != 1 {
+				t.Fatalf("the removal asked its node %d times to remove a saved checkout, want once", got)
+			}
+
+			got := workspaceRow(t, a, ws.ID)
+			if got.State != tc.want {
+				t.Fatalf("after its removal the held start's workspace is %s, want %s", got.State, tc.want)
+			}
+
+			if tc.unsaved {
+				if got.GuardedRemoval() {
+					t.Fatal("a removal refused for an unsaved checkout is still outstanding")
+				}
+
+				if c, err := a.WorkspaceCompute(ctx, ws.CurrentCompute); err != nil || c.Phase != workspace.PhaseLaunching {
+					t.Fatalf("after a refused removal the held start is %s (%v), want held", c.Phase, err)
+				}
+			}
+		})
+	}
+
+	// NEVER SENT: refused before it is recorded.
+	ctl, a, _, _, cfg, _ := lostLaunchController(t)
+
+	ws := createdWorkspace(t, ctl, a, "placed")
+	cfg.Network.Egress.Allow = []string{}
+
+	if err := a.RequestRemoval(t.Context(), ws.ID, "octocat", true); !errors.Is(err, alloc.ErrWorkspaceRefused) {
+		t.Fatalf("a removal without discard of a start never sent = %v, want refused", err)
 	}
 }

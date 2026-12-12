@@ -35,13 +35,20 @@ func (c *Controller) removeSaved(ctx context.Context, ws workspace.Workspace) er
 		return c.alloc.RefuseRemoval(recordCtx, ws.ID, ws.Epoch, why)
 	}
 
-	if ws.State != workspace.StateRunning || ws.CurrentCompute == "" {
+	if ws.CurrentCompute == "" || (ws.State != workspace.StateRunning && ws.State != workspace.StateCreating) {
 		return refuse(workspace.RemovalNotRunning)
 	}
 
 	cmp, err := c.alloc.WorkspaceCompute(ctx, ws.CurrentCompute)
 	if err != nil {
 		return err
+	}
+
+	// A CREATE IS REMOVED SO ONLY WHILE ITS START WAS SENT, its answer lost and a refusal holding it
+	// (#1428): its guest may hold its owner's work, and says whether it is saved as a running one's
+	// does. One no host was handed, or whose VMM is stopping, has nothing to save.
+	if ws.State == workspace.StateCreating && cmp.Phase != workspace.PhaseLaunching {
+		return refuse(workspace.RemovalNotRunning)
 	}
 
 	target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
