@@ -22,7 +22,7 @@ The lease is the key. The job reads it from `RUNNER_NAME`, which billet sets to 
 
 `billet jobs show --json` is new with this kit, so the control plane needs a billet that has it; v0.12.44 does not. The node needs nothing new.
 
-Run the checks within `server.job_detail_retention` of the jobs (72 hours unless the configuration says otherwise). Past it the control plane deletes a job's per-sample series, destinations and guest report, and the record says `detail_retired_at`; the checks that read the series then have nothing to compare.
+Run the checks within `server.job_detail_retention` of the jobs (72 hours unless the configuration says otherwise). Past it the control plane deletes a job's destinations, egress report and guest report, and the record says `detail_retired_at`; its per-sample series is kept for `server.job_series_retention` (two weeks), and `series_retired_at` says when it went. A series is thinned as the control plane records it, to a point every 5 seconds (every 10 past its first hour) with every total kept, so a check comparing samples at one-second resolution reads the node's live series while the job runs, not the recorded one.
 
 On the node (`ubuntu-01`), install the tools and load the in-band IPMI driver:
 

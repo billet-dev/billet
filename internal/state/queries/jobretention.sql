@@ -1,5 +1,6 @@
--- Job detail retention: a job's series, destinations and guest report are kept
--- for a bounded time and then deleted, its usage summary kept (migration 63).
+-- Job detail retention: a job's destinations, egress report and guest report are
+-- kept for a bounded time and then deleted, its usage summary kept (migration
+-- 63); its series has a retention of its own, stamped apart (migration 145).
 --
 -- FOUND ON A READ, RETIRED IN A WRITE. The candidates are listed outside any
 -- write transaction, since listing them reads every unretired job's detail;
@@ -11,11 +12,12 @@
 
 -- name: ListRetirableJobDetail :many
 -- At most max_rows finished, unretired jobs all of whose detail was recorded
--- before a moment, oldest first: a series or destinations, by when the job's
--- usage was recorded (they are written in its transaction), and a guest
--- report, by its own time.
+-- before a moment, oldest first: destinations, by when the job's usage was
+-- recorded (they are written in its transaction), and a guest or egress report,
+-- by its own time. A SERIES IS NOT DETAIL HERE (#519): it is kept for its own
+-- retention, and found by ListRetirableJobSeries.
 --
--- DISCOVERED FROM WHAT IS LEFT TO RETIRE, never from the history: job_series,
+-- DISCOVERED FROM WHAT IS LEFT TO RETIRE, never from the history:
 -- job_guest_reports and job_egress hold only unretired detail, and the usage rows that
 -- still claim destinations are the partial index migration 63 adds, which a
 -- retirement empties. So the read's work is the unretired detail, which the
@@ -28,9 +30,6 @@
 -- could never be stamped.
 SELECT c.lease_id
   FROM (
-      SELECT s.lease_id AS lease_id, u.recorded_at AS at
-        FROM job_series s JOIN job_usage u ON u.lease_id = s.lease_id
-      UNION ALL
       SELECT u.lease_id AS lease_id, u.recorded_at AS at
         FROM job_usage u WHERE u.destinations_incomplete IS NOT NULL
       UNION ALL
@@ -67,10 +66,38 @@ UPDATE job_history
  WHERE lease_id IN (SELECT id FROM ids)
    AND detail_retired_at = '' AND COALESCE(finished_at, '') != '';
 
+-- name: ListRetirableJobSeries :many
+-- At most max_rows finished jobs whose series is unretired and was recorded,
+-- with their usage, before a moment, oldest first (#519).
+--
+-- DISCOVERED FROM WHAT IS LEFT TO RETIRE: job_series holds only unretired
+-- series, which the retention bounds, never the deployment's history.
+SELECT s.lease_id
+  FROM job_series s
+  JOIN job_usage u ON u.lease_id = s.lease_id
+  JOIN job_history h ON h.lease_id = s.lease_id
+ WHERE h.series_retired_at = '' AND COALESCE(h.finished_at, '') != ''
+   AND u.recorded_at < CAST(@before AS TEXT)
+ ORDER BY u.recorded_at, s.lease_id
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: MarkJobSeriesRetired :execrows
+-- Stamp the jobs a read listed whose series is still unretired and that are
+-- finished, packed as MarkJobDetailRetired's list is, for its reason.
+WITH RECURSIVE ids (id, rest) AS (
+    SELECT SUBSTR(CAST(@packed AS TEXT), 1, 32), SUBSTR(CAST(@packed AS TEXT), 33)
+    UNION ALL
+    SELECT SUBSTR(rest, 1, 32), SUBSTR(rest, 33) FROM ids WHERE rest != ''
+)
+UPDATE job_history
+   SET series_retired_at = CAST(@stamp AS TEXT)
+ WHERE lease_id IN (SELECT id FROM ids)
+   AND series_retired_at = '' AND COALESCE(finished_at, '') != '';
+
 -- name: DeleteRetiredJobSeries :execrows
--- The series of the jobs a batch stamped.
+-- The series of the jobs a series batch stamped.
 DELETE FROM job_series
- WHERE lease_id IN (SELECT lease_id FROM job_history WHERE detail_retired_at = CAST(@stamp AS TEXT));
+ WHERE lease_id IN (SELECT lease_id FROM job_history WHERE series_retired_at = CAST(@stamp AS TEXT));
 
 -- name: DeleteRetiredJobDestinations :execrows
 -- The destinations of the jobs a batch stamped.

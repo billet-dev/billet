@@ -230,27 +230,27 @@ func TestTheKnownAnswerJobWritesWhatItRan(t *testing.T) {
 		"apt-get DEBIAN_FRONTEND=noninteractive install -y -qq stress-ng fio curl",
 	}
 	// EACH LOAD RUNS BETWEEN ITS TWO STAMPS, and before and after are what
-	// runs outside them: the idle, disk and network jobs flush and wait before
-	// their first stamp and wait after their second, so their windows hold
-	// neither setup nor what follows.
+	// runs outside them: every job flushes and waits before its first stamp and
+	// waits after its second, so its window holds neither setup nor what
+	// follows, and every VM waits the same.
 	for _, tc := range []struct {
 		kind          string
 		load          []string
 		print         string
 		before, after []string
 	}{
-		{kindBaseline, nil, "expected {}", nil, nil},
-		{kindIdle, []string{"sleep 60"}, `expected {"cpu_seconds":0}`, []string{"sync", "sleep 2"}, []string{"sleep 2"}},
+		{kindBaseline, nil, "expected {}", []string{"sync", "sleep 12"}, []string{"sleep 12"}},
+		{kindIdle, []string{"sleep 60"}, `expected {"cpu_seconds":0}`, []string{"sync", "sleep 12"}, []string{"sleep 12"}},
 		{kindCPU, []string{"stress-ng --cpu 4 --cpu-method matrixprod --timeout 60s --metrics-brief"},
-			`expected {"cpu_seconds":240}`, nil, nil},
+			`expected {"cpu_seconds":240}`, []string{"sync", "sleep 12"}, []string{"sleep 12"}},
 		{kindMemory, []string{"stress-ng --vm 1 --vm-bytes 2147483648 --vm-keep --timeout 60s --metrics-brief"},
-			`expected {"memory_peak_bytes":2147483648}`, nil, nil},
-		{kindNetwork, []string{"sleep 2", "curl --fail --silent --show-error --location --output /dev/null " +
-			"--write-out %{size_download} https://objects.example/known?bytes=104857600", "sleep 2"},
-			`expected {"net_rx_bytes":104857600}`, []string{"sync", "sleep 2"}, []string{"sleep 2"}},
-		{kindDisk, []string{"sleep 2", "fio --name=known-answer --filename=RUNNER_TEMP/known-answer-work/fio.dat " +
-			"--rw=write --bs=1M --size=2147483648 --direct=1 --ioengine=libaio --iodepth=16 --end_fsync=1", "sleep 2"},
-			`expected {"disk_write_bytes":2147483648}`, []string{"sync", "sleep 2"}, []string{"sleep 2"}},
+			`expected {"memory_peak_bytes":2147483648}`, []string{"sync", "sleep 12"}, []string{"sleep 12"}},
+		{kindNetwork, []string{"sleep 12", "curl --fail --silent --show-error --location --output /dev/null " +
+			"--write-out %{size_download} https://objects.example/known?bytes=104857600", "sleep 12"},
+			`expected {"net_rx_bytes":104857600}`, []string{"sync", "sleep 12"}, []string{"sleep 12"}},
+		{kindDisk, []string{"sleep 12", "fio --name=known-answer --filename=RUNNER_TEMP/known-answer-work/fio.dat " +
+			"--rw=write --bs=1M --size=2147483648 --direct=1 --ioengine=libaio --iodepth=16 --end_fsync=1", "sleep 12"},
+			`expected {"disk_write_bytes":2147483648}`, []string{"sync", "sleep 12"}, []string{"sleep 12"}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			t.Parallel()

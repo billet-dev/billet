@@ -86,7 +86,7 @@ func TestAnotherVersionIsAskedOfItsImage(t *testing.T) {
 	answer := `{"imageArn":"` + testImageARN + `","imageVersion":"2.0"}`
 
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPut || r.URL.EscapedPath() != "/2025-09-09/microvm-images/billet-golden-1" {
+		if r.Method != http.MethodPut || r.URL.EscapedPath() != "/2025-09-09/microvm-images/arn%3Aaws%3Alambda%3Aus-west-2%3A111122223333%3Amicrovm-image%3Abillet-golden-1" {
 			t.Errorf("asked %s %s", r.Method, r.URL.EscapedPath())
 		}
 
@@ -146,8 +146,8 @@ func TestAVersionsStateIsReadAsTheModelNamesIt(t *testing.T) {
 	status := http.StatusOK
 
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/2025-09-09/microvm-images/billet-golden-1/versions/1.0" {
-			t.Errorf("asked %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.EscapedPath() != "/2025-09-09/microvm-images/arn%3Aaws%3Alambda%3Aus-west-2%3A111122223333%3Amicrovm-image%3Abillet-golden-1/versions/1.0" {
+			t.Errorf("asked %s %s", r.Method, r.URL.EscapedPath())
 		}
 
 		if status != http.StatusOK {
@@ -191,7 +191,7 @@ func TestADeleteNamesWhatItDeletes(t *testing.T) {
 	var asked []string
 
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		asked = append(asked, r.Method+" "+r.URL.Path)
+		asked = append(asked, r.Method+" "+r.URL.EscapedPath())
 		_, _ = io.WriteString(w, `{}`) //nolint:errcheck // the client's reading is the assertion
 	})
 
@@ -204,8 +204,8 @@ func TestADeleteNamesWhatItDeletes(t *testing.T) {
 	}
 
 	want := []string{
-		"DELETE /2025-09-09/microvm-images/billet-golden-1/versions/1.0",
-		"DELETE /2025-09-09/microvm-images/billet-golden-1",
+		"DELETE /2025-09-09/microvm-images/arn%3Aaws%3Alambda%3Aus-west-2%3A111122223333%3Amicrovm-image%3Abillet-golden-1/versions/1.0",
+		"DELETE /2025-09-09/microvm-images/arn%3Aaws%3Alambda%3Aus-west-2%3A111122223333%3Amicrovm-image%3Abillet-golden-1",
 	}
 
 	if strings.Join(asked, "\n") != strings.Join(want, "\n") {
@@ -222,4 +222,23 @@ func mustJSONString(t *testing.T, v any) string {
 	}
 
 	return string(b)
+}
+
+// A VERSION THAT IS A DOT SEGMENT IS REFUSED BEFORE ANYTHING IS SENT: a path would read it as a step.
+func TestADotVersionIsNeverSent(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t, func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("asked %s %s", r.Method, r.URL.EscapedPath())
+	})
+
+	for _, version := range []string{".", ".."} {
+		if _, err := c.GetImageVersion(t.Context(), testImageARN, version); err == nil {
+			t.Errorf("version %q was read", version)
+		}
+
+		if err := c.DeleteImageVersion(t.Context(), testImageARN, version); err == nil {
+			t.Errorf("version %q was deleted", version)
+		}
+	}
 }

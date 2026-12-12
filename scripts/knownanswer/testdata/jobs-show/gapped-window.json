@@ -51,6 +51,7 @@
     "npm": ""
   },
   "detail_retired_at": "",
+  "series_retired_at": "",
   "usage": {
     "node": "ubuntu-01",
     "recorded_at": "2026-10-09T10:01:41Z",

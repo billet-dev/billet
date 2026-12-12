@@ -5929,7 +5929,7 @@
             "type": "string"
           },
           "detail_retired_at": {
-            "description": "DetailRetiredAt is when the job's series, destinations and guest report were deleted past the deployment's retention, empty while they are kept.",
+            "description": "DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519).",
             "type": "string"
           },
           "disrupted_at": {
@@ -6106,6 +6106,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "series_retired_at": {
+            "type": "string"
+          },
           "started_at": {
             "type": "string"
           },
@@ -6208,6 +6211,7 @@
           "run_id",
           "run_ms",
           "runner_id",
+          "series_retired_at",
           "started_at",
           "teardown_at",
           "tests",
@@ -6244,7 +6248,7 @@
             "type": "string"
           },
           "detail_retired_at": {
-            "description": "DetailRetiredAt is when the job's series, destinations and guest report were deleted past the deployment's retention, empty while they are kept.",
+            "description": "DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519).",
             "type": "string"
           },
           "disrupted_at": {
@@ -6406,6 +6410,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "series_retired_at": {
+            "type": "string"
+          },
           "started_at": {
             "type": "string"
           },
@@ -6493,6 +6500,7 @@
           "run_attempt",
           "run_ms",
           "runner_id",
+          "series_retired_at",
           "started_at",
           "teardown_at",
           "tests",

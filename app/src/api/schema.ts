@@ -2762,7 +2762,7 @@ export interface components {
             cache: components["schemas"]["jobrecord.Cache"];
             conclusion: string;
             custody_at: string;
-            /** @description DetailRetiredAt is when the job's series, destinations and guest report were deleted past the deployment's retention, empty while they are kept. */
+            /** @description DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519). */
             detail_retired_at: string;
             disrupted_at: string;
             disruption: string;
@@ -2832,6 +2832,7 @@ export interface components {
              * @description RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.
              */
             runner_id: number;
+            series_retired_at: string;
             started_at: string;
             teardown_at: string;
             /** @description Tests is the test suites and cases the job's own VM reported. */
@@ -2854,7 +2855,7 @@ export interface components {
             cache: components["schemas"]["jobrecord.Cache"];
             conclusion: string;
             custody_at: string;
-            /** @description DetailRetiredAt is when the job's series, destinations and guest report were deleted past the deployment's retention, empty while they are kept. */
+            /** @description DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519). */
             detail_retired_at: string;
             disrupted_at: string;
             disruption: string;
@@ -2915,6 +2916,7 @@ export interface components {
              * @description RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.
              */
             runner_id: number;
+            series_retired_at: string;
             started_at: string;
             teardown_at: string;
             /** @description Tests is the test suites and cases the job's own VM reported. */

@@ -15,15 +15,21 @@ import (
 type RetiredJobDetail struct {
 	// Jobs is how many of the jobs it was handed the batch marked retired.
 	Jobs         int
-	Series       int
 	Destinations int
 	GuestReports int
 	Egress       int
 }
 
+// RetiredJobSeries is what one batch of RetireJobSeries deleted.
+type RetiredJobSeries struct {
+	// Jobs is how many of the jobs it was handed the batch marked retired.
+	Jobs   int
+	Series int
+}
+
 // JobsWithRetirableDetail lists at most limit finished, unretired jobs all of
-// whose series, destinations and guest report were recorded before before,
-// oldest first. It is a read: listing them reads every unretired job's detail,
+// whose destinations, egress report and guest report were recorded before
+// before, oldest first; a series is not among them (#519). It is a read: listing them reads every unretired job's detail,
 // and that work stays outside the writer's transaction.
 //
 // BY recorded_at, which usage and guest reports write as RFC 3339 with its
@@ -67,10 +73,11 @@ func packLeaseIDs(ids []string) (string, error) {
 	return b.String(), nil
 }
 
-// RetireJobDetail deletes the series, destinations and guest report of the
-// jobs leaseIDs names that are still unretired and finished, and marks each
+// RetireJobDetail deletes the destinations, egress report and guest report of
+// the jobs leaseIDs names that are still unretired and finished, and marks each
 // one's history row retired, in one transaction. A job's usage summary is
-// kept, its destinations verdict cleared with its destinations.
+// kept, its destinations verdict cleared with its destinations, and so is its
+// series, which RetireJobSeries retires past a retention of its own (#519).
 func (a *Allocator) RetireJobDetail(ctx context.Context, leaseIDs []string) (RetiredJobDetail, error) {
 	var out RetiredJobDetail
 	if len(leaseIDs) == 0 {
@@ -94,10 +101,6 @@ func (a *Allocator) RetireJobDetail(ctx context.Context, leaseIDs []string) (Ret
 		if jobs == 0 {
 			return nil
 		}
-		series, err := q.DeleteRetiredJobSeries(ctx, stamp)
-		if err != nil {
-			return fmt.Errorf("alloc: delete retired job series: %w", err)
-		}
 		destinations, err := q.DeleteRetiredJobDestinations(ctx, stamp)
 		if err != nil {
 			return fmt.Errorf("alloc: delete retired job destinations: %w", err)
@@ -116,8 +119,66 @@ func (a *Allocator) RetireJobDetail(ctx context.Context, leaseIDs []string) (Ret
 		if err != nil {
 			return fmt.Errorf("alloc: delete retired egress reports: %w", err)
 		}
-		out = RetiredJobDetail{Jobs: jobs, Series: int(series), Destinations: int(destinations),
-			GuestReports: int(guest), Egress: int(egress)}
+		out = RetiredJobDetail{Jobs: jobs, Destinations: int(destinations), GuestReports: int(guest),
+			Egress: int(egress)}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// JobsWithRetirableSeries lists at most limit finished jobs whose series is
+// unretired and was recorded before before, oldest first (#519). It is a read,
+// outside the writer's transaction, as JobsWithRetirableDetail is.
+func (a *Allocator) JobsWithRetirableSeries(ctx context.Context, before time.Time, limit int) ([]string, error) {
+	var out []string
+
+	err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ListRetirableJobSeries(ctx, ledgerdb.ListRetirableJobSeriesParams{
+			Before: before.UTC().Format(time.RFC3339Nano), MaxRows: int64(limit),
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: list job series past their retention: %w", err)
+		}
+		out = rows
+
+		return nil
+	})
+
+	return out, err
+}
+
+// RetireJobSeries deletes the series of the jobs leaseIDs names whose series is
+// still unretired and that are finished, and marks each one's history row's
+// series retired, in one transaction (#519).
+func (a *Allocator) RetireJobSeries(ctx context.Context, leaseIDs []string) (RetiredJobSeries, error) {
+	var out RetiredJobSeries
+	if len(leaseIDs) == 0 {
+		return out, nil
+	}
+
+	packed, err := packLeaseIDs(leaseIDs)
+	if err != nil {
+		return out, err
+	}
+
+	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+		stamp := ts(a.now())
+
+		marked, err := q.MarkJobSeriesRetired(ctx, ledgerdb.MarkJobSeriesRetiredParams{Stamp: stamp, Packed: packed})
+		if err != nil {
+			return fmt.Errorf("alloc: mark %d jobs' series retired: %w", len(leaseIDs), err)
+		}
+		if marked == 0 {
+			return nil
+		}
+		series, err := q.DeleteRetiredJobSeries(ctx, stamp)
+		if err != nil {
+			return fmt.Errorf("alloc: delete retired job series: %w", err)
+		}
+		out = RetiredJobSeries{Jobs: int(marked), Series: int(series)}
 
 		return nil
 	})

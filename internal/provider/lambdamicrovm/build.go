@@ -339,8 +339,8 @@ func (p *Provider) askImage(ctx context.Context, b *build) error {
 		return fmt.Errorf("lambdamicrovm: ask %s's image: %w", b.Name, err)
 	}
 
-	// THE ANSWER NAMES THIS BUILD'S IMAGE, since its delete names it by its name: an answer naming
-	// another is never recorded.
+	// THE ANSWER NAMES THIS BUILD'S IMAGE, since its delete names the image the answer names: an
+	// answer naming another is never recorded.
 	if !strings.HasSuffix(v.Image, ":microvm-image:"+b.Name) || v.Version == "" {
 		return fmt.Errorf("lambdamicrovm: %s's image was answered as another's", b.Name)
 	}
@@ -356,8 +356,10 @@ func imageInput(b *build) awsmicrovm.ImageInput {
 		Artifact: "s3://" + b.Bucket + "/" + b.ArtifactKey, Architecture: "X86_64",
 		MinimumMemoryMiB: b.MemoryMiB, AllCapabilities: true, HooksPort: microvmimage.HooksPort,
 		RunTimeout: microvmimage.RunTimeout, ReadyTimeout: imageReady, ValidateTimeout: microvmimage.ValidateTimeout,
-		// THE DEPLOYMENT IT IS NAMED BY, which a reclaim proves an image its own by.
 		Description: "billet golden " + b.Deployment + " " + b.Name, ClientToken: b.Token,
+		// ITS OWNER, which a reclaim proves an image its own by (the image's read answers its tags,
+		// never its description).
+		Tags: ownerTags(b.Deployment),
 	}
 }
 

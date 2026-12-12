@@ -248,3 +248,51 @@ func TimelineOf(codec int, data []byte) (Timeline, error) {
 
 	return Timeline{}, fmt.Errorf("usage: series codec %d is not one this build reads", codec)
 }
+
+// Span is a stretch of wall time between two samples.
+type Span struct {
+	From, To time.Time
+}
+
+// SampleSpans is the spans of whole sample intervals inside from to to (from the first sample at
+// or after from to the last at or before to) and over it (from the last sample at or before from to
+// the first at or after to), each nil where the series holds no such stretch: what a window's
+// edges can and cannot be told apart by, at the series' own spacing.
+func (tl Timeline) SampleSpans(from, to time.Time) (*Span, *Span) {
+	var (
+		innerFrom, innerTo, outerFrom, outerTo time.Time
+		haveInnerFrom, haveOuterTo             bool
+		haveInnerTo, haveOuterFrom             bool
+	)
+
+	for _, p := range tl.Points {
+		at := tl.First.Add(p.offset())
+
+		if !at.After(from) {
+			outerFrom, haveOuterFrom = at, true
+		}
+
+		if !at.Before(from) && !haveInnerFrom {
+			innerFrom, haveInnerFrom = at, true
+		}
+
+		if !at.After(to) {
+			innerTo, haveInnerTo = at, true
+		}
+
+		if !at.Before(to) && !haveOuterTo {
+			outerTo, haveOuterTo = at, true
+		}
+	}
+
+	var inner, outer *Span
+	if haveInnerFrom && haveInnerTo && innerTo.After(innerFrom) {
+		inner = &Span{From: innerFrom, To: innerTo}
+	}
+
+	if haveOuterFrom && haveOuterTo && outerTo.After(outerFrom) {
+		outer = &Span{From: outerFrom, To: outerTo}
+	}
+
+	return inner, outer
+}

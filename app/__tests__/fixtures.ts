@@ -78,6 +78,7 @@ export function aJobRecord(over: Partial<JobRecord> = {}): JobRecord {
     rerun_attempt: 0,
     cache: { image: "", image_generation: "", actions: "", sticky: "", git: "", bazel: "", go: "", npm: "" },
     detail_retired_at: "",
+    series_retired_at: "",
     usage: null,
     energy_estimate: null,
     prediction: null,

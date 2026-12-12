@@ -51,6 +51,7 @@
     "npm": ""
   },
   "detail_retired_at": "",
+  "series_retired_at": "",
   "usage": null,
   "energy_estimate": null,
   "prediction": null,
