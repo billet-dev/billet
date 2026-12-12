@@ -861,7 +861,7 @@ func (a *Allocator) GoldenUnrestorable(ctx context.Context, golden workspace.Gol
 	err := a.db.View(ctx, func(tx querier) error {
 		q := state.ReadQueries(tx)
 
-		matching, other, err := goldenFingerprintHosts(ctx, q, golden)
+		_, other, err := goldenFingerprintHosts(ctx, q, golden)
 		if err != nil {
 			return err
 		}
@@ -892,7 +892,8 @@ func (a *Allocator) GoldenUnrestorable(ctx context.Context, golden workspace.Gol
 
 			holders++
 
-			if matching[h.Name] || !other[h.Name] {
+			// ONE NOT ASKED, OR ONE OF ITS OWN FINGERPRINT, is none that said another, and keeps it.
+			if !other[h.Name] {
 				return nil
 			}
 		}
