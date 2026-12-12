@@ -53,9 +53,10 @@ func TestASessionsLimitsAreTheGuestsMemorys(t *testing.T) {
 
 	page := int64(os.Getpagesize())
 
-	// EVERY LIMIT WITHIN THE GUEST'S MEMORY, at ADR-057's sizes and an odd one: the launches, the
-	// engine's headroom, the forwarder's leaf and the agent's reserve together never past it.
-	for _, kb := range []int64{1048576, 2097152, 2000001} {
+	// EVERY LIMIT WITHIN THE GUEST'S MEMORY, at what a guest of ADR-057's baselines reads (four
+	// times its baseline: 2, 4 and 8 GiB), the small guests a floor is held at, and an odd size: the
+	// launches, the engine's headroom, the forwarder's leaf and the agent's reserve never past it.
+	for _, kb := range []int64{2097152, 4194304, 8388608, 1048576, 2000001} {
 		lim, err := agentLimits(meminfo(fmt.Sprintf("MemTotal:        %d kB\nMemFree:  1 kB\n", kb)))
 		if err != nil {
 			t.Fatalf("%d kB: %v", kb, err)

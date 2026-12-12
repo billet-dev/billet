@@ -103,9 +103,7 @@ func agentMicroVM(ctx context.Context, env cli.Env, hooksAddr, bridgeAddr, dir s
 
 	go reapAsInit(reapCtx, session.procs, log)
 
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-
+	// ITS STOP IS ctx's END, which the command line gives on the first SIGTERM or SIGINT.
 	served := make(chan error, 1)
 
 	go func() { served <- srv.ListenAndServe() }()

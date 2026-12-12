@@ -46,8 +46,10 @@ func runReaperStandIn() int {
 
 	procs := &procSet{}
 
-	// A REAPER SPINNING while many children end at once: none is taken for an orphan before its
-	// start records it, so every one's own wait answers its status.
+	// A REAPER SPINNING while many children end at once: none is taken for an orphan, so every
+	// one's own wait answers its status. (That none is taken before its start records it, in the
+	// microseconds between the fork and the record, is held by construction, the start holding the
+	// reaper's lock across both, rather than reached here.)
 	spin, stopSpin := make(chan struct{}), make(chan struct{})
 
 	go func() {
