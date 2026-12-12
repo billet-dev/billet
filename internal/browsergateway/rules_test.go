@@ -1,0 +1,146 @@
+package browsergateway
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/netip"
+	"strconv"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/microvmegress"
+)
+
+func strconvItoa(n int) string { return strconv.Itoa(n) }
+
+// AN ADDRESS IS PUBLIC ONLY OUTSIDE EVERY SPECIAL-PURPOSE RANGE, AND ADMITTED ONLY OUTSIDE WHAT IS
+// DENIED: private, shared, loopback, link-local (a cloud's metadata), documentation, benchmarking,
+// reserved and multicast ranges, and IPv6's ways to an IPv4 address, are none of the public
+// internet's; an IPv4 address mapped into IPv6 is judged as itself.
+func TestAnAddressIsPublicOnlyOutsideEverySpecialRange(t *testing.T) {
+	t.Parallel()
+
+	for _, a := range []string{"1.1.1.1", "93.184.215.14", "2606:4700:4700::1111", "::ffff:1.1.1.1"} {
+		if !public(netip.MustParseAddr(a)) {
+			t.Errorf("%s is not public", a)
+		}
+	}
+
+	for _, a := range []string{
+		"10.1.2.3", "172.16.0.1", "192.168.1.1", "100.64.0.1", "127.0.0.1", "169.254.169.254", "0.0.0.1",
+		"192.0.0.8", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "240.0.0.1", "255.255.255.255",
+		"224.0.0.1", "::1", "fe80::1", "fc00::1", "fd00:ec2::254", "64:ff9b::a00:1", "2002:a00:1::1",
+		"2001:0:1::1", "2001:db8::1", "ff02::1", "::", "::ffff:10.0.0.1", "fec0::1",
+	} {
+		if public(netip.MustParseAddr(a)) {
+			t.Errorf("%s is public", a)
+		}
+	}
+
+	deny := []netip.Prefix{netip.MustParsePrefix("1.1.1.0/24")}
+	if admitted(netip.MustParseAddr("1.1.1.1"), deny) || admitted(netip.MustParseAddr("::ffff:1.1.1.1"), deny) ||
+		!admitted(netip.MustParseAddr("8.8.8.8"), deny) {
+		t.Error("a denied prefix is not held")
+	}
+}
+
+// A RULE IS A LIST OF EXACT LOWER-CASE NAMES, OR NONE AT ALL: an empty list, a wildcard, an upper
+// case, a trailing dot or an address is refused; nil is every public host.
+func TestARuleIsExactNamesOrNone(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+
+	cred, err := microvmegress.NewCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ok := range []Rule{{}, {Hosts: []string{"a.example", "b-c.example"}}} {
+		if err := reg.Register(cred, ok); err != nil {
+			t.Errorf("%v: %v", ok, err)
+		}
+	}
+
+	for _, bad := range [][]string{{}, {"*.example"}, {"A.example"}, {"a.example."}, {"1.2.3.4:80"}, {""}, {"-a.example"}} {
+		if err := reg.Register(cred, Rule{Hosts: bad}); !errors.Is(err, ErrRule) {
+			t.Errorf("%q: %v, want ErrRule", bad, err)
+		}
+	}
+
+	if err := reg.Register(microvmegress.Credential{}, Rule{}); err == nil {
+		t.Error("a credential never made was registered")
+	}
+}
+
+// A TUNNEL'S SERVER NAME IS READ FROM ITS CLIENTHELLO, EXACTLY ONE, OR NOT AT ALL: a real TLS
+// client's hello names its server, lower case, and nothing is consumed; bytes that are not a
+// ClientHello, one cut short, or one naming no server, are could-not-tell.
+func TestATunnelsServerNameIsReadFromItsClientHello(t *testing.T) {
+	t.Parallel()
+
+	hello := func(name string) []byte {
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+
+		go func() {
+			_ = tls.Client(a, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake() //nolint:gosec // only its hello is read
+		}()
+
+		br := bufio.NewReader(b)
+
+		head, err := br.Peek(5)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		n := int(head[3])<<8 | int(head[4])
+
+		rec, err := br.Peek(5 + n)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return bytes.Clone(rec)
+	}
+
+	rec := hello("Listed.Example")
+	br := bufio.NewReader(bytes.NewReader(rec))
+
+	if name, err := serverName(br); err != nil || name != "listed.example" || br.Buffered() != len(rec) {
+		t.Errorf("a real hello: %q, %v, %d buffered of %d", name, err, br.Buffered(), len(rec))
+	}
+
+	for why, b := range map[string][]byte{
+		"plain HTTP":   []byte("GET / HTTP/1.1\r\n\r\n"),
+		"cut short":    rec[:len(rec)-1],
+		"nothing":      {},
+		"another type": append([]byte{23}, rec[1:]...),
+		"no name":      hello(""),
+	} {
+		if _, err := serverName(bufio.NewReader(bytes.NewReader(b))); !errors.Is(err, errNoServerName) {
+			t.Errorf("%s: %v, want errNoServerName", why, err)
+		}
+	}
+}
+
+// FuzzServerName holds the hello reader to never panicking and never naming a server it was not
+// given: whatever it answers is lower case and was in the bytes.
+func FuzzServerName(f *testing.F) {
+	f.Add([]byte{22, 3, 1, 0, 4, 1, 0, 0, 0})
+	f.Add([]byte("GET / HTTP/1.1\r\n\r\n"))
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		name, err := serverName(bufio.NewReader(bytes.NewReader(b)))
+		if err != nil {
+			return
+		}
+
+		if name == "" || !bytes.Contains(bytes.ToLower(b), []byte(name)) {
+			t.Errorf("named %q, which the bytes do not hold", name)
+		}
+	})
+}
