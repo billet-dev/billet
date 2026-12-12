@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -223,13 +224,69 @@ func TestAPlainRequestsHostThatIsNotASCIIIsRefused(t *testing.T) {
 		t.Errorf("an ASCII host in upper case: %d, want 200", code)
 	}
 
-	if got := <-reached; got != "KITE.example:"+port {
-		t.Errorf("the origin was reached as %q", got)
+	select {
+	case got := <-reached:
+		if got != "KITE.example:"+port {
+			t.Errorf("the origin was reached as %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ASCII host never reached its origin")
 	}
 
 	select {
 	case host := <-reached:
 		t.Errorf("a refused host reached its origin as %q", host)
 	default:
+	}
+}
+
+// A RESPONSE HEAD WELL WITHIN THE BOUND IS CARRIED: a 32 KiB head from an origin reaches the
+// browser whole.
+func TestAResponseHeadWithinItsBoundIsCarried(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	long := strings.Repeat("c", 32<<10)
+	port := rawOrigin(t, func(c net.Conn, _ *http.Request, _ string) {
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nX-Long: "+long+"\r\nContent-Length: 2\r\n\r\nok") //nolint:errcheck // the test reads what arrived
+	})
+	r.resolved["listed.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+
+	c, br := r.open(r.session(Rule{Hosts: []string{"listed.example"}}))
+	if code, body := exchange(t, c, br, "GET http://listed.example:"+port+"/ HTTP/1.1\r\n\r\n"); code != http.StatusOK || body != "ok" {
+		t.Errorf("a 32 KiB response head: %d %q", code, body)
+	}
+}
+
+// A SESSION REGISTERED AGAIN WITH ANOTHER RULE ENDS WHAT IT HOLDS OPEN: a tunnel opened under the
+// old list ends once the list changes; registered again with the same list, it is kept.
+func TestARuleChangedEndsWhatTheSessionHoldsOpen(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	port := tlsOrigin(t, "listed.example")
+	r.resolved["listed.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+	cred := r.session(Rule{Hosts: []string{"listed.example"}})
+
+	c, br := r.open(cred)
+	if code := connect(t, c, br, "listed.example:"+itoa(port)); code != http.StatusOK {
+		t.Fatalf("the tunnel: %d", code)
+	}
+
+	tunnel := tlsClient(c, br, "listed.example")
+	if !echoesOn(tunnel) {
+		t.Fatal("the tunnel did not carry")
+	}
+
+	if err := r.reg.Register(testNode, digestOf(t, cred), Rule{Hosts: []string{"listed.example"}}); err != nil || !echoesOn(tunnel) {
+		t.Errorf("registered again with the same list, the tunnel was ended: %v", err)
+	}
+
+	if err := r.reg.Register(testNode, digestOf(t, cred), Rule{Hosts: []string{"other.example"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if echoesOn(tunnel) {
+		t.Error("a tunnel opened under the old list carried on under the new one")
 	}
 }

@@ -74,8 +74,9 @@ func NewRegistry() *Registry {
 // registers, replaces and forgets only its own sessions.
 var ErrRegistrant = errors.New("browsergateway: a session another registrant holds")
 
-// Register makes the session d names known as registrant's, with rule; registering it again
-// replaces its rule for the connections it opens after.
+// Register makes the session d names known as registrant's, with rule. Registering it again with
+// another rule replaces it and ends every connection the session holds, so none carries on under
+// the rule it no longer has; with the same rule it changes nothing.
 func (r *Registry) Register(registrant string, d Digest, rule Rule) error {
 	if registrant == "" {
 		return fmt.Errorf("%w: no registrant", ErrRegistrant)
@@ -87,26 +88,48 @@ func (r *Registry) Register(registrant string, d Digest, rule Rule) error {
 
 	rule.Hosts = slices.Clone(rule.Hosts)
 
+	ends, err := r.register(registrant, d, rule)
+
+	// ENDED OUTSIDE THE LOCK, which each connection's release takes.
+	for _, cancel := range ends {
+		cancel()
+	}
+
+	return err
+}
+
+// register is Register under the lock, answering the cancels of the connections a changed rule
+// ends.
+func (r *Registry) register(registrant string, d Digest, rule Rule) ([]context.CancelFunc, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if s, ok := r.sessions[d]; ok {
-		if s.registrant != registrant {
-			return ErrRegistrant
-		}
+	s, ok := r.sessions[d]
 
-		s.rule = rule
+	switch {
+	case !ok:
+		r.sessions[d] = &session{registrant: registrant, rule: rule, conns: map[net.Conn]context.CancelFunc{}}
 
-		return nil
+		return nil, nil
+	case s.registrant != registrant:
+		return nil, ErrRegistrant
+	case slices.Equal(s.rule.Hosts, rule.Hosts) && (s.rule.Hosts == nil) == (rule.Hosts == nil):
+		return nil, nil
 	}
 
-	r.sessions[d] = &session{registrant: registrant, rule: rule, conns: map[net.Conn]context.CancelFunc{}}
+	s.rule = rule
 
-	return nil
+	ends := make([]context.CancelFunc, 0, len(s.conns))
+	for _, cancel := range s.conns {
+		ends = append(ends, cancel)
+	}
+
+	return ends, nil
 }
 
-// Registered is every session registrant holds, in its digests' order: what a node reads back to
-// register again what it still runs, after the gateway's restart or its own.
+// Registered is every session registrant holds, in its digests' order: what a node reads back
+// after its own restart, to forget what it no longer runs (a gateway's restart leaves it empty, and
+// the node registers again what it runs).
 func (r *Registry) Registered(registrant string) []Digest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -138,19 +161,17 @@ func (r *Registry) Forget(registrant string, d Digest) {
 		return
 	}
 
-	key := d
-
 	// EACH ENDED BY ITS OWN CANCEL, which closes the connection and what it reaches out with
 	// (handle's): one mechanism, at once, none waiting on another's close.
 	var ends []context.CancelFunc
 
-	if s := r.sessions[key]; s != nil {
+	if s := r.sessions[d]; s != nil {
 		for _, cancel := range s.conns {
 			ends = append(ends, cancel)
 		}
 	}
 
-	delete(r.sessions, key)
+	delete(r.sessions, d)
 	r.mu.Unlock()
 
 	for _, cancel := range ends {

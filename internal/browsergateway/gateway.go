@@ -578,7 +578,8 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 		req.Header["User-Agent"] = nil // nothing of Go's own is added
 	}
 
-	// NOTHING WRITTEN TO AN ORIGIN once the session is forgotten.
+	// NOTHING NEW WRITTEN TO AN ORIGIN once the session is seen forgotten: a forget landing after
+	// this check is ended by the origin's own close, which it triggers.
 	if ctx.Err() != nil {
 		return false
 	}
