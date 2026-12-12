@@ -247,6 +247,22 @@ func BrowserScope(image string) string { return "browser:" + image }
 // a browser golden's: no repository's, and no browser golden's.
 func BaseScope(image string) string { return "base:" + image }
 
+// UnrestorableRebuildBy is who asked for the rebuild the control plane asks of golden once no host can
+// restore it any more (#1928), the one spelling: recorded on the rebuild, it is what durably says which
+// golden the rebuild replaces, whose retirement waits for it to publish.
+func UnrestorableRebuildBy(golden string) string { return unrestorableRebuild + golden }
+
+// UnrestorableRebuildOf is the golden a rebuild replaces when requestedBy is UnrestorableRebuildBy's, and
+// whether it is.
+func UnrestorableRebuildOf(requestedBy string) (string, bool) {
+	golden, ok := strings.CutPrefix(requestedBy, unrestorableRebuild)
+
+	return golden, ok && golden != ""
+}
+
+// unrestorableRebuild begins what UnrestorableRebuildBy records.
+const unrestorableRebuild = "billet: rebuild of a golden no host restores, "
+
 // RunnerScope is the scope a runner golden of tier is admitted for (#939), config's one spelling:
 // no repository's, browser golden's or base golden's, and the only one a node forks a runner from.
 func RunnerScope(tier string) string { return config.RunnerGoldenScope(tier) }
