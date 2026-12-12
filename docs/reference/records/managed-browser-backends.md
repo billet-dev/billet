@@ -144,6 +144,18 @@ Measured on 2026-12-07 and 2026-12-08 in the same account and region, for what A
 
 **What this decides, and what it leaves.** The proof of a fork under the default capabilities is `/dev/sysgenid`'s count, read before the session is released; under `ALL`, the kernel's reseed record corroborates it. Whether the counter changes before or after the generator's reseed cannot be seen from inside a guest under the default capabilities; under `ALL` the reseed is logged before `/run`. Since a resume adds nothing a guest can read, a resumed spare cannot prove a fork of its own, and ADR-057's warm spares are off (its amendment of 2026-12-08). The engine's start inside `/run`, the build's.
 
+## billet's own image, measured before its provider (#1031's build)
+
+Measured on 2026-12-12 in the development AWS account, us-west-2, before the provider was built, for what the image's design (ADR-057, amended 2026-12-12) left to a real MicroVM. The image was billet's own build context (`internal/microvmimage`, the code artifact `microvmimage.Context` writes), Amazon Linux 2023 with Google's current stable Chrome (159.0.8154.58), built with `ALL` at a 1 GB minimum, its billet the merged agent and validation plus one probe-only log line of the session's limits, never committed. Its hooks gave `/validate` 600 s and `/run` 60 s.
+
+- **`/run`'s timeout is at most 60 s.** `CreateMicrovmImage` refused `runTimeoutInSeconds` 120: *must have value less than or equal to 60*. The agent's `/run` (its proof and its session's start) is held within it.
+- **The image's own check passed in Lambda's builder.** `billet guest microvm check`, the build's last step (Chrome's path taken, Chrome, Xvfb and the fonts proved root's alone), took 0.1 s there.
+- **A validation's MicroVM is a fork of the capture.** Both validation MicroVMs Lambda ran proved their fork from `/ready`'s look (the counter one past it, the kernel's reseed since) and started and stopped the image's Chrome through the engine, at 03:20:37 and 03:20:41 UTC, under a second each from start to stop; ADR-057's first branch, Chrome started once at `/validate`, stands.
+- **A 1 GB baseline's guest reads four times it.** `/proc/meminfo` said `MemTotal: 4100448 kB` (MemAvailable 3,777,084 kB at the agent's start), and the session's limits came to 3,594,878,976 bytes for the launches beside the engine's 256 MiB.
+- **`/run` proved its fork and started its session in seconds.** Four MicroVMs of the image ran with a run payload made by hand; each was RUNNING within about 5 s of its run's call, and through the endpoint its bridge answered `/billet/bridge` with its own refusal of a request that is not a WebSocket upgrade (400), and `/` with 404, which Lambda sends a guest only once `/run` has answered 200.
+- **A run's own output reached no log.** With `--logging` naming the image's log group and an execution role that may write to it, nothing a run wrote reached CloudWatch; the image's build and its validation's did, once its build role could write them.
+- **An image's last version is deleted with the image.** `DeleteMicrovmImageVersion` refused it: *This is the last version. Please delete the entire image*.
+
 ## Lambda MicroVMs for billet's builds (#1031's question 9, now #1564)
 
 - **Docker runs in one**, with `additionalOsCapabilities: ALL`: dockerd started once `iptables` was there, `hello-world` ran in 1.7 s with its pull, and a `--privileged` container had every capability. dockerd could not enable the cgroup controllers for its containers (`cgroup.subtree_control` is absent), so a job's containers would have no CPU or memory limits of their own.
@@ -195,3 +207,13 @@ The hooks' measurement (2026-12-07 and 2026-12-08) made its own, each named `woe
 | 12-07 08:07 | IAM role `woei282-c-mvm-build` (inline policies: the artifact's read, and from 12-08 08:11 its images' log groups) | 08:34 |
 | 12-07 08:07 to 12-08 08:31 | MicroVM images `woei282-c-def` (versions 1.0 to 5.0; 3.0 failed) and `woei282-c-all` (1.0 to 3.0; 1.0 and 2.0 failed, the probe's own blocking read of `/dev/kmsg`), and their log groups | 08:34 to 08:36 |
 | 12-08 08:08 to 08:33 | 22 MicroVMs, each terminated by the run that made it | each within its run |
+
+The measurement of billet's own image (2026-12-12) made its own, each named `woei282-e-*`, tagged the same, recorded as made and deleted by exact name; afterwards no MicroVM, image, log group, bucket or role of it remained, by tag and by each service's own listing.
+
+| Made (UTC, 2026-12-12) | What | Deleted (UTC) |
+|---|---|---|
+| 03:11 | S3 bucket `woei282-e-mvm-<account>` (the code artifact) | 03:33 |
+| 03:11 | IAM role `woei282-e-mvm-build` (inline policies: the artifact's read, and from 03:17 the image's log groups) | 03:34 |
+| 03:11 to 03:17 | MicroVM image `woei282-e` (versions 1.0 and 2.0) and its log group | 03:33 to 03:44 |
+| 03:27 | IAM role `woei282-e-mvm-exec` (its runs' logs alone) | 03:34 |
+| 03:25 to 03:33 | Four MicroVMs, each terminated by the run that made it | each within its run |
