@@ -1,4 +1,4 @@
--- migration 145: workspace_egress_closed
+-- migration 146: workspace_egress_closed
 --
 -- A WORKSPACE ITS NODE CLOSED, SAID (#1484). Since #1450 a node closes a workspace whose network
 -- rules something else removed and it cannot put back, or whose record of them it cannot read: the

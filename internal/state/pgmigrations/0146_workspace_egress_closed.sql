@@ -1,6 +1,6 @@
--- migration 145: workspace_egress_closed
+-- migration 146: workspace_egress_closed
 --
--- The twin of internal/state/migrations/0145_workspace_egress_closed.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0146_workspace_egress_closed.sql; the reasoning is there.
 
 -- +billet:statement
 ALTER TABLE workspaces ADD COLUMN egress_closed text NOT NULL DEFAULT '';
