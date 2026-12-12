@@ -1658,7 +1658,7 @@ jobs:
           cat "$RUNNER_TEMP/browsergateway.out"
           grep -q -- "^--- PASS: TestANodeHoldsTheSocketAndItsPeerApart " "$RUNNER_TEMP/browsergateway.out" || { echo "TestANodeHoldsTheSocketAndItsPeerApart did not pass"; exit 1; }
 
-      - name: Prove the browser gateway binds its control socket only in a directory root or it holds
+      - name: Prove the browser gateway binds its control socket only below directories no other account may change
         if: matrix.group == 'policy'
         run: |
           go test -c -o "$RUNNER_TEMP/appgateway.test" ./internal/app

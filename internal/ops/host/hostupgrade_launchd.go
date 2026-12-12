@@ -225,6 +225,9 @@ func (h *launchdHost) ProveStable(ctx context.Context) error {
 // `billet uplink shape` refuses on a Mac.
 func (h *launchdHost) RestartUplink(context.Context) error { return nil }
 
+// RestartGateway has nothing to restart: the browser gateway is a systemd unit.
+func (h *launchdHost) RestartGateway(context.Context) error { return nil }
+
 // RestorePreserved puts back what PreserveCurrent copied.
 func (h *launchdHost) RestorePreserved(_ context.Context, dir string) error {
 	preserved := filepath.Join(dir, "preserved")

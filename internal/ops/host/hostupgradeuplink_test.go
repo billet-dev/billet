@@ -11,14 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/deploy"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/lifeops"
 )
 
 // uplinkSystemctl stands in for systemctl, answering `show` about the shaper's
-// unit with the given states and refusing a restart, and records each call
-// with the deadline it ran under.
+// unit, or the browser gateway's, with the given states and refusing a restart,
+// and records each call with the deadline it ran under.
 type uplinkSystemctl struct {
 	enabled, active string
 	calls           [][]string
@@ -33,7 +34,7 @@ func (s *uplinkSystemctl) run(ctx context.Context, _ string, args []string) ([]b
 	}
 
 	switch {
-	case args[0] == "show" && args[len(args)-1] == uplinkUnit:
+	case args[0] == "show" && (args[len(args)-1] == uplinkUnit || args[len(args)-1] == deploy.GatewayUnitName):
 		return []byte("LoadState=loaded\nUnitFileState=" + s.enabled + "\nActiveState=" + s.active + "\n"), nil
 	case args[0] == "restart":
 		return nil, errors.New("Job for " + args[len(args)-1] + " failed")
@@ -115,5 +116,40 @@ func TestALaunchdHostHasNoShaperToRestart(t *testing.T) {
 
 	if err := (&launchdHost{}).RestartUplink(t.Context()); err != nil {
 		t.Fatalf("a Mac's shaper restart answered %v", err)
+	}
+}
+
+// THE TRANSACTION RESTARTS billet-gateway.service, and leaves a disabled one alone,
+// asserted at the systemctl the host runs.
+func TestTheTransactionRestartsTheBrowserGateway(t *testing.T) {
+	s := &uplinkSystemctl{enabled: "enabled", active: "active"}
+	h := uplinkHost(t, s, io.Discard)
+
+	_ = h.RestartGateway(t.Context()) //nolint:errcheck // the fake's restart is refused; the call is what is asserted
+
+	if !slices.ContainsFunc(s.calls, func(c []string) bool {
+		return slices.Equal(c, []string{"restart", "--", deploy.GatewayUnitName})
+	}) {
+		t.Fatalf("the host never asked systemd to restart %s: %v", deploy.GatewayUnitName, s.calls)
+	}
+
+	if _, ok := s.deadlines["restart"]; !ok {
+		t.Fatal("the gateway's restart ran under no deadline")
+	}
+
+	disabled := &uplinkSystemctl{enabled: "disabled", active: "active"}
+
+	var out bytes.Buffer
+
+	if err := uplinkHost(t, disabled, &out).RestartGateway(t.Context()); err != nil {
+		t.Fatalf("a disabled gateway answered %v; want it left alone", err)
+	}
+
+	if slices.ContainsFunc(disabled.calls, func(c []string) bool { return c[0] == "restart" }) {
+		t.Fatalf("a disabled gateway was restarted: %v", disabled.calls)
+	}
+
+	if want := "left " + deploy.GatewayUnitName + " alone: not enabled"; !strings.Contains(out.String(), want) {
+		t.Fatalf("the transaction said %q, want it to say %q", out.String(), want)
 	}
 }

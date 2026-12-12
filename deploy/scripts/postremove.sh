@@ -17,6 +17,11 @@ set -e
 #   rm -rf /var/lib/billet /var/lib/billet-uplink /etc/billet
 #   rm -f /etc/needrestart/conf.d/90-billet.conf
 #   userdel billet
+#
+# and the browser gateway's, whose key every session's grant pinned:
+#
+#   rm -rf /var/lib/billet-gateway /etc/billet-gateway
+#   userdel billet-gateway
 
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true

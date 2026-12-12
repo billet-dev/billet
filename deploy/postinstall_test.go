@@ -230,7 +230,7 @@ func TestPackageCreatesTheHostLockDirectoryWhereSystemdRuns(t *testing.T) {
 		"-i", "ubuntu:24.04", "sh", "-eu")
 	cmd.Stdin = strings.NewReader(`
 mkdir /shim
-printf '#!/bin/sh\nprintf "systemctl %%s\\n" "$*" >>/calls\n[ "$1" != daemon-reload ] || exit "${RELOAD_EXIT:-0}"\nexit 0\n' >/shim/systemctl
+printf '#!/bin/sh\nprintf "systemctl %%s\\n" "$*" >>/calls\n[ "$1" != daemon-reload ] || exit "${RELOAD_EXIT:-0}"\n[ "$1" != is-active ] || exit "${IS_ACTIVE_EXIT:-3}"\nexit 0\n' >/shim/systemctl
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>/tmpfiles.argv\nprintf "tmpfiles\\n" >>/calls\nexit "${TMPFILES_EXIT:-0}"\n' >/shim/systemd-tmpfiles
 chmod 0755 /shim/systemctl /shim/systemd-tmpfiles
 
@@ -257,6 +257,30 @@ timer_at=$(grep -n 'enable --now billet-images-refresh.timer' /calls | cut -d: -
 if [ -z "${reload_at}" ] || [ -z "${tmpfiles_at}" ] || [ -z "${timer_at}" ] ||
     [ "${reload_at}" -ge "${tmpfiles_at}" ] || [ "${tmpfiles_at}" -ge "${timer_at}" ]; then
     echo "the directory was not made between a reload and the image refresh's timer:" >&2
+    cat /calls >&2
+    exit 1
+fi
+
+# THE GATEWAY: a stopped one is never restarted, a running one is on a configure, and
+# none is on an aborted removal, whose old package is still the one installed.
+if grep -q 'try-restart' /calls; then
+    echo "the package restarted a gateway that was not running:" >&2
+    cat /calls >&2
+    exit 1
+fi
+rm -f /calls
+IS_ACTIVE_EXIT=0 PATH="/shim:${PATH}" sh /postinstall.sh configure
+restart_at=$(grep -n '^systemctl try-restart billet-gateway.service$' /calls | head -n 1 | cut -d: -f1)
+reload_before=$(head -n "${restart_at:-0}" /calls | grep -c '^systemctl daemon-reload$' || true)
+if [ -z "${restart_at}" ] || [ "${reload_before}" -eq 0 ]; then
+    echo "the package did not restart a running gateway onto its binary after a reload:" >&2
+    cat /calls >&2
+    exit 1
+fi
+rm -f /calls
+IS_ACTIVE_EXIT=0 PATH="/shim:${PATH}" sh /postinstall.sh abort-remove
+if grep -q 'try-restart' /calls; then
+    echo "the package restarted the gateway on an aborted removal:" >&2
     cat /calls >&2
     exit 1
 fi
