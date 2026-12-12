@@ -36,13 +36,19 @@ func (p *Provider) BrowserReady(ctx context.Context) error {
 // only after /run proved it), the session's grant is handed to its forwarder, and only then is
 // it registered at the gateway, which a launch that fails after forgets.
 func (p *Provider) LaunchBrowser(
-	ctx context.Context, spec provider.Spec, snapshot string, _ provider.SnapshotEvidence,
+	ctx context.Context, spec provider.Spec, snapshot string, want provider.SnapshotEvidence,
 ) (*provider.Instance, error) {
 	if err := provider.CheckBrowser(spec); err != nil {
 		return nil, fmt.Errorf("lambdamicrovm: %w", err)
 	}
 
-	image, version, err := snapshotOf(snapshot)
+	// THE IMAGE AND ITS VERSION ARE THE GOLDEN'S EVIDENCE, its disk as its capture recorded it: the
+	// snapshot is the plane's own name for the golden, never an image's.
+	if snapshot == "" {
+		return nil, errors.New("lambdamicrovm: a launch names no golden")
+	}
+
+	image, version, err := snapshotOf(want.Disk)
 	if err != nil {
 		return nil, err
 	}

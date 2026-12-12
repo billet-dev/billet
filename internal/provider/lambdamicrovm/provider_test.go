@@ -32,6 +32,12 @@ import (
 
 const testImage = "arn:aws:lambda:us-west-2:111122223333:microvm-image:browser"
 
+// testGolden is the plane's name for the golden, and testEvidence what its capture recorded: the
+// image and version a launch runs are the evidence's disk, never the golden's name.
+const testGolden = "golden-0123"
+
+var testEvidence = provider.SnapshotEvidence{Disk: testImage + "@1.0"}
+
 // fakeLambda is Lambda as measured on 2026-12-12: a token names its MicroVM for good, its
 // replayed answer the first one; a token in flight answers ErrConflict; another request's
 // parameters under a token answer ErrValidation. Each MicroVM it makes serves a real bridge.
@@ -381,7 +387,7 @@ func browserSpec(t *testing.T, name string, hosts []string) provider.Spec {
 func (r *rig) launch(t *testing.T, spec provider.Spec) (*provider.Instance, error) {
 	t.Helper()
 
-	return r.p.LaunchBrowser(t.Context(), spec, testImage+"@1.0", provider.SnapshotEvidence{})
+	return r.p.LaunchBrowser(t.Context(), spec, testGolden, testEvidence)
 }
 
 // A SESSION'S LAUNCH RECORDS ITS RUN BEFORE IT IS SENT, PROVES ITS FORK BY ITS BRIDGE, HANDS ITS
@@ -930,7 +936,7 @@ func TestABridgesDialIsBoundedByItsCaller(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := r.p.LaunchBrowser(ctx, browserSpec(t, "billet-ws-hang", nil), testImage+"@1.0", provider.SnapshotEvidence{})
+		_, err := r.p.LaunchBrowser(ctx, browserSpec(t, "billet-ws-hang", nil), testGolden, testEvidence)
 		done <- err
 	}()
 
@@ -965,7 +971,7 @@ func TestAConnectionOutlivesTheCallThatOpenedIt(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 
-	if _, err := r.p.LaunchBrowser(ctx, spec, testImage+"@1.0", provider.SnapshotEvidence{}); err != nil {
+	if _, err := r.p.LaunchBrowser(ctx, spec, testGolden, testEvidence); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1340,5 +1346,26 @@ func TestARunReplacedBeforeItsMarkIsNeverMarkedEnded(t *testing.T) {
 
 	if now := mustRecord(t, r.p, spec.Name); now.Ended {
 		t.Error("the new run's record was marked ended for the old run's end")
+	}
+}
+
+// A LAUNCH RUNS THE IMAGE ITS GOLDEN'S EVIDENCE NAMES, never one its snapshot's name could be read as:
+// the plane names a golden by its own id.
+func TestALaunchRunsTheImageItsEvidenceNames(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-evidence", nil)
+
+	if _, err := r.p.LaunchBrowser(t.Context(), spec, testImage+"@1.0", provider.SnapshotEvidence{}); err == nil {
+		t.Error("a launch whose evidence names no image ran one its snapshot's name could be read as")
+	}
+
+	if _, err := r.p.LaunchBrowser(t.Context(), spec, testGolden, testEvidence); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := mustRecord(t, r.p, spec.Name); rec.Image != testImage || rec.ImageVersion != "1.0" {
+		t.Errorf("the run is of %s@%s, want the evidence's", rec.Image, rec.ImageVersion)
 	}
 }
