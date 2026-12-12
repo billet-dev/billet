@@ -1,7 +1,6 @@
 package app
 
 import (
-	"io"
 	"log/slog"
 	"strings"
 	"testing"
@@ -23,7 +22,7 @@ func TestAResumeNarrowedAfterItsClaimWaitsAndKeepsItsGeneration(t *testing.T) {
 	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"example.com"}}}}
 	clock := newTestClock()
-	ctl, a, wire, _, _ := controllerLogging(t, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)),
+	ctl, a, wire, _, _ := controllerLogging(t, cfg, slog.New(slog.DiscardHandler),
 		workspacectl.WithGenerationKeys(&countingGenerationKeys{}), workspacectl.WithClock(clock.now))
 	ws := runningWorkspace(t, ctl, a)
 
