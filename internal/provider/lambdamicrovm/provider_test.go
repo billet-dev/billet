@@ -49,8 +49,10 @@ type fakeLambda struct {
 	beforeRun func(token string)
 	getErr    error
 	order     *[]string
-	// stuck keeps a terminated MicroVM TERMINATING, never TERMINATED.
-	stuck bool
+	// stuck keeps a terminated MicroVM TERMINATING, never TERMINATED; terminateErr fails the next
+	// terminate.
+	stuck        bool
+	terminateErr error
 	// invalid refuses every run as never sent; conflicts answers a new token's first runs
 	// ErrConflict, its MicroVM still being made; terminating, when set, is closed once a terminate
 	// is asked, and the terminate waits for release.
@@ -231,6 +233,12 @@ func (l *fakeLambda) Terminate(_ context.Context, id string) error {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	if err := l.terminateErr; err != nil {
+		l.terminateErr = nil
+
+		return err
+	}
 
 	vm, ok := l.vms[id]
 	if !ok {
@@ -1162,13 +1170,22 @@ func TestARunFoundEndedIsAnsweredByItsRecordReadAgain(t *testing.T) {
 	old := mustRecord(t, r.p, spec.Name)
 	r.l.vms[old.ID].state = awsmicrovm.StateTerminated
 
-	// A RELAUNCH REPLACES THE RECORD while Find reads the old MicroVM.
+	// A RELAUNCH HOLDS THE NAME AND REPLACES THE RECORD while Find reads the old MicroVM.
+	var unlock func()
+
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+
 	r.l.onGet = func(id string) {
 		if id != old.ID {
 			return
 		}
 
 		r.l.onGet = nil
+		unlock = r.p.lock(spec.Name)
 
 		fresh, err := r.p.newRecord(spec, testImage, "1.0")
 		if err != nil {
@@ -1189,3 +1206,90 @@ func TestARunFoundEndedIsAnsweredByItsRecordReadAgain(t *testing.T) {
 		t.Errorf("a run replaced while its old MicroVM was read: %+v %v %v, want there and not ended", inst, found, err)
 	}
 }
+
+// A RELEASE THE GATEWAY WAS TOLD OF STAYS RELEASED: a destroy whose terminate failed after its forget
+// keeps its record, which the keeper never registers again and a relaunch finishes releasing.
+func TestAReleaseTheGatewayWasToldOfStaysReleased(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-release", []string{"example.com"})
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	d := mustDigest(t, mustRecord(t, r.p, spec.Name))
+	r.l.terminateErr = errors.New("terminate refused")
+
+	if td, err := r.p.Destroy(t.Context(), spec.Name); err == nil || td != provider.TeardownRequested {
+		t.Fatalf("a destroy whose terminate failed: %v %v", td, err)
+	}
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.mu.Lock()
+	_, held := r.g.held[d]
+	r.g.mu.Unlock()
+
+	if held {
+		t.Fatal("the keeper registered again a session whose release the gateway was told of")
+	}
+
+	// A LAUNCH ASKED OF ITS NAME FINISHES THE RELEASE, and is a new run of a new token.
+	old := mustRecord(t, r.p, spec.Name)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatalf("a launch over a release under way: %v", err)
+	}
+
+	if now := mustRecord(t, r.p, spec.Name); now.Token == old.Token || now.Releasing {
+		t.Errorf("a launch over a release under way handed back the released run: %+v", now)
+	}
+}
+
+// AWS'S NOT FOUND IS SAID ONCE A RUN, never at every listing.
+func TestAnUnansweredRunIsSaidOnce(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	var warns atomic.Int32
+
+	r.p.cfg.Log = slog.New(countingHandler{n: &warns})
+	spec := browserSpec(t, "billet-ws-quiet", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	r.l.getErr = awsmicrovm.ErrNotFound
+
+	for range 3 {
+		if _, err := r.p.List(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if n := warns.Load(); n != 1 {
+		t.Errorf("an unanswered run was said %d times over three listings, want once", n)
+	}
+}
+
+// countingHandler counts the warnings it is given.
+type countingHandler struct{ n *atomic.Int32 }
+
+func (h countingHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h countingHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level == slog.LevelWarn {
+		h.n.Add(1)
+	}
+
+	return nil
+}
+
+func (h countingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h countingHandler) WithGroup(string) slog.Handler      { return h }

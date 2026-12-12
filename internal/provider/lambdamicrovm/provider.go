@@ -86,6 +86,8 @@ type Provider struct {
 	// ends ends each held connection's context; dialing holds a name's dials of a class.
 	ends    map[*mux.Session]context.CancelFunc
 	dialing map[string]*sync.Mutex
+	// said is the MicroVM each name's unanswered read was said for.
+	said map[string]string
 	// launching holds a name whose launch is under way, which nothing else of the provider
 	// acts on meanwhile.
 	launching map[string]*sync.Mutex
@@ -138,7 +140,7 @@ func New(cfg Config) (*Provider, error) {
 	p := &Provider{
 		cfg: cfg, rs: records{dir: filepath.Join(cfg.StateDir, "lambda-microvm", "runs")},
 		conns: map[string]map[microvmbridge.Class]*mux.Session{}, launching: map[string]*sync.Mutex{},
-		ends: map[*mux.Session]context.CancelFunc{}, dialing: map[string]*sync.Mutex{},
+		ends: map[*mux.Session]context.CancelFunc{}, dialing: map[string]*sync.Mutex{}, said: map[string]string{},
 	}
 
 	if err := p.rs.ensure(); err != nil {
@@ -180,6 +182,20 @@ func (p *Provider) lock(name string) func() {
 	m.Lock()
 
 	return m.Unlock
+}
+
+// sayOnce says whether id's being unanswered for name is new.
+func (p *Provider) sayOnce(name, id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.said[name] == id {
+		return false
+	}
+
+	p.said[name] = id
+
+	return true
 }
 
 // tryLock holds name as lock does, if it is free now: what may wait for the next pass (the
@@ -226,9 +242,11 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 	case errors.Is(err, awsmicrovm.ErrNotFound):
 		// COULD-NOT-TELL AS PRESENCE, never absence, and never an error that fails a listing: AWS
 		// stops answering for an old MicroVM (its retention is not measured past two and a half
-		// hours), and one session's must not hold a node's whole inventory.
-		p.cfg.Log.Warn("Lambda no longer answers for a run's MicroVM; it is held until it is settled",
-			"instance", name, "microvm", r.ID)
+		// hours), and one session's must not hold a node's whole inventory. Said once a run.
+		if p.sayOnce(name, r.ID) {
+			p.cfg.Log.Warn("Lambda no longer answers for a run's MicroVM; it is held until it is settled",
+				"instance", name, "microvm", r.ID)
+		}
 
 		return &provider.Instance{ID: name, Name: name}, true, nil
 	case err != nil:
@@ -257,7 +275,9 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 func (p *Provider) markEnded(name, id string) bool {
 	unlock, ok := p.tryLock(name)
 	if !ok {
-		return true
+		// A LAUNCH OR A DESTROY HOLDS IT: what it does with the record is not known yet, so the run
+		// is answered there and not ended, and a later read records its end.
+		return false
 	}
 
 	defer unlock()
@@ -336,6 +356,16 @@ func (p *Provider) settle(ctx context.Context, r *record) error {
 	// one that could not be told keeps the record, and is asked again. Only a session never
 	// granted has nothing there: a registration follows the grant's record, and a crash between
 	// the two leaves the gateway holding what the record does not say.
+	// RELEASING FROM HERE, AND RECORDED BEFORE THE GATEWAY IS TOLD: nothing registers the session
+	// again once its release is asked, a forget or a terminate that fails leaving the record so.
+	if !r.Releasing {
+		r.Releasing = true
+
+		if err := p.rs.put(r); err != nil {
+			return err
+		}
+	}
+
 	if r.Granted {
 		if err := p.forget(ctx, r); err != nil {
 			return err

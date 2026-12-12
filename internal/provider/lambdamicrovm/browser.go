@@ -92,7 +92,8 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 	}
 
 	if found {
-		ended := r.Ended
+		// A RUN WHOSE RELEASE WAS ASKED IS FINISHED BEING RELEASED, never handed back.
+		ended := r.Ended || r.Releasing
 
 		if !ended {
 			vm, err := p.cfg.Lambda.Get(ctx, r.ID)
@@ -492,7 +493,7 @@ func (p *Provider) keepName(ctx context.Context, name string, holds map[[32]byte
 		return err
 	}
 
-	if !found || !r.Registered || r.Ended {
+	if !found || !r.Registered || r.Ended || r.Releasing {
 		return nil
 	}
 

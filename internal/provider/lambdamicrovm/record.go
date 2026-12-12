@@ -66,6 +66,9 @@ type record struct {
 	// Ended says AWS answered TERMINATED for ID, which it may later stop answering at all: the
 	// record keeps the proof, so a run settled late is never read again.
 	Ended bool `json:"ended,omitempty"`
+	// Releasing says its release was asked and the gateway told to forget it: nothing registers
+	// it again, and a launch asked of its name finishes the release first.
+	Releasing bool `json:"releasing,omitempty"`
 }
 
 var (
