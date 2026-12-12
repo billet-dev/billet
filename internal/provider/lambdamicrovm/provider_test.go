@@ -72,8 +72,9 @@ type fakeLambda struct {
 	beforeRun func(token string)
 	getErr    error
 	order     *[]string
-	// images is its image calls', when a test builds one.
-	images *fakeImages
+	// images is its image calls', when a test builds one; listErr fails a listing of MicroVMs.
+	images  *fakeImages
+	listErr error
 	// stuck keeps a terminated MicroVM TERMINATING, never TERMINATED; terminateErr fails the next
 	// terminate.
 	stuck        bool
