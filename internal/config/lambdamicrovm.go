@@ -179,13 +179,11 @@ func checkLambdaMicroVMRegion(region string) error {
 }
 
 // lambdaMicroVMUnavailable refuses a configuration naming lambda-microvm until its sessions can run
-// (#1031), and before it is lifted the real test measures, against AWS: a golden's image created as
-// the image builder under its grant; a session's run, its image's egress INTERNET_EGRESS, not asked
-// to pass that connector (which the node's grant denies) and reaching nothing but through the
-// deployment's connector; and a session's forwarder reaching the gateway.
-//
-// lambdaMicroVMUnavailable refuses a configuration naming lambda-microvm until its
-// sessions can run (#1031): until then a node of it would register and serve nothing.
+// (#1031): until then a node of it would register and serve nothing. Before it is lifted the real
+// test measures, against AWS: a golden's image created as the image builder under its grant; a
+// session's run, its image's egress INTERNET_EGRESS, not asked to pass that connector (which the
+// node's grant denies) and reaching nothing but through the deployment's connector; and a
+// session's forwarder reaching the gateway.
 func lambdaMicroVMUnavailable(where string) error {
 	return fmt.Errorf("%s: provider %q is not yet available: its sessions' proof of a fork and their "+
 		"egress through the deployment's gateway are still being built (#1031)", where, ProviderLambdaMicroVM)

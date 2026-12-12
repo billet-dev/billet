@@ -22,8 +22,8 @@ type lambdaMicroVMIAMFlags struct {
 // The NODE role is what `billet node` runs as: it runs, reads, reaches and ends MicroVMs of its
 // deployment's own golden images, passes Lambda's ingress connector and the deployment's egress
 // connector alone, assumes the image builder to create a golden's image, and deletes its goldens'
-// images; its every MicroVM action is held to
-// its images' owner tag, so the deployment's identity scopes it as an ec2 node's is.
+// images; its every MicroVM action is held to its images' owner tag, so the deployment's identity
+// scopes it as an ec2 node's is.
 //
 // The BUILD role (--build-role) is what Lambda builds a golden's image AS, node.lambda_microvm.
 // build.role: it reads the code artifacts and nothing else.
