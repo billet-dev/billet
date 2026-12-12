@@ -20,7 +20,7 @@ var devicesFileOffReadings = map[string][]string{
 	"internal/ops/host/lvmfilter.go": {
 		`case strings.TrimSpace(files) == "use_devicesfile=0":`,
 	},
-	"ansible_collections/junioryono/billet/roles/host/tasks/lvm-rbd-filter.yml": {
+	"ansible_collections/billet_dev/billet/roles/host/tasks/lvm-rbd-filter.yml": {
 		`that: billet_lvm_operator_devicesfile.stdout | trim == 'use_devicesfile=0'`,
 	},
 }
@@ -43,7 +43,7 @@ func TestNoBilletCodeRunsLVMWithItsDevicesFileOff(t *testing.T) {
 	var offenders []string
 
 	for _, top := range []string{"internal", "cmd", "deploy", "scripts", "actions", "tools", "ee",
-		"ansible_collections/junioryono/billet/roles", "ansible_collections/junioryono/billet/playbooks"} {
+		"ansible_collections/billet_dev/billet/roles", "ansible_collections/billet_dev/billet/playbooks"} {
 		start := filepath.Join(root, top)
 		if _, err := os.Stat(start); os.IsNotExist(err) {
 			continue

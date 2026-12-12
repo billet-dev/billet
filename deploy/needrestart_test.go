@@ -43,7 +43,7 @@ func TestTheNeedrestartDropInSaysOneThing(t *testing.T) {
 func TestTheRoleRendersThePackagedNeedrestartDropIn(t *testing.T) {
 	t.Parallel()
 
-	role, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/templates/needrestart-billet.conf.j2")
+	role, err := os.ReadFile("../ansible_collections/billet_dev/billet/roles/host/templates/needrestart-billet.conf.j2")
 	if err != nil {
 		t.Fatal(err)
 	}

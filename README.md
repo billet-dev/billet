@@ -158,7 +158,7 @@ Everything is at [billet.readthedocs.io](https://billet.readthedocs.io/en/latest
 - **[Operating](https://billet.readthedocs.io/en/latest/operating/status-and-leases.html)**: status and leases, nodes, guest images, the Actions cache, upgrades (automatic by default, on Linux, macOS and PostgreSQL controllers alike, and unable to go backwards by accident), backup and recovery, draining and stopping, CA rotation, troubleshooting.
 - **[Reference](https://billet.readthedocs.io/en/latest/reference/cli.html)**: every command and every configuration key, what is proven, the reference hardware, the [architecture decisions](https://billet.readthedocs.io/en/latest/reference/decisions/index.html) and the [acceptance records](https://billet.readthedocs.io/en/latest/reference/records/index.html).
 
-Terraform modules live under [`terraform/modules`](terraform/modules/billet/README.md), the Ansible collection under [`ansible_collections/junioryono/billet`](ansible_collections/junioryono/billet/README.md), and the published Actions under [`actions/`](actions).
+Terraform modules live under [`terraform/modules`](terraform/modules/billet/README.md), the Ansible collection under [`ansible_collections/billet_dev/billet`](ansible_collections/billet_dev/billet/README.md), and the published Actions under [`actions/`](actions).
 
 ## Alternatives
 

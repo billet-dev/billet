@@ -1012,7 +1012,7 @@ func TestTheChecksLVMIsThisHosts(t *testing.T) {
 func TestTheRoleReadsAReconcilesChangeFromItsWords(t *testing.T) {
 	t.Parallel()
 
-	role, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "roles",
+	role, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "roles",
 		"host", "tasks", "lvm-rbd-filter.yml"))
 	if err != nil {
 		t.Fatal(err)

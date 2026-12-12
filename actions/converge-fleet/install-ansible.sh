@@ -21,7 +21,7 @@
 set -euo pipefail
 
 checkout=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)
-tests="$checkout/ansible_collections/junioryono/billet/tests"
+tests="$checkout/ansible_collections/billet_dev/billet/tests"
 core_version=$(tr -d '[:space:]' <"$tests/ansible-core-version")
 posix_version=$(tr -d '[:space:]' <"$tests/ansible-posix-version")
 [[ -n $core_version && -n $posix_version ]] || {

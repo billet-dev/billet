@@ -14,7 +14,7 @@ import (
 func TestTheRoleRendersThePackagedGuestDisksRules(t *testing.T) {
 	t.Parallel()
 
-	tasks, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml")
+	tasks, err := os.ReadFile("../ansible_collections/billet_dev/billet/roles/host/tasks/guest-disks.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestTheRoleRendersThePackagedGuestDisksRules(t *testing.T) {
 		{"guest-disks.rules.j2", deploy.GuestDisksRulesRolePath, deploy.GuestDisksRules},
 		{"guest-disks-dm.rules.j2", deploy.GuestDisksDMRulesRolePath, deploy.GuestDisksDMRules},
 	} {
-		role, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/templates/" + r.template)
+		role, err := os.ReadFile("../ansible_collections/billet_dev/billet/roles/host/templates/" + r.template)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +158,7 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 
 	// AND THE ROLE REPLAYS A CHANGE TO EVERY CLASS; an EBS volume's replay, by its marked
 	// serial, is TestTheRoleReplaysOnlyTheEBSVolumesANodeMarked's.
-	tasks, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml")
+	tasks, err := os.ReadFile("../ansible_collections/billet_dev/billet/roles/host/tasks/guest-disks.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 func TestTheRolesTriggersTakeOnlyArgumentsUdevadm259Accepts(t *testing.T) {
 	t.Parallel()
 
-	tasks, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml")
+	tasks, err := os.ReadFile("../ansible_collections/billet_dev/billet/roles/host/tasks/guest-disks.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

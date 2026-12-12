@@ -15,10 +15,10 @@ import (
 )
 
 // vectorsPath is the ONE vector table both billet's Go and its Python are
-// held to: `ansible_collections/junioryono/billet/tests/fixtures/endpoint-vectors.json`,
+// held to: `ansible_collections/billet_dev/billet/tests/fixtures/endpoint-vectors.json`,
 // read from the package directory. A row added to one language's reading
 // alone is a row the other never sees, which is why there is no Go literal.
-const vectorsPath = "../../ansible_collections/junioryono/billet/tests/fixtures/endpoint-vectors.json"
+const vectorsPath = "../../ansible_collections/billet_dev/billet/tests/fixtures/endpoint-vectors.json"
 
 type vectorRow struct {
 	Input     string   `json:"input"`

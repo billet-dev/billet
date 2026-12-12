@@ -52,7 +52,7 @@ curl -fsSL -o /etc/billet/rds-ca-bundle.pem \
   https://truststore.pki.rds.amazonaws.com/us-west-2/us-west-2-bundle.pem
 ```
 
-The `junioryono.billet.host` role does both halves: `billet_state_ca_bundle_src` installs that file, and `billet_server_environment` writes `/etc/billet/server.env` and puts `EnvironmentFile=` in the unit it renders — never a systemd drop-in, because the transactional host upgrade refuses effective drop-ins it cannot replace and recover.
+The `billet_dev.billet.host` role does both halves: `billet_state_ca_bundle_src` installs that file, and `billet_server_environment` writes `/etc/billet/server.env` and puts `EnvironmentFile=` in the unit it renders — never a systemd drop-in, because the transactional host upgrade refuses effective drop-ins it cannot replace and recover.
 
 ## What it pins, and why
 

@@ -24,7 +24,7 @@ import (
 func TestTheRoleMirrorsTheEndpointCommandsPhaseBudgets(t *testing.T) {
 	t.Parallel()
 
-	body, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "roles", "host",
+	body, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "roles", "host",
 		"vars", "main.yml"))
 	if err != nil {
 		t.Fatal(err)

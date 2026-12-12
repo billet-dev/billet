@@ -19,7 +19,7 @@ import (
 // what the command prints today (BILLET_UPDATE_FIXTURES=1 rewrites them).
 
 // fixturesRoot is the collection's fixture directory.
-var fixturesRoot = filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "tests", "fixtures")
+var fixturesRoot = filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "tests", "fixtures")
 
 // updateFixtures says whether this run writes the fixtures instead of
 // comparing them.

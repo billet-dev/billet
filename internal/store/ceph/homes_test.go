@@ -795,7 +795,7 @@ func TestNewHomesRefusesWhatItCannotUse(t *testing.T) {
 func TestTheRoleGrantsTheProvisioningCaps(t *testing.T) {
 	t.Parallel()
 
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "roles",
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "roles",
 		"host", "tasks", "ceph-homes.yml"))
 	if err != nil {
 		t.Fatal(err)

@@ -119,7 +119,7 @@ These are the facts `node.monitoring` rests on, read on the running host rather 
 
 Still to record: the BIOS determinism slider, cTDP and PPL, which need the BMC or a reboot into setup.
 
-The `junioryono.billet.host` Ansible role owns the guest network rather than an application repository: `billet0` is the trusted DHCP/NAT bridge and `billet1` is the separate untrusted bridge. Its nftables table permits DHCP, DNS and the node cache endpoint on the host, blocks every other guest-to-host connection, and blocks forwarded traffic to private, link-local and CGNAT destinations. The live provider tests originally ran against `lxdbr0`; deployment uses the two billet-owned bridges so removing LXD cannot take CI networking with it.
+The `billet_dev.billet.host` Ansible role owns the guest network rather than an application repository: `billet0` is the trusted DHCP/NAT bridge and `billet1` is the separate untrusted bridge. Its nftables table permits DHCP, DNS and the node cache endpoint on the host, blocks every other guest-to-host connection, and blocks forwarded traffic to private, link-local and CGNAT destinations. The live provider tests originally ran against `lxdbr0`; deployment uses the two billet-owned bridges so removing LXD cannot take CI networking with it.
 
 ## The reference Mac, for the tart provider
 
@@ -207,7 +207,7 @@ billet local status
 
 `--config` on every one of those but the last two: the default is the per-user path, and a `local-service` generation lives where the launch agents read it. `billet local up` and `status` resolve that path themselves.
 
-Run those on the Mac. `billet init --provider tart` is **refused** on anything but Apple silicon, and not merely as a platform check: everything it fills in is read from the machine running the command — the ceiling is measured there, the node name comes from that hostname, and the state, key and lock paths are that platform's rather than the `/usr/local` ones a Mac's launch agents read. There is no `--emit` path either; the `junioryono.billet.host` role is Linux-only, so a Mac is converged by `billet local up` rather than by Ansible.
+Run those on the Mac. `billet init --provider tart` is **refused** on anything but Apple silicon, and not merely as a platform check: everything it fills in is read from the machine running the command — the ceiling is measured there, the node name comes from that hostname, and the state, key and lock paths are that platform's rather than the `/usr/local` ones a Mac's launch agents read. There is no `--emit` path either; the `billet_dev.billet.host` role is Linux-only, so a Mac is converged by `billet local up` rather than by Ansible.
 
 `--node-name` is the one input this machine cannot supply for itself. A macOS tier has to pin the host it lands on, because Apple's limit is counted per physical machine — and a stock Mac's hostname carries the name from System Settings, with spaces, an apostrophe or a `.local` suffix, none of which is a legal node name. billet refuses rather than sanitising one into existence: this is the name `billet ca issue` will mint a certificate for and the control plane will authorise, so it is not billet's to invent.
 

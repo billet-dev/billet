@@ -139,7 +139,7 @@ module "macos" {
 # WHAT TO PUT IN billet.yaml.
 #
 # The module writes no billet configuration — Terraform owns AWS infrastructure and
-# the junioryono.billet.host Ansible role owns billet.yaml. These are the non-secret
+# the billet_dev.billet.host Ansible role owns billet.yaml. These are the non-secret
 # facts that role's billet_config needs.
 #
 # ONE BILLET NODE PER FLEET. A reserved fleet's capacity is shared, so two nodes

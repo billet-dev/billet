@@ -241,7 +241,7 @@ func TestTheRunReleasesTheGuardItHeld(t *testing.T) {
 	}
 
 	args := strings.Join(f.callsOf(t, "ansible-playbook"), "\n")
-	if !strings.Contains(args, "junioryono.billet.release_guard") {
+	if !strings.Contains(args, "billet_dev.billet.release_guard") {
 		t.Fatalf("the release step ran no release playbook, so every host stays held until a "+
 			"person removes the guard:\n%s\n%s", args, out)
 	}
@@ -280,7 +280,7 @@ func TestAReleaseIsNotAttemptedWhenTheRunHeldNothing(t *testing.T) {
 
 // THE PLAYBOOK THE SCRIPT CALLS IS THE ONE THE COLLECTION SHIPS.
 //
-// Ansible resolves `junioryono.billet.release_guard` to
+// Ansible resolves `billet_dev.billet.release_guard` to
 // playbooks/release_guard.yml at run time, so a rename on either side is a
 // failure that appears only on a real fleet, at the end of a job that has
 // already done its work \u2014 the moment when a red step is least likely to be
@@ -293,13 +293,13 @@ func TestTheReleasePlaybookTheScriptNamesExists(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const named = "junioryono.billet.release_guard"
+	const named = "billet_dev.billet.release_guard"
 
 	if !strings.Contains(string(script), named) {
 		t.Fatalf("release-guard.sh does not run %s", named)
 	}
 
-	playbook := filepath.Join("..", "ansible_collections", "junioryono", "billet",
+	playbook := filepath.Join("..", "ansible_collections", "billet_dev", "billet",
 		"playbooks", "release_guard.yml")
 	if _, err := os.Stat(playbook); err != nil {
 		t.Fatalf("the collection ships no %s for %s: %v", playbook, named, err)

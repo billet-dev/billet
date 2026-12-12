@@ -13,7 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// AnsibleVar is the variable the junioryono.billet.host role renders billet.yaml
+// AnsibleVar is the variable the billet_dev.billet.host role renders billet.yaml
 // from. ONE constant read by the emitter and by the test that pins it to the
 // role's template, so a rename there cannot silently produce a block the role
 // ignores — which would converge a host with no config change and no error.
@@ -24,7 +24,7 @@ const AnsibleVar = "billet_config"
 // of it), so billet can tell a file an inventory owns from one it may edit in
 // place: `billet join accept` refuses to edit a rendered one, because the next
 // converge would put the inventory's version back and drop the edit silently.
-const RoleRenderedMarker = "# Rendered by the junioryono.billet collection from billet_config: " +
+const RoleRenderedMarker = "# Rendered by the billet_dev.billet collection from billet_config: " +
 	"change the inventory, not this file."
 
 // RoleRendered reports whether raw carries RoleRenderedMarker among its

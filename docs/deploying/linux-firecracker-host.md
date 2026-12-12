@@ -28,7 +28,7 @@ Choose a nested type for a small host, or one rented and released with demand; c
 
 ## Use the Ansible role
 
-`junioryono.billet.host` turns an installed Linux machine into a control plane and Firecracker compute host over SSH, and it is the only supported way to build one repeatably. It converges the billet binary, the service account, the units, verified Firecracker binaries, the Ceph client (or, when you explicitly name the monitor address and every disk it may consume, a single-host bootstrap), the guest networks and their firewall policy, the configuration, `billet check`, and transactional host upgrades. It can enable the server and node independently, refuses to start either before `billet check` passes, and never replaces an existing App key implicitly.
+`billet_dev.billet.host` turns an installed Linux machine into a control plane and Firecracker compute host over SSH, and it is the only supported way to build one repeatably. It converges the billet binary, the service account, the units, verified Firecracker binaries, the Ceph client (or, when you explicitly name the monitor address and every disk it may consume, a single-host bootstrap), the guest networks and their firewall policy, the configuration, `billet check`, and transactional host upgrades. It can enable the server and node independently, refuses to start either before `billet check` passes, and never replaces an existing App key implicitly.
 
 You supply what it cannot safely guess:
 
@@ -47,7 +47,7 @@ A configuration the inventory changes is judged before it is installed ([#1560](
 
 `billet join` ([One command on each machine](../operating/nodes.md#one-command-on-each-machine)) does not prepare a Firecracker host: on Linux it verifies `/dev/kvm`, `firecracker`, `jailer` and the `billet` account and refuses with this role as the fix, because the Ceph client, the bridges and the jailer's setup are the role's. The role also renders the host's `billet.yaml` from the inventory, so on a host it converges the converge is the join: `billet join` stops at the generation there, because `billet init` leaves a file it did not write alone. When the control plane's config is the role's too, `billet join accept` prints the node's half as inventory changes rather than editing the rendered file.
 
-The collection's [README](https://github.com/billet-dev/billet/blob/main/ansible_collections/junioryono/billet/README.md) documents every variable and the [firecracker-host example](https://github.com/billet-dev/billet/tree/main/ansible_collections/junioryono/billet/examples/firecracker-host) is a complete inventory. The first converge against a fresh machine is the documented first step (`--check --diff`, then apply).
+The collection's [README](https://github.com/billet-dev/billet/blob/main/ansible_collections/billet_dev/billet/README.md) documents every variable and the [firecracker-host example](https://github.com/billet-dev/billet/tree/main/ansible_collections/billet_dev/billet/examples/firecracker-host) is a complete inventory. The first converge against a fresh machine is the documented first step (`--check --diff`, then apply).
 
 ## The config
 

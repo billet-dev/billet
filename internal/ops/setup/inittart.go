@@ -79,7 +79,7 @@ func refuseTartOffAppleSilicon(profile initconfig.Profile, namedHost bool) error
 		"%s/%s. Generate it on that Mac:\n  ssh <mac> billet init --provider tart …\n\n"+
 		"Not merely a platform check: what billet fills in for this backend is read from the "+
 		"machine running the command — %s. There is no `--emit` path for a Mac either, "+
-		"because the junioryono.billet.host role is Linux-only",
+		"because the billet_dev.billet.host role is Linux-only",
 		cli.HostOS, hostGOARCH, strings.Join(derived, ", and "))
 }
 
@@ -306,13 +306,13 @@ func defaultTartImageSizes(tart *initconfig.TartParams) string {
 // errTartAnsible is what `--provider tart --emit ansible` gets.
 //
 // THE EMISSION DESCRIBES A LINUX HOST, unconditionally: `billet init` sets its
-// target platform to linux for an emission because the junioryono.billet.host
+// target platform to linux for an emission because the billet_dev.billet.host
 // role is Linux-only — it installs systemd units, /etc/billet and a lock under
 // /run/billet/locks. A tart node is a Mac. Emitting one would render a block
 // whose every path is for a machine that cannot run the backend it names, which
 // is the same defect as an emission from a Mac describing the Mac.
 var errTartAnsible = errors.New(
-	"--emit ansible renders a block for the junioryono.billet.host role, which is Linux-only " +
+	"--emit ansible renders a block for the billet_dev.billet.host role, which is Linux-only " +
 		"and installs systemd units under /etc/billet — and a tart node is an Apple-silicon " +
 		"Mac. A Mac is converged by `billet init --profile local-service` and `billet local " +
 		"up`, which manage the launch agents billet ships; see the reference Mac in " +

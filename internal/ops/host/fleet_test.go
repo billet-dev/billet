@@ -19,13 +19,13 @@ func fakeFleetSource(t *testing.T) (string, string) {
 	log := filepath.Join(t.TempDir(), "steps.log")
 	action := filepath.Join(src, "actions", "converge-fleet")
 
-	for _, dir := range []string{action, filepath.Join(src, "ansible_collections", "junioryono", "billet")} {
+	for _, dir := range []string{action, filepath.Join(src, "ansible_collections", "billet_dev", "billet")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if err := os.WriteFile(filepath.Join(src, "ansible_collections", "junioryono", "billet", "galaxy.yml"),
+	if err := os.WriteFile(filepath.Join(src, "ansible_collections", "billet_dev", "billet", "galaxy.yml"),
 		[]byte("version: 0.0.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

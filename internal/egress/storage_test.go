@@ -280,7 +280,7 @@ func TestAGuestsStorageNetworkIsKeptForTheNextProcess(t *testing.T) {
 func TestTheRolesGuardAdmitsTheStorageMark(t *testing.T) {
 	t.Parallel()
 
-	raw, err := os.ReadFile(filepath.Join("..", "..", "ansible_collections", "junioryono", "billet", "roles", "host",
+	raw, err := os.ReadFile(filepath.Join("..", "..", "ansible_collections", "billet_dev", "billet", "roles", "host",
 		"templates", "network.nft.j2"))
 	if err != nil {
 		t.Fatal(err)
@@ -1164,7 +1164,7 @@ func TestTheBridgesDropIsTheirInterfacesAlone(t *testing.T) {
 func TestTheRolesGuardDropsEveryVethsUnmarkedStorage(t *testing.T) {
 	t.Parallel()
 
-	raw, err := os.ReadFile(filepath.Join("..", "..", "ansible_collections", "junioryono", "billet", "roles", "host",
+	raw, err := os.ReadFile(filepath.Join("..", "..", "ansible_collections", "billet_dev", "billet", "roles", "host",
 		"templates", "network.nft.j2"))
 	if err != nil {
 		t.Fatal(err)

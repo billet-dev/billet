@@ -601,7 +601,7 @@ func unitRefusals(s ServiceFacts, spec unitSpec) []Refusal {
 	if s.Type != "notify" {
 		refusals = append(refusals, Refusal{
 			What: fmt.Sprintf("%s is Type=%s rather than Type=notify", s.Name, orUnknown(s.Type)),
-			Remedy: "reinstall the billet package or re-run the junioryono.billet.host role; " +
+			Remedy: "reinstall the billet package or re-run the billet_dev.billet.host role; " +
 				"`up` treats a successful start as readiness, which only a notify unit " +
 				"establishes — under any other type it would call a process that is about " +
 				"to die ready",

@@ -289,7 +289,7 @@ func describeMerge(env cli.Env, cfgPath string, p initconfig.JoinProposal, m ini
 // inventoryForm prints the half in the inventory's terms, for a config the
 // roles render, and refuses to edit the file.
 func inventoryForm(env cli.Env, cfgPath string, p initconfig.JoinProposal, m initconfig.JoinMerge) error {
-	fmt.Fprintf(env.Stdout, "\n%s is rendered by the junioryono.billet collection from the inventory, and the "+
+	fmt.Fprintf(env.Stdout, "\n%s is rendered by the billet_dev.billet collection from the inventory, and the "+
 		"next converge would undo an edit here. Make the change in the inventory instead, then converge "+
 		"the control plane:\n", cfgPath)
 

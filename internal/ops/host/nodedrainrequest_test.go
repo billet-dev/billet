@@ -70,7 +70,7 @@ func TestEveryDrainRequestIsWrittenWhereTheNodeReadsItBeforeTheStop(t *testing.T
 		}
 	}
 
-	roles := "../../../ansible_collections/junioryono/billet/roles/host/tasks/"
+	roles := "../../../ansible_collections/billet_dev/billet/roles/host/tasks/"
 	if body := read(roles + "request-node-drain.yml"); !strings.Contains(body, "dest: "+nodeDrainRequestPath+"\n") {
 		t.Errorf("request-node-drain.yml does not write %s", nodeDrainRequestPath)
 	}

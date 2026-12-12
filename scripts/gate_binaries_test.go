@@ -13,7 +13,7 @@ import (
 
 // gateBinariesScript is the one definition of how the converge guard gate's
 // backing binaries are built and checked.
-var gateBinariesScript = filepath.Join("..", "ansible_collections", "junioryono", "billet", "tests", "gate-binaries.sh")
+var gateBinariesScript = filepath.Join("..", "ansible_collections", "billet_dev", "billet", "tests", "gate-binaries.sh")
 
 // stand-in is a Go program that answers `version` the way billet does, with the
 // version its build stamps, so verify reads a real build's tags.
@@ -270,7 +270,7 @@ func TestProvideRefusesAPrebuiltSetThatFailsVerification(t *testing.T) {
 func TestTheGuardHarnessTakesItsBinariesFromProvide(t *testing.T) {
 	t.Parallel()
 
-	raw, err := os.ReadFile(filepath.Join("..", "ansible_collections", "junioryono", "billet", "tests", "converge-guard-check.sh"))
+	raw, err := os.ReadFile(filepath.Join("..", "ansible_collections", "billet_dev", "billet", "tests", "converge-guard-check.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
