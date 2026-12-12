@@ -159,6 +159,35 @@ describe("a new workspace", () => {
     await screen.findByRole("button", { name: "small-01" });
   });
 
+  it("asks the same size again when its hosts could not be had", async () => {
+    let unavailable = true;
+    const hostsFor = jest.fn(async (_r: string, _g: string, size: string): Promise<HostChoices> => {
+      if (size === "large" && unavailable) {
+        unavailable = false;
+        throw new Refusal(503, "unavailable", "the hosts could not be read; try again");
+      }
+
+      return {
+        hosts: [{ name: size === "large" ? "big-01" : "small-01", state: "room" }],
+        size: size === "" ? "small" : size,
+        sizes: [
+          { name: "small", vcpu: 2, memory_bytes: 4 * 1024 ** 3 },
+          { name: "large", vcpu: 8, memory_bytes: 16 * 1024 ** 3 },
+        ],
+      };
+    });
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={hostsFor} />);
+
+    await typeIn();
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "large" }));
+    await screen.findByText("the hosts could not be read; try again");
+
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts again" }));
+    expect(hostsFor).toHaveBeenLastCalledWith("acme/web", "", "large", false);
+    await screen.findByRole("button", { name: "big-01" });
+  });
+
   it("asks no size beside a golden named, and offers none", async () => {
     const hostsFor = jest.fn(
       async (): Promise<HostChoices> => ({

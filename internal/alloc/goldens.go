@@ -171,31 +171,42 @@ func (a *Allocator) requestGoldenBuilds(ctx context.Context, reqs []GoldenBuildR
 		computes []workspace.Compute
 	)
 
-	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := refuseIfSealed(ctx, tx); err != nil {
-			return err
-		}
-
-		// A TRANSACTION RUN AGAIN starts its lists again.
-		goldens, computes = make([]workspace.Golden, len(prepared)), make([]workspace.Compute, len(prepared))
-
-		// THE LARGEST PLACED FIRST (#519), so a smaller size never takes the one host a larger one
-		// fits on while another would hold it; answered in the order they were asked.
-		for _, i := range largestFirst(prepared) {
-			g, c, err := a.placeGoldenBuildTx(ctx, tx, &prepared[i])
-			if err != nil {
+	// THE LARGEST PLACED FIRST (#519), so a smaller size never takes the one host a larger one fits
+	// on while another would hold it; AND THE ORDER ASKED where that finds no room, since shapes of two
+	// dimensions may fit only so. Either is one transaction, answered in the order asked.
+	place := func(order []int) error {
+		return a.db.Tx(ctx, func(tx *sql.Tx) error {
+			if err := refuseIfSealed(ctx, tx); err != nil {
 				return err
 			}
 
-			goldens[i], computes[i] = g, c
-		}
+			// A TRANSACTION RUN AGAIN starts its lists again.
+			goldens, computes = make([]workspace.Golden, len(prepared)), make([]workspace.Compute, len(prepared))
 
-		if within == nil {
-			return nil
-		}
+			for _, i := range order {
+				g, c, err := a.placeGoldenBuildTx(ctx, tx, &prepared[i])
+				if err != nil {
+					return err
+				}
 
-		return within(tx, goldens)
-	})
+				goldens[i], computes[i] = g, c
+			}
+
+			if within == nil {
+				return nil
+			}
+
+			return within(tx, goldens)
+		})
+	}
+
+	largest := largestFirst(prepared)
+
+	err := place(largest)
+	if asked := askedOrder(len(prepared)); errors.Is(err, ErrNoCapacity) && !slices.Equal(largest, asked) {
+		err = place(asked)
+	}
+
 	if err != nil {
 		return nil, nil, err
 	}
@@ -219,6 +230,16 @@ func largestFirst(prepared []preparedBuild) []int {
 
 		return cmp.Compare(py.Memory, px.Memory)
 	})
+
+	return order
+}
+
+// askedOrder is the indices 0 to n-1.
+func askedOrder(n int) []int {
+	order := make([]int, n)
+	for i := range order {
+		order[i] = i
+	}
 
 	return order
 }

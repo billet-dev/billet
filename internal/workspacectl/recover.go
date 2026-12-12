@@ -67,10 +67,13 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 	// OF THE WORKSPACE'S OWN SIZE where its golden recorded sizes, or its repository declares sizes now
 	// in any store (#519), the declaration being the repository's and not a store's: a recovery never
 	// changes its shape.
+	// ITS SHAPE IS ITS GOLDEN'S, A REPOSITORY'S OR A BASE GOLDEN IT WAS RECOVERED ONTO, and whether it is kept
+	// is decided once, over every store, never by what one store's goldens declare.
 	want := sizeWant{}
-	if from, ferr := c.alloc.Golden(ctx, ws.GoldenID); ferr == nil && from.Kind == workspace.GoldenRepository {
-		want = lineageOf(from)
-	} else if ferr != nil && !errors.Is(ferr, alloc.ErrGoldenNotFound) {
+	if from, ferr := c.alloc.Golden(ctx, ws.GoldenID); ferr == nil {
+		want = sizeWant{VCPU: from.VCPU, Memory: from.Memory, Kept: from.Kind == workspace.GoldenRepository &&
+			from.Sizes != "", Decided: true}
+	} else if !errors.Is(ferr, alloc.ErrGoldenNotFound) {
 		return ferr
 	}
 
@@ -85,9 +88,9 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 
 	golden, err := c.newestGoldenIn(ctx, ws.Repository, ws.RepositoryID, store, want)
 	if errors.Is(err, errShapeKept) {
-		return c.refuseRecovery(ctx, ws, fmt.Sprintf("no golden of %s of its size (%d vCPU and %s) is published in "+
-			"the store its checkout is in (%s), and a base golden there is another size; build the size there, then "+
-			"recover it again", ws.Repository, want.VCPU, want.Memory, store))
+		return c.refuseRecovery(ctx, ws, fmt.Sprintf("no golden of %s of its size (%d vCPU and %s), nor a base "+
+			"golden of it, is published in the store its checkout is in (%s); build the size there, then recover "+
+			"it again", ws.Repository, want.VCPU, want.Memory, store))
 	}
 
 	if errors.Is(err, ErrNoGolden) {

@@ -13,13 +13,15 @@ import (
 // GoldenSize is which of a repository's goldens is wanted (#519): a size by the name its repository
 // declares it by, or a shape (a recovery's or a newer golden's, its workspace's own), or neither, the
 // first declared size that has a golden, or, where none is declared, the newest. A shape is kept
-// where its golden recorded sizes (Kept) or its repository declares sizes now, and is any shape
-// otherwise, as before sizes.
+// where its golden recorded sizes (Kept) or the goldens offered declare sizes now, and is any shape
+// otherwise, as before sizes; where Decided, Kept alone says, decided over goldens the ones offered
+// may not all be (a recovery's, over every store).
 type GoldenSize struct {
-	Name   string
-	VCPU   int
-	Memory config.ByteSize
-	Kept   bool
+	Name    string
+	VCPU    int
+	Memory  config.ByteSize
+	Kept    bool
+	Decided bool
 }
 
 // ErrNoGoldenOfSize is a size asked for that its repository does not declare, or declares with no
@@ -119,7 +121,7 @@ func (o *RepositoryGoldens) Choose(repository string, want GoldenSize) (*workspa
 		return nil, err
 	}
 
-	if want.VCPU > 0 && (want.Kept || len(sizes) > 0) {
+	if want.VCPU > 0 && (want.Kept || (!want.Decided && len(sizes) > 0)) {
 		return o.newestOfShape(want.VCPU, want.Memory)
 	}
 

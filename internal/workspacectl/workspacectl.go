@@ -1205,6 +1205,10 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 	switch {
 	case chosen != nil:
 		return *chosen, nil
+	case own.Newest() != nil && want.Kept:
+		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
+			"is published here", alloc.ErrWorkspaceRefused, ErrNoGolden, errShapeKept, repository, want.VCPU,
+			want.Memory)
 	case own.Newest() != nil:
 		return workspace.Golden{}, fmt.Errorf("%w: %w: no golden of %s of the size its workspace has is published",
 			alloc.ErrWorkspaceRefused, ErrNoGolden, repository)

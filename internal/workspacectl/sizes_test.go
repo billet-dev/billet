@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
@@ -158,6 +159,13 @@ func TestAWorkspacesShapeIsKeptWhereSizesAreDeclared(t *testing.T) {
 		t.Errorf("a legacy golden's lineage where sizes are declared now: %+v, %v; want legacy kept", g, err)
 	}
 
+	// DECIDED ELSEWHERE, NOT KEPT, the goldens offered declaring sizes or not: a recovery's word over
+	// every store, never one store's.
+	if g, err := declared.choose("acme/web", sizeWant{VCPU: 8, Memory: 16 * config.GiB, Decided: true}); err != nil ||
+		g == nil || g.ID != "small" {
+		t.Errorf("a shape decided not kept: %+v, %v; want the first declared size, small", g, err)
+	}
+
 	// A GOLDEN THAT RECORDED SIZES KEEPS ITS SHAPE where its repository declares none now.
 	kept := sizedGolden(t, "kept", 2, 4*config.GiB, "2026-12-01T00:00:00Z", smallLarge)
 	undeclared := sizedGolden(t, "undeclared", 8, 16*config.GiB, "2026-12-03T00:00:00Z", nil)
@@ -199,16 +207,22 @@ func TestAPassWorksOnTheSizeThatNeedsIt(t *testing.T) {
 	}
 	candidates := []watched{at("a", "head"), at("b", "old"), at("c", "old")}
 
+	t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
 	if got := choose(candidates, workspace.GoldenRebuild{Head: "head"}, nil); got.newest.ID != "b" {
 		t.Errorf("the stalest at the head is passed over: %s; want b", got.newest.ID)
 	}
 	if got := choose(candidates, workspace.GoldenRebuild{Head: "head"},
-		map[string]string{"b": "head"}); got.newest.ID != "c" {
-		t.Errorf("one compared clean at the head is passed over: %s; want c", got.newest.ID)
+		map[string]time.Time{"b": t0}); got.newest.ID != "c" {
+		t.Errorf("one compared already: %s; want c, never compared", got.newest.ID)
 	}
 	if got := choose(candidates, workspace.GoldenRebuild{Head: "head"},
-		map[string]string{"b": "older"}); got.newest.ID != "b" {
-		t.Errorf("one compared clean at an older head: %s; want b, compared again", got.newest.ID)
+		map[string]time.Time{"b": t0.Add(time.Minute), "c": t0}); got.newest.ID != "c" {
+		t.Errorf("both compared: %s; want c, whose turn was longer ago", got.newest.ID)
+	}
+	if got := choose(candidates, workspace.GoldenRebuild{Head: "head"},
+		map[string]time.Time{"a": t0.Add(-time.Hour), "b": t0, "c": t0.Add(time.Minute)}); got.newest.ID != "b" {
+		t.Errorf("the one at the head waited longest: %s; want b, a being at the head", got.newest.ID)
 	}
 	if got := choose(candidates, workspace.GoldenRebuild{Head: "head", QueuedCommit: "head",
 		QueuedAgainst: "c"}, nil); got.newest.ID != "c" {
@@ -305,7 +319,8 @@ func TestAKeptShapeIsNeverTheBaseOfAnother(t *testing.T) {
 	ctx := t.Context()
 
 	if _, err := h.req.newestGoldenIn(ctx, netRepository, netRepoID, "", sizeWant{VCPU: 4, Memory: 8 * config.GiB,
-		Kept: true}); !errors.Is(err, ErrNoGolden) || !strings.Contains(err.Error(), "its workspace's size") {
+		Kept: true}); !errors.Is(err, ErrNoGolden) || !errors.Is(err, errShapeKept) ||
+		!strings.Contains(err.Error(), "its workspace's size") {
 		t.Errorf("a kept shape the base is not: %v; want refused naming its size", err)
 	}
 
@@ -360,5 +375,59 @@ func TestARepositoryDeclaresSizesByItsGoldens(t *testing.T) {
 	}
 	if declared, err := h.req.declaresSizes(t.Context(), netRepository, netRepoID+1); err != nil || declared {
 		t.Errorf("another repository by GitHub's id: %t, %v; want none declared", declared, err)
+	}
+}
+
+// A GOLDEN NO HOST CAN RESTORE IS REBUILT AT MOST ONCE A WHILE A SIZE (#519): a recent rebuild of another
+// size of its repository holds nothing of this one's, and one of its own size holds it.
+func TestAnUnrestorableRebuildIsBoundBySize(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	small := workspace.Golden{ID: "small", Kind: workspace.GoldenRepository, RepositoryID: 7, VCPU: 2,
+		Memory: 4 * config.GiB}
+	rebuild := func(vcpu int) workspace.Golden {
+		return workspace.Golden{ID: "r", Kind: workspace.GoldenRepository, RepositoryID: 7, VCPU: vcpu,
+			Memory: config.ByteSize(vcpu) * 2 * config.GiB, RequestedBy: workspace.UnrestorableRebuildBy("x"),
+			CreatedAt: now.Add(-time.Hour).Format(time.RFC3339Nano)}
+	}
+
+	if recentRebuildIn(&small, []workspace.Golden{rebuild(8)}, now) {
+		t.Error("another size's recent rebuild held this size's")
+	}
+	if !recentRebuildIn(&small, []workspace.Golden{rebuild(2)}, now) {
+		t.Error("its own size's recent rebuild did not hold it")
+	}
+}
+
+// A KEPT SHAPE A STORE HAS ONLY ANOTHER SIZE OF IS REFUSED AS THE SHAPE'S (#519), never as no golden at all.
+func TestAKeptShapeAStoreHasNoGoldenOfIsSaidAsTheShapes(t *testing.T) {
+	t.Parallel()
+
+	h := newNetworkHarness(t, ceiling)
+	h.publish(t, nil)
+
+	_, err := h.req.newestGoldenIn(t.Context(), netRepository, netRepoID, "", sizeWant{VCPU: 4,
+		Memory: 8 * config.GiB, Kept: true, Decided: true})
+	if !errors.Is(err, ErrNoGolden) || !errors.Is(err, errShapeKept) || !strings.Contains(err.Error(), "4 vCPU") {
+		t.Errorf("a kept shape of no golden here: %v; want refused as that shape's", err)
+	}
+}
+
+// THE TURNS ARE KEPT FOR THE GOLDENS WATCHED NOW AND NOTHING MORE (#519): a golden no longer watched, and a
+// repository no longer watched, are forgotten.
+func TestTheTurnsAreThoseOfTheGoldensWatched(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	r := &Rebuilds{turnAt: map[int64]map[string]time.Time{
+		7: {"kept": now, "replaced": now},
+		8: {"gone": now},
+	}}
+
+	r.pruneTurns(map[int64][]watched{7: {{newest: workspace.Golden{ID: "kept"}}}})
+
+	if len(r.turnAt) != 1 || len(r.turnAt[7]) != 1 || r.turnAt[7]["kept"] != now {
+		t.Errorf("the turns after pruning: %v; want kept's alone", r.turnAt)
 	}
 }
