@@ -80,6 +80,12 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 			return fmt.Errorf("billet gateway: resolver %q: %w", r, err)
 		}
 
+		// PUBLIC BY THE RULE ITS SESSIONS ARE HELD TO, which names more than the config's: a NAT64
+		// address could reach a VPC's resolver.
+		if !browsergateway.Public(ap.Addr()) {
+			return fmt.Errorf("billet gateway: resolver %q is not a public address", r)
+		}
+
 		resolvers = append(resolvers, ap)
 	}
 
@@ -137,7 +143,9 @@ func gatewayKey(dir string) (tls.Certificate, [32]byte, error) {
 	switch info, err := os.Lstat(dir); {
 	case err != nil:
 		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: its state directory: %w", err)
-	case !info.IsDir() || info.Mode().Perm()&0o022 != 0:
+	case !info.IsDir():
+		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: %s is not a directory: a link is not its own", dir)
+	case info.Mode().Perm()&0o022 != 0:
 		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: %s may be changed by another account", dir)
 	default:
 		if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
@@ -261,13 +269,19 @@ func gatewayControlListener(ctx context.Context, path string) (*net.UnixListener
 		}
 
 		ul, ok := l.(*net.UnixListener)
-		if !ok || ul.Addr().Network() != "unix" || ul.Addr().String() != path {
+		if !ok || ul.Addr().Network() != "unix" || ul.Addr().String() != path || !listening(ul) {
 			_ = l.Close()
 
 			return nil, fmt.Errorf("billet gateway: systemd handed it a socket that is not a Unix stream at %s", path)
 		}
 
 		return ul, nil
+	}
+
+	// ITS DIRECTORY ROOT'S OR ITS OWN, WRITABLE BY NO OTHER ACCOUNT: one another could write could
+	// swap the socket for a link between its bind and its chmod, or for another socket.
+	if err := ownDirectory(filepath.Dir(path)); err != nil {
+		return nil, err
 	}
 
 	// A STALE SOCKET OF ITS OWN, AND NOTHING ELSE, is removed: a file that is not a socket, or one
@@ -299,8 +313,9 @@ func gatewayControlListener(ctx context.Context, path string) (*net.UnixListener
 }
 
 // gatewayResolver resolves through resolvers alone, never the host's stub: each lookup's queries go
-// to the next of them in turn. Go's resolver still reads the host's /etc/hosts first, which the
-// gateway's unit gives it empty; a name is asked fully qualified, so no search domain applies.
+// to the next of them in turn. Go's resolver still reads the host's /etc/hosts first, so the
+// gateway's host keeps no name there a session could be sent to; a name is asked fully qualified,
+// so no search domain applies.
 func gatewayResolver(resolvers []netip.AddrPort) *net.Resolver {
 	var next atomic.Uint64
 
@@ -336,4 +351,48 @@ func gatewayDeny(cfg *config.GatewayConfig) ([]netip.Prefix, error) {
 	}
 
 	return deny, nil
+}
+
+// ownDirectory refuses dir unless it is a directory root's or this account's that no other account
+// may write.
+func ownDirectory(dir string) error {
+	info, err := os.Lstat(dir) //nolint:gosec // the control socket its operator configured
+	if err != nil {
+		return fmt.Errorf("billet gateway: its control socket's directory: %w", err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+
+	switch {
+	case !info.IsDir() || !ok:
+		return fmt.Errorf("billet gateway: %s is not a directory", dir)
+	case st.Uid != 0 && int(st.Uid) != os.Geteuid():
+		return fmt.Errorf("billet gateway: %s is another account's", dir)
+	case info.Mode().Perm()&0o022 != 0:
+		return fmt.Errorf("billet gateway: %s may be changed by another account", dir)
+	}
+
+	return nil
+}
+
+// listening is whether l's socket listens, as the kernel says: systemd's stream socket always does,
+// and anything else it could be handed refuses the start.
+func listening(l *net.UnixListener) bool {
+	rc, err := l.SyscallConn()
+	if err != nil {
+		return false
+	}
+
+	var (
+		on    int
+		opErr error
+	)
+
+	if err := rc.Control(func(fd uintptr) {
+		on, opErr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN)
+	}); err != nil || opErr != nil {
+		return false
+	}
+
+	return on == 1
 }

@@ -13,8 +13,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
@@ -320,6 +324,30 @@ func TestAGatewaysStateAndStaleSocketAreItsOwn(t *testing.T) {
 		t.Errorf("a state directory another account may write: %v, want refused", err)
 	}
 
+	link := filepath.Join(dir, "linked")
+	if err := os.Symlink(state, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := gatewayKey(link); err == nil || !strings.Contains(err.Error(), "a link is not its own") {
+		t.Errorf("a state directory that is a link: %v, want refused as one", err)
+	}
+
+	// A CONTROL SOCKET'S DIRECTORY ANOTHER ACCOUNT MAY WRITE refuses the bind, and binds nothing.
+	open := filepath.Join(dir, "open")
+	if err := os.Mkdir(open, 0o755); err != nil || os.Chmod(open, 0o777) != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := gatewayControlListener(t.Context(), filepath.Join(open, "control.sock")); err == nil ||
+		!strings.Contains(err.Error(), "another account") {
+		t.Errorf("a socket directory another account may write: %v, want refused", err)
+	}
+
+	if _, err := os.Lstat(filepath.Join(open, "control.sock")); err == nil {
+		t.Error("a socket was bound in a directory another account may write")
+	}
+
 	path := filepath.Join(dir, "stale.sock")
 
 	l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
@@ -365,4 +393,188 @@ func TestAGatewayDeniesItsOwnAddress(t *testing.T) {
 	if slices.ContainsFunc(deny, func(p netip.Prefix) bool { return p.Contains(netip.MustParseAddr("203.0.113.8")) }) {
 		t.Errorf("the gateway's neighbour is denied: %v", deny)
 	}
+}
+
+// A GATEWAY'S LOOKUP ASKS ITS OWN RESOLVERS THE NAME IT WAS GIVEN, AND NOTHING ELSE: a fully
+// qualified name reaches the configured resolver as itself, in turn across them, and never with a
+// search domain of the host's appended (on a host with one, as CI's and billet-testenv are).
+func TestAGatewaysLookupAsksItsResolversTheNameAlone(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu    sync.Mutex
+		asked = map[string][]string{}
+	)
+
+	stub := func() netip.AddrPort {
+		pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = pc.Close() })
+
+		self := pc.LocalAddr().String()
+
+		go func() {
+			buf := make([]byte, 1500)
+
+			for {
+				n, from, err := pc.ReadFrom(buf)
+				if err != nil {
+					return
+				}
+
+				var m dnsmessage.Message
+				if m.Unpack(buf[:n]) != nil || len(m.Questions) != 1 {
+					continue
+				}
+
+				q := m.Questions[0]
+
+				mu.Lock()
+				asked[self] = append(asked[self], q.Name.String())
+				mu.Unlock()
+
+				m.Response, m.RecursionAvailable = true, true
+				m.RCode = dnsmessage.RCodeNameError
+
+				if q.Name.String() == "public.example." {
+					m.RCode = dnsmessage.RCodeSuccess
+					if q.Type == dnsmessage.TypeA {
+						m.Answers = []dnsmessage.Resource{{
+							Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60},
+							Body:   &dnsmessage.AResource{A: [4]byte{203, 0, 113, 9}},
+						}}
+					}
+				}
+
+				if out, err := m.Pack(); err == nil {
+					_, _ = pc.WriteTo(out, from) //nolint:errcheck // a reply the lookup waits for or retries
+				}
+			}
+		}()
+
+		return netip.MustParseAddrPort(self)
+	}
+
+	one, two := stub(), stub()
+	r := gatewayResolver([]netip.AddrPort{one, two})
+
+	addrs, err := r.LookupNetIP(t.Context(), "ip", "public.example.")
+	if err != nil || len(addrs) != 1 || addrs[0] != netip.MustParseAddr("203.0.113.9") {
+		t.Fatalf("a name the resolvers answer: %v, %v", addrs, err)
+	}
+
+	if _, err := r.LookupNetIP(t.Context(), "ip", "nowhere."); err == nil {
+		t.Fatal("a name the resolvers refuse was answered")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	for _, server := range []netip.AddrPort{one, two} {
+		if len(asked[server.String()]) == 0 {
+			t.Errorf("resolver %s was never asked: queries go to the next in turn", server)
+		}
+
+		for _, name := range asked[server.String()] {
+			if name != "public.example." && name != "nowhere." {
+				t.Errorf("resolver %s was asked %q, a name the gateway never named", server, name)
+			}
+		}
+	}
+}
+
+// A SOCKET THAT DOES NOT LISTEN IS NOT A LISTENER, whatever Go makes of it: one bound and never
+// listening is refused where systemd could hand it, and a listening one is taken.
+func TestAGatewayTakesOnlyASocketThatListens(t *testing.T) {
+	t.Parallel()
+
+	dir := gatewayDir(t)
+	path := filepath.Join(dir, "bound.sock")
+
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f := os.NewFile(uintptr(fd), "bound")
+	defer f.Close()
+
+	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: path}); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := net.FileListener(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	if listening(l.(*net.UnixListener)) { //nolint:errcheck // a unix socket answers a *net.UnixListener
+		t.Error("a socket bound and never listening was taken for a listener")
+	}
+
+	live, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(dir, "live.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+
+	if !listening(live.(*net.UnixListener)) { //nolint:errcheck // a unix listen answers a *net.UnixListener
+		t.Error("a listening socket was not taken for one")
+	}
+}
+
+// A GATEWAY'S RESOLVERS ARE PUBLIC BY ITS SESSIONS' RULE, whatever its file passed: a NAT64
+// address, which could reach a VPC's resolver, refuses its start.
+func TestAGatewaysResolversArePublicByItsSessionsRule(t *testing.T) {
+	t.Parallel()
+
+	dir := gatewayDir(t)
+	node := os.Getuid()
+	cfg := &config.GatewayConfig{
+		Listen: "127.0.0.1:1", StateDir: filepath.Join(dir, "state"), ControlSocket: filepath.Join(dir, "control.sock"),
+		NodeUID: &node, Resolvers: []string{"1.1.1.1:53", "[64:ff9b::a00:2]:53"},
+	}
+
+	if err := serveGateway(t.Context(), cfg, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "not a public address") {
+		t.Errorf("a NAT64 resolver: %v, want refused", err)
+	}
+
+	if _, err := os.Lstat(cfg.ControlSocket); err == nil {
+		t.Error("a gateway refused for its resolvers bound its control socket")
+	}
+}
+
+// A CONTROL SOCKET'S DIRECTORY ANOTHER ACCOUNT HOLDS refuses the bind; run as root, which can
+// hand a directory to nobody.
+func TestAGatewaysSocketDirectoryIsRootsOrItsOwn(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, to hand a directory to another account")
+	}
+
+	dir := gatewayDir(t)
+	theirs := filepath.Join(dir, "theirs")
+
+	if err := os.Mkdir(theirs, 0o755); err != nil || os.Chown(theirs, 65534, 65534) != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := gatewayControlListener(t.Context(), filepath.Join(theirs, "control.sock")); err == nil ||
+		!strings.Contains(err.Error(), "another account's") {
+		t.Errorf("a socket directory nobody holds: %v, want refused", err)
+	}
+
+	if err := os.Chown(theirs, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := gatewayControlListener(t.Context(), filepath.Join(theirs, "control.sock"))
+	if err != nil {
+		t.Fatalf("a socket directory root holds: %v", err)
+	}
+
+	_ = l.Close()
 }
