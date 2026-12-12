@@ -306,7 +306,7 @@ export function windowWords(window: string): string {
 }
 
 // stackFrom is the narrowest list a row is laid out across rather than stacked in.
-const stackFrom = 760;
+export const stackFrom = 760;
 
 // countWords is how a run's count of each kind is said.
 export const countWords: Record<StatusKind, string> = {

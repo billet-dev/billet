@@ -2,15 +2,14 @@
 -- newest first.
 
 -- name: ListRunJobSummaries :many
--- The jobs of one of GitHub's workflow runs, as the list shows each (#519): its
--- every attempt's, oldest assignment first, at most @max_rows, the caller asking
--- one past its bound to know whether the run held more.
+-- The jobs that started in one of GitHub's workflow runs, as the list shows each
+-- (#519): its every attempt's, oldest assignment first, at most @max_rows.
 --
--- THE RUN IS THE ONE THAT STARTED, as ListJobsOfRun reads it: github_run_id, and
--- run_id only for a row with none, a job still waiting. A pooled runner launched
--- for one run's job may be given another run's, and is then that other run's.
--- The two arms are separate so each is served by its own index. The caller
--- compares the repository in Go, as it decides who may see each row.
+-- ONLY THE RUN A JOB STARTED IN, github_run_id, never run_id, the run its lease
+-- was assigned: a pooled runner bought for one repository's run may run another
+-- repository's job, and its assignment is not that job's. A job still waiting
+-- is in no run here. The caller compares the repository in Go, as it decides who
+-- may see each row.
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
        h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
@@ -30,7 +29,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        h.instance_type
   FROM job_history h
   LEFT JOIN job_usage u ON u.lease_id = h.lease_id
- WHERE h.github_run_id = @run_id OR (h.github_run_id = 0 AND h.run_id = @run_id)
+ WHERE h.github_run_id = @run_id
  ORDER BY h.queued_at, h.lease_id
  LIMIT CAST(@max_rows AS BIGINT);
 

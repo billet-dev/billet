@@ -38,9 +38,9 @@ var Schema []byte
 type Jobs interface {
 	// List is one page of ListJobs.
 	List(ctx context.Context, f alloc.JobFilter, after alloc.JobCursor, limit int) ([]alloc.JobSummary, error)
-	// RunJobs is one run's jobs, every repository's, and whether it held more than one
-	// read answers (alloc.ListRunJobs).
-	RunJobs(ctx context.Context, run int64) ([]alloc.JobSummary, bool, error)
+	// RunJobs is at most limit of the jobs that started in one run, every repository's,
+	// oldest first (alloc.ListRunJobs).
+	RunJobs(ctx context.Context, run int64, limit int) ([]alloc.JobSummary, error)
 	// Record is one job's record (jobrecord.Read), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error

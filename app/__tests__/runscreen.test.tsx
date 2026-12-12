@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { fireEvent, render, screen, within } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { runPath } from "../src/screens/jobs";
@@ -51,7 +51,22 @@ describe("a run's jobs", () => {
   });
 
   it("keeps a single job's own name, values and all", () => {
-    expect(legsOf([aJob({ job_name: "build (linux)" })]).map((l) => l.name)).toEqual(["build (linux)"]);
+    expect(legsOf([aJob({ job_name: "build (linux)" })]).map((l) => [l.name, l.matrix])).toEqual([["build (linux)", false]]);
+  });
+
+  it("never gathers a job named without values, or with no name, with another", () => {
+    const legs = legsOf([
+      aJob({ lease: lease(1), job_name: "build" }),
+      aJob({ lease: lease(2), job_name: "build (manual)" }),
+      aJob({ lease: lease(3), job_name: "" }),
+      aJob({ lease: lease(4), job_name: "" }),
+    ]);
+    expect(legs.map((l) => [l.name, l.jobs.length, l.matrix])).toEqual([
+      ["build", 1, false],
+      ["build (manual)", 1, false],
+      ["", 1, false],
+      ["", 1, false],
+    ]);
   });
 
   it("names an attempt, and one not recorded", () => {
@@ -87,15 +102,41 @@ describe("a run's page", () => {
     expect(screen.queryByLabelText("test, a matrix of 2")).toBeNull();
   });
 
-  it("says a run held past one read as partial", async () => {
-    const cp = aControlPlane(200, aRun({ partial: true }));
+  it("says a run held past one read as partial, its counts as lower bounds and its length not counted", async () => {
+    const run = aRun({ partial: true });
+    run.attempts = [{ ...run.attempts![1]!, run_ms: null }];
+    const cp = aControlPlane(200, run);
     await render(<RunScreen run="4242" repository="acme/web" api={cp.api} ask={(c) => answer(c)} />);
     expect(await screen.findByText(/holds more jobs than one read answers/)).toBeTruthy();
+    expect(screen.getByText("at least 1, at least 1 failed")).toBeTruthy();
+    expect(screen.getByText("not counted: not every job is shown")).toBeTruthy();
+  });
+
+  it("says an attempt whose jobs all wait as waiting, never as running or ended", async () => {
+    const run = aRun();
+    run.attempts = [{ attempt: 1, started_at: "", run_ms: null, jobs: [aJob({ lease: lease(9), job_name: "build", state: "waiting", result: "", conclusion: "", started_at: "" })] }];
+    const cp = aControlPlane(200, run);
+    await render(<RunScreen run="4242" repository="acme/web" api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("Attempt 1");
+    const facts = within(screen.getByLabelText("Facts"));
+    expect(facts.getByText("waiting")).toBeTruthy();
+    expect(facts.getByText("not yet")).toBeTruthy();
   });
 
   it("says a run the person may not see in the API's words", async () => {
     const cp = aControlPlane(404, { error: { code: "not_found", message: "no run you may see has that number" } });
     await render(<RunScreen run="4242" repository="acme/web" api={cp.api} ask={(c) => answer(c)} />);
     expect(await screen.findByText("no run you may see has that number")).toBeTruthy();
+  });
+
+  it("says an ended attempt's start the ledger does not hold as not recorded, never as not yet", async () => {
+    const run = aRun();
+    run.attempts = [{ attempt: 1, started_at: "", run_ms: null, jobs: [aJob({ lease: lease(9), job_name: "build", state: "finished", result: "failed", started_at: "" })] }];
+    const cp = aControlPlane(200, run);
+    await render(<RunScreen run="4242" repository="acme/web" api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("Attempt 1");
+    const facts = within(screen.getByLabelText("Facts"));
+    expect(facts.getAllByText("not recorded")).toHaveLength(2);
+    expect(facts.queryByText("not yet")).toBeNull();
   });
 });

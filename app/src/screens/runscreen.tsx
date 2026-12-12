@@ -4,7 +4,7 @@
 // legs under the job they are legs of. A run the person may not see is answered as one that does
 // not exist, and said in its words.
 import { useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
 
 import type { components } from "../api/schema";
 import type { Api } from "../api/client";
@@ -15,7 +15,7 @@ import { jobStatus, StatusMark, type StatusKind } from "../ui/status";
 import { Facts } from "../ui/strip";
 import { spanTop } from "../ui/charts";
 import { space, type } from "../ui/theme";
-import { commitWords, countWords, JobRow } from "./jobs";
+import { commitWords, countWords, JobRow, stackFrom } from "./jobs";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
@@ -47,30 +47,33 @@ const needsLook: StatusKind[] = ["failed", "cancelled", "ended", "unknown", "run
 export interface Leg {
   name: string;
   jobs: Job[];
+  matrix: boolean;
 }
 
-// legsOf gathers an attempt's jobs: a matrix's legs ("build (ubuntu, 20)") under the name before
-// their values where two or more share it, every other job alone; each gathering in the order of
-// the job in it that needs a look first, and within one, the jobs that need a look first.
+// legsOf gathers an attempt's jobs: legs named with values ("build (ubuntu, 20)") under the name
+// before them where two or more share it, which GitHub names a matrix's legs by; a job named
+// without values, or with no name, alone, never gathered with one named like it; each gathering in
+// the order of the job in it that needs a look first, and within one, the jobs that need a look
+// first. A name alone says nothing more of a matrix, so a gathering is said as one by its names.
 export function legsOf(jobs: Job[]): Leg[] {
   const rank = (j: Job) => {
     const i = needsLook.indexOf(jobStatus(j.state, j.result));
 
     return i < 0 ? needsLook.length : i;
   };
-  const base = (name: string) => /^(.+?) \(.+\)$/.exec(name)?.[1] ?? name;
   const by = new Map<string, Job[]>();
   for (const j of jobs) {
-    const key = base(j.job_name);
+    const base = /^(.+?) \(.+\)$/.exec(j.job_name)?.[1];
+    const key = base !== undefined ? `matrix:${base}` : `job:${j.lease}`;
     by.set(key, [...(by.get(key) ?? []), j]);
   }
   const legs: Leg[] = [];
-  for (const [name, members] of by) {
+  for (const [key, members] of by) {
     // A NAME OF ONE JOB is that job's own, its values and all.
     if (members.length === 1) {
-      legs.push({ name: members[0]!.job_name, jobs: members });
+      legs.push({ name: members[0]!.job_name, jobs: members, matrix: false });
     } else {
-      legs.push({ name, jobs: [...members].sort((a, b) => rank(a) - rank(b)) });
+      legs.push({ name: key.slice("matrix:".length), jobs: [...members].sort((a, b) => rank(a) - rank(b)), matrix: true });
     }
   }
 
@@ -86,6 +89,8 @@ function RunView({ run }: { run: RunJobs }) {
   const attempts = run.attempts ?? [];
   const [chosen, setChosen] = useState(String(attempts[0]?.attempt ?? 0));
   const attempt = attempts.find((a) => String(a.attempt) === chosen) ?? attempts[0]!;
+  const { width } = useWindowDimensions();
+  const stacked = width < stackFrom;
   const jobs = attempt.jobs ?? [];
   const first = jobs[0];
   const workflow = workflowOf(first?.workflow_ref ?? "");
@@ -96,15 +101,22 @@ function RunView({ run }: { run: RunJobs }) {
   }
   const branch = jobs.find((j) => j.head_branch)?.head_branch ?? "";
   const sha = jobs.find((j) => j.head_sha)?.head_sha ?? "";
-  const running = jobs.some((j) => j.result === "" && j.conclusion === "");
+  // THE STATE THE LIST WORDS EACH JOB BY, never a missing time read as one: running while a job
+  // runs, waiting while one waits, and a time not recorded said as that.
+  const running = jobs.some((j) => j.state === "running");
+  const waiting = jobs.some((j) => j.state === "waiting");
+  const atLeast = run.partial ? "at least " : "";
   const url = runUrl(run.repository, run.run, attempt.attempt);
   const top = spanTop(jobs.map((j) => ({ wait: j.wait_ms, run: j.run_ms })));
   const facts = [
     { label: "Repository", value: run.repository },
     { label: "Commit", value: commitWords(sha, branch) },
-    { label: "Started", value: attempt.started_at !== "" ? when(attempt.started_at) : "not yet" },
-    { label: "Ran", value: attempt.run_ms !== null ? durationWords(attempt.run_ms) : running ? "still running" : "not recorded" },
-    { label: "Jobs", value: [`${grouped(jobs.length)}`, ...needsLook.filter((k) => counts.has(k)).map((k) => `${grouped(counts.get(k)!)} ${countWords[k]}`)].join(", ") },
+    { label: "Started", value: attempt.started_at !== "" ? when(attempt.started_at) : waiting && !running ? "not yet" : "not recorded" },
+    {
+      label: "Ran",
+      value: attempt.run_ms !== null ? durationWords(attempt.run_ms) : running ? "still running" : waiting ? "waiting" : run.partial ? "not counted: not every job is shown" : "not recorded",
+    },
+    { label: "Jobs", value: [`${atLeast}${grouped(jobs.length)}`, ...needsLook.filter((k) => counts.has(k)).map((k) => `${atLeast}${grouped(counts.get(k)!)} ${countWords[k]}`)].join(", ") },
   ].filter((f) => f.value !== "");
 
   return (
@@ -114,13 +126,13 @@ function RunView({ run }: { run: RunJobs }) {
       <Facts items={facts} />
       {url ? <OutLink href={url}>{`Run ${run.run}, ${attemptWords(attempt.attempt).toLowerCase()}, on GitHub`}</OutLink> : null}
       {attempts.length > 1 ? (
-        <Chips label="Attempt" options={attempts.map((a) => ({ value: String(a.attempt), title: a.attempt > 0 ? `#${a.attempt}` : "not recorded" }))} chosen={chosen} onChoose={setChosen} />
+        <Chips label="Attempt" options={attempts.map((a) => ({ value: String(a.attempt), title: a.attempt > 0 ? `#${a.attempt}` : "not recorded" }))} chosen={String(attempt.attempt)} onChoose={setChosen} />
       ) : null}
       {run.partial ? <Body muted>This run holds more jobs than one read answers, so its newest are not shown.</Body> : null}
       <Heading>{attemptWords(attempt.attempt)}</Heading>
       {legsOf(jobs).map((leg) =>
-        leg.jobs.length === 1 ? (
-          <JobRow key={leg.jobs[0]!.lease} job={leg.jobs[0]!} top={top} stacked={false} now={new Date()} />
+        !leg.matrix ? (
+          <JobRow key={leg.jobs[0]!.lease} job={leg.jobs[0]!} top={top} stacked={stacked} now={new Date()} />
         ) : (
           <View key={`matrix:${leg.name}`} style={styles.matrix} role="group" aria-label={`${leg.name}, a matrix of ${leg.jobs.length}`}>
             <View style={styles.matrixHead}>
@@ -129,7 +141,7 @@ function RunView({ run }: { run: RunJobs }) {
               <Text style={styles.matrixCount}>{`matrix of ${leg.jobs.length}`}</Text>
             </View>
             {leg.jobs.map((j) => (
-              <JobRow key={j.lease} job={j} top={top} stacked={false} now={new Date()} />
+              <JobRow key={j.lease} job={j} top={top} stacked={stacked} now={new Date()} />
             ))}
           </View>
         ),

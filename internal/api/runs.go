@@ -16,13 +16,21 @@ var runParameters = []Parameter{
 	{Name: "repository", Description: "the run's repository, owner/name, compared without case", Required: true},
 }
 
-// RunJobs is one of GitHub's workflow runs as the caller may see it (#519): its
-// jobs, attempt by attempt, each as the list shows a job.
+// The run's bounds: at most maxRunJobs of its jobs the caller may see are shown,
+// and a read scans at most runScan of its rows, every repository's, for them.
+const (
+	maxRunJobs = 1000
+	runScan    = 2*maxRunJobs + 1
+)
+
+// RunJobs is one of GitHub's workflow runs as the caller may see it (#519): the
+// jobs that started in it, attempt by attempt, each as the list shows a job.
 type RunJobs struct {
 	Repository string `json:"repository"`
 	Run        int64  `json:"run"`
-	// Partial says the run held more jobs than one read answers, so its newest are
-	// left out of every attempt.
+	// Partial says the caller may see more of the run's jobs than one answer holds,
+	// or a read could not tell, so its newest are left out, every count is at least
+	// what it says, and no attempt is given a length.
 	Partial  bool         `json:"partial"`
 	Attempts []RunAttempt `json:"attempts"`
 }
@@ -31,8 +39,9 @@ type RunJobs struct {
 // assignment first. Attempt zero is the jobs whose attempt GitHub's record has not
 // given yet, which may be of more than one attempt. StartedAt is the earliest start
 // of its jobs, empty while none started; RunMillis is from that to the latest of its
-// results reaching billet, null while any of its jobs has no start or no result, so
-// an attempt still running is never given a length.
+// results reaching billet, null while any of its jobs has no run by the list's rule
+// (a start and a result, in order) or the run is partial, so an attempt still
+// running, or one some of whose jobs are not shown, is never given a length.
 type RunAttempt struct {
 	Attempt   int64        `json:"attempt"`
 	StartedAt string       `json:"started_at"`
@@ -57,22 +66,41 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 		return
 	}
 
-	rows, partial, err := a.jobs.RunJobs(r.Context(), id)
+	// A REPOSITORY THE CALLER MAY NOT SEE holds no run they may see, whatever the ledger would say.
+	scope := g.Scope()
+	if !scope.Sees(repository) {
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
+
+		return
+	}
+
+	rows, err := a.jobs.RunJobs(r.Context(), id, runScan)
 	if err != nil {
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the run could not be read; try again")
 
 		return
 	}
 
-	// THE CALLER'S AUTHORISATION FIRST, then the repository they asked for, row by row.
-	scope := g.Scope()
+	// THE CALLER'S AUTHORISATION FIRST, then the repository they asked for, row by row; THE BOUND
+	// ON WHAT THEY MAY SEE, and a scan that stopped at its own bound could-not-tell, so partial.
+	admitted := make([]alloc.JobSummary, 0, min(len(rows), maxRunJobs+1))
+	for i := range rows {
+		if scope.Sees(rows[i].Repo) && strings.EqualFold(rows[i].Repo, repository) {
+			admitted = append(admitted, rows[i])
+		}
+	}
+	partial := len(admitted) > maxRunJobs || len(rows) == runScan
+	admitted = admitted[:min(len(admitted), maxRunJobs)]
+	if len(admitted) == 0 && !partial {
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
+
+		return
+	}
+
 	out := RunJobs{Repository: repository, Run: id, Partial: partial, Attempts: []RunAttempt{}}
 	at := map[int64]int{}
-	for i := range rows {
-		row := &rows[i]
-		if !scope.Sees(row.Repo) || !strings.EqualFold(row.Repo, repository) {
-			continue
-		}
+	for i := range admitted {
+		row := &admitted[i]
 		n, ok := at[row.RunAttempt]
 		if !ok {
 			n = len(out.Attempts)
@@ -81,13 +109,11 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 		}
 		out.Attempts[n].Jobs = append(out.Attempts[n].Jobs, summaryOf(row))
 	}
-	if len(out.Attempts) == 0 {
-		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
-
-		return
-	}
 	for i := range out.Attempts {
-		out.Attempts[i].StartedAt, out.Attempts[i].RunMillis = attemptSpan(rows, out.Attempts[i])
+		out.Attempts[i].StartedAt, out.Attempts[i].RunMillis = attemptSpan(admitted, out.Attempts[i])
+		if partial {
+			out.Attempts[i].RunMillis = nil
+		}
 	}
 	// NEWEST ATTEMPT FIRST, the one not recorded last.
 	slices.SortFunc(out.Attempts, func(x, y RunAttempt) int {
@@ -119,7 +145,8 @@ func attemptSpan(rows []alloc.JobSummary, at RunAttempt) (string, *int64) {
 		if !leases[row.LeaseID] {
 			continue
 		}
-		if row.StartedAt == "" || row.ResultAt == "" {
+		// EACH JOB'S OWN RUN BY THE LIST'S RULE, so one job's reversed times are not hidden by another's.
+		if _, ok := row.Duration(); !ok {
 			whole = false
 		}
 		if row.StartedAt != "" && (first.StartedAt == "" || row.StartedAt < first.StartedAt) {

@@ -32,12 +32,12 @@ func stamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.0000
 // fakeJobs is the ledger as the API reads it: rows in memory, listed as
 // ListJobs lists them, and records by lease.
 type fakeJobs struct {
-	// runPartial is what RunJobs says of a run's size.
-	runPartial bool
-	mu         sync.Mutex
-	rows       []alloc.JobSummary
-	records    map[string]jobrecord.Record
-	err        error
+	// runReads counts RunJobs' reads.
+	runReads int
+	mu       sync.Mutex
+	rows     []alloc.JobSummary
+	records  map[string]jobrecord.Record
+	err      error
 	// read counts the records read past their admission, listed the pages read.
 	read, listed int
 	// facts are the jobs Facts answers, partial whether it says the window held more,
@@ -298,13 +298,14 @@ func (f *fakeJobs) List(_ context.Context, flt alloc.JobFilter, after alloc.JobC
 	return out, nil
 }
 
-// RunJobs is the rows whose run is run, oldest assignment first, every repository's,
-// partial as the fake is told.
-func (f *fakeJobs) RunJobs(_ context.Context, run int64) ([]alloc.JobSummary, bool, error) {
+// RunJobs is at most limit of the rows whose run is run, oldest assignment first,
+// every repository's.
+func (f *fakeJobs) RunJobs(_ context.Context, run int64, limit int) ([]alloc.JobSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.runReads++
 	if f.err != nil {
-		return nil, false, f.err
+		return nil, f.err
 	}
 
 	var out []alloc.JobSummary
@@ -313,9 +314,9 @@ func (f *fakeJobs) RunJobs(_ context.Context, run int64) ([]alloc.JobSummary, bo
 			out = append(out, f.rows[i])
 		}
 	}
-	slices.SortFunc(out, func(a, b alloc.JobSummary) int { return strings.Compare(a.QueuedAt, b.QueuedAt) })
+	slices.SortStableFunc(out, func(a, b alloc.JobSummary) int { return strings.Compare(a.QueuedAt, b.QueuedAt) })
 
-	return out, f.runPartial, nil
+	return out[:min(len(out), limit)], nil
 }
 
 // Record admits the job on its repository before counting it read, as
@@ -895,9 +896,83 @@ func TestARunIsItsJobsTheCallerMaySee(t *testing.T) {
 		"/api/v1/runs/77?repository=acme/api"); code != http.StatusServiceUnavailable {
 		t.Errorf("a run the ledger could not read answered %d; want 503", code)
 	}
-	partial := newAPI(t, &fakeJobs{rows: rows, runPartial: true})
-	_, body = get(t, partial, g, "/api/v1/runs/{run}", "/api/v1/runs/77?repository=acme/api")
-	if err := json.Unmarshal(body, &got); err != nil || !got.Partial {
-		t.Errorf("a run held past its bound is not said partial: %s", body)
+	// A REPOSITORY THE CALLER MAY NOT SEE is answered without a read, so a read that fails never makes
+	// it could-not-tell.
+	failing := &fakeJobs{err: errors.New("disk on fire")}
+	if code, _ := get(t, newAPI(t, failing), grantFor(t, "acme/web"), "/api/v1/runs/{run}",
+		"/api/v1/runs/77?repository=acme/api"); code != http.StatusNotFound || failing.runReads != 0 {
+		t.Errorf("a run of a repository the caller may not see answered %d after %d reads; want 404 after none", code,
+			failing.runReads)
+	}
+}
+
+// A RUN IS BOUNDED BY WHAT THE CALLER MAY SEE OF IT (#519): past a thousand of their jobs it is partial
+// and its newest are left out, a thousand exactly is whole, rows they may not see never make it partial
+// until the scan's own bound, which is could-not-tell and so partial, never a run of none; and a
+// partial run's attempts have no length.
+func TestARunIsBoundedByWhatTheCallerMaySee(t *testing.T) {
+	t.Parallel()
+
+	g := grantFor(t, "acme/api")
+	jobs := func(n int, repo string) []alloc.JobSummary {
+		var out []alloc.JobSummary
+		for i := range n {
+			r := row(i+1, repo, 0)
+			r.QueuedAt = stamp(now.Add(time.Duration(i) * time.Second))
+			r.GitHubRunID, r.RunAttempt = 9, 1
+			r.StartedAt, r.ResultAt, r.Result = r.QueuedAt, stamp(now.Add(time.Hour)), "succeeded"
+			out = append(out, r)
+		}
+
+		return out
+	}
+	read := func(rows []alloc.JobSummary) (int, api.RunJobs) {
+		var got api.RunJobs
+		code, body := get(t, newAPI(t, &fakeJobs{rows: rows}), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api")
+		if code == http.StatusOK {
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return code, got
+	}
+
+	if code, got := read(jobs(1000, "acme/api")); code != http.StatusOK || got.Partial || len(got.Attempts[0].Jobs) != 1000 || got.Attempts[0].RunMillis == nil {
+		t.Errorf("a thousand jobs: %d, partial %v; want whole, with a length", code, got.Partial)
+	}
+	code, got := read(jobs(1001, "acme/api"))
+	if code != http.StatusOK || !got.Partial || len(got.Attempts[0].Jobs) != 1000 || got.Attempts[0].RunMillis != nil ||
+		got.Attempts[0].Jobs[999].Lease != lease(1000) {
+		t.Errorf("a thousand and one jobs: %d, partial %v; want partial, the oldest thousand, no length", code, got.Partial)
+	}
+	hidden := append(jobs(5, "acme/secret"), jobs(1000, "acme/api")...)
+	for i := range hidden[5:] {
+		hidden[5+i].QueuedAt = stamp(now.Add(time.Hour + time.Duration(i)*time.Second))
+	}
+	if code, got := read(hidden); code != http.StatusOK || got.Partial {
+		t.Errorf("a thousand of theirs and five hidden: %d, partial %v; want whole", code, got.Partial)
+	}
+	if code, got := read(jobs(2001, "acme/secret")); code != http.StatusOK || !got.Partial {
+		t.Errorf("a scan that reached its bound on rows they may not see: %d, partial %v; want could-not-tell, partial", code, got.Partial)
+	}
+}
+
+// AN ATTEMPT'S LENGTH NEEDS EVERY JOB'S OWN RUN (#519): one job's result recorded before its start is
+// not hidden by another's, and the attempt has no length.
+func TestAnAttemptsLengthNeedsEveryJobsOwnRun(t *testing.T) {
+	t.Parallel()
+
+	a1, a2 := row(1, "acme/api", 30), row(2, "acme/api", 20)
+	for _, r := range []*alloc.JobSummary{&a1, &a2} {
+		r.GitHubRunID, r.RunAttempt, r.Result = 5, 1, "succeeded"
+	}
+	a1.StartedAt, a1.ResultAt = stamp(now.Add(-30*time.Minute)), stamp(now.Add(-20*time.Minute))
+	a2.StartedAt, a2.ResultAt = stamp(now.Add(-time.Minute)), stamp(now.Add(-10*time.Minute))
+	_, body := get(t, newAPI(t, &fakeJobs{rows: []alloc.JobSummary{a1, a2}}), grantFor(t, "acme/api"), "/api/v1/runs/{run}",
+		"/api/v1/runs/5?repository=acme/api")
+	var got api.RunJobs
+	if err := json.Unmarshal(body, &got); err != nil || len(got.Attempts) != 1 || got.Attempts[0].RunMillis != nil {
+		t.Errorf("an attempt with a job whose result came before its start: %s; want no length", body)
 	}
 }
