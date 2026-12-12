@@ -783,7 +783,7 @@ func TestTheHardwareAddressIsSysfss(t *testing.T) {
 func TestTheUnitMakesTheDirectoryTheRatesAreKeptIn(t *testing.T) {
 	t.Parallel()
 
-	unit, err := os.ReadFile("../../ansible_collections/junioryono/billet/roles/host/templates/billet-uplink.service.j2")
+	unit, err := os.ReadFile("../../ansible_collections/billet_dev/billet/roles/host/templates/billet-uplink.service.j2")
 	if err != nil {
 		t.Fatal(err)
 	}

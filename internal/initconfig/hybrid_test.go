@@ -530,8 +530,8 @@ func TestGenerateHybridPinsOneRelease(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(files[HybridSiteFile]), &site); err != nil {
 		t.Fatalf("site.yml is not YAML: %v", err)
 	}
-	if len(site) != 1 || site[0].Import != "junioryono.billet.fleet" {
-		t.Errorf("site.yml must import junioryono.billet.fleet and nothing else, got %+v", site)
+	if len(site) != 1 || site[0].Import != "billet_dev.billet.fleet" {
+		t.Errorf("site.yml must import billet_dev.billet.fleet and nothing else, got %+v", site)
 	}
 }
 

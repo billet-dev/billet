@@ -145,7 +145,7 @@ func TestNodeSuspensionsFixtures(t *testing.T) {
 // THE ROLE GOES ON ONLY ON BILLET'S EXACT CLEAR: it reads the schema and the closed set of verdicts, and
 // this fails first if any is renamed.
 func TestTheRoleGoesOnOnlyOnBilletsClear(t *testing.T) {
-	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/firecracker-suspensions.yml")
+	raw, err := os.ReadFile("../../../ansible_collections/billet_dev/billet/roles/host/tasks/firecracker-suspensions.yml")
 	mustOK(t, err)
 
 	for _, want := range []string{"get('schema') == " + "1", "get('verdict') == '" + suspensionsClear + "')",
@@ -170,7 +170,7 @@ func TestTheRoleGoesOnOnlyOnBilletsClear(t *testing.T) {
 // THE HOLD RUNS BEFORE THE RELINK IT HOLDS: once the link is in place the role sees no change and
 // never asks, so the import must come before "Link the selected Firecracker version onto PATH".
 func TestTheRoleAsksBeforeItLinksAnotherFirecracker(t *testing.T) {
-	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/firecracker.yml")
+	raw, err := os.ReadFile("../../../ansible_collections/billet_dev/billet/roles/host/tasks/firecracker.yml")
 	mustOK(t, err)
 
 	hold := bytes.Index(raw, []byte("import_tasks: firecracker-suspensions.yml"))

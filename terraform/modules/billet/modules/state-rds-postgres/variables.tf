@@ -168,7 +168,7 @@ variable "sslmode" {
 }
 
 variable "ssl_root_cert_path" {
-  description = "Where the controller keeps the RDS certificate bundle; dsn_template names it as sslrootcert. WITHOUT IT verify-full CANNOT SUCCEED: RDS server certificates are issued by self-signed per-region 'Amazon RDS ... Root CA' authorities (measured against the published bundle), which are in no operating system trust store — so the connection has nothing to verify against and fails on every stock host. ssl_bundle_url is where the file comes from, and the junioryono.billet.host role installs it from billet_state_ca_bundle_src."
+  description = "Where the controller keeps the RDS certificate bundle; dsn_template names it as sslrootcert. WITHOUT IT verify-full CANNOT SUCCEED: RDS server certificates are issued by self-signed per-region 'Amazon RDS ... Root CA' authorities (measured against the published bundle), which are in no operating system trust store — so the connection has nothing to verify against and fails on every stock host. ssl_bundle_url is where the file comes from, and the billet_dev.billet.host role installs it from billet_state_ca_bundle_src."
   type        = string
   default     = "/etc/billet/rds-ca-bundle.pem"
 

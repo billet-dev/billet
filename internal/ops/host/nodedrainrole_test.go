@@ -38,7 +38,7 @@ func (t roleTask) conditions() []string {
 func readRoleTasks(t *testing.T, file string) []roleTask {
 	t.Helper()
 
-	body, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/" + file)
+	body, err := os.ReadFile("../../../ansible_collections/billet_dev/billet/roles/host/tasks/" + file)
 	if err != nil {
 		t.Fatalf("read %s: %v", file, err)
 	}

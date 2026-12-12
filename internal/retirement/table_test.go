@@ -20,7 +20,7 @@ func vectorsPath(t *testing.T) string {
 		t.Fatal("no caller information")
 	}
 
-	return filepath.Join(filepath.Dir(here), "..", "..", "ansible_collections", "junioryono", "billet",
+	return filepath.Join(filepath.Dir(here), "..", "..", "ansible_collections", "billet_dev", "billet",
 		"tests", "fixtures", "retirement", "vectors.json")
 }
 

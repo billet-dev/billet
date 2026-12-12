@@ -115,7 +115,7 @@ func TestTheDecisionNamesAUnitThatCannotHoldTheRecord(t *testing.T) {
 // outcome, an outcome the preparation does not give, the shell's own error
 // text) is never taken for it.
 func TestTheVintageProbeRecognisesThePreparationsAnswer(t *testing.T) {
-	dir := filepath.Join("..", "..", "..", "ansible_collections", "junioryono", "billet", "tests", "fixtures",
+	dir := filepath.Join("..", "..", "..", "ansible_collections", "billet_dev", "billet", "tests", "fixtures",
 		"guard-prepare")
 
 	for pattern, rc := range map[string]int{"dry-run-*.json": 0, "refused-*.json": exitRefused} {

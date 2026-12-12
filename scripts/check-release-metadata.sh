@@ -16,7 +16,7 @@ if ! [[ $tag =~ $semver ]]; then
 fi
 
 expected_collection_version=${tag#v}
-actual_collection_version="$(sed -n 's/^version: //p' ansible_collections/junioryono/billet/galaxy.yml)"
+actual_collection_version="$(sed -n 's/^version: //p' ansible_collections/billet_dev/billet/galaxy.yml)"
 if [[ $actual_collection_version != "$expected_collection_version" ]]; then
 	printf 'Ansible collection version is %s, expected %s for %s\n' "$actual_collection_version" "$expected_collection_version" "$tag" >&2
 	exit 1

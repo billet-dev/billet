@@ -1,6 +1,6 @@
 # THE NON-SECRET FACTS the configuration-management layer needs to render
 # billet.yaml (ADR-004: this module never writes billet.yaml, certificates or
-# units). Hand these to the junioryono.billet.host Ansible role's billet_config.
+# units). Hand these to the billet_dev.billet.host Ansible role's billet_config.
 #
 # EVERY PRE-SPLIT OUTPUT SURVIVES with its name and meaning — the root's
 # contract is what existing deployments and the Ansible examples consume, so

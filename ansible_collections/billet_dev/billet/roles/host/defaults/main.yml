@@ -1,0 +1,656 @@
+---
+billet_binary_src: "{{ lookup('env', 'BILLET_BINARY_PATH') }}"
+billet_config: {}
+billet_github_private_key_src: "{{ lookup('env', 'BILLET_GITHUB_PRIVATE_KEY_PATH') }}"
+# The FURTHER targets' App private keys, for a deployment that serves several
+# GitHub targets (billet_config.targets): the target's name to a local file
+# holding the key `billet github-app create --target <name>` wrote. Each is
+# installed at /etc/billet/app-private-key-<name>.pem, under the same rule the
+# github block's key follows: the role manages exactly that path, refuses a key
+# for a target whose config names another path, and never replaces a key that
+# is already there. Needed on the first converge only; the installed file is
+# enough afterwards.
+billet_github_target_key_srcs: {}
+
+# The control plane's ENVIRONMENT, rendered to /etc/billet/server.env (0640
+# root:billet) and named by the server unit as an EnvironmentFile.
+#
+# WHAT IT IS FOR is the PostgreSQL ledger: `server.state.postgres.dsn_env` names
+# an environment VARIABLE rather than carrying a connection string, because a DSN
+# holds a password and a secret written into billet.yaml ends up in a backup, a
+# paste buffer and eventually a support thread. So the DSN goes here, from a
+# vault:
+#
+#   billet_server_environment:
+#     BILLET_STATE_DSN: "{{ vault_billet_state_dsn }}"
+#
+# EMPTY RENDERS NOTHING AND NAMES NOTHING, deliberately: the server unit is
+# byte-identical to what it has always been on a deployment that does not use
+# this, so an ordinary converge does not restart a control plane — which on this
+# service is a drain — over a directive nothing reads.
+#
+# NEVER A SYSTEMD DROP-IN. The transactional host upgrade REFUSES effective
+# drop-ins it cannot replace and recover, so a drop-in here would make every
+# later upgrade of this host fail. The role renders the unit, and the unit names
+# the file.
+#
+# AND NOT PART OF THAT TRANSACTION EITHER: it is written on every converge,
+# alongside the GitHub App private key, because a credential the operator
+# supplies is not something a new billet binary replaces. Gating it on "not a
+# binary upgrade" looks right and is not — a FIRST INSTALL is a binary upgrade,
+# so that gate would leave every fresh host without its DSN.
+billet_server_environment: {}
+
+# The certificate bundle the control plane verifies its LEDGER's TLS against,
+# staged on the controller and installed at billet_state_ca_bundle_path.
+#
+# WITHOUT IT `sslmode=verify-full` CANNOT SUCCEED AGAINST RDS. Amazon RDS server
+# certificates are issued by self-signed per-region "Amazon RDS ... Root CA"
+# authorities, which are in NO operating system trust store — measured against
+# the published bundle — so a verify-full DSN with nothing to verify against
+# fails on a stock Ubuntu host. Point the DSN's `sslrootcert` at the installed
+# path; terraform-aws-billet's state-rds-postgres emits both in `dsn_template`.
+#
+# Fetch it from https://truststore.pki.rds.amazonaws.com/<region>/<region>-bundle.pem
+# (state-rds-postgres reports the exact URL as `ssl_bundle_url`) and hand the
+# file over the SSH connection Ansible already has, so the target needs no egress
+# of its own — the same shape billet_binary_src follows.
+#
+# EMPTY INSTALLS NOTHING, which is right for a SQLite deployment, for an adopted
+# endpoint whose TLS is already trusted by the system store, and for an operator
+# who manages the file themselves.
+billet_state_ca_bundle_src: ""
+
+# The TLS material an EC2 node.cache uses to terminate HTTPS for guests across the
+# VPC. Optional: leave unset to install the certificate and key yourself. Only an
+# ec2 node with a node.cache reads them.
+billet_cache_tls_cert_src: "{{ lookup('env', 'BILLET_CACHE_TLS_CERT_PATH') }}"
+billet_cache_tls_key_src: "{{ lookup('env', 'BILLET_CACHE_TLS_KEY_PATH') }}"
+
+# The dedicated EBS ledger volume the terraform-aws-billet module creates
+# (its `ledger_volume_id` output). When set, the role mounts it FAIL CLOSED at
+# server.state_dir: the volume is formatted only when blank, mounted by the
+# volume's own stable by-id device through a systemd mount unit — never a
+# filesystem UUID, which a snapshot-clone duplicates — verified to be the expected
+# volume, and billet-server.service gains RequiresMountsFor on the state dir —
+# so a failed mount stops the server rather than letting it start on the root
+# disk with a fresh ledger, deployment identity and CA. Empty leaves mounting
+# to the operator.
+billet_ledger_volume_id: ""
+# The ledger volume's device path, for a host where the Nitro by-id link
+# (/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol...) does not exist.
+# Normally derived from billet_ledger_volume_id.
+billet_ledger_device: ""
+billet_service_user: billet
+billet_service_group: billet
+billet_service_home: /var/lib/billet
+billet_adopt_existing_service_account: false
+# billet_authority_closed is set by service-account.yml from `billet local
+# prepare`'s answer: true on a controller whose retirement has closed its
+# authority (status `stopped` or later). Nothing reads it before that file runs.
+billet_authority_closed: false
+billet_enable_server: true
+# Prepare a control-plane host WITHOUT commissioning it: the ledger volume is
+# formatted, mounted and proved, the units are installed with their mount fence,
+# and BOTH billet-server and billet-node are left installed, disabled and HELD by
+# an assertion in their own units — so neither can mint a deployment identity and
+# CA, including across a reboot, until an operator has put one there.
+#
+# The node is held for the SERVER's reason: on a host running both roles a
+# CERTLESS node mints the identity when the server has not — `billet node` claims the
+# deployment before it reaches --upgrade-probe, and nodeDeploymentID falls through
+# to state.DeploymentID(server.state_dir). Holding only the server leaves the
+# invariant broken by the other unit on the same machine.
+#
+# For a cutover that must PRESERVE an existing deployment: the state arrives from
+# another host AFTER the volume is mounted, and without this there is no point
+# between "blank volume mounted at server.state_dir" and "server running" at
+# which to place it. billet_enable_server stays TRUE — this host IS the control
+# plane, it is simply not commissioned yet.
+#
+# The host is commissioned by converging again with this false.
+billet_server_prepare_only: false
+# A NODE'S HOST PREPARED FOR `billet join` TO FINISH: Firecracker, its network and its
+# Ceph converged, and the node's config and lifecycle left to the join, which writes
+# the one and starts the other. A pool host's first boot (ADR-030). The role then
+# neither writes, stages nor checks /etc/billet/billet.yaml, never starts, stops,
+# enables, disables, restarts, drains or migrates the node, and never arms the guest
+# image refresh timer (`billet local up` arms it); a later converge of a joined host
+# in this mode leaves all of that as the join left it. billet is already installed,
+# the release archive's binary at /usr/bin/billet or the image's: a binary source is
+# refused, because the role's upgrade transaction installs a config with the binary
+# and restarts the node, and so is the package's untouched template in place of a
+# config, which the join would leave alone. An interrupted upgrade is still
+# recovered, to the state recorded before it began.
+billet_node_prepare_only: false
+billet_enable_node: true
+
+billet_firecracker_enabled: true
+billet_firecracker_version: v1.16.2
+billet_firecracker_checksums:
+  x86_64: 32e3cdcd4081f91fe2b024a266f57dcb3b4e5fec5033e0cb22467ad7f7820bda
+  aarch64: 751365040ca3dde7616c5a1d97cc1304674fae469ce02993104eab22f5961950
+billet_firecracker_stage: /var/cache/billet-provision
+# A FIRECRACKER THAT STRANDS A SUSPENDED WORKSPACE (#514) IS HELD: the role refuses to link
+# another build onto a node whose own records hold a suspension captured under the one it
+# runs, or that it cannot read, since a resume on another build refuses it for good. Set
+# true to link it anyway; the workspaces it strands are then only removed.
+billet_converge_allow_suspended: false
+
+# THE SITE'S PULL-THROUGH MIRRORS (#543), one Distribution per upstream on every
+# Firecracker host, which the role names in that node's configuration. On by
+# default, because Docker Hub limits an unauthenticated address and a busy site
+# behind one address starts failing pulls; false stops them and takes them out of
+# the configuration, and either change drains the node. An inventory that names
+# node.registry_mirrors keeps its own, and the role runs none.
+billet_registry_mirrors: true
+
+# The drive a Firecracker node's root pool is made on (#707, ADR-033), by its
+# /dev/disk/by-id/ path alone, never a kernel name such as /dev/nvme1n1. Empty (the
+# default) manages no drive. Set, billet_config must name the pool as
+# node.firecracker.root_pool with the labels `billet node thin-pool init` gives
+# (/dev/disk/by-partlabel/billet-thin-metadata and billet-thin-data); the role gives the
+# drive to the pool only when billet answers that it is blank, leaves a drive that is
+# already the pool alone, and refuses anything else. A configuration naming no pool on a
+# node whose pool still records volumes refuses: drain, and wait for none recorded.
+billet_root_pool_drive: ""
+# The billet the root pool's tasks ask; a scenario test points it at a fake.
+billet_root_pool_billet: /usr/bin/billet
+# Whether turning them off removes what they pulled too.
+billet_registry_mirrors_purge: false
+# How long a mirror keeps what it pulled after it pulled it. Distribution has no
+# size limit, and any job on the host can ask for any public image, so a guard also
+# discards all of it once /var/lib/billet-registry's filesystem is this full.
+billet_registry_mirror_ttl: 168h
+billet_registry_mirror_disk_limit_percent: 85
+# Past the limit the guard discards only when the mirrors hold at least this many
+# MiB, so a disk something else fills does not stop them every ten seconds.
+billet_registry_mirror_discard_floor_mb: 1024
+billet_registry_mirror_version: v3.1.2
+billet_registry_mirror_checksums:
+  amd64: 40df2224d410f72ae425c3371873b078bbdbda3b8b612be9571f0e6751f3acc8
+  arm64: 09d26f88d2c0f161bd1b8bfc6c123571cc3d291dcca8af5477b3cacc4ec95e73
+
+# A billet release to fetch onto the target, when the operator would rather name
+# a version than stage a binary. Empty means the role installs only what
+# billet_binary_src supplies, which is also what an egress-filtered host needs:
+# with billet_binary_src the binary arrives over the SSH connection Ansible
+# already has, and nothing on the host reaches the network.
+#
+# It must name ONE release. `latest` is refused — see tasks/binary.yml.
+billet_version: ""
+
+# A signed release channel to resolve into billet_version, for an operator who
+# would rather track billet's releases than edit a pin.
+#
+# EMPTY BY DEFAULT, AND THAT IS NOT AN OVERSIGHT. This role's own rule is that a
+# converge must be deterministic: with a channel set, the same playbook installs
+# different binaries on different days, and does it through the drain and restart
+# of a real upgrade transaction. Setting this is opting into that tradeoff
+# knowingly, and the resolved version is printed so a run says which release it
+# actually chose.
+#
+# THE CHANNEL-FOLLOWING PATH THAT IS NOT THIS ONE is `billet host-upgrade`, driven
+# by a rollout: it resolves the channel once, records the digest, and converges the
+# fleet against that one target — so every host installs the same release even
+# though the pointer keeps moving. Prefer it. This exists for a deployment whose
+# only orchestration is Ansible.
+billet_release_channel: ""
+
+# Whether this host takes the update billet decides on by itself.
+#
+# TRUE BY DEFAULT, MATCHING billet.yaml's OWN DEFAULT. billet's control plane
+# starts a rollout when the stable channel advances (release.automatic, on
+# unless written false), and two timers on each host act on it: billet-upgrade
+# runs `billet host-upgrade --from-rollout` on a host with a control plane, and
+# billet-images-refresh runs `billet images refresh` on a firecracker host. The
+# role installs both units wherever they apply and enables them when this is
+# true; false installs them disabled, so an operator who turns updates on later
+# has nothing to render.
+#
+# HOW THIS COEXISTS WITH billet_version, which is the question every operator
+# asks next. A pin is the release the role installs on a converge; a rollout is
+# the release billet installs between converges. They do not fight, because the
+# role refuses a converge that would move a host to an OLDER release than the
+# one it runs (see billet_allow_downgrade), and because an ordinary converge
+# with neither billet_version nor billet_binary_src set keeps whatever is
+# installed. So the shape for a fleet on automatic updates is: pin
+# billet_version for the FIRST install of a host, then leave both empty and let
+# rollouts own the binary. A pin left behind reads as intent the rollout has
+# already overtaken, and the role says so rather than draining a host to honour
+# it.
+billet_automatic_updates: true
+
+# Whether this host's control plane archives itself daily.
+#
+# TRUE BY DEFAULT, and the role renders and enables billet-backup.{service,timer}
+# on every host whose server may run, because a host converged from a release
+# tarball has no package to install them and no `billet local up` to arm the
+# timer. False installs both units disabled, so an operator who turns the
+# archive on later has nothing left to render. The archive lands under
+# /var/lib/billet/backups and, with backup.s3 configured, in the bucket; nothing
+# here deletes one, because each holds a copy of the App key. A drop-in on the
+# unit is refused, as on the two services: the mount fence is rendered into it.
+billet_backup_timer: true
+
+# WHEN THE DEPLOYMENT BACKUP RUNS: the timer's OnCalendar= and RandomizedDelaySec=,
+# rendered as a drop-in beside the package's unit (billet-backup.timer.d/schedule.conf),
+# which stays the package's. The defaults are the package's own, daily within an hour of
+# midnight UTC. The backup holds the authority lock for its whole run (98 s on a 1.3 GB
+# ledger, 2026-12-10), which a converge's `billet local prepare` waits out (#1776); a
+# deployment that converges around midnight moves it away, as to the node backup's
+# window: "*-*-* 02:00:00 UTC" and "2h". Each is checked by systemd-analyze before it is
+# written.
+billet_backup_on_calendar: daily
+billet_backup_randomized_delay: 1h
+
+# A NODE HOST'S BACKUP (#1574, `billet node backup`): the units are installed on every
+# host whose node is enabled, and the timer runs them daily between 02:00 and 05:00 UTC
+# only when this is true, since each run stops the cluster's only monitor for a moment and
+# sends the cluster's keys to the config's backup.s3. billet_node_backup_env_src names a
+# local file holding AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for a host with no
+# instance role, installed root's and 0600 at /etc/billet/backup.env; empty installs none.
+billet_node_backup_timer: false
+billet_node_backup_env_src: ""
+
+# Where needrestart is looked for. The role installs <dir>/conf.d/90-billet.conf
+# wherever either exists, so an unattended library upgrade never restarts a
+# billet service, and <dir>/conf.d/91-billet-ceph.conf where it gives Ceph, so
+# none restarts an OSD under the volumes this host maps. Inputs only so tests/needrestart-check.yml can drive the tasks
+# against a temporary tree; a host has no reason to change them.
+billet_needrestart_dir: /etc/needrestart
+billet_needrestart_binary: /usr/sbin/needrestart
+
+# Whether a converge may move a host to a release OLDER than the one it runs.
+#
+# FALSE BY DEFAULT, AND THE REFUSAL IS BEFORE THE DRAIN. A stale billet_version
+# beside a fleet that rollouts have moved on would otherwise stop the node,
+# stop the server and hide the binary before the ledger's release watermark
+# refused the older candidate and the transaction rolled back — a drain nobody
+# needed, every converge. Comparing the two binaries' own `version` output
+# first costs nothing. Set this true for a downgrade you mean, in the same run
+# as the pin that names it.
+billet_allow_downgrade: false
+
+# Where the signed channel statements are served from. Point this at an internal
+# mirror alongside billet_release_url_base for a fleet that cannot reach
+# raw.githubusercontent.com.
+billet_release_channel_base: https://raw.githubusercontent.com/billet-dev/billet/release-channel
+
+# Where a fetched release comes from. Point this at an internal mirror that
+# carries the same archives and checksums.txt for a fleet that cannot reach
+# github.com.
+billet_release_url_base: https://github.com/billet-dev/billet/releases/download
+
+# The same staging directory Firecracker uses, under a name that says what it is
+# for. One value, so an operator who moves the staging area moves both.
+billet_release_stage: "{{ billet_firecracker_stage }}"
+
+# EVERY FETCH THIS ROLE MAKES IS BOUNDED AND RETRIED: the release channel
+# statement, the release archive and its checksums, and the Firecracker
+# tarball. A single stalled connection -- a CDN blip, a transient 5xx, a TCP
+# connect that hangs for the kernel's own timeout -- used to fail the whole
+# converge at a verification step, and on a fleet converged from CI behind an
+# approval gate that is a red run and a spent approval for an outage nobody
+# caused. Measured: a release host that reached the same URL in a tenth of a
+# second a minute later.
+#
+# The timeout is the seconds ONE socket operation may stall (get_url and uri
+# apply it to the connect and to every read, so a transfer is bounded per read
+# rather than in total); the retries wait this delay between attempts. A real
+# outage still fails, in a few minutes rather than after the defaults, and a
+# blip does not. tests/fetch-retry-check.sh refuses a fetch task that carries
+# none of this.
+billet_fetch_timeout: 30
+billet_fetch_retries: 5
+billet_fetch_retry_delay: 5
+
+billet_networks:
+  - name: billet0
+    address: 172.31.0.1
+    prefix: 24
+    netmask: 255.255.255.0
+    dhcp_start: 172.31.0.10
+    dhcp_end: 172.31.0.250
+  - name: billet1
+    address: 172.31.1.1
+    prefix: 24
+    netmask: 255.255.255.0
+    dhcp_start: 172.31.1.10
+    dhcp_end: 172.31.1.250
+# KEEPING THIS HOST'S TRAFFIC FROM FILLING ITS SITE'S INTERNET LINE. The shaper
+# (billet uplink shape) starts each direction low, climbs while the line stays
+# clear, and cuts one when its own traffic raises the latency to public
+# reflectors or the gateway or makes the line lose their probes; it then climbs
+# back to near where the line was found full quickly and past it only slowly,
+# and keeps what it found across restarts and reboots. Nothing about the line is
+# configured. false stops it and removes its unit.
+billet_uplink_shaping: true
+# The most this host ever sends and receives, in Mbit/s; 0, the default, leaves
+# the interface's speed, under which the shaper finds the line itself. Optional:
+# a site that wants this host held further below its line than the shaper holds
+# it can say so here. Needs a billet with `--max-up`.
+billet_uplink_max_up_mbit: 0
+billet_uplink_max_down_mbit: 0
+billet_guest_dns_servers:
+  - 1.1.1.1
+  - 1.0.0.1
+# One dnsmasq per bridge answers every guest on it from one cache and forwards
+# the rest upstream. Its defaults, 150 names held and 150 queries in flight, were
+# sized for a home router; a fleet of guests running CI asks for the same few
+# hundred names thousands of times an hour, and every forwarded query is one
+# more session on the uplink and one more round trip before a connection can
+# start. 10000 is the largest cache dnsmasq holds without warning.
+billet_guest_dns_cache_size: 10000
+billet_guest_dns_forward_max: 1000
+billet_guest_denied_ipv4:
+  - 10.0.0.0/8
+  - 100.64.0.0/10
+  - 169.254.0.0/16
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+billet_guest_denied_ipv6:
+  - fc00::/7
+  - fe80::/10
+# WHAT A HOSTING PROVIDER POLICES (ADR-030): a rented server that sends mail, opens
+# connections or packets at a scanner's rate, or saturates its uplink is locked, and
+# one job could cost the host that way. These cap what the guests on the host send
+# off it TOGETHER through the host's forwarding, the bridges' guests and the namespaced
+# ones (behind bw-* veths, ADR-060) drawing on one named budget a cap, which is what the
+# provider sees of
+# them; established flows count towards the packet and byte rates, and every packet
+# conntrack calls NEW (a first SYN, its retransmissions, a one-way UDP flow's
+# packets) towards the connection attempts. The packet rate counts what the host
+# forwards, before a guest's segmentation offload is undone: a flood of small packets,
+# a scanner's, is counted packet for packet, while a bulk transfer's large buffers
+# count once each and are bounded by the byte rate. What a guest asks the host's own
+# services for (its DNS, the registry mirrors) leaves through the host's output and
+# is not capped here. Each is off (false, 0) by default, because a limit on an owned
+# host's uplink is the operator's call. Measured 2026-11-08
+# (docs/reference/records/bare-metal-hosts.md), one build's outbound peaks were 5505
+# packets, 18 new connections and 441 KB a second; a pool host is converged with the
+# settings that record gives, sized for every guest it can hold at once.
+billet_guest_refuse_smtp: false
+billet_guest_new_connections_per_second: 0
+billet_guest_packets_per_second: 0
+billet_guest_egress_bytes_per_second: 0
+billet_guest_host_tcp_ports:
+  - 53
+  - 7718
+billet_guest_host_udp_ports:
+  - 53
+  - 67
+billet_image_verify_port: "{{ billet_effective_config.node.firecracker.image_verify_port | default(7719, true) }}"
+
+billet_ceph_enabled: true
+billet_ceph_bootstrap: false
+billet_ceph_mon_ip: ""
+billet_ceph_ssh_user: "{{ ansible_user }}"
+billet_ceph_devices: []
+billet_ceph_image_pool: billet-images
+billet_ceph_cache_pool: billet-cache
+billet_ceph_pool_size: 2
+billet_ceph_pool_min_size: 1
+# The cache pool's copies, which default to the pool size above. The cache pool
+# holds each job's root disk and the build caches, all of which a job can do
+# without, so a single-host cluster may keep one copy and halve every write a job
+# makes (junioryono/billet#394): a lost drive then fails the jobs on it and leaves
+# the caches cold, and the guest images keep billet_ceph_pool_size copies.
+billet_ceph_cache_pool_size: "{{ billet_ceph_pool_size }}"
+billet_ceph_cache_pool_min_size: "{{ billet_ceph_pool_min_size }}"
+# The OSDs' mClock profile: high_client_ops puts jobs' IO ahead of scrubbing and
+# recovery (junioryono/billet#394); balanced is Ceph's own default. It is set for
+# every OSD of the cluster, so a cluster that also serves something else sets ""
+# to leave its own policy alone.
+billet_ceph_osd_mclock_profile: high_client_ops
+# Each OSD's memory target, in GiB, set for every OSD of the cluster with
+# cephadm's autotune turned off (junioryono/billet#756): autotune sizes an OSD
+# from the whole host, as if no guest ran there. 4 is Ceph's own default. The OSDs,
+# times this and a margin for recovery, come out of what the node offers guests
+# (node.max_memory). 0 leaves a cluster that also serves something else to its own
+# policy.
+billet_ceph_osd_memory_target_gib: 4
+# Keep LVM's scans off the RBD and NBD devices this host maps (junioryono/billet#922):
+# a scan that reads a mapped image whose data is on a stopped OSD cannot return, and
+# cephadm's OSD activation runs one. Written to lvmlocal.conf under
+# billet_lvm_system_dir; false removes it, for a host whose own lvm.conf filter
+# already rejects both.
+billet_lvm_rbd_filter: true
+billet_lvm_system_dir: /etc/lvm
+# Keep LVM's own scans (pvs, vgs, an unscoped vgchange -ay) on this host's PVs alone,
+# never a volume group a guest wrote into a disk billet gives it (junioryono/billet#1760):
+# billet builds billet.devices under billet_lvm_system_dir/devices listing every PV on
+# the host's own devices, then names it in lvmlocal.conf beside the filter, with
+# use_devicesfile = 1, in one write, and adds a PV the file lacks on every converge.
+# cephadm's pvcreate, run on the host, adds a new OSD's PV itself. Off until a reboot of
+# a Ceph host has proved its OSDs activate under it; a Ceph host's (billet_ceph_enabled),
+# beside billet_lvm_rbd_filter, with a billet that has `node lvm-devices`. Turning it off takes the setting out and leaves the
+# file, which LVM then reads no more.
+billet_lvm_devices_file: false
+# The billet the devices file's tasks ask; a scenario test points it at a fake.
+billet_lvm_devices_billet: /usr/bin/billet
+# The image a bootstrap runs the Ceph daemons from. Empty, the default, is the tag
+# of the host's own ceph-common release (quay.io/ceph/ceph:v<major.minor.patch>), so
+# the daemons and every client on the host agree; cephadm's own default is a floating
+# tag whose newer point release wrote a key Ubuntu's client could not read
+# (2026-11-08). Read only when this host bootstraps a cluster.
+billet_ceph_container_image: ""
+# The readers the bootstrap's guard asks whether this host's drives already hold a
+# cluster's OSDs (tasks/ceph-bootstrap-guard.yml, #1574). Absolute, so PATH decides nothing.
+billet_ceph_guard_lsblk: /usr/bin/lsblk
+billet_ceph_guard_lvs: /usr/sbin/lvs
+billet_ceph_user: billet
+billet_ceph_keyring_path: /etc/ceph/ceph.client.billet.keyring
+# The most every workspace owner's credential home together may hold, in GiB, which
+# Ceph enforces on the homes volume's data pool (#513). Required when billet_config's
+# node.ceph.homes is set, and never guessed: a home's own quota is enforced by its
+# client, which is the guest, so this is what bounds them short of the other pools.
+billet_ceph_homes_pool_quota_gib: 0
+
+billet_alert_email: ""
+# The wear, as a percentage of a drive's rated endurance, at which the Ceph health
+# alert mails it once (junioryono/billet#949): each OSD drive Ceph lists, and each
+# NVMe drive of the host smartctl reads, whether or not Ceph answers or the drive is
+# an OSD, a node's root pool included (#707); 0 turns it off. While it mails, the
+# role keeps smartd off, and turning it off does not start smartd again.
+billet_ceph_wear_alert_percent: 80
+billet_alert_from: ""
+billet_smtp_host: email-smtp.us-west-2.amazonaws.com
+billet_smtp_port: 587
+billet_smtp_username: "{{ lookup('env', 'SES_SMTP_USERNAME') }}"
+billet_smtp_password: "{{ lookup('env', 'SES_SMTP_PASSWORD') }}"
+
+# Permit a converge driven from a billet-managed runner. Off, because the default
+# outcome is a deploy job that destroys itself when the node it runs on drains.
+# Set it only when the runner is provably not backed by the host being converged.
+billet_allow_converge_from_billet_runner: false
+
+# THE NAME THIS CONVERGE HOLDS EVERY HOST UNDER. A converge that changes a
+# host must not race a rollout's `billet host-upgrade` for the same binaries,
+# so before anything else it HOLDS the host (`billet converge-guard hold`),
+# under this name, and every transaction entry of billet refuses while the
+# guard stands. The name is what a takeover, a release and a recovery are
+# addressed to, so there is no default: the action sets it to its run id, and
+# a laptop exports BILLET_CONVERGE_GUARD_HOLDER or passes
+# -e billet_converge_guard_holder=<name> (which wins). Empty outside check mode
+# refuses before anything is classified; a dry run needs none, because it holds
+# nothing. THE ROLE NEVER RELEASES, because it cannot know when the converge
+# driving it has ended: the DRIVER releases at its own end, and the published
+# action does that in a step that runs however its job finished. An operator
+# releases the same way, with the billet_dev.billet.release_guard playbook over
+# the same inventory and limit, or `billet converge-guard release --holder
+# <name>` on one host; the preparation prints the command.
+billet_converge_guard_holder: "{{ lookup('env', 'BILLET_CONVERGE_GUARD_HOLDER') }}"
+
+# ONE LINE FOR WHOEVER FINDS THE GUARD, written into its record when this
+# converge acquires it and kept for the guard's life (a later inclusion, a
+# re-binding, a settlement or a takeover never rewrites it): the action writes
+# the run's identity and repository, an operator writes why. Empty writes none.
+# At most 200 bytes of printable text, no newline.
+billet_converge_guard_note: ""
+
+# Seconds a converge-guard command (a status, a hold) may take before it is
+# ended. `timeout -k 10` on Linux; the task's own async bound on a Mac, which
+# has no `timeout`.
+billet_guard_timeout: 60
+
+# THE UPGRADE ROOT AND THE MANAGED BINARY, as the preparation reads them.
+# Empty means the platform's own path (/var/lib/billet/upgrades and
+# /usr/bin/billet on Linux; /usr/local/var/lib/billet/upgrades and
+# /usr/local/bin/billet on a Mac), which billet's own commands are fixed to.
+# They exist so the collection's gates can point the preparation at a
+# temporary tree with a fake billet; a deployment leaves them empty.
+billet_upgrade_root: ""
+billet_managed_binary: ""
+
+# THE NODE'S ENDPOINT MIGRATION, which an ordinary converge that changes
+# `node.server_addr` (or the TLS state that decides the scheme) performs through
+# `billet node migrate-endpoint`, confirms on the controller through `billet
+# rollout registration` and receipts through `billet node receipt` (the role's
+# endpoint-decision, endpoint-migration and endpoint-receipt entries). Seconds
+# throughout. The stop deadline is the migration's own, set from what the
+# fleet's jobs take: the node's drain continues past its DrainTimeout on
+# purpose, and systemd's TimeoutStopSec stays the unit's own bound; a stop the
+# deadline ends leaves the migration unproved and nothing installed or
+# started by it, the unit still stopping under systemd's bound.
+billet_migration_stop_timeout: 3600
+# How long the migration waits for the started node's own record under the
+# new invocation, and the receipt's refresh for a running node's current one.
+billet_migration_record_wait: 120
+billet_receipt_wait: 60
+# How long the controller polls its ledger for the node's registration under
+# the new incarnation.
+billet_registration_wait: 300
+# An explicit confirmation controller is verified or refused. Empty requests
+# automatic selection from observed controllers when migration needs one.
+billet_migration_controller: ""
+
+# THE ORDINARY NODE RESTART, after a converge changed the node's configuration,
+# units or Firecracker binary. The restart is handed to systemd without waiting
+# and polled every billet_node_restart_poll_interval seconds, each poll a short
+# command of its own, until the node runs a new main process with no job queued
+# for it. The node drains
+# before it stops and the drain has no bound, so billet_node_restart_wait bounds
+# only how long this converge watches: past it the converge fails saying the
+# restart is still draining (the process from before still in charge), that the
+# node did not come back, or that its last read was unusable, and systemd
+# carries the restart on regardless. Set it from what the fleet's longest jobs
+# take. Seconds, positive whole numbers; the wait is a deadline on the
+# controller's clock from the request, and the last poll is the first after it.
+billet_node_restart_wait: 3600
+billet_node_restart_poll_interval: 15
+
+# The platform the exclusion is prepared for: Linux, or Darwin for the fleet
+# playbook's macOS play. From the gathered facts, because the preparation runs
+# before the role's own platform assertion and on a Mac holds without
+# escalation.
+billet_exclusion_platform: "{{ ansible_facts['system'] | default('Linux') }}"
+# The uid that must own the upgrade root and everything the role trusts under
+# it. Empty means the rule: root on Linux, the account converging on a Mac (the
+# launch agent's). A gate sets it to run the trust checks as an ordinary user.
+billet_upgrade_root_owner_uid: ""
+
+# HOW THE TRANSACTION'S RECOVERY DIRECTORY GETS ITS RANDOM SUFFIX: shell source
+# run by `sh -c`, printing exactly eight lowercase hex digits. The allocator
+# runs it inside its retry loop, so two converges that draw one name do not
+# share one journal. A gate replaces it with a recording script.
+billet_recovery_dir_suffix_command: "od -An -N4 -tx1 /dev/urandom | tr -d ' \\n'"
+
+# The unit lookup paths a dry run knows how to scan for drop-ins and aliases.
+# The running manager's own list (Manager.UnitPath) is what is scanned; a path
+# in it that is not listed here refuses the dry run, because the gate cannot
+# promise to have looked where it does not know. Extend it deliberately, after
+# auditing what the manager finds there. systemd 255's list, in its order,
+# plus the pre-merged-usr /lib/systemd/system.
+billet_service_policy_unit_path_allowlist:
+  - /etc/systemd/system.control
+  - /run/systemd/system.control
+  - /run/systemd/transient
+  - /etc/systemd/system.attached
+  - /run/systemd/system.attached
+  - /etc/systemd/system
+  - /run/systemd/generator.early
+  - /run/systemd/system
+  - /run/systemd/generator
+  - /usr/local/lib/systemd/system
+  - /usr/lib/systemd/system
+  - /lib/systemd/system
+  - /run/systemd/generator.late
+
+# The directives the packaged units and the role's templates write, per section.
+# A dry run reads a billet unit's fragment only through this grammar: an
+# assignment outside it is could-not-tell, because a directive the gate does not
+# know could stop systemd's parser before the compared ones (an ExecStartPre=
+# whose executable ends in / fails the load with ENOEXEC), and ignoring it would
+# report agreement over a unit systemd never finished reading. A change that
+# ships a new directive adds it here in the same change.
+billet_service_policy_known_directives:
+  '[Unit]':
+    - Description
+    - Documentation
+    - After
+    - Wants
+    - Requires
+    - RequiresMountsFor
+    - AssertPathExists
+  '[Service]':
+    - Type
+    - NotifyAccess
+    - User
+    - Group
+    - UMask
+    - EnvironmentFile
+    - ExecStart
+    - StateDirectory
+    - StateDirectoryMode
+    - RuntimeDirectory
+    - RuntimeDirectoryMode
+    - TimeoutStopSec
+    - TimeoutStartSec
+    - KillSignal
+    - KillMode
+    - Restart
+    - RestartSec
+    - NoNewPrivileges
+    - PrivateTmp
+    - ProtectSystem
+    - ProtectHome
+    - ProtectKernelTunables
+    - ProtectKernelModules
+    - ProtectControlGroups
+    - RestrictSUIDSGID
+    - RestrictNamespaces
+    - LockPersonality
+    - MemoryDenyWriteExecute
+    - SystemCallArchitectures
+    - SystemCallFilter
+    - CapabilityBoundingSet
+    - ReadOnlyPaths
+    - ReadWritePaths
+  '[Install]':
+    - WantedBy
+
+# Retirement is an explicit inventory request; a recorded journal resumes even
+# after this flag is removed. Cancellation remains a named refusal.
+billet_server_retire: false
+
+# Explicit inventory name of the survivor, prepared under this converge's holder.
+billet_retirement_survivor_host: ""
+# Inventory declarations passed to the command's endpoint eligibility judgement.
+billet_retirement_shared_addresses: []
+billet_retirement_endpoint_failover_verified: false
+billet_retirement_report_max_age: 10m
+
+# The inventory a converge applies, held against the one each host last applied
+# (#1651, tasks/inventory-judge.yml): its revision, the inventory commit's committer
+# time in Unix seconds, read from the inventory's git checkout when empty (an inventory
+# with uncommitted changes is then none supplied), and that commit's id. An older
+# inventory, or a host whose record cannot be read, is refused unless
+# billet_inventory_allow_older says a rollback is meant.
+billet_inventory_revision: ""
+billet_inventory_commit: ""
+billet_inventory_allow_older: false
+# The history judgement's own override (#1667): converge a commit whose history does
+# not hold the one a host last applied (a host converged by hand from a commit that was
+# then squashed or rebased into main), still refused if it is older by time.
+billet_inventory_allow_diverged: false

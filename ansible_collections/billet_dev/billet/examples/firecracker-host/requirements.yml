@@ -1,0 +1,9 @@
+---
+# Pin `version` to a release tag before you rely on this. `main` moves, and
+# billet is pre-alpha: the role's inputs are still allowed to change.
+collections:
+  - name: git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/
+    type: git
+    version: main
+  - name: ansible.posix
+    version: ">=1.5.4"
