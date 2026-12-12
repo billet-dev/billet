@@ -187,7 +187,8 @@ export function JobView({
           {rec.result ? `GitHub's result: ${rec.result}` : rec.conclusion ? "Its lease ended with no result from GitHub recorded" : "No result from GitHub yet"}
         </Text>
         <Facts items={facts} />
-        {rec.github_run_id > 0 && rec.repository !== "" ? (
+        {/* A RUN IS THE JOBS THAT STARTED IN IT, so a job that never started links none. */}
+        {rec.github_run_id > 0 && rec.repository !== "" && rec.started_at !== "" ? (
           <Link href={runPath(rec.repository, rec.github_run_id)} style={styles.runLink}>
             Every job of its run
           </Link>

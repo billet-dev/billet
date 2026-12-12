@@ -721,8 +721,8 @@ func (j *edgeJobs) List(ctx context.Context, f alloc.JobFilter, after alloc.JobC
 }
 
 // RunJobs is one run's jobs, for a run's page.
-func (j *edgeJobs) RunJobs(ctx context.Context, run int64, limit int) ([]alloc.JobSummary, error) {
-	return j.a.ListRunJobs(ctx, run, limit)
+func (j *edgeJobs) RunJobs(ctx context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error) {
+	return j.a.ListRunJobs(ctx, run, repo, limit)
 }
 
 // Counts is how many jobs were assigned in a window, by what their state is worded

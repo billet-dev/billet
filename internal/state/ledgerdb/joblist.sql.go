@@ -429,13 +429,14 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        h.instance_type
   FROM job_history h
   LEFT JOIN job_usage u ON u.lease_id = h.lease_id
- WHERE h.github_run_id = $1 AND h.started_at IS NOT NULL
+ WHERE h.github_run_id = $1 AND h.started_at IS NOT NULL AND LOWER(h.repo) = CAST($2 AS TEXT)
  ORDER BY h.queued_at, h.lease_id
- LIMIT CAST($2 AS BIGINT)
+ LIMIT CAST($3 AS BIGINT)
 `
 
 type ListRunJobSummariesParams struct {
 	RunID   int64
+	Repo    string
 	MaxRows int64
 }
 
@@ -490,13 +491,17 @@ type ListRunJobSummariesRow struct {
 // repository's run may run another repository's job, and its assignment is not
 // that job's; and a launch that failed writes its assigned run into
 // github_run_id with no start, a job GitHub gives another runner. A job still
-// waiting is in no run here. The caller compares the repository in Go, as it
-// decides who may see each row.
+// waiting is in no run here.
+//
+// ONLY THE REPOSITORY ASKED FOR, lower-cased (@repo, which the caller lowers): a
+// repository's name is ASCII, which LOWER folds alike on both engines whatever
+// the server's locale, so a run of another repository is never read at all. The
+// caller compares it again in Go, as it decides who may see each row.
 //
 // A RUN'S ROWS ARE ITS JOBS, bounded by what GitHub runs in one workflow, so the
 // sort after the run's index is of those alone.
 func (q *Queries) ListRunJobSummaries(ctx context.Context, arg ListRunJobSummariesParams) ([]ListRunJobSummariesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listRunJobSummaries, arg.RunID, arg.MaxRows)
+	rows, err := q.db.QueryContext(ctx, listRunJobSummaries, arg.RunID, arg.Repo, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}

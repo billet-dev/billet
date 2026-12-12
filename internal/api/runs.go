@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -73,18 +74,19 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 		return
 	}
 
-	rows, err := a.jobs.RunJobs(r.Context(), id, runScan)
-	if err != nil {
-		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the run could not be read; try again")
+	rows, err := a.jobs.RunJobs(r.Context(), id, repository, runScan)
+
+	// WHAT THE GRANT SEES NOW, AFTER THE READ AND BEFORE ITS ERROR: a grant narrowed or revoked
+	// while it ran has ended (and the read with it), and a repository it no longer sees is one whose
+	// run it may not be shown, which is 404 whatever became of the read.
+	scope := g.Scope()
+	if !stillAuthorised(r.Context(), g, a.now()) || !scope.Sees(repository) {
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
 
 		return
 	}
-
-	// WHAT THE GRANT SEES NOW, AFTER THE READ: a grant narrowed while it ran has ended, and a
-	// repository it no longer sees is one whose run it may not be shown.
-	scope := g.Scope()
-	if !g.Holds() || !scope.Sees(repository) {
-		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
+	if err != nil {
+		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the run could not be read; try again")
 
 		return
 	}
@@ -137,7 +139,22 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 		}
 	})
 
-	WriteJSON(w, http.StatusOK, out)
+	// ENCODED, THEN AUTHORISED ONCE MORE, then written: a grant or a deadline that ended while up to a
+	// thousand jobs were grouped and encoded releases none of them.
+	body, err := json.Marshal(out)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, CodeUnavailable, "the run could not be encoded")
+
+		return
+	}
+	if !stillAuthorised(r.Context(), g, a.now()) || !g.Scope().Sees(repository) {
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
+
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	WriteBody(w, append(body, '\n'))
 }
 
 // attemptSpan is an attempt's earliest start and its length, from the ledger's own
@@ -174,6 +191,18 @@ func attemptSpan(rows []alloc.JobSummary, at RunAttempt) (string, *int64) {
 	return first.StartedAt, millis(span.Duration())
 }
 
+// asciiName says s is printable ASCII, as every name GitHub gives a repository is, so the
+// ledger's LOWER and Go's ToLower fold it alike.
+func asciiName(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+
+	return true
+}
+
 // readRunQuery reads a run request's repository, the one parameter it takes.
 func readRunQuery(r *http.Request) (string, error) {
 	v, err := url.ParseQuery(r.URL.RawQuery)
@@ -189,8 +218,8 @@ func readRunQuery(r *http.Request) (string, error) {
 		}
 	}
 	s, ok := given(v, "repository")
-	if !ok || !validRepository(s) {
-		return "", errors.New("repository must be owner/name")
+	if !ok || !validRepository(s) || !asciiName(s) {
+		return "", errors.New("repository must be owner/name, as GitHub names it")
 	}
 
 	return s, nil

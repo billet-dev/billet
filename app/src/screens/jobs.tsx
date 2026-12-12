@@ -583,7 +583,7 @@ function RunGroup({ run, top, stacked, now }: { run: Run; top: number; stacked: 
           ))}
         </View>
         {url ? <OutLink href={url}>{runWords(run.run, run.attempt)}</OutLink> : null}
-        {run.run > 0 && run.repository !== "" ? (
+        {run.run > 0 && run.repository !== "" && run.jobs.some((j) => j.started_at !== "") ? (
           <Link href={runPath(run.repository, run.run)} style={styles.link}>
             Its page
           </Link>

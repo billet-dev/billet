@@ -2,8 +2,9 @@ import { fireEvent, render, screen, within } from "@testing-library/react-native
 
 import { answer, newApi } from "../src/api/client";
 import { runPath } from "../src/screens/jobs";
+import { JobView } from "../src/screens/jobscreen";
 import { attemptWords, legsOf, RunScreen, type RunJobs } from "../src/screens/runscreen";
-import { aJob } from "./fixtures";
+import { aJob, aJobRecord } from "./fixtures";
 
 const lease = (n: number) => String(n).padStart(32, "0");
 
@@ -151,5 +152,12 @@ describe("a run's page", () => {
     await render(<RunScreen run="4242" repository="acme/web" api={cp.api} ask={(c) => answer(c)} />);
     expect(await screen.findByLabelText("test, 2 legs shown")).toBeTruthy();
     expect(screen.getByText("2 legs shown")).toBeTruthy();
+  });
+
+  it("is linked from a job that started in it, and from no job that never started", async () => {
+    const { rerender } = await render(<JobView rec={aJobRecord()} />);
+    expect(screen.getByText("Every job of its run").props.href).toBe(runPath("acme/web", 4242));
+    await rerender(<JobView rec={aJobRecord({ started_at: "" })} />);
+    expect(screen.queryByText("Every job of its run")).toBeNull();
   });
 });

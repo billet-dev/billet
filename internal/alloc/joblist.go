@@ -143,9 +143,10 @@ func (a *Allocator) ListJobs(ctx context.Context, f JobFilter, after JobCursor, 
 }
 
 // ListRunJobs reads at most limit of the jobs that started in one of GitHub's
-// workflow runs, every attempt's and every repository's, oldest assignment first
-// (ListRunJobSummaries). The caller bounds and judges what it may show.
-func (a *Allocator) ListRunJobs(ctx context.Context, runID int64, limit int) ([]JobSummary, error) {
+// workflow runs in one repository, an ASCII owner/name compared without case,
+// every attempt's, oldest assignment first (ListRunJobSummaries). The caller
+// bounds and judges what it may show.
+func (a *Allocator) ListRunJobs(ctx context.Context, runID int64, repo string, limit int) ([]JobSummary, error) {
 	if runID <= 0 {
 		return nil, fmt.Errorf("alloc: run %d is not one GitHub numbers", runID)
 	}
@@ -157,7 +158,7 @@ func (a *Allocator) ListRunJobs(ctx context.Context, runID int64, limit int) ([]
 
 	err := a.db.View(ctx, func(q querier) error {
 		rows, err := state.ReadQueries(q).ListRunJobSummaries(ctx, ledgerdb.ListRunJobSummariesParams{
-			RunID: runID, MaxRows: int64(limit),
+			RunID: runID, Repo: strings.ToLower(repo), MaxRows: int64(limit),
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: list the jobs of run %d: %w", runID, err)
