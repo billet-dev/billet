@@ -511,6 +511,13 @@ func TestARecordNamingAnImageItNeverPutIsRefused(t *testing.T) {
 		t.Error("a record ended as no build ends was taken")
 	}
 
+	b.Ended, b.Built = "", true
+	if err := b.check(); err == nil {
+		t.Error("a record built and never ended was taken")
+	}
+
+	b.Built = false
+
 	b.Ended = ""
 	b.Put = false
 
@@ -957,7 +964,7 @@ func TestAnEndedBuildIsReleasedAndItsImageKept(t *testing.T) {
 		}
 	}
 
-	// CAPTURED, THEN ITS IMAGE GOING: its end deletes nothing and is released without asking.
+	// CAPTURED, ITS BUILD RECORDED BUILT: its end reads nothing, deletes nothing and is released.
 	br := newBuildRig(t)
 
 	if _, err := br.launchBuild(t); err != nil {
@@ -971,12 +978,6 @@ func TestAnEndedBuildIsReleasedAndItsImageKept(t *testing.T) {
 	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err != nil {
 		t.Fatal(err)
 	}
-
-	br.images.mu.Lock()
-	for _, v := range br.images.versions {
-		v.state = awsmicrovm.VersionDeleteFailed
-	}
-	br.images.mu.Unlock()
 
 	br.order = nil
 
@@ -994,8 +995,10 @@ func TestAnEndedBuildIsReleasedAndItsImageKept(t *testing.T) {
 	}
 }
 
-// A NOTFOUND AFTER A LOCKED READ SAW THE BUILD ENDED IS ITS IMAGE GONE; BEFORE, IT IS COULD-NOT-TELL.
-func TestANotFoundIsGoneOnlyOnceTheBuildWasSeenEnded(t *testing.T) {
+// A NOTFOUND IS NEVER A BUILD'S IMAGE GONE: after its build was seen built it is could-not-tell to Find,
+// its hold and its capture, and its end, which reads nothing once the build is recorded ended,
+// releases it; before, its end holds the builder.
+func TestANotFoundIsNeverGone(t *testing.T) {
 	t.Parallel()
 
 	br := newBuildRig(t)
@@ -1016,19 +1019,22 @@ func TestANotFoundIsGoneOnlyOnceTheBuildWasSeenEnded(t *testing.T) {
 	clear(br.images.versions)
 	br.images.mu.Unlock()
 
-	if inst, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || !inst.Ended {
-		t.Errorf("a build seen built whose image is gone: %+v %v %v, want ended", inst, found, err)
+	if inst, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || inst.Ended || inst.Running {
+		t.Errorf("a build seen built, not found: %+v %v %v, want there, neither running nor ended", inst, found, err)
 	}
 
-	if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil || hold.State != provider.HoldUnfit {
-		t.Errorf("a build seen built whose image is gone holds %+v %v, want unfit", hold, err)
+	if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err == nil {
+		t.Errorf("a build seen built, not found, holds %+v, want could-not-tell", hold)
+	}
+
+	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err == nil {
+		t.Error("a build seen built, not found, was captured")
 	}
 
 	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
-		t.Errorf("a build seen built whose image is gone, destroyed: %v %v, want stopped", td, err)
+		t.Errorf("a build seen built, not found, destroyed: %v %v, want stopped", td, err)
 	}
 
-	// BEFORE: the image not found while its build was last seen building.
 	unseen := newBuildRig(t)
 
 	if _, err := unseen.launchBuild(t); err != nil {
@@ -1039,12 +1045,110 @@ func TestANotFoundIsGoneOnlyOnceTheBuildWasSeenEnded(t *testing.T) {
 	clear(unseen.images.versions)
 	unseen.images.mu.Unlock()
 
-	if inst, found, err := unseen.p.Find(t.Context(), testBuilder); err != nil || !found || inst.Ended || inst.Running {
-		t.Errorf("a build not found before it was seen ended: %+v %v %v, want there, neither running nor ended",
-			inst, found, err)
-	}
-
 	if td, err := unseen.p.Destroy(t.Context(), testBuilder); err == nil || td != provider.TeardownRequested {
 		t.Errorf("a build not found before it was seen ended, destroyed: %v %v, want requested", td, err)
+	}
+}
+
+// A BUILD ONCE SEEN BUILT NEVER HAS ITS IMAGE DELETED BY ITS END, though a later read says FAILED: its
+// image may be a published golden's.
+func TestABuildSeenBuiltNeverHasItsImageDeleted(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	br.images.mu.Lock()
+	for _, v := range br.images.versions {
+		v.state = awsmicrovm.VersionFailed
+	}
+	br.images.mu.Unlock()
+
+	if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil || hold.State != provider.HoldUnfit {
+		t.Fatalf("a captured build read failed holds %+v %v", hold, err)
+	}
+
+	if b, _, err := br.p.bs.get(testBuilder); err != nil || !b.Built || b.Ended != awsmicrovm.VersionFailed {
+		t.Fatalf("a captured build read failed is recorded %+v %v, want failed and built", b, err)
+	}
+
+	br.order = nil
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("a captured build read failed, destroyed: %v %v, want stopped", td, err)
+	}
+
+	if len(br.order) != 0 {
+		t.Errorf("a captured build read failed asked %v at its end, want nothing", br.order)
+	}
+}
+
+// A CAPTURE READS ITS VERSION AGAIN EVERY TIME: a build recorded built whose image is now going is
+// never captured.
+func TestACaptureReadsItsVersionEveryTime(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Ended != awsmicrovm.VersionSuccessful {
+		t.Fatalf("a built build is recorded %+v %v, want built", b, err)
+	}
+
+	br.images.mu.Lock()
+	for _, v := range br.images.versions {
+		v.state = awsmicrovm.VersionDeleting
+	}
+	br.images.mu.Unlock()
+
+	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err == nil {
+		t.Error("a build recorded built whose image is going was captured")
+	}
+}
+
+// THE END'S OWN READ OF A FAILED VERSION DELETES ITS IMAGE ONCE, the way the plane ends a failed
+// browser golden: it finds it ended and destroys it, never asking its hold.
+func TestAnEndReadingFailedDeletesItsImageOnce(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.fails = true
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err == nil || td != provider.TeardownRequested {
+		t.Fatalf("a build still building, destroyed: %v %v, want requested", td, err)
+	}
+
+	br.order = nil
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("a build its end reads failed: %v %v, want stopped", td, err)
+	}
+
+	if got := strings.Join(br.order, " "); got != "delete-image" {
+		t.Errorf("a build its end read failed asked %q, want its image deleted once", got)
 	}
 }

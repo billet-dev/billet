@@ -86,6 +86,9 @@ type build struct {
 	// runs, only its image's storage is left, and a NotFound after it is that image gone. Empty is a
 	// build no such read has seen ended, whose NotFound is could-not-tell.
 	Ended awsmicrovm.ImageVersionState `json:"ended,omitempty"`
+	// Built is a version a locked read once saw SUCCESSFUL, for good: its image may be a golden's,
+	// and the build never deletes it, whatever a later read says.
+	Built bool `json:"built,omitempty"`
 }
 
 func (b *build) check() error {
@@ -103,7 +106,7 @@ func (b *build) check() error {
 		return errors.New("lambdamicrovm: a build record names no artifact it put")
 	case (b.Image == "") != (b.Version == ""), b.Image != "" && !b.Put:
 		return errors.New("lambdamicrovm: a build record names half an image")
-	case b.Ended != "" && (!ended(b.Ended) || b.Image == ""):
+	case b.Ended != "" && (!ended(b.Ended) || b.Image == ""), b.Built && b.Ended == "":
 		return errors.New("lambdamicrovm: a build record says it ended as no build ends")
 	}
 
@@ -359,9 +362,8 @@ func imageInput(b *build) awsmicrovm.ImageInput {
 
 // buildInstance answers b's build as an instance: running while it is asked and not answered (its
 // capture asks it again) and while its version builds or has built; ended once it failed or its
-// image is going, or once it is not found after a locked read saw it ended; could-not-tell, a
-// version not answered or not found before then, is there and not running. It records nothing,
-// since it holds no lock.
+// image is going; could-not-tell, a version not answered or not found, is there and not running. It
+// records nothing, since it holds no lock.
 func (p *Provider) buildInstance(ctx context.Context, b *build) (*provider.Instance, error) {
 	switch {
 	case b.Image == "":
@@ -373,8 +375,6 @@ func (p *Provider) buildInstance(ctx context.Context, b *build) (*provider.Insta
 	v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
 
 	switch {
-	case errors.Is(err, awsmicrovm.ErrNotFound) && b.Ended != "":
-		return &provider.Instance{ID: b.Name, Name: b.Name, Terminal: true, Ended: true}, nil
 	case errors.Is(err, awsmicrovm.ErrNotFound):
 		return &provider.Instance{ID: b.Name, Name: b.Name}, nil
 	case err != nil:
@@ -408,21 +408,19 @@ func isOver(s awsmicrovm.ImageVersionState) bool {
 	}
 }
 
-// readEnded reads b's version, recording it ended where it is: what a later NotFound is judged by.
-// Its caller holds the name's lock. A NotFound after b was seen ended is answered as its image
-// gone (awsmicrovm.VersionDeleted); before, it is the error it is.
+// readEnded reads b's version, recording it ended where it is, and built for good once it read
+// SUCCESSFUL. Its caller holds the name's lock. A NotFound is the error it is, could-not-tell
+// whatever was seen before: the build's end never reads once it is recorded ended, so no release
+// waits on it.
 func (p *Provider) readEnded(ctx context.Context, b *build) (awsmicrovm.ImageVersionState, error) {
 	v, err := p.cfg.Lambda.GetImageVersion(ctx, b.Image, b.Version)
-
-	switch {
-	case errors.Is(err, awsmicrovm.ErrNotFound) && b.Ended != "":
-		return awsmicrovm.VersionDeleted, nil
-	case err != nil:
+	if err != nil {
 		return "", fmt.Errorf("lambdamicrovm: read %s's image: %w", b.Name, err)
 	}
 
+	// BUILT CHANGES ONLY WITH ENDED, which a version read SUCCESSFUL changes.
 	if ended(v.State) && v.State != b.Ended {
-		b.Ended = v.State
+		b.Ended, b.Built = v.State, b.Built || v.State == awsmicrovm.VersionSuccessful
 
 		if err := p.bs.put(b); err != nil {
 			return "", err
@@ -437,8 +435,9 @@ func (p *Provider) readEnded(ctx context.Context, b *build) (awsmicrovm.ImageVer
 // was lost asks it again under its token, which names that image for good; one still building is
 // never stopped (Lambda cancels no build), nor one not found before it was seen ended
 // (could-not-tell). One ended is forgotten: a built image is kept, which is the golden, and an
-// image going is the reclaim's. A failed image, which no capture can have named, has its delete
-// asked once, and is left to the reclaim if it is refused: it is storage, never the builder's.
+// image going is the reclaim's. A failed image never seen built, which no capture can have named,
+// has its delete asked once, and is left to the reclaim if it is refused: it is storage, never the
+// builder's.
 func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardown, error) {
 	if !b.Put {
 		return p.forgetBuild(b)
@@ -465,7 +464,7 @@ func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardow
 		state = read
 	}
 
-	if state == awsmicrovm.VersionFailed {
+	if state == awsmicrovm.VersionFailed && !b.Built {
 		if err := p.cfg.Lambda.DeleteImage(ctx, b.Image); err != nil && !errors.Is(err, awsmicrovm.ErrNotFound) {
 			p.cfg.Log.Warn("a failed golden build's image is left for the reclaim", "build", b.Name, "error", err)
 		}
