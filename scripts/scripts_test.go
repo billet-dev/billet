@@ -26,7 +26,7 @@ func TestRepositoryKeyVerifierRequiresTheExactPrimaryKeySet(t *testing.T) {
 
 	pinned := strings.Repeat("A", 40)
 	attacker := strings.Repeat("B", 40)
-	verifier, err := filepath.Abs(filepath.Join("..", "ansible_collections", "junioryono", "billet", "roles", "development_host", "files", "verify-repository-key.sh"))
+	verifier, err := filepath.Abs(filepath.Join("..", "ansible_collections", "billet_dev", "billet", "roles", "development_host", "files", "verify-repository-key.sh"))
 	if err != nil {
 		t.Fatalf("absolute verifier path: %v", err)
 	}
@@ -66,12 +66,12 @@ func TestProductionSurfacesUseTheTestedSecurityHelpers(t *testing.T) {
 	t.Parallel()
 
 	assertContains(t,
-		filepath.Join("..", "ansible_collections", "junioryono", "billet", "roles", "development_host", "tasks", "packages-linux.yml"),
+		filepath.Join("..", "ansible_collections", "billet_dev", "billet", "roles", "development_host", "tasks", "packages-linux.yml"),
 		`- "{{ billet_development_apt_stage }}/verify-repository-key.sh"`)
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
 		"run: scripts/plan-release.sh")
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
-		"ansible_collections/junioryono/billet/galaxy.yml")
+		"ansible_collections/billet_dev/billet/galaxy.yml")
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
 		"scripts/check-release-metadata.sh")
 	assertContains(t, filepath.Join("..", ".github", "workflows", "cut-release.yml"),
@@ -657,7 +657,7 @@ func TestReleaseMetadataMustMatchTheTag(t *testing.T) {
 			t.Parallel()
 
 			repository := t.TempDir()
-			collection := filepath.Join(repository, "ansible_collections", "junioryono", "billet")
+			collection := filepath.Join(repository, "ansible_collections", "billet_dev", "billet")
 			actions := filepath.Join(repository, "actions")
 			module := filepath.Join(repository, "terraform", "modules", "billet")
 			if err := os.MkdirAll(collection, 0o755); err != nil {

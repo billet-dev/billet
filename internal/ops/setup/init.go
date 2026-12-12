@@ -324,7 +324,7 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 	//
 	// AN EMISSION IS ALLOWED HERE, unlike tart's. A codebuild node is an
 	// orchestrator on an ordinary small Linux machine — it runs the binary, holds
-	// AWS credentials and calls an API — so the junioryono.billet.host role
+	// AWS credentials and calls an API — so the billet_dev.billet.host role
 	// converges it exactly as it converges an ec2 orchestrator. What makes tart's
 	// emission impossible is that its target IS a Mac and the role is Linux-only.
 	if kind != config.ProviderCodeBuild {
@@ -359,7 +359,7 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 		*profile = string(initconfig.ProfileLocal)
 	}
 
-	// The ansible emission describes a host the junioryono.billet.host role
+	// The ansible emission describes a host the billet_dev.billet.host role
 	// converges, and that role installs the service shape — /etc/billet, state
 	// under /var/lib/billet, the lock under /run/billet/locks. A user-session
 	// config pasted into an inventory renders a billet.yaml the role's own units
@@ -414,7 +414,7 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 
 	// THE PLATFORM THE GENERATION IS FOR IS NOT ALWAYS THE ONE RUNNING THIS.
 	//
-	// An ansible emission describes a host the junioryono.billet.host role
+	// An ansible emission describes a host the billet_dev.billet.host role
 	// converges, and that role is Linux-only: it installs the systemd units,
 	// /etc/billet, state under /var/lib/billet and the lock under
 	// /run/billet/locks. Emitting from a Mac — which is supported, and is what
@@ -429,7 +429,7 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 		targetOS = "linux"
 	}
 	if emitValue == emitAnsible && profileValue == initconfig.ProfileLocal {
-		return errors.New("--emit ansible describes a host the junioryono.billet.host role " +
+		return errors.New("--emit ansible describes a host the billet_dev.billet.host role " +
 			"converges, which installs the service shape; --profile local is the two-terminal " +
 			"user-session shape and its paths are unreadable to the role's units")
 	}
@@ -545,7 +545,7 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 		// difference is that firecracker has a cross-machine path and this has
 		// none. `--emit ansible` formalises writing a Linux host's config from
 		// somewhere else, which is why generating a firecracker file on a Mac is
-		// merely noted; the junioryono.billet.host role is Linux-only, so there is
+		// merely noted; the billet_dev.billet.host role is Linux-only, so there is
 		// no such path to a Mac and errTartAnsible already says so.
 		//
 		// What is left is a file wrong in three ways at once: the ceiling is
@@ -997,7 +997,7 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 		// role never writes, and then told them to Onboard an App that already
 		// existed somewhere else.
 		fmt.Fprintf(notes, "\nPut it under this host in the inventory the "+
-			"junioryono.billet.host role reads; the role renders it to %s on the target. "+
+			"billet_dev.billet.host role reads; the role renders it to %s on the target. "+
 			"The capacity above was measured HERE, so this must be the machine the role "+
 			"converges.\n", initconfig.ServiceConfigPathFor(targetOS))
 		if *cfgPath != initconfig.ServiceConfigPathFor(targetOS) {
@@ -1548,7 +1548,7 @@ func printStateNext(env cli.Env, p initconfig.Params) {
 
 	if p.Profile == initconfig.ProfileLocalService {
 		fmt.Fprintf(env.Stdout, "\nFor the packaged unit, an EnvironmentFile is the place for it — the "+
-			"junioryono.billet.host role writes /etc/billet/server.env from "+
+			"billet_dev.billet.host role writes /etc/billet/server.env from "+
 			"billet_server_environment and names it in the unit it renders. Never a systemd "+
 			"drop-in: the transactional host upgrade refuses effective drop-ins it cannot "+
 			"replace and recover.\n")
@@ -1632,7 +1632,7 @@ func printInitNext(env cli.Env, cfgPath string, p initconfig.Params, trusted boo
 		fmt.Fprintf(env.Stdout, "\nBefore this config can launch a guest, the host must provide what billet "+
 			"cannot: a guest kernel you place at node.firecracker.kernel_image yourself, the two "+
 			"bridges node.firecracker names, and a Ceph cluster for the cache. `billet check` "+
-			"reports what is missing; the junioryono.billet.host Ansible role installs the bridges "+
+			"reports what is missing; the billet_dev.billet.host Ansible role installs the bridges "+
 			"and bootstraps Ceph, but the guest kernel is yours to build (see the config's comment "+
 			"on kernel_image).\n")
 	}

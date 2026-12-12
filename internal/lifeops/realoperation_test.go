@@ -312,7 +312,7 @@ func realRetirementSequence(t *testing.T, role bool, host string) {
 		var body []byte
 		var err error
 		if role {
-			path = filepath.Join("..", "..", "ansible_collections", "junioryono", "billet", "roles", "host", "templates", name+".j2")
+			path = filepath.Join("..", "..", "ansible_collections", "billet_dev", "billet", "roles", "host", "templates", name+".j2")
 			body, err = exec.CommandContext(t.Context(), "python3", "-c", `
 import sys
 from jinja2 import Environment, StrictUndefined
@@ -904,7 +904,7 @@ func realRetirementLedger(t *testing.T, h *realOperationHost, unit, where string
 	if err != nil {
 		t.Fatalf("format ledger loop: %v: %s", err, out)
 	}
-	path := filepath.Join("..", "..", "ansible_collections", "junioryono", "billet", "roles", "host", "templates", "billet-ledger.mount.j2")
+	path := filepath.Join("..", "..", "ansible_collections", "billet_dev", "billet", "roles", "host", "templates", "billet-ledger.mount.j2")
 	body, err := exec.CommandContext(t.Context(), "python3", "-c", `
 import sys
 from jinja2 import Environment, StrictUndefined

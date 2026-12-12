@@ -1,0 +1,367 @@
+---
+# Static policy is checked in both modes. The classifier has already held an
+# observed preparing guard or interrupted record rewrite before this entry.
+- name: Require retirement outside a binary upgrade
+  ansible.builtin.assert:
+    that:
+      - not billet_binary_upgrade | default(false) | bool
+      - not billet_interrupted_upgrade | default(false) | bool
+    fail_msg: 'Retirement precondition: inside a binary upgrade; converge the binary first.'
+
+- name: Require a policy that leaves the retiring server stopped
+  ansible.builtin.assert:
+    that: billet_requested_server_should_run | default(none) is sameas false
+    fail_msg: 'Retirement precondition: the policy will start the server in this converge; disable its start policy first.'
+
+- name: Require a named survivor in this inventory
+  ansible.builtin.assert:
+    that:
+      - billet_retirement_survivor_host is string
+      - billet_retirement_survivor_host | length > 0
+      - billet_retirement_survivor_host != inventory_hostname
+      - billet_retirement_survivor_host in hostvars
+      - billet_retirement_survivor_host | billet_dev.billet.valid_holder
+    fail_msg: 'Retirement precondition: no distinct inventory survivor is named by billet_retirement_survivor_host.'
+
+- name: Require the survivor in the retiring host's play
+  ansible.builtin.assert:
+    that: billet_retirement_survivor_host in ansible_play_hosts_all
+    fail_msg: "Retirement precondition: survivor {{ billet_retirement_survivor_host }} is outside this play. Preparation in an earlier play cannot prove the survivor stayed healthy; converge the survivor in the same play as the retiring host."
+  when: not ansible_check_mode
+
+- name: Require the survivor still active in this play
+  ansible.builtin.assert:
+    that: billet_retirement_survivor_host in ansible_play_hosts
+    fail_msg: "Retirement precondition: survivor {{ billet_retirement_survivor_host }} is no longer active in this play (failure, unreachability, or an intentional end of that host). Resolve the cause, then converge the survivor in the same play as the retiring host."
+  when: not ansible_check_mode
+
+- name: Require this converge's settled survivor guard
+  vars:
+    billet_retirement_peer: "{{ hostvars[billet_retirement_survivor_host] }}"
+  ansible.builtin.assert:
+    that:
+      - billet_retirement_peer.billet_exclusion_settled | default(none) is sameas true
+      - billet_retirement_peer.billet_exclusion_held | default(none) is sameas true
+      - billet_retirement_peer.billet_exclusion_holder | default('') == billet_exclusion_holder
+      - billet_retirement_peer.billet_upgrade_claim_shape | default('') == 'guard'
+    fail_msg: "Retirement precondition: survivor {{ billet_retirement_survivor_host }} needs a settled, held, pointer-free guard published by its own preparation under holder {{ billet_exclusion_holder }}. A skipped settlement is not success."
+  when: not ansible_check_mode
+
+- name: Require the retiring host's preparation window closed
+  ansible.builtin.assert:
+    that:
+      - billet_exclusion_settled | default(none) is sameas true
+      - billet_exclusion_held | default(none) is sameas true
+      - billet_upgrade_claim_shape == 'guard'
+    fail_msg: 'Retirement precondition: this host is still preparing or has no settled pointer-free guard.'
+  when: not ansible_check_mode
+
+- name: Require an observed installed controller role for the new request
+  ansible.builtin.assert:
+    that:
+      - billet_retirement_classification.config | default('unreadable') == 'present'
+      - billet_retirement_classification.installed_roles | default(none) in ['server', 'both']
+    fail_msg: "Retirement precondition: cannot select a fresh request variant from config={{ billet_retirement_classification.config | default('unreadable') }} and installed_roles={{ billet_retirement_classification.installed_roles | default(none) }}. A missing installed configuration observation is could-not-tell; establish a readable installed controller configuration before requesting retirement."
+
+- name: Select the new request's variant from the installed roles
+  ansible.builtin.set_fact:
+    billet_retirement_requested_variant: "{{ 'retained-node' if billet_retirement_classification.installed_roles == 'both' else 'server-only' }}"
+
+# ONE PREDICATE DECIDES WHETHER A HOST BEARS A NODE, and it is the collection's.
+# Deciding it twice once refused nothing here and then failed inside the reserved
+# window, which is a reservation to abandon rather than a converge that never
+# started; check mode reported that same host as ready.
+- name: Establish the deployment's node-bearing hosts before reserving anything
+  ansible.builtin.include_tasks: retirement-node-hosts.yml
+
+- name: Require inventory to retain the installed node
+  ansible.builtin.assert:
+    that: inventory_hostname in billet_retirement_node_hosts
+    fail_msg: 'Retirement precondition: the installed configuration has both server and node, and inventory bears no node for this host. Restore the installed node in billet_config to retain it; to remove it, first converge that removal as an ordinary change with billet_server_retire false, then request retirement.'
+  when: billet_retirement_requested_variant == 'retained-node'
+
+- name: Refuse an inventory node that is not installed
+  ansible.builtin.assert:
+    that: inventory_hostname not in billet_retirement_node_hosts
+    fail_msg: 'Retirement precondition: the installed configuration is server-only, and inventory bears a node for this host through billet_config or billet_enable_node. Remove the uninstalled node from inventory for server-only retirement; to retain it, first converge its installation as an ordinary change with billet_server_retire false, then request retirement.'
+  when: billet_retirement_requested_variant == 'server-only'
+
+- name: Require a policy that keeps the retained node running
+  ansible.builtin.assert:
+    that: billet_node_should_run | default(none) is sameas true
+    fail_msg: "Retirement precondition: retained-node retirement requires billet_node_should_run true, but billet_enable_node={{ billet_enable_node | default(none) }} and billet_server_prepare_only={{ billet_server_prepare_only | default(false) }}. Set billet_enable_node true and billet_server_prepare_only false before requesting retirement; a stopped or prepare-only node contradicts retention."
+  when: billet_retirement_requested_variant == 'retained-node'
+
+- name: Report the prospective new retirement
+  ansible.builtin.debug:
+    msg: "Would request a {{ billet_retirement_requested_variant }} retirement through survivor {{ billet_retirement_survivor_host }}. {{ 'This host keeps its node.' if billet_retirement_requested_variant == 'retained-node' else '' }} A real run needs that survivor prepared with a settled, held, pointer-free guard under this converge's holder; check mode reserves and collects nothing."
+  when: ansible_check_mode
+
+- name: Reserve and request the new retirement in a real converge
+  when: not ansible_check_mode
+  block:
+    - name: Record the existing service account before reserving retirement
+      ansible.builtin.import_tasks: service-account.yml
+      vars:
+        billet_service_account_site: early
+
+    - name: Read the installed configuration's reservation digest
+      ansible.builtin.stat:
+        path: /etc/billet/billet.yaml
+        follow: true
+        checksum_algorithm: sha256
+        get_mime: false
+      register: billet_retirement_installed
+      become: true
+
+    - name: Require the installed configuration's digest
+      ansible.builtin.assert:
+        that:
+          - billet_retirement_installed.stat.isreg | default(false)
+          - billet_retirement_installed.stat.checksum | default('') is match('^[0-9a-f]{64}\Z')
+        fail_msg: The installed configuration could not supply retirement's reservation digest.
+
+    - name: Reset the new request's reservation and collection
+      ansible.builtin.set_fact:
+        billet_retirement_variant: "{{ billet_retirement_requested_variant }}"
+        billet_retirement_serverless_rendering: ""
+        billet_retirement_survivor: "{{ billet_retirement_survivor_host }}"
+        billet_retirement_local_environment_file: "{{ billet_retirement_environment_file }}"
+        billet_retirement_reservation: {}
+        billet_retirement_transition_id: ""
+        billet_retirement_reports: {}
+        billet_retirement_desired_nodes: {}
+        billet_retire_valid: false
+        billet_retire_reservation: ""
+        billet_retirement_shared_argv: []
+
+    # Include the answer validation in the window: an unanswered reserve may
+    # already have written its row. Abandonment proves whether it can clean up.
+    - name: Keep every reserved request failure inside the abandonment window
+      block:
+        - name: Reserve this deployment's retirement
+          ansible.builtin.command:
+            argv: >-
+              {{ [billet_retirement_answerer, 'server', 'retire', '--reserve', '--json',
+                  '--run', billet_exclusion_holder, '--retiring-host', inventory_hostname,
+                  '--survivor-host', billet_retirement_survivor,
+                  '--installed-sha256', billet_retirement_installed.stat.checksum,
+                  '--config', '/etc/billet/billet.yaml']
+                 + (['--environment-file', billet_retirement_local_environment_file]
+                    if billet_retirement_local_environment_file | length > 0 else []) }}
+            expand_argument_vars: false
+          register: billet_retirement_reserve_raw
+          ignore_unreachable: true
+          changed_when: false
+          failed_when: false
+          become: true
+
+        - name: Parse the reservation answer
+          ansible.builtin.include_tasks: retire-answer.yml
+          vars:
+            billet_retire_raw: "{{ billet_retirement_reserve_raw }}"
+            billet_retire_call: reserve
+            billet_retire_answered_by: "{{ billet_retirement_answerer }}"
+
+        - name: Bind the reservation before collecting anything
+          ansible.builtin.assert:
+            that:
+              - billet_retire_answer.run == billet_exclusion_holder
+              - billet_retire_answer.retiring == inventory_hostname
+              - billet_retire_answer.survivor == billet_retirement_survivor
+              # A fresh transition is minted by reserve. An observed row's id
+              # must survive adoption; every later answer must name this id.
+              - >-
+                billet_retirement_classification.row is none or
+                billet_retire_answer.transition_id == billet_retirement_classification.row.transition_id
+            fail_msg: The reservation binding disagrees on run, retiring host, survivor or transition id; nothing was collected.
+
+        - name: Keep the validated reservation binding
+          ansible.builtin.set_fact:
+            billet_retirement_reservation: "{{ billet_retire_answer }}"
+            billet_retirement_transition_id: "{{ billet_retire_answer.transition_id }}"
+          changed_when: true
+
+        # THE MIRRORS AN ORDINARY CONVERGE GAVE THIS NODE ARE IN ITS FILE, so the
+        # rendering names them as that converge did (role_registry_mirrors).
+        - name: Inspect the registry mirrors' authority before rendering the retained configuration
+          ansible.builtin.stat:
+            path: "{{ billet_registry_mirror_dir }}/ca.pem"
+          register: billet_retirement_mirror_authority
+          check_mode: false
+          ignore_unreachable: true
+          failed_when: false
+          become: true
+          when: billet_retirement_variant == 'retained-node'
+
+        - name: Require an answered registry mirror authority observation
+          ansible.builtin.assert:
+            that:
+              - not billet_retirement_mirror_authority.unreachable | default(false) | bool
+              - not billet_retirement_mirror_authority.failed | default(false) | bool
+              - billet_retirement_mirror_authority.stat.exists | default(none) is boolean
+            fail_msg: This host could not say whether it holds a registry mirror authority, so its retained configuration cannot be rendered.
+          when: billet_retirement_variant == 'retained-node'
+
+        - name: Render the retained configuration after binding the reservation
+          ansible.builtin.set_fact:
+            billet_retirement_serverless_rendering: >-
+              {{ lookup('ansible.builtin.template', 'billet.yaml.j2',
+                        template_vars={'billet_config_document': billet_config | billet_dev.billet.serverless_config
+                          | billet_dev.billet.role_registry_mirrors(billet_registry_mirrors | bool, billet_networks,
+                              billet_registry_mirror_instances, billet_retirement_mirror_authority.stat.exists)}) }}
+          no_log: true
+          when: billet_retirement_variant == 'retained-node'
+
+        - name: Collect the deployment after reserving it
+          ansible.builtin.include_tasks: retirement-collect.yml
+
+        - name: Carry the declared shared addresses as separate operands
+          ansible.builtin.set_fact:
+            billet_retirement_shared_argv: "{{ billet_retirement_shared_argv + ['--shared-address', item] }}"
+          loop: "{{ billet_retirement_shared_addresses }}"
+
+        - name: Request the selected retirement variant with this collection
+          ansible.builtin.command:
+            argv: >-
+              {{ [billet_retirement_answerer, 'server', 'retire', '--input', '-', '--json',
+                  '--run', billet_exclusion_holder, '--retiring-host', inventory_hostname,
+                  '--survivor-host', billet_retirement_survivor,
+                  '--installed-sha256', billet_retirement_installed.stat.checksum]
+                 + (['--server-only'] if billet_retirement_variant == 'server-only' else [])
+                 + ['--config', '/etc/billet/billet.yaml']
+                 + (['--reservation-fresh'] if billet_retirement_reservation.outcome == 'reserved' else [])
+                 + (['--survivor-flagged'] if hostvars[billet_retirement_survivor].billet_server_retire | default(false) | bool else [])
+                 + billet_retirement_shared_argv
+                 + (['--endpoint-failover-verified'] if billet_retirement_endpoint_failover_verified | bool else [])
+                 + ['--report-max-age', billet_retirement_report_max_age]
+                 + (['--environment-file', billet_retirement_local_environment_file]
+                    if billet_retirement_local_environment_file | length > 0 else []) }}
+            expand_argument_vars: false
+            stdin: "{{ billet_retirement_document | to_json }}"
+            stdin_add_newline: false
+          register: billet_retirement_request_raw
+          ignore_unreachable: true
+          changed_when: false
+          failed_when: false
+          become: true
+          no_log: true
+
+        - name: Parse the new retirement request
+          ansible.builtin.include_tasks: retire-answer.yml
+          vars:
+            billet_retire_raw: "{{ billet_retirement_request_raw }}"
+            billet_retire_call: request
+            billet_retire_answered_by: "{{ billet_retirement_answerer }}"
+
+        - name: Require the request to confirm the selected retirement variant
+          ansible.builtin.assert:
+            that:
+              - billet_retire_state_known | bool
+              - billet_retire_answer.outcome in ['retired', 'unchanged']
+              - billet_retire_answer.variant | default('') == billet_retirement_variant
+              - billet_retire_answer.state == 'done'
+              - billet_retire_answer.transition_id == billet_retirement_transition_id
+              # The receipt is paired with the variant here too: a request's first
+              # tail-shaped answer that already settled never reaches the
+              # continuation's pairing.
+              - >-
+                billet_retire_answer.outcome != 'retired'
+                or (billet_retirement_variant == 'server-only' and billet_retire_answer.receipt | default('') == 'none')
+                or (billet_retirement_variant == 'retained-node' and billet_retire_answer.receipt | default('') in ['written', 'current'])
+            fail_msg: "The new request did not confirm this {{ billet_retirement_variant }} retirement at a known done state with its matching receipt (none for server-only; written or current for retained-node)."
+
+        - name: Bind the returned completion to the reservation
+          ansible.builtin.assert:
+            that: billet_retire_answer.completion[item.key] == billet_retirement_reservation[item.value]
+            fail_msg: "The request's completion disagrees with the reservation on {{ item.key }}."
+          loop:
+            - {key: deployment, value: deployment}
+            - {key: retiring, value: retiring}
+            - {key: survivor, value: survivor}
+            - {key: transition_id, value: transition_id}
+            - {key: reservation, value: reserved_at}
+          when: billet_retire_answer.outcome == 'retired'
+
+        - name: Keep the new retirement's result
+          ansible.builtin.set_fact:
+            billet_retirement_result: "{{ billet_retire_answer }}"
+            billet_retirement_bypass: true
+          changed_when: true
+      rescue:
+        - name: Preserve the original request failure before cleanup
+          ansible.builtin.set_fact:
+            billet_retirement_failure: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('The call did not answer.') }}"
+            billet_retirement_cleanup_released: "{{ billet_retire_valid | default(false) | bool and billet_retire_reservation | default('') == 'released' }}"
+            billet_retirement_cleanup: The request already reported reservation released; abandonment was skipped.
+
+        # No marker test: marker-before-journal is precisely the abandonment
+        # window. The command holds the live association and refuses started work.
+        - name: Abandon the reservation when the request did not release it
+          when: not billet_retirement_cleanup_released | bool
+          block:
+            - name: Ask abandonment to discharge the reservation
+              ansible.builtin.command:
+                argv: >-
+                  {{ [billet_retirement_answerer, 'server', 'retire', '--abandon-reservation', '--json',
+                      '--run', billet_exclusion_holder, '--retiring-host', inventory_hostname,
+                      '--config', '/etc/billet/billet.yaml']
+                     + (['--environment-file', billet_retirement_local_environment_file]
+                        if billet_retirement_local_environment_file | length > 0 else []) }}
+                expand_argument_vars: false
+              register: billet_retirement_abandon_raw
+              ignore_unreachable: true
+              changed_when: false
+              failed_when: false
+              become: true
+
+            - name: Parse the cleanup abandonment
+              ansible.builtin.include_tasks: retire-answer.yml
+              vars:
+                billet_retire_raw: "{{ billet_retirement_abandon_raw }}"
+                billet_retire_call: abandon
+                billet_retire_answered_by: "{{ billet_retirement_answerer }}"
+
+            - name: Bind cleanup to the known transition
+              ansible.builtin.assert:
+                that: billet_retirement_transition_id | length == 0 or billet_retire_answer.transition_id == billet_retirement_transition_id
+                fail_msg: The abandonment answered for another transition; cleanup is unproved.
+
+            - name: Record confirmed abandonment
+              ansible.builtin.set_fact:
+                billet_retirement_cleanup: The reservation was abandoned.
+              changed_when: true
+          rescue:
+            - name: Keep the cleanup refusal beside the original failure
+              ansible.builtin.set_fact:
+                billet_retirement_cleanup: >-
+                  Cleanup remains outstanding: reservation for retiring host {{ inventory_hostname }},
+                  survivor {{ billet_retirement_survivor }}, run {{ billet_exclusion_holder }},
+                  transition {{ billet_retirement_transition_id if billet_retirement_transition_id | length > 0 else 'unknown (no validated reservation binding)' }}
+                  is not proved released. {{ ansible_failed_result.msg | default('abandonment did not answer') }}
+
+        - name: Fail with the original request and its cleanup result
+          ansible.builtin.fail:
+            msg: "{{ billet_retirement_failure }} Afterwards: {{ billet_retirement_cleanup }} Ordinary host tasks remain bypassed."
+
+    - name: Keep only local evidence for a post-acknowledgement continuation
+      ansible.builtin.set_fact:
+        billet_retirement_document:
+          schema: 1
+          round: "{{ billet_retirement_document.round }}"
+          self: "{{ billet_retirement_document.self | combine({'status': none}) }}"
+          survivor: null
+          nodes: {}
+          desired: null
+      no_log: true
+      when: billet_retirement_result.row | default('') == 'pending'
+
+    - name: Carry the new request's pending row through the existing tail
+      ansible.builtin.include_tasks: retirement-tail.yml
+      when: billet_retirement_result.row | default('') == 'pending'
+
+    - name: Report the new retirement's settlement or obligation
+      ansible.builtin.debug:
+        msg: >-
+          Retirement is locally done; settled={{ billet_retirement_result.settled }}.
+          {{ billet_retirement_result.row_why | default('') }} Ordinary host tasks remain bypassed.

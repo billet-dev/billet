@@ -47,7 +47,7 @@ func cmdFleetConverge(ctx context.Context, env cli.Env, args []string) error {
 
 	flags := cli.NewFlagSet("billet fleet converge", env.Stdout)
 	flags.StringVar(&o.inventory, "inventory", "", "the inventory file (required)")
-	flags.StringVar(&o.playbook, "playbook", "", "the playbook to run; the collection's junioryono.billet.fleet when empty")
+	flags.StringVar(&o.playbook, "playbook", "", "the playbook to run; the collection's billet_dev.billet.fleet when empty")
 	flags.StringVar(&o.knownHosts, "known-hosts", "", "a file of pinned host keys, appended to ~/.ssh/known_hosts")
 	flags.StringVar(&o.limit, "limit", "", "an Ansible host pattern to limit the run to")
 	flags.StringVar(&o.extraVars, "extra-vars", "", "a JSON object of non-secret extra variables")
@@ -197,7 +197,7 @@ var (
 // checkFleetSource refuses a directory that is not a billet checkout carrying
 // the action and the collection together.
 func checkFleetSource(dir string) error {
-	for _, need := range append(append([]string{"ansible_collections/junioryono/billet/galaxy.yml"},
+	for _, need := range append(append([]string{"ansible_collections/billet_dev/billet/galaxy.yml"},
 		prefixed("actions/converge-fleet/", fleetSteps)...), prefixed("actions/converge-fleet/", fleetFinally)...) {
 		if _, err := os.Stat(filepath.Join(dir, need)); err != nil {
 			return fmt.Errorf("billet fleet converge: %s is not a billet checkout with the converge action: %w", dir, err)

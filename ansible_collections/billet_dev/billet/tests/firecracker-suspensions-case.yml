@@ -1,0 +1,150 @@
+---
+# One run of the host role's Firecracker relink hold against a scripted billet.
+- name: Make the case's root
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: billet-fc-hold.
+  register: billet_gate_root
+
+- name: Run the case
+  vars:
+    billet_gate_dir: "{{ billet_gate_root.path }}"
+  block:
+    - name: Make the link directory and the node's state directory
+      ansible.builtin.file:
+        path: "{{ billet_gate_dir }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [bin, node]
+
+    - name: Install both Firecracker builds
+      ansible.builtin.copy:
+        dest: "{{ billet_gate_dir }}/bin/firecracker-{{ item }}"
+        content: "{{ item }}\n"
+        mode: "0755"
+      loop: [v1.16.1, v1.16.2]
+
+    - name: Link the build the node runs now
+      ansible.builtin.file:
+        src: "{{ billet_gate_dir }}/bin/firecracker-{{ 'v1.16.2' if billet_gate_case.linked == 'current' else 'v1.16.1' }}"
+        dest: "{{ billet_gate_dir }}/bin/firecracker"
+        state: link
+      when: billet_gate_case.linked != 'absent'
+
+    - name: Make the generations directory
+      ansible.builtin.file:
+        path: "{{ billet_gate_dir }}/node/generations"
+        state: directory
+        mode: "0700"
+      when: billet_gate_case.records not in ['none', 'file']
+
+    - name: Make the generations path a file
+      ansible.builtin.copy:
+        dest: "{{ billet_gate_dir }}/node/generations"
+        content: "x\n"
+        mode: "0600"
+      when: billet_gate_case.records == 'file'
+
+    - name: Make a workspace's generations
+      ansible.builtin.file:
+        path: "{{ billet_gate_dir }}/node/generations/0123456789abcdef0123456789abcdef"
+        state: directory
+        mode: "0700"
+      when: billet_gate_case.records in ['entry', 'unreadable']
+
+    - name: Make the generations directory unreadable
+      ansible.builtin.file:
+        path: "{{ billet_gate_dir }}/node/generations"
+        mode: "0000"
+      when: billet_gate_case.records == 'unreadable'
+
+    - name: Install the case's billet
+      ansible.builtin.copy:
+        dest: "{{ billet_gate_dir }}/billet"
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          printf '%s\n' "$*" >>'{{ billet_gate_dir }}/calls'
+          case '{{ billet_gate_case.answer }}' in
+            older) echo 'unexpected argument "suspensions"' >&2; exit 2 ;;
+            garbage) echo 'not an answer' ;;
+            schema2) echo '{"schema":2,"verdict":"clear","held":0}' ;;
+            clearfailed) cat '{{ playbook_dir }}/fixtures/node-suspensions/clear.json'; echo 'it failed' >&2; exit 1 ;;
+            half) echo '{"schema":1,"verdict":' ;;
+            timeout) exit 124 ;;
+            *) cat '{{ playbook_dir }}/fixtures/node-suspensions/{{ billet_gate_case.answer }}.json' ;;
+          esac
+
+    - name: Hold the relink through the production task file
+      block:
+        - name: Include the hold
+          ansible.builtin.include_role:
+            name: billet_dev.billet.host
+            tasks_from: firecracker-suspensions
+          vars:
+            billet_suspensions_become: false
+            billet_gate_suspensions_link_dir: "{{ billet_gate_dir }}/bin"
+            billet_firecracker_version: v1.16.2
+            billet_candidate_node_state_dir: "{{ billet_gate_dir }}/node"
+            billet_ordinary_config_path: "{{ billet_gate_dir }}/billet.yaml"
+            billet_exclusion_answerer: "{{ (billet_gate_dir ~ '/billet') if billet_gate_case.answerer | default(true) else '' }}"
+            billet_converge_allow_suspended: "{{ billet_gate_case.allow | default(false) }}"
+
+        - name: Note that the hold let the converge go on
+          ansible.builtin.set_fact:
+            billet_gate_failed: false
+            billet_gate_message: ""
+      rescue:
+        - name: Note that the hold refused the converge
+          ansible.builtin.set_fact:
+            billet_gate_failed: true
+            billet_gate_message: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: Read what billet was asked
+      ansible.builtin.slurp:
+        src: "{{ billet_gate_dir }}/calls"
+      register: billet_gate_calls
+      failed_when: false
+
+    - name: Hold the outcome and the asking to the case
+      vars:
+        billet_gate_asked: "{{ (billet_gate_calls.content | default('') | b64decode).splitlines() }}"
+        billet_gate_argv: >-
+          node suspensions --config {{ billet_gate_dir }}/billet.yaml --firecracker
+          {{ billet_gate_dir }}/bin/firecracker-v1.16.2 --json
+      ansible.builtin.assert:
+        that:
+          - billet_gate_failed == billet_gate_case.fails
+          - billet_gate_asked == ([billet_gate_argv] if billet_gate_case.asked else [])
+          - billet_gate_case.says | default('') in billet_gate_message
+          - >-
+            (billet_suspensions_held | default(false) | bool) ==
+            (billet_gate_case.fails or billet_gate_case.reports | default(false))
+          - >-
+            billet_gate_case.fails or
+            ((billet_suspensions_reported | default({'skipped': true})) is not skipped) ==
+            (billet_gate_case.reports | default(false))
+        fail_msg: >-
+          {{ billet_gate_case.name }}: failed {{ billet_gate_failed }} ({{ billet_gate_message }}), want
+          {{ billet_gate_case.fails }}; asked {{ billet_gate_asked }}, want
+          {{ [billet_gate_argv] if billet_gate_case.asked else [] }}; held
+          {{ billet_suspensions_held | default('unset') }}
+  always:
+    - name: Let the case's root be removed
+      ansible.builtin.file:
+        path: "{{ billet_gate_root.path }}/node/generations"
+        mode: "0700"
+      failed_when: false
+      when: billet_gate_case.records == 'unreadable'
+
+    - name: Remove the case's root
+      ansible.builtin.file:
+        path: "{{ billet_gate_root.path }}"
+        state: absent
+
+    - name: Forget the case's answer
+      ansible.builtin.set_fact:
+        billet_suspensions_held: false
+        billet_suspensions_records: false
+        billet_suspensions_reported: {skipped: true}
+        billet_suspensions_parsed: {}

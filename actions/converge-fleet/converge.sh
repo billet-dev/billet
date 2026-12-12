@@ -54,7 +54,7 @@ checkout=$(cd "$here/../.." && pwd)
 # as one of them.
 readonly billet_action_mode=${BILLET_MODE:?}
 readonly billet_action_inventory=${BILLET_INVENTORY:?}
-readonly billet_action_playbook=${BILLET_PLAYBOOK:-junioryono.billet.fleet}
+readonly billet_action_playbook=${BILLET_PLAYBOOK:-billet_dev.billet.fleet}
 readonly billet_action_reach=${BILLET_REACH:-none}
 readonly billet_action_limit=${BILLET_LIMIT:-}
 readonly billet_action_extra_vars=${BILLET_EXTRA_VARS:-}

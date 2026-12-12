@@ -568,7 +568,7 @@ func TestInstallAnsibleConsumesThePins(t *testing.T) {
 	t.Parallel()
 	f := newConvergeFixture(t)
 
-	tests := filepath.Join("..", "ansible_collections", "junioryono", "billet", "tests")
+	tests := filepath.Join("..", "ansible_collections", "billet_dev", "billet", "tests")
 	core := strings.TrimSpace(string(readRecorded(t, filepath.Join(tests, "ansible-core-version"))))
 	posix := strings.TrimSpace(string(readRecorded(t, filepath.Join(tests, "ansible-posix-version"))))
 	if core == "" || posix == "" {

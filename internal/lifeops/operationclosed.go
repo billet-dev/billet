@@ -28,7 +28,7 @@ import (
 // Each row is (property, source class, destination class). Inverse properties
 // are checked against the reversed row, never against an endpoint name alone.
 // Template citations below are under
-// ansible_collections/junioryono/billet/roles/host/templates/.
+// ansible_collections/billet_dev/billet/roles/host/templates/.
 // images-refresh and ceph-health templates have no relationships to these
 // protected roles and are not in retirement's protected unit set.
 var operationEdges = []struct{ property, source, destination string }{

@@ -13,7 +13,7 @@ import sys
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-TESTS = ROOT / 'ansible_collections/junioryono/billet/tests'
+TESTS = ROOT / 'ansible_collections/billet_dev/billet/tests'
 COMMAND_SHARDS = ('boundaries', 'settled', 'node-config', 'registration', 'inert', 'effects', 'operations')
 ROLE_SHARDS = {
     'retirement': 'parser',

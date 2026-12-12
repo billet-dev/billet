@@ -1917,7 +1917,7 @@ func TestInitClaimsAnImageSizeOnlyForTheImageItMeasured(t *testing.T) {
 
 // AN ANSIBLE EMISSION CANNOT DESCRIBE A MAC.
 //
-// The emission always targets Linux, because the junioryono.billet.host role is
+// The emission always targets Linux, because the billet_dev.billet.host role is
 // Linux-only: it installs systemd units, /etc/billet and a lock under
 // /run/billet/locks. A tart node is Apple hardware. Emitting one would render a
 // block whose every path is for a machine that cannot run the backend it names —

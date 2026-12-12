@@ -757,7 +757,7 @@ func TestAUnitThatTakesTheHostLockCanWriteItsDirectory(t *testing.T) {
 	// THE ROLE'S COPY IS READ BY THE SAME PARSER: it renders no variables, so
 	// the template is the unit, and unit-parity's line patterns cannot follow a
 	// continuation or a second [Service] the way systemd does.
-	role, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/templates/billet-images-refresh.service.j2")
+	role, err := os.ReadFile("../ansible_collections/billet_dev/billet/roles/host/templates/billet-images-refresh.service.j2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -832,7 +832,7 @@ func TestThePackageAndTheRoleInstallOneTmpfilesEntry(t *testing.T) {
 		t.Errorf(".goreleaser.yaml does not install deploy/billet-tmpfiles.conf at %s", deploy.TmpfilesPath)
 	}
 
-	role, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/templates/billet-tmpfiles.conf.j2")
+	role, err := os.ReadFile("../ansible_collections/billet_dev/billet/roles/host/templates/billet-tmpfiles.conf.j2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -848,7 +848,7 @@ func TestThePackageAndTheRoleInstallOneTmpfilesEntry(t *testing.T) {
 		}
 	}
 
-	account, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/account.yml")
+	account, err := os.ReadFile("../ansible_collections/billet_dev/billet/roles/host/tasks/account.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

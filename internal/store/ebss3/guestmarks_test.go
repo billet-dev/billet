@@ -387,7 +387,7 @@ func TestTheRuleNamesTheMarkDirectory(t *testing.T) {
 
 	for _, tc := range []struct{ path, want string }{
 		{"../../../deploy/billet-guest-disks.rules", "test -e " + GuestVolumesDir + "/$$1"},
-		{"../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2",
+		{"../../../ansible_collections/billet_dev/billet/roles/host/templates/guest-disks.rules.j2",
 			"test -e " + GuestVolumesDir + "/$$1"},
 	} {
 		body, err := os.ReadFile(tc.path)
@@ -641,8 +641,8 @@ func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
 		"none at all":                     {[]string{missing}, false, "", false},
 		"one that cannot be read":         {[]string{unreadable, reads}, false, unreadable, true},
 		"the package's rule":              {[]string{"../../../deploy/billet-guest-disks.rules"}, true, "../../../deploy/billet-guest-disks.rules", false},
-		"the role's rule": {[]string{"../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2"},
-			true, "../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2", false},
+		"the role's rule": {[]string{"../../../ansible_collections/billet_dev/billet/roles/host/templates/guest-disks.rules.j2"},
+			true, "../../../ansible_collections/billet_dev/billet/roles/host/templates/guest-disks.rules.j2", false},
 	} {
 		if name == "one that cannot be read" && os.Geteuid() == 0 {
 			continue

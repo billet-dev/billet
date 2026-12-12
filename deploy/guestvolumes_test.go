@@ -17,7 +17,7 @@ import (
 func guestVolumesReplay(t *testing.T) string {
 	t.Helper()
 
-	body, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml")
+	body, err := os.ReadFile("../ansible_collections/billet_dev/billet/roles/host/tasks/guest-disks.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

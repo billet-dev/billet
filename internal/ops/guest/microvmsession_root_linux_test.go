@@ -115,7 +115,7 @@ func runSessionStandIn() int {
 	}
 
 	for _, prog := range []string{filepath.Join(programs, "chrome", "chrome"), filepath.Join(programs, "Xvfb")} {
-		if err := os.WriteFile(prog, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil || os.Chmod(prog, 0o755) != nil {
+		if err := forkSafeWriteFile(prog, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil || os.Chmod(prog, 0o755) != nil {
 			fmt.Println("stand-in: a program:", err)
 
 			return 2

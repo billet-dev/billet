@@ -349,8 +349,8 @@ func TestTheRolesKeepOnlyOnBilletsExactKeep(t *testing.T) {
 	const earlierKeep = `{"schema":1,"verdict":"keep","why":"only [tiers nodes] changed, which no running node reads"}`
 
 	for _, path := range []string{
-		"../../../ansible_collections/junioryono/billet/roles/host/tasks/node-config-answer.yml",
-		"../../../ansible_collections/junioryono/billet/roles/macos_node/tasks/converge.yml",
+		"../../../ansible_collections/billet_dev/billet/roles/host/tasks/node-config-answer.yml",
+		"../../../ansible_collections/billet_dev/billet/roles/macos_node/tasks/converge.yml",
 	} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -367,7 +367,7 @@ func TestTheRolesKeepOnlyOnBilletsExactKeep(t *testing.T) {
 	// A DRY RUN'S PREDICTION keeps only on the keep a candidate on stdin is answered.
 	stdinKeep := strings.TrimSpace(outputs["keep-stdin"])
 
-	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/node-config-verdict.yml")
+	raw, err := os.ReadFile("../../../ansible_collections/billet_dev/billet/roles/host/tasks/node-config-verdict.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestNoRunningNodeReadsTheBackupBlock(t *testing.T) {
 // scenario that drives the prediction file drives what a converge runs. A
 // prediction no task imports, or one gated on more, would say nothing.
 func TestTheRolesDryRunSaysWhatTheConvergeDoesToTheNode(t *testing.T) {
-	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/services.yml")
+	raw, err := os.ReadFile("../../../ansible_collections/billet_dev/billet/roles/host/tasks/services.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +522,7 @@ func TestTheRolesDryRunSaysWhatTheConvergeDoesToTheNode(t *testing.T) {
 // one is previewed, so retirement.yml says so in every dry run its route bypasses, never
 // nothing.
 func TestTheRolesDryRunOnARetirementRouteSaysItCannotTell(t *testing.T) {
-	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/retirement.yml")
+	raw, err := os.ReadFile("../../../ansible_collections/billet_dev/billet/roles/host/tasks/retirement.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

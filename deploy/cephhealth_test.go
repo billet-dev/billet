@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const cephHealthTemplate = "../ansible_collections/junioryono/billet/roles/host/templates/ceph-health.sh.j2"
+const cephHealthTemplate = "../ansible_collections/billet_dev/billet/roles/host/templates/ceph-health.sh.j2"
 
 // cephHealthScript renders the role's Ceph health script with a private state
 // directory, and with ceph and mail as functions: ceph prints the file named by

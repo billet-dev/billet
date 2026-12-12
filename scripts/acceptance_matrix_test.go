@@ -436,7 +436,7 @@ func TestTheCollectionsPreludeFitsTheLane(t *testing.T) {
 		"--ebs-s3-kms-key-id=arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000\n"+
 		"--cache-listen=10.240.0.1:7718\n--cache-guest-endpoint=http://10.240.0.1:7718\n")
 	dir := hostRunDir(t, f)
-	template, err := os.ReadFile("../ansible_collections/junioryono/billet/examples/pool-host-prelude/prelude.sh")
+	template, err := os.ReadFile("../ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh")
 	if err != nil {
 		t.Fatal(err)
 	}

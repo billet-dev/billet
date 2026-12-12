@@ -116,8 +116,8 @@ func premergeFixture(t *testing.T, before ...func(root string)) (root, remote, b
 	hookWrite(t, root, "a.txt", "one\n")
 	hookWrite(t, root, "gone.txt", "going\n")
 	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n")
-	hookWrite(t, root, "ansible_collections/junioryono/billet/tests/ansible-core-version", "2.21.2\n")
-	hookWrite(t, root, "ansible_collections/junioryono/billet/tests/ansible-posix-version", "2.2.2\n")
+	hookWrite(t, root, "ansible_collections/billet_dev/billet/tests/ansible-core-version", "2.21.2\n")
+	hookWrite(t, root, "ansible_collections/billet_dev/billet/tests/ansible-posix-version", "2.2.2\n")
 
 	for _, f := range before {
 		f(root)
@@ -897,7 +897,7 @@ func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
 		// failure is the failure the run names when it fails, the pin's by default.
 		failure string
 	}{
-		"a role's template":     {path: "ansible_collections/junioryono/billet/roles/host/templates/x.j2", runs: hostRoleShards},
+		"a role's template":     {path: "ansible_collections/billet_dev/billet/roles/host/templates/x.j2", runs: hostRoleShards},
 		"a packaged unit":       {path: "deploy/billet-node.service", runs: everyCheck},
 		"the workflow":          {path: ".github/workflows/ci.yml", runs: everyCheck},
 		"the shards' script":    {path: "scripts/check-retirement-shards.py", runs: everyCheck},
@@ -908,17 +908,17 @@ func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
 			runs: shardsOnly, says: "ansible-core is not the collection's pinned 2.21.2 (ansible-playbook [core 2.20.0])"},
 		"no ansible-core": {path: "deploy/billet-node.service", env: "FAKE_ANSIBLE_FAIL=1", code: 1, runs: shardsOnly,
 			says: "ansible-core is not the collection's pinned 2.21.2 ()"},
-		"a pin that cannot be read": {path: "ansible_collections/junioryono/billet/tests/ansible-core-version", pin: new(""),
+		"a pin that cannot be read": {path: "ansible_collections/billet_dev/billet/tests/ansible-core-version", pin: new(""),
 			code: 1, runs: shardsOnly,
 			says: "ansible-core is not the collection's pinned (unread) ()"},
 		// THE HOST ROLE'S SHARDS: its tasks, and the collection's tests, run them; a role
 		// other than the host's, and the rest of the collection, do not.
-		"the host role's tasks": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
+		"the host role's tasks": {path: "ansible_collections/billet_dev/billet/roles/host/tasks/main.yml",
 			runs: hostRoleShards, says: "let this pull request's own CI run finish green before it merges"},
-		"a scenario": {path: "ansible_collections/junioryono/billet/tests/x-check.yml", runs: hostRoleShards},
-		"another role's task": {path: "ansible_collections/junioryono/billet/roles/ssh_access/tasks/main.yml",
+		"a scenario": {path: "ansible_collections/billet_dev/billet/tests/x-check.yml", runs: hostRoleShards},
+		"another role's task": {path: "ansible_collections/billet_dev/billet/roles/ssh_access/tasks/main.yml",
 			runs: everyCheck, says: "; host-upgrade-order is not run"},
-		"no ansible.posix": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
+		"no ansible.posix": {path: "ansible_collections/billet_dev/billet/roles/host/tasks/main.yml",
 			env: "PREMERGE_ANSIBLE_COLLECTIONS=/nonexistent", code: 1, runs: everyCheck,
 			says:    "ansible.posix is not the collection's pinned 2.2.2 (none found)",
 			failure: "ansible.posix at its pin"},
