@@ -52,6 +52,7 @@ type e2eLambda struct {
 	created    []string
 	tokens     map[string]string
 	tags       map[string]map[string]string
+	artifacts  map[string]string
 	creates    []string
 	loseCreate bool
 }
@@ -78,6 +79,7 @@ func (l *e2eLambda) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (aw
 	l.images[arn] = 0
 	l.tokens[arn] = in.ClientToken
 	l.tags[arn] = in.Tags
+	l.artifacts[arn] = in.Artifact
 	l.created = append(l.created, arn)
 
 	if l.loseCreate {
@@ -106,7 +108,7 @@ func (l *e2eLambda) GetImageVersion(_ context.Context, image, version string) (a
 		state = awsmicrovm.VersionSuccessful
 	}
 
-	return awsmicrovm.ImageVersion{Image: image, Version: version, State: state}, nil
+	return awsmicrovm.ImageVersion{Image: image, Version: version, State: state, Artifact: l.artifacts[image]}, nil
 }
 
 func (l *e2eLambda) DeleteImage(context.Context, string) error { return nil }
@@ -332,7 +334,7 @@ func lambdaGoldenSession(t *testing.T, loseCreate bool) {
 
 	engines := newSessionEngines(t)
 	lambda := &e2eLambda{t: t, engines: engines, images: map[string]int{}, imageOf: map[string]string{},
-		vms: map[string]*e2eVM{}, byToken: map[string]string{}, tokens: map[string]string{}, tags: map[string]map[string]string{},
+		vms: map[string]*e2eVM{}, byToken: map[string]string{}, tokens: map[string]string{}, tags: map[string]map[string]string{}, artifacts: map[string]string{},
 		loseCreate: loseCreate}
 	gw := &e2eGateway{held: map[browsergateway.Digest][]string{}}
 

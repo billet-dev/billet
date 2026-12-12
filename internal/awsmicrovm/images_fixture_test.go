@@ -48,7 +48,7 @@ func TestTheClientReadsWhatLambdaAnswered(t *testing.T) {
 	}
 
 	v, err := fixture(t, "get-microvm-image-version.json").GetImageVersion(t.Context(), fixtureImage, "1.0")
-	if err != nil || v.State != VersionSuccessful {
+	if err != nil || v.State != VersionSuccessful || v.Artifact != "s3://woei282-i-mvm-111122223333/ok.zip" {
 		t.Errorf("a version built: %+v %v", v, err)
 	}
 

@@ -186,6 +186,8 @@ Measured 2026-12-12 between 13:52 and 14:46 UTC in `us-west-2`, with the aws CLI
 | A create naming a build role that does not exist | accepted (`CREATING`); its version `FAILED`, the image `CREATE_FAILED` |
 | A build whose Dockerfile fails | the version `FAILED`, the image `CREATE_FAILED`, `latestFailedImageVersion` 1.0 |
 | An image's every first version (four images) | 1.0 |
+| A building image's version 1.0, read by its ARN | `IN_PROGRESS` while the image read `CREATING` |
+| A version's read | its `codeArtifact`'s URI, base image, build role and description beside its state |
 | An image deleted | `DELETING` within a second, then `ResourceNotFoundException` by 61 s, image and version alike; never `DELETED` |
 | An image deleted while its version builds | `ValidationException`: "Cannot delete MicroVM image in its current state"; the build went on, built about 160 s later |
 | An image deleted while a MicroVM of it runs | `ValidationException`: "Cannot delete microvm image with running microvms"; the MicroVM, the image and the version unchanged |
