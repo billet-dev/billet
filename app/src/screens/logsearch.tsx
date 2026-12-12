@@ -162,7 +162,7 @@ function Found({ found, now }: { found: LogSearch; now: Date }) {
           <>
             <Text style={styles.partial}>partial</Text>
             <Hint about="a partial search">
-              A bound stopped this search before it read every line: the window held more jobs than one read takes, or the search read as many lines as one
+              A bound stopped this search before it read every line: the jobs you may see in the window are more than one read takes, or the search read as many lines as one
               search reads, or ran out of time. Narrow it by repository or level, or search the last day.
             </Hint>
           </>

@@ -122,7 +122,7 @@ func TestCountsAreOnlyWhatTheCallerMaySee(t *testing.T) {
 func TestCountsAreOneReadOfAWindowAMinute(t *testing.T) {
 	t.Parallel()
 
-	jobs := &fakeJobs{countsPartial: true, counts: []alloc.JobStateCount{
+	jobs := &fakeJobs{countsPartial: true, scopedCountsPartial: true, counts: []alloc.JobStateCount{
 		group("acme/api", "small", "succeeded", false, true, 1),
 		group("acme/web", "small", "succeeded", false, true, 2),
 	}}

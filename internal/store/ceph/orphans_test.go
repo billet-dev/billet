@@ -88,6 +88,7 @@ func TestOrphanVolumesAreReclaimedOnlyOnProofAndThroughTheTrash(t *testing.T) {
 	} {
 		f.addVolume(image)
 	}
+	f.addVolume("billet-cache/" + claimIntentsImage)
 	f.freshVolume(now)
 	// NAMED BY A NODE WHOSE CLOCK IS BEHIND: the name says it is old, and the
 	// cluster created it an hour ago.
@@ -201,6 +202,11 @@ func TestOrphanVolumesAreReclaimedOnlyOnProofAndThroughTheTrash(t *testing.T) {
 	for _, image := range report.Images {
 		if image.Verdict == OrphanUnknown && image.Err == nil {
 			t.Errorf("%s could not be judged and carries no reason", image.Name)
+		}
+
+		// THE CLAIMS' INTENTS ARE BILLET'S OWN RECORD (#1443), never judged as a volume.
+		if strings.HasSuffix(image.Name, claimIntentsImage) {
+			t.Errorf("the trash-claim intents image was judged as a volume: %s", image.Verdict)
 		}
 	}
 

@@ -92,3 +92,32 @@ SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT
          LIMIT CAST(@max_rows AS BIGINT)) w
  GROUP BY w.repo, w.tier, w.result, w.concluded, w.started
  ORDER BY w.repo, w.tier, w.result, w.concluded, w.started;
+
+-- name: ListCountedJobsOfOwner :many
+-- The jobs CountJobStates counts, for one owner's every repository, each by what its state is
+-- worded from, newest assignment first and bounded by the same rows: read when the shared count
+-- of a window was cut, merged with the rest of a person's scope under one bound and grouped in
+-- Go (#519), so a person's counts and whether they are partial are their own jobs'. The owner as
+-- ListJobFactsOfOwner matches it.
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+  FROM job_history h
+ WHERE h.queued_at >= CAST(@since AS TEXT)
+   AND h.queued_at < CAST(@until AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) LIKE CAST(@owner_prefix AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) NOT LIKE CAST(@nested AS TEXT)
+ ORDER BY h.queued_at DESC, h.lease_id DESC
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListCountedJobsOfRepository :many
+-- ListCountedJobsOfOwner for one repository, compared without case.
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+  FROM job_history h
+ WHERE h.queued_at >= CAST(@since AS TEXT)
+   AND h.queued_at < CAST(@until AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) = CAST(@repo AS TEXT)
+ ORDER BY h.queued_at DESC, h.lease_id DESC
+ LIMIT CAST(@max_rows AS BIGINT);

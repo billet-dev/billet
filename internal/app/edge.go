@@ -732,6 +732,18 @@ func (j *edgeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 	return j.a.JobFacts(ctx, from, until)
 }
 
+// ScopedFacts is the jobs of a scope's owners and repositories, each read to the bound.
+func (j *edgeJobs) ScopedFacts(ctx context.Context, from, until time.Time, owners, repos []string,
+) ([]alloc.JobFact, bool, error) {
+	return j.a.ScopedJobFacts(ctx, from, until, owners, repos)
+}
+
+// ScopedCounts is the counts of a scope's owners and repositories, each read to the bound.
+func (j *edgeJobs) ScopedCounts(ctx context.Context, from, until time.Time, owners, repos []string,
+) ([]alloc.JobStateCount, bool, error) {
+	return j.a.ScopedJobStateCounts(ctx, from, until, owners, repos)
+}
+
 // EarliestStart is the earliest start the jobs' history records, for the statistics'
 // comparison with the window before.
 func (j *edgeJobs) EarliestStart(ctx context.Context) (time.Time, bool, error) {

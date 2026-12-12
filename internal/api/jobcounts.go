@@ -40,8 +40,8 @@ type JobCounts struct {
 	Window string `json:"window"`
 	Since  string `json:"since"`
 	Until  string `json:"until"`
-	// Partial says the window held more jobs than one read takes, every repository's
-	// together, so its oldest may not be counted: every count is then at most the true one.
+	// Partial says the jobs the caller may see in the window are more than one read takes, so
+	// their oldest may not be counted: every count is then at most the true one.
 	Partial bool `json:"partial"`
 	// Jobs is how many jobs are counted, every state together.
 	Jobs int64 `json:"jobs"`
@@ -94,6 +94,16 @@ func (a *API) jobCounts(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		return
 	case err != nil:
 		a.writeRefusal(w, refuseCountsUnreadable)
+
+		return
+	}
+
+	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
+	// figures nor whether they are partial say anything of another's jobs.
+	if read, err = ownRead(r.Context(), g, read, a.counts.computing, a.jobs.ScopedCounts); err != nil {
+		if r.Context().Err() == nil {
+			a.writeRefusal(w, refuseCountsUnreadable)
+		}
 
 		return
 	}

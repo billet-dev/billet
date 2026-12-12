@@ -306,3 +306,306 @@ func (q *Queries) ListJobFacts(ctx context.Context, arg ListJobFactsParams) ([]L
 	}
 	return items, nil
 }
+
+const listJobFactsOfOwner = `-- name: ListJobFactsOfOwner :many
+SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       h.workflow_ref, h.job_name,
+       CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
+            AS BIGINT) AS run_id,
+       h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
+       CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
+       COALESCE(u.unmeasured, '') AS unmeasured,
+       CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
+       CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
+       CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
+       CAST(COALESCE(u.guest_cpu_us, 0) AS BIGINT) AS guest_cpu_us,
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.oom_kills, 0) AS BIGINT) AS oom_kills,
+       CAST(COALESCE(u.cpu_some_us, 0) AS BIGINT) AS cpu_some_us,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache
+  FROM job_history h
+  LEFT JOIN job_usage u ON u.lease_id = h.lease_id
+ WHERE h.started_at IS NOT NULL
+   AND h.started_at >= CAST($1 AS TEXT)
+   AND h.started_at < CAST($2 AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) LIKE CAST($3 AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) NOT LIKE CAST($4 AS TEXT)
+ ORDER BY h.started_at DESC, h.lease_id DESC
+ LIMIT CAST($5 AS BIGINT)
+`
+
+type ListJobFactsOfOwnerParams struct {
+	Since       string
+	Until       string
+	OwnerPrefix string
+	Nested      string
+	MaxRows     int64
+}
+
+type ListJobFactsOfOwnerRow struct {
+	LeaseID            string
+	Tier               string
+	Node               string
+	Repo               string
+	WorkflowRef        string
+	JobName            string
+	RunID              int64
+	RunAttempt         int64
+	Result             string
+	Conclusion         string
+	Disruption         string
+	StartedAt          string
+	ResultAt           string
+	GithubQueuedAt     string
+	Vcpu               int64
+	Memory             int64
+	PriceMicrosPerHour int64
+	InstanceType       string
+	HasUsage           int64
+	Unmeasured         string
+	WindowMs           int64
+	CpuUserUs          int64
+	CpuSystemUs        int64
+	GuestCpuUs         int64
+	MemoryPeakBytes    int64
+	OomKills           int64
+	CpuSomeUs          int64
+	EnergyActiveUj     int64
+	EnergyIdleUj       int64
+	EnergySource       string
+	ImageCache         string
+	ActionsCache       string
+	StickyCache        string
+	GitCache           string
+	BazelCache         string
+	GoCache            string
+	NpmCache           string
+}
+
+// ListJobFacts for one owner's every repository, bounded by the same rows: what a person's
+// statistics are read again from, owner by owner and repository by repository, when the shared
+// read of a window was cut (#519), so neither their figures nor whether they are partial say
+// anything of another's jobs: another's job is a job that does not exist (ADR-035).
+//
+// THE NAME AS A GRANT READS IT (webauth.Scope.Sees): @owner_prefix is 'owner/_%' and @nested
+// 'owner/%/%', the owner a GitHub login checked in Go to hold no pattern character, so a name
+// with nothing after its owner, or with a path past its repository, is never counted in it.
+func (q *Queries) ListJobFactsOfOwner(ctx context.Context, arg ListJobFactsOfOwnerParams) ([]ListJobFactsOfOwnerRow, error) {
+	rows, err := q.db.QueryContext(ctx, listJobFactsOfOwner,
+		arg.Since,
+		arg.Until,
+		arg.OwnerPrefix,
+		arg.Nested,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListJobFactsOfOwnerRow
+	for rows.Next() {
+		var i ListJobFactsOfOwnerRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.Tier,
+			&i.Node,
+			&i.Repo,
+			&i.WorkflowRef,
+			&i.JobName,
+			&i.RunID,
+			&i.RunAttempt,
+			&i.Result,
+			&i.Conclusion,
+			&i.Disruption,
+			&i.StartedAt,
+			&i.ResultAt,
+			&i.GithubQueuedAt,
+			&i.Vcpu,
+			&i.Memory,
+			&i.PriceMicrosPerHour,
+			&i.InstanceType,
+			&i.HasUsage,
+			&i.Unmeasured,
+			&i.WindowMs,
+			&i.CpuUserUs,
+			&i.CpuSystemUs,
+			&i.GuestCpuUs,
+			&i.MemoryPeakBytes,
+			&i.OomKills,
+			&i.CpuSomeUs,
+			&i.EnergyActiveUj,
+			&i.EnergyIdleUj,
+			&i.EnergySource,
+			&i.ImageCache,
+			&i.ActionsCache,
+			&i.StickyCache,
+			&i.GitCache,
+			&i.BazelCache,
+			&i.GoCache,
+			&i.NpmCache,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listJobFactsOfRepository = `-- name: ListJobFactsOfRepository :many
+SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       h.workflow_ref, h.job_name,
+       CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
+            AS BIGINT) AS run_id,
+       h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
+       CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
+       COALESCE(u.unmeasured, '') AS unmeasured,
+       CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
+       CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
+       CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
+       CAST(COALESCE(u.guest_cpu_us, 0) AS BIGINT) AS guest_cpu_us,
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.oom_kills, 0) AS BIGINT) AS oom_kills,
+       CAST(COALESCE(u.cpu_some_us, 0) AS BIGINT) AS cpu_some_us,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache
+  FROM job_history h
+  LEFT JOIN job_usage u ON u.lease_id = h.lease_id
+ WHERE h.started_at IS NOT NULL
+   AND h.started_at >= CAST($1 AS TEXT)
+   AND h.started_at < CAST($2 AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) = CAST($3 AS TEXT)
+ ORDER BY h.started_at DESC, h.lease_id DESC
+ LIMIT CAST($4 AS BIGINT)
+`
+
+type ListJobFactsOfRepositoryParams struct {
+	Since   string
+	Until   string
+	Repo    string
+	MaxRows int64
+}
+
+type ListJobFactsOfRepositoryRow struct {
+	LeaseID            string
+	Tier               string
+	Node               string
+	Repo               string
+	WorkflowRef        string
+	JobName            string
+	RunID              int64
+	RunAttempt         int64
+	Result             string
+	Conclusion         string
+	Disruption         string
+	StartedAt          string
+	ResultAt           string
+	GithubQueuedAt     string
+	Vcpu               int64
+	Memory             int64
+	PriceMicrosPerHour int64
+	InstanceType       string
+	HasUsage           int64
+	Unmeasured         string
+	WindowMs           int64
+	CpuUserUs          int64
+	CpuSystemUs        int64
+	GuestCpuUs         int64
+	MemoryPeakBytes    int64
+	OomKills           int64
+	CpuSomeUs          int64
+	EnergyActiveUj     int64
+	EnergyIdleUj       int64
+	EnergySource       string
+	ImageCache         string
+	ActionsCache       string
+	StickyCache        string
+	GitCache           string
+	BazelCache         string
+	GoCache            string
+	NpmCache           string
+}
+
+// ListJobFacts for one repository, compared without case, bounded by the same rows, for the
+// same reason as ListJobFactsOfOwner.
+func (q *Queries) ListJobFactsOfRepository(ctx context.Context, arg ListJobFactsOfRepositoryParams) ([]ListJobFactsOfRepositoryRow, error) {
+	rows, err := q.db.QueryContext(ctx, listJobFactsOfRepository,
+		arg.Since,
+		arg.Until,
+		arg.Repo,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListJobFactsOfRepositoryRow
+	for rows.Next() {
+		var i ListJobFactsOfRepositoryRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.Tier,
+			&i.Node,
+			&i.Repo,
+			&i.WorkflowRef,
+			&i.JobName,
+			&i.RunID,
+			&i.RunAttempt,
+			&i.Result,
+			&i.Conclusion,
+			&i.Disruption,
+			&i.StartedAt,
+			&i.ResultAt,
+			&i.GithubQueuedAt,
+			&i.Vcpu,
+			&i.Memory,
+			&i.PriceMicrosPerHour,
+			&i.InstanceType,
+			&i.HasUsage,
+			&i.Unmeasured,
+			&i.WindowMs,
+			&i.CpuUserUs,
+			&i.CpuSystemUs,
+			&i.GuestCpuUs,
+			&i.MemoryPeakBytes,
+			&i.OomKills,
+			&i.CpuSomeUs,
+			&i.EnergyActiveUj,
+			&i.EnergyIdleUj,
+			&i.EnergySource,
+			&i.ImageCache,
+			&i.ActionsCache,
+			&i.StickyCache,
+			&i.GitCache,
+			&i.BazelCache,
+			&i.GoCache,
+			&i.NpmCache,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -85,6 +85,145 @@ func (q *Queries) CountJobStates(ctx context.Context, arg CountJobStatesParams) 
 	return items, nil
 }
 
+const listCountedJobsOfOwner = `-- name: ListCountedJobsOfOwner :many
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+  FROM job_history h
+ WHERE h.queued_at >= CAST($1 AS TEXT)
+   AND h.queued_at < CAST($2 AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) LIKE CAST($3 AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) NOT LIKE CAST($4 AS TEXT)
+ ORDER BY h.queued_at DESC, h.lease_id DESC
+ LIMIT CAST($5 AS BIGINT)
+`
+
+type ListCountedJobsOfOwnerParams struct {
+	Since       string
+	Until       string
+	OwnerPrefix string
+	Nested      string
+	MaxRows     int64
+}
+
+type ListCountedJobsOfOwnerRow struct {
+	LeaseID   string
+	QueuedAt  string
+	Repo      string
+	Tier      string
+	Result    string
+	Concluded int64
+	Started   int64
+}
+
+// The jobs CountJobStates counts, for one owner's every repository, each by what its state is
+// worded from, newest assignment first and bounded by the same rows: read when the shared count
+// of a window was cut, merged with the rest of a person's scope under one bound and grouped in
+// Go (#519), so a person's counts and whether they are partial are their own jobs'. The owner as
+// ListJobFactsOfOwner matches it.
+func (q *Queries) ListCountedJobsOfOwner(ctx context.Context, arg ListCountedJobsOfOwnerParams) ([]ListCountedJobsOfOwnerRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCountedJobsOfOwner,
+		arg.Since,
+		arg.Until,
+		arg.OwnerPrefix,
+		arg.Nested,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCountedJobsOfOwnerRow
+	for rows.Next() {
+		var i ListCountedJobsOfOwnerRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.QueuedAt,
+			&i.Repo,
+			&i.Tier,
+			&i.Result,
+			&i.Concluded,
+			&i.Started,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCountedJobsOfRepository = `-- name: ListCountedJobsOfRepository :many
+SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+  FROM job_history h
+ WHERE h.queued_at >= CAST($1 AS TEXT)
+   AND h.queued_at < CAST($2 AS TEXT)
+   AND LOWER(COALESCE(h.repo, '')) = CAST($3 AS TEXT)
+ ORDER BY h.queued_at DESC, h.lease_id DESC
+ LIMIT CAST($4 AS BIGINT)
+`
+
+type ListCountedJobsOfRepositoryParams struct {
+	Since   string
+	Until   string
+	Repo    string
+	MaxRows int64
+}
+
+type ListCountedJobsOfRepositoryRow struct {
+	LeaseID   string
+	QueuedAt  string
+	Repo      string
+	Tier      string
+	Result    string
+	Concluded int64
+	Started   int64
+}
+
+// ListCountedJobsOfOwner for one repository, compared without case.
+func (q *Queries) ListCountedJobsOfRepository(ctx context.Context, arg ListCountedJobsOfRepositoryParams) ([]ListCountedJobsOfRepositoryRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCountedJobsOfRepository,
+		arg.Since,
+		arg.Until,
+		arg.Repo,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCountedJobsOfRepositoryRow
+	for rows.Next() {
+		var i ListCountedJobsOfRepositoryRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.QueuedAt,
+			&i.Repo,
+			&i.Tier,
+			&i.Result,
+			&i.Concluded,
+			&i.Started,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listJobSummaries = `-- name: ListJobSummaries :many
 
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,

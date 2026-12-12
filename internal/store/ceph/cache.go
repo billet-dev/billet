@@ -1870,7 +1870,16 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 				// is, so it is not asked about again every pass.
 				if isTrashMovePending(err) {
 					id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/")
-					if resumeErr := c.resumeTrashMove(ctx, d.name, id); resumeErr != nil {
+
+					resume := c.resumeTrashMove
+					// A CLAIM OF THIS CLIENT'S WHOSE INTENT SAYS ITS MOVE BACK LANDED (#1443): its own
+					// move, killed partway, finished by its name.
+					if _, _, own := c.ownTrashClaim(d.name); own && c.intentKeys.step(id) == stepReturned &&
+						!c.intentsHeld.holds(id) {
+						resume = c.finishTrashMove
+					}
+
+					if resumeErr := resume(ctx, d.name, id); resumeErr != nil {
 						mu.Lock()
 						failures = append(failures, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
 							d.name, d.handle, resumeErr))
@@ -1886,6 +1895,10 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 				// A BUILDER'S CLONE CARRYING ITS CAPTURE GENERATIONS is settled and deleted, not
 				// held as one a child reads (#1282, trashclaim.go). One that cannot be settled is
 				// reported and held, as one a child holds is.
+				// A CLAIM OF THIS CLIENT'S, LISTED UNDER ITS NAME OR SETTLED NOW, whose intent its
+				// delete by the id spends (#1443).
+				_, _, claimed := c.ownTrashClaim(d.name)
+
 				if _, settleable := settleableName(d.name); isImageNotEmpty(err) && settleable {
 					id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/")
 
@@ -1904,11 +1917,24 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 					}
 
 					if settled {
+						claimed = true
 						err = c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("trash", "rm", d.handle)...)
 					}
 				}
 
+				// A CLAIM OF THIS CLIENT'S DELETED BY ITS ID, ITS PROOF: an intent that outlived
+				// its move is spent (#1443).
+				var forgetErr error
+				if id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/"); err == nil && claimed &&
+					!c.intentsHeld.holds(id) {
+					forgetErr = c.forgetClaimIntent(ctx, id)
+				}
+
 				mu.Lock()
+				if forgetErr != nil {
+					failures = append(failures, forgetErr)
+				}
+
 				switch {
 				case err == nil:
 					purged++
@@ -3263,6 +3289,12 @@ func (c *Client) resumeTrashMove(ctx context.Context, name, idInTrash string) er
 		return err
 	}
 
+	return c.finishTrashMove(ctx, name, idInTrash)
+}
+
+// finishTrashMove finishes an interrupted move of name into the cache pool's trash, as entry
+// idInTrash, unless the pool holds the name as another image or cannot say.
+func (c *Client) finishTrashMove(ctx context.Context, name, idInTrash string) error {
 	handle := c.cfg.CachePool + "/" + name
 	out, err := c.rbdCmd(ctx, true, "info", handle)
 	switch {

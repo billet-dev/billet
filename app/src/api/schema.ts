@@ -1323,7 +1323,7 @@ export interface components {
              * @description Jobs is how many jobs were seen.
              */
             jobs: number;
-            /** @description Partial says the window held more jobs than one read takes, so its oldest are left out. */
+            /** @description Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out. */
             partial: boolean;
             repositories: components["schemas"]["api.RepositoryCaches"][] | null;
             since: string;
@@ -1338,7 +1338,7 @@ export interface components {
              * @description Jobs is how many jobs are counted, every state together.
              */
             jobs: number;
-            /** @description Partial says the window held more jobs than one read takes, every repository's together, so its oldest may not be counted: every count is then at most the true one. */
+            /** @description Partial says the jobs the caller may see in the window are more than one read takes, so their oldest may not be counted: every count is then at most the true one. */
             partial: boolean;
             since: string;
             /** @description States are the counts, one a state and result, most first; a state and result no job is in is not listed. */
@@ -1356,7 +1356,7 @@ export interface components {
             bucket_ms: number;
             buckets: components["schemas"]["api.EnergyGroup"][] | null;
             nodes: components["schemas"]["api.EnergyGroup"][] | null;
-            /** @description Partial says the window held more jobs than one read takes, so its oldest are left out. */
+            /** @description Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out. */
             partial: boolean;
             repositories: components["schemas"]["api.EnergyGroup"][] | null;
             since: string;
@@ -1418,7 +1418,7 @@ export interface components {
             before: components["schemas"]["api.StatsBefore"] | null;
             /** @description HistogramEdgesMillis are where every tier's histograms divide: a histogram has one bucket more than its edges, the first below the first edge, the last from the last on. */
             histogram_edges_ms: number[] | null;
-            /** @description Partial says the window held more jobs than one read takes, so its oldest are left out of every figure. */
+            /** @description Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out of every figure. */
             partial: boolean;
             since: string;
             /** @description SlowestWorkflows are the workflows whose runs took longest at p90, at most ten, the slowest first. */
@@ -1487,7 +1487,7 @@ export interface components {
              */
             bucket_ms: number;
             buckets: components["schemas"]["api.TrendBucket"][] | null;
-            /** @description Partial says the window held more jobs than one read takes, so its oldest are left out. */
+            /** @description Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out. */
             partial: boolean;
             since: string;
             /** @description Total is the whole window, as one bucket starting at Since. */
