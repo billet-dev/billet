@@ -175,8 +175,15 @@ func TestAGrantWhoseNameNowNamesAnotherRepositoryIsNarrowed(t *testing.T) {
 	first := NewScopeOf(nil, []Repository{{Name: "acme/api", ID: 501, OwnerID: 10}})
 
 	g := NewGrant(t.Context(), p, first, time.Now().Add(time.Hour))
-	if !g.Rescope(NewScopeOf([]Owner{{Name: "acme", ID: 10}}, nil)) {
-		t.Fatal("a recheck that holds the repository's owner whole ended the grant")
+	if !g.Rescope(NewScopeOf(nil, []Repository{{Name: "acme/api", ID: 501, OwnerID: 10}})) {
+		t.Fatal("a recheck that holds the repository by its id ended the grant")
+	}
+
+	// ITS OWNER HELD WHOLE IS NOT THE REPOSITORY: jobs recorded under an owner it had before a transfer
+	// are the repository's and not its current owner's.
+	g = NewGrant(t.Context(), p, first, time.Now().Add(time.Hour))
+	if g.Rescope(NewScopeOf([]Owner{{Name: "acme", ID: 10}}, nil)) || g.Holds() {
+		t.Error("a recheck that holds the repository's owner whole, not the repository, kept the grant")
 	}
 
 	g = NewGrant(t.Context(), p, first, time.Now().Add(time.Hour))

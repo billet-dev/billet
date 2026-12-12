@@ -321,7 +321,9 @@ SELECT tier,
 -- one the choice cannot be made for, and says so.
 SELECT l.id, COALESCE(l.node, l.target_node, '') AS node, l.vcpu, l.memory, l.tier, l.phase, l.created_at,
        COALESCE(h.repo, '') AS repo, COALESCE(h.workflow_ref, '') AS workflow_ref,
-       COALESCE(h.job_name, '') AS job_name, COALESCE(h.started_at, '') AS started_at
+       COALESCE(h.job_name, '') AS job_name, COALESCE(h.started_at, '') AS started_at,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id
   FROM leases l
   LEFT JOIN job_history h ON h.lease_id = l.id
  WHERE l.phase NOT IN ('done','failed')

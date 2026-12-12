@@ -84,7 +84,7 @@ func newReuseCase(t *testing.T) *reuseCase {
 		logs.repo[j.lease], logs.admission[j.lease] = "acme/api", j.admission
 		logs.indexed = append(logs.indexed, api.FoundLine{Lease: j.lease, Line: 1, ReceivedAt: at, StepName: j.tier})
 		alerts.notices = append(alerts.notices, api.AlertNoticeSource{Rule: "deploys", Lease: j.lease,
-			Condition: "failed", State: "sent", Repository: "acme/api", CreatedAt: at})
+			Condition: "failed", State: "sent", Repository: "acme/api", CreatedAt: at, Admission: j.admission})
 		alerts.admissions = append(alerts.admissions, j.admission)
 		report.Jobs = append(report.Jobs, api.RightsizeJob{Repository: "acme/api", Admission: j.admission,
 			Workflow: workflow, Job: j.tier, Tier: j.tier, Recommendation: "none"})
@@ -135,14 +135,15 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 			t.Helper()
 			pattern := "/api/v1/jobs/{lease}" + suffix
 			target := func(l string) string { return "/api/v1/jobs/" + l + suffix }
-			if code, body := get(t, c.api, g, pattern, target(c.kept)); code == http.StatusNotFound {
+			if code, body := get(t, c.api, g, pattern, target(c.kept)); code == http.StatusNotFound ||
+				code >= http.StatusInternalServerError {
 				t.Errorf("%s of the later holder's job = %d %s; want it shown", pattern, code, body)
 			}
 			if code, _ := get(t, c.api, g, pattern, target(c.old)); code != http.StatusNotFound {
 				t.Errorf("%s of the earlier holder's job = %d; want 404", pattern, code)
 			}
 			code, _ := get(t, c.api, g, pattern, target(c.unproved))
-			if fleet == (code == http.StatusNotFound) {
+			if fleet == (code == http.StatusNotFound) || code >= http.StatusInternalServerError {
 				t.Errorf("%s of a job not proved = %d to a fleet viewer %v; want it shown to the fleet alone",
 					pattern, code, fleet)
 			}
@@ -175,6 +176,23 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 		}
 	}
 
+	// leases is a route answering many jobs by their leases: exactly the later holder's, and to the fleet
+	// the job not proved too.
+	leases := func(pattern, target string) func(t *testing.T, g *webauth.Grant, fleet bool) {
+		return func(t *testing.T, g *webauth.Grant, fleet bool) {
+			t.Helper()
+			code, body := get(t, c.api, g, pattern, target)
+			if code != http.StatusOK {
+				t.Fatalf("%s = %d %s", target, code, body)
+			}
+			for l, want := range map[string]bool{c.kept: true, c.old: false, c.unproved: fleet} {
+				if got := strings.Contains(string(body), l); got != want {
+					t.Errorf("%s names %s %v to a fleet viewer %v; want %v: %s", target, l, got, fleet, want, body)
+				}
+			}
+		}
+	}
+
 	routes := map[string]func(t *testing.T, g *webauth.Grant, fleet bool){
 		"GET /api/v1/jobs":                  shows("/api/v1/jobs", "/api/v1/jobs"),
 		"GET /api/v1/jobs/stats":            shows("/api/v1/jobs/stats", "/api/v1/jobs/stats"),
@@ -182,8 +200,8 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 		"GET /api/v1/jobs/energy":           many("/api/v1/jobs/energy", "/api/v1/jobs/energy"),
 		"GET /api/v1/jobs/caches":           many("/api/v1/jobs/caches", "/api/v1/jobs/caches"),
 		"GET /api/v1/jobs/rightsize":        shows("/api/v1/jobs/rightsize", "/api/v1/jobs/rightsize"),
-		"GET /api/v1/logs/search":           many("/api/v1/logs/search", "/api/v1/logs/search?q=needle"),
-		"GET /api/v1/alerts":                many("/api/v1/alerts", "/api/v1/alerts"),
+		"GET /api/v1/logs/search":           leases("/api/v1/logs/search", "/api/v1/logs/search?q=needle"),
+		"GET /api/v1/alerts":                leases("/api/v1/alerts", "/api/v1/alerts"),
 		"GET /api/v1/jobs/{lease}":          one(""),
 		"GET /api/v1/jobs/{lease}/usage":    one("/usage"),
 		"GET /api/v1/jobs/{lease}/logs":     one("/logs"),
@@ -252,9 +270,10 @@ func TestANamesLaterHolderSeesNoneOfItsEarlierHoldersJobs(t *testing.T) {
 	}
 }
 
-// A PERSON'S OWN JOBS ARE READ BY THE GRANT'S IDS AS WELL AS ITS NAMES (#519): a window whose shared read
-// was cut is read again for the grant alone, by its repository's name and GitHub's id for it, so a
-// repository renamed since its jobs ran is read whole.
+// A PERSON'S OWN JOBS ARE READ BY THE GRANT'S IDS (#519): a window whose shared read was cut is read
+// again for the grant alone, by GitHub's id for its repository, so a repository renamed since its jobs
+// ran is read whole; and by name not at all for a reader who is never shown a job not proved, so no
+// such job takes a place under the bound.
 func TestAPersonsOwnJobsAreReadByTheGrantsIDs(t *testing.T) {
 	t.Parallel()
 
@@ -269,8 +288,8 @@ func TestAPersonsOwnJobsAreReadByTheGrantsIDs(t *testing.T) {
 		t.Fatal("a cut window was not read again for the grant")
 	}
 	got := jobs.readScopes[0]
-	if len(got.RepositoryIDs) != 1 || got.RepositoryIDs[0] != 222 || len(got.Repos) != 1 || got.Repos[0] != "acme/api" {
-		t.Errorf("the grant's own read asked for %+v; want acme/api by its name and by GitHub's id 222", got)
+	if len(got.RepositoryIDs) != 1 || got.RepositoryIDs[0] != 222 || len(got.Repos) != 0 || len(got.Owners) != 0 {
+		t.Errorf("the grant's own read asked for %+v; want acme/api by GitHub's id 222 alone", got)
 	}
 }
 
@@ -304,5 +323,36 @@ func TestAnOwnersFleetSightAdmitsUnprovedJobsOfTheirOrganisationsAlone(t *testin
 	}
 	if code, _ := get(t, a, g, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+globex); code != http.StatusNotFound {
 		t.Errorf("globex's job not proved, to acme's owner = %d; want 404", code)
+	}
+}
+
+// A RUN RECORDED UNDER THE NAME ITS REPOSITORY HAD BEFORE A RENAME IS ITS RUN (#519): asked for by the
+// repository's name now, its rows recorded under the old name and proved by the same id are its jobs.
+func TestARunRecordedUnderARepositorysOldNameIsItsRun(t *testing.T) {
+	t.Parallel()
+
+	jobs := &fakeJobs{rows: []alloc.JobSummary{{LeaseID: lease(301), Tier: "small", Repo: "acme/old",
+		Admission:   alloc.JobRepository{Name: "acme/old", IDs: alloc.RepositoryIDs{RepositoryID: 222, OwnerID: 10}},
+		GitHubRunID: 41, RunAttempt: 1, QueuedAt: stamp(now.Add(-time.Hour)), StartedAt: stamp(now.Add(-time.Hour))}}}
+	code, body := get(t, newAPI(t, jobs), laterHolder(t, false), "/api/v1/runs/{run}", "/api/v1/runs/41?repository=acme/api")
+	if code != http.StatusOK || !strings.Contains(string(body), lease(301)) {
+		t.Errorf("a run recorded under the repository's old name = %d %s; want its job", code, body)
+	}
+}
+
+// THE ALERTS SHOW A NOTICE ONLY OF A JOB ITS READER IS ADMITTED TO (#519), whatever the source answered:
+// a notice of another repository's job is not shown, by the ids it carries.
+func TestTheAlertsShowANoticeOnlyOfAJobItsReaderIsAdmittedTo(t *testing.T) {
+	t.Parallel()
+
+	al := &fakeAlerts{notices: []api.AlertNoticeSource{
+		{Rule: "deploys", Lease: lease(401), Condition: "failed", State: "sent", Repository: "acme/api", CreatedAt: now},
+		{Rule: "deploys", Lease: lease(402), Condition: "failed", State: "sent", Repository: "acme/api", CreatedAt: now,
+			Admission: alloc.JobRepository{Name: "acme/api", IDs: alloc.RepositoryIDs{RepositoryID: 999, OwnerID: 10}}},
+	}}
+	code, body := get(t, alertsAPI(t, al), grantFor(t, "acme/api"), "/api/v1/alerts", "/api/v1/alerts")
+	if code != http.StatusOK || !strings.Contains(string(body), lease(401)) || strings.Contains(string(body), lease(402)) {
+		t.Errorf("alerts = %d %s; want the notice of acme/api's job alone, not one another repository held "+
+			"the name for", code, body)
 	}
 }

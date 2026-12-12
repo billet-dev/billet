@@ -190,3 +190,51 @@ func TestAScopedReadByIDsFindsARenamedRepositorysJobs(t *testing.T) {
 		t.Errorf("counted %d of repository 501's jobs; want 2", jobs)
 	}
 }
+
+// A JOB A READ'S READER IS NOT SHOWN TAKES NO PLACE UNDER ITS BOUND (#519): a read by name finds only
+// jobs never proved, so a name's proved jobs, whichever repository they are of, are not read by it; and
+// a read by id finds only jobs proved for their runs, so a job whose run moved since its proof is not.
+func TestAScopedReadReadsOnlyWhatItsReaderMayBeShown(t *testing.T) {
+	t.Parallel()
+
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 << 30}, nil)
+	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	scopedHistory(t, a, base, "acme/api", "acme/api", "acme/api")
+	exec(t, a,
+		// THE NEWEST PROVED, THE MIDDLE ONE'S RUN MOVED SINCE ITS PROOF, THE OLDEST NEVER PROVED.
+		`UPDATE job_history SET repository_id = 501, owner_id = 10, repository_run_id = 6
+		  WHERE started_at = '`+ts(base.Add(2*time.Minute))+`'`,
+		`UPDATE job_history SET repository_id = 501, owner_id = 10, repository_run_id = 5
+		  WHERE started_at = '`+ts(base.Add(time.Minute))+`'`)
+
+	byName, _, err := a.ScopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
+		ReadScope{Repos: []string{"acme/api"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range byName {
+		if f.Admission.IDs != (RepositoryIDs{}) {
+			t.Errorf("a read by name found a proved job, %+v", f.Admission)
+		}
+	}
+	if len(byName) != 2 {
+		t.Errorf("a read by name found %d jobs; want the two not proved for their runs", len(byName))
+	}
+
+	byID, _, err := a.ScopedJobFacts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
+		ReadScope{RepositoryIDs: []int64{501}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byID) != 1 || byID[0].Admission.IDs.RepositoryID != 501 {
+		t.Errorf("a read by id found %+v; want the one job proved for its run", byID)
+	}
+	counted, _, err := a.ScopedJobStateCounts(t.Context(), base.Add(-time.Hour), base.Add(time.Hour),
+		ReadScope{RepositoryIDs: []int64{501}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(counted) != 1 || counted[0].Jobs != 1 {
+		t.Errorf("a count by id counted %+v; want the one job proved for its run", counted)
+	}
+}

@@ -174,16 +174,16 @@ func (a *API) gatedRightsize(ctx context.Context, build func() (RightsizeReport,
 // the shared span, or made now under a computing place.
 func (a *API) ownRightsize(ctx context.Context, g *webauth.Grant, window string, read windowRead[RightsizeReport],
 ) (windowRead[RightsizeReport], error) {
-	scope := g.Scope()
-	// KEYED BY THE IDS AS WELL AS THE NAMES (#519): two grants naming one repository GitHub knows
-	// by two ids are two scopes.
-	key := window + "\x00" + strings.Join(scope.Owners(), ",") + "\x00" + strings.Join(scope.Repositories(), ",") +
-		"\x00" + fmt.Sprint(scope.OwnerIDs()) + "\x00" + fmt.Sprint(scope.RepositoryIDs())
+	// KEYED BY WHAT IS READ (#519): the ids, and the names read for jobs not proved, so two grants
+	// naming one repository GitHub knows by two ids, or one shown jobs not proved and one not, are two.
+	scope := a.readScopeOf(g)
+	key := window + "\x00" + strings.Join(scope.Owners, ",") + "\x00" + strings.Join(scope.Repos, ",") +
+		"\x00" + fmt.Sprint(scope.OwnerIDs) + "\x00" + fmt.Sprint(scope.RepositoryIDs)
 	if r, ok := a.ownRightsizes.get(key, a.now()); ok {
 		return r, nil
 	}
 	rep, err := a.gatedRightsize(ctx, func() (RightsizeReport, error) {
-		return a.rightsize.ScopedReport(ctx, read.since, read.until, readScopeOf(scope))
+		return a.rightsize.ScopedReport(ctx, read.since, read.until, scope)
 	})
 	if err != nil {
 		return windowRead[RightsizeReport]{}, err

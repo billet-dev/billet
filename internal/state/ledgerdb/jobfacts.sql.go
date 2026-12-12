@@ -344,6 +344,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
    AND h.started_at < CAST($2 AS TEXT)
    AND LOWER(COALESCE(h.repo, '')) LIKE CAST($3 AS TEXT)
    AND LOWER(COALESCE(h.repo, '')) NOT LIKE CAST($4 AS TEXT)
+   AND NOT (h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST($5 AS BIGINT)
 `
@@ -505,6 +506,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
    AND h.started_at IS NOT NULL
    AND h.started_at >= CAST($2 AS TEXT)
    AND h.started_at < CAST($3 AS TEXT)
+   AND h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST($4 AS BIGINT)
 `
@@ -662,6 +664,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
    AND h.started_at >= CAST($1 AS TEXT)
    AND h.started_at < CAST($2 AS TEXT)
    AND LOWER(COALESCE(h.repo, '')) = CAST($3 AS TEXT)
+   AND NOT (h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST($4 AS BIGINT)
 `
@@ -815,6 +818,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
    AND h.started_at IS NOT NULL
    AND h.started_at >= CAST($2 AS TEXT)
    AND h.started_at < CAST($3 AS TEXT)
+   AND h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST($4 AS BIGINT)
 `

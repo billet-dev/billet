@@ -81,6 +81,9 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 	// run it may not be shown, which is 404 whatever became of the read; a request that only ran
 	// out of time is could-not-tell.
 	admit := a.admitJobs(g)
+	// THE REPOSITORY ASKED FOR BY GITHUB'S ID TOO, where the grant holds one, so a run recorded under
+	// the name the repository had before a rename is its run (#519).
+	askedID, _ := g.Scope().RepositoryIDFor(repository)
 	if !a.mayStillAnswerRun(w, r, g, repository) {
 		return
 	}
@@ -97,7 +100,9 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 	for i := range rows {
 		// A NAME NO REPOSITORY OF GITHUB'S HAS (outside printable ASCII, which Go's folding would
 		// match otherwise than GitHub's) is admitted to nobody.
-		if asciiName(rows[i].Repo) && admit(rows[i].Admission) && strings.EqualFold(rows[i].Repo, repository) {
+		named := strings.EqualFold(rows[i].Repo, repository) ||
+			(askedID > 0 && rows[i].Admission.IDs.RepositoryID == askedID)
+		if asciiName(rows[i].Repo) && admit(rows[i].Admission) && named {
 			admitted = append(admitted, rows[i])
 		}
 	}

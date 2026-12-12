@@ -621,6 +621,8 @@ func alertNoticeCounts(ctx context.Context, q state.ReadOps) ([]AlertNoticeCount
 type RecentAlertNotice struct {
 	Rule, LeaseID, Condition, State, Repo string
 	CreatedAt, SettledAt                  time.Time
+	// Admission is what a reader was admitted to the notice's job by (#519).
+	Admission JobRepository
 }
 
 // alertReaderPage is how many notice rows one read of the outbox takes.
@@ -684,8 +686,9 @@ func (a *Allocator) readerAlerts(ctx context.Context, admit func(JobRepository) 
 
 			for i := range recent {
 				r := &recent[i]
-				if r.Repo == "" || !admit(JobRepository{Name: r.Repo,
-					IDs: provedIDs(r.RepositoryID, r.OwnerID, r.RepositoryRunID, r.GithubRunID)}) {
+				admission := JobRepository{Name: r.Repo,
+					IDs: provedIDs(r.RepositoryID, r.OwnerID, r.RepositoryRunID, r.GithubRunID)}
+				if r.Repo == "" || !admit(admission) {
 					continue
 				}
 
@@ -704,7 +707,8 @@ func (a *Allocator) readerAlerts(ctx context.Context, admit func(JobRepository) 
 				}
 
 				out = append(out, RecentAlertNotice{Rule: r.RuleName, LeaseID: r.LeaseID, Condition: r.AlertCondition,
-					State: r.State, Repo: r.Repo, CreatedAt: parseStamp(r.CreatedAt), SettledAt: parseStamp(r.SettledAt)})
+					State: r.State, Repo: r.Repo, CreatedAt: parseStamp(r.CreatedAt), SettledAt: parseStamp(r.SettledAt),
+					Admission: admission})
 			}
 
 			if !more {

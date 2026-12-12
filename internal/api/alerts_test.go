@@ -35,7 +35,16 @@ func (f *fakeAlerts) Read(_ context.Context, admit func(alloc.JobRepository) boo
 		f.admitted[repo] = admit(provedJob(repo))
 	}
 
-	return f.rules, f.notices, f.err
+	// THE FAKE'S NOTICES ARE OF JOBS PROVED BY idsOf THEIR REPOSITORY, unless a test set their own.
+	notes := make([]api.AlertNoticeSource, len(f.notices))
+	copy(notes, f.notices)
+	for i := range notes {
+		if notes[i].Admission == (alloc.JobRepository{}) {
+			notes[i].Admission = provedJob(notes[i].Repository)
+		}
+	}
+
+	return f.rules, notes, f.err
 }
 
 func alertsAPI(t *testing.T, al api.Alerts) *api.API {

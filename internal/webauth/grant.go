@@ -217,6 +217,18 @@ func (s Scope) Owners() []string { return sortedKeys(s.owners) }
 // Repositories is the single repositories seen, sorted.
 func (s Scope) Repositories() []string { return sortedKeys(s.repositories) }
 
+// RepositoryIDFor is GitHub's id for the single repository the scope sees by the name
+// repo, without case, and false where it holds none.
+func (s Scope) RepositoryIDFor(repo string) (int64, bool) {
+	for id, r := range s.repositoryIDs {
+		if strings.EqualFold(r.Name, repo) {
+			return id, true
+		}
+	}
+
+	return 0, false
+}
+
 // OwnerIDs is GitHub's ids for the owners seen whole, sorted.
 func (s Scope) OwnerIDs() []int64 {
 	out := make([]int64, 0, len(s.ownerIDs))
@@ -458,10 +470,10 @@ func covers(wide, narrow Scope) bool {
 			return false
 		}
 	}
-	for id, r := range narrow.repositoryIDs {
-		_, repository := wide.repositoryIDs[id]
-		_, owner := wide.ownerIDs[r.OwnerID]
-		if !repository && !owner {
+	// A REPOSITORY BY ITS OWN ID: its owner held whole sees only the jobs recorded under that owner,
+	// never those from before a transfer.
+	for id := range narrow.repositoryIDs {
+		if _, ok := wide.repositoryIDs[id]; !ok {
 			return false
 		}
 	}

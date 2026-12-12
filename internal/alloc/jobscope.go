@@ -20,9 +20,11 @@ var (
 	scopeRepository = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9._-]+$`)
 )
 
-// ReadScope is what a scoped read reads: the owners seen whole and the single repositories, by
-// name, and by GitHub's ids (#519), so a repository renamed since its jobs ran, which recorded them
-// under its old name, is read whole by its id, and a job whose ids were never proved by its name.
+// ReadScope is what a scoped read reads: the owners seen whole and the single repositories by
+// GitHub's ids (#519), each read's jobs proved for their runs, so a repository renamed since its jobs
+// ran, which recorded them under its old name, is read whole by its id; and by name, the jobs never
+// proved alone, which only the names a reader may be shown such a job by should be. Each read applies
+// its proof before its bound, so a job the reader is not shown takes no place of one they are.
 type ReadScope struct {
 	Owners, Repos           []string
 	OwnerIDs, RepositoryIDs []int64

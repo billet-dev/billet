@@ -58,7 +58,8 @@ func (e *edgeAlerts) Read(ctx context.Context, admit func(alloc.JobRepository) b
 	for i := range recent {
 		n := &recent[i]
 		out = append(out, api.AlertNoticeSource{Rule: n.Rule, Lease: n.LeaseID, Condition: n.Condition, State: n.State,
-			Repository: n.Repo, CreatedAt: n.CreatedAt, SettledAt: n.SettledAt, HeldUntil: held[n.LeaseID]})
+			Repository: n.Repo, Admission: n.Admission, CreatedAt: n.CreatedAt, SettledAt: n.SettledAt,
+			HeldUntil: held[n.LeaseID]})
 	}
 
 	return rules, out, nil

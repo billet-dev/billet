@@ -52,9 +52,21 @@ func (a *API) unprovedSight(g *webauth.Grant) func(name string) bool {
 	}
 }
 
-// readScopeOf is what a scoped read of a grant's own jobs reads: its owners and repositories, by name
-// and by GitHub's ids (#519).
-func readScopeOf(s webauth.Scope) alloc.ReadScope {
-	return alloc.ReadScope{Owners: s.Owners(), Repos: s.Repositories(), OwnerIDs: s.OwnerIDs(),
-		RepositoryIDs: s.RepositoryIDs()}
+// readScopeOf is what a scoped read of a grant's own jobs reads (#519): its owners and repositories by
+// GitHub's ids, and by name only those it may be shown a job not proved by.
+func (a *API) readScopeOf(g *webauth.Grant) alloc.ReadScope {
+	s, unproved := g.Scope(), a.unprovedSight(g)
+	out := alloc.ReadScope{OwnerIDs: s.OwnerIDs(), RepositoryIDs: s.RepositoryIDs()}
+	for _, o := range s.Owners() {
+		if unproved(o + "/x") {
+			out.Owners = append(out.Owners, o)
+		}
+	}
+	for _, r := range s.Repositories() {
+		if unproved(r) {
+			out.Repos = append(out.Repos, r)
+		}
+	}
+
+	return out
 }

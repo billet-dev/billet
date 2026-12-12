@@ -198,7 +198,8 @@ func (a *Allocator) leasesByNode(ctx context.Context, tx querier, priors *Runtim
 			start, since = now, parseStamp(row.CreatedAt)
 		}
 
-		est := priors.Estimate(JobKeyOf(row.Tier, row.Repo, row.WorkflowRef, row.JobName))
+		est := priors.Estimate(JobKeyOf(row.Tier, repositoryAdmission(row.Repo, row.ProvedRepositoryID, row.ProvedOwnerID),
+			row.WorkflowRef, row.JobName))
 		end, _ := PredictEnd(est, start, now)
 
 		out[row.Node] = append(out[row.Node], heldLease{

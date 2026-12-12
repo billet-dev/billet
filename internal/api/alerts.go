@@ -40,6 +40,8 @@ type AlertRuleSource struct {
 type AlertNoticeSource struct {
 	Rule, Lease, Condition, State, Repository string
 	CreatedAt, SettledAt, HeldUntil           time.Time
+	// Admission is what a reader is admitted to the notice's job by (#519).
+	Admission alloc.JobRepository
 }
 
 // AlertsResponse is the deployment's alert rules and the newest notices, as a person who may
@@ -162,7 +164,7 @@ func (a *API) alertsRead(w http.ResponseWriter, r *http.Request, g *webauth.Gran
 		out.Rules = append(out.Rules, alertRuleFor(&rules[i], scope, now))
 	}
 
-	out.Notices = noticesFor(notices, scope)
+	out.Notices = noticesFor(notices, a.admitJobs(g))
 
 	WriteJSON(w, http.StatusOK, out)
 }
@@ -192,7 +194,7 @@ func repositoriesWithin(pattern string, scope webauth.Scope) bool {
 
 // noticesFor is the notices of the jobs the scope sees, newest first, each rule's word on one
 // job's condition once whatever the destinations it was owed to, at most alertNoticesShown.
-func noticesFor(rows []AlertNoticeSource, scope webauth.Scope) []AlertNotice {
+func noticesFor(rows []AlertNoticeSource, admit func(alloc.JobRepository) bool) []AlertNotice {
 	type key struct{ rule, lease, condition string }
 
 	byKey := map[key]*AlertNotice{}
@@ -200,7 +202,7 @@ func noticesFor(rows []AlertNoticeSource, scope webauth.Scope) []AlertNotice {
 
 	for i := range rows {
 		r := &rows[i]
-		if !scope.Sees(r.Repository) {
+		if !admit(r.Admission) {
 			continue
 		}
 

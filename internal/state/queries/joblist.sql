@@ -158,6 +158,7 @@ SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo,
    AND h.queued_at < CAST(@until AS TEXT)
    AND LOWER(COALESCE(h.repo, '')) LIKE CAST(@owner_prefix AS TEXT)
    AND LOWER(COALESCE(h.repo, '')) NOT LIKE CAST(@nested AS TEXT)
+   AND NOT (h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0)
  ORDER BY h.queued_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -172,6 +173,7 @@ SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo,
  WHERE h.queued_at >= CAST(@since AS TEXT)
    AND h.queued_at < CAST(@until AS TEXT)
    AND LOWER(COALESCE(h.repo, '')) = CAST(@repo AS TEXT)
+   AND NOT (h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0)
  ORDER BY h.queued_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -188,6 +190,7 @@ SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo,
  WHERE h.owner_id = CAST(@owner_id AS BIGINT) AND h.owner_id > 0
    AND h.queued_at >= CAST(@since AS TEXT)
    AND h.queued_at < CAST(@until AS TEXT)
+   AND h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0
  ORDER BY h.queued_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -203,6 +206,7 @@ SELECT h.lease_id, h.queued_at, COALESCE(h.repo, '') AS repo,
  WHERE h.repository_id = CAST(@repository_id AS BIGINT) AND h.repository_id > 0
    AND h.queued_at >= CAST(@since AS TEXT)
    AND h.queued_at < CAST(@until AS TEXT)
+   AND h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0
  ORDER BY h.queued_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 

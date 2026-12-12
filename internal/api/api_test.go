@@ -165,6 +165,18 @@ func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 	return provedFacts(slices.Clone(f.facts)), f.partial, nil
 }
 
+// inReadScope says the scoped reads find repo's job: by GitHub's ids its test proves it by, or by its
+// name.
+func inReadScope(repo string, scope alloc.ReadScope) bool {
+	ids := idsOf(repo)
+	if ids.RepositoryID > 0 && (slices.Contains(scope.RepositoryIDs, ids.RepositoryID) ||
+		slices.Contains(scope.OwnerIDs, ids.OwnerID)) {
+		return true
+	}
+
+	return inScope(repo, scope.Owners, scope.Repos)
+}
+
 // inScope says repo is one of owners' or one of repos, without case, as the scoped reads ask.
 func inScope(repo string, owners, repos []string) bool {
 	owner, _, _ := strings.Cut(repo, "/")
@@ -203,7 +215,7 @@ func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, scope a
 	}
 	var out []alloc.JobFact
 	for i := range facts {
-		if inScope(facts[i].Repo, owners, repos) {
+		if inReadScope(facts[i].Repo, scope) {
 			out = append(out, facts[i])
 		}
 	}
@@ -221,7 +233,7 @@ func (f *fakeJobs) ScopedCounts(_ context.Context, from, until time.Time, scope 
 	f.scopesAsked = append(f.scopesAsked, append(append([]string{}, owners...), repos...))
 	var out []alloc.JobStateCount
 	for _, c := range f.counts {
-		if inScope(c.Repo, owners, repos) {
+		if inReadScope(c.Repo, scope) {
 			out = append(out, c)
 		}
 	}
