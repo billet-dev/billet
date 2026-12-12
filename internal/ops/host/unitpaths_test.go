@@ -59,7 +59,7 @@ func TestEveryStrictUnitDeclaresItsPaths(t *testing.T) {
 	// command reads a gateway.yaml, not the billet.yaml a declaration's paths come
 	// from, and it contacts nothing at its start, so scripts/unit-sandboxes.sh
 	// starts the packaged unit itself and judges each refusal by its effect.
-	exempt := map[string]string{deploy.GatewayUnitName: "billet-gateway, STARTED FOR REAL"}
+	exempt := map[string]string{deploy.GatewayUnitName: "if ! gateway_sandbox; then"}
 
 	sandboxes, err := os.ReadFile("../../../scripts/unit-sandboxes.sh")
 	if err != nil {
@@ -74,7 +74,7 @@ func TestEveryStrictUnitDeclaresItsPaths(t *testing.T) {
 			continue
 		}
 
-		if !strings.Contains(strings.ToUpper(string(sandboxes)), strings.ToUpper(section)) {
+		if !strings.Contains(string(sandboxes), "\n"+section+"\n") {
 			t.Errorf("%s is exempt from a declaration because scripts/unit-sandboxes.sh starts it, and it names no %q section", unit, section)
 		}
 

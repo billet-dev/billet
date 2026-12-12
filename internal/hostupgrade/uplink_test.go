@@ -31,6 +31,25 @@ func TestARollbackRestartsTheUplinkShaperOntoTheRestoredBinary(t *testing.T) {
 	}
 }
 
+// A ROLLBACK MOVES THE BROWSER GATEWAY TOO, just before the shaper, once the
+// preserved binary is back: it would otherwise go on running the candidate.
+func TestARollbackRestartsTheBrowserGatewayOntoTheRestoredBinary(t *testing.T) {
+	j := newJournal(t)
+	h := &fakeHost{failAt: "probe"}
+
+	if err := runUnwinding(t, j, h); !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("a failed probe returned %v, want ErrRolledBack", err)
+	}
+
+	if n := len(h.did); n < 2 || h.did[n-2] != "restart-gateway-rollback" {
+		t.Fatalf("the rollback did not restart the gateway just before the shaper:\n  %v", h.did)
+	}
+
+	if slices.Index(h.did, "restart-gateway-rollback") < slices.Index(h.did, "restore-preserved") {
+		t.Fatalf("the gateway was restarted before the preserved binary was back:\n  %v", h.did)
+	}
+}
+
 // A RESUMED ROLLBACK MOVES THE SHAPER TOO: the crash it resumes from may have
 // come before the restart, and the resume is the only run left to do it.
 func TestResumingARolledBackUpgradeRestartsTheShaper(t *testing.T) {

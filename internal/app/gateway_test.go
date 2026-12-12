@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -79,7 +80,31 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 		ControlSocket: filepath.Join(dir, "control.sock"), NodeUID: &node, Resolvers: []string{"1.1.1.1:53"},
 	}
 
-	var ready chan struct{}
+	var (
+		ready   chan struct{}
+		unbound error
+	)
+
+	// READY MEANS BOTH LISTENERS ARE BOUND, asked at the moment it is said: each is dialled
+	// before the call returns, so a readiness said before either is bound fails here, never
+	// by a race with what the test dials after.
+	bound := func() error {
+		c, err := (&net.Dialer{}).DialContext(t.Context(), "unix", cfg.ControlSocket)
+		if err != nil {
+			return fmt.Errorf("the control socket, at READY: %w", err)
+		}
+
+		_ = c.Close()
+
+		s, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", cfg.Listen)
+		if err != nil {
+			return fmt.Errorf("the sessions' listener, at READY: %w", err)
+		}
+
+		_ = s.Close()
+
+		return nil
+	}
 
 	serve := func() (context.CancelFunc, chan error) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -88,7 +113,12 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 		told := ready
 
 		go func() {
-			done <- serveGateway(ctx, cfg, slog.New(slog.DiscardHandler), func() error { close(told); return nil })
+			done <- serveGateway(ctx, cfg, slog.New(slog.DiscardHandler), func() error {
+				unbound = bound()
+				close(told)
+
+				return nil
+			})
 		}()
 
 		return cancel, done
@@ -108,6 +138,10 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 			t.Fatalf("the gateway ended before it was ready: %v", serr)
 		case <-time.After(10 * time.Second):
 			t.Fatal("the gateway never said it was ready")
+		}
+
+		if unbound != nil {
+			t.Fatalf("the gateway said it was ready before it was: %v", unbound)
 		}
 
 		id, err := control.Identity(t.Context())

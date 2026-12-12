@@ -119,17 +119,6 @@ if [ -d /run/systemd/system ]; then
         fi
     fi
 
-    # THE GATEWAY STOPS AFTER THE NODE HAS DRAINED, never before: a session the
-    # drain is still ending has no other way out. It holds nothing a stop loses: its sessions' connections end, and
-    # their nodes are told by their own failed relays. Its socket goes with it,
-    # so no node's registration waits on a gateway that is not coming back.
-    if ! systemctl disable --now billet-gateway.service billet-gateway.socket >/dev/null 2>&1; then
-        if systemctl is-active --quiet billet-gateway.service 2>/dev/null; then
-            echo "billet: could not stop billet-gateway. Refusing to remove the package" >&2
-            echo "        while it still carries sessions' traffic." >&2
-            exit 1
-        fi
-    fi
 
     # THE UPLINK SHAPER, where the host role installed it, stops while the binary
     # its ExecStopPost clears with is still here: afterwards nothing could remove
@@ -142,6 +131,19 @@ if [ -d /run/systemd/system ]; then
             echo "billet: billet-uplink did not clear its shaping (/run/billet-uplink/interface" >&2
             echo "        remains). Refusing to remove the package, which would take the binary" >&2
             echo "        that clears it; run 'billet uplink clear' and remove again." >&2
+            exit 1
+        fi
+    fi
+
+    # THE GATEWAY STOPS LAST, once nothing above refused the removal: a session the
+    # node's drain is still ending has no other way out, and a refused removal leaves it
+    # running. It holds nothing a stop loses: its sessions' connections end, and their
+    # nodes are told by their own failed relays. Its socket goes with it, so no node's
+    # registration waits on a gateway that is not coming back.
+    if ! systemctl disable --now billet-gateway.service billet-gateway.socket >/dev/null 2>&1; then
+        if systemctl is-active --quiet billet-gateway.service 2>/dev/null; then
+            echo "billet: could not stop billet-gateway. Refusing to remove the package" >&2
+            echo "        while it still carries sessions' traffic." >&2
             exit 1
         fi
     fi

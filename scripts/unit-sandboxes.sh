@@ -339,13 +339,12 @@ for incident in 169 176 175; do
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/billet.conf
 done
 
-# THE BROWSER GATEWAY, billet-gateway, STARTED FOR REAL (ADR-057): it needs nothing of GitHub's
-# and contacts nothing at its start, so its own command runs under its own
-# sandbox, and each refusal its unit makes is proved by its effect, read from
-# outside: what its namespace holds, and what a process in its cgroup may dial.
-# Then each refusal's directive is removed from the shipped unit in turn, and the
-# gate must refuse the unit for that directive's reason, so no check here holds
-# by accident.
+# THE BROWSER GATEWAY, billet-gateway, STARTED FOR REAL (ADR-057): it needs nothing of
+# GitHub's and contacts nothing at its start, so its own command runs under its own
+# sandbox, and each refusal its unit makes is proved by its effect, read from outside:
+# what its namespace holds, and what a process in its cgroup may dial. Then each
+# refusal's directive is removed from the shipped unit in turn, and the gate must refuse
+# the unit for that directive's reason, so no check here holds by accident.
 gateway_address=$(hostname -I | tr ' ' '\n' | grep -v -e '^127\.' -e ':' -e '^$' | head -n 1)
 if [ -z "${gateway_address}" ]; then
     fail "the container has no address of its own for the gateway to listen on"
@@ -547,4 +546,24 @@ fi
 echo "ok   an upgrade restarts a running billet-gateway (${before} -> ${after}) and starts a stopped one never"
 gateway_stop
 
-echo "unit sandboxes: every strict unit started under its own sandbox and reached what its command needs, billet-gateway ran under its own, and #169, #175 and #176 are refused"
+# THE PACKAGE'S REMOVAL STOPS AND DISABLES A RUNNING, ENABLED GATEWAY, last of
+# all, once nothing of the node's is left to drain; this is the run's last act,
+# since the package is gone after it.
+if ! systemctl enable --now billet-gateway.socket billet-gateway.service >/dev/null 2>&1; then
+    fail "billet-gateway could not be enabled before the removal"
+fi
+if ! timeout -k 10 300 dpkg -r billet >/tmp/remove.log 2>&1; then
+    tail -20 /tmp/remove.log >&2
+    fail "the package could not be removed with billet-gateway running"
+fi
+for unit in billet-gateway.service billet-gateway.socket; do
+    if systemctl is-active --quiet "${unit}"; then
+        fail "the package's removal left ${unit} active"
+    fi
+    if [ -e "/etc/systemd/system/sockets.target.wants/${unit}" ] || [ -e "/etc/systemd/system/multi-user.target.wants/${unit}" ]; then
+        fail "the package's removal left ${unit} enabled"
+    fi
+done
+echo "ok   the package's removal stops and disables a running, enabled billet-gateway"
+
+echo "unit sandboxes: every strict unit started under its own sandbox and reached what its command needs, billet-gateway ran under its own and goes with the package, and #169, #175 and #176 are refused"
