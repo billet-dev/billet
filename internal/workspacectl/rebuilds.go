@@ -54,6 +54,10 @@ type Rebuilds struct {
 	// with it (#519), and its staleness is not what the last answer said.
 	polled       map[int64]time.Time
 	comparedWith map[int64]string
+	// cleanAt is, for each repository, the head each of its goldens was last compared with and
+	// owed nothing at, by the golden's id, in this process (#519): a pass passes a size clean at
+	// the head over for the next, so a size that owes nothing never holds another back.
+	cleanAt map[int64]map[string]string
 	// waitUntil is when a repository's owed rebuild is asked again, in this process, after
 	// GitHub could not tell or no room was found: an ask costs GitHub's reads, so one that
 	// waits waits a poll, never every tick.
@@ -96,6 +100,7 @@ func NewRebuilds(a *alloc.Allocator, cfg *config.WorkspacesConfig, access Rebuil
 
 	r := &Rebuilds{alloc: a, cfg: cfg, access: access, log: log, now: time.Now, every: rebuildTick,
 		polled: map[int64]time.Time{}, comparedWith: map[int64]string{}, waitUntil: map[int64]time.Time{},
+		cleanAt: map[int64]map[string]string{},
 		capSaid: map[int64]time.Time{}, requestWaits: map[string]time.Time{},
 		unrestorableWaits: map[string]time.Time{}}
 	for _, opt := range opts {
@@ -137,7 +142,10 @@ type watched struct {
 	// starting is every golden of the repository a create could start from (#519), one a size,
 	// which a rebuild of a size its declaration dropped takes its new size's image and network from.
 	starting []workspace.Golden
-	rebuild  goldenspec.Rebuild
+	// own is every published golden of the repository, by which a size rebuilt as another finds
+	// that size's newest, a size its declaration dropped and took back among them.
+	own     *ownGoldens
+	rebuild goldenspec.Rebuild
 	// optedIn says the newest golden's declaration said rebuild; one that did not is still
 	// watched for the declaration itself, which may opt in.
 	optedIn bool
@@ -233,7 +241,7 @@ func (r *Rebuilds) watched(ctx context.Context) (map[int64][]watched, error) {
 				continue
 			}
 
-			w := watched{newest: g, starting: starting, rebuild: goldenspec.Rebuild{WhenChanged: []string{}}}
+			w := watched{newest: g, starting: starting, own: own, rebuild: goldenspec.Rebuild{WhenChanged: []string{}}}
 
 			if g.Rebuild != "" {
 				rebuild, err := goldenspec.DecodeRebuild([]byte(g.Rebuild))
@@ -254,9 +262,10 @@ func (r *Rebuilds) watched(ctx context.Context) (map[int64][]watched, error) {
 
 // choose is the one of a repository's watched goldens a pass works on (#519): the one its owed
 // rebuild was owed against while it is one of them, so an owed rebuild is asked as it was owed; else
-// the one published longest ago not built at the head last read, so a size already at the head
+// the one published longest ago neither built at the head last read nor compared with it and owing
+// nothing (clean, by golden id), so a size already at the head, or one the head does not touch,
 // never holds the others back; else the one published longest ago, whose cadence comes first.
-func choose(candidates []watched, row workspace.GoldenRebuild) watched {
+func choose(candidates []watched, row workspace.GoldenRebuild, clean map[string]string) watched {
 	if row.QueuedCommit != "" {
 		for i := range candidates {
 			if candidates[i].newest.ID == row.QueuedAgainst {
@@ -266,23 +275,13 @@ func choose(candidates []watched, row workspace.GoldenRebuild) watched {
 	}
 
 	for i := range candidates {
-		if candidates[i].newest.ApplicationCommit != row.Head {
+		g := &candidates[i].newest
+		if g.ApplicationCommit != row.Head && (row.Head == "" || clean[g.ID] != row.Head) {
 			return candidates[i]
 		}
 	}
 
 	return candidates[0]
-}
-
-// ofShape is the golden of goldens of vcpu and memory, nil for none.
-func ofShape(goldens []workspace.Golden, vcpu int, memory config.ByteSize) *workspace.Golden {
-	for i := range goldens {
-		if goldens[i].VCPU == vcpu && goldens[i].Memory == memory {
-			return &goldens[i]
-		}
-	}
-
-	return nil
 }
 
 // rebuildOfShape is the build of builds of vcpu and memory, or the first where none is.
@@ -332,7 +331,7 @@ func (r *Rebuilds) repository(ctx context.Context, settings config.GoldenSetting
 		return err
 	}
 
-	w := choose(candidates, row)
+	w := choose(candidates, row, r.cleanAt[id])
 
 	// WHILE ONE BUILDS NOTHING IS DECIDED: its golden, once published, is the newest a later
 	// change is compared with, so a change it already holds is never owed again.
@@ -400,6 +399,8 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 	}
 
 	if changes.NotModified {
+		r.markClean(g, row.Head)
+
 		if row.PollDetail != "" {
 			return r.alloc.RecordGoldenPoll(ctx, g.RepositoryID, g.Scope, row.Head, row.HeadETag, "")
 		}
@@ -407,7 +408,12 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 		return nil
 	}
 
-	if reason, stale := staleBy(w, changes); stale {
+	reason, stale := staleBy(w, changes)
+	if !stale {
+		r.markClean(g, changes.Head)
+	}
+
+	if stale {
 		queued, err := r.alloc.QueueGoldenRebuild(ctx, g.RepositoryID, g.Scope, changes.Head, reason, g.ID)
 		if err != nil {
 			return err
@@ -429,6 +435,19 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 	r.comparedWith[g.RepositoryID] = g.ID
 
 	return nil
+}
+
+// markClean records that g was compared with head and owed nothing.
+func (r *Rebuilds) markClean(g workspace.Golden, head string) {
+	if head == "" {
+		return
+	}
+
+	if r.cleanAt[g.RepositoryID] == nil {
+		r.cleanAt[g.RepositoryID] = map[string]string{}
+	}
+
+	r.cleanAt[g.RepositoryID][g.ID] = head
 }
 
 // staleBy says whether changes make w's newest golden stale, and why: a head that moved past
@@ -581,11 +600,16 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 	// A SIZE DROPPED IS REBUILT AS ANOTHER WITH THAT SIZE'S OWN IMAGE AND NETWORK where it has a
 	// golden, admitted again with them, so an operator's network for the dropped size never reaches it.
 	if err == nil && (admitted.VCPU != g.VCPU || admitted.Memory != g.Memory) {
-		if t := ofShape(w.starting, admitted.VCPU, admitted.Memory); t != nil {
+		t, terr := w.own.NewestOfShape(admitted.VCPU, admitted.Memory)
+		if terr != nil {
+			return terr
+		}
+
+		if t != nil {
 			again := req
 			again.Image, again.VCPU, again.Memory = t.Image, t.VCPU, t.Memory
 
-			if again.Network, err = operatorsNetwork(*t); err != nil {
+			if again.Network, err = namedNetwork(t); err != nil {
 				return r.refuse(ctx, w, row, fmt.Sprintf("golden %s's recorded network does not read: %v", t.ID,
 					err))
 			}

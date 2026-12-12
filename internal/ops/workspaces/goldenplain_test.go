@@ -46,6 +46,7 @@ func TestABuildsShapeIsTheFlagsGiven(t *testing.T) {
 		"a zero --vcpu":       {[]string{"--vcpu", "0", "--memory", "4GiB"}, "each more than zero"},
 		"--size with a shape": {[]string{"--size", "small", "--vcpu", "2", "--memory", "4GiB"}, "not with --vcpu"},
 		"--size with --plain": {[]string{"--size", "small", "--plain"}, "not with --base, --browser or --plain"},
+		"an empty --size":     {[]string{"--size="}, "an empty one names none"},
 	} {
 		var out bytes.Buffer
 

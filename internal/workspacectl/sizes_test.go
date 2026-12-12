@@ -175,7 +175,7 @@ func TestAWorkspacesShapeIsKeptWhereSizesAreDeclared(t *testing.T) {
 
 	var plain ownGoldens
 	for _, g := range []*workspace.Golden{legacy,
-		sizedGolden(t, "bigger", 8, 16*config.GiB, "2026-12-03T00:00:00Z", nil)} {
+		sizedGolden(t, "bigger", 4, 8*config.GiB, "2026-12-03T00:00:00Z", nil)} {
 		if err := plain.offer(g); err != nil {
 			t.Fatal(err)
 		}
@@ -199,14 +199,22 @@ func TestAPassWorksOnTheSizeThatNeedsIt(t *testing.T) {
 	}
 	candidates := []watched{at("a", "head"), at("b", "old"), at("c", "old")}
 
-	if got := choose(candidates, workspace.GoldenRebuild{Head: "head"}); got.newest.ID != "b" {
+	if got := choose(candidates, workspace.GoldenRebuild{Head: "head"}, nil); got.newest.ID != "b" {
 		t.Errorf("the stalest at the head is passed over: %s; want b", got.newest.ID)
 	}
+	if got := choose(candidates, workspace.GoldenRebuild{Head: "head"},
+		map[string]string{"b": "head"}); got.newest.ID != "c" {
+		t.Errorf("one compared clean at the head is passed over: %s; want c", got.newest.ID)
+	}
+	if got := choose(candidates, workspace.GoldenRebuild{Head: "head"},
+		map[string]string{"b": "older"}); got.newest.ID != "b" {
+		t.Errorf("one compared clean at an older head: %s; want b, compared again", got.newest.ID)
+	}
 	if got := choose(candidates, workspace.GoldenRebuild{Head: "head", QueuedCommit: "head",
-		QueuedAgainst: "c"}); got.newest.ID != "c" {
+		QueuedAgainst: "c"}, nil); got.newest.ID != "c" {
 		t.Errorf("an owed rebuild: %s; want c, the one it was owed against", got.newest.ID)
 	}
-	if got := choose(candidates[:1], workspace.GoldenRebuild{Head: "head"}); got.newest.ID != "a" {
+	if got := choose(candidates[:1], workspace.GoldenRebuild{Head: "head"}, nil); got.newest.ID != "a" {
 		t.Errorf("all at the head: %s; want a, the stalest", got.newest.ID)
 	}
 }
@@ -329,5 +337,28 @@ func TestAnUnrestorableRebuildIsSupersededOnlyWithinItsSize(t *testing.T) {
 	if !supersededBy(&rebuild, []workspace.Golden{rebuild,
 		golden("small", 2, "2026-12-01T01:00:00Z", "2026-12-01T02:00:00Z")}) {
 		t.Error("its own size's later golden did not supersede the rebuild")
+	}
+}
+
+// WHETHER A REPOSITORY DECLARES SIZES IS ITS GOLDENS' WORD IN EVERY STORE (#519), which a recovery keeps a
+// golden built before sizes at its shape by.
+func TestARepositoryDeclaresSizesByItsGoldens(t *testing.T) {
+	t.Parallel()
+
+	h := newNetworkHarness(t, ceiling)
+	h.cfg.MaxVCPU, h.cfg.MaxMemory = 8, 16*config.GiB
+
+	if declared, err := h.req.declaresSizes(t.Context(), netRepository, netRepoID); err != nil || declared {
+		t.Fatalf("with no golden: %t, %v; want none declared", declared, err)
+	}
+
+	h.declares(appDeclaration + "sizes:\n  - {name: small, vcpu: 2, memory: 4GiB}\n")
+	h.publish(t, nil)
+
+	if declared, err := h.req.declaresSizes(t.Context(), netRepository, netRepoID); err != nil || !declared {
+		t.Errorf("with a golden that declares sizes: %t, %v; want declared", declared, err)
+	}
+	if declared, err := h.req.declaresSizes(t.Context(), netRepository, netRepoID+1); err != nil || declared {
+		t.Errorf("another repository by GitHub's id: %t, %v; want none declared", declared, err)
 	}
 }

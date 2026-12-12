@@ -1,8 +1,10 @@
 package workspacectl
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -36,3 +38,32 @@ func (o *ownGoldens) starting() ([]workspace.Golden, error) {
 
 // lineageOf is the size the next golden of a workspace from g is chosen within.
 func lineageOf(g workspace.Golden) sizeWant { return alloc.LineageOf(g) }
+
+// errShapeKept is a workspace's kept shape that only a base golden of another shape could have
+// answered (#519).
+var errShapeKept = errors.New("workspacectl: no golden of the workspace's size, and the base golden is another")
+
+// declaresSizes says whether repository, by GitHub's id, declares sizes now, as its goldens in every
+// store say.
+func (c *Requests) declaresSizes(ctx context.Context, repository string, repositoryID int64) (bool, error) {
+	published, err := c.alloc.PublishedGoldens(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	var own ownGoldens
+
+	for i := range published {
+		g := &published[i]
+		if g.Kind == workspace.GoldenRepository && g.RepositoryID == repositoryID &&
+			strings.EqualFold(g.Scope, repository) {
+			if err := own.offer(g); err != nil {
+				return false, err
+			}
+		}
+	}
+
+	sizes, err := own.Declared()
+
+	return len(sizes) > 0, err
+}

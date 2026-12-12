@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -176,15 +177,17 @@ func (a *Allocator) requestGoldenBuilds(ctx context.Context, reqs []GoldenBuildR
 		}
 
 		// A TRANSACTION RUN AGAIN starts its lists again.
-		goldens, computes = goldens[:0], computes[:0]
+		goldens, computes = make([]workspace.Golden, len(prepared)), make([]workspace.Compute, len(prepared))
 
-		for i := range prepared {
+		// THE LARGEST PLACED FIRST (#519), so a smaller size never takes the one host a larger one
+		// fits on while another would hold it; answered in the order they were asked.
+		for _, i := range largestFirst(prepared) {
 			g, c, err := a.placeGoldenBuildTx(ctx, tx, &prepared[i])
 			if err != nil {
 				return err
 			}
 
-			goldens, computes = append(goldens, g), append(computes, c)
+			goldens[i], computes[i] = g, c
 		}
 
 		if within == nil {
@@ -198,6 +201,26 @@ func (a *Allocator) requestGoldenBuilds(ctx context.Context, reqs []GoldenBuildR
 	}
 
 	return goldens, computes, nil
+}
+
+// largestFirst is the indices of prepared, the most vCPU first, then the most memory, two the same
+// in the order asked.
+func largestFirst(prepared []preparedBuild) []int {
+	order := make([]int, len(prepared))
+	for i := range order {
+		order[i] = i
+	}
+
+	slices.SortStableFunc(order, func(x, y int) int {
+		px, py := &prepared[x].req, &prepared[y].req
+		if c := cmp.Compare(py.VCPU, px.VCPU); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(py.Memory, px.Memory)
+	})
+
+	return order
 }
 
 // preparedBuild is a golden build held to every rule a transaction need not read: its request, with

@@ -84,6 +84,12 @@ func (o *RepositoryGoldens) NameOf(g workspace.Golden) (string, error) {
 	return z.Name, nil
 }
 
+// NewestOfShape is the newest of the repository's goldens of vcpu and memory, whatever its declaration
+// says now, nil for none.
+func (o *RepositoryGoldens) NewestOfShape(vcpu int, memory config.ByteSize) (*workspace.Golden, error) {
+	return o.newestOfShape(vcpu, memory)
+}
+
 // newestOfShape is the newest of the goldens of vcpu and memory, nil for none.
 func (o *RepositoryGoldens) newestOfShape(vcpu int, memory config.ByteSize) (*workspace.Golden, error) {
 	var n newestGolden

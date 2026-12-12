@@ -1214,9 +1214,9 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 	case want.Kept && base.golden != nil && (base.golden.VCPU != want.VCPU || base.golden.Memory != want.Memory):
 		// A SHAPE KEPT IS NEVER CHANGED BY THE BASE (#519): a workspace of a size its repository
 		// declared is recovered at that size or not at all.
-		return workspace.Golden{}, fmt.Errorf("%w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
+		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
 			"is published here, and the base golden is %d vCPU and %s", alloc.ErrWorkspaceRefused, ErrNoGolden,
-			repository, want.VCPU, want.Memory, base.golden.VCPU, base.golden.Memory)
+			errShapeKept, repository, want.VCPU, want.Memory, base.golden.VCPU, base.golden.Memory)
 	case base.golden != nil:
 		return *base.golden, nil
 	case c.cfg.BaseImage == "":

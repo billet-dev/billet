@@ -587,13 +587,17 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 	// A SHAPE IS NAMED WHOLE OR NOT AT ALL, BY THE FLAGS GIVEN, never by their values: neither builds
 	// every size the declaration declares (#519), and --size names one of them, while a shape given is
 	// held to being one, so --vcpu 0 is refused rather than read as no shape.
-	var vcpuGiven, memoryGiven bool
+	var vcpuGiven, memoryGiven, sizeGiven bool
 	fs.Visit(func(f *flag.Flag) {
 		vcpuGiven = vcpuGiven || f.Name == "vcpu"
 		memoryGiven = memoryGiven || f.Name == "memory"
+		sizeGiven = sizeGiven || f.Name == "size"
 	})
 
 	switch {
+	case sizeGiven && *sizeName == "":
+		return errors.New("--size names a size the repository's .billet/golden.yaml declares; an empty one names " +
+			"none, and leaving it out builds every size")
 	case vcpuGiven != memoryGiven:
 		return errors.New("--vcpu and --memory name a golden's shape together; name both, or neither to build the " +
 			"sizes the repository's .billet/golden.yaml declares")

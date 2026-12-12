@@ -64,7 +64,9 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		c.noteRecoveryDiscarded(ws)
 	}
 
-	// OF THE WORKSPACE'S OWN SIZE where its golden had one (#519): a recovery never changes its shape.
+	// OF THE WORKSPACE'S OWN SIZE where its golden recorded sizes, or its repository declares sizes now
+	// in any store (#519), the declaration being the repository's and not a store's: a recovery never
+	// changes its shape.
 	want := sizeWant{}
 	if from, ferr := c.alloc.Golden(ctx, ws.GoldenID); ferr == nil && from.Kind == workspace.GoldenRepository {
 		want = lineageOf(from)
@@ -72,7 +74,22 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		return ferr
 	}
 
+	if want.VCPU > 0 && !want.Kept {
+		declared, err := c.declaresSizes(ctx, ws.Repository, ws.RepositoryID)
+		if err != nil {
+			return err
+		}
+
+		want.Kept = declared
+	}
+
 	golden, err := c.newestGoldenIn(ctx, ws.Repository, ws.RepositoryID, store, want)
+	if errors.Is(err, errShapeKept) {
+		return c.refuseRecovery(ctx, ws, fmt.Sprintf("no golden of %s of its size (%d vCPU and %s) is published in "+
+			"the store its checkout is in (%s), and a base golden there is another size; build the size there, then "+
+			"recover it again", ws.Repository, want.VCPU, want.Memory, store))
+	}
+
 	if errors.Is(err, ErrNoGolden) {
 		return c.refuseRecovery(ctx, ws, "no golden of "+ws.Repository+", nor a base golden, is published in the store "+
 			"its checkout is in ("+store+"); build one, then recover it again")

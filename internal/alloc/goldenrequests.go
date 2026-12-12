@@ -305,6 +305,10 @@ func (a *Allocator) ApproveGoldenRequest(ctx context.Context, id string, req Gol
 func (a *Allocator) ApproveGoldenRequestSizes(ctx context.Context, id string, reqs []GoldenBuildRequest,
 	by string,
 ) ([]workspace.Golden, error) {
+	if len(reqs) == 0 {
+		return nil, fmt.Errorf("%w: an approval builds at least one golden", ErrWorkspaceRefused)
+	}
+
 	for i := range reqs {
 		if reqs[i].Kind != workspace.GoldenRepository || reqs[i].RepositoryID <= 0 || by == "" ||
 			reqs[i].RepositoryID != reqs[0].RepositoryID {

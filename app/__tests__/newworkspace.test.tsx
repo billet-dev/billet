@@ -132,6 +132,33 @@ describe("a new workspace", () => {
     expect(hostsFor).toHaveBeenLastCalledWith("acme/web", "", "large", false);
   });
 
+  it("asks the size a create would take again once a size is refused", async () => {
+    const hostsFor = jest.fn(async (_r: string, _g: string, size: string): Promise<HostChoices> => {
+      if (size === "large") {
+        throw new Refusal(409, "conflict", "no published golden of this repository is one a create could start from");
+      }
+
+      return {
+        hosts: [{ name: "small-01", state: "room" }],
+        size: "small",
+        sizes: [
+          { name: "small", vcpu: 2, memory_bytes: 4 * 1024 ** 3 },
+          { name: "large", vcpu: 8, memory_bytes: 16 * 1024 ** 3 },
+        ],
+      };
+    });
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={hostsFor} />);
+
+    await typeIn();
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "large" }));
+    await screen.findByText("no published golden of this repository is one a create could start from");
+
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts again" }));
+    expect(hostsFor).toHaveBeenLastCalledWith("acme/web", "", "", false);
+    await screen.findByRole("button", { name: "small-01" });
+  });
+
   it("asks no size beside a golden named, and offers none", async () => {
     const hostsFor = jest.fn(
       async (): Promise<HostChoices> => ({

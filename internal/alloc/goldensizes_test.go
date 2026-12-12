@@ -2,6 +2,7 @@ package alloc
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -161,7 +162,8 @@ func TestTheHostChoicesAreJudgedForTheSizeAskedFor(t *testing.T) {
 	// A NAME THAT HAS HELD TWO REPOSITORIES answers one's sizes, never the two mixed: the one whose
 	// golden was published last.
 	other, _, err := a.RequestGoldenBuild(ctx, func() GoldenBuildRequest {
-		raw, err := goldenspec.Sizes{{Name: "solo", VCPU: 2, Memory: 4 * config.GiB}}.Encode()
+		raw, err := goldenspec.Sizes{{Name: "solo", VCPU: 2, Memory: 4 * config.GiB},
+			{Name: "medium", VCPU: 4, Memory: 8 * config.GiB}}.Encode()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +179,8 @@ func TestTheHostChoicesAreJudgedForTheSizeAskedFor(t *testing.T) {
 
 	if set, err = a.HostChoices(ctx, ChoiceRequest{Repository: rebuildScope}); err != nil || set.Size != "solo" ||
 		len(set.Sizes) != 1 || set.Sizes[0].Name != "solo" {
-		t.Errorf("a name held by two repositories: %+v, %v; want the later one's sizes alone", set, err)
+		t.Errorf("a name held by two repositories: %+v, %v; want the later one's sizes alone, never medium, "+
+			"which only the other has a golden of", set, err)
 	}
 
 	for name, req := range map[string]ChoiceRequest{
@@ -247,5 +250,20 @@ func TestARepositorysSizesAreRecordedTogetherOrNotAtAll(t *testing.T) {
 	}
 	if got, err := a.GoldenRequest(ctx, r.ID); err != nil || got.GoldenID != built[0].ID {
 		t.Errorf("the request is answered by %+v, %v; want %s", got, err, built[0].ID)
+	}
+}
+
+// A BATCH IS PLACED LARGEST FIRST (#519), the most vCPU, then the most memory, two the same in the order asked.
+func TestABatchIsPlacedLargestFirst(t *testing.T) {
+	t.Parallel()
+
+	of := func(vcpu int, memory config.ByteSize) preparedBuild {
+		return preparedBuild{req: GoldenBuildRequest{VCPU: vcpu, Memory: memory}}
+	}
+
+	got := largestFirst([]preparedBuild{of(2, 4*config.GiB), of(8, 16*config.GiB), of(2, 8*config.GiB),
+		of(2, 4*config.GiB)})
+	if want := []int{1, 2, 0, 3}; !slices.Equal(got, want) {
+		t.Errorf("placed in the order %v; want %v", got, want)
 	}
 }

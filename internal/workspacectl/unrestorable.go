@@ -360,14 +360,14 @@ func stillBuilding(g *workspace.Golden) bool {
 	return g.State == workspace.GoldenBuilding || g.State == workspace.GoldenPublishing
 }
 
-// recentRebuildIn says whether a rebuild of a golden no host could restore was asked for g's scope
+// recentRebuildIn says whether a rebuild of a golden no host could restore was asked for g's lineage
 // within unrestorableEvery, whatever became of it, g itself among them: the bound read from the ledger,
-// so a restart keeps it, and held by scope, so a rebuild its hosts call another's too is never rebuilt
-// at once in turn. A rebuild's time that does not read is the ledger's fault, and holds the next.
+// so a restart keeps it, and held by lineage, so a rebuild its hosts call another's too is never rebuilt
+// at once in turn, and one size failing again and again never takes another size's turn (#519). A rebuild's time that does not read is the ledger's fault, and holds the next.
 func recentRebuildIn(g *workspace.Golden, all []workspace.Golden, now time.Time) bool {
 	for i := range all {
 		a := &all[i]
-		if _, ok := workspace.UnrestorableRebuildOf(a.RequestedBy); !ok || !sameScope(a, g) {
+		if _, ok := workspace.UnrestorableRebuildOf(a.RequestedBy); !ok || !sameLineage(a, g) {
 			continue
 		}
 

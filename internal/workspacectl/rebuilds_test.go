@@ -34,7 +34,10 @@ type changesAccess struct {
 
 	mu      sync.Mutex
 	changes github.HeadChanges
-	err     error
+	// byBase, when it names the commit compared from, is the files changed since that commit in
+	// place of changes' own: two sizes built at two commits see two lists.
+	byBase map[string][]string
+	err    error
 	// asked is every read of what changed, as base and tag.
 	asked [][2]string
 }
@@ -63,6 +66,10 @@ func (a *changesAccess) ChangesSince(_ context.Context, repository string, id in
 
 	out.RepositoryID, out.Repository, out.ETag = netRepoID, netRepository, `"`+out.Head+`"`
 	out.Compared = base != out.Head
+
+	if files, ok := a.byBase[base]; ok {
+		out.Files = files
+	}
 
 	return out, nil
 }
@@ -459,6 +466,58 @@ func TestAPlainSizeHoldsNoOtherBack(t *testing.T) {
 	row := h.row(t)
 	if row.BuildingGolden == "" || row.Replaces != large.ID {
 		t.Fatalf("after a change, the row is %+v; want the large size rebuilt, replacing %s", row, large.ID)
+	}
+}
+
+// A SIZE THE HEAD OWES NOTHING HOLDS NO OTHER SIZE BACK (#519): compared clean at a head, it is passed
+// over for the next size, whose own comparison owes the rebuild.
+func TestASizeComparedCleanIsPassedOver(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.cfg.MaxVCPU, h.cfg.MaxMemory = 8, 16*config.GiB
+
+	const newer = "4444444444444444444444444444444444444444"
+	sized := optedIn + "sizes:\n  - {name: small, vcpu: 2, memory: 4GiB}\n  - {name: large, vcpu: 4, memory: 8GiB}\n"
+
+	// SMALL, PUBLISHED FIRST, AT A COMMIT THAT HOLDS THE LOCKFILE'S CHANGE; LARGE LATER, AT ONE THAT DOES NOT.
+	for _, build := range []struct {
+		commit string
+		vcpu   int
+		memory config.ByteSize
+	}{{newer, 2, 4 * config.GiB}, {appCommit, 4, 8 * config.GiB}} {
+		h.advance(time.Minute)
+		h.declaresAt(sized, build.commit)
+
+		g, err := h.req.BuildGolden(ctx, alloc.GoldenBuildRequest{Scope: netRepository, Image: h.image,
+			VCPU: build.vcpu, Memory: build.memory, RequestedBy: "test"}, DeclarationRead{})
+		if err != nil {
+			t.Fatalf("BuildGolden of %d vCPU: %v", build.vcpu, err)
+		}
+
+		h.carried(t, g.ID, true)
+	}
+
+	h.advance(time.Minute)
+	h.declaresAt(sized, rebuildHead)
+	h.changes.answers(rebuildHead, false)
+	h.changes.mu.Lock()
+	h.changes.byBase = map[string][]string{newer: {"README.md"}, appCommit: {"README.md", "package-lock.json"}}
+	h.changes.mu.Unlock()
+
+	h.pass(t)
+	if row := h.row(t); row.BuildingGolden != "" || row.QueuedCommit != "" {
+		t.Fatalf("after the small size's comparison, the row is %+v; want nothing owed", row)
+	}
+
+	h.advance(10 * time.Minute)
+	h.pass(t)
+
+	row := h.row(t)
+	g, err := h.a.Golden(ctx, row.BuildingGolden)
+	if err != nil || g.VCPU != 4 {
+		t.Fatalf("after the large size's comparison, the row is %+v (%v); want the large size rebuilt", row, err)
 	}
 }
 
