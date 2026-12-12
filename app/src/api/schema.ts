@@ -1757,7 +1757,7 @@ export interface components {
             /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC. */
             window: string;
         };
-        /** @description RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest start of its jobs, empty while none started; RunMillis is from that to the latest of its results reaching billet, null while any of its jobs has no start or no result, so an attempt still running is never given a length. */
+        /** @description RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest start of its jobs, empty while none started; RunMillis is from that to the latest of its results reaching billet, null while any of its jobs has no run by the list's rule (a start and a result, in order) or the run is partial, so an attempt still running, or one some of whose jobs are not shown, is never given a length. */
         "api.RunAttempt": {
             /** Format: int64 */
             attempt: number;
@@ -1765,10 +1765,10 @@ export interface components {
             run_ms: number | null;
             started_at: string;
         };
-        /** @description RunJobs is one of GitHub's workflow runs as the caller may see it (#519): its jobs, attempt by attempt, each as the list shows a job. */
+        /** @description RunJobs is one of GitHub's workflow runs as the caller may see it (#519): the jobs that started in it, attempt by attempt, each as the list shows a job. */
         "api.RunJobs": {
             attempts: components["schemas"]["api.RunAttempt"][] | null;
-            /** @description Partial says the run held more jobs than one read answers, so its newest are left out of every attempt. */
+            /** @description Partial says the caller may see more of the run's jobs than one answer holds, or a read could not tell, so its newest are left out, every count is at least what it says, and no attempt is given a length. */
             partial: boolean;
             repository: string;
             /** Format: int64 */
@@ -2394,6 +2394,10 @@ export interface components {
             conversation_resumed: boolean;
             created_at: string;
             destroyed_at: string;
+            /** @description EgressClosed is that its node closed it because it cannot serve its network rules (#1484), in words: it reaches nothing until its node can serve them again, and is not ended for it. Empty unless it is running on the VMM its node said so of. */
+            egress_closed?: string;
+            /** @description EgressClosedSince is when its node first said so of that VMM. */
+            egress_closed_since?: string;
             forked_from: string;
             /** @description Golden is the golden snapshot it was restored from. */
             golden: string;
@@ -4993,6 +4997,10 @@ export interface operations {
                 workflow?: string;
                 /** @description only this tier */
                 tier?: string;
+                /** @description only jobs in this state: waiting, running, finished or ended */
+                state?: string;
+                /** @description only finished jobs with this result from GitHub, such as succeeded, failed or cancelled; lowercase letters and underscores, at most 32 */
+                result?: string;
                 /** @description only jobs billet was assigned at or after this time; default seven days before until */
                 since?: string;
                 /** @description only jobs billet was assigned before this time; default now */
@@ -5129,7 +5137,7 @@ export interface operations {
     getJobCounts: {
         parameters: {
             query?: {
-                /** @description the jobs assigned in the last 24h, 7d or 30d; default 7d */
+                /** @description the jobs assigned in the last 1h, 6h, 24h, 7d or 30d; default 7d */
                 window?: string;
                 /** @description only this repository, owner/name, compared without case */
                 repository?: string;

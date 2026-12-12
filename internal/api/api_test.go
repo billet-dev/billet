@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -621,6 +622,10 @@ func TestAListNarrowsToWhatWasAskedFor(t *testing.T) {
 	r2.WorkflowRef = "acme/api/.github/workflows/ci.yml@refs/heads/feature"
 	r4.WorkflowRef = "acme/api/.github/workflows/ci.yml@refs/heads/main@extra"
 	r3.Tier = "large"
+	// R1 SUCCEEDED, R2 FAILED, R3 RUNS, and R4 WAITS.
+	r1.Result, r1.StartedAt = "succeeded", r1.QueuedAt
+	r2.Result, r2.StartedAt = "failed", r2.QueuedAt
+	r3.StartedAt = r3.QueuedAt
 	a := newAPI(t, &fakeJobs{rows: []alloc.JobSummary{r1, r2, r3, r4}})
 	g := grantFor(t, "acme/api", "acme/web")
 
@@ -634,6 +639,13 @@ func TestAListNarrowsToWhatWasAskedFor(t *testing.T) {
 		"since=" + now.Add(-150*time.Second).Format(time.RFC3339):                {1, 2},
 		"until=" + now.Add(-150*time.Second).Format(time.RFC3339):                {3, 4},
 		"repository=acme/api&workflow=acme/api/.github/workflows/ci.yml&limit=1": {1},
+		"state=finished":                  {1, 2},
+		"state=running":                   {3},
+		"state=waiting":                   {4},
+		"state=ended":                     nil,
+		"result=failed":                   {2},
+		"state=finished&result=succeeded": {1},
+		"result=cancelled":                nil,
 	} {
 		code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+query)
 		got, _ := leasesOf(t, body)
@@ -699,6 +711,52 @@ func TestAListPagesAndBoundsItsScan(t *testing.T) {
 	}
 }
 
+// A CURSOR IS ITS FILTERS' (#519): carried to other narrowing or another window it
+// would skip what they match above it, so it is refused; a page of another size takes it.
+func TestACursorIsItsFilters(t *testing.T) {
+	t.Parallel()
+
+	r1, r2, r3 := row(1, "acme/api", 1), row(2, "acme/api", 2), row(3, "acme/api", 3)
+	r1.Result, r1.StartedAt = "failed", r1.QueuedAt
+	r3.Result, r3.StartedAt = "failed", r3.QueuedAt
+	a := newAPI(t, &fakeJobs{rows: []alloc.JobSummary{r1, r2, r3}})
+	g := grantFor(t, "acme/api")
+	window := "&since=" + now.Add(-time.Hour).Format(time.RFC3339) + "&until=" + now.Format(time.RFC3339)
+
+	_, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?result=failed&limit=1"+window)
+	_, next := leasesOf(t, body)
+	if next == "" {
+		t.Fatal("no cursor")
+	}
+	// ONE FIELD CHANGED A CASE, so each part of the binding is held on its own.
+	since, until := "&since="+now.Add(-time.Hour).Format(time.RFC3339), "&until="+now.Format(time.RFC3339)
+	for _, query := range []string{
+		"result=failed&state=finished&limit=1" + window,
+		"result=succeeded&limit=1" + window,
+		"result=failed&tier=large&limit=1" + window,
+		"result=failed&repository=acme/api&limit=1" + window,
+		"result=failed&limit=1&since=" + now.Add(-2*time.Hour).Format(time.RFC3339) + until,
+		"result=failed&limit=1" + since + "&until=" + now.Add(time.Minute).Format(time.RFC3339),
+		"result=failed&limit=1" + since,
+		"limit=1" + window,
+	} {
+		if code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+query+"&cursor="+next); code != http.StatusBadRequest {
+			t.Errorf("%s: a cursor carried to other filters answered %d %s; want it refused", query, code, body)
+		}
+	}
+	// THE SAME NARROWING SPELLED ANOTHER WAY keeps it: an instant with its fraction, in another zone.
+	same := "result=failed&limit=1&since=" + now.Add(-time.Hour).Format("2006-01-02T15:04:05.000Z07:00") +
+		"&until=" + url.QueryEscape(now.In(time.FixedZone("x", 3600)).Format(time.RFC3339))
+	if code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+same+"&cursor="+next); code != http.StatusOK {
+		t.Errorf("the same window spelled another way refused its cursor: %d %s", code, body)
+	}
+	code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?result=failed&limit=5"+window+"&cursor="+next)
+	got, _ := leasesOf(t, body)
+	if code != http.StatusOK || !slices.Equal(got, []string{lease(3)}) {
+		t.Errorf("the cursor with its own filters and another page size: %d %v; want the next failed job", code, got)
+	}
+}
+
 // A CURSOR ANOTHER PROCESS HANDED OUT, OR ONE TAMPERED WITH, IS REFUSED, and the
 // list begins again.
 func TestACursorFromElsewhereIsRefused(t *testing.T) {
@@ -753,6 +811,8 @@ func TestAListRefusesWhatItDoesNotUnderstand(t *testing.T) {
 		"limit=0", "limit=201", "limit=x", "since=yesterday",
 		"since=" + now.Format(time.RFC3339) + "&until=" + now.Add(-time.Hour).Format(time.RFC3339),
 		"cursor=!!", "cursor=e30", "tier=a&tier=b", "page=2", "%3Cscript%3E=1",
+		"state=done", "state=", "result=Failed", "result=", "result=" + strings.Repeat("a", 33), "state=running&result=failed",
+		"state=finished&result=%ZZ", "repository=acme%2Fapi&tier=%",
 	} {
 		code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?"+query)
 		if code != http.StatusBadRequest || codeOf(t, body) != api.CodeBadRequest || strings.Contains(string(body), "<script>") {
@@ -1040,5 +1100,23 @@ func TestAnAttemptsLengthNeedsEveryJobsOwnRun(t *testing.T) {
 	var got api.RunJobs
 	if err := json.Unmarshal(body, &got); err != nil || len(got.Attempts) != 1 || got.Attempts[0].RunMillis != nil {
 		t.Errorf("an attempt with a job whose result came before its start: %s; want no length", body)
+	}
+}
+
+// A REPOSITORY IS BOUND AS IT IS MATCHED: case folded as EqualFold folds it, so a cursor follows a
+// repository spelled in another case and no other.
+func TestACursorFollowsItsRepositoryInAnyCase(t *testing.T) {
+	t.Parallel()
+
+	rows := []alloc.JobSummary{row(1, "acme/api", 1), row(2, "acme/api", 2), row(3, "acme/api", 3)}
+	a := newAPI(t, &fakeJobs{rows: rows})
+	g := grantFor(t, "acme/api")
+	_, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?repository=acme/api&limit=1")
+	_, next := leasesOf(t, body)
+	if code, body := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?repository=ACME/Api&limit=1&cursor="+next); code != http.StatusOK {
+		t.Errorf("the repository in another case refused its cursor: %d %s", code, body)
+	}
+	if code, _ := get(t, a, g, "/api/v1/jobs", "/api/v1/jobs?repository=acme/apı&limit=1&cursor="+next); code != http.StatusBadRequest {
+		t.Errorf("a repository EqualFold does not match took the cursor: %d", code)
 	}
 }

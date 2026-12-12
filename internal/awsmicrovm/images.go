@@ -24,13 +24,35 @@ const (
 	ActionDeleteImage        = "lambda:DeleteMicrovmImage"
 	ActionListImages         = "lambda:ListMicrovmImages"
 	ActionGetImage           = "lambda:GetMicrovmImage"
+	// ActionTagImage is asked of a create that names tags, as its dependent action (AWS's
+	// Service Authorization Reference for Lambda, read 2026-12-12), never on its own.
+	ActionTagImage = "lambda:TagResource"
 )
 
-// ImageIAMActions is every image action the client calls.
+// ImageIAMActions is every image action a golden's build and its reclaim ask: never an
+// image's update or a version's delete, which the client offers and billet does not ask.
 func ImageIAMActions() []string {
-	return []string{ActionCreateImage, ActionUpdateImage, ActionGetImageVersion, ActionDeleteImageVersion,
-		ActionDeleteImage, ActionListImages, ActionGetImage}
+	return []string{ActionCreateImage, ActionTagImage, ActionGetImageVersion, ActionDeleteImage, ActionListImages,
+		ActionGetImage}
 }
+
+// ImageReadIAMActions are the image reads, which IAM authorizes on the image; ImageListIAMActions
+// the listing, on no resource; ImageCreateIAMActions the create, on no resource and under its
+// request's tags, with the tagging it asks; ImageDeleteIAMActions the delete, on the image under
+// its tags (AWS's Service Authorization Reference for Lambda, read 2026-12-12; not measured).
+func ImageReadIAMActions() []string { return []string{ActionGetImage, ActionGetImageVersion} }
+
+// ImageListIAMActions is the images' listing.
+func ImageListIAMActions() []string { return []string{ActionListImages} }
+
+// ImageCreateIAMActions is an image's create.
+func ImageCreateIAMActions() []string { return []string{ActionCreateImage} }
+
+// ImageTagIAMActions is the tagging an image's create asks.
+func ImageTagIAMActions() []string { return []string{ActionTagImage} }
+
+// ImageDeleteIAMActions is an image's delete.
+func ImageDeleteIAMActions() []string { return []string{ActionDeleteImage} }
 
 // ImageState is an image's state, as the service's model names it (GetMicrovmImage, read
 // 2026-12-12): its own, beside each version's.

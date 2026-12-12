@@ -316,6 +316,9 @@ type fakeStore struct {
 	cacheStoreErr  error
 	storeReporters []string
 	storeReports   []alloc.CacheStoreReport
+	// egressReports is each workspace egress report kept, under the node that said it (#1484).
+	egressReports []alloc.WorkspaceEgressReport
+	egressNodes   []string
 
 	bindErr       error
 	advanceErr    error
@@ -419,6 +422,16 @@ func (f *fakeStore) RecordCacheStoreState(_ context.Context, node, incarnation s
 	}
 	f.storeReports = append(f.storeReports, report)
 	f.storeReporters = append(f.storeReporters, node+"/"+incarnation)
+
+	return nil
+}
+
+func (f *fakeStore) RecordWorkspaceEgress(_ context.Context, node string, report alloc.WorkspaceEgressReport) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.egressReports = append(f.egressReports, report)
+	f.egressNodes = append(f.egressNodes, node)
 
 	return nil
 }

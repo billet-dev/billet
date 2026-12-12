@@ -458,6 +458,12 @@ type Inputs struct {
 	// sweep staged registrations under one path. A third principal again: it is
 	// what `billet server` runs as, never the node and never the build.
 	CodeBuildSweep *CodeBuildSweep
+	// LambdaMicroVM, when non-nil, adds a lambda-microvm node's statements (ADR-057). It
+	// launches nothing of EC2's, so it needs NoCompute.
+	LambdaMicroVM *LambdaMicroVM
+	// LambdaMicroVMBuildRole, when non-nil, adds the statement of the role Lambda builds a
+	// golden's image as: another principal, never the node.
+	LambdaMicroVMBuildRole *LambdaMicroVMBuildRole
 	// Backup, when non-nil, adds the archive-store statements the CONTROL PLANE
 	// needs. On the recommended AWS topology the root module passes fleet-ec2's
 	// instance profile to the co-located controller, so one role carries both;
@@ -712,6 +718,33 @@ func (in Inputs) Build() (Policy, error) {
 
 	if in.CodeBuildSweep != nil {
 		stmt, err := codeBuildSweepStatement(partition, in.Region, *in.CodeBuildSweep)
+		if err != nil {
+			return Policy{}, err
+		}
+
+		p.Statement = append(p.Statement, stmt)
+	}
+
+	if (in.LambdaMicroVM != nil || in.LambdaMicroVMBuildRole != nil) && !in.NoCompute {
+		return Policy{}, errors.New("awspolicy: a lambda-microvm grant launches nothing of EC2's, so it is NoCompute")
+	}
+
+	if in.LambdaMicroVM != nil && in.LambdaMicroVMBuildRole != nil {
+		return Policy{}, errors.New("awspolicy: a lambda-microvm node and its build role are two principals, " +
+			"never one policy")
+	}
+
+	if in.LambdaMicroVM != nil {
+		stmts, err := lambdaMicroVMStatements(partition, suffix, in.Region, in.Owner, *in.LambdaMicroVM)
+		if err != nil {
+			return Policy{}, err
+		}
+
+		p.Statement = append(p.Statement, stmts...)
+	}
+
+	if in.LambdaMicroVMBuildRole != nil {
+		stmt, err := lambdaMicroVMBuildRoleStatement(partition, in.Region, *in.LambdaMicroVMBuildRole)
 		if err != nil {
 			return Policy{}, err
 		}

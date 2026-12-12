@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -1319,7 +1320,8 @@ func ownArtifact(t *testing.T, br *buildRig) string {
 
 	sum := sha256.Sum256(artifact)
 
-	return "s3://artifacts/" + artifactPrefix + testBuilder + "/" + hex.EncodeToString(sum[:]) + ".zip"
+	return "s3://artifacts/" + artifactPrefix + "deployment-1/" + testBuilder + "/" + hex.EncodeToString(sum[:]) +
+		".zip"
 }
 
 // AN IMAGE OF THE NAME BUILT FROM ANOTHER ARTIFACT IS NEVER THIS BUILD'S, whatever its tag: one an
@@ -1327,9 +1329,19 @@ func ownArtifact(t *testing.T, br *buildRig) string {
 func TestAnImageOfTheNameBuiltFromAnotherArtifactIsNeverAdopted(t *testing.T) {
 	t.Parallel()
 
+	// THE SAME BYTES UNDER ANOTHER DEPLOYMENT'S KEY are another artifact too: the key compared is
+	// the whole one, its deployment's segment among it.
+	other := newBuildRig(t)
+	otherARN := other.images.plant(testBuilder, ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	other.images.artifactOf[otherARN] = strings.Replace(ownArtifact(t, other), "/deployment-1/", "/deployment-2/", 1)
+
+	if _, err := other.launchBuild(t); err == nil {
+		t.Error("a build whose name holds an image of its bytes under another deployment's key was launched")
+	}
+
 	br := newBuildRig(t)
 	arn := br.images.plant(testBuilder, ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
-	br.images.artifactOf[arn] = "s3://artifacts/billet-microvm-images/" + testBuilder + "/another.zip"
+	br.images.artifactOf[arn] = "s3://artifacts/" + artifactPrefix + "deployment-1/" + testBuilder + "/another.zip"
 
 	if _, err := br.launchBuild(t); err == nil {
 		t.Fatal("a build whose name holds an image of another artifact was launched")
@@ -1378,5 +1390,44 @@ func TestAConflictReadsTheImageInItsBasesPartition(t *testing.T) {
 
 	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Image != arn {
 		t.Errorf("the build is recorded %+v %v, want the image in its base's partition", b, err)
+	}
+}
+
+// WHAT A NODE'S IAM GRANT IS SCOPED TO IS WHAT A BUILD MAKES: its image's name and its artifact's
+// key are inside the patterns the grant names, its deployment's and no other's, and its tags are the
+// owner tag alone, as the create's condition asks.
+func TestABuildsImageAndArtifactAreWhatItsGrantNames(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	br.images.mu.Lock()
+	in := br.images.inputs[0]
+	br.images.mu.Unlock()
+
+	// AN IAM PATTERN'S ONE WILDCARD MATCHES ANY RUN OF CHARACTERS, a slash among them.
+	matches := func(pattern, s string) bool {
+		return regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + "$").MatchString(s)
+	}
+
+	if !matches(ImageNamePattern(), in.Name) {
+		t.Errorf("the image %q is outside the grant's %q", in.Name, ImageNamePattern())
+	}
+
+	key, ok := strings.CutPrefix(in.Artifact, "s3://artifacts/")
+	if !ok || !matches(ArtifactPattern("deployment-1"), key) {
+		t.Errorf("the artifact %q is outside the grant's %q", in.Artifact, ArtifactPattern("deployment-1"))
+	}
+
+	if matches(ArtifactPattern("deployment-2"), key) {
+		t.Errorf("the artifact %q is inside another deployment's grant", in.Artifact)
+	}
+
+	if len(in.Tags) != 1 || in.Tags[OwnerTagKey] != "deployment-1" {
+		t.Errorf("the image is created with tags %v, want the owner tag alone", in.Tags)
 	}
 }

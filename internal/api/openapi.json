@@ -4742,6 +4742,14 @@
           "destroyed_at": {
             "type": "string"
           },
+          "egress_closed": {
+            "description": "EgressClosed is that its node closed it because it cannot serve its network rules (#1484), in words: it reaches nothing until its node can serve them again, and is not ended for it. Empty unless it is running on the VMM its node said so of.",
+            "type": "string"
+          },
+          "egress_closed_since": {
+            "description": "EgressClosedSince is when its node first said so of that VMM.",
+            "type": "string"
+          },
           "forked_from": {
             "type": "string"
           },
@@ -9529,6 +9537,24 @@
             }
           },
           {
+            "description": "only jobs in this state: waiting, running, finished or ended",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only finished jobs with this result from GitHub, such as succeeded, failed or cancelled; lowercase letters and underscores, at most 32",
+            "in": "query",
+            "name": "result",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "only jobs billet was assigned at or after this time; default seven days before until",
             "in": "query",
             "name": "since",
@@ -9725,7 +9751,7 @@
         "operationId": "getJobCounts",
         "parameters": [
           {
-            "description": "the jobs assigned in the last 24h, 7d or 30d; default 7d",
+            "description": "the jobs assigned in the last 1h, 6h, 24h, 7d or 30d; default 7d",
             "in": "query",
             "name": "window",
             "required": false,
