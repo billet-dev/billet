@@ -45,6 +45,10 @@ const (
 	ChromeRPM  = "https://dl.google.com/linux/direct/google-chrome-stable_current_x86_64.rpm"
 	HooksPort  = 9000
 	BridgePort = 8080
+	// RunTimeout is the runTimeoutInSeconds an image's hooks are to give Lambda: the most it
+	// allows (measured 2026-12-12: it refused 120), above the most the agent's /run takes to
+	// answer, which a test holds.
+	RunTimeout = 60 * time.Second
 	// ValidateTimeout is the validateTimeoutInSeconds an image's hooks are to give Lambda, above
 	// the most the agent's /validate takes (its proof, its one start of Chrome and its end), which a
 	// test holds; the call that creates an image sends it, and its own test holds that it does.

@@ -36,6 +36,10 @@ type session struct {
 	markedAtStop []bool
 	// stopLive is whether each Stop's context was live, with a deadline, when it was asked.
 	stopLive []bool
+	// startBound is how long the last Start's context had left when it was asked, and stopGate,
+	// when set, what Stop waits on before it stops.
+	startBound time.Duration
+	stopGate   chan struct{}
 	// validated is each Validate's, and validateFail what Validate answers.
 	validated    []Validation
 	validateFail error
@@ -50,16 +54,24 @@ func (s *session) Validate(_ context.Context, v Validation) error {
 	return s.validateFail
 }
 
-func (s *session) Start(_ context.Context, st Started) error {
+func (s *session) Start(ctx context.Context, st Started) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.started = append(s.started, st)
 
+	if d, ok := ctx.Deadline(); ok {
+		s.startBound = time.Until(d)
+	}
+
 	return s.fail
 }
 
 func (s *session) Stop(ctx context.Context) error {
+	if s.stopGate != nil {
+		<-s.stopGate
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1021,4 +1033,74 @@ func machineIDShape(id string) bool {
 	_, err := hex.DecodeString(id)
 
 	return err == nil && strings.ToLower(id) == id
+}
+
+// /RUN ANSWERS WITHIN LAMBDA'S BOUND ON IT: its session's start is bounded by its own wait, and a
+// start that fails is answered 500 while its stop has still to end, the stop finishing after.
+func TestARunAnswersWithinLambdasBound(t *testing.T) {
+	t.Parallel()
+
+	if RunWithin >= 60*time.Second {
+		t.Fatalf("/run may take %s, past Lambda's 60 s", RunWithin)
+	}
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.restore()
+	h.call(t, "run", runBody(t, h.payload()))
+
+	if h.s.startBound <= 0 || h.s.startBound > runStartWait {
+		t.Errorf("the session's start was bounded by %s, want within %s", h.s.startBound, runStartWait)
+	}
+
+	// A FAILED START, ITS STOP HELD: the answer arrives while the stop waits.
+	failing := newHooks(t)
+	failing.s.fail = errors.New("the engine did not serve")
+	failing.s.stopGate = make(chan struct{})
+	failing.call(t, "ready", "")
+	failing.restore()
+
+	srv := httptest.NewServer(failing.a.Handler())
+	t.Cleanup(srv.Close)
+
+	answered := make(chan int, 1)
+	body := runBody(t, failing.payload())
+
+	// THE ANSWER WHOLE, its body read to its end, not only its head: one ended only as the handler
+	// returns would arrive only after the stop.
+	go func() {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+HooksPath+"run", strings.NewReader(body))
+		if err != nil {
+			answered <- 0
+
+			return
+		}
+
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			answered <- 0
+
+			return
+		}
+		defer resp.Body.Close()
+
+		if _, err := io.ReadAll(resp.Body); err != nil {
+			answered <- 0
+
+			return
+		}
+
+		answered <- resp.StatusCode
+	}()
+
+	select {
+	case code := <-answered:
+		if code != http.StatusInternalServerError {
+			t.Errorf("a failed start was answered %d, want 500", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("a failed start was not answered while its stop waited")
+	}
+
+	close(failing.s.stopGate)
 }
