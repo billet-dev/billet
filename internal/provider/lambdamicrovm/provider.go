@@ -60,6 +60,9 @@ type Dialer func(ctx context.Context, url string, token awsmicrovm.Token, class 
 type Config struct {
 	// StateDir is the node's state directory; the run records are under it.
 	StateDir string
+	// Region is the AWS region its MicroVMs and images are in: the store its goldens are shared
+	// through, every node of the deployment in it seeing them.
+	Region string
 	// Ingress and Egress are the network connectors every run names: the endpoint's ingress,
 	// and the deployment's egress connector, which reaches only the gateway.
 	Ingress, Egress []string
@@ -93,8 +96,26 @@ type Provider struct {
 	launching map[string]*sync.Mutex
 }
 
-var _ provider.Provider = (*Provider)(nil)
-var _ provider.BrowserHost = (*Provider)(nil)
+var (
+	_ provider.Provider          = (*Provider)(nil)
+	_ provider.BrowserHost       = (*Provider)(nil)
+	_ provider.GoldenStore       = (*Provider)(nil)
+	_ provider.HostFingerprinter = (*Provider)(nil)
+)
+
+// Fingerprint is every lambda-microvm node's, whatever image it is asked of: a session runs on
+// Lambda's x86_64 MicroVMs, not this host, so a golden built through one node of the deployment
+// restores through any.
+const Fingerprint = "lambda-microvm/x86_64"
+
+// Fingerprint answers Fingerprint.
+func (p *Provider) Fingerprint(context.Context, string) (string, error) { return Fingerprint, nil }
+
+// StoreID is the store a golden of this backend is shared through: its region, where its image
+// is, which every node of the deployment there reads.
+func (p *Provider) StoreID(context.Context) (string, error) {
+	return "lambda-microvm:" + p.cfg.Region, nil
+}
 
 // The bounds the provider holds itself to.
 const (
@@ -118,6 +139,8 @@ func New(cfg Config) (*Provider, error) {
 	switch {
 	case cfg.StateDir == "" || !filepath.IsAbs(cfg.StateDir):
 		return nil, errors.New("lambdamicrovm: the node's state directory is not absolute")
+	case cfg.Region == "":
+		return nil, errors.New("lambdamicrovm: no region")
 	case len(cfg.Egress) == 0:
 		return nil, errors.New("lambdamicrovm: no egress connector: a run without one would reach the internet around the gateway")
 	case cfg.MaxDuration <= 0 || cfg.MaxDuration > config.LambdaMicroVMMaxLifetime:

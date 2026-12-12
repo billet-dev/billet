@@ -39,7 +39,7 @@ func newLambdaMicroVM(cfg *config.Config) (provider.Provider, error) {
 	}
 
 	return lambdamicrovm.New(lambdamicrovm.Config{
-		StateDir: cfg.Node.StateDir, Ingress: []string{config.IngressConnector(b.Region)},
+		StateDir: cfg.Node.StateDir, Region: b.Region, Ingress: []string{config.IngressConnector(b.Region)},
 		// LAMBDA'S WHOLE EIGHT HOURS, which the allocator places a session to (fitsBackendLife).
 		Egress: []string{b.EgressConnector}, MaxDuration: config.LambdaMicroVMMaxLifetime, GatewayAddress: addr,
 		Lambda:  awsmicrovm.New(b.Region, "", awscreds.Default(), nil),

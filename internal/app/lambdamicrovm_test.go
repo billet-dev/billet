@@ -1,6 +1,7 @@
 package app
 
 import (
+	"log/slog"
 	"os/user"
 	"strings"
 	"testing"
@@ -52,6 +53,12 @@ func TestALambdaMicroVMNodesProviderIsBuiltAsTheCLIBuildsIt(t *testing.T) {
 
 	stop := runProviderKeeper(t.Context(), p)
 	stop()
+
+	// A NODE OF IT SAYS IT RUNS BROWSERS ONLY ONCE ITS GATEWAY ANSWERS, as the registration reads its
+	// capability: with none answering, never browsers.
+	if c := NodeWorkspaceCapability(t.Context(), p, slog.New(slog.DiscardHandler)); c != nil && c.Browsers {
+		t.Errorf("a lambda-microvm node whose gateway answers nothing says it runs browsers: %+v", c)
+	}
 
 	if _, err := NewProvider(lambdaMicroVMNodeConfig(t, "root"), "deployment"); err == nil ||
 		!strings.Contains(err.Error(), "no gateway's own") {

@@ -326,7 +326,8 @@ func newRig(t *testing.T) *rig {
 	r.g = &fakeGateway{held: map[browsergateway.Digest][]string{}, order: &r.order, identity: sha256.Sum256([]byte("gw"))}
 
 	p, err := New(Config{
-		StateDir: t.TempDir(), Ingress: []string{"ingress"}, Egress: []string{"egress"}, MaxDuration: time.Hour,
+		StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{"egress"},
+		MaxDuration:    time.Hour,
 		GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"), Lambda: r.l, Gateway: r.g,
 		Dial: func(ctx context.Context, url string, _ awsmicrovm.Token, class microvmbridge.Class,
 			secret [microvmbridge.SecretSize]byte,
