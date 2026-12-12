@@ -143,3 +143,21 @@ One cold trial's job never ran. Its runner registered and, holding no job, ended
 - **Concurrency.** Forks ran one at a time; how concurrent forks share the golden's file-backed pages, and what that saves on a busy host, is unmeasured here.
 - **The barrier's parts.** The restore's answer is measured whole; the share of the barrier, the clock exchange and the release within it is not separated.
 - **One host and two shapes,** beside a production load (one-minute load average 6 to 58), with goldens at most 17 minutes old. The runs' raw lines, logs and production reads were kept off the repository, with the session that ran them.
+
+## The barrier's steps, as the guest timed them (#1910)
+
+On 2026-12-12, on the reference host, six restores of a runner fork from a golden built from v0.71.0's guest image (`guest-20261212-141527`, barrier revision 14, 2 vCPU and 1 GiB), three runs of `TestRealFirecrackerForksRunnersIntoNamespacesOfTheirOwn` in the realsandbox against the shared test cluster, each said its barrier's steps on its node's `restored a fork` line (`guest_steps`). In milliseconds, as medians with their range:
+
+| Step | Median | Range |
+|---|---|---|
+| reseed | 1 | 1–4 |
+| judge | 3 | 2–4 |
+| identity | 568 | 312–1606 |
+| restart | 2008 | 1946–7258 |
+| sweep | 78 | 73–112 |
+| reprove | 109 | 107–120 |
+| finish | 39 | 26–40 |
+| the host's barrier | 2913 | 2707–8847 |
+
+Restart is the barrier: about 2 s of 2.9 s in five restores of six, and 7.3 s in one. Identity is second, and its spread is an RSA host key's: on billet-testenv (OpenSSH 9.6p1, one CPU, twenty runs each) `ssh-keygen` takes 255–1357 ms (median 481) for RSA against 4 ms for ECDSA and Ed25519. The guest did not time restart per unit, so barrier revision 15 times restart per unit and identity per part (`guest_parts`, #1986).
+

@@ -391,6 +391,7 @@ func (p *Provider) restoreInto(
 	// said on the line below, the ask timed apart so the other phases keep their meaning.
 	asking := p.phaseTime()
 	steps := p.barrierSteps(ctx, spec.Name, revision)
+	parts := p.barrierParts(ctx, spec.Name, revision)
 	asked := p.phaseTime().Sub(asking)
 
 	// A RUNNER'S FORK'S CACHES, IN THE GOLDEN'S EMPTY SLOTS, before it is released (#939): its
@@ -434,7 +435,7 @@ func (p *Provider) restoreInto(
 		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", (prepared.Sub(proved) - asked).Milliseconds(),
 		"steps_ms", asked.Milliseconds(),
 		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds(),
-		"guest_steps", guestSteps(steps))
+		"guest_steps", guestSteps(steps), "guest_parts", guestParts(parts))
 
 	return &Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
 }
@@ -448,6 +449,21 @@ func guestSteps(steps []guesthold.StepTime) string {
 	words := make([]string, 0, len(steps))
 	for _, s := range steps {
 		words = append(words, s.Name+"="+strconv.FormatInt(s.Took.Milliseconds(), 10))
+	}
+
+	return strings.Join(words, " ")
+}
+
+// guestParts is a fork's barrier parts as its guest said them, "step/name=ms" each, or "-" for none.
+// Every name was held to the hold's grammar as it was read.
+func guestParts(parts []guesthold.PartTime) string {
+	if len(parts) == 0 {
+		return "-"
+	}
+
+	words := make([]string, 0, len(parts))
+	for _, p := range parts {
+		words = append(words, p.Step+"/"+p.Name+"="+strconv.FormatInt(p.Took.Milliseconds(), 10))
 	}
 
 	return strings.Join(words, " ")

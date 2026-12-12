@@ -252,6 +252,14 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 
 			return barrier.Steps()
 		},
+		// AND EACH PART OF ITS SLOW STEPS (#1986).
+		Parts: func() []guesthold.PartTime {
+			if barrier == nil {
+				return nil
+			}
+
+			return barrier.Parts()
+		},
 		Unfit: func() string {
 			if barrier == nil {
 				return guesthold.RefusedUnsupported

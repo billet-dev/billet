@@ -2782,3 +2782,66 @@ func TestABarrierTimesEachOfItsSteps(t *testing.T) {
 		t.Fatalf("a barrier refused at its first step timed %v, want none", steps)
 	}
 }
+
+// A BARRIER THAT PASSES SAYS HOW LONG EACH PART OF ITS SLOW STEPS TOOK (#1986): identity's parts in
+// their order, and restart's systemd re-exec and every unit it started again, each by its name, every
+// one a name the hold may say; one refused at its first step says none.
+func TestABarrierTimesTheBarriersPartsByUnit(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused: %s", refusal)
+	}
+
+	var identity, restart []string
+
+	for _, p := range g.b.Parts() {
+		if p.Took < 0 {
+			t.Fatalf("part %s/%s took %s", p.Step, p.Name, p.Took)
+		}
+
+		switch p.Step {
+		case "identity":
+			identity = append(identity, p.Name)
+		case "restart":
+			restart = append(restart, p.Name)
+		default:
+			t.Fatalf("a part of step %q, which is no slow step", p.Step)
+		}
+	}
+
+	if want := []string{"layouts", "machine-id", "hostname", "ssh-keys", "docker", "read-back"}; !slices.Equal(identity, want) {
+		t.Errorf("identity's parts were %v, want %v", identity, want)
+	}
+
+	if !slices.Contains(restart, "systemd-reexec") || !slices.Contains(restart, "what-came") ||
+		!slices.Contains(restart, "own-files") || len(restart) < 4 {
+		t.Errorf("restart's parts were %v, want systemd's re-exec, each unit, what came and the own-files check", restart)
+	}
+
+	for _, name := range restart {
+		if strings.HasSuffix(name, ".service") || strings.HasSuffix(name, ".socket") {
+			return
+		}
+	}
+
+	t.Errorf("restart's parts %v name no unit it started again", restart)
+}
+
+// AND ONE REFUSED AT ITS FIRST STEP SAYS NO PART (#1986).
+func TestABarrierRefusedAtItsFirstStepTimesNoPart(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	g.b.log = func() ([]Record, error) { return []Record{{Seq: 374, Message: "something else"}}, nil }
+
+	if _, refusal := g.b.Prove(t.Context(), g.clock, time.Now()); refusal != guesthold.RefusedReseed {
+		t.Fatalf("Prove = %q, want %q", refusal, guesthold.RefusedReseed)
+	}
+
+	if parts := g.b.Parts(); len(parts) != 0 {
+		t.Fatalf("a barrier refused at its first step timed %v, want none", parts)
+	}
+}
