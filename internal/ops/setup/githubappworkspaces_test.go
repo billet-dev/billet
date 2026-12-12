@@ -359,6 +359,8 @@ func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
 			[]string{"--org", "other"}, "--org does not go with --workspaces"},
 		{"an actions flag", plainFixture,
 			[]string{"--actions-write"}, "--actions-write does not go with --workspaces"},
+		{"pull requests read", plainFixture,
+			[]string{"--pull-requests-read"}, "--pull-requests-read does not go with --workspaces"},
 		{"a shared runner App", plainFixture,
 			[]string{"--app", "default"}, "--app does not go with --workspaces"},
 		{"a new runner App", plainFixture,
