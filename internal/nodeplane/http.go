@@ -20,6 +20,7 @@ import (
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/server"
+	"github.com/billet-dev/billet/internal/usage"
 	"github.com/billet-dev/billet/internal/wirecert"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -2103,6 +2104,13 @@ func (h *handler) leaseUsage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// THINNED AS IT IS RECORDED (#519), to the spacing the ledger keeps a fortnight of
+	// series at; a series that does not thin is kept as it came, its decoder's word for
+	// whoever reads it.
+	if req.Series != nil {
+		req.Series = thinned(r.Context(), req.Series)
+	}
+
 	if err := h.store.RecordLeaseUsage(r.Context(), r.PathValue("lease"), req.Epoch,
 		req.Usage, req.Series); err != nil {
 		writeStoreErr(w, err)
@@ -2111,6 +2119,42 @@ func (h *handler) leaseUsage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// thinSlots bounds the usage series the plane thins at once (#519): each decode inflates up to the
+// series' bound and holds its points, and completions arrive together.
+var thinSlots = make(chan struct{}, 4)
+
+// thinWait is how long a report waits for a slot before its series is kept as it came: a node sends a
+// report once, within a short bound, so a report is never refused for the plane being busy.
+const thinWait = 250 * time.Millisecond
+
+// thinned is series thinned as it is recorded (#519), or series as it came where no slot freed within
+// thinWait, the request ended, or it does not thin.
+func thinned(ctx context.Context, series *alloc.UsageSeries) *alloc.UsageSeries {
+	wait := time.NewTimer(thinWait)
+	defer wait.Stop()
+
+	select {
+	case thinSlots <- struct{}{}:
+	case <-wait.C:
+		return series
+	case <-ctx.Done():
+		return series
+	}
+
+	defer func() { <-thinSlots }()
+
+	if ctx.Err() != nil {
+		return series
+	}
+
+	data, err := usage.ThinRecorded(series.Codec, series.Data, alloc.MaxUsageSeriesBytes)
+	if err != nil {
+		return series
+	}
+
+	return &alloc.UsageSeries{Codec: series.Codec, Data: data}
 }
 
 // guestReport keeps what the agent inside a lease's guest told the node, the

@@ -98,7 +98,7 @@ func WindowJSONOf(tl *usage.Timeline, why string, w Window) *WindowJSON {
 	out.Usage = &u
 	out.Gaps, out.GapsMore, _ = GapsJSONOf(GapsWithin(tl.Gaps(), w.From, w.To))
 
-	inner, outer := sampleSpans(*tl, w)
+	inner, outer := tl.SampleSpans(w.From, w.To)
 	if inner != nil {
 		out.Inner = &WindowSpanJSON{From: WallStamp(inner.From), To: WallStamp(inner.To),
 			Usage: windowUsageJSONOf(tl.Window(inner.From, inner.To))}
@@ -118,47 +118,4 @@ func windowUsageJSONOf(u usage.WindowUsage) WindowUsageJSON {
 		Samples: u.Samples, CPUMicros: u.CPUMicros, DiskReadBytes: u.DiskRead, DiskWriteBytes: u.DiskWrite,
 		NetRxBytes: u.NetRx, NetTxBytes: u.NetTx, EnergyActiveUJ: u.EnergyActive, MemoryPeakBytes: u.MemoryPeak,
 	}
-}
-
-// sampleSpans answers the spans of whole sample intervals inside w (from the
-// first sample at or after its start to the last at or before its end) and
-// over it (from the last sample at or before its start to the first at or
-// after its end). Either is nil when the series has no such samples.
-func sampleSpans(tl usage.Timeline, w Window) (*Window, *Window) {
-	var (
-		innerFrom, innerTo, outerFrom, outerTo time.Time
-		haveInnerFrom, haveOuterTo             bool
-		haveInnerTo, haveOuterFrom             bool
-	)
-
-	for _, p := range tl.Points {
-		at := tl.First.Add(time.Duration(p.OffsetMillis) * time.Millisecond)
-
-		if !at.After(w.From) {
-			outerFrom, haveOuterFrom = at, true
-		}
-
-		if !at.Before(w.From) && !haveInnerFrom {
-			innerFrom, haveInnerFrom = at, true
-		}
-
-		if !at.After(w.To) {
-			innerTo, haveInnerTo = at, true
-		}
-
-		if !at.Before(w.To) && !haveOuterTo {
-			outerTo, haveOuterTo = at, true
-		}
-	}
-
-	var inner, outer *Window
-	if haveInnerFrom && haveInnerTo && innerTo.After(innerFrom) {
-		inner = &Window{From: innerFrom, To: innerTo}
-	}
-
-	if haveOuterFrom && haveOuterTo && outerTo.After(outerFrom) {
-		outer = &Window{From: outerFrom, To: outerTo}
-	}
-
-	return inner, outer
 }

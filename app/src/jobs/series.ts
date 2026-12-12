@@ -124,6 +124,19 @@ export function spanWords(ms: number, durationWords: (ms: number) => string): st
 
 // peakOf is the highest seen value, and averageOf the seen values' mean weighted by their
 // intervals' lengths; null where nothing was seen, never a zero.
+// peakStepOf is the seen step a rate is highest over, null where none was seen: its length says
+// whether its rate is one sample's or a stretch's mean.
+export function peakStepOf(steps: Step[]): Step | null {
+  let top: Step | null = null;
+  for (const s of steps) {
+    if (s.seen && (top === null || s.value > top.value)) {
+      top = s;
+    }
+  }
+
+  return top;
+}
+
 export function peakOf(steps: Step[]): number | null {
   const seen = steps.filter((s) => s.seen);
 
