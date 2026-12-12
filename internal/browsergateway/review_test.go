@@ -62,7 +62,10 @@ func exchange(t *testing.T, c net.Conn, br *bufio.Reader, raw string) (int, stri
 		return 0, ""
 	}
 
-	resp, err := http.ReadResponse(br, nil)
+	// READ AS AN ANSWER TO ITS OWN METHOD: a HEAD's carries its length and no body.
+	method, _, _ := strings.Cut(raw, " ")
+
+	resp, err := http.ReadResponse(br, &http.Request{Method: method})
 	if err != nil {
 		return 0, ""
 	}
