@@ -113,16 +113,14 @@ type HostChoice struct {
 // that is not one of the repository's, for the host choices.
 var ErrNoChoiceGolden = errors.New("alloc: no golden a create of the repository could start from")
 
-// ChoiceRequest is what the host choices of a create are asked for (#519): its repository by name
-// and by GitHub's id, read now through the deployment's workspaces App, the golden it names (empty
-// for the one it would start from), the deployment's base image, and whether it gives its agent a
-// task.
+// ChoiceRequest is what the host choices of a create are asked for (#519): its repository by name, the
+// golden it names (empty for the one it would start from), the deployment's base image, and whether
+// it gives its agent a task.
 type ChoiceRequest struct {
-	Repository   string
-	RepositoryID int64
-	Golden       string
-	BaseImage    string
-	Task         bool
+	Repository string
+	Golden     string
+	BaseImage  string
+	Task       bool
 }
 
 // HostChoices is every host a create of req would be placed on or refused full or without its
@@ -130,11 +128,14 @@ type ChoiceRequest struct {
 // left out, by name. The golden is chosen and the fleet measured in one snapshot of the ledger, so
 // the hosts are judged for the golden a create would have chosen at that instant.
 //
-// THE GOLDEN IS CHOSEN AS A CREATE CHOOSES IT, by the repository's name and GitHub's id for it
-// together: the newest published golden built for it, else the newest base golden of the
-// configured image; a golden named only when it is a published golden of that repository by both.
-// A publication time that does not read is the ledger's fault, and refuses the read rather than
-// choose another golden than a create would.
+// THE GOLDEN IS CHOSEN AS A CREATE CHOOSES IT, BUT BY THE REPOSITORY'S NAME, which is all the list
+// knows: GitHub's id for the repository is read only by a create's proof. So it is the newest
+// published golden built for the repository with that id recorded, else the newest base golden of
+// the configured image that may be used; a golden named only when it is a published golden of the
+// repository by its name. A repository whose name another took is judged by the old one's goldens
+// until the new one publishes its own: its hosts' states, never a golden's id or anything of the
+// repository, and a create judges again by its own proof. A publication time that does not read is
+// the ledger's fault, and refuses the read rather than choose another golden than a create would.
 func (a *Allocator) HostChoices(ctx context.Context, req ChoiceRequest) ([]HostChoice, error) {
 	var out []HostChoice
 
@@ -181,12 +182,8 @@ func (a *Allocator) HostChoices(ctx context.Context, req ChoiceRequest) ([]HostC
 // choiceGoldenTx is the golden req's create would start from, read in the caller's snapshot, and the
 // oldest wire a host must speak to take it: a base golden's, and a task's, raise it.
 func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (workspace.Golden, int, error) {
-	if req.RepositoryID <= 0 {
-		return workspace.Golden{}, 0, ErrNoChoiceGolden
-	}
-
 	// A GOLDEN NAMED IS READ ITSELF, as a create naming it reads it, and taken only when it is a
-	// published golden of the repository by its name and GitHub's id: no other golden's record decides
+	// published golden of the repository, recorded with GitHub's id: no other golden's record decides
 	// it.
 	if req.Golden != "" {
 		g, err := readGoldenTx(ctx, q, req.Golden)
@@ -196,7 +193,7 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (wo
 		case err != nil:
 			return workspace.Golden{}, 0, err
 		case g.State != workspace.GoldenPublished || g.Kind != workspace.GoldenRepository ||
-			g.RepositoryID != req.RepositoryID || !strings.EqualFold(g.Scope, req.Repository):
+			g.RepositoryID <= 0 || !strings.EqualFold(g.Scope, req.Repository):
 			return workspace.Golden{}, 0, ErrNoChoiceGolden
 		}
 
@@ -214,7 +211,8 @@ func choiceGoldenTx(ctx context.Context, q state.ReadOps, req ChoiceRequest) (wo
 		g := goldenFrom(rows[i])
 
 		switch {
-		case g.Kind == workspace.GoldenRepository && g.RepositoryID == req.RepositoryID &&
+		// RECORDED WITHOUT GITHUB'S ID, a golden is none a create could start from.
+		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0 &&
 			strings.EqualFold(g.Scope, req.Repository):
 			err = own.offer(g)
 		case g.Kind == workspace.GoldenBase && req.BaseImage != "" && g.Image == req.BaseImage &&

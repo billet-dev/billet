@@ -233,12 +233,17 @@ describe("a new workspace", () => {
       await fireEvent.press(screen.getByRole("button", { name: /^Find hosts/ }));
       await fireEvent.press(await screen.findByRole("button", { name: "ubuntu-01" }));
     };
-    // KEPT IS A CREATE THAT STILL ASKS FOR THE HOST CHOSEN; forgotten, one Create cannot make.
-    const createsOn = async (): Promise<string | undefined> => {
+    // KEPT IS ONE CREATE THAT STILL ASKS FOR THE HOST CHOSEN; forgotten, no create at all, never one
+    // without a host.
+    const createsOn = async (): Promise<string> => {
       create.mockClear();
       await fireEvent.press(screen.getByRole("button", { name: "Create" }));
+      if (create.mock.calls.length === 0) {
+        return "no create";
+      }
+      expect(create).toHaveBeenCalledTimes(1);
 
-      return create.mock.calls.length === 0 ? undefined : (create.mock.calls[0][0] as { host?: string }).host;
+      return (create.mock.calls[0][0] as { host?: string }).host ?? "a create without a host";
     };
 
     await choose();
@@ -246,11 +251,11 @@ describe("a new workspace", () => {
     expect(await createsOn()).toBe("ubuntu-01");
 
     await fireEvent.changeText(screen.getByLabelText("Golden (optional)"), "g-1");
-    expect(await createsOn()).toBeUndefined();
+    expect(await createsOn()).toBe("no create");
 
     await choose();
     await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix it.");
-    expect(await createsOn()).toBeUndefined();
+    expect(await createsOn()).toBe("no create");
 
     await choose();
     await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix it properly.");

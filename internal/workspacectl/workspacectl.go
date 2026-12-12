@@ -1128,17 +1128,6 @@ func (c *Requests) Fork(ctx context.Context, sourceID, name, branch, by string) 
 	return ws, err
 }
 
-// RepositoryID is GitHub's id for repository, read now through the workspaces App serving it (#519):
-// what a create's proof reads it by, so the host choices choose by it as a create does. It proves
-// nothing about anyone's access. A deployment with no workspaces App is ErrNoWriteProof.
-func (c *Requests) RepositoryID(ctx context.Context, repository string) (int64, error) {
-	if c.access == nil {
-		return 0, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, ErrNoWriteProof)
-	}
-
-	return c.access.ResolveRepository(ctx, repository)
-}
-
 // BaseImage is the image whose base golden a repository without one of its own starts from
 // (server.workspaces.base_image), empty for none.
 func (c *Requests) BaseImage() string {

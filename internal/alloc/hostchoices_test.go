@@ -59,7 +59,7 @@ func TestTheHostChoicesAreTheCreatesOwnJudgement(t *testing.T) {
 	choices := func(task bool) string {
 		t.Helper()
 
-		got, err := a.HostChoices(t.Context(), ChoiceRequest{Repository: "acme/test", RepositoryID: 7777, Task: task})
+		got, err := a.HostChoices(t.Context(), ChoiceRequest{Repository: "acme/test", Task: task})
 		if err != nil {
 			t.Fatalf("HostChoices: %v", err)
 		}
@@ -159,10 +159,10 @@ func TestTheHostChoicesJudgeTheGoldenACreateWouldStartFrom(t *testing.T) {
 		return out, err
 	}
 
-	if got, err := names(ChoiceRequest{Repository: "acme/test", RepositoryID: 7777}); err != nil || got != wsHost+" " {
+	if got, err := names(ChoiceRequest{Repository: "acme/test"}); err != nil || got != wsHost+" " {
 		t.Errorf("the newest golden's choices: %q, %v; want %s alone", got, err, wsHost)
 	}
-	if got, err := names(ChoiceRequest{Repository: "ACME/test", RepositoryID: 7777, Golden: older.ID}); err != nil ||
+	if got, err := names(ChoiceRequest{Repository: "ACME/test", Golden: older.ID}); err != nil ||
 		got != "ws-2 "+wsHost+" " {
 		t.Errorf("the older golden's choices: %q, %v; want ws-2 and %s", got, err, wsHost)
 	}
@@ -177,38 +177,25 @@ func TestTheHostChoicesJudgeTheGoldenACreateWouldStartFrom(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record a golden without its repository's id: %v", err)
 	}
-	if got, err := names(ChoiceRequest{Repository: "acme/test", RepositoryID: 7777}); err != nil || got != wsHost+" " {
-		t.Errorf("with a newer golden recorded without an id: %q, %v; want the newest with one", got, err)
+	if id, err := chosen(t, a, ChoiceRequest{Repository: "acme/test"}); err != nil || id != newer.ID {
+		t.Errorf("with a newer golden recorded without an id: chose %s, %v; want %s, the newest with one", id, err,
+			newer.ID)
 	}
-	if _, err := names(ChoiceRequest{Repository: "acme/test", RepositoryID: 7777, Golden: legacy.ID}); !errors.Is(err,
+	if _, err := names(ChoiceRequest{Repository: "acme/test", Golden: legacy.ID}); !errors.Is(err,
 		ErrNoChoiceGolden) {
 		t.Errorf("a golden recorded without an id, named: %v; want ErrNoChoiceGolden", err)
 	}
-	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `UPDATE goldens SET repository_id = 6666 WHERE id = '`+older.ID+`'`)
-
-		return err
-	}); err != nil {
-		t.Fatalf("record the older golden as another repository's: %v", err)
+	_, unknown := names(ChoiceRequest{Repository: "acme/test", Golden: strings.Repeat("0", 32)})
+	_, elsewhere := names(ChoiceRequest{Repository: "acme/other", Golden: older.ID})
+	if !errors.Is(unknown, ErrNoChoiceGolden) || !errors.Is(elsewhere, ErrNoChoiceGolden) ||
+		unknown.Error() != elsewhere.Error() {
+		t.Errorf("an unknown golden: %v; another repository's: %v; want one answer", unknown, elsewhere)
 	}
-	_, unknown := names(ChoiceRequest{Repository: "acme/test", RepositoryID: 7777, Golden: strings.Repeat("0", 32)})
-	_, taken := names(ChoiceRequest{Repository: "acme/test", RepositoryID: 7777, Golden: older.ID})
-	if !errors.Is(unknown, ErrNoChoiceGolden) || !errors.Is(taken, ErrNoChoiceGolden) || unknown.Error() != taken.Error() {
-		t.Errorf("an unknown golden: %v; one of a repository whose name another took: %v; want one answer", unknown, taken)
-	}
-	if _, err := names(ChoiceRequest{Repository: "acme/none", RepositoryID: 8888}); !errors.Is(err, ErrNoChoiceGolden) {
+	if _, err := names(ChoiceRequest{Repository: "acme/none"}); !errors.Is(err, ErrNoChoiceGolden) {
 		t.Errorf("a repository with no golden: %v; want ErrNoChoiceGolden", err)
 	}
 
-	// A REPLACEMENT REPOSITORY THAT HAS PUBLISHED NOTHING, under the old one's name, chooses none of
-	// the old one's goldens, by default or by id.
-	if _, err := names(ChoiceRequest{Repository: "acme/test", RepositoryID: 9999}); !errors.Is(err, ErrNoChoiceGolden) {
-		t.Errorf("a replacement repository, its golden by default: %v; want ErrNoChoiceGolden", err)
-	}
-	if _, err := names(ChoiceRequest{Repository: "acme/test", RepositoryID: 9999, Golden: newer.ID}); !errors.Is(err,
-		ErrNoChoiceGolden) {
-		t.Errorf("a replacement repository naming the old one's golden: %v; want ErrNoChoiceGolden", err)
-	}
+	_ = newer
 }
 
 // chosen is the golden choiceGoldenTx picks for req, read as HostChoices reads it.
@@ -251,18 +238,18 @@ func TestTheHostChoicesTakeTheNewestPublishedAndRefuseAnUnreadableTime(t *testin
 	// THE FIRST MADE, PUBLISHED LAST.
 	setPublished(first.ID, "2026-12-12T02:00:00Z")
 	setPublished(second.ID, "2026-12-12T01:00:00Z")
-	if id, err := chosen(t, a, ChoiceRequest{Repository: "acme/test", RepositoryID: 7777}); err != nil || id != first.ID {
+	if id, err := chosen(t, a, ChoiceRequest{Repository: "acme/test"}); err != nil || id != first.ID {
 		t.Errorf("chose %s, %v; want %s, published last", id, err, first.ID)
 	}
 
 	setPublished(second.ID, "not a time")
-	if _, err := chosen(t, a, ChoiceRequest{Repository: "acme/test", RepositoryID: 7777}); err == nil ||
+	if _, err := chosen(t, a, ChoiceRequest{Repository: "acme/test"}); err == nil ||
 		errors.Is(err, ErrNoChoiceGolden) {
 		t.Errorf("an unreadable time beside one that reads: %v; want the read refused", err)
 	}
 
 	setPublished(first.ID, "not a time")
-	if _, err := chosen(t, a, ChoiceRequest{Repository: "acme/test", RepositoryID: 7777}); err == nil ||
+	if _, err := chosen(t, a, ChoiceRequest{Repository: "acme/test"}); err == nil ||
 		errors.Is(err, ErrNoChoiceGolden) {
 		t.Errorf("every time unreadable: %v; want the read refused", err)
 	}
@@ -289,11 +276,15 @@ func TestTheHostChoicesReadANamedGoldenItselfAndAUsableBase(t *testing.T) {
 		}
 	}
 
-	// ANOTHER GOLDEN'S UNREADABLE TIME refuses a default choice, never a golden named.
-	exec(`UPDATE goldens SET published_at = 'not a time' WHERE id = '` + second.ID + `'`)
-	if id, err := chosen(t, a, ChoiceRequest{Repository: "acme/test", RepositoryID: 7777, Golden: first.ID}); err != nil ||
-		id != first.ID {
-		t.Errorf("a golden named beside one whose time does not read: %s, %v; want %s", id, err, first.ID)
+	// ANOTHER GOLDEN'S UNREADABLE TIME refuses a default choice, never a golden named: the first made
+	// is unreadable, so a walk of the goldens in the order they were made meets it first.
+	exec(`UPDATE goldens SET published_at = 'not a time' WHERE id = '` + first.ID + `'`)
+	if id, err := chosen(t, a, ChoiceRequest{Repository: "acme/test", Golden: second.ID}); err != nil ||
+		id != second.ID {
+		t.Errorf("a golden named beside one whose time does not read: %s, %v; want %s", id, err, second.ID)
+	}
+	if _, err := chosen(t, a, ChoiceRequest{Repository: "acme/test"}); err == nil || errors.Is(err, ErrNoChoiceGolden) {
+		t.Errorf("the default beside an unreadable time: %v; want the read refused", err)
 	}
 
 	// THE BASE: an older one that may be used, and a newer one recorded with a repository's id.
@@ -307,7 +298,7 @@ func TestTheHostChoicesReadANamedGoldenItselfAndAUsableBase(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record a base golden with a repository's id: %v", err)
 	}
-	if id, err := chosen(t, b, ChoiceRequest{Repository: "acme/none", RepositoryID: 8888, BaseImage: wsImage}); err != nil ||
+	if id, err := chosen(t, b, ChoiceRequest{Repository: "acme/none", BaseImage: wsImage}); err != nil ||
 		id != usable.ID {
 		t.Errorf("the base chosen: %s, %v; want %s, the one that may be used", id, err, usable.ID)
 	}
