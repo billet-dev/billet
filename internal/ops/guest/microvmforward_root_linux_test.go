@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -253,7 +254,7 @@ func startForwarder(t *testing.T, grant []byte, extra ...string) (string, int, <
 	pid := 0
 
 	for deadline := time.Now().Add(10 * time.Second); pid == 0 && time.Now().Before(deadline); {
-		children := strings.Fields(readFileOrEmpty(fmt.Sprintf("/proc/%d/task/%d/children", cmd.Process.Pid, cmd.Process.Pid)))
+		children := childrenOf(cmd.Process.Pid)
 		if len(children) == 1 {
 			pid, _ = strconv.Atoi(children[0]) //nolint:errcheck // a pid the kernel wrote
 		}
@@ -268,6 +269,101 @@ func startForwarder(t *testing.T, grant []byte, extra ...string) (string, int, <
 	}
 
 	return sock, pid, said, exited, logOf
+}
+
+// childrenOf is every child of pid, as the kernel lists them by the thread that forked each: the
+// stand-in is a Go program, which forks on whichever of its threads runs the goroutine, so its
+// main thread's own list alone missed a forwarder forked on another (CI, 2026-12-12).
+func childrenOf(pid int) []string {
+	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	if err != nil {
+		return nil
+	}
+
+	var out []string
+
+	for _, task := range tasks {
+		out = append(out, strings.Fields(readFileOrEmpty(fmt.Sprintf("/proc/%d/task/%s/children", pid, task.Name())))...)
+	}
+
+	return out
+}
+
+// CHILDRENOF LISTS A CHILD FORKED ON A THREAD THAT IS NOT THE MAIN ONE, which the main thread's own
+// list does not name: a Go program forked so in 874 of 1000 runs at GOMAXPROCS=4 on
+// billet-testenv (2026-12-12). No root is needed.
+func TestChildrenOfListsAChildForkedOnAnotherThread(t *testing.T) {
+	t.Parallel()
+
+	type forked struct {
+		pid int
+		err error
+	}
+
+	got := make(chan forked, 1)
+
+	// A THREAD PROVED NOT TO BE THE MAIN ONE: a goroutine locked to the main thread is held there,
+	// and another is tried, until one is locked elsewhere.
+	var held []chan struct{}
+
+	defer func() {
+		for _, h := range held {
+			close(h)
+		}
+	}()
+
+	for {
+		onMain := make(chan bool, 1)
+		release := make(chan struct{})
+
+		go func() {
+			runtime.LockOSThread()
+
+			if unix.Gettid() == os.Getpid() {
+				onMain <- true
+				<-release
+
+				return
+			}
+
+			onMain <- false
+
+			cmd := exec.Command("/bin/sleep", "5") //nolint:noctx // ended by the test
+			if err := cmd.Start(); err != nil {
+				got <- forked{err: err}
+
+				return
+			}
+
+			got <- forked{pid: cmd.Process.Pid}
+
+			_ = cmd.Wait() //nolint:errcheck // a child the test kills ends however it ends
+		}()
+
+		if <-onMain {
+			held = append(held, release)
+
+			continue
+		}
+
+		break
+	}
+
+	f := <-got
+	if f.err != nil {
+		t.Fatal(f.err)
+	}
+
+	defer func() { _ = syscall.Kill(f.pid, syscall.SIGKILL) }() //nolint:errcheck // one already ended has nothing to kill
+
+	if !slices.Contains(childrenOf(os.Getpid()), strconv.Itoa(f.pid)) {
+		t.Errorf("a child forked on another thread, %d, is not among %v", f.pid, childrenOf(os.Getpid()))
+	}
+
+	main := strings.Fields(readFileOrEmpty(fmt.Sprintf("/proc/%d/task/%d/children", os.Getpid(), os.Getpid())))
+	if slices.Contains(main, strconv.Itoa(f.pid)) {
+		t.Errorf("the main thread's own list names a child forked on another thread: the premise is wrong")
+	}
 }
 
 // A MICROVM'S FORWARDER, STARTED AS ITS AGENT STARTS IT, CARRIES A CONNECTION TO THE PINNED

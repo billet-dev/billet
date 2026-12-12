@@ -18,7 +18,8 @@ import (
 // trashed checkout on its host. Before each discard's `trash mv`, the discarding client records
 // its deployment as image metadata on one dedicated image of the cache pool, keyed by the image's
 // id, which the trash keeps; the trashed image's own metadata cannot be read by id on any Ceph
-// billet supports (measured on 18.2.4 and 20.2.0, #1518). A purge then deletes an entry recorded
+// billet supports (the rbd clients of 18.2.4 and 20.2.0 refuse `image-meta --image-id`, the latter against a
+// 20.2.3 cluster, #1518). A purge then deletes an entry recorded
 // for its own deployment, or recorded by nobody (a discard from before this record, or by a node
 // of an older billet, as every purge did before), and never one recorded for another deployment.
 //
