@@ -136,6 +136,8 @@ type buildRig struct {
 	chrome bool
 	putErr error
 	billet []byte
+	// loseAfterPut stores the next put and loses its answer.
+	loseAfterPut bool
 }
 
 func newBuildRig(t *testing.T) *buildRig {
@@ -159,10 +161,32 @@ func newBuildRig(t *testing.T) *buildRig {
 				return br.putErr
 			}
 
+			// THE BUCKET WRITES NO OBJECT OVER ANOTHER, as archivestore's If-None-Match does.
+			if _, ok := br.puts[key]; ok {
+				return ErrArtifactExists
+			}
+
 			br.puts[key] = body
 			r.order = append(r.order, "put")
 
+			if br.loseAfterPut {
+				br.loseAfterPut = false
+
+				return errors.New("an answer lost on the way back")
+			}
+
 			return nil
+		},
+		Get: func(_ context.Context, key string) ([]byte, error) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			body, ok := br.puts[key]
+			if !ok {
+				return nil, errors.New("no such object")
+			}
+
+			return body, nil
 		},
 		Billet:         func() ([]byte, error) { return br.billet, nil },
 		ChromeAccepted: func() bool { return br.chrome },
@@ -620,5 +644,49 @@ func TestACaptureIsItsRecordsWithoutConfiguration(t *testing.T) {
 	ev, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1")
 	if err != nil || ev.Deployment != "deployment-1" {
 		t.Errorf("a capture without a build configured: %+v %v", ev, err)
+	}
+}
+
+// A PUT THAT LANDED BEFORE ITS RECORD COULD SAY SO IS TAKEN ON ITS BYTES READ BACK, and the build goes
+// on; a key holding another artifact is refused, and nothing is asked of Lambda.
+func TestAPutThatLandedIsTakenOnlyOnItsBytes(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.loseAfterPut = true
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a build whose put's answer was lost answered started")
+	}
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatalf("a build whose put landed, launched again: %v", err)
+	}
+
+	b, _, err := br.p.bs.get(testBuilder)
+	if err != nil || !b.Put || b.Image == "" || !strings.Contains(b.ArtifactKey, b.ArtifactSHA) {
+		t.Fatalf("the build is recorded %+v %v, want put under the key naming its digest, and its image", b, err)
+	}
+
+	other := newBuildRig(t)
+	other.loseAfterPut = true
+
+	if _, err := other.launchBuild(t); err == nil {
+		t.Fatal("a build whose put's answer was lost answered started")
+	}
+
+	ob, _, err := other.p.bs.get(testBuilder)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other.puts[ob.ArtifactKey] = []byte("another artifact")
+
+	if _, err := other.launchBuild(t); err == nil {
+		t.Fatal("a key holding another artifact was taken as the build's")
+	}
+
+	if len(other.images.asked) != 0 {
+		t.Errorf("a build whose key holds another artifact asked %d images", len(other.images.asked))
 	}
 }

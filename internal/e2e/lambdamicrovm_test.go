@@ -305,6 +305,12 @@ func TestABrowserGoldenBuiltAsAnImageRunsASessionInAMicroVM(t *testing.T) {
 
 					return nil
 				},
+				Get: func(_ context.Context, key string) ([]byte, error) {
+					putMu.Lock()
+					defer putMu.Unlock()
+
+					return puts[key], nil
+				},
 				Billet:         func() ([]byte, error) { return e2eAmd64Billet(), nil },
 				ChromeAccepted: func() bool { return true },
 			},

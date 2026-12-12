@@ -33,9 +33,11 @@ type BuildConfig struct {
 	Deployment string
 	// BaseImage is AWS's managed base image's ARN, and BuildRole the role Lambda builds with.
 	BaseImage, BuildRole string
-	// Bucket is the code artifacts' S3 bucket, and Put writes one there under key.
+	// Bucket is the code artifacts' S3 bucket. Put writes one there under key, never over
+	// another, answering ErrArtifactExists for a key already written, and Get reads one back.
 	Bucket string
 	Put    func(ctx context.Context, key string, body []byte) error
+	Get    func(ctx context.Context, key string) ([]byte, error)
 	// Billet is the linux/amd64 billet the image runs, and ChromeAccepted the deployment's
 	// acceptance of google-chrome, without which no image is built (#584).
 	Billet         func() ([]byte, error)
@@ -52,23 +54,28 @@ const (
 	artifactPrefix = "billet-microvm-images/"
 )
 
+// ErrArtifactExists is a code artifact's key already written, which a bucket that writes no object
+// over another answers a put with.
+var ErrArtifactExists = errors.New("lambdamicrovm: the code artifact's key is already written")
+
 // build is what the node knows of one golden build, written before anything of it is asked and
 // removed once the build is settled. It holds the image's request whole (its deployment, base,
 // role and artifact's place), so a create asked again under its token is the same request whatever
 // the node's configuration says since.
 type build struct {
-	Schema      int    `json:"schema"`
-	Name        string `json:"name"`
-	Token       string `json:"token"`
-	Deployment  string `json:"deployment"`
-	BaseImage   string `json:"base_image"`
-	BuildRole   string `json:"build_role"`
-	Bucket      string `json:"bucket"`
-	ArtifactKey string `json:"artifact_key"`
-	MemoryMiB   int    `json:"memory_mib"`
-	// ArtifactSHA is the artifact's digest, recorded before it is put; Put is true once it was,
-	// and only then is the image asked for, so a build not put asked Lambda nothing.
+	Schema     int    `json:"schema"`
+	Name       string `json:"name"`
+	Token      string `json:"token"`
+	Deployment string `json:"deployment"`
+	BaseImage  string `json:"base_image"`
+	BuildRole  string `json:"build_role"`
+	Bucket     string `json:"bucket"`
+	MemoryMiB  int    `json:"memory_mib"`
+	// ArtifactSHA is the artifact's digest and ArtifactKey the key it is put under, which names
+	// the digest, both recorded before it is put; Put is true once it was, and only then is the
+	// image asked for, so a build not put asked Lambda nothing.
 	ArtifactSHA string `json:"artifact_sha256,omitempty"`
+	ArtifactKey string `json:"artifact_key,omitempty"`
 	Put         bool   `json:"put,omitempty"`
 	// Image and Version are what Lambda answered, empty until it did.
 	Image   string `json:"image,omitempty"`
@@ -83,10 +90,10 @@ func (b *build) check() error {
 		return errNoName
 	case !tokenRe.MatchString(b.Token):
 		return errors.New("lambdamicrovm: a build record's token is not one billet made")
-	case b.Deployment == "" || b.BaseImage == "" || b.BuildRole == "" || b.Bucket == "" || b.ArtifactKey == "" ||
-		b.MemoryMiB < 512:
+	case b.Deployment == "" || b.BaseImage == "" || b.BuildRole == "" || b.Bucket == "" || b.MemoryMiB < 512:
 		return errors.New("lambdamicrovm: a build record names no build whole")
-	case b.ArtifactSHA != "" && len(b.ArtifactSHA) != 64, b.Put && b.ArtifactSHA == "":
+	case b.ArtifactSHA != "" && len(b.ArtifactSHA) != 64, (b.ArtifactSHA == "") != (b.ArtifactKey == ""),
+		b.Put && b.ArtifactSHA == "":
 		return errors.New("lambdamicrovm: a build record names no artifact it put")
 	case (b.Image == "") != (b.Version == ""), b.Image != "" && !b.Put:
 		return errors.New("lambdamicrovm: a build record names half an image")
@@ -216,8 +223,7 @@ func (p *Provider) newBuild(spec provider.Spec) (*build, error) {
 	c := p.cfg.Build
 	b := &build{
 		Schema: recordSchema, Name: spec.Name, Token: token, Deployment: c.Deployment, BaseImage: c.BaseImage,
-		BuildRole: c.BuildRole, Bucket: c.Bucket, ArtifactKey: artifactPrefix + spec.Name + ".zip",
-		MemoryMiB: buildMemoryMiB,
+		BuildRole: c.BuildRole, Bucket: c.Bucket, MemoryMiB: buildMemoryMiB,
 	}
 
 	if err := p.bs.put(b); err != nil {
@@ -238,8 +244,9 @@ func (p *Provider) artifact() ([]byte, error) {
 }
 
 // startBuild puts b's artifact, unless its record says it was, and asks its image under its token,
-// recording what Lambda answered. Until it is put the artifact is made again, its digest recorded
-// before it is put; once it is, the bytes in the bucket are the ones the record names.
+// recording what Lambda answered. Until it is put the artifact is made again, its digest and the
+// key naming it recorded before it is put; once it is, the bytes in the bucket are the ones the
+// record names.
 func (p *Provider) startBuild(ctx context.Context, b *build) error {
 	if !b.Put {
 		artifact, err := p.artifact()
@@ -249,13 +256,14 @@ func (p *Provider) startBuild(ctx context.Context, b *build) error {
 
 		sum := sha256.Sum256(artifact)
 		b.ArtifactSHA = hex.EncodeToString(sum[:])
+		b.ArtifactKey = artifactPrefix + b.Name + "/" + b.ArtifactSHA + ".zip"
 
 		if err := p.bs.put(b); err != nil {
 			return err
 		}
 
-		if err := p.cfg.Build.Put(ctx, b.ArtifactKey, artifact); err != nil {
-			return fmt.Errorf("lambdamicrovm: put %s's artifact: %w", b.Name, err)
+		if err := p.putArtifact(ctx, b, artifact); err != nil {
+			return err
 		}
 
 		b.Put = true
@@ -266,6 +274,31 @@ func (p *Provider) startBuild(ctx context.Context, b *build) error {
 	}
 
 	return p.askImage(ctx, b)
+}
+
+// putArtifact puts b's artifact under its key. A key already written is one a put of this build
+// wrote before its record could say so, taken only once what it holds is read back as the record's
+// digest: the bucket writes no object over another, so anything else there is refused.
+func (p *Provider) putArtifact(ctx context.Context, b *build, artifact []byte) error {
+	err := p.cfg.Build.Put(ctx, b.ArtifactKey, artifact)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, ErrArtifactExists) {
+		return fmt.Errorf("lambdamicrovm: put %s's artifact: %w", b.Name, err)
+	}
+
+	held, err := p.cfg.Build.Get(ctx, b.ArtifactKey)
+	if err != nil {
+		return fmt.Errorf("lambdamicrovm: read back %s's artifact, which its key already holds: %w", b.Name, err)
+	}
+
+	if sum := sha256.Sum256(held); hex.EncodeToString(sum[:]) != b.ArtifactSHA {
+		return fmt.Errorf("lambdamicrovm: %s's artifact key holds another artifact", b.Name)
+	}
+
+	return nil
 }
 
 // askImage asks b's image under its token, the request its record holds, and records the answer.

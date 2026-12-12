@@ -1,11 +1,15 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os/user"
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/archivestore"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider/lambdamicrovm"
 )
@@ -70,5 +74,23 @@ func TestALambdaMicroVMNodesProviderIsBuiltAsTheCLIBuildsIt(t *testing.T) {
 	if _, err := NewProvider(lambdaMicroVMNodeConfig(t, "root"), "deployment"); err == nil ||
 		!strings.Contains(err.Error(), "no gateway's own") {
 		t.Errorf("a gateway of root's account: %v, want refused", err)
+	}
+}
+
+// A KEY THE BUCKET ALREADY HOLDS REACHES THE BACKEND AS ITS OWN WORD, which a build reads back; any
+// other refusal stays what it was.
+func TestAnOccupiedArtifactKeyIsTheBackendsWord(t *testing.T) {
+	t.Parallel()
+
+	occupied := artifactPut(func(context.Context, string, []byte) error {
+		return fmt.Errorf("%w: key", archivestore.ErrObjectExists)
+	})
+	if err := occupied(t.Context(), "key", nil); !errors.Is(err, lambdamicrovm.ErrArtifactExists) {
+		t.Errorf("an occupied key answered %v, want the backend's ErrArtifactExists", err)
+	}
+
+	refused := artifactPut(func(context.Context, string, []byte) error { return errors.New("access denied") })
+	if err := refused(t.Context(), "key", nil); err == nil || errors.Is(err, lambdamicrovm.ErrArtifactExists) {
+		t.Errorf("a refusal answered %v, want itself", err)
 	}
 }

@@ -62,12 +62,26 @@ func newLambdaMicroVM(cfg *config.Config, deployment string) (provider.Provider,
 		Log:  slog.Default(),
 		Build: &lambdamicrovm.BuildConfig{
 			Deployment: deployment, BaseImage: b.Build.BaseImage, BuildRole: b.Build.Role, Bucket: b.Build.Bucket,
-			Put: artifacts.Put,
+			Put: artifactPut(artifacts.Put),
+			Get: artifacts.Get,
 			// READ AT EACH BUILD, so a billet the operator replaced is the one the next image runs.
 			Billet:         func() ([]byte, error) { return os.ReadFile(b.Build.Billet) },
 			ChromeAccepted: func() bool { return chromeAccepted(cfg, deployment) },
 		},
 	})
+}
+
+// artifactPut is the bucket's no-clobber put in the backend's words: a key already written is
+// lambdamicrovm.ErrArtifactExists, which a build reads back rather than fails on.
+func artifactPut(put func(context.Context, string, []byte) error) func(context.Context, string, []byte) error {
+	return func(ctx context.Context, key string, body []byte) error {
+		err := put(ctx, key, body)
+		if errors.Is(err, archivestore.ErrObjectExists) {
+			return fmt.Errorf("%w: %w", lambdamicrovm.ErrArtifactExists, err)
+		}
+
+		return err
+	}
 }
 
 // chromeAccepted says whether google-chrome is accepted for this node: by its own images.accept,
@@ -79,8 +93,7 @@ func chromeAccepted(cfg *config.Config, deployment string) bool {
 
 	rec, ok, err := imageaccept.Read(cfg.Node.StateDir)
 
-	return err == nil && ok && rec.Carried && rec.Deployment == deployment &&
-		slices.Contains(rec.Components, string(config.ComponentGoogleChrome))
+	return err == nil && ok && rec.Accepts(deployment, string(config.ComponentGoogleChrome))
 }
 
 // gatewayUID is account's uid, which must not be root's.
