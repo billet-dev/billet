@@ -352,7 +352,10 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 	// ITS RSA HOST KEY, ONCE RELEASED (#1986): the barrier made the other types and left this one, whose
 	// prime search was most of its identity's time, to the image's unit, which the SSH server waits for
 	// whenever it starts first. Asked without waiting; a guest whose key is there does nothing.
-	if _, err := systemctlRun(ctx, "systemctl", "start", "--no-block", rsaKeyUnit); err != nil {
+	askCtx, cancel := context.WithTimeout(ctx, rsaKeyAsk)
+	defer cancel()
+
+	if _, err := systemctlRun(askCtx, "/usr/bin/systemctl", "start", "--no-block", rsaKeyUnit); err != nil {
 		log.Warn("could not ask for the fork's RSA host key; the SSH server makes it when it first starts",
 			"error", err)
 	}
@@ -362,6 +365,9 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 
 // rsaKeyUnit is the image's unit that makes a guest's RSA host key once none is there (#1986).
 const rsaKeyUnit = "billet-ssh-rsa-key.service"
+
+// rsaKeyAsk bounds asking for it: a released fork's hold returns within it whatever systemd does.
+const rsaKeyAsk = 5 * time.Second
 
 // releasedLinger is how long a released guest goes on answering "released": far more
 // than a node spends asking again (its release is bounded at a minute).

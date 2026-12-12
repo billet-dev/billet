@@ -914,9 +914,9 @@ func (b *Barrier) proveMachineID(id string) error {
 	}
 }
 
-// hostKeys replaces the SSH host keys the image carried with new ones of the same
-// types, and makes none where it carried none. Each type it removed must come back as
-// a private key whose public half is the one beside it.
+// hostKeys replaces the SSH host keys the image carried with new ones of the same types but RSA,
+// and makes none where it carried none (#1986). Each type it made must come back as a private key
+// whose public half is the one beside it; the RSA key is proved gone, and made after the release.
 func (b *Barrier) hostKeys(ctx context.Context) error {
 	keys, all, err := b.sshFiles()
 	if err != nil {
@@ -992,7 +992,14 @@ func (b *Barrier) hostKeys(ctx context.Context) error {
 		}
 	}
 
-	b.made.keys, b.made.golden = made, golden
+	// THE KEYS IT MADE, never the directory's listing: a key there it did not make, an RSA pair made
+	// before the release among them, is one the SSH server would load that reprove refuses.
+	b.made.keys = slices.DeleteFunc(slices.Clone(keys), func(private string) bool {
+		kind, _ := hostKeyType(private)
+
+		return kind == "rsa"
+	})
+	b.made.golden = golden
 
 	return b.proveKeys(ctx)
 }
@@ -1778,7 +1785,8 @@ func hostKeyType(private string) (string, bool) {
 	return kind, true
 }
 
-// defaultHostKey reports whether a host key's path is one `ssh-keygen -A` makes.
+// defaultHostKey reports whether a host key's path is one of the defaults under /etc/ssh, the paths
+// the barrier makes keys at.
 func defaultHostKey(p string) bool {
 	name, ok := strings.CutPrefix(p, "/etc/ssh/ssh_host_")
 

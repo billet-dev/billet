@@ -404,17 +404,12 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 		}
 		g.mu.Unlock()
 	case line == "/usr/sbin/sshd -T":
-		// THE KEYS IT WOULD LOAD, its defaults: those under /etc/ssh, as the guest names
-		// them.
-		keys, err := filepath.Glob(g.b.path("/etc/ssh/ssh_host_*_key"))
-		if err != nil {
-			return "", err
-		}
-
+		// THE KEYS IT WOULD LOAD, its defaults, each named whether or not its file is there, as the
+		// real one names them.
 		var shown strings.Builder
 
-		for _, key := range keys {
-			shown.WriteString("hostkey " + strings.TrimPrefix(key, g.b.root) + "\n")
+		for _, kind := range []string{"rsa", "ecdsa", "ed25519"} {
+			shown.WriteString("hostkey /etc/ssh/ssh_host_" + kind + "_key\n")
 		}
 
 		return "port 22\n" + shown.String(), nil
@@ -1699,7 +1694,9 @@ func TestAGoldensRSAKeyIsGoneAndNotMadeBeforeTheRelease(t *testing.T) {
 	g.b.output = func(ctx context.Context, bound time.Duration, name string, args ...string) (string, error) {
 		out, err := output(ctx, bound, name, args...)
 		if name == "ssh-keygen" && args[0] == "-q" && args[4] == "ed25519" {
-			if werr := os.WriteFile(g.b.path("/etc/ssh/ssh_host_rsa_key"), []byte("ssh-rsa EARLY"), 0o600); werr != nil {
+			// A WHOLE PAIR, as a keygen run early would leave.
+			if werr := errors.Join(os.WriteFile(g.b.path("/etc/ssh/ssh_host_rsa_key"), []byte("ssh-rsa EARLY"), 0o600),
+				os.WriteFile(g.b.path("/etc/ssh/ssh_host_rsa_key.pub"), []byte("ssh-rsa EARLY root@fork"), 0o644)); werr != nil {
 				return "", werr
 			}
 		}

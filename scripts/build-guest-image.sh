@@ -4341,9 +4341,9 @@ UNIT
 	# golden carried and makes the others at once, but an RSA key's prime search was most of the
 	# barrier's identity time (255 to 1357 ms on one CPU, against 4 ms for ECDSA and Ed25519), so this
 	# unit makes it, once none is there, which its hold starts once the fork is released. The SSH
-	# server requires it and starts after it, so it never answers without an RSA key of its own; the
-	# socket is left out on purpose, since the barrier restarts the socket and would otherwise wait
-	# for the key. A cold guest's key is the image's, and this does nothing.
+	# server requires it and starts after it, so it does not start without an RSA key; the socket is
+	# left out on purpose, so it keeps listening while the key is made and a connection waits for the
+	# server rather than being refused. A cold guest's key is the image's, and this does nothing.
 	install -m 0644 /dev/stdin "$rootfs/etc/systemd/system/billet-ssh-rsa-key.service" <<'UNIT'
 [Unit]
 Description=billet: make this guest's RSA SSH host key
