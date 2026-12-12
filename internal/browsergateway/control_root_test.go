@@ -57,7 +57,7 @@ func TestANodeHoldsTheSocketAndItsPeerApart(t *testing.T) {
 	const nobody, gateway = 65534, 65533
 
 	// NO GATEWAY ACCOUNT NAMED IS NONE, though root holds and serves the socket: zero is no account.
-	r := newControlRig(t, func(uid int) bool { return uid == 0 })
+	r := newControlRigAs(t, func(uid int) bool { return uid == 0 }, true)
 	if _, err := (&Control{Path: r.path}).Identity(t.Context()); !errors.Is(err, ErrNotTheGateway) ||
 		!strings.Contains(err.Error(), "no gateway account") {
 		t.Errorf("no gateway account named, root serving: %v, want refused", err)
@@ -69,8 +69,52 @@ func TestANodeHoldsTheSocketAndItsPeerApart(t *testing.T) {
 	}
 
 	if _, err := (&Control{Path: r.path, GatewayUID: gateway}).Identity(t.Context()); !errors.Is(err, ErrNotTheGateway) ||
-		!strings.Contains(err.Error(), "the socket") {
+		!strings.HasSuffix(err.Error(), ": the socket") {
 		t.Errorf("a socket nobody holds, root listening: %v, want refused by the socket", err)
+	}
+
+	// THE SOCKET THE GATEWAY'S AND ROOT LISTENING, BUT ITS DIRECTORY NOBODY'S: refused by the
+	// directory; and nobody's directory above it, the socket's own root's, refused by that.
+	if err := os.Chown(r.path, gateway, gateway); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chown(filepath.Dir(r.path), nobody, nobody); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := (&Control{Path: r.path, GatewayUID: gateway}).Identity(t.Context()); !errors.Is(err, ErrNotTheGateway) ||
+		!strings.Contains(err.Error(), "the socket's directory") {
+		t.Errorf("the socket's directory nobody's: %v, want refused by it", err)
+	}
+
+	if err := os.Chown(filepath.Dir(r.path), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	above := filepath.Join(filepath.Dir(r.path), "above")
+	inner := filepath.Join(above, "run")
+
+	if os.Mkdir(above, 0o755) != nil || os.Mkdir(inner, 0o755) != nil || os.Chown(above, nobody, nobody) != nil {
+		t.Fatal("make a directory above nobody's")
+	}
+
+	innerPath := filepath.Join(inner, "control.sock")
+
+	il, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", innerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = il.Close() })
+
+	if err := os.Chown(innerPath, gateway, gateway); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := (&Control{Path: innerPath, GatewayUID: gateway}).Identity(t.Context()); !errors.Is(err, ErrNotTheGateway) ||
+		!strings.Contains(err.Error(), "a directory above") {
+		t.Errorf("a directory above the socket's nobody's: %v, want refused by it", err)
 	}
 
 	// THE SOCKET THE GATEWAY'S, ITS LISTENER NOBODY: refused by its peer.
@@ -87,7 +131,24 @@ func TestANodeHoldsTheSocketAndItsPeerApart(t *testing.T) {
 
 	path := filepath.Join(dir, "control.sock")
 
-	helper := exec.Command(os.Args[0], "-test.run=^$") //nolint:noctx // killed by the test's cleanup
+	// A COPY OF THIS BINARY NOBODY MAY RUN: the runner's own temporary directory may sit under a
+	// home nobody cannot search.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Join(dir, "helper")
+	if err := forkSafeWriteFile(bin, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	helper := exec.Command(bin, "-test.run=^$") //nolint:noctx // killed by the test's cleanup
 	helper.Env = append(os.Environ(), controlHelperEnv+"="+path)
 	helper.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: nobody, Gid: nobody}}
 
@@ -129,4 +190,13 @@ func TestANodeHoldsTheSocketAndItsPeerApart(t *testing.T) {
 		!strings.Contains(err.Error(), "its peer") {
 		t.Errorf("the gateway's socket, nobody listening: %v, want refused by its peer", err)
 	}
+}
+
+// forkSafeWriteFile writes an executable holding syscall.ForkLock, so no parallel test's fork
+// inherits its open write descriptor and leaves it busy when it is run.
+func forkSafeWriteFile(name string, data []byte, perm os.FileMode) error {
+	syscall.ForkLock.Lock()
+	defer syscall.ForkLock.Unlock()
+
+	return os.WriteFile(name, data, perm)
 }

@@ -29,6 +29,18 @@ type controlRig struct {
 func newControlRig(t *testing.T, admit func(int) bool) *controlRig {
 	t.Helper()
 
+	return newControlRigAs(t, admit, false)
+}
+
+// newControlRigAs is newControlRig; as root a test asks it for a rig its own root test proves, since
+// root's uid is no gateway account, and an unprivileged test run as root is skipped.
+func newControlRigAs(t *testing.T, admit func(int) bool, asRoot bool) *controlRig {
+	t.Helper()
+
+	if os.Geteuid() == 0 && !asRoot {
+		t.Skip("run unprivileged: the rig's gateway is the test's own account, which root's is not")
+	}
+
 	// A SHORT PATH, within a Unix socket's bound, which t.TempDir's can pass on macOS.
 	dir, err := os.MkdirTemp("", "gw") //nolint:usetesting // a Unix socket's path bound
 	if err != nil {
@@ -331,7 +343,8 @@ func TestTheNodesProofOfTheGatewaysDirectories(t *testing.T) {
 	}
 }
 
-// A GATEWAY'S REFUSAL REACHES THE NODE AS ITS KIND: a rule refused is ErrRule.
+// A GATEWAY'S REFUSAL REACHES THE NODE AS ITS KIND: a rule refused is ErrRule, and a session
+// another registrant holds ErrRegistrant.
 func TestAGatewaysRefusalReachesTheNodeAsItsKind(t *testing.T) {
 	t.Parallel()
 
@@ -339,5 +352,14 @@ func TestAGatewaysRefusalReachesTheNodeAsItsKind(t *testing.T) {
 
 	if err := r.client.Register(t.Context(), sha256.Sum256([]byte("x")), []string{"*.example"}); !errors.Is(err, ErrRule) {
 		t.Errorf("a rule the gateway refused: %v, want ErrRule", err)
+	}
+
+	held := sha256.Sum256([]byte("another node's"))
+	if err := r.reg.Register("uid:another", held, Rule{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.client.Register(t.Context(), held, nil); !errors.Is(err, ErrRegistrant) {
+		t.Errorf("a session another registrant holds: %v, want ErrRegistrant", err)
 	}
 }
