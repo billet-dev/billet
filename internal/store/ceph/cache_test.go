@@ -166,6 +166,10 @@ func (f *cacheFake) run(ctx context.Context, _ string, args []string) ([]byte, e
 
 	f.calls = append(f.calls, slices.Clone(args))
 
+	if out, ok := registryCall(args); ok {
+		return out, nil
+	}
+
 	// THE CEPH COMMAND ANSWERS JSON ONLY WHEN IT IS ASKED FOR, and plain text otherwise.
 	if (slices.Contains(args, "df") || slices.Contains(args, "dump")) && !slices.Contains(args, "json") {
 		return []byte("--- RAW STORAGE ---\nCLASS  SIZE  AVAIL\n"), nil
@@ -716,7 +720,13 @@ func (f *cacheFake) image(verb string, tail, all []string) ([]byte, error) {
 			info["create_timestamp"] = created.In(time.Local).Format(time.ANSIC)
 		}
 		if id, ok := f.imageIDs[tail[0]]; ok {
-			info["id"] = id
+			// AN EMPTY ID IS ONE RBD DOES NOT SAY.
+			if id != "" {
+				info["id"] = id
+			}
+		} else {
+			// AN ID OF ITS OWN, which a discard's record reads (#1518).
+			info["id"] = fakeImageID(tail[0])
 		}
 		// rbd answers in prose unless asked for json, as a caller that forgot to ask
 		// would read it.

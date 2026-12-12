@@ -68,7 +68,7 @@ var rbdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // these to by reading its constants, so a change to the store fails in the store): read as an
 // image's own name and nothing else, never a pool's or a snapshot's, so every run that takes
 // a lock or records a claim is read whole (#1664, #1443).
-var rbdLockImages = []string{".publish-lock", ".golden-generation-lock", ".cache-index", ".trash-claims"}
+var rbdLockImages = []string{".publish-lock", ".golden-generation-lock", ".cache-index", ".trash-claims", ".discards"}
 
 // LockImages are the names, each beginning with a dot, that a run's rbd calls read as the
 // store's own images and never a run's.
