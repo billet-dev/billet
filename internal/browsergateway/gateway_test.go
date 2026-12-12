@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,11 @@ func selfSigned(t *testing.T, names ...string) tls.Certificate {
 type names map[string][]netip.Addr
 
 func (n names) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	host, ok := strings.CutSuffix(host, ".")
+	if !ok {
+		return nil, errors.New("a name not fully qualified")
+	}
+
 	if a, ok := n[host]; ok {
 		return a, nil
 	}

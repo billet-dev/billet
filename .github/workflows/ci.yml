@@ -1658,6 +1658,15 @@ jobs:
           cat "$RUNNER_TEMP/browsergateway.out"
           grep -q -- "^--- PASS: TestANodeHoldsTheSocketAndItsPeerApart " "$RUNNER_TEMP/browsergateway.out" || { echo "TestANodeHoldsTheSocketAndItsPeerApart did not pass"; exit 1; }
 
+      - name: Prove the browser gateway binds its control socket only in a directory root or it holds
+        if: matrix.group == 'policy'
+        run: |
+          go test -c -o "$RUNNER_TEMP/appgateway.test" ./internal/app
+          cd internal/app
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/appgateway.test" -test.count=1 -test.v -test.run '^(TestAGatewaysSocketDirectoryIsRootsOrItsOwn)$' > "$RUNNER_TEMP/appgateway.out" 2>&1 || { cat "$RUNNER_TEMP/appgateway.out"; exit 1; }
+          cat "$RUNNER_TEMP/appgateway.out"
+          grep -q -- "^--- PASS: TestAGatewaysSocketDirectoryIsRootsOrItsOwn " "$RUNNER_TEMP/appgateway.out" || { echo "TestAGatewaysSocketDirectoryIsRootsOrItsOwn did not pass"; exit 1; }
+
       # Measure unit effects and command readers against disposable systemd 255.
       # Compile as the runner; run as root from each package's directory.
       # The command handoff uses a temporary PostgreSQL ledger.

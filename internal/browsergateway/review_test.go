@@ -291,6 +291,11 @@ func (r *recorded) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr,
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	host, ok := strings.CutSuffix(host, ".")
+	if !ok {
+		return nil, errors.New("a name not fully qualified")
+	}
+
 	r.asked = append(r.asked, host)
 
 	if a, ok := r.names[host]; ok {
