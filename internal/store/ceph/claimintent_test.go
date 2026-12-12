@@ -450,11 +450,18 @@ func TestAClaimKilledAtEachStepIsFinishedByItsIntent(t *testing.T) {
 			stage: func(f *claimFake, claim string) {
 				f.pool[claim] = claimID
 			}},
-		"in the pool and the trash at once": {step: stepReturning, want: person, stage: func(f *claimFake, claim string) {
-			f.pool[claim] = claimID
-			f.trash[claimID] = claim
-			delete(f.snaps, claimID)
-		}},
+		"returning, in the pool and the trash at once": {step: stepReturning, want: kept,
+			stage: func(f *claimFake, claim string) {
+				f.pool[claim] = claimID
+				f.trash[claimID] = claim
+				delete(f.snaps, claimID)
+			}},
+		"unmarking, in the pool and the trash at once": {step: stepUnmarking, want: person,
+			stage: func(f *claimFake, claim string) {
+				f.pool[claim] = claimID
+				f.trash[claimID] = claim
+				delete(f.snaps, claimID)
+			}},
 		"restoring a returned claim, in the pool since the listing": {step: stepRestoring, want: person,
 			from: func(c *Client) string { return c.trashClaimName(claimID, claimBuilder) },
 			stage: func(f *claimFake, claim string) {
@@ -632,6 +639,45 @@ func TestAReturnKilledPartwayIsFinishedByThePurge(t *testing.T) {
 		if err != nil || n != 1 || len(f.trash) != 0 || intentsLeft(f) != 0 {
 			t.Errorf("%s: PurgeTrash = %d, %v, trash %v, %d intents; want its move finished, the entry deleted and its "+
 				"intent forgotten", name, n, err, f.trash, intentsLeft(f))
+		}
+	}
+}
+
+// A RETURN KILLED BEFORE IT DROPPED THE NAME IS FINISHED BY THE PURGE (#1443): its entry moving, its name
+// still the entry's, listed in the pool and the trash at once; recovery records it returned and the purge,
+// told it is moving (117), finishes the move by its name and deletes it. A held id is not finished.
+func TestAReturnKilledBeforeItDroppedTheNameIsFinishedByThePurge(t *testing.T) {
+	t.Parallel()
+
+	for name, held := range map[string]bool{"its intent read": false, "its id held": true} {
+		f := newClaimFake()
+		c := claimClient(t, f, claimOwner)
+		claim := c.trashClaimName(claimID, claimBuilder)
+		f.pool[claim] = claimID
+		f.trash[claimID] = claim
+		f.movePending = map[string]bool{claimID: true}
+		putIntent(t, f, c, 1, ours(c, stepReturning, ""))
+
+		if held {
+			// RETURNED IN THIS PROCESS'S MEMORY FROM AN EARLIER PASS, and now a key that does not parse.
+			c.intentKeys.setStep(claimID, stepReturned)
+			f.meta[f.pool[claimIntentsImage]][c.claimIntentKey(claimID, 2)] = "{not json"
+		}
+
+		n, err := c.PurgeTrash(t.Context())
+
+		if held {
+			if !f.movePending[claimID] || len(f.trash) != 1 {
+				t.Errorf("%s: PurgeTrash = %d, %v, trash %v; want the held claim's move left alone", name, n, err,
+					f.trash)
+			}
+
+			continue
+		}
+
+		if err != nil || n != 1 || len(f.trash) != 0 || len(f.claimPool()) != 0 || intentsLeft(f) != 0 {
+			t.Errorf("%s: PurgeTrash = %d, %v, pool %v, trash %v, %d intents; want its move finished, the entry "+
+				"deleted and its intent forgotten", name, n, err, f.pool, f.trash, intentsLeft(f))
 		}
 	}
 }

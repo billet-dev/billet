@@ -846,10 +846,19 @@ func (c *Client) resolveClaimIntent(ctx context.Context, id string, intent claim
 				"restore, so it is %w", handle, errClaimForAPerson)
 		}
 
-		// IN THE POOL AND THE TRASH AT ONCE, a move half done: moving it again only fails, every pass.
+		// IN THE POOL AND THE TRASH AT ONCE. A move back killed before it dropped the name leaves its
+		// entry moving with the name still the entry's (measured 2026-11-15, resumeTrashMove): recorded
+		// returned, so the purge finishes it only on `trash rm`'s answer that it is moving (117), which a
+		// person's half-landed restore (16) never gives. Before its move, unmarking, it is a person's.
 		if inPool && trashed == intent.Claim {
-			return fmt.Errorf("ceph: the claim %s is listed in the pool and the trash at once, so it is %w", handle,
-				errClaimForAPerson)
+			if intent.Step == stepReturning {
+				intent.Step = stepReturned
+
+				return c.recordClaimIntent(ctx, id, intent)
+			}
+
+			return fmt.Errorf("ceph: the claim %s is listed in the pool and the trash at once before its move, so "+
+				"it is %w", handle, errClaimForAPerson)
 		}
 	}
 

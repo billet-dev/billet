@@ -297,6 +297,11 @@ func (f *claimFake) trashVerb(args []string) ([]byte, error) {
 
 			return nil, exitError(2, "rbd: error: image does not exist in trash")
 		}
+		// A PENDING MOVE REFUSES A RESTORE, as Ceph does.
+		if f.movePending[id] {
+			return nil, exitError(16, "rbd: restore error: (16) Device or resource busy")
+		}
+
 		// A HALF-LANDED RESTORE OF THIS ID TO THIS NAME IS FINISHED BY THE SAME RESTORE AGAIN.
 		if f.pool[name] == id {
 			delete(f.trash, id)
@@ -329,6 +334,15 @@ func (f *claimFake) trashVerb(args []string) ([]byte, error) {
 			}
 
 			return nil, exitError(2, "rbd: error opening image: (2) No such file or directory")
+		}
+
+		// A MOVE LEFT PENDING WITH ITS NAME STILL THE ENTRY'S is finished by a move of the name
+		// (measured 2026-11-15).
+		if f.movePending[id] {
+			delete(f.pool, name)
+			delete(f.movePending, id)
+
+			return nil, nil
 		}
 
 		// THE ID STILL IN THE TRASH, a restore half landed: the move drops the name and answers ESTALE
