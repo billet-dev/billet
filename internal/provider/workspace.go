@@ -840,6 +840,13 @@ type WorkspaceKeeper interface {
 	KeepWorkspaces(ctx context.Context, running []*Instance)
 }
 
+// HostNetworkWatcher is a WorkspaceKeeper that rewrites the host's rules around running workspaces
+// as soon as the host's addresses or routes change, rather than at the next sweep (#1467): run by its
+// node on a loop of its own, until ctx ends.
+type HostNetworkWatcher interface {
+	WatchHostNetworks(ctx context.Context)
+}
+
 // OwnAddressRefuser is a WorkspaceHost that can learn its node's own public address and
 // refuse it to every workspace (node.egress.own_address, #1437). Learns says it was asked
 // to; Refuses says it holds at least one such address, which every workspace is refused.

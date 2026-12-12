@@ -473,6 +473,11 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	stopKeeper := runProviderKeeper(context.WithoutCancel(ctx), p)
 	defer stopKeeper()
 
+	// AND THE HOST'S NETWORKS WATCHED (#1467), on a loop of its own, not ended by the signal either: a
+	// drain goes on serving the workspaces that run, whose rules refuse the networks the host is on.
+	stopNetworks := runHostNetworkWatch(context.WithoutCancel(ctx), p)
+	defer stopNetworks()
+
 	// EACH WORKSPACE OWNER'S HOME (#513), where node.ceph.homes or node.efs_homes says this node
 	// reaches it: the control plane provisions every one (#1157).
 	homes, err := NodeHomes(cfg)
