@@ -983,7 +983,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// A START SENT WHOSE OWNER ASKED ITS REMOVAL WITHOUT DISCARD IS THE REMOVAL'S (#1428), as a
 	// running VMM is: its node answers whether it stopped it on a saved checkout, and a start sent
 	// again, a find or a stop here would race that answer.
-	if cmp.Phase == workspace.PhaseLaunching && ws.GuardedRemoval() {
+	if ws.State == workspace.StateCreating && cmp.Phase == workspace.PhaseLaunching && ws.GuardedRemoval() {
 		return nil
 	}
 

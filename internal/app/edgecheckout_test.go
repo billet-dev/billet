@@ -116,7 +116,11 @@ func TestACheckoutIsReadFromItsGuestThroughItsNode(t *testing.T) {
 		"a create whose start was sent": {ws: workspace.Workspace{ID: running.ID, State: workspace.StateCreating,
 			CurrentCompute: "sent"}, plane: &checkoutPlane{answer: encoded(t, guestcheckout.Report{State: guestcheckout.Saved})}},
 		"a create never sent": {ws: workspace.Workspace{ID: running.ID, State: workspace.StateCreating,
-			CurrentCompute: "placed"}, plane: &checkoutPlane{}, unread: "creating"},
+			CurrentCompute: "placed"}, plane: &checkoutPlane{}, unread: "has not reached its host"},
+		// A SENT CREATE'S GUEST NOT RELEASED YET is refused by its node, and is unread.
+		"a create whose guest is not released": {ws: workspace.Workspace{ID: running.ID,
+			State: workspace.StateCreating, CurrentCompute: "sent"},
+			plane: &checkoutPlane{err: fmt.Errorf("x: %w", nodeplane.ErrStreamNotRunning)}, unread: "starting"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -131,9 +135,10 @@ func TestACheckoutIsReadFromItsGuestThroughItsNode(t *testing.T) {
 					t.Fatalf("read answered %+v, %v; want unread saying %q", got, err, tc.unread)
 				}
 
-				// A WORKSPACE NOT RUNNING, NOR A CREATE WHOSE START WAS SENT, HAS NO GUEST TO ASK, and none
-				// is asked.
-				if tc.ws.State != workspace.StateRunning && len(tc.plane.opens) != 0 {
+				// A WORKSPACE NOT RUNNING HAS NO GUEST TO ASK, and none is asked, but for a create whose
+				// start was sent, whose guest is.
+				sent := tc.ws.State == workspace.StateCreating && tc.ws.CurrentCompute == "sent"
+				if tc.ws.State != workspace.StateRunning && !sent && len(tc.plane.opens) != 0 {
 					t.Fatalf("a %s workspace's checkout was asked: %v", tc.ws.State, tc.plane.opens)
 				}
 
