@@ -20,6 +20,11 @@ func lambdaMicroVMNodeConfig(t *testing.T, account string) *config.Config {
 			Gateway: config.LambdaMicroVMGateway{
 				Address: "10.0.1.5:3128", ControlSocket: "/run/billet-gateway/control.sock", Account: account,
 			},
+			Build: config.LambdaMicroVMBuild{
+				BaseImage: "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
+				Role:      "arn:aws:iam::111122223333:role/billet-build", Bucket: "billet-artifacts",
+				Billet: "/usr/lib/billet/linux-amd64/billet",
+			},
 		},
 	}}
 }
@@ -54,10 +59,12 @@ func TestALambdaMicroVMNodesProviderIsBuiltAsTheCLIBuildsIt(t *testing.T) {
 	stop := runProviderKeeper(t.Context(), p)
 	stop()
 
-	// A NODE OF IT SAYS IT RUNS BROWSERS ONLY ONCE ITS GATEWAY ANSWERS, as the registration reads its
-	// capability: with none answering, never browsers.
-	if c := NodeWorkspaceCapability(t.Context(), p, slog.New(slog.DiscardHandler)); c != nil && c.Browsers {
-		t.Errorf("a lambda-microvm node whose gateway answers nothing says it runs browsers: %+v", c)
+	// A NODE OF IT BUILDS BROWSER GOLDENS THROUGH ITS REGION'S STORE, AND SAYS IT RUNS BROWSERS ONLY ONCE
+	// ITS GATEWAY ANSWERS, as the registration reads its capability.
+	c := NodeWorkspaceCapability(t.Context(), p, slog.New(slog.DiscardHandler))
+	if c == nil || !c.Builds || c.Store != "lambda-microvm:us-west-2" || c.Browsers || c.Runs {
+		t.Errorf("a lambda-microvm node whose gateway answers nothing says %+v, want it builds through its "+
+			"region's store and runs nothing", c)
 	}
 
 	if _, err := NewProvider(lambdaMicroVMNodeConfig(t, "root"), "deployment"); err == nil ||
