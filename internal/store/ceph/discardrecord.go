@@ -39,6 +39,9 @@ var discardDeployment = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // discardSweepMax is how many records a pass asks about whose image the trash no longer lists.
 const discardSweepMax = 64
 
+// discardsCreateBound is how long the registry's creation may take, apart from its caller's.
+const discardsCreateBound = 2 * time.Minute
+
 // discardSweepAge is how old a record must be before a sweep asks about it: a discard recorded
 // since is one whose move may still be on its way, which a listing does not yet show.
 const discardSweepAge = time.Hour
@@ -62,6 +65,8 @@ type discardRegistry struct {
 
 	mu       sync.Mutex
 	reported map[string]bool
+	// sweepFrom is where the next sweep's turn begins among the records it asks about.
+	sweepFrom int
 }
 
 func (c *Client) discardsHandle() string { return c.cfg.CachePool + "/" + discardsImage }
@@ -120,10 +125,13 @@ func (c *Client) recordDiscard(ctx context.Context, handle, deployment string) e
 		return err
 	}
 
-	// MADE ONLY UNTIL A WRITE FINDS IT, as the publish lock's image is.
+	// MADE ONLY UNTIL A WRITE FINDS IT, as the publish lock's image is. ON A CONTEXT AND A BOUND OF
+	// ITS OWN: a create killed after it named the image and before it wrote its header leaves a
+	// registry the pool lists and nothing can open, which holds every purge on the pool until a
+	// person removes it.
 	if !c.discards.made.Load() {
-		if _, createErr := c.rbdCmd(ctx, false, "create", c.discardsHandle(), "--size", "1",
-			"--image-feature", "layering"); createErr != nil {
+		if _, createErr := c.rbdOutputWithin(context.WithoutCancel(ctx), discardsCreateBound, false, "create",
+			c.discardsHandle(), "--size", "1", "--image-feature", "layering"); createErr != nil {
 			// THE ORDINARY CASE IS THAT IT EXISTS, which rbd answers as a failure; the write
 			// below says whether it does.
 			_ = createErr
@@ -217,7 +225,10 @@ func (c *Client) discardsForPurge(ctx context.Context) (map[string]discardRecord
 				"purged this pass", err, listErr)
 		case slices.Contains(names, discardsImage):
 			return nil, nil, fmt.Errorf("ceph: the pool lists %s, which cannot be opened, so whose each trash "+
-				"entry is cannot be told; nothing is purged this pass", c.discardsHandle())
+				"entry is cannot be told; nothing is purged this pass (one a create left without its header holds "+
+				"no record: once `rbd info` of it fails and `rbd image-meta list` of it answers ENOENT, a person "+
+				"removes it with `rbd rm %s`, and the next discard makes it again)", c.discardsHandle(),
+				c.discardsHandle())
 		}
 
 		return map[string]discardRecord{}, nil, nil
@@ -302,18 +313,38 @@ func (c *Client) sweepDiscardRecords(ctx context.Context, records map[string]dis
 		return []error{fmt.Errorf("ceph: list the pool to sweep the discard registry: %w", err)}
 	}
 
-	var failures []error
+	// THE LISTINGS FIRST, WHICH COST NO CALL, then at most discardSweepMax asked by their id, from
+	// where the last pass stopped: records that stay (another deployment's, one a child holds, one
+	// rbd cannot answer for) never take every pass's turn.
+	var asked []string
 
-	slices.Sort(candidates)
-
-	for _, id := range candidates[:min(len(candidates), discardSweepMax)] {
-		record := records[id]
-		_, name, _ := strings.Cut(record.Name, "/")
+	for _, id := range candidates {
+		_, name, _ := strings.Cut(records[id].Name, "/")
 
 		if slices.ContainsFunc(entries, func(e cacheTrashImage) bool { return e.ID == id }) ||
 			(name != "" && slices.Contains(names, name)) {
 			continue
 		}
+
+		asked = append(asked, id)
+	}
+
+	slices.Sort(asked)
+
+	c.discards.mu.Lock()
+	start := 0
+	if len(asked) > 0 {
+		start = c.discards.sweepFrom % len(asked)
+	}
+	c.discards.sweepFrom = start + discardSweepMax
+	c.discards.mu.Unlock()
+
+	asked = append(asked[start:], asked[:start]...)
+
+	var failures []error
+
+	for _, id := range asked[:min(len(asked), discardSweepMax)] {
+		record := records[id]
 
 		if _, err := c.rbdCmd(ctx, true, "info", "-p", c.cfg.CachePool, "--image-id", id); !exitedWith(err, enoent) {
 			continue

@@ -3,6 +3,7 @@ package ceph
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -376,4 +377,66 @@ func movesToTrash(call *ast.CallExpr) bool {
 	i := slices.Index(words, "trash")
 
 	return i >= 0 && i+1 < len(words) && words[i+1] == "mv"
+}
+
+// RECORDS THAT STAY NEVER TAKE EVERY PASS'S TURN (#1518): more than a pass asks about of records still
+// in the trash, sorting first, do not keep a gone image's record from its sweep; and more than a pass
+// asks about of records rbd cannot answer for are taken in turns, so the one after them is reached.
+func TestRecordsThatStayNeverTakeEverySweepsTurn(t *testing.T) {
+	t.Parallel()
+
+	const gone = "ffffffffffffff"
+
+	t.Run("still in the trash", func(t *testing.T) {
+		t.Parallel()
+
+		f := newClaimFake()
+		for i := range discardSweepMax + 6 {
+			id := fmt.Sprintf("%014x", i)
+			f.trash[id] = "unsettleable-" + id
+			putDiscard(f, "dep-b", id)
+		}
+
+		putDiscard(f, "dep-a", gone)
+
+		if _, err := discardClient(t, f, "dep-a").PurgeTrash(t.Context()); err != nil &&
+			!strings.Contains(err.Error(), `"dep-b"'s discard`) {
+			t.Fatalf("PurgeTrash = %v", err)
+		}
+
+		if _, ok := f.meta[f.pool[discardsImage]][discardKey("dep-a", gone)]; ok {
+			t.Fatal("a gone image's record stayed behind records still in the trash")
+		}
+	})
+
+	t.Run("unanswered, in turns", func(t *testing.T) {
+		t.Parallel()
+
+		f := newClaimFake()
+		f.idUnread = map[string]bool{}
+
+		for i := range discardSweepMax + 6 {
+			id := fmt.Sprintf("%014x", i)
+			f.idUnread[id] = true
+			putDiscard(f, "dep-a", id)
+		}
+
+		putDiscard(f, "dep-a", gone)
+
+		c := discardClient(t, f, "dep-a")
+
+		for range 2 {
+			if _, err := c.PurgeTrash(t.Context()); err != nil {
+				t.Fatalf("PurgeTrash = %v", err)
+			}
+		}
+
+		if _, ok := f.meta[f.pool[discardsImage]][discardKey("dep-a", gone)]; ok {
+			t.Fatal("a gone image's record was never reached behind records rbd could not answer for")
+		}
+
+		if left := len(f.meta[f.pool[discardsImage]]); left != discardSweepMax+6 {
+			t.Fatalf("%d records left, want every unanswered one kept", left)
+		}
+	})
 }
