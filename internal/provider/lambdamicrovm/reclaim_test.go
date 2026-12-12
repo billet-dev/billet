@@ -69,7 +69,8 @@ func (f *fakeImages) ListImages(_ context.Context, prefix string) ([]awsmicrovm.
 		}
 	}
 
-	// IN NAME ORDER, so which of several a reclaim picks is the same every run.
+	// IN NAME ORDER, so a reclaim that wrongly took a name another's begins with takes the same one
+	// every run, and its test fails every run.
 	slices.SortFunc(out, func(a, b awsmicrovm.Image) int { return strings.Compare(a.Name, b.Name) })
 
 	return out, nil
@@ -320,7 +321,7 @@ func TestAReclaimDeletesOnlyWhatItProved(t *testing.T) {
 	// ITS NAME A PREFIX OF ANOTHER'S: only itself is judged and deleted.
 	prefix := newBuildRig(t)
 	prefix.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
-	longer := prefix.images.plant(provider.InstanceName(otherBuilder+"0"), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	longer := prefix.images.plant(provider.InstanceName(otherBuilder+"0"), ownerTags("deployment-2"), awsmicrovm.VersionSuccessful)
 
 	if order, err := reclaim(prefix, otherBuilder); err != nil || strings.Join(order, " ") != "delete-image" {
 		t.Errorf("an image whose name begins another's: %v %v, want itself deleted", order, err)
@@ -353,6 +354,17 @@ func TestAReclaimDeletesOnlyWhatItProved(t *testing.T) {
 
 	if order, err := reclaim(deleted, otherBuilder); err != nil || len(order) != 0 {
 		t.Errorf("an image already deleted: %v %v, want nothing to reclaim", order, err)
+	}
+
+	// DELETED IS JUDGED BEFORE ITS TAG, another deployment's or none: it deletes nothing either way.
+	for name, tags := range map[string]map[string]string{"another's": ownerTags("deployment-2"), "untagged": nil} {
+		gone := newBuildRig(t)
+		arnGone := gone.images.plant(provider.InstanceName(otherBuilder), tags, awsmicrovm.VersionSuccessful)
+		gone.images.imageState = map[string]awsmicrovm.ImageState{arnGone: awsmicrovm.ImageDeleted}
+
+		if order, err := reclaim(gone, otherBuilder); err != nil || len(order) != 0 {
+			t.Errorf("a deleted image %s: %v %v, want nothing to reclaim", name, order, err)
+		}
 	}
 
 	// AN UPDATE'S STATE, WHICH BILLET NEVER MAKES: could-not-tell, whatever its latest version says.
@@ -464,16 +476,20 @@ func TestAReclaimChecksAFailedVersionAndATerminatingMicroVM(t *testing.T) {
 	lost.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
 	lost.images.deleteErr = awsmicrovm.ErrNotFound
 
-	if _, err := reclaim(lost, otherBuilder); err == nil {
-		t.Error("a delete answered NotFound was taken as reclaimed")
+	if order, err := reclaim(lost, otherBuilder); err == nil || errors.Is(err, provider.ErrGoldenInUse) ||
+		strings.Join(order, " ") != "delete-refused" {
+		t.Errorf("a delete answered NotFound: %v %v, want could-not-tell after the delete was asked", order, err)
 	}
 
-	// GOING: no golden of the node's.
-	going := newBuildRig(t)
-	arnGoing := going.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
-	going.images.imageState = map[string]awsmicrovm.ImageState{arnGoing: awsmicrovm.ImageDeleting}
+	// GOING OR GONE: no golden of the node's.
+	for _, state := range []awsmicrovm.ImageState{awsmicrovm.ImageDeleting, awsmicrovm.ImageDeleted} {
+		going := newBuildRig(t)
+		arnGoing := going.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"),
+			awsmicrovm.VersionSuccessful)
+		going.images.imageState = map[string]awsmicrovm.ImageState{arnGoing: state}
 
-	if disks, err := going.p.GoldenDisks(t.Context()); err != nil || len(disks) != 0 {
-		t.Errorf("an image being deleted is listed as %+v (%v), want no golden", disks, err)
+		if disks, err := going.p.GoldenDisks(t.Context()); err != nil || len(disks) != 0 {
+			t.Errorf("an image %s is listed as %+v (%v), want no golden", state, disks, err)
+		}
 	}
 }

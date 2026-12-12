@@ -384,7 +384,8 @@ func (c *Client) ListImages(ctx context.Context, prefix string) ([]Image, error)
 
 	var all []Image
 
-	// LISTED IS EVERY IMAGE ANY PAGE NAMED, its prefix or not: what says whether a page advanced.
+	// LISTED IS EVERY ITEM ANY PAGE NAMED, its prefix or not, keyed by its name and ARN together, so
+	// a stranger carrying another's ARN never shadows it: what says whether a page advanced.
 	listed := map[string]bool{}
 	tokens := map[string]bool{}
 	next := ""
@@ -414,31 +415,33 @@ func (c *Client) ListImages(ctx context.Context, prefix string) ([]Image, error)
 		fresh := 0
 
 		for _, w := range items {
-			// EVERY ITEM IS A NAME AND AN ARN THAT ENDS IN IT, which no real image fails and nothing
-			// else is asked of: an image's state, versions and tags are GetImage's, read again, so an
-			// image in a shape billet does not know, a stranger's or one named billet-, never stops a
-			// listing. One not beginning with the prefix is counted for the pager alone.
+			// EVERY ITEM IS A NAME AND AN ARN, and one not beginning with the prefix, a stranger's in
+			// any shape the account holds it, is counted for the pager and asked nothing else. One
+			// kept is an ARN of an image that ends in its name, and nothing more: its state, versions
+			// and tags are GetImage's, read again, so an image in a shape billet does not know never
+			// stops a listing.
 			name, nameOK := w.text("name")
 			arn, arnOK := w.text("imageArn")
+			key := name + "\x00" + arn
 
-			if !nameOK || !arnOK || name == "" || !strings.HasSuffix(arn, ":microvm-image:"+name) || onPage[arn] {
+			if !nameOK || !arnOK || name == "" || arn == "" || onPage[key] {
 				return nil, ErrBadAnswer
 			}
 
-			onPage[arn] = true
+			onPage[key] = true
 
-			if listed[arn] {
+			if listed[key] {
 				continue
 			}
 
-			listed[arn] = true
+			listed[key] = true
 			fresh++
 
 			if !strings.HasPrefix(name, prefix) {
 				continue
 			}
 
-			if !validImageARN(arn) {
+			if !strings.HasSuffix(arn, ":microvm-image:"+name) || !validImageARN(arn) {
 				return nil, ErrBadAnswer
 			}
 

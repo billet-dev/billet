@@ -132,6 +132,24 @@ func TestAStrangersImageNeverStopsAListing(t *testing.T) {
 	}
 }
 
+// A STRANGER IS ASKED NOTHING BUT A NAME AND AN ARN: one whose ARN does not end in its name, or that
+// carries a kept image's ARN, neither stops the listing nor shadows the image.
+func TestAStrangerIsAskedOnlyANameAndAnARN(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[`+ //nolint:errcheck // the client's reading is the assertion
+			`{"name":"x-billet-a","imageArn":"arn:aws:lambda:us-west-2:111122223333:microvm-image:billet-a","state":"CREATED"}`+
+			`,{"name":"managed-billet-base","imageArn":"arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1:7","state":"CREATED"}`+
+			`,`+imageItem("billet-a", "CREATED")+`]}`)
+	})
+
+	got, err := c.ListImages(t.Context(), "billet-")
+	if err != nil || len(got) != 1 || got[0].Name != "billet-a" {
+		t.Errorf("listed %+v, %v; want billet-a past the strangers", got, err)
+	}
+}
+
 // A PAGE OF ONLY STRANGERS, WITH MORE TO COME, IS A PAGE THAT ADVANCED.
 func TestAPageOfOnlyStrangersAdvances(t *testing.T) {
 	t.Parallel()
