@@ -41,8 +41,11 @@ type LambdaMicroVMBuild struct {
 // LambdaMicroVMImageBuilder is the role a lambda-microvm node assumes to create a golden's image,
 // and nothing else: an image's create under the deployment's owner tag alone, its tagging, passing
 // Lambda's INTERNET_EGRESS connector the image's build has (a create naming no connector is asked
-// it, measured 2026-12-12), and passing the build role to Lambda alone. It runs nothing, so the
-// egress it may pass is an image's build's, never a session's.
+// it, measured 2026-12-12), and passing the build role to Lambda alone. It runs no session, denied
+// every MicroVM's run, read, token, end, suspend and resume and an image's update whatever else it
+// holds, so the egress it may pass is an image's build's (its build and validation), never a
+// session's. That this grant suffices for a create is AWS's documentation and inference, not yet a
+// create run under it.
 type LambdaMicroVMImageBuilder struct {
 	// BuildRole is node.lambda_microvm.build.role.
 	BuildRole string
@@ -138,14 +141,13 @@ func lambdaMicroVMStatements(partition, region, owner string, m LambdaMicroVM) (
 			Sid: "BilletMicroVMNetworkRead", Effect: "Allow",
 			Action: ec2.NetworkReadIAMActions(), Resource: []string{"*"},
 		},
-		// LAMBDA'S OWN WAY TO THE INTERNET, denied in every region, whatever else the role holds.
-		// Should the real test find a golden's create refused by it (a create naming no egress
-		// connector leaves its image INTERNET_EGRESS, measured), builds move to a principal of their
-		// own, never this deny away from the node that runs sessions.
+		// LAMBDA'S OWN WAY TO THE INTERNET, denied in every region, its versions too, whatever else
+		// the role holds. An image's create, which is asked it (measured 2026-12-12), is the image
+		// builder's, never the node's.
 		Statement{
 			Sid: "BilletMicroVMDenyInternetEgress", Effect: "Deny",
 			Action:   []string{awsmicrovm.ActionPassConnector},
-			Resource: []string{config.InternetEgressConnector("*")},
+			Resource: []string{config.InternetEgressConnector("*"), config.InternetEgressConnector("*") + ":*"},
 		},
 		// NO SUSPEND AND NO RESUME, whatever else the role holds (ADR-057, amended 2026-12-08).
 		Statement{
@@ -268,6 +270,12 @@ func lambdaMicroVMImageBuilderStatements(partition, suffix, region, owner string
 			Condition: map[string]any{
 				"StringEquals": map[string]any{"iam:PassedToService": "lambda." + suffix},
 			},
+		},
+		// NO SESSION, whatever else the role holds.
+		{
+			Sid: "BilletMicroVMImageBuilderRunsNothing", Effect: "Deny",
+			Action:   union(awsmicrovm.VMIAMActions(), awsmicrovm.NeverIAMActions(), []string{awsmicrovm.ActionUpdateImage}),
+			Resource: []string{"*"},
 		},
 	}, nil
 }

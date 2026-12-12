@@ -49,6 +49,16 @@ type BuildConfig struct {
 	Creator ImageCreator
 }
 
+// Creator is the build's image creator, nil for a node that builds none: what an assembly's
+// test holds to the builder role.
+func (p *Provider) Creator() ImageCreator {
+	if p.cfg.Build == nil {
+		return nil
+	}
+
+	return p.cfg.Build.Creator
+}
+
 // ImageCreator creates an image's first version; an awsmicrovm.Client acting as the builder role
 // is one.
 type ImageCreator interface {

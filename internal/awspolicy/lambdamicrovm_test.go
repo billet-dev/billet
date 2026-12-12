@@ -54,7 +54,8 @@ func TestALambdaMicroVMNodesGrantIsItsDeploymentsImages(t *testing.T) {
 {"Sid":"BilletMicroVMNetworkRead","Effect":"Allow",
  "Action":["ec2:DescribeSubnets","ec2:DescribeVpcAttribute","ec2:DescribeSecurityGroups"],"Resource":["*"]},
 {"Sid":"BilletMicroVMDenyInternetEgress","Effect":"Deny","Action":["lambda:PassNetworkConnector"],
- "Resource":["arn:aws:lambda:*:aws:network-connector:aws-network-connector:INTERNET_EGRESS"]},
+ "Resource":["arn:aws:lambda:*:aws:network-connector:aws-network-connector:INTERNET_EGRESS",
+  "arn:aws:lambda:*:aws:network-connector:aws-network-connector:INTERNET_EGRESS:*"]},
 {"Sid":"BilletMicroVMDenySuspend","Effect":"Deny","Action":["lambda:SuspendMicrovm","lambda:ResumeMicrovm"],
  "Resource":["*"]},
 {"Sid":"BilletMicroVMAssumeImageBuilder","Effect":"Allow","Action":["sts:AssumeRole"],
@@ -99,7 +100,11 @@ func TestALambdaMicroVMImageBuildersGrantCreatesAndNothingElse(t *testing.T) {
  "Resource":["arn:aws:lambda:us-west-2:aws:network-connector:aws-network-connector:INTERNET_EGRESS"]},
 {"Sid":"BilletMicroVMPassBuildRole","Effect":"Allow","Action":["iam:PassRole"],
  "Resource":["arn:aws:iam::123456789012:role/billet-microvm-build"],
- "Condition":{"StringEquals":{"iam:PassedToService":"lambda.amazonaws.com"}}}]}`)
+ "Condition":{"StringEquals":{"iam:PassedToService":"lambda.amazonaws.com"}}},
+{"Sid":"BilletMicroVMImageBuilderRunsNothing","Effect":"Deny",
+ "Action":["lambda:RunMicrovm","lambda:GetMicrovm","lambda:TerminateMicrovm","lambda:CreateMicrovmAuthToken",
+  "lambda:SuspendMicrovm","lambda:ResumeMicrovm","lambda:UpdateMicrovmImage"],
+ "Resource":["*"]}]}`)
 }
 
 // ACCOUNT-WIDE, EACH OWNER CONDITION IS THE TAG'S PRESENCE, and the tagging's still asks that the

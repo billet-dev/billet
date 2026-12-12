@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -130,8 +131,25 @@ func TestInitIAMPrintsALambdaMicroVMImageBuildersGrant(t *testing.T) {
 		}
 	}
 
-	if strings.Contains(string(body), "lambda:RunMicrovm") {
-		t.Errorf("the image builder's grant runs a MicroVM:\n%s", body)
+	// NO SESSION: nothing allowed runs, reads, reaches or ends a MicroVM, and each is denied.
+	denied := false
+
+	for _, st := range p.Statement {
+		for _, a := range st.Action {
+			isSession := a == "lambda:RunMicrovm" || a == "lambda:TerminateMicrovm" || a == "lambda:GetMicrovm" ||
+				a == "lambda:CreateMicrovmAuthToken"
+			if isSession && st.Effect == "Allow" {
+				t.Errorf("the image builder's grant allows %s in %s", a, st.Sid)
+			}
+
+			if a == "lambda:RunMicrovm" && st.Effect == "Deny" {
+				denied = true
+			}
+		}
+	}
+
+	if !denied {
+		t.Errorf("the image builder's grant does not deny a run whatever else it holds:\n%s", body)
 	}
 
 	if !strings.Contains(stderr, "build.builder_role") {
@@ -208,5 +226,29 @@ func TestInitIAMPrintsALambdaMicroVMGrantAccountWide(t *testing.T) {
 
 	if !bytes.Contains(body, []byte(`"aws:ResourceTag/sh.billet.owner": "false"`)) {
 		t.Errorf("the account-wide grant does not ask the owner tag's presence:\n%s", body)
+	}
+}
+
+// --image-builder-role IS A LAMBDA-MICROVM NODE'S ALONE: another node's config refuses it rather
+// than print another principal's grant under its name.
+func TestInitIAMRefusesTheImageBuilderForAnotherNode(t *testing.T) {
+	t.Parallel()
+
+	if err := Init(t.Context(), processEnv(), []string{"iam", "--config", metalNodeConfig(t, ""), "--deployment",
+		mvmDeployment, "--image-builder-role"}); err == nil {
+		t.Error("--image-builder-role on a Firecracker node's config printed a grant")
+	}
+
+	// A NODE OF ANOTHER PROVIDER IS TOLD WHICH FLAG IS ITS OWN NOT, before anything else.
+	path := filepath.Join(t.TempDir(), "billet.yaml")
+	body := "node:\n  server_addr: 127.0.0.1:7717\n  provider: docker\n  state_dir: " + t.TempDir() + "\n"
+
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := Init(t.Context(), processEnv(), []string{"iam", "--config", path, "--image-builder-role"})
+	if err == nil || !strings.Contains(err.Error(), "--image-builder-role") {
+		t.Errorf("--image-builder-role on a docker node's config: %v, want it refused by name", err)
 	}
 }

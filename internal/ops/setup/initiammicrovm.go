@@ -17,11 +17,12 @@ type lambdaMicroVMIAMFlags struct {
 	ec2OrCodeBuildFlags         bool
 }
 
-// printLambdaMicroVMIAM renders one of a lambda-microvm deployment's two roles (ADR-057).
+// printLambdaMicroVMIAM renders one of a lambda-microvm deployment's three roles (ADR-057).
 //
 // The NODE role is what `billet node` runs as: it runs, reads, reaches and ends MicroVMs of its
 // deployment's own golden images, passes Lambda's ingress connector and the deployment's egress
-// connector alone, and builds and deletes its goldens' images; its every MicroVM action is held to
+// connector alone, assumes the image builder to create a golden's image, and deletes its goldens'
+// images; its every MicroVM action is held to
 // its images' owner tag, so the deployment's identity scopes it as an ec2 node's is.
 //
 // The BUILD role (--build-role) is what Lambda builds a golden's image AS, node.lambda_microvm.
@@ -34,7 +35,8 @@ type lambdaMicroVMIAMFlags struct {
 // THE ACCOUNT IS A FLAG, as a codebuild node's is: an image's ARN names it and no config does.
 func printLambdaMicroVMIAM(env cli.Env, cfg *config.Config, f lambdaMicroVMIAMFlags) error {
 	if f.ec2OrCodeBuildFlags {
-		return errors.New("a lambda-microvm node's grant takes --account, --build-role, --deployment and " +
+		return errors.New("a lambda-microvm node's grant takes --account, --build-role, --image-builder-role, " +
+			"--deployment and " +
 			"--account-wide, and no flag of an ec2 node's, an AMI builder's, a codebuild node's or a control plane's")
 	}
 
@@ -104,13 +106,15 @@ func printLambdaMicroVMIAM(env cli.Env, cfg *config.Config, f lambdaMicroVMIAMFl
 	switch {
 	case f.builder:
 		fmt.Fprintln(env.Stderr, "\n# Attach this to node.lambda_microvm.build.builder_role, which the node assumes "+
-			"to create a golden's image;\n# its trust policy names the node's role alone.")
+			"to create a golden's image;\n# its trust policy names the node's role by its ARN alone, never the "+
+			"account's root:\n# anything in the account allowed sts:AssumeRole on * could then pass INTERNET_EGRESS.")
 	case f.build:
 		fmt.Fprintln(env.Stderr, "\n# Attach this to node.lambda_microvm.build.role, which Lambda builds a "+
 			"golden's image AS;\n# its trust policy names lambda.amazonaws.com alone.")
 	default:
 		fmt.Fprintln(env.Stderr, "\n# Attach this to the role the machine running `billet node` assumes.\n"+
-			"# Pass --build-role for node.lambda_microvm.build.role, which is a different principal.")
+			"# --build-role and --image-builder-role print the build role's and the image builder's, two "+
+			"principals more.")
 	}
 
 	return nil

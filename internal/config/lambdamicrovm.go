@@ -29,7 +29,7 @@ type LambdaMicroVMConfig struct {
 }
 
 // LambdaMicroVMBuild is how a lambda-microvm node builds a browser golden: AWS's base image, the
-// role Lambda builds with, the role the node assumes to create an image (an image's build has
+// role Lambda builds with, the role the node assumes to create an image and nothing else (an image's build has
 // Lambda's own egress, which the node's grant denies, measured 2026-12-12), the bucket its code
 // artifacts are put in, and the linux/amd64 billet the image runs, which an arm64 host does not
 // run itself.
@@ -102,7 +102,7 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 	}
 
 	if r := b.Build.BuilderRole; !strings.HasPrefix(r, "arn:aws") || !strings.Contains(r, ":role/") ||
-		strings.ContainsAny(r, " \t\r\n*") {
+		strings.ContainsAny(r, " \t\r\n*?") {
 		errs = append(errs, fmt.Errorf("node.lambda_microvm.build.builder_role %q is not a role's ARN: an image is "+
 			"created as it, never as the node", r))
 	} else if r == b.Build.Role {
@@ -178,6 +178,12 @@ func checkLambdaMicroVMRegion(region string) error {
 	return nil
 }
 
+// lambdaMicroVMUnavailable refuses a configuration naming lambda-microvm until its sessions can run
+// (#1031), and before it is lifted the real test measures, against AWS: a golden's image created as
+// the image builder under its grant; a session's run, its image's egress INTERNET_EGRESS, not asked
+// to pass that connector (which the node's grant denies) and reaching nothing but through the
+// deployment's connector; and a session's forwarder reaching the gateway.
+//
 // lambdaMicroVMUnavailable refuses a configuration naming lambda-microvm until its
 // sessions can run (#1031): until then a node of it would register and serve nothing.
 func lambdaMicroVMUnavailable(where string) error {

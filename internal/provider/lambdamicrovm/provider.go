@@ -42,7 +42,6 @@ type Lambda interface {
 	Get(ctx context.Context, id string) (awsmicrovm.MicroVM, error)
 	Terminate(ctx context.Context, id string) error
 	AuthToken(ctx context.Context, id string, port int, ttl time.Duration) (awsmicrovm.Token, error)
-	CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error)
 	GetImageVersion(ctx context.Context, image, version string) (awsmicrovm.ImageVersion, error)
 	DeleteImage(ctx context.Context, image string) error
 	ListImages(ctx context.Context, prefix string) ([]awsmicrovm.Image, error)

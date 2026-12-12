@@ -75,7 +75,7 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 	imageBuilderRole := fs.Bool("image-builder-role", false,
 		"print the policy for node.lambda_microvm.build.builder_role instead of the node's (lambda-microvm "+
 			"only): the role the node assumes to create a golden's image, which may pass Lambda's own "+
-			"INTERNET_EGRESS connector an image's build has and runs nothing")
+			"INTERNET_EGRESS connector an image's build has and runs no session")
 	buildRole := fs.Bool("build-role", false,
 		"print the policy for the BUILD's own service role instead of the node's: a codebuild "+
 			"project's, the role a build runs AS, so every permission in it is one the workflow "+
@@ -123,7 +123,7 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 	if *controlPlaneSealing {
 		if *controlPlaneHomes || *homesClient || *withoutHomes || *pool || *builder || *payloadBucket != "" ||
 			*builderSubnet != "" || *builderGroup != "" || *roleARN != "" || len(kmsKeys) > 0 || *deployment != "" ||
-			*accountWide || *account != "" || *buildRole || *controllerSweep {
+			*accountWide || *account != "" || *buildRole || *imageBuilderRole || *controllerSweep {
 			return errors.New("--control-plane-sealing prints the control plane's sealing grant alone, read from " +
 				"its ledger, and takes no other flag")
 		}
@@ -134,7 +134,7 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 	if *controlPlaneHomes {
 		if *homesClient || *pool || *builder || *payloadBucket != "" || *builderSubnet != "" || *builderGroup != "" ||
 			*roleARN != "" || len(kmsKeys) > 0 || *deployment != "" || *accountWide || *account != "" ||
-			*buildRole || *controllerSweep {
+			*buildRole || *imageBuilderRole || *controllerSweep {
 			return errors.New("--control-plane-homes prints the control plane's homes grant alone, and takes no other " +
 				"flag")
 		}
@@ -145,7 +145,7 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 	if *homesClient {
 		if *pool || *builder || *payloadBucket != "" || *builderSubnet != "" || *builderGroup != "" ||
 			*roleARN != "" || len(kmsKeys) > 0 || *deployment != "" || *accountWide || *account != "" ||
-			*buildRole || *controllerSweep {
+			*buildRole || *imageBuilderRole || *controllerSweep {
 			return errors.New("--homes-client prints the homes client role's policy alone, and takes no other flag")
 		}
 
@@ -154,7 +154,7 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 
 	if *pool {
 		if *builder || *payloadBucket != "" || *builderSubnet != "" || *builderGroup != "" ||
-			*account != "" || *buildRole || *controllerSweep {
+			*account != "" || *buildRole || *imageBuilderRole || *controllerSweep {
 			return errors.New("--pool prints the control plane's pool grant alone; it takes --role-arn, " +
 				"--kms-key-arn, --deployment and --account-wide, and no flag of a node's or a builder's")
 		}
@@ -184,7 +184,7 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 	// or a nested-virtualisation type (ADR-030, #1030).
 	if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.EBSS3 != nil {
 		if *builder || *payloadBucket != "" || *builderSubnet != "" || *builderGroup != "" ||
-			*roleARN != "" || *buildRole || *controllerSweep || *account != "" {
+			*roleARN != "" || *buildRole || *imageBuilderRole || *controllerSweep || *account != "" {
 			return errors.New("a Firecracker node's role holds its cache store alone; it takes " +
 				"--kms-key-arn, --deployment and --account-wide, and no flag of an ec2 node's or a builder's")
 		}
@@ -201,6 +201,11 @@ func cmdInitIAM(ctx context.Context, env cli.Env, args []string) error {
 			ec2OrCodeBuildFlags: *builder || *payloadBucket != "" || *builderSubnet != "" || *builderGroup != "" ||
 				*roleARN != "" || len(kmsKeys) > 0 || *controllerSweep || *withoutHomes,
 		})
+	}
+
+	if *imageBuilderRole {
+		return fmt.Errorf("--image-builder-role prints a lambda-microvm node's image builder's grant, and "+
+			"node.provider is %s", cfg.Node.Provider)
 	}
 
 	if cfg.Node.Provider.RunsOnHost() {

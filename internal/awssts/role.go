@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -46,6 +47,22 @@ func (c *Client) Role(roleARN, session string, duration time.Duration) (*Role, e
 
 var _ awscreds.Source = (*Role)(nil)
 
+// ARN is the role it acts as.
+func (r *Role) ARN() string { return r.arn }
+
+// THE CACHED CREDENTIAL IS NEVER RENDERED: fmt cannot reach an unexported field's own redaction,
+// so the source says only which role it is, on every path.
+func (r *Role) redacted() string { return "awssts.Role(" + r.arn + ", [redacted])" }
+
+// String is the source without its credential.
+func (r *Role) String() string { return r.redacted() }
+
+// GoString is the source without its credential.
+func (r *Role) GoString() string { return r.redacted() }
+
+// LogValue is the source without its credential.
+func (r *Role) LogValue() slog.Value { return slog.StringValue(r.redacted()) }
+
 // Credentials answers the role's credential, asking STS for a new one once the cached one is
 // within the margin of its expiry.
 func (r *Role) Credentials(ctx context.Context) (awssig.Credentials, error) {
@@ -59,10 +76,6 @@ func (r *Role) Credentials(ctx context.Context) (awssig.Credentials, error) {
 	creds, expires, err := r.c.AssumeRole(ctx, r.arn, r.session, "", r.duration)
 	if err != nil {
 		return awssig.Credentials{}, fmt.Errorf("awssts: assume %s: %w", r.arn, err)
-	}
-
-	if expires.IsZero() {
-		return awssig.Credentials{}, fmt.Errorf("awssts: %s's credential came with no expiry", r.arn)
 	}
 
 	r.cached, r.expires = creds, expires
