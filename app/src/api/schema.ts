@@ -2373,6 +2373,8 @@ export interface components {
             suspend_ended: components["schemas"]["apiwire.WorkspaceHolders"] | null;
             /** @description SuspendHolders are the processes holding its owner's home its last suspension was refused for, and SuspendEnded those its last suspension ended at its owner's asking, whether it was then carried out or undone (#514 (d)): THE GUEST'S WORDS, as it named them, null for none. */
             suspend_holders: components["schemas"]["apiwire.WorkspaceHolders"] | null;
+            /** @description SuspendRefusal says why its last suspend was answered without being carried out (#1430), in its owner's words; empty for none since a suspend was last asked. */
+            suspend_refusal: string;
             /** @description TokenRefusal says why its running VMM has no repository token, so a push from it fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none was refused. */
             token_refusal: string;
             updated_at: string;

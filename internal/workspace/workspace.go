@@ -366,6 +366,9 @@ type Workspace struct {
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal
+	// SuspendRefusal is why its last suspend was answered without being carried out (#1430), empty
+	// for none since a suspend was last asked.
+	SuspendRefusal SuspendRefusal
 	// Conversation is the conversation billet asked its agent to start on (migration 109,
 	// #1037): a lower-case UUID billet made, begun under that id, or, where
 	// ConversationResumed, one of its owner's earlier workspaces held, resumed. It is what
@@ -468,6 +471,35 @@ func (ws *Workspace) WaitingStart() (string, string) {
 	}
 
 	return ws.StartWaiting, ws.StartWaitingSince
+}
+
+// SuspendRefusal is why a suspend was answered without being carried out (#1430), a closed set: its
+// request is cleared under the workspace's epoch and the workspace runs on, so its asker may ask
+// again once what refused it has passed.
+type SuspendRefusal string
+
+const (
+	// SuspendHostCannot is a host that registered, since the suspend was accepted, saying it no longer
+	// suspends a workspace, or below the wire a suspend needs.
+	SuspendHostCannot SuspendRefusal = "host_cannot"
+	// SuspendUnsealable is a ledger with no sealing key, which no generation can be sealed under.
+	SuspendUnsealable SuspendRefusal = "unsealable"
+)
+
+// Valid says whether r is one of the closed set.
+func (r SuspendRefusal) Valid() bool { return r == SuspendHostCannot || r == SuspendUnsealable }
+
+// Describe says r in an owner's words, empty for none.
+func (r SuspendRefusal) Describe() string {
+	switch r {
+	case SuspendHostCannot:
+		return "its host no longer suspends a workspace; ask again once it does, or once the workspace runs elsewhere"
+	case SuspendUnsealable:
+		return "this deployment has no sealing key to seal its suspension under; an operator makes one " +
+			"(billet sealing key init)"
+	default:
+		return ""
+	}
 }
 
 // RemovalRefusal is why a guarded removal was refused when it was carried out (#1039): a

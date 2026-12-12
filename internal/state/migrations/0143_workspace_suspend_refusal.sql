@@ -1,0 +1,21 @@
+-- migration 143: workspace_suspend_refusal
+--
+-- WHY A WORKSPACE'S LAST SUSPEND WAS ANSWERED WITHOUT BEING CARRIED OUT (#1430). A suspend is
+-- accepted while its host says it suspends, and its generation is opened only once the reconciler
+-- asks the ledger again; a host that registered in between without that capability, or a ledger
+-- with no sealing key, cannot carry it out. Such a suspend is answered, its request cleared under
+-- the workspace's epoch and the workspace running on, so it never stands outstanding for good,
+-- holding every later request behind it; suspend_refusal says why, so its asker reads the refusal
+-- and may ask again.
+--
+-- It holds a closed reason code (workspace.SuspendRefusal: host_cannot, unsealable). Empty is no
+-- refusal: none was answered so, a suspend was asked again since, or a row from before this
+-- migration. It is written in the transaction that answers the suspend, and moves no epoch of its
+-- own.
+--
+-- Everything between the markers below is PUBLISHED BYTES; the prose is not.
+-- Reformat one tab and every ledger that applied this migration refuses to open.
+
+-- +billet:statement
+ALTER TABLE workspaces ADD COLUMN suspend_refusal TEXT NOT NULL DEFAULT ''
+-- +billet:end

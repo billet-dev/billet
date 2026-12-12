@@ -116,6 +116,7 @@ export function aWorkspace(over: Partial<Workspace> = {}): Workspace {
     suspend_end_holders: false,
     suspend_holders: null,
     suspend_ended: null,
+    suspend_refusal: "",
     secrets_refusal: "",
     token_refusal: "",
     home_unsettled: "",

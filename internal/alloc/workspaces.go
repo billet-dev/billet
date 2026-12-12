@@ -1443,8 +1443,10 @@ func setComputeTx(ctx context.Context, q state.WriteOps, c workspace.Compute) (i
 // is written at a time (the ledger's unique index).
 func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (workspace.Generation, error) {
 	var (
-		gen        workspace.Generation
-		unsealable error
+		gen workspace.Generation
+		// answered is why the suspend was answered without being carried out, refused after the
+		// transaction that answers it commits.
+		answered error
 	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -1471,8 +1473,16 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 
 		// AND AGAIN WHERE THE GENERATION WOULD BE MADE, in its transaction: a host that
 		// registered since the request saying it no longer suspends is asked nothing; nor is one
-		// that could not resume it, below WorkspaceWireVersion (#1320).
-		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", suspendWire(ws.RequestEndHolders)); err != nil {
+		// that could not resume it, below WorkspaceWireVersion (#1320). ONE THAT SAYS SO ANSWERS THE
+		// SUSPEND, NOT HOLDS IT (#1430): it would otherwise stand for ever, holding every later
+		// request behind it. A host that could not be asked, out of contact, holds it, since it may
+		// say otherwise.
+		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", suspendWire(ws.RequestEndHolders)); errors.Is(err,
+			ErrHostCannot) {
+			answered = err
+
+			return a.answerSuspendTx(ctx, q, ws, epoch, workspace.SuspendHostCannot)
+		} else if err != nil {
 			return err
 		}
 
@@ -1481,10 +1491,9 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 		// running workspace go without its renewals. Answered in this transaction, the
 		// workspace running on, and refused after it commits.
 		if err := suspensionSealable(ctx, tx); errors.Is(err, ErrWorkspaceRefused) {
-			unsealable = err
+			answered = err
 
-			return a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: id, Epoch: epoch, To: workspace.StateRunning,
-				Answers: workspace.RequestSuspend})
+			return a.answerSuspendTx(ctx, q, ws, epoch, workspace.SuspendUnsealable)
 		} else if err != nil {
 			return err
 		}
@@ -1510,11 +1519,30 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 			To: workspace.StateSuspending})
 	})
 
-	if err == nil && unsealable != nil {
-		return workspace.Generation{}, unsealable
+	if err == nil && answered != nil {
+		return workspace.Generation{}, answered
 	}
 
 	return gen, err
+}
+
+// answerSuspendTx answers ws's suspend without carrying it out, the workspace running on, and records
+// why, in the caller's transaction, fenced on epoch.
+func (a *Allocator) answerSuspendTx(ctx context.Context, q state.WriteOps, ws workspace.Workspace, epoch int64,
+	why workspace.SuspendRefusal,
+) error {
+	if err := a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: ws.ID, Epoch: epoch, To: workspace.StateRunning,
+		Answers: workspace.RequestSuspend}); err != nil {
+		return err
+	}
+
+	if _, err := q.SetWorkspaceSuspendRefusal(ctx, ledgerdb.SetWorkspaceSuspendRefusalParams{
+		ID: ws.ID, SuspendRefusal: string(why),
+	}); err != nil {
+		return fmt.Errorf("alloc: record why the suspend of %s was answered: %w", ws.ID, err)
+	}
+
+	return nil
 }
 
 // CompleteGeneration records what a suspend captured, durably, from writing only.
@@ -3148,6 +3176,7 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		SuspendHolders:    holdersFrom(r.SuspendHolders),
 		SuspendEnded:      holdersFrom(r.SuspendEndedHolders),
 		RemovalRefusal:    workspace.RemovalRefusal(r.RemovalRefusal),
+		SuspendRefusal:    workspace.SuspendRefusal(r.SuspendRefusal),
 		Ref:               r.Ref, Clone: workspace.CloneState(r.CloneState),
 		CloneRefusal: workspace.CloneRefusal(r.CloneRefusal),
 		Conversation: r.Conversation, ConversationResumed: r.ConversationResumed == 1,

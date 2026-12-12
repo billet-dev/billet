@@ -4735,6 +4735,10 @@
             ],
             "description": "SuspendHolders are the processes holding its owner's home its last suspension was refused for, and SuspendEnded those its last suspension ended at its owner's asking, whether it was then carried out or undone (#514 (d)): THE GUEST'S WORDS, as it named them, null for none."
           },
+          "suspend_refusal": {
+            "description": "SuspendRefusal says why its last suspend was answered without being carried out (#1430), in its owner's words; empty for none since a suspend was last asked.",
+            "type": "string"
+          },
           "token_refusal": {
             "description": "TokenRefusal says why its running VMM has no repository token, so a push from it fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none was refused.",
             "type": "string"
@@ -4789,6 +4793,7 @@
           "suspend_end_holders",
           "suspend_ended",
           "suspend_holders",
+          "suspend_refusal",
           "token_refusal",
           "updated_at"
         ],
