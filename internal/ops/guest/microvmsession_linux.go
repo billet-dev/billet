@@ -532,8 +532,9 @@ func (m *microvmSession) openBridge(digest [32]byte) {
 // Stop ends the session, whatever Start reached: the bridge closed, the engine asked to end and,
 // past its bound, its whole subtree killed; the subtree proved empty and removed. It waits for a
 // Start under way, which the agent never runs beside it (it holds its own lock over both). Its
-// own bounds hold it to about 35 seconds whatever ctx allows, the subtree's end keeping its own
-// share, within the agent's bound on a stop.
+// own bounds hold it to about 50 seconds whatever ctx allows (the bridge's 5, the forwarder's 12,
+// the engine's 10 and its subtree's 10 twice), each end keeping its own share, within the agent's
+// minute on a stop.
 func (m *microvmSession) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

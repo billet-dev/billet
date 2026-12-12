@@ -23,11 +23,13 @@ import (
 const microvmForwarderUser = "billet-egress"
 
 // The descriptors the agent hands a MicroVM's forwarder: the listener the engine's relay reaches
-// it on, a Unix stream socket the agent made, and the read end of a pipe carrying the node's
-// grant, which the agent writes whole and closes before the forwarder starts.
+// it on, a Unix stream socket the agent made; the read end of a pipe carrying the node's grant,
+// which the agent writes whole and closes before the forwarder starts; and the write end of a
+// pipe the forwarder writes one byte on once it serves, the agent's word to the node.
 const (
 	fdForwardListener = 3
 	fdForwardGrant    = 4
+	fdForwardReady    = 5
 )
 
 // forwardMicroVM is `billet guest microvm forward`, in two stages. The first, started as root by
@@ -76,6 +78,18 @@ func forwardMicroVM(ctx context.Context, env cli.Env, narrowed bool) error {
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+
+	// IT SERVES FROM HERE: said once, so the agent tells the node the session's egress is up
+	// only once everything that could refuse has passed.
+	ready := os.NewFile(fdForwardReady, "ready")
+	if _, err := ready.Write([]byte{1}); err != nil {
+		_ = ready.Close()
+		_ = l.Close()
+
+		return fmt.Errorf("billet guest microvm forward: say it serves: %w", err)
+	}
+
+	_ = ready.Close()
 
 	return microvmegress.Serve(ctx, l, microvmegress.PinnedDialer(grant), grant.Credential,
 		slog.New(slog.NewTextHandler(env.Stderr, nil)))

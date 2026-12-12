@@ -65,7 +65,7 @@ func runForwarderStandIn() int {
 
 	cmd := exec.Command(a.Bin, append([]string{"guest", "microvm", "forward"}, a.Extra...)...) //nolint:noctx // the stand-in lives as long as the forwarder
 	cmd.Env = []string{}
-	cmd.ExtraFiles = []*os.File{os.NewFile(3, "listener"), os.NewFile(4, "grant")}
+	cmd.ExtraFiles = []*os.File{os.NewFile(3, "listener"), os.NewFile(4, "grant"), os.NewFile(5, "ready")}
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
@@ -129,9 +129,10 @@ func pinnedGateway(t *testing.T) (netip.AddrPort, [32]byte, <-chan microvmegress
 }
 
 // startForwarder starts the forwarder through its stand-in, handed a listener at a path of the
-// test's and grant on its pipe; it answers the listener's path, the forwarder's host pid (0 if it
-// never ran), the stand-in's ending and its log.
-func startForwarder(t *testing.T, grant []byte, extra ...string) (string, int, <-chan error, func() string) {
+// test's, grant on its pipe and a pipe to say it serves on; it answers the listener's path, the
+// forwarder's host pid (0 if it never ran), whether it said it serves, the stand-in's ending and
+// its log.
+func startForwarder(t *testing.T, grant []byte, extra ...string) (string, int, <-chan bool, <-chan error, func() string) {
 	t.Helper()
 
 	self, err := os.Executable()
@@ -185,6 +186,13 @@ func startForwarder(t *testing.T, grant []byte, extra ...string) (string, int, <
 
 	_ = grantW.Close()
 
+	readyR, readyW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = readyR.Close() })
+
 	passwd, group := testAccounts(t)
 
 	args, err := json.Marshal(forwarderStandInArgs{Passwd: passwd, Group: group, Bin: bin, Extra: extra})
@@ -203,7 +211,7 @@ func startForwarder(t *testing.T, grant []byte, extra ...string) (string, int, <
 
 	cmd := exec.CommandContext(t.Context(), bin)
 	cmd.Env = []string{asForwarderAgentEnv + "=" + string(args)}
-	cmd.ExtraFiles = []*os.File{lf, grantR}
+	cmd.ExtraFiles = []*os.File{lf, grantR, readyW}
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWPID | unix.CLONE_NEWNS}
 
@@ -213,6 +221,14 @@ func startForwarder(t *testing.T, grant []byte, extra ...string) (string, int, <
 
 	_ = lf.Close()
 	_ = grantR.Close()
+	_ = readyW.Close()
+
+	said := make(chan bool, 1)
+
+	go func() {
+		n, _ := readyR.Read(make([]byte, 1)) //nolint:errcheck // a pipe's end is its answer
+		said <- n == 1
+	}()
 
 	exited := make(chan error, 1)
 	done := make(chan struct{})
@@ -244,14 +260,14 @@ func startForwarder(t *testing.T, grant []byte, extra ...string) (string, int, <
 
 		select {
 		case <-done:
-			return sock, 0, exited, logOf
+			return sock, 0, said, exited, logOf
 		default:
 		}
 
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	return sock, pid, exited, logOf
+	return sock, pid, said, exited, logOf
 }
 
 // A MICROVM'S FORWARDER, STARTED AS ITS AGENT STARTS IT, CARRIES A CONNECTION TO THE PINNED
@@ -277,33 +293,26 @@ func TestAMicroVMForwarderCarriesAConnectionToThePinnedGatewayNarrowedToNothing(
 		t.Fatal(err)
 	}
 
-	sock, pid, exited, logOf := startForwarder(t, grant)
+	sock, pid, said, exited, logOf := startForwarder(t, grant)
 	if pid == 0 {
 		t.Fatalf("the forwarder never ran:\n%s", logOf())
 	}
 
-	var c net.Conn
-
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		// SERVED ONCE ITS SECOND STAGE HOLDS THE LISTENER: a connection taken before is answered then.
-		if status := readFileOrEmpty(fmt.Sprintf("/proc/%d/status", pid)); strings.Contains(status, "NoNewPrivs:\t1") {
-			c, err = (&net.Dialer{}).DialContext(t.Context(), "unix", sock)
-			if err == nil {
-				break
-			}
+	// ITS OWN WORD THAT IT SERVES, before anything is asked of it.
+	select {
+	case ok := <-said:
+		if !ok {
+			t.Fatalf("the forwarder never said it serves:\n%s", logOf())
 		}
+	case err := <-exited:
+		t.Fatalf("the forwarder ended (%v):\n%s", err, logOf())
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the forwarder never said it serves:\n%s", logOf())
+	}
 
-		select {
-		case err := <-exited:
-			t.Fatalf("the forwarder ended (%v):\n%s", err, logOf())
-		default:
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("the forwarder never served:\n%s", logOf())
-		}
-
-		time.Sleep(20 * time.Millisecond)
+	c, err := (&net.Dialer{}).DialContext(t.Context(), "unix", sock)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	defer func() { _ = c.Close() }()
@@ -369,12 +378,12 @@ func TestAMicroVMForwarderWithoutAWholeGrantServesNothing(t *testing.T) {
 		extra []string
 		said  string
 	}{
-		"no grant":                        {nil, nil, "no grant"},
-		"a grant cut short":               {whole[:len(whole)-1], nil, "no grant"},
-		"something after the grant":       {append(bytes.Clone(whole), 0), nil, "no grant"},
+		"no grant":                        {nil, nil, "it ended first"},
+		"a grant cut short":               {whole[:len(whole)-1], nil, "it ended first"},
+		"something after the grant":       {append(bytes.Clone(whole), 0), nil, "something after it"},
 		"a narrowed stage never narrowed": {whole, []string{"--narrowed"}, "not narrowed"},
 	} {
-		_, _, exited, logOf := startForwarder(t, c.grant, c.extra...)
+		_, _, ready, exited, logOf := startForwarder(t, c.grant, c.extra...)
 
 		select {
 		case err := <-exited:
@@ -384,6 +393,10 @@ func TestAMicroVMForwarderWithoutAWholeGrantServesNothing(t *testing.T) {
 
 			if !strings.Contains(logOf(), c.said) {
 				t.Errorf("%s: the forwarder said:\n%s", why, logOf())
+			}
+
+			if <-ready {
+				t.Errorf("%s: the forwarder said it serves", why)
 			}
 		case <-time.After(30 * time.Second):
 			t.Errorf("%s: the forwarder was still running:\n%s", why, logOf())

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,8 +111,8 @@ func TestAPinnedDialerReachesOnlyThePinnedGateway(t *testing.T) {
 	}()
 
 	if _, err := PinnedDialer(Grant{Credential: marked(t), Gateway: netip.MustParseAddrPort(old.Addr().String()),
-		Identity: pinned})(ctx); err == nil {
-		t.Error("a gateway speaking TLS 1.2 was taken")
+		Identity: pinned})(ctx); err == nil || !strings.Contains(err.Error(), "tls:") {
+		t.Errorf("a gateway speaking TLS 1.2: %v, want it refused in TLS", err)
 	}
 
 	// A PLAIN LISTENER, no TLS at all, is no gateway either.
@@ -131,7 +132,7 @@ func TestAPinnedDialerReachesOnlyThePinnedGateway(t *testing.T) {
 	}()
 
 	if _, err := PinnedDialer(Grant{Credential: marked(t), Gateway: netip.MustParseAddrPort(plain.Addr().String()),
-		Identity: pinned})(ctx); err == nil {
-		t.Error("a listener without TLS was taken for the gateway")
+		Identity: pinned})(ctx); err == nil || !strings.Contains(err.Error(), "tls:") {
+		t.Errorf("a listener without TLS: %v, want it refused in TLS", err)
 	}
 }

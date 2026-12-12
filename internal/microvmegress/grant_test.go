@@ -197,3 +197,35 @@ func FuzzParseGrant(f *testing.F) {
 		}
 	})
 }
+
+// READING A GRANT TAKES EXACTLY ONE: whatever is read is one encoding, and nothing past it.
+func FuzzReadGrant(f *testing.F) {
+	var identity [32]byte
+	identity[0] = 1
+
+	b, err := AppendGrant(nil, Grant{Credential: credentialOf([CredentialSize]byte{1}), Gateway: netip.MustParseAddrPort("10.0.1.7:3128"),
+		Identity: identity})
+	if err != nil {
+		f.Fatal(err)
+	}
+
+	f.Add(b)
+	f.Add(append(bytes.Clone(b), "after"...))
+	f.Add(b[:len(b)-1])
+
+	f.Fuzz(func(t *testing.T, in []byte) {
+		r := bytes.NewReader(in)
+
+		g, err := ReadGrant(r)
+		if err != nil {
+			return
+		}
+
+		read := len(in) - r.Len()
+
+		again, err := AppendGrant(nil, g)
+		if err != nil || !bytes.Equal(again, in[:read]) {
+			t.Fatalf("read %x of %x as a grant that writes as %x (%v)", in[:read], in, again, err)
+		}
+	})
+}

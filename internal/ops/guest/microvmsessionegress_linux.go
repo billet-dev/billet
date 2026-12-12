@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,10 +19,20 @@ import (
 )
 
 // The egress stream's bounds: how long the node has to write the grant once it opened the stream,
-// and how long the forwarder has to end on a stop before its leaf is killed.
+// how long the forwarder has to say it serves, how long it has to end on a stop before its leaf
+// is killed, and how long a killed leaf has to empty.
 const (
-	microvmGrantWait     = 10 * time.Second
-	microvmForwarderStop = 5 * time.Second
+	microvmGrantWait      = 10 * time.Second
+	microvmForwarderReady = 10 * time.Second
+	microvmForwarderStop  = 2 * time.Second
+	microvmForwarderEmpty = 5 * time.Second
+)
+
+// The forwarder's leaf's limits: the connections it carries at once (microvmegress's bound) are a
+// few threads' worth, and its buffers a few megabytes.
+const (
+	forwarderPids        = "64"
+	forwarderMemoryBytes = "134217728"
 )
 
 // The agent's one-line answers on the egress stream.
@@ -98,6 +108,18 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 		return fmt.Errorf("billet guest microvm: the forwarder's leaf: %w", err)
 	}
 
+	// LIMITED, AS THE ENGINE'S SUBTREE IS, each limit read back as written.
+	for file, value := range map[string]string{"pids.max": forwarderPids, "memory.max": forwarderMemoryBytes} {
+		path := filepath.Join(f.leaf, file)
+		if err := os.WriteFile(path, []byte(value), 0); err != nil {
+			return fmt.Errorf("billet guest microvm: limit the forwarder's %s: %w", file, err)
+		}
+
+		if got, err := os.ReadFile(path); err != nil || strings.TrimSpace(string(got)) != value {
+			return fmt.Errorf("billet guest microvm: the forwarder's %s reads otherwise", file)
+		}
+	}
+
 	f.socket = filepath.Join(m.layout.Egress, "forwarder.sock")
 
 	listener, err := listenForEngine(ctx, f.socket, m.engineGID)
@@ -113,6 +135,14 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 	}
 
 	defer func() { _ = grantR.Close() }()
+
+	readyR, readyW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = readyR.Close() }()
+	defer func() { _ = readyW.Close() }()
 
 	// THE GRANT WHOLE AND ITS PIPE CLOSED before the forwarder starts, so it reads it to its end.
 	if _, err := grantW.Write(encoded); err != nil {
@@ -136,7 +166,7 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 	//nolint:gosec // G204: billet's own binary
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), m.bin, "guest", "microvm", "forward")
 	cmd.Env = []string{}
-	cmd.ExtraFiles = []*os.File{listener, grantR}
+	cmd.ExtraFiles = []*os.File{listener, grantR, readyW}
 	cmd.Stdout, cmd.Stderr = m.engineLog, m.engineLog
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, UseCgroupFD: true, CgroupFD: int(leaf.Fd())}
 
@@ -144,9 +174,6 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 	done := make(chan struct{})
 
 	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-
 		if err := cmd.Start(); err != nil {
 			started <- err
 
@@ -165,6 +192,24 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 	}
 
 	f.cmd, f.done, f.started = cmd, done, true
+
+	// THE FORWARDER'S OWN WORD THAT IT SERVES, within its bound: its end of the pipe closed here so
+	// a forwarder that ended without the word reads as the pipe's end, and the node is told the
+	// session's egress is up only on it.
+	_ = readyW.Close()
+
+	if err := readyR.SetReadDeadline(time.Now().Add(microvmForwarderReady)); err != nil {
+		return fmt.Errorf("billet guest microvm: wait for the forwarder: %w", err)
+	}
+
+	if n, err := readyR.Read(make([]byte, 1)); n != 1 {
+		// NOTHING OF IT IS LEFT RUNNING on a refusal: its leaf is killed now, and removed at the stop.
+		if kerr := os.WriteFile(filepath.Join(f.leaf, "cgroup.kill"), []byte("1"), 0); kerr != nil {
+			m.log.Warn("the forwarder that did not serve could not be killed", "error", kerr)
+		}
+
+		return fmt.Errorf("billet guest microvm: the forwarder did not say it serves: %w", err)
+	}
 
 	return nil
 }
@@ -225,7 +270,7 @@ func (m *microvmSession) stopForwarder() error {
 		return nil
 	}
 
-	deadline := time.Now().Add(microvmEmptyBound)
+	deadline := time.Now().Add(microvmForwarderEmpty)
 
 	for {
 		if err := os.WriteFile(filepath.Join(f.leaf, "cgroup.kill"), []byte("1"), 0); err != nil {
@@ -248,7 +293,7 @@ func (m *microvmSession) stopForwarder() error {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	if f.started && !waitFor(f.done, microvmEmptyBound) {
+	if f.started && !waitFor(f.done, microvmForwarderEmpty) {
 		return errors.New("billet guest microvm: the forwarder had not ended")
 	}
 
