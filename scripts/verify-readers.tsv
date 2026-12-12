@@ -158,3 +158,4 @@ deploy/	scripts
 deploy/billet-gateway.service	internal/config
 deploy/billet-gateway.socket	internal/config
 deploy/gateway.yaml	internal/config
+scripts/unit-sandboxes.sh	internal/ops/host
