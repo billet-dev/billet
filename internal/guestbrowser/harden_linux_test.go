@@ -488,3 +488,22 @@ func TestHardenRefusesALinkToAFileWithACapability(t *testing.T) {
 		t.Errorf("a link to a file carrying a capability: %v, want it refused for that", err)
 	}
 }
+
+// A TARGET INSIDE CHROME'S OWN DIRECTORY IS REFUSED AS THAT WHATEVER THE WALK HAS TAKEN YET: before
+// the directory is taken, while any account may still write it, the refusal names where the link
+// leads, never whose its path is, so it does not turn on the order the walk reads the directory in.
+func TestATargetInsideChromesDirectoryIsRefusedAsThatBeforeItIsTaken(t *testing.T) {
+	t.Parallel()
+
+	_, chrome := chromeTree(t)
+	dir := filepath.Dir(chrome)
+
+	if got := mode(t, dir); got&0o002 == 0 {
+		t.Fatalf("Chrome's directory is %v, not yet one any account may write, so this test proves nothing", got)
+	}
+
+	err := plainRoots(filepath.Join(dir, "locales", "en-US.pak"), uint32(os.Getuid()), dir)
+	if err == nil || !strings.Contains(err.Error(), "leads into Chrome's own directory") {
+		t.Errorf("a target inside a Chrome directory not yet taken: %v, want it refused for where it leads", err)
+	}
+}
