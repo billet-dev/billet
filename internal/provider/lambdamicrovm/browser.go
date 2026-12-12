@@ -36,19 +36,33 @@ func (p *Provider) BrowserReady(ctx context.Context) error {
 // only after /run proved it), the session's grant is handed to its forwarder, and only then is
 // it registered at the gateway, which a launch that fails after forgets.
 func (p *Provider) LaunchBrowser(
-	ctx context.Context, spec provider.Spec, snapshot string, _ provider.SnapshotEvidence,
+	ctx context.Context, spec provider.Spec, snapshot string, want provider.SnapshotEvidence,
 ) (*provider.Instance, error) {
 	if err := provider.CheckBrowser(spec); err != nil {
 		return nil, fmt.Errorf("lambdamicrovm: %w", err)
 	}
 
-	image, version, err := snapshotOf(snapshot)
+	// THE IMAGE AND ITS VERSION ARE THE GOLDEN'S EVIDENCE, its disk as its capture recorded it: the
+	// snapshot is the plane's own name for the golden, never an image's.
+	if snapshot == "" {
+		return nil, errors.New("lambdamicrovm: a launch names no golden")
+	}
+
+	image, version, err := snapshotOf(want.Disk)
 	if err != nil {
 		return nil, err
 	}
 
+	if want.Fingerprint != Fingerprint {
+		return nil, fmt.Errorf("lambdamicrovm: a golden of fingerprint %q is no image this backend runs", want.Fingerprint)
+	}
+
 	unlock := p.lock(spec.Name)
 	defer unlock()
+
+	if _, built, err := p.bs.get(spec.Name); err != nil || built {
+		return nil, errors.Join(err, fmt.Errorf("lambdamicrovm: %s names a golden build, never a session", spec.Name))
+	}
 
 	r, err := p.runFor(ctx, spec, image, version)
 	if err != nil {
@@ -405,7 +419,8 @@ func (p *Provider) DialBrowser(ctx context.Context, instance, session string, po
 		return nil, fmt.Errorf("lambdamicrovm: open %s's %s stream: %w", instance, s, err)
 	}
 
-	return stream, nil
+	// A NET.CONN WITH DEADLINES, which the node's engine calls refuse to run without.
+	return newStreamConn(stream), nil
 }
 
 // Keep holds the gateway to every session the node registered, until ctx ends: the gateway keeps

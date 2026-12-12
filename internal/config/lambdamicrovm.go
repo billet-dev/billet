@@ -24,6 +24,18 @@ type LambdaMicroVMConfig struct {
 	EgressConnector string `yaml:"egress_connector"`
 	// Gateway is the deployment's browser gateway.
 	Gateway LambdaMicroVMGateway `yaml:"gateway"`
+	// Build is how its browser goldens are built, each a Lambda MicroVM image of its own.
+	Build LambdaMicroVMBuild `yaml:"build"`
+}
+
+// LambdaMicroVMBuild is how a lambda-microvm node builds a browser golden: AWS's base image, the
+// role Lambda builds with, the bucket its code artifacts are put in, and the linux/amd64 billet the
+// image runs, which an arm64 host does not run itself.
+type LambdaMicroVMBuild struct {
+	BaseImage string `yaml:"base_image"`
+	Role      string `yaml:"role"`
+	Bucket    string `yaml:"artifact_bucket"`
+	Billet    string `yaml:"billet"`
 }
 
 // LambdaMicroVMGateway is how a node reaches the deployment's browser gateway: the address
@@ -69,6 +81,23 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 	if a := b.Gateway.Account; a == "" || a == "root" || strings.ContainsAny(a, ":/ \t\r\n") {
 		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.account %q names no account of the gateway's "+
 			"own: a node trusts its socket by it, so never root's", a))
+	}
+
+	if c := b.Build; !strings.HasPrefix(c.BaseImage, "arn:aws") || !strings.Contains(c.BaseImage, ":microvm-image:") {
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.build.base_image %q is not a MicroVM image's ARN", c.BaseImage))
+	}
+
+	if r := b.Build.Role; !strings.HasPrefix(r, "arn:aws") || !strings.Contains(r, ":role/") {
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.build.role %q is not a role's ARN", r))
+	}
+
+	if bk := b.Build.Bucket; bk == "" || strings.ContainsAny(bk, "/ \t\r\n") {
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.build.artifact_bucket %q is not a bucket's name", bk))
+	}
+
+	if bl := b.Build.Billet; bl == "" || !filepath.IsAbs(bl) || filepath.Clean(bl) != bl {
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.build.billet %q is not an absolute, clean path to the "+
+			"linux/amd64 billet its images run", bl))
 	}
 
 	return errs
