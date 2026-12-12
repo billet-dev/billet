@@ -105,10 +105,10 @@ func TestALambdaMicroVMNodeHoldsNothingOfAWorkspace(t *testing.T) {
 	}
 }
 
-// A LISTED SESSION IS NEVER PLACED ON A LAMBDA-MICROVM NODE until the deployment's gateway
-// carries its sessions' egress (ADR-057, #1031): at the wire, running browser sessions, it
-// enforces no list, so a listed session is refused as not enforced and records nothing.
-func TestAListedSessionIsNeverPlacedOnALambdaMicroVMNode(t *testing.T) {
+// A LISTED SESSION IS PLACED ON A LAMBDA-MICROVM NODE (ADR-057, #1031): its node registers it
+// with its list at the deployment's gateway, which carries nothing else of it, so the list is
+// enforced there as a Firecracker node's rules enforce it.
+func TestAListedSessionIsPlacedOnALambdaMicroVMNode(t *testing.T) {
 	t.Parallel()
 
 	a, epoch := newLambdaMicroVMAllocator(t)
@@ -118,36 +118,17 @@ func TestAListedSessionIsNeverPlacedOnALambdaMicroVMNode(t *testing.T) {
 	listed := aSessionRequest(app, g)
 	listed.AllowedHosts = []string{"www.amazon.com"}
 
-	if err := a.JudgeSessionAllowedHosts(t.Context(), listed); !errors.Is(err, ErrAllowedHostsNotEnforced) {
-		t.Errorf("the read's judgement with only a lambda-microvm node answered %v, want ErrAllowedHostsNotEnforced",
-			err)
-	}
-
-	if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, ErrAllowedHostsNotEnforced) {
-		t.Errorf("a listed session with only a lambda-microvm node answered %v, want ErrAllowedHostsNotEnforced", err)
-	}
-
-	// WITH A HOST THAT ENFORCES LISTS, which could never run this golden, the session is no room
-	// for its golden: the lambda-microvm node that could run it is refused it for its list.
-	registerBrowserHost(t, a, "enforcing", BrowserHostsWireVersion, 8, true)
-
 	if err := a.JudgeSessionAllowedHosts(t.Context(), listed); err != nil {
-		t.Fatalf("the read's judgement with an enforcing host answered %v", err)
+		t.Errorf("the read's judgement with only a lambda-microvm node answered %v", err)
 	}
 
-	if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, ErrNoCapacity) ||
-		!errors.Is(err, ErrNoEnforcingHost) {
-		t.Errorf("a listed session of a lambda-microvm golden answered %v, want ErrNoCapacity for want of a "+
-			"host that enforces its list", err)
+	_, cmp, err := a.CreateBrowserSession(t.Context(), listed)
+	if err != nil || cmp.Node != wsHost || cmp.Provider != config.ProviderLambdaMicroVM {
+		t.Fatalf("a listed session with only a lambda-microvm node answered %v on %q", err, cmp.Node)
 	}
 
-	if got, err := a.BrowserSessionsOf(t.Context(), app.ID, true, 10); err != nil || len(got) != 0 {
-		t.Errorf("a refused listed session was recorded: %d sessions, %v", len(got), err)
-	}
-
-	// THE SAME SESSION WITHOUT ITS LIST IS PLACED THERE, so it was the list that refused it.
-	if _, cmp, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g)); err != nil || cmp.Node != wsHost {
-		t.Errorf("the session without its list answered %v on %q", err, cmp.Node)
+	if got, err := a.BrowserSessionsOf(t.Context(), app.ID, true, 10); err != nil || len(got) != 1 {
+		t.Errorf("the listed session was not recorded: %d sessions, %v", len(got), err)
 	}
 }
 

@@ -1,0 +1,450 @@
+// Package lambdamicrovm runs an application's browser sessions, each in an AWS Lambda MicroVM
+// of its own (ADR-057): run from its golden's image version, reached through the MicroVM's
+// HTTPS endpoint over billet's bridge, and leaving only through the deployment's gateway, at
+// which its session is registered once its fork is proved and forgotten when its release is
+// asked. It runs no job.
+//
+// A run is recorded before it is sent (record.go), and settled only on AWS's TERMINATED.
+// Lambda answers a client token's run for good (measured 2026-12-12): asked again, it is the
+// same MicroVM, its answer the first one's, so a lost answer is asked again with the same
+// token, a state is read only with Get, and a run that ended is followed by one of a new token.
+package lambdamicrovm
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/billet-dev/billet/internal/awsmicrovm"
+	"github.com/billet-dev/billet/internal/browsergateway"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestmicrovm"
+	"github.com/billet-dev/billet/internal/microvmbridge"
+	"github.com/billet-dev/billet/internal/microvmegress"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/relay/mux"
+)
+
+// Lambda is what the provider asks of Lambda MicroVMs; *awsmicrovm.Client is one.
+type Lambda interface {
+	Run(ctx context.Context, in awsmicrovm.RunInput) (awsmicrovm.MicroVM, error)
+	Get(ctx context.Context, id string) (awsmicrovm.MicroVM, error)
+	Terminate(ctx context.Context, id string) error
+	AuthToken(ctx context.Context, id string, port int, ttl time.Duration) (awsmicrovm.Token, error)
+}
+
+// Gateway is the node's end of the gateway's control channel; *browsergateway.Control is one.
+type Gateway interface {
+	Register(ctx context.Context, d browsergateway.Digest, hosts []string) error
+	Forget(ctx context.Context, d browsergateway.Digest) error
+	Registered(ctx context.Context) ([]browsergateway.Digest, error)
+	Identity(ctx context.Context) ([32]byte, error)
+}
+
+// Dialer opens one bridge connection of class to a MicroVM's endpoint; microvmbridge.Dial,
+// with the provider's HTTP client, is the one the node uses.
+type Dialer func(ctx context.Context, url string, token awsmicrovm.Token, class microvmbridge.Class,
+	secret [microvmbridge.SecretSize]byte) (*mux.Session, error)
+
+// Config is a provider's.
+type Config struct {
+	// StateDir is the node's state directory; the run records are under it.
+	StateDir string
+	// Ingress and Egress are the network connectors every run names: the endpoint's ingress,
+	// and the deployment's egress connector, which reaches only the gateway.
+	Ingress, Egress []string
+	// MaxDuration is every run's maximum, which Lambda ends it at.
+	MaxDuration time.Duration
+	// GatewayAddress is where a session's forwarder reaches the gateway.
+	GatewayAddress netip.AddrPort
+
+	Lambda  Lambda
+	Gateway Gateway
+	Dial    Dialer
+	Log     *slog.Logger
+	// Now is the node's clock, which a run's payload carries to its guest.
+	Now func() time.Time
+}
+
+// Provider runs browser sessions in Lambda MicroVMs.
+type Provider struct {
+	cfg Config
+	rs  records
+
+	mu    sync.Mutex
+	conns map[string]map[microvmbridge.Class]*mux.Session
+	// launching holds a name whose launch is under way, which nothing else of the provider
+	// acts on meanwhile.
+	launching map[string]*sync.Mutex
+}
+
+var _ provider.Provider = (*Provider)(nil)
+var _ provider.BrowserHost = (*Provider)(nil)
+
+// The bounds the provider holds itself to.
+const (
+	// startWait is how long a run may take to be RUNNING with its endpoint.
+	startWait = 90 * time.Second
+	// terminateWait is how long a terminated run may take to be TERMINATED: 1.6 to 1.8 s
+	// measured (2026-12-12, n=8).
+	terminateWait = 30 * time.Second
+	// pollEvery is how often a state is read while it is waited for.
+	pollEvery = 500 * time.Millisecond
+	// tokenTTL is a bridge connection's auth token's life: it needs only to open it.
+	tokenTTL = 5 * time.Minute
+	// grantWait bounds the egress stream's grant and its answer.
+	grantWait = 20 * time.Second
+	// replays bounds how often a lost answer is asked again with its token.
+	replays = 5
+)
+
+// New is a provider over cfg, its records under cfg.StateDir.
+func New(cfg Config) (*Provider, error) {
+	switch {
+	case cfg.StateDir == "" || !filepath.IsAbs(cfg.StateDir):
+		return nil, errors.New("lambdamicrovm: the node's state directory is not absolute")
+	case len(cfg.Egress) == 0:
+		return nil, errors.New("lambdamicrovm: no egress connector: a run without one would reach the internet around the gateway")
+	case cfg.MaxDuration <= 0 || cfg.MaxDuration > config.LambdaMicroVMMaxLifetime:
+		return nil, fmt.Errorf("lambdamicrovm: a run's maximum of %s is not within Lambda's %s", cfg.MaxDuration,
+			config.LambdaMicroVMMaxLifetime)
+	case !cfg.GatewayAddress.IsValid() || cfg.GatewayAddress.Port() == 0:
+		return nil, errors.New("lambdamicrovm: no gateway address for a session's forwarder")
+	case cfg.Lambda == nil || cfg.Gateway == nil || cfg.Dial == nil:
+		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway or its dialer")
+	}
+
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+
+	p := &Provider{
+		cfg: cfg, rs: records{dir: filepath.Join(cfg.StateDir, "lambda-microvm", "runs")},
+		conns: map[string]map[microvmbridge.Class]*mux.Session{}, launching: map[string]*sync.Mutex{},
+	}
+
+	if err := p.rs.ensure(); err != nil {
+		return nil, err
+	}
+
+	return p, nil
+}
+
+// Kind is lambda-microvm.
+func (p *Provider) Kind() config.ProviderKind { return config.ProviderLambdaMicroVM }
+
+// Accepts takes anything but unknown trust: a session's MicroVM is a VM of its own whose only
+// way out is the gateway, and it runs no job.
+func (p *Provider) Accepts(trust provider.TrustClass) error {
+	if trust == provider.TrustUnknown {
+		return errors.New("lambdamicrovm: work of unknown trust")
+	}
+
+	return nil
+}
+
+// Launch refuses: this provider runs no job, only browser sessions, which LaunchBrowser starts.
+func (p *Provider) Launch(_ context.Context, spec provider.Spec) (*provider.Instance, error) {
+	return nil, fmt.Errorf("lambdamicrovm: %s asks to run a %s, and this backend runs browser sessions alone",
+		spec.Name, spec.Workload)
+}
+
+// lock holds name against every other act of the provider's on it, and answers its release.
+func (p *Provider) lock(name string) func() {
+	p.mu.Lock()
+	m, ok := p.launching[name]
+	if !ok {
+		m = &sync.Mutex{}
+		p.launching[name] = m
+	}
+	p.mu.Unlock()
+
+	m.Lock()
+
+	return m.Unlock
+}
+
+// Find answers name's run: absent only when no record is there, or AWS said TERMINATED;
+// a record whose run has no MicroVM answered yet is there and not running, since its run may
+// have been sent; any read AWS did not answer is an error.
+func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, bool, error) {
+	r, found, err := p.rs.get(name)
+	if err != nil || !found {
+		return nil, false, err
+	}
+
+	if r.ID == "" {
+		return &provider.Instance{ID: name, Name: name}, true, nil
+	}
+
+	vm, err := p.cfg.Lambda.Get(ctx, r.ID)
+	if err != nil {
+		return nil, false, fmt.Errorf("lambdamicrovm: read %s's MicroVM: %w", name, err)
+	}
+
+	switch vm.State {
+	case awsmicrovm.StateTerminated:
+		return nil, false, nil
+	case awsmicrovm.StateRunning:
+		return &provider.Instance{ID: name, Name: name, Running: true}, true, nil
+	default:
+		return &provider.Instance{ID: name, Name: name}, true, nil
+	}
+}
+
+// List is every run whose MicroVM is not proved TERMINATED; any read it could not make is an
+// error, never a run left out.
+func (p *Provider) List(ctx context.Context) ([]*provider.Instance, error) {
+	names, err := p.rs.names()
+	if err != nil {
+		return nil, err
+	}
+
+	var out []*provider.Instance
+
+	for _, name := range names {
+		inst, found, err := p.Find(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+
+		if found {
+			out = append(out, inst)
+		}
+	}
+
+	return out, nil
+}
+
+// Destroy ends name's run: its session forgotten at the gateway, its MicroVM terminated and
+// proved TERMINATED, then its record removed. Stopped only on that proof; anything short of it
+// is requested and an error, its record kept for the next ask.
+func (p *Provider) Destroy(ctx context.Context, name string) (provider.Teardown, error) {
+	defer p.lock(name)()
+
+	r, found, err := p.rs.get(name)
+	if err != nil {
+		return provider.TeardownRequested, err
+	}
+
+	if !found {
+		return provider.TeardownStopped, nil
+	}
+
+	p.dropConns(name)
+
+	// THE RELEASE IS ASKED, SO THE GATEWAY FORGETS FIRST, ending every tunnel its session
+	// holds; one that could not be told keeps the record, and is asked again.
+	if err := p.forget(ctx, r); err != nil {
+		return provider.TeardownRequested, err
+	}
+
+	// A RUN WITH NO MICROVM ANSWERED IS ASKED AGAIN WITH ITS TOKEN, which answers the MicroVM
+	// it made, or makes the one it would have: either way the one to end.
+	if r.ID == "" {
+		if err := p.learnID(ctx, r); err != nil {
+			return provider.TeardownRequested, err
+		}
+	}
+
+	if err := p.terminate(ctx, r.ID); err != nil {
+		return provider.TeardownRequested, fmt.Errorf("lambdamicrovm: end %s: %w", name, err)
+	}
+
+	if err := p.rs.remove(name); err != nil {
+		return provider.TeardownRequested, err
+	}
+
+	return provider.TeardownStopped, nil
+}
+
+// terminate asks Lambda to end id and waits for its TERMINATED, the only proof it is gone.
+func (p *Provider) terminate(ctx context.Context, id string) error {
+	vm, err := p.cfg.Lambda.Get(ctx, id)
+	if err != nil {
+		return fmt.Errorf("read its MicroVM: %w", err)
+	}
+
+	if vm.State == awsmicrovm.StateTerminated {
+		return nil
+	}
+
+	if err := p.cfg.Lambda.Terminate(ctx, id); err != nil {
+		return fmt.Errorf("terminate its MicroVM: %w", err)
+	}
+
+	_, err = p.await(ctx, id, terminateWait, func(s awsmicrovm.State) bool { return s == awsmicrovm.StateTerminated })
+
+	return err
+}
+
+// await reads id's state until done says so, within wait; a read AWS did not answer ends it
+// as an error.
+func (p *Provider) await(ctx context.Context, id string, wait time.Duration,
+	done func(awsmicrovm.State) bool,
+) (awsmicrovm.MicroVM, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+
+	for {
+		vm, err := p.cfg.Lambda.Get(ctx, id)
+		if err != nil {
+			return vm, fmt.Errorf("read its MicroVM: %w", err)
+		}
+
+		if done(vm.State) {
+			return vm, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return vm, fmt.Errorf("its MicroVM is %s after %s: %w", vm.State, wait, ctx.Err())
+		case <-time.After(pollEvery):
+		}
+	}
+}
+
+// forget asks the gateway to forget r's session, which is done when it does not hold it.
+func (p *Provider) forget(ctx context.Context, r *record) error {
+	d, err := digestOf(r)
+	if err != nil {
+		return err
+	}
+
+	if err := p.cfg.Gateway.Forget(ctx, d); err != nil {
+		return fmt.Errorf("lambdamicrovm: the gateway could not be told to forget %s: %w", r.Name, err)
+	}
+
+	return nil
+}
+
+func digestOf(r *record) (browsergateway.Digest, error) {
+	c, err := r.credential()
+	if err != nil {
+		return browsergateway.Digest{}, err
+	}
+
+	d, err := c.Digest()
+	if err != nil {
+		return browsergateway.Digest{}, fmt.Errorf("lambdamicrovm: %s's credential: %w", r.Name, err)
+	}
+
+	return browsergateway.Digest(d), nil
+}
+
+// learnID asks r's run again with its token, within replays, and records the MicroVM it
+// answers. A token's answer names its MicroVM for good; a conflict is the first ask still in
+// flight, asked again.
+func (p *Provider) learnID(ctx context.Context, r *record) error {
+	var last error
+
+	for range replays {
+		vm, err := p.cfg.Lambda.Run(ctx, runInput(r))
+		if err == nil || (vm.ID != "" && !errors.Is(err, awsmicrovm.ErrNotThisRun)) {
+			if vm.ID == "" {
+				return errors.New("lambdamicrovm: Lambda answered a run with no MicroVM")
+			}
+
+			r.ID = vm.ID
+
+			return p.rs.put(r)
+		}
+
+		last = err
+
+		if errors.Is(err, awsmicrovm.ErrInvalidRun) || errors.Is(err, awsmicrovm.ErrNotThisRun) {
+			break
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+
+	return fmt.Errorf("lambdamicrovm: %s's run could not be told: %w", r.Name, last)
+}
+
+func runInput(r *record) awsmicrovm.RunInput {
+	maxDuration := time.Duration(r.MaxSeconds) * time.Second
+
+	return awsmicrovm.RunInput{
+		Image: r.Image, ImageVersion: r.ImageVersion, Ingress: r.Ingress, Egress: r.Egress,
+		Payload: awsmicrovm.NewHookPayload(r.Payload), MaximumDuration: maxDuration, ClientToken: r.Token,
+		Idle: &awsmicrovm.IdlePolicy{MaxIdle: maxDuration, Suspended: maxDuration, AutoResume: false},
+	}
+}
+
+// newRecord is a fresh run for spec of image at version: its token, its secret, its
+// credential, and the payload its guest proves its fork with.
+func (p *Provider) newRecord(spec provider.Spec, image, version string) (*record, error) {
+	token, err := newToken()
+	if err != nil {
+		return nil, err
+	}
+
+	var secret [microvmbridge.SecretSize]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return nil, fmt.Errorf("lambdamicrovm: a bridge secret: %w", err)
+	}
+
+	cred, err := microvmegress.NewCredential()
+	if err != nil {
+		return nil, fmt.Errorf("lambdamicrovm: a proxy credential: %w", err)
+	}
+
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, fmt.Errorf("lambdamicrovm: a nonce: %w", err)
+	}
+
+	// THE GUEST IS GIVEN THE SECRET'S SHA-256 ALONE, which it compares a bridge's hello with.
+	digest := sha256.Sum256(secret[:])
+
+	payload, err := json.Marshal(guestmicrovm.RunPayload{
+		Digest: hex.EncodeToString(digest[:]), Nonce: hex.EncodeToString(nonce[:]),
+		NodeTime: p.cfg.Now().UnixNano(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("lambdamicrovm: a run's payload: %w", err)
+	}
+
+	var hosts []string
+	if spec.Egress.IsHosts() {
+		hosts = spec.Egress.Hosts()
+	}
+
+	return &record{
+		Schema: recordSchema, Name: spec.Name, Session: spec.Browser.SessionID, Token: token,
+		Image: image, ImageVersion: version, MaxSeconds: int64(p.cfg.MaxDuration / time.Second),
+		Ingress: p.cfg.Ingress, Egress: p.cfg.Egress, Payload: string(payload), Hosts: hosts,
+		Secret: hex.EncodeToString(secret[:]), Credential: hex.EncodeToString(cred.Reveal()),
+	}, nil
+}
+
+// snapshotOf reads a golden's snapshot as this backend names one: an image's ARN and its
+// version, joined by an @.
+func snapshotOf(snapshot string) (image, version string, err error) {
+	image, version, ok := strings.Cut(snapshot, "@")
+	if !ok || image == "" || version == "" || strings.ContainsAny(version, "@ \t\r\n") ||
+		!strings.HasPrefix(image, "arn:aws:lambda:") || !strings.Contains(image, ":microvm-image:") {
+		return "", "", fmt.Errorf("lambdamicrovm: %q names no MicroVM image and version", snapshot)
+	}
+
+	return image, version, nil
+}

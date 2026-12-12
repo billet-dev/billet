@@ -259,6 +259,9 @@ type HookPayload struct{ v *string }
 // NewHookPayload holds s as a run hook's payload.
 func NewHookPayload(s string) HookPayload { return HookPayload{v: &s} }
 
+// Reveal is the payload's value, for what must read what a run sends, as a fake Lambda does.
+func (h HookPayload) Reveal() string { return h.reveal() }
+
 func (h HookPayload) reveal() string {
 	if h.v == nil {
 		return ""
