@@ -230,7 +230,7 @@ func TestAnAnswerGoneStaleIsToldToTheEdge(t *testing.T) {
 }
 
 // THE WATCHER TELLS AN EXPIRY WITHOUT A LOOKUP (#519): once the grant's answer goes stale, run tells the
-// edge before its next lookup is due.
+// edge before its next lookup is due, and the grant it then holds has no id.
 func TestTheWatcherTellsAnExpiryWithoutALookup(t *testing.T) {
 	t.Parallel()
 
@@ -242,19 +242,80 @@ func TestTheWatcherTellsAnExpiryWithoutALookup(t *testing.T) {
 	now := time.Now()
 	g.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	g.watchEvery = 10 * time.Millisecond
-	told := make(chan string, 4)
-	g.notify = func(route string) { told <- route }
+	grant := webauth.NewScope(nil, []string{"acme/api"})
+	told := make(chan bool, 16)
+	g.notify = func(string) {
+		s, _ := g.Of("corp", grant)
+		told <- s.SeesIDs(501, 10)
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go g.run(ctx, map[string]webauth.Scope{"corp": webauth.NewScope(nil, []string{"acme/api"})})
-	<-told
+	go g.run(ctx, map[string]webauth.Scope{"corp": grant})
+	wait := func(want bool) {
+		t.Helper()
+		deadline := time.After(10 * time.Second)
+		for {
+			select {
+			case got := <-told:
+				if got == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("never told a grant that sees 501 %v", want)
+			}
+		}
+	}
+	wait(true)
 	mu.Lock()
 	now = now.Add(issuerGrantsFresh + time.Second)
 	mu.Unlock()
-	select {
-	case <-told:
-	case <-time.After(10 * time.Second):
-		t.Fatal("an answer gone stale was never told without a lookup")
+	wait(false)
+}
+
+// EACH NAME'S ANSWER EXPIRES ON ITS OWN (#519): a name answered later keeps its answer when an earlier
+// one's goes stale, and the earlier one is not refreshed by it.
+func TestEachNamesAnswerExpiresOnItsOwn(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	now := time.Now()
+	g.now = func() time.Time { return now }
+	grant := webauth.NewScope(nil, []string{"acme/api", "acme/web"})
+
+	g.resolve(t.Context(), "corp", grant)
+	now = now.Add(10 * time.Minute)
+	delete(acme.repos, "acme/api")
+	acme.repos["acme/web"] = billetgithub.VisibleRepository{FullName: "acme/web", ID: 502, OwnerID: 10}
+	g.resolve(t.Context(), "corp", grant)
+	now = now.Add(6 * time.Minute)
+	if s, _ := g.Of("corp", grant); s.SeesIDs(501, 10) || !s.SeesIDs(502, 10) {
+		t.Errorf("after sixteen minutes = %v; want acme/api's answer stale and acme/web's fresh", s.RepositoryIDs())
+	}
+}
+
+// AN OWNER CONTRADICTED BY ITS REPOSITORY'S ANSWER IS GRANTED WHOLE NO LONGER (#519): the owner's lookup
+// fails, keeping its last answer, and a repository of it answers under another owner id, so the owner's
+// every repository is granted no longer until GitHub answers for the owner again.
+func TestAnOwnerContradictedByItsRepositorysAnswerIsGrantedWholeNoLonger(t *testing.T) {
+	t.Parallel()
+
+	acme := namesReader{owners: map[string]int64{"acme": 10}, repos: map[string]billetgithub.VisibleRepository{
+		"acme/api": {FullName: "acme/api", ID: 501, OwnerID: 10}}}
+	g := newIssuerGrants([]server.Target{{Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: acme}},
+		slog.New(slog.DiscardHandler))
+	grant := webauth.NewScope([]string{"acme"}, []string{"acme/api"})
+	if s := g.resolve(t.Context(), "corp", grant); !s.SeesIDs(999, 10) {
+		t.Fatal("the owner whole was not granted")
+	}
+
+	delete(acme.owners, "acme")
+	acme.repos["acme/api"] = billetgithub.VisibleRepository{FullName: "acme/api", ID: 777, OwnerID: 11}
+	if s := g.resolve(t.Context(), "corp", grant); s.SeesIDs(999, 10) || !s.SeesIDs(777, 11) {
+		t.Errorf("after the repository answered under owner 11 = owners %v repositories %v; want owner 10 whole "+
+			"no longer", s.OwnerIDs(), s.RepositoryIDs())
 	}
 }

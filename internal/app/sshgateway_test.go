@@ -50,8 +50,10 @@ type fakeRecords struct {
 	// was proved in, where unset; permissionOf is every repository id a permission was read of.
 	named        int64
 	permissionOf []int64
-	// owners is the account each login names now, where a test sets it.
-	owners map[string]int64
+	// owners is the account each login names now, where a test sets it, and ownerAnswers the
+	// answers to come, in turn, before it.
+	owners       map[string]int64
+	ownerAnswers []int64
 }
 
 func (f *fakeRecords) read(what string) {
@@ -103,11 +105,19 @@ func (f *fakeRecords) RepositoryIdentity(_ context.Context, owner, repository st
 	return billetgithub.VisibleRepository{FullName: owner + "/" + repository, ID: id, OwnerID: 10}, nil
 }
 
-// OwnerIdentity is the account a login names now: owners, where set, else 9, mona's.
+// OwnerIdentity is the account a login names now: ownerAnswers in turn, where set, else owners', else 9,
+// mona's; each read counted.
 func (f *fakeRecords) OwnerIdentity(_ context.Context, login string) (int64, error) {
+	f.read("identity " + login)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if len(f.ownerAnswers) > 0 {
+		id := f.ownerAnswers[0]
+		f.ownerAnswers = f.ownerAnswers[1:]
+
+		return id, nil
+	}
 	if id, ok := f.owners[login]; ok {
 		return id, nil
 	}
@@ -900,7 +910,41 @@ func TestALoginsKeysAdmitOnlyTheAccountThatTriggeredTheJob(t *testing.T) {
 
 	c := newGatewayCase(t, 2)
 	c.records.owners = map[string]int64{"mona": 99}
-	if _, err := c.authority().Admit(t.Context(), c.lease); !errors.Is(err, sshattach.ErrRefused) {
+	if _, err := attach(t.Context(), c.authority(), c.lease); !errors.Is(err, sshattach.ErrRefused) {
 		t.Errorf("a login now naming another account = %v; want a refusal", err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "permission") {
+			t.Errorf("a permission was read for a login naming another account: %v", c.records.readsSoFar())
+		}
+	}
+}
+
+// A LOGIN IS ASKED WHOSE IT IS ONLY ONCE A KEY IS PROVED (#519): admitting a key spends none of the
+// installation's budget on it, and authorising one asks it once, within the reserve.
+func TestALoginIsAskedWhoseItIsOnlyOnceAKeyIsProved(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := c.authority()
+	if _, err := g.Admit(t.Context(), c.lease); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "identity") {
+			t.Errorf("admitting a key asked whose the login is: %v", c.records.readsSoFar())
+		}
+	}
+	if _, err := attach(t.Context(), g, c.lease); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "identity") {
+			asked++
+		}
+	}
+	if asked != 1 {
+		t.Errorf("authorising a proved key asked whose the login is %d times; want once", asked)
 	}
 }

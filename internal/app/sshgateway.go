@@ -312,28 +312,10 @@ func (g *gatewayAuthority) Admit(ctx context.Context, leaseID string) (sshattach
 
 	login := attempt.actor.Login
 
-	// THE LOGIN STILL THE TRIGGERING ACCOUNT'S once its keys are read (#519): keys are listed by
-	// login, which GitHub gives another account once it is renamed, and a key of whoever holds the
-	// login now admits nobody.
-	still := func(ctx context.Context) error {
-		id, err := attempt.records.OwnerIdentity(ctx, login)
-		switch {
-		case err != nil:
-			return fmt.Errorf("read which account %s names: %w", login, err)
-		case id != attempt.actor.ID:
-			return refused("the login %s now names another account than the one that triggered this job", login)
-		}
-
-		return nil
-	}
-
 	keys, err := keptRead(ctx, g, g.keysOf, "keys/"+login+"/"+strconv.FormatInt(attempt.actor.ID, 10), maxAdmissions,
 		keepFor(admissionFor, couldNotTellFor),
 		func(ctx context.Context) ([]string, error) {
 			keys, err := g.keys.Keys(ctx, login)
-			if err == nil {
-				err = still(ctx)
-			}
 
 			switch {
 			case errors.Is(err, billetgithub.ErrNoSuchUser):
@@ -364,6 +346,30 @@ func (g *gatewayAuthority) Authorize(ctx context.Context, leaseID string, admiss
 
 	if attempt.actor.Login != admission.Login || attempt.actor.ID != admission.UserID {
 		return refused("%s is not who triggered this job's run attempt", admission.Login)
+	}
+
+	// THE LOGIN WHOSE KEY WAS PROVED STILL THE TRIGGERING ACCOUNT'S (#519): keys are listed by login,
+	// which GitHub gives another account once it is renamed, and a key of whoever holds the login now
+	// admits nobody. Asked only once a key is proved, within the installation's reserve.
+	_, err = keptRead(ctx, g, g.permits, "login/"+leaseID+"/"+admission.Login+"/"+
+		strconv.FormatInt(attempt.actor.ID, 10), maxAdmissions, keepFor(admissionFor, couldNotTellFor),
+		func(ctx context.Context) (struct{}, error) {
+			if server.InReserve(attempt.records, g.now()) {
+				return struct{}{}, errReserve
+			}
+			id, err := attempt.records.OwnerIdentity(ctx, admission.Login)
+			switch {
+			case err != nil:
+				return struct{}{}, fmt.Errorf("read which account %s names: %w", admission.Login, err)
+			case id != attempt.actor.ID:
+				return struct{}{}, refused("the login %s now names another account than the one that triggered "+
+					"this job", admission.Login)
+			}
+
+			return struct{}{}, nil
+		})
+	if err != nil {
+		return err
 	}
 
 	return g.permit(ctx, leaseID, attempt)

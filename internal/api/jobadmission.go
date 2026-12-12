@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -82,7 +83,13 @@ func (a *API) mayStillAnswerJob(w http.ResponseWriter, r *http.Request, g *webau
 	// proved since, to one the reader does not see.
 	if admission.IDs == (alloc.RepositoryIDs{}) {
 		now, err := a.jobs.Admission(r.Context(), lease)
-		if err != nil {
+		switch {
+		case errors.Is(err, alloc.ErrLeaseNotFound) || (err != nil &&
+			afterRead(r.Context(), g, a.now()) == refuseGrantEnded):
+			WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+
+			return false
+		case err != nil:
 			WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the job could not be read; try again")
 
 			return false

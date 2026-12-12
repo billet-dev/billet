@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"hash/fnv"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -43,9 +42,12 @@ type issuerGrants struct {
 	notify func(route string)
 
 	mu sync.Mutex
-	// observed is each route's names as GitHub last answered them, and told the generation each
-	// route's grant was last told to the edge at.
+	// observed is each route's names as GitHub last answered them; bindings each route's bindings of
+	// names to ids as last in effect, and gens their generation, which moves whenever they change;
+	// told the generation each route was last told to the edge at.
 	observed map[string]map[string]observation
+	bindings map[string]string
+	gens     map[string]uint64
 	told     map[string]uint64
 }
 
@@ -57,7 +59,8 @@ type observation struct {
 
 func newIssuerGrants(targets []server.Target, log *slog.Logger) *issuerGrants {
 	return &issuerGrants{targets: targets, log: log, now: time.Now, watchEvery: issuerGrantsWatch,
-		observed: map[string]map[string]observation{}, told: map[string]uint64{}}
+		observed: map[string]map[string]observation{}, bindings: map[string]string{}, gens: map[string]uint64{},
+		told: map[string]uint64{}}
 }
 
 // Of is route's grant as GitHub's answers fresh now resolve it, and its generation, which differs
@@ -99,21 +102,27 @@ func (g *issuerGrants) effectiveLocked(route string, grant webauth.Scope) (webau
 
 	s := webauth.NewScopeOf(owners, repos)
 
-	return s, generationOf(s)
+	// THE GENERATION MOVES WHENEVER THE BINDINGS DO, compared whole, never by a hash of them.
+	if b := bindingsOf(s); b != g.bindings[route] || g.gens[route] == 0 {
+		g.bindings[route] = b
+		g.gens[route]++
+	}
+
+	return s, g.gens[route]
 }
 
-// generationOf is a scope's bindings of names to ids as one number, never zero.
-func generationOf(s webauth.Scope) uint64 {
-	h := fnv.New64a()
+// bindingsOf is a scope's bindings of names to ids, written out whole.
+func bindingsOf(s webauth.Scope) string {
+	var b strings.Builder
 	write := func(kind string, bindings map[int64]string) {
 		for _, id := range sortedIDs(bindings) {
-			_, _ = h.Write([]byte(kind + strconv.FormatInt(id, 10) + "=" + bindings[id] + "\x00"))
+			b.WriteString(kind + strconv.FormatInt(id, 10) + "=" + bindings[id] + "\x00")
 		}
 	}
 	write("o", s.OwnerBindings())
 	write("r", s.RepositoryBindings())
 
-	return h.Sum64() | 1
+	return b.String()
 }
 
 func sortedIDs(m map[int64]string) []int64 {
@@ -138,6 +147,16 @@ func (g *issuerGrants) observe(route, key string, id, ownerID int64) {
 		g.observed[route] = map[string]observation{}
 	}
 	g.observed[route][key] = observation{id: id, ownerID: ownerID, at: g.now()}
+}
+
+// contradict drops route's answer for owner where it is another id than ownerID.
+func (g *issuerGrants) contradict(route, owner string, ownerID int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if o, ok := g.observed[route][ownerKey(owner)]; ok && o.id != ownerID {
+		delete(g.observed[route], ownerKey(owner))
+	}
 }
 
 // tell tells notify of each route whose grant in effect changed since it was last told.
@@ -233,6 +252,10 @@ func (g *issuerGrants) resolve(ctx context.Context, route string, grant webauth.
 			continue
 		}
 		g.observe(route, repositoryKey(r), got.ID, got.OwnerID)
+		// AN OWNER WHOLE CONTRADICTED BY ITS REPOSITORY'S ANSWER is believed no longer, until GitHub
+		// answers for the owner again: a repository it names under another owner id says the name is
+		// another account's now.
+		g.contradict(route, owner, got.OwnerID)
 	}
 
 	s, _ := g.Of(route, grant)
