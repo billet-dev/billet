@@ -80,6 +80,8 @@ type startRun struct {
 	since, next time.Time
 	asks        int
 	said        bool
+	// words is what was last said on its workspace, so a reason that changes is said again.
+	words string
 }
 
 // A resume its host answered not attempted is asked again after startRetryFirst, the interval
@@ -171,9 +173,16 @@ func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute,
 	r.asks++
 	r.next = now.Add(min(startRetryFirst<<min(r.asks-1, 10), startRetryMax))
 
-	say := !r.said && (said != "" || now.Sub(r.since) >= startWaitSaid)
+	// SAID AGAIN WHEN WHAT IS SAID CHANGES (#1470): a deny list fixed, the resume then not attempted for
+	// another reason, says that reason, never the denial that passed.
+	words := startWaitingWords
+	if said != "" {
+		words = said
+	}
+
+	say := (!r.said && (said != "" || now.Sub(r.since) >= startWaitSaid)) || (r.said && words != r.words)
 	if say {
-		r.said = true
+		r.said, r.words = true, words
 	}
 
 	since, asks, next := r.since, r.asks, r.next
@@ -184,16 +193,11 @@ func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute,
 		return
 	}
 
-	c.log.Warn("a resume its host keeps not attempting has waited past its threshold; it is asked again, less "+
-		"often", "compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next, "reason", why)
+	c.log.Warn("a resume its host keeps not attempting is said on its workspace; it is asked again, less often",
+		"compute", cmp.ID, "node", cmp.Node, "since", since, "asks", asks, "next", next, "reason", why)
 
 	// THE OWNER IS TOLD WHY, NEVER WHICH HOST: the host's words are the log's, above, and what the
 	// operator must change is said in the operator's own configuration's words.
-	words := startWaitingWords
-	if said != "" {
-		words = said
-	}
-
 	if err := c.ledger.NoteStartWaiting(ctx, cmp.WorkspaceID, cmp.ID, words, since); err != nil {
 		c.log.Warn("could not record a waiting start on its workspace; it is said again at the next answer",
 			"workspace", cmp.WorkspaceID, "compute", cmp.ID, "error", err)
