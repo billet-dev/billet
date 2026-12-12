@@ -1484,7 +1484,7 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 			"gives", configuredHome(homesOf(c.cfg)))
 	}
 
-	// olderWire says why is the host's process being older than ResumeWire, never its home.
+	// olderWire says the refusal is the host's process being older than ResumeWire, never its home.
 	olderWire := false
 
 	if why == nil {
@@ -1498,6 +1498,15 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 		}
 
 		if target.Wire >= ResumeWire {
+			// A WAIT FOR ITS NODE THAT PASSED IS FORGOTTEN, never said on.
+			if c.waitedResumes[cmp.ID] {
+				if err := c.alloc.ForgetStartWaiting(ctx, ws.ID); err != nil {
+					return true, fmt.Errorf("forget workspace %s's create waiting for its node: %w", ws.ID, err)
+				}
+
+				delete(c.waitedResumes, cmp.ID)
+			}
+
 			return false, nil
 		}
 
@@ -1511,15 +1520,28 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 	// a deny list waits for a process at VersionWorkspacePublic (#1320) rather than ending, so a process
 	// older than both floors, the replacement of the one it was placed on, never ends what the newer floor
 	// would hold. No host was handed it, and nothing of it reaches the network.
-	if olderWire && cmp.Phase == workspace.PhasePlaced && c.carriesPublic(ctx, ws) {
-		if !c.heldResumes[cmp.ID] {
-			c.heldResumes[cmp.ID] = true
+	if olderWire && cmp.Phase == workspace.PhasePlaced {
+		carries, err := c.carriesPublic(ctx, ws)
 
-			c.log.Warn("a start that resumes a conversation waits for its host's node to be upgraded again",
-				"compute", cmp.ID, "node", cmp.Node, "reason", why)
+		switch {
+		case err != nil:
+			// COULD NOT TELL, which holds it for the next pass, never ends it.
+			return true, err
+		case carries:
+			if !c.waitedResumes[cmp.ID] {
+				if err := c.alloc.NoteStartWaiting(ctx, ws.ID, cmp.ID, "its host's node is older than a start that "+
+					"resumes a conversation needs; it starts once its node is upgraded again", c.now()); err != nil {
+					return true, fmt.Errorf("record workspace %s's create waiting for its node: %w", ws.ID, err)
+				}
+
+				c.waitedResumes[cmp.ID] = true
+
+				c.log.Warn("a start that resumes a conversation waits for its host's node to be upgraded again",
+					"compute", cmp.ID, "node", cmp.Node, "reason", why)
+			}
+
+			return true, nil
 		}
-
-		return true, nil
 	}
 
 	if cmp.Phase == workspace.PhasePlaced {
@@ -1537,16 +1559,24 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 	return true, nil
 }
 
-// carriesPublic says whether ws's start carries what only a process at VersionWorkspacePublic applies (a
-// full level, or the operator's deny list), so that one older waits for it (#1320). A start whose network
-// cannot be told or is refused says no: what judges it later ends or holds it on its own terms.
-func (c *Controller) carriesPublic(ctx context.Context, ws workspace.Workspace) bool {
-	network, refused, err := c.startNetwork(ctx, ws)
-	if err != nil || refused != nil {
-		return false
+// carriesPublic says whether ws's start carries what only a process at VersionWorkspacePublic applies (the
+// operator's deny list, or a full level), so that one older waits for it (#1320), or an error for a network
+// that could not be told, which its caller holds on. A start its network refuses says no: it is ended.
+func (c *Controller) carriesPublic(ctx context.Context, ws workspace.Workspace) (bool, error) {
+	if len(c.denied()) > 0 {
+		return true, nil
 	}
 
-	return network.Level.Effective() == config.EgressFull || len(c.denied()) > 0
+	network, refused, err := c.startNetwork(ctx, ws)
+
+	switch {
+	case err != nil:
+		return false, err
+	case refused != nil:
+		return false, nil
+	}
+
+	return network.Level.Effective() == config.EgressFull, nil
 }
 
 // resumeWithoutClone ends a resumed create's start that would carry no clone, since GitHub

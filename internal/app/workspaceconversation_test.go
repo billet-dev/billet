@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1137,11 +1138,28 @@ func TestAResumedCreateCarryingADenyListWaitsForItsNode(t *testing.T) {
 		t.Fatalf("the resumed create's compute is %s (%v), want placed, waiting for its node", cmp.Phase, err)
 	}
 
-	if got := workspaceRow(t, a, resumed.ID); got.State != workspace.StateCreating {
+	got := workspaceRow(t, a, resumed.ID)
+	if got.State != workspace.StateCreating {
 		t.Fatalf("the resumed create is %s, want still creating", got.State)
 	}
 
-	// UPGRADED AGAIN: sent.
+	if waiting, _ := got.WaitingStart(); !strings.Contains(waiting, "upgraded again") {
+		t.Errorf("the waiting create says %q, want its node named", waiting)
+	}
+
+	// BETWEEN THE FLOORS: told of the resume, but not of the deny list, so still not sent.
+	wire.mu.Lock()
+	wire.wires = map[string]int{ctlNode: nodeapi.VersionWorkspacePublic - 1}
+	wire.mu.Unlock()
+
+	passes(t, ctl, 2)
+
+	if got := wire.count(nodeapi.CommandWorkspaceLaunch); got != before {
+		t.Fatalf("a start carrying a deny list was sent to a process older than its wire (%d launches, %d before)",
+			got, before)
+	}
+
+	// UPGRADED AGAIN: sent, carrying the deny list it waited for.
 	wire.mu.Lock()
 	wire.wires = map[string]int{ctlNode: nodeapi.Version}
 	wire.mu.Unlock()
@@ -1150,5 +1168,19 @@ func TestAResumedCreateCarryingADenyListWaitsForItsNode(t *testing.T) {
 
 	if got := wire.count(nodeapi.CommandWorkspaceLaunch); got == before {
 		t.Fatal("the resumed create was never sent once its node could be told")
+	}
+
+	wire.mu.Lock()
+	var deny []string
+	for _, c := range wire.asked {
+		if c.Kind == nodeapi.CommandWorkspaceLaunch && c.Workspace.Compute == resumed.CurrentCompute &&
+			c.Workspace.Network != nil {
+			deny = c.Workspace.Network.Deny
+		}
+	}
+	wire.mu.Unlock()
+
+	if !slices.Equal(deny, []string{"203.0.113.0/24"}) {
+		t.Errorf("the resumed create was sent with the deny list %v, want the configured one", deny)
 	}
 }
