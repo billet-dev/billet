@@ -1,0 +1,108 @@
+package guest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestmicrovm"
+	"github.com/billet-dev/billet/internal/microvmegress"
+)
+
+// microvmForwarderUser is the account a MicroVM's forwarder runs as (ADR-057): its own, holding
+// nothing of the engine's or the browser's.
+const microvmForwarderUser = "billet-egress"
+
+// The descriptors the agent hands a MicroVM's forwarder: the listener the engine's relay reaches
+// it on, a Unix stream socket the agent made, and the read end of a pipe carrying the node's
+// grant, which the agent writes whole and closes before the forwarder starts.
+const (
+	fdForwardListener = 3
+	fdForwardGrant    = 4
+)
+
+// forwardMicroVM is `billet guest microvm forward`, in two stages. The first, started as root by
+// the agent, narrows itself to billet-egress keeping no capability and execs its second stage,
+// which proves from the kernel's word that it is so narrowed, reads the grant whole, and forwards
+// each connection the engine's relay hands it to the gateway the grant names, opened by the
+// preamble naming the session (microvmegress.Serve, through microvmegress.PinnedDialer).
+func forwardMicroVM(ctx context.Context, env cli.Env, narrowed bool) error {
+	if !narrowed {
+		account, err := lookupAccount(microvmForwarderUser)
+		if err != nil {
+			return err
+		}
+
+		// NO DEATH SIGNAL IS ASKED: its parent is the agent, PID 1, whose end ends every process
+		// of its pid namespace, and the narrowing asks for a parent it can tell from PID 1.
+		return guestmicrovm.NarrowAndExec(guestmicrovm.Credential{UID: account.UID, GID: account.GID}, nil,
+			"/proc/self/exe", []string{"/proc/self/exe", "guest", "microvm", "forward", "--narrowed"}, []string{}, env.Stderr)
+	}
+
+	if err := guestmicrovm.CloseInheritedOnExec(); err != nil {
+		return err
+	}
+
+	// NARROWED TO NOTHING, AS THE KERNEL SAYS, before anything handed to it is trusted.
+	if err := guestmicrovm.ProveNarrowed(nil); err != nil {
+		return err
+	}
+
+	grant, err := readGrant(fdForwardGrant)
+	if err != nil {
+		return err
+	}
+
+	if err := listeningUnixStream(fdForwardListener); err != nil {
+		return fmt.Errorf("billet guest microvm forward: descriptor %d: %w", fdForwardListener, err)
+	}
+
+	f := os.NewFile(fdForwardListener, "listener")
+	l, err := net.FileListener(f)
+	_ = f.Close()
+
+	if err != nil {
+		return fmt.Errorf("billet guest microvm forward: descriptor %d is no listener: %w", fdForwardListener, err)
+	}
+
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	return microvmegress.Serve(ctx, l, microvmegress.PinnedDialer(grant), grant.Credential,
+		slog.New(slog.NewTextHandler(env.Stderr, nil)))
+}
+
+// errNoGrant is a forwarder started without a grant the node wrote.
+var errNoGrant = errors.New("billet guest microvm forward: no grant on its pipe")
+
+// readGrant reads the grant from fd, a pipe, whole and nothing past it, the pipe then at its end.
+func readGrant(fd uintptr) (microvmegress.Grant, error) {
+	var st unix.Stat_t
+
+	if err := unix.Fstat(int(fd), &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFIFO {
+		return microvmegress.Grant{}, fmt.Errorf("%w: descriptor %d is no pipe", errNoGrant, fd)
+	}
+
+	f := os.NewFile(fd, "grant")
+	defer func() { _ = f.Close() }()
+
+	g, err := microvmegress.ReadGrant(f)
+	if err != nil {
+		return microvmegress.Grant{}, fmt.Errorf("%w: %w", errNoGrant, err)
+	}
+
+	// THE GRANT ALONE: anything after it is no grant the agent wrote.
+	if n, _ := f.Read(make([]byte, 1)); n != 0 {
+		return microvmegress.Grant{}, fmt.Errorf("%w: something after it", errNoGrant)
+	}
+
+	return g, nil
+}
