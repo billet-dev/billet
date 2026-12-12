@@ -47,20 +47,6 @@ type microvmLayout struct {
 	CgroupMount, AgentLeaf, Subtree string
 }
 
-// defaultMicroVMLayout is a MicroVM's.
-var defaultMicroVMLayout = microvmLayout{
-	Sockets:       "/run/billet/engine",
-	State:         "/var/lib/billet/engine",
-	BrowserDir:    defaultMicroVMBrowserDir,
-	Policy:        "/etc/opt/chrome/policies/managed",
-	Egress:        "/run/billet/egress",
-	MachineID:     "/etc/machine-id",
-	DmesgRestrict: "/proc/sys/kernel/dmesg_restrict",
-	CgroupMount:   "/sys/fs/cgroup",
-	AgentLeaf:     "billet-agent",
-	Subtree:       "billet-browser",
-}
-
 // The session's bounds: how long the engine has to end on a stop before its whole subtree is
 // killed, how long a killed subtree has to empty (its own, whatever is left of a stop's context),
 // how long the bridge has to close, and how often a start asks whether the engine serves.
@@ -166,7 +152,7 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 		return err
 	}
 
-	listeners, err := m.makeListeners()
+	listeners, err := m.makeListeners(ctx)
 	if err != nil {
 		return err
 	}
@@ -188,7 +174,7 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 
 	m.subtree = subtree
 
-	if err := m.startEngine(engine, browser, listeners, "session "+hex.EncodeToString(digest[:])+"\n"); err != nil {
+	if err := m.startEngine(ctx, engine, browser, listeners, "session "+hex.EncodeToString(digest[:])+"\n"); err != nil {
 		return err
 	}
 
@@ -228,12 +214,12 @@ func (m *microvmSession) awaitEngine(ctx context.Context) error {
 			cancel()
 		}
 
-		select {
-		case <-m.engineDone:
+		if waitFor(m.engineDone, microvmServePoll) {
 			return errors.New("billet guest microvm: the engine ended before it served")
-		case <-ctx.Done():
+		}
+
+		if ctx.Err() != nil {
 			return fmt.Errorf("billet guest microvm: the engine did not serve: %w", ctx.Err())
-		case <-time.After(microvmServePoll):
 		}
 	}
 }
@@ -374,11 +360,11 @@ func makeDirAfresh(path string, uid, gid uint32, mode os.FileMode) error {
 
 // makeListeners makes the engine's four listeners in the sockets directory, each kept at its path
 // once this process lets its copy go, and answers them as the descriptors the engine is handed.
-func (m *microvmSession) makeListeners() ([]*os.File, error) {
+func (m *microvmSession) makeListeners(ctx context.Context) ([]*os.File, error) {
 	var files []*os.File
 
 	for _, s := range engineStreams {
-		l, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", filepath.Join(m.layout.Sockets, string(s)))
+		l, err := (&net.ListenConfig{}).Listen(ctx, "unix", filepath.Join(m.layout.Sockets, string(s)))
 		if err != nil {
 			closeFiles(files)
 
@@ -419,7 +405,9 @@ func closeFiles(fs []*os.File) {
 // startEngine starts the engine in its own user and network namespace, in its leaf, handed the
 // listeners and the start word word, and waits for it on the thread that started it, which its
 // death signal is bound to.
-func (m *microvmSession) startEngine(engine, browser guestmicrovm.Account, listeners []*os.File, word string) error {
+func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestmicrovm.Account, listeners []*os.File,
+	word string,
+) error {
 	attr, err := guestmicrovm.NamespacedNetworkAttr(engine, browser)
 	if err != nil {
 		return err
@@ -452,8 +440,9 @@ func (m *microvmSession) startEngine(engine, browser guestmicrovm.Account, liste
 		return err
 	}
 
+	// ITS LIFE IS THE SESSION'S, which a stop ends, never the start's context's.
 	//nolint:gosec // G204: billet's own binary, with the session's own flags
-	cmd := exec.Command(m.bin, "guest", "browser", "serve", "--microvm", "--state", m.layout.State,
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), m.bin, "guest", "browser", "serve", "--microvm", "--state", m.layout.State,
 		"--browser-dir", m.layout.BrowserDir, "--launches", m.subtree,
 		"--egress-socket", filepath.Join(m.layout.Egress, "forwarder.sock"))
 	cmd.Env = []string{}
@@ -551,11 +540,12 @@ func (m *microvmSession) Stop(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 
+		ectx, cancel := context.WithTimeout(ctx, microvmEngineStop)
 		select {
 		case <-m.engineDone:
-		case <-time.After(microvmEngineStop):
-		case <-ctx.Done():
+		case <-ectx.Done():
 		}
+		cancel()
 	}
 
 	// THE SUBTREE'S END HAS A BOUND OF ITS OWN, whatever is left of ctx: a subtree left is a
@@ -564,15 +554,24 @@ func (m *microvmSession) Stop(ctx context.Context) error {
 		errs = append(errs, m.endSubtree())
 	}
 
-	if m.engine != nil {
-		select {
-		case <-m.engineDone:
-		case <-time.After(microvmEmptyBound):
-			errs = append(errs, errors.New("billet guest microvm: the engine had not ended"))
-		}
+	if m.engine != nil && !waitFor(m.engineDone, microvmEmptyBound) {
+		errs = append(errs, errors.New("billet guest microvm: the engine had not ended"))
 	}
 
 	return errors.Join(errs...)
+}
+
+// waitFor is whether done closed within d, waited for on a timer that is stopped either way.
+func waitFor(done <-chan struct{}, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
+	}
 }
 
 // endSubtree kills every process in the engine's subtree, waits for it to read empty, and removes

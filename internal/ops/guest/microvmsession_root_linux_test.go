@@ -234,7 +234,7 @@ func startSessionStandIn(t *testing.T, engine string) *sessionRun {
 	var suffix [4]byte
 	_, _ = rand.Read(suffix[:])
 
-	ns := filepath.Join("/sys/fs/cgroup", "billet-test-"+hex.EncodeToString(suffix[:]))
+	ns := "/sys/fs/cgroup/billet-test-" + hex.EncodeToString(suffix[:])
 	if err := os.Mkdir(ns, 0o755); err != nil {
 		t.Fatal(err)
 	}

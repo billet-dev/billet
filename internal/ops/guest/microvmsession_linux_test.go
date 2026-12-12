@@ -1,7 +1,6 @@
 package guest
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -150,26 +149,26 @@ func TestASessionStartsOnceAndStopsWhateverItReached(t *testing.T) {
 
 	m := &microvmSession{layout: microvmLayout{MachineID: filepath.Join(t.TempDir(), "machine-id")}}
 
-	if err := m.Start(context.Background(), guestmicrovm.Started{Digest: "not hex"}); err == nil {
+	if err := m.Start(t.Context(), guestmicrovm.Started{Digest: "not hex"}); err == nil {
 		t.Fatal("a start with no digest was taken")
 	}
 
-	if err := m.Start(context.Background(), guestmicrovm.Started{}); !errors.Is(err, errSessionUsed) {
+	if err := m.Start(t.Context(), guestmicrovm.Started{}); !errors.Is(err, errSessionUsed) {
 		t.Errorf("a second start: %v, want errSessionUsed", err)
 	}
 
 	for range 2 {
-		if err := m.Stop(context.Background()); err != nil {
+		if err := m.Stop(t.Context()); err != nil {
 			t.Errorf("a stop of a start that reached nothing: %v", err)
 		}
 	}
 
 	stopped := &microvmSession{}
-	if err := stopped.Stop(context.Background()); err != nil {
+	if err := stopped.Stop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := stopped.Start(context.Background(), guestmicrovm.Started{}); !errors.Is(err, errSessionUsed) {
+	if err := stopped.Start(t.Context(), guestmicrovm.Started{}); !errors.Is(err, errSessionUsed) {
 		t.Errorf("a start after a stop: %v, want errSessionUsed", err)
 	}
 }
@@ -191,11 +190,11 @@ func TestASessionsStopLetsGoOfTheBridgesListener(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := m.Start(context.Background(), guestmicrovm.Started{Digest: "not hex"}); err == nil {
+	if err := m.Start(t.Context(), guestmicrovm.Started{Digest: "not hex"}); err == nil {
 		t.Fatal("a start with no digest was taken")
 	}
 
-	if err := m.Stop(context.Background()); err != nil {
+	if err := m.Stop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
