@@ -501,7 +501,11 @@ func (c *client) await(ctx context.Context, id string, want workspace.State, tim
 			// REFUSED WHEN IT WAS CARRIED OUT, AND UNDONE (#514): the workspace runs on, and what held its
 			// home, if anything, is its guest's word.
 			why := "the suspension was refused and undone; it runs on"
-			if ws.SuspendHolders != nil {
+
+			switch {
+			case ws.SuspendRefusal != "":
+				why = ws.SuspendRefusal + "; it runs on"
+			case ws.SuspendHolders != nil:
 				why = fmt.Sprintf("%d processes hold your home (`billet ws show %s` names them, as its guest "+
 					"did); suspend it again with --end-holders to end them", len(ws.SuspendHolders.Named)+
 					ws.SuspendHolders.More, id)
@@ -594,6 +598,10 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if line := workspace.DescribeClone(ws.Repository, ws.Ref, workspace.CloneState(ws.Clone),
 		ws.CloneRefusal); line != "" {
 		fmt.Fprintf(out, "  checkout:    %s\n", line)
+	}
+
+	if ws.SuspendRefusal != "" {
+		fmt.Fprintf(out, "  suspend:     %s\n", ws.SuspendRefusal)
 	}
 
 	if ws.RemovalRefusal != "" {

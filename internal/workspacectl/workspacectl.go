@@ -1128,6 +1128,16 @@ func (c *Requests) Fork(ctx context.Context, sourceID, name, branch, by string) 
 	return ws, err
 }
 
+// BaseImage is the image whose base golden a repository without one of its own starts from
+// (server.workspaces.base_image), empty for none.
+func (c *Requests) BaseImage() string {
+	if c.cfg == nil {
+		return ""
+	}
+
+	return c.cfg.BaseImage
+}
+
 // newestGolden is the golden a create on repository starts from: the most recently
 // published golden built for it, by GitHub's id for it; else, where server.workspaces names
 // a base image, the most recently published base golden of that image (#1588), from which
@@ -1159,8 +1169,10 @@ func (c *Requests) newestGoldenIn(ctx context.Context, repository string, reposi
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID == repositoryID &&
 			strings.EqualFold(g.Scope, repository):
 			err = own.offer(g)
+		// A BASE GOLDEN CARRYING A REPOSITORY'S ID is none, as the allocator holds a create to: one
+		// so recorded is never chosen over a base golden that may be used.
 		case g.Kind == workspace.GoldenBase && c.cfg.BaseImage != "" && g.Image == c.cfg.BaseImage &&
-			g.Scope == workspace.BaseScope(g.Image):
+			g.Scope == workspace.BaseScope(g.Image) && g.RepositoryID == 0:
 			err = base.offer(g)
 		}
 

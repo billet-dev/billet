@@ -1496,13 +1496,27 @@ func (db *DB) PoolStats() Pools {
 // A TRANSACTION rather than bare queries, so a caller issuing several of them
 // sees one consistent snapshot instead of rows from either side of a commit.
 func (db *DB) View(ctx context.Context, fn func(Querier) error) error {
+	return db.view(ctx, db.readTxOptions(), fn)
+}
+
+// ViewSnapshot is View in one snapshot of the ledger on either engine: an explicit READ ONLY
+// transaction at REPEATABLE READ, as an inspection's every read is, for a read whose several
+// statements must agree with each other (a measurement of the fleet another registration could
+// otherwise change between two of them on PostgreSQL, where an ordinary read is READ COMMITTED).
+// SQLite's read transaction is a snapshot already and accepts both options.
+func (db *DB) ViewSnapshot(ctx context.Context, fn func(Querier) error) error {
+	return db.view(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, fn)
+}
+
+// view is a read transaction begun with opts.
+func (db *DB) view(ctx context.Context, opts *sql.TxOptions, fn func(Querier) error) error {
 	if err := db.checkMaintenance(); err != nil {
 		return err
 	}
 
 	// Deferred, deliberately: the reader takes no write lock, which is the whole
 	// point, and nothing here can be promoted.
-	tx, err := db.r.BeginTx(ctx, db.readTxOptions())
+	tx, err := db.r.BeginTx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("begin read tx: %w", db.asCancellation(ctx, err))
 	}

@@ -394,14 +394,14 @@ func (c *Client) readClaimIntents(ctx context.Context) (map[string]claimIntent, 
 func (c *Client) claimImageID(ctx context.Context, handle string) (string, error) {
 	out, err := c.rbdCmd(ctx, true, "info", handle)
 	if err != nil {
-		return "", fmt.Errorf("ceph: read the claim %s: %w", handle, err)
+		return "", fmt.Errorf("ceph: read the image %s: %w", handle, err)
 	}
 
 	var image struct {
 		ID string `json:"id"`
 	}
 	if json.Unmarshal(trimSpace(out), &image) != nil || image.ID == "" {
-		return "", fmt.Errorf("ceph: %s did not say which image the claim %s is", c.bin, handle)
+		return "", fmt.Errorf("ceph: %s did not say which image %s is", c.bin, handle)
 	}
 
 	return image.ID, nil

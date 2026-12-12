@@ -52,6 +52,9 @@ type Route struct {
 	// ApplicationKey says the route is an application's, reached only with its key,
 	// and the operation offers only the applicationKey scheme (#1124).
 	ApplicationKey bool
+	// SessionOnly says the route answers a person's session alone, and the operation offers
+	// only the session scheme.
+	SessionOnly bool
 }
 
 // edgeRefusals are what the edge answers any route with before the route sees
@@ -143,6 +146,9 @@ func Generate(d Document) ([]byte, error) {
 		}
 		if r.ApplicationKey {
 			op["security"] = []any{map[string]any{"applicationKey": []any{}}}
+		}
+		if r.SessionOnly {
+			op["security"] = []any{map[string]any{"session": []any{}}}
 		}
 		if r.Request != nil {
 			op["requestBody"] = map[string]any{"required": !r.RequestOptional,

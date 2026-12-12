@@ -182,3 +182,20 @@ func TestTheTestCephBridgeIsMadeAgainAtBoot(t *testing.T) {
 		t.Error("testceph-down.sh does not remove the boot unit with its cluster")
 	}
 }
+
+// THE CLUSTER'S IMAGE IS PINNED BY ITS DIGEST, never a tag a recreate would follow to another
+// release: testceph-env.sh names quay.io/ceph/ceph by sha256, the image the reference host's test
+// cluster ran when it was read (Ceph 20.2.3, 2026-12-12).
+func TestTheTestCephImageIsPinnedByDigest(t *testing.T) {
+	t.Parallel()
+
+	out, err := exec.CommandContext(t.Context(), "bash", "-c", `. testceph/testceph-env.sh && printf '%s' "$TC_IMAGE"`).Output()
+	if err != nil {
+		t.Fatalf("source testceph-env.sh: %v", err)
+	}
+
+	const want = "quay.io/ceph/ceph@sha256:d195020de02512030118e772cef7859e92904e91eb4cb21acb503f8b94118137"
+	if string(out) != want {
+		t.Fatalf("the test cluster's image is %q, want %s", out, want)
+	}
+}

@@ -170,8 +170,9 @@ func (c *Client) judgeVolumes(ctx context.Context, opts OrphanOptions) (OrphanRe
 
 	images := make([]OrphanImage, 0, len(names))
 	for _, name := range names {
-		// BILLET'S OWN RECORD OF ITS CLAIMS' INTENTS (#1443), never a volume.
-		if name == claimIntentsImage {
+		// BILLET'S OWN RECORDS, OF ITS CLAIMS' INTENTS (#1443) AND ITS DISCARDS (#1518), never a
+		// volume.
+		if name == claimIntentsImage || name == discardsImage {
 			continue
 		}
 
@@ -502,6 +503,10 @@ func (c *Client) judgeOrphan(
 	if !c.isCacheVolume(handle) {
 		return OrphanUnknown, fmt.Errorf("ceph: refusing to move %s to the trash: only a writable "+
 			"cache volume billet named goes there", bounded(handle))
+	}
+
+	if err := c.recordDiscard(ctx, handle, c.discardOwner()); err != nil {
+		return OrphanUnknown, err
 	}
 
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("trash", "mv", handle)...); err != nil {
