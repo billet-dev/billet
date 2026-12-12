@@ -1076,7 +1076,7 @@ func TestARunAnswersWithinLambdasBound(t *testing.T) {
 			return
 		}
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := srv.Client().Do(req)
 		if err != nil {
 			answered <- 0
 
