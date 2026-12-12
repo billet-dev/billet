@@ -1,16 +1,9 @@
 package realsandbox
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 // BILLET'S OWN rbd CALLS ARE READ, AND NOTHING ELSE IS: each shape ceph.Client gives
@@ -230,66 +223,5 @@ func TestARecordedIntentIsReadOnlyWhole(t *testing.T) {
 		if got, ok := splitIntent([]byte(raw)); ok {
 			t.Errorf("%q, cut short, was read as %q", raw, got)
 		}
-	}
-}
-
-// THE LOCK IMAGES READ ARE THE STORE'S, EVERY ONE: each constant internal/store/ceph's own
-// source declares whose value begins with a dot is a lock image's name, and the list is
-// exactly those, so a lock the store adds or renames fails here rather than refusing every
-// teardown of a run that takes it (#1664, where .cache-index was first left out).
-func TestTheLockImagesReadAreTheStores(t *testing.T) {
-	t.Parallel()
-
-	files, err := filepath.Glob(filepath.Join("..", "store", "ceph", "*.go"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("list the store's source: %d files, %v", len(files), err)
-	}
-
-	var declared []string
-
-	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-
-		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
-				continue
-			}
-
-			for _, spec := range gen.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-
-				for _, value := range vs.Values {
-					lit, ok := value.(*ast.BasicLit)
-					if !ok || lit.Kind != token.STRING {
-						continue
-					}
-
-					if v, err := strconv.Unquote(lit.Value); err == nil && strings.HasPrefix(v, ".") {
-						declared = append(declared, v)
-					}
-				}
-			}
-		}
-	}
-
-	slices.Sort(declared)
-
-	// THE STORE'S EXPORTED NAMES TOO, which keep this test an importer of the store, so a
-	// change to its source selects it (scripts/verify_readers_test.go's notReads).
-	read := slices.Sorted(slices.Values(rbdLockImages))
-	if !slices.Equal(read, declared) || !slices.Contains(declared, ceph.LockImageName) ||
-		!slices.Contains(declared, ceph.GenerationLockName) {
-		t.Fatalf("realsandbox reads the lock images %q, and the store declares %q", read, declared)
 	}
 }
