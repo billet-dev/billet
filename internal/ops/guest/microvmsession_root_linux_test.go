@@ -44,6 +44,9 @@ const asSessionEnv = "BILLET_TEST_MICROVM_SESSION"
 // sessionStandIn is what the test hands its stand-in, as JSON in asSessionEnv.
 type sessionStandIn struct {
 	Passwd, Group, Bin, Root, Digest, HostCgroupNS string
+	// Untrusted makes the layout's parent a directory any account may write, which the session's
+	// proof of root's paths refuses.
+	Untrusted bool
 }
 
 // testMachineID is the machine id the stand-in's session is started with.
@@ -99,12 +102,42 @@ func runSessionStandIn() int {
 
 	fmt.Println("bridge:", l.Addr().String())
 
+	// THE PROGRAMS THE ENGINE RUNS, stand-ins root owns in a directory of their own, and where the
+	// proof of Chrome's taking goes.
+	programs := filepath.Join(a.Root, "programs")
+
+	for _, d := range []string{programs, filepath.Join(programs, "chrome"), filepath.Join(a.Root, "run")} {
+		if err := os.Mkdir(d, 0o755); err != nil || os.Chmod(d, 0o755) != nil {
+			fmt.Println("stand-in: the programs' directory:", err)
+
+			return 2
+		}
+	}
+
+	for _, prog := range []string{filepath.Join(programs, "chrome", "chrome"), filepath.Join(programs, "Xvfb")} {
+		if err := os.WriteFile(prog, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil || os.Chmod(prog, 0o755) != nil {
+			fmt.Println("stand-in: a program:", err)
+
+			return 2
+		}
+	}
+
+	if a.Untrusted {
+		if err := os.Chmod(a.Root, 0o777); err != nil {
+			fmt.Println("stand-in:", err)
+
+			return 2
+		}
+	}
+
 	s, err := newMicroVMSession(microvmLayout{
 		Sockets: filepath.Join(a.Root, "sockets"), State: filepath.Join(a.Root, "state"),
 		BrowserDir: filepath.Join(a.Root, "browser"), Policy: filepath.Join(a.Root, "policy"),
 		Egress: filepath.Join(a.Root, "egress"), MachineID: filepath.Join(a.Root, "machine-id"),
 		DmesgRestrict: filepath.Join(a.Root, "dmesg_restrict"), CgroupMount: cgroups, AgentLeaf: "billet-agent",
 		Subtree: "billet-browser", ForwarderLeaf: "billet-egress",
+		Chrome: filepath.Join(programs, "chrome", "chrome"), Xvfb: filepath.Join(programs, "Xvfb"),
+		Marker: filepath.Join(a.Root, "run", "browser-path"),
 	}, a.Bin, testLimits, l, os.Stderr, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err != nil {
 		fmt.Println("stand-in:", err)
@@ -200,6 +233,14 @@ func (r *sessionRun) next(key string) string {
 // mount and pid namespace of its own, its session starting the engine from engine (this test
 // binary when empty), the test's accounts all present unless without names one to leave out.
 func startSessionStandIn(t *testing.T, engine string, without ...string) *sessionRun {
+	t.Helper()
+
+	return startSessionStandInWith(t, engine, false, without...)
+}
+
+// startSessionStandInWith is startSessionStandIn, its layout's parent any account's to write when
+// untrusted.
+func startSessionStandInWith(t *testing.T, engine string, untrusted bool, without ...string) *sessionRun {
 	t.Helper()
 
 	self, err := os.Executable()
@@ -299,7 +340,7 @@ func startSessionStandIn(t *testing.T, engine string, without ...string) *sessio
 	}
 
 	standIn, err := json.Marshal(sessionStandIn{Passwd: passwd, Group: group, Bin: engine, Root: root,
-		Digest: hex.EncodeToString(digest[:]), HostCgroupNS: host})
+		Digest: hex.EncodeToString(digest[:]), HostCgroupNS: host, Untrusted: untrusted})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -723,6 +764,26 @@ func TestAMicroVMSessionWhoseForwarderCannotServeRefusesItsGrant(t *testing.T) {
 
 	if procs := strings.Fields(readFileOrEmpty(filepath.Join(r.ns, "billet-egress", "cgroup.procs"))); len(procs) != 0 {
 		t.Errorf("the forwarder that could not serve left %v running", procs)
+	}
+
+	r.stop()
+}
+
+// A SESSION WHOSE PATHS ARE NOT ROOT'S ALONE STARTS NO ENGINE: a layout whose parent any account
+// may write is refused by the session's proof of root's paths, before the engine starts.
+func TestAMicroVMSessionWhosePathsAreNotRootsStartsNoEngine(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which makes the session's namespaces and delegates its subtree")
+	}
+
+	r := startSessionStandInWith(t, "", true)
+
+	if got := r.next("start"); !strings.Contains(got, "not proved root's") {
+		t.Errorf("a session whose layout's parent any account may write: start %q, want it refused for that\n%s", got, r.log())
+	}
+
+	if procs := strings.Fields(readFileOrEmpty(filepath.Join(r.ns, "billet-browser", "engine", "cgroup.procs"))); len(procs) != 0 {
+		t.Errorf("an engine started: %v", procs)
 	}
 
 	r.stop()

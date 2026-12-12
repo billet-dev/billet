@@ -42,6 +42,10 @@ type microvmLayout struct {
 	// MachineID is where the fork's own machine id is written, DmesgRestrict the kernel's
 	// setting that keeps the kernel's log from every account but root's.
 	MachineID, DmesgRestrict string
+	// Chrome and Xvfb are the programs the engine runs, which the session proves root's before it
+	// starts the engine (the engine, in its namespace, cannot), and Marker the proof that
+	// Chrome's path was taken.
+	Chrome, Xvfb, Marker string
 	// CgroupMount is the cgroup v2 mount, AgentLeaf the leaf the agent's own processes move to
 	// out of its root, Subtree the subtree delegated to the engine, and ForwarderLeaf the
 	// forwarder's own leaf beside them.
@@ -158,6 +162,23 @@ func (m *microvmSession) Start(ctx context.Context, s guestmicrovm.Started) erro
 	m.engineGID = engine.GID
 
 	if err := m.makeLayout(engine, browser); err != nil {
+		return err
+	}
+
+	// ROOT'S OWN PATHS PROVED, AS ROOT, before the engine starts: the programs it runs and every
+	// directory the session made, whose parents no other account may write.
+	parents := map[string]bool{}
+	for _, d := range []string{m.layout.Sockets, m.layout.State, m.layout.BrowserDir, m.layout.Policy, m.layout.Egress,
+		filepath.Dir(m.layout.Marker), filepath.Dir(m.layout.MachineID)} {
+		parents[filepath.Dir(d)] = true
+	}
+
+	dirs := make([]string, 0, len(parents))
+	for d := range parents {
+		dirs = append(dirs, d)
+	}
+
+	if err := guestbrowser.ProveRootPaths(m.layout.Chrome, m.layout.Xvfb, m.layout.Marker, dirs...); err != nil {
 		return err
 	}
 
@@ -457,7 +478,8 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 
 	// ITS LIFE IS THE SESSION'S, which a stop ends, never the start's context's.
 	//nolint:gosec // G204: billet's own binary, with the session's own flags
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), m.bin, "guest", "browser", "serve", "--microvm", "--state", m.layout.State,
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), m.bin, "guest", "browser", "serve", "--microvm",
+		"--chrome", m.layout.Chrome, "--xvfb", m.layout.Xvfb, "--state", m.layout.State,
 		"--browser-dir", m.layout.BrowserDir, "--launches", m.subtree,
 		"--egress-socket", filepath.Join(m.layout.Egress, "forwarder.sock"))
 	cmd.Env = []string{}
