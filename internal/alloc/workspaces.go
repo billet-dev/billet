@@ -2212,8 +2212,8 @@ func (a *Allocator) RefuseRemoval(ctx context.Context, id string, epoch int64, w
 
 // savedRemovalTakes says whether ws's guarded removal may be taken, read in the caller's transaction:
 // a running workspace's, or a create's whose start was sent and its answer lost (its current compute
-// launching, #1428), whose guest may have run and hold its owner's work, and which a refusal may
-// hold there for good. Its guest says whether its checkout is saved, as a running one's does; one
+// launching, #1428), whose guest may have run and hold its owner's work, which a refusal may hold
+// there for good, and which the ledger does not tell from one about to be sent again. Its guest says whether its checkout is saved, as a running one's does; one
 // that cannot say refuses the removal.
 func savedRemovalTakes(ctx context.Context, q state.WriteOps, ws workspace.Workspace) (bool, error) {
 	switch {

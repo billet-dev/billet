@@ -980,6 +980,13 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return nil
 	}
 
+	// A START SENT WHOSE OWNER ASKED ITS REMOVAL WITHOUT DISCARD IS THE REMOVAL'S (#1428), as a
+	// running VMM is: its node answers whether it stopped it on a saved checkout, and a start sent
+	// again, a find or a stop here would race that answer.
+	if cmp.Phase == workspace.PhaseLaunching && ws.GuardedRemoval() {
+		return nil
+	}
+
 	// A RESUME IS NEVER SENT TWICE. One sent before may have begun loading its
 	// generation even though its answer was lost, and a generation runs at most once,
 	// so the host is asked only whether the VMM runs: if it does, the resume

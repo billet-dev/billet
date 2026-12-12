@@ -283,9 +283,29 @@ func TestAHeldLostLaunchIsRemovedOnlyOnceItsCheckoutIsSaved(t *testing.T) {
 					t.Fatal("a removal refused for an unsaved checkout is still outstanding")
 				}
 
+				if got.RemovalRefusal != workspace.RemovalUnsaved {
+					t.Fatalf("the removal was refused as %q, want %q", got.RemovalRefusal, workspace.RemovalUnsaved)
+				}
+
 				if c, err := a.WorkspaceCompute(ctx, ws.CurrentCompute); err != nil || c.Phase != workspace.PhaseLaunching {
 					t.Fatalf("after a refused removal the held start is %s (%v), want held", c.Phase, err)
 				}
+
+				wire.mu.Lock()
+				for _, c := range wire.asked {
+					if c.Kind == nodeapi.CommandWorkspaceDestroy && c.Workspace.Compute == ws.CurrentCompute {
+						t.Errorf("a held start whose removal was refused was destroyed")
+					}
+				}
+				wire.mu.Unlock()
+
+				return
+			}
+
+			if c, err := a.WorkspaceCompute(ctx, ws.CurrentCompute); err != nil || c.Phase != workspace.PhaseGone ||
+				c.GoneProof != workspace.ProofTeardownStopped {
+				t.Fatalf("after its saved removal the held start is %s on %q (%v), want gone on the node's stop",
+					c.Phase, c.GoneProof, err)
 			}
 		})
 	}
@@ -298,5 +318,72 @@ func TestAHeldLostLaunchIsRemovedOnlyOnceItsCheckoutIsSaved(t *testing.T) {
 
 	if err := a.RequestRemoval(t.Context(), ws.ID, "octocat", true); !errors.Is(err, alloc.ErrWorkspaceRefused) {
 		t.Fatalf("a removal without discard of a start never sent = %v, want refused", err)
+	}
+}
+
+// A START SENT WHOSE OWNER ASKED ITS REMOVAL WITHOUT DISCARD IS THE REMOVAL'S (#1428): a removal its
+// node did not answer leaves nothing for the start's own path to do, so no start is sent again, no
+// host asked and nothing stopped beside it, even once its refusal has passed and its pace with it.
+func TestAGuardedRemovalOfASentStartIsLeftToTheRemoval(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, wire, _, cfg, clock := lostLaunchController(t)
+
+	wire.mu.Lock()
+	wire.loseLaunch = true
+	wire.mu.Unlock()
+
+	ws := createdWorkspace(t, ctl, a, "held")
+	passes(t, ctl, 1)
+
+	cfg.Network.Egress.Allow = []string{}
+
+	wire.mu.Lock()
+	wire.found, wire.running = true, true
+	wire.mu.Unlock()
+
+	passes(t, ctl, 1)
+
+	if err := a.RequestRemoval(t.Context(), ws.ID, "octocat", true); err != nil {
+		t.Fatalf("RequestRemoval: %v", err)
+	}
+
+	// ITS REFUSAL PASSES AND ITS PACE WITH IT, and its node fails the removal.
+	cfg.Network.Egress.Allow = []string{"example.com"}
+	clock.advance(time.Minute)
+
+	wire.mu.Lock()
+	wire.loseLaunch = false
+	wire.removalFails = true
+	wire.mu.Unlock()
+
+	before := map[nodeapi.CommandKind]int{}
+	for _, k := range []nodeapi.CommandKind{nodeapi.CommandWorkspaceLaunch, nodeapi.CommandWorkspaceFind,
+		nodeapi.CommandWorkspaceDestroy, nodeapi.CommandWorkspaceDestroySaved} {
+		before[k] = wire.count(k)
+	}
+
+	passes(t, ctl, 2)
+
+	if wire.count(nodeapi.CommandWorkspaceDestroySaved) == before[nodeapi.CommandWorkspaceDestroySaved] {
+		t.Fatal("the removal was never asked of its node")
+	}
+
+	for _, k := range []nodeapi.CommandKind{nodeapi.CommandWorkspaceLaunch, nodeapi.CommandWorkspaceFind,
+		nodeapi.CommandWorkspaceDestroy} {
+		if got := wire.count(k) - before[k]; got != 0 {
+			t.Errorf("beside an outstanding removal without discard, its start's path asked %s %d times", k, got)
+		}
+	}
+
+	// ANSWERED, THE REMOVAL IS CARRIED OUT.
+	wire.mu.Lock()
+	wire.removalFails = false
+	wire.mu.Unlock()
+
+	passes(t, ctl, 1)
+
+	if got := workspaceRow(t, a, ws.ID); got.State != workspace.StateDestroying {
+		t.Fatalf("once its node answered, the removal left the workspace %s, want destroying", got.State)
 	}
 }
