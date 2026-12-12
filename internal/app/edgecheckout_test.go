@@ -85,7 +85,9 @@ func TestACheckoutIsReadFromItsGuestThroughItsNode(t *testing.T) {
 	t.Parallel()
 
 	running := workspace.Workspace{ID: strings.Repeat("a", 32), State: workspace.StateRunning, CurrentCompute: "c1"}
-	computes := checkoutComputesOf{"c1": {ID: "c1", Node: "node-7"}}
+	computes := checkoutComputesOf{"c1": {ID: "c1", Node: "node-7"},
+		"sent":   {ID: "c1", Node: "node-7", Phase: workspace.PhaseLaunching},
+		"placed": {ID: "c1", Node: "node-7", Phase: workspace.PhasePlaced}}
 
 	for name, tc := range map[string]struct {
 		ws     workspace.Workspace
@@ -109,6 +111,16 @@ func TestACheckoutIsReadFromItsGuestThroughItsNode(t *testing.T) {
 			unread: "golden predates"},
 		"suspended": {ws: workspace.Workspace{ID: running.ID, State: workspace.StateSuspended, CurrentCompute: "c1"},
 			plane: &checkoutPlane{}, unread: "suspended"},
+		// A CREATE WHOSE START WAS SENT, ITS ANSWER LOST (#1428), is read from its guest, which may
+		// hold its owner's work; one no host was handed is not.
+		"a create whose start was sent": {ws: workspace.Workspace{ID: running.ID, State: workspace.StateCreating,
+			CurrentCompute: "sent"}, plane: &checkoutPlane{answer: encoded(t, guestcheckout.Report{State: guestcheckout.Saved})}},
+		"a create never sent": {ws: workspace.Workspace{ID: running.ID, State: workspace.StateCreating,
+			CurrentCompute: "placed"}, plane: &checkoutPlane{}, unread: "has not reached its host"},
+		// A SENT CREATE'S GUEST NOT RELEASED YET is refused by its node, and is unread.
+		"a create whose guest is not released": {ws: workspace.Workspace{ID: running.ID,
+			State: workspace.StateCreating, CurrentCompute: "sent"},
+			plane: &checkoutPlane{err: fmt.Errorf("x: %w", nodeplane.ErrStreamNotRunning)}, unread: "starting"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -123,8 +135,10 @@ func TestACheckoutIsReadFromItsGuestThroughItsNode(t *testing.T) {
 					t.Fatalf("read answered %+v, %v; want unread saying %q", got, err, tc.unread)
 				}
 
-				// A WORKSPACE NOT RUNNING HAS NO GUEST TO ASK, and none is asked.
-				if tc.ws.State != workspace.StateRunning && len(tc.plane.opens) != 0 {
+				// A WORKSPACE NOT RUNNING HAS NO GUEST TO ASK, and none is asked, but for a create whose
+				// start was sent, whose guest is.
+				sent := tc.ws.State == workspace.StateCreating && tc.ws.CurrentCompute == "sent"
+				if tc.ws.State != workspace.StateRunning && !sent && len(tc.plane.opens) != 0 {
 					t.Fatalf("a %s workspace's checkout was asked: %v", tc.ws.State, tc.plane.opens)
 				}
 

@@ -826,8 +826,13 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspa
 		}
 
 		if guarded {
+			saveable, err := savedRemovalTakes(ctx, q, ws)
+			if err != nil {
+				return err
+			}
+
 			switch {
-			case ws.State != workspace.StateRunning:
+			case !saveable:
 				return fmt.Errorf("%w: %w: workspace %s is %s; remove it with discard", ErrWorkspaceRefused,
 					ErrRemovalUnread, ws.ID, ws.ShownState())
 			case ws.Request != workspace.RequestNone:
@@ -2205,6 +2210,28 @@ func (a *Allocator) RefuseRemoval(ctx context.Context, id string, epoch int64, w
 	})
 }
 
+// savedRemovalTakes says whether ws's guarded removal may be taken, read in the caller's transaction:
+// a running workspace's, or a create's whose start was sent and its answer lost (its current compute
+// launching, #1428), whose guest may have run and hold its owner's work, which a refusal may hold
+// there for good, and which the ledger does not tell from one about to be sent again. Its guest
+// says whether its checkout is saved, as a running one's does; one that cannot say refuses the
+// removal.
+func savedRemovalTakes(ctx context.Context, q state.WriteOps, ws workspace.Workspace) (bool, error) {
+	switch {
+	case ws.State == workspace.StateRunning:
+		return true, nil
+	case ws.State != workspace.StateCreating || ws.CurrentCompute == "":
+		return false, nil
+	}
+
+	c, err := readComputeTx(ctx, q, ws.CurrentCompute)
+	if err != nil {
+		return false, err
+	}
+
+	return c.Phase == workspace.PhaseLaunching, nil
+}
+
 // DestroySavedStopped records a guarded removal carried out (#1039): its node stopped the
 // workspace's running VMM, computeID, once its guest, every write to its checkout held,
 // reported the checkout saved. In one transaction the workspace begins its destroy, as
@@ -2221,10 +2248,15 @@ func (a *Allocator) DestroySavedStopped(ctx context.Context, id string, epoch in
 			return err
 		}
 
+		saveable, err := savedRemovalTakes(ctx, q, ws)
+		if err != nil {
+			return err
+		}
+
 		switch {
 		case ws.Epoch != epoch:
 			return fmt.Errorf("%w: workspace %s is at epoch %d, not %d", ErrFenced, ws.ID, ws.Epoch, epoch)
-		case !ws.GuardedRemoval() || ws.State != workspace.StateRunning || ws.CurrentCompute != computeID:
+		case !ws.GuardedRemoval() || !saveable || ws.CurrentCompute != computeID:
 			return fmt.Errorf("%w: workspace %s carries no guarded removal of a VMM it runs on %s",
 				ErrWorkspaceRefused, ws.ID, computeID)
 		}
