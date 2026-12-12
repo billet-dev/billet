@@ -1391,6 +1391,8 @@ func (s *Server) stillAdmitted(ctx context.Context, id identity) string {
 		return "the key this terminal was opened with is no longer listed on the user's GitHub account"
 	}
 
+	// AUTHORIZED FOR THE KEY THE TERMINAL WAS OPENED WITH, which its handshake proved.
+	admission.Key = id.key
 	if err := s.cfg.Authority.Authorize(ctx, id.lease, admission); err != nil {
 		return err.Error()
 	}

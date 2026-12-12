@@ -2560,3 +2560,33 @@ func TestAFailedAcceptDoesNotStopTheGateway(t *testing.T) {
 		t.Error("the listener was left open")
 	}
 }
+
+// A TERMINAL'S RECHECK IS AUTHORISED FOR THE KEY IT WAS OPENED WITH (#519): the recheck hands
+// Authorize the key the handshake proved, so an Authority bound to that key keeps the terminal open.
+func TestATerminalsRecheckIsAuthorisedForTheKeyItWasOpenedWith(t *testing.T) {
+	t.Parallel()
+
+	signer, line := newKey(t)
+	g := startGateway(t, []string{line}, func(c *Config) { c.Recheck = 20 * time.Millisecond })
+
+	client, err := dial(t, g.addr, testLease, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	_, _, _ = terminal(t, client, 24, 80)
+	want := base64.StdEncoding.EncodeToString(signer.PublicKey().Marshal())
+	deadline := time.Now().Add(10 * time.Second)
+	for len(g.authority.authorizations()) < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the terminal was rechecked %d times; want at least twice", len(g.authority.authorizations())-1)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i, a := range g.authority.authorizations() {
+		if a.Key != want {
+			t.Errorf("authorisation %d was handed key %q; want the terminal's proved key", i, a.Key)
+		}
+	}
+}

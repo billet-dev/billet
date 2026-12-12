@@ -976,9 +976,9 @@ func TestWhoseALoginIsIsAskedWithinTheReserve(t *testing.T) {
 	}
 }
 
-// ANOTHER KEY PROVED IS ASKED ABOUT AGAIN (#519): the answer whose a login is vouches for the key the
+// ANOTHER PROVED KEY IS ASKED ABOUT AGAIN (#519): the answer whose a login is vouches for the key the
 // client proved, and another key asks again.
-func TestAKeyListReadAgainIsAskedAboutAgain(t *testing.T) {
+func TestAnotherProvedKeyIsAskedAboutAgain(t *testing.T) {
 	t.Parallel()
 
 	c := newGatewayCase(t, 2)
