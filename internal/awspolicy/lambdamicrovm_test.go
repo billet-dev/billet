@@ -58,11 +58,15 @@ func TestALambdaMicroVMNodesGrantIsItsDeploymentsImages(t *testing.T) {
  "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1"},
   "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]},
   "Null":{"aws:ResourceTag/sh.billet.owner":"true"}}},
+{"Sid":"BilletMicroVMImageTagOwn","Effect":"Allow","Action":["lambda:TagResource"],
+ "Resource":["arn:aws:lambda:us-west-2:123456789012:microvm-image:billet-*"],
+ "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1","aws:ResourceTag/sh.billet.owner":"dep-1"},
+  "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]}}},
 {"Sid":"BilletMicroVMImageDelete","Effect":"Allow","Action":["lambda:DeleteMicrovmImage"],
  "Resource":["arn:aws:lambda:us-west-2:123456789012:microvm-image:billet-*"],
  "Condition":{"StringEquals":{"aws:ResourceTag/sh.billet.owner":"dep-1"}}},
 {"Sid":"BilletMicroVMArtifacts","Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
- "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/billet-*"]},
+ "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/dep-1/billet-*"]},
 {"Sid":"BilletMicroVMPassBuildRole","Effect":"Allow","Action":["iam:PassRole"],
  "Resource":["arn:aws:iam::123456789012:role/billet-microvm-build"],
  "Condition":{"StringEquals":{"iam:PassedToService":"lambda.amazonaws.com"}}}]}`)
@@ -95,6 +99,15 @@ func TestALambdaMicroVMGrantAccountWideAsksTheOwnerTagsPresence(t *testing.T) {
 		null["aws:ResourceTag/sh.billet.owner"] != "true" {
 		t.Errorf("the tagging asks %v, want the request's owner tag present and the image's absent", tag.Condition)
 	}
+
+	if keys := nullKeys(t, stmt(t, p, "BilletMicroVMImageTagOwn")); len(keys) != 2 {
+		t.Errorf("the retagging asks %v, want the request's and the image's owner tags present", keys)
+	}
+
+	if r := stmt(t, p, "BilletMicroVMArtifacts").Resource; len(r) != 1 ||
+		r[0] != "arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*" {
+		t.Errorf("the artifacts account-wide are %v, want every deployment's", r)
+	}
 }
 
 // A NODE THAT BUILDS NOTHING HOLDS NO IMAGE WRITE, NO ARTIFACT AND NO ROLE.
@@ -124,6 +137,7 @@ func TestALambdaMicroVMNodeWithoutABuildHoldsNoImageWrite(t *testing.T) {
 	}
 
 	if len(p.Statement) != 6 {
+		// THE SIX RUN STATEMENTS.
 		t.Errorf("the grant is %v, want its six run statements alone", sids(p))
 	}
 }
@@ -140,7 +154,7 @@ func TestALambdaMicroVMBuildRoleReadsTheArtifactsAlone(t *testing.T) {
 
 	samePolicy(t, "lambda-microvm build role", p, `{"Version":"2012-10-17","Statement":[
 {"Sid":"BilletMicroVMBuildArtifacts","Effect":"Allow","Action":["s3:GetObject"],
- "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/billet-*"]}]}`)
+ "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*"]}]}`)
 }
 
 // WHAT A LAMBDA-MICROVM GRANT REFUSES, each by the clause that names it.
@@ -176,6 +190,7 @@ func TestALambdaMicroVMGrantRefusesWhatItCannotScope(t *testing.T) {
 		}, "the build role"},
 		{"no artifact bucket", func(in *Inputs) { in.LambdaMicroVM.Build.Bucket = "" }, "artifact bucket"},
 		{"an artifact bucket with a wildcard", func(in *Inputs) { in.LambdaMicroVM.Build.Bucket = "b*" }, "wildcard"},
+		{"a deployment with a wildcard", func(in *Inputs) { in.Owner = "dep-*" }, "wildcard"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

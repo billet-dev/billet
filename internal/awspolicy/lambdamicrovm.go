@@ -87,7 +87,7 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 		lambdamicrovm.ImageNamePattern())
 	ownerKey := "aws:ResourceTag/" + lambdamicrovm.OwnerTagKey
 
-	stmts := make([]Statement, 0, 11)
+	stmts := make([]Statement, 0, 12)
 	stmts = append(stmts,
 		// THE LISTINGS, which IAM authorizes on no resource.
 		Statement{
@@ -116,6 +116,9 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 			Resource: []string{config.IngressConnector(region), m.EgressConnector},
 		},
 		// LAMBDA'S OWN WAY TO THE INTERNET, denied in every region, whatever else the role holds.
+		// Should the real test find a golden's create refused by it (a create naming no egress
+		// connector leaves its image INTERNET_EGRESS, measured), builds move to a principal of their
+		// own, never this deny away from the node that runs sessions.
 		Statement{
 			Sid: "BilletMicroVMDenyInternetEgress", Effect: "Deny",
 			Action:   []string{awsmicrovm.ActionPassConnector},
@@ -149,29 +152,42 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 	requestKey := "aws:RequestTag/" + lambdamicrovm.OwnerTagKey
 	onlyOwnerKey := map[string]any{"aws:TagKeys": []string{lambdamicrovm.OwnerTagKey}}
 
-	created := ownerTagCondition(requestKey, owner)
-	created["ForAllValues:StringEquals"] = onlyOwnerKey
+	asked := func() map[string]any {
+		c := ownerTagCondition(requestKey, owner)
+		c["ForAllValues:StringEquals"] = onlyOwnerKey
 
-	// TAGGED ONLY AS IT IS MADE: an image carrying an owner tag already, another deployment's
-	// among them, is never retagged as this one's and then deleted.
-	tagged := ownerTagCondition(requestKey, owner)
-	tagged["ForAllValues:StringEquals"] = onlyOwnerKey
-	if null, ok := tagged["Null"].(map[string]any); ok {
-		null[ownerKey] = "true"
-	} else {
-		tagged["Null"] = map[string]any{ownerKey: "true"}
+		return c
+	}
+
+	// TAGGED AS IT IS MADE, or again with its own value as a create asked again under its token
+	// tags it: an image carrying another deployment's tag is never retagged as this one's and then
+	// deleted. An image carrying no owner tag at all, which billet never makes, may be (IAM offers
+	// no condition that says a tag is the create's own, read 2026-12-12).
+	untagged := mergeConditions(asked(), map[string]any{"Null": map[string]any{ownerKey: "true"}})
+	own := mergeConditions(asked(), ownerTagCondition(ownerKey, owner))
+
+	deployment := owner
+	if deployment == "" {
+		deployment = "*"
+	} else if err := literalARNComponent("deployment", deployment); err != nil {
+		return nil, err
 	}
 
 	return append(stmts,
 		Statement{
 			Sid: "BilletMicroVMImageCreate", Effect: "Allow",
 			Action: awsmicrovm.ImageCreateIAMActions(), Resource: []string{"*"},
-			Condition: created,
+			Condition: asked(),
 		},
 		Statement{
 			Sid: "BilletMicroVMImageTag", Effect: "Allow",
 			Action: awsmicrovm.ImageTagIAMActions(), Resource: []string{images},
-			Condition: tagged,
+			Condition: untagged,
+		},
+		Statement{
+			Sid: "BilletMicroVMImageTagOwn", Effect: "Allow",
+			Action: awsmicrovm.ImageTagIAMActions(), Resource: []string{images},
+			Condition: own,
 		},
 		Statement{
 			Sid: "BilletMicroVMImageDelete", Effect: "Allow",
@@ -181,8 +197,8 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 		Statement{
 			Sid: "BilletMicroVMArtifacts", Effect: "Allow",
 			Action: archivestore.ObjectIAMActions(),
-			Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s%s", partition, b.Bucket, lambdamicrovm.ArtifactPrefix,
-				lambdamicrovm.ImageNamePattern())},
+			Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, b.Bucket,
+				lambdamicrovm.ArtifactPattern(deployment))},
 		},
 		Statement{
 			Sid: "BilletMicroVMPassBuildRole", Effect: "Allow",
@@ -210,8 +226,35 @@ func lambdaMicroVMBuildRoleStatement(partition, region string, r LambdaMicroVMBu
 
 	return Statement{
 		Sid: "BilletMicroVMBuildArtifacts", Effect: "Allow",
-		Action: []string{archivestore.IAMS3GetObject},
-		Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s%s", partition, r.Bucket, lambdamicrovm.ArtifactPrefix,
-			lambdamicrovm.ImageNamePattern())},
+		Action:   []string{archivestore.IAMS3GetObject},
+		Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, r.Bucket, lambdamicrovm.ArtifactPattern("*"))},
 	}, nil
+}
+
+// mergeConditions is a and b as one condition block, each operator's keys together.
+func mergeConditions(a, b map[string]any) map[string]any {
+	out := map[string]any{}
+
+	for _, c := range []map[string]any{a, b} {
+		for op, kv := range c {
+			inner, ok := kv.(map[string]any)
+			if !ok {
+				out[op] = kv
+
+				continue
+			}
+
+			merged, ok := out[op].(map[string]any)
+			if !ok {
+				merged = map[string]any{}
+				out[op] = merged
+			}
+
+			for k, v := range inner {
+				merged[k] = v
+			}
+		}
+	}
+
+	return out
 }

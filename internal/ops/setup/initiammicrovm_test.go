@@ -73,7 +73,7 @@ func TestInitIAMPrintsALambdaMicroVMNodesGrantFromItsConfig(t *testing.T) {
 		`"aws:ResourceTag/sh.billet.owner": "` + mvmDeployment + `"`,
 		`"arn:aws:lambda:us-west-2:111122223333:network-connector:sessions"`,
 		`"arn:aws:iam::111122223333:role/billet-build"`,
-		`"arn:aws:s3:::billet-artifacts/billet-microvm-images/billet-*"`,
+		`"arn:aws:s3:::billet-artifacts/billet-microvm-images/` + mvmDeployment + `/billet-*"`,
 	} {
 		if !bytes.Contains(body, []byte(want)) {
 			t.Errorf("the node's grant does not name %s:\n%s", want, body)
@@ -95,7 +95,7 @@ func TestInitIAMPrintsALambdaMicroVMBuildRolesGrant(t *testing.T) {
 	}
 
 	if len(p.Statement) != 1 || p.Statement[0].Sid != "BilletMicroVMBuildArtifacts" ||
-		p.Statement[0].Resource[0] != "arn:aws:s3:::billet-artifacts/billet-microvm-images/billet-*" {
+		p.Statement[0].Resource[0] != "arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*" {
 		t.Errorf("the build role's grant is %+v", p.Statement)
 	}
 

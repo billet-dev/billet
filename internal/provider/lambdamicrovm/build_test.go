@@ -20,9 +20,9 @@ import (
 	"github.com/billet-dev/billet/internal/provider"
 )
 
-// fakeImages is Lambda's images as measured and documented: an image's first version is asked
-// under a client token, which answers the same version asked again; a version builds, then built
-// or failed.
+// fakeImages is Lambda's images as measured 2026-12-12: an image's first version is 1.0, and a
+// create of a name already held is ConflictException, under its own token or any other, in flight
+// or built; a version builds, then built or failed.
 type fakeImages struct {
 	mu       sync.Mutex
 	byToken  map[string]string
@@ -51,9 +51,23 @@ type fakeImages struct {
 	listErr     error
 	getImageErr map[string]error
 	// noVersions answers every image naming no version; imageState answers an image in a state of
-	// its own, whatever its version's.
+	// its own, whatever its version's; building keeps every version building.
 	noVersions bool
 	imageState map[string]awsmicrovm.ImageState
+	building   bool
+	// versionOf names an image's one version where it is not 1.0; artifactOf is each image's code
+	// artifact's URI, as created or planted.
+	versionOf  map[string]string
+	artifactOf map[string]string
+}
+
+// version is arn's one version.
+func (f *fakeImages) version(arn string) string {
+	if v := f.versionOf[arn]; v != "" {
+		return v
+	}
+
+	return "1.0"
 }
 
 type fakeVersion struct {
@@ -72,25 +86,28 @@ func (f *fakeImages) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (a
 	f.asked = append(f.asked, in)
 	arn := "arn:aws:lambda:us-west-2:111122223333:microvm-image:" + in.Name
 
-	if _, ok := f.byToken[in.ClientToken]; !ok {
-		f.byToken[in.ClientToken] = arn
-		f.versions[arn] = &fakeVersion{state: awsmicrovm.VersionPending}
-		f.tags[arn] = in.Tags
-		f.inputs = append(f.inputs, in)
-		*f.order = append(*f.order, "create-image")
+	if _, held := f.versions[arn]; held {
+		return awsmicrovm.ImageVersion{}, awsmicrovm.ErrConflict
+	}
 
-		if f.loseCreate {
-			f.loseCreate = false
+	f.byToken[in.ClientToken] = arn
+	f.versions[arn] = &fakeVersion{state: awsmicrovm.VersionPending}
+	f.tags[arn] = in.Tags
+	f.artifactOf[arn] = in.Artifact
+	f.inputs = append(f.inputs, in)
+	*f.order = append(*f.order, "create-image")
 
-			return awsmicrovm.ImageVersion{}, errors.New("an answer lost on the way back")
-		}
+	if f.loseCreate {
+		f.loseCreate = false
+
+		return awsmicrovm.ImageVersion{}, errors.New("an answer lost on the way back")
 	}
 
 	if f.other {
-		return awsmicrovm.ImageVersion{Image: f.byToken[in.ClientToken] + "-other", Version: "1.0"}, nil
+		return awsmicrovm.ImageVersion{Image: arn + "-other", Version: "1.0"}, nil
 	}
 
-	return awsmicrovm.ImageVersion{Image: f.byToken[in.ClientToken], Version: "1.0", State: awsmicrovm.VersionPending}, nil
+	return awsmicrovm.ImageVersion{Image: arn, Version: "1.0", State: awsmicrovm.VersionPending}, nil
 }
 
 // GetImageVersion answers a version building for its first two reads, then built, or failed.
@@ -103,7 +120,7 @@ func (f *fakeImages) GetImageVersion(_ context.Context, image, version string) (
 	}
 
 	v, ok := f.versions[image]
-	if !ok || version != "1.0" {
+	if !ok || version != f.version(image) {
 		return awsmicrovm.ImageVersion{}, awsmicrovm.ErrNotFound
 	}
 
@@ -111,7 +128,9 @@ func (f *fakeImages) GetImageVersion(_ context.Context, image, version string) (
 		v.state = awsmicrovm.VersionDeleted
 	}
 
-	if v.state == awsmicrovm.VersionPending || v.state == awsmicrovm.VersionInProgress {
+	if f.building && (v.state == awsmicrovm.VersionPending || v.state == awsmicrovm.VersionInProgress) {
+		v.state = awsmicrovm.VersionInProgress
+	} else if v.state == awsmicrovm.VersionPending || v.state == awsmicrovm.VersionInProgress {
 		v.reads++
 
 		switch {
@@ -126,7 +145,7 @@ func (f *fakeImages) GetImageVersion(_ context.Context, image, version string) (
 		}
 	}
 
-	return awsmicrovm.ImageVersion{Image: image, Version: version, State: v.state}, nil
+	return awsmicrovm.ImageVersion{Image: image, Version: version, State: v.state, Artifact: f.artifactOf[image]}, nil
 }
 
 func (f *fakeImages) DeleteImage(_ context.Context, image string) error {
@@ -183,7 +202,7 @@ func newBuildRig(t *testing.T) *buildRig {
 	r := newRig(t)
 	br := &buildRig{rig: r, puts: map[string][]byte{}, chrome: true, billet: amd64Billet()}
 	br.images = &fakeImages{byToken: map[string]string{}, versions: map[string]*fakeVersion{}, order: &r.order,
-		tags: map[string]map[string]string{}, getImageErr: map[string]error{}}
+		tags: map[string]map[string]string{}, getImageErr: map[string]error{}, artifactOf: map[string]string{}}
 	r.l.images = br.images
 
 	var mu sync.Mutex
@@ -440,6 +459,7 @@ func TestALostBuildAnswerIsAskedAgainWithItsToken(t *testing.T) {
 
 	br := newBuildRig(t)
 	br.images.loseCreate = true
+	br.images.building = true
 
 	if _, err := br.launchBuild(t); err == nil {
 		t.Fatal("a build whose answer was lost answered started")
@@ -655,6 +675,7 @@ func TestABuildsEndAsksItsLostAnswerAgainAsRecorded(t *testing.T) {
 
 	br := newBuildRig(t)
 	br.images.loseCreate = true
+	br.images.building = true
 
 	if _, err := br.launchBuild(t); err == nil {
 		t.Fatal("a build whose answer was lost answered started")
@@ -888,6 +909,7 @@ func TestACaptureResumesABuildWhoseAnswerWasLost(t *testing.T) {
 
 	br := newBuildRig(t)
 	br.images.loseCreate = true
+	br.images.building = true
 
 	if _, err := br.launchBuild(t); err == nil {
 		t.Fatal("a build whose answer was lost answered started")
@@ -899,6 +921,13 @@ func TestACaptureResumesABuildWhoseAnswerWasLost(t *testing.T) {
 
 	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Image == "" {
 		t.Fatalf("the capture did not ask the build's image again: %+v %v", b, err)
+	}
+
+	br.images.building = false
+
+	// THE FAKE'S VERSION BUILDS ON ITS FIRST READ AND HAS BUILT ON ITS SECOND.
+	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err == nil {
+		t.Error("a build still building was captured")
 	}
 
 	if _, err := br.p.Capture(t.Context(), testBuilder, "golden-1", "app-1"); err != nil {
@@ -1175,9 +1204,188 @@ func TestAnEndReadingFailedDeletesItsImageOnce(t *testing.T) {
 	}
 }
 
+// A CREATE'S ANSWER LOST IS ANSWERED BY THE IMAGE ITS NAME HOLDS, Lambda's answer to the same create
+// asked again being a conflict: read by its ARN, its version its first while it builds, and taken
+// only when it carries this deployment's owner tag.
+func TestALostCreateIsAnsweredByTheImageItsNameHolds(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.loseCreate = true
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a build whose answer was lost answered started")
+	}
+
+	if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+		t.Fatalf("its hold, the create asked again: %v", err)
+	}
+
+	b, _, err := br.p.bs.get(testBuilder)
+	if err != nil || b.Image != "arn:aws:lambda:us-west-2:111122223333:microvm-image:"+testBuilder || b.Version != "1.0" {
+		t.Fatalf("the build is recorded %+v %v, want the image its name holds, version 1.0", b, err)
+	}
+
+	if len(br.images.inputs) != 1 {
+		t.Errorf("%d images made, want one", len(br.images.inputs))
+	}
+
+	// ANOTHER DEPLOYMENT'S IMAGE UNDER THE NAME: never taken.
+	other := newBuildRig(t)
+	otherARN := other.images.plant(testBuilder, ownerTags("deployment-2"), awsmicrovm.VersionSuccessful)
+	// ITS OWN ARTIFACT, so only its tag says it is another's.
+	other.images.artifactOf[otherARN] = ownArtifact(t, other)
+
+	if _, err := other.launchBuild(t); err == nil {
+		t.Fatal("a build whose name another deployment's image holds was launched")
+	}
+
+	if b, _, err := other.p.bs.get(testBuilder); err != nil || b.Image != "" {
+		t.Errorf("the build is recorded %+v %v, want no image", b, err)
+	}
+
+	// THE NAME'S IMAGE NOT FOUND ON ITS READ: could-not-tell, nothing recorded.
+	gone := newBuildRig(t)
+	arn := gone.images.plant(testBuilder, ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	gone.images.getImageErr[arn] = awsmicrovm.ErrNotFound
+
+	if _, err := gone.launchBuild(t); err == nil {
+		t.Fatal("a build whose name's image was not found was launched")
+	}
+
+	if b, _, err := gone.p.bs.get(testBuilder); err != nil || b.Image != "" {
+		t.Errorf("the build is recorded %+v %v, want no image", b, err)
+	}
+}
+
+// A NAME WHOSE IMAGE BUILT IS ANSWERED BY ITS ACTIVE VERSION, and one that failed by its failed one.
+func TestAConflictIsAnsweredByTheImagesLatestVersion(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []awsmicrovm.ImageVersionState{awsmicrovm.VersionSuccessful, awsmicrovm.VersionFailed} {
+		br := newBuildRig(t)
+		arn := br.images.plant(testBuilder, ownerTags("deployment-1"), state)
+		br.images.artifactOf[arn] = ownArtifact(t, br)
+
+		if _, err := br.launchBuild(t); err != nil {
+			t.Fatalf("a build whose name's image is %s: %v", state, err)
+		}
+
+		if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Image != arn || b.Version != "1.0" {
+			t.Errorf("a build whose name's image is %s is recorded %+v %v", state, b, err)
+		}
+	}
+}
+
+// A CONFLICT IS ANSWERED BY THE VERSION THE IMAGE NAMES, read before it is taken: an image built under
+// another version than 1.0 is recorded so, and a version its read does not find is never recorded.
+func TestAConflictTakesTheVersionTheImageNamesOnceRead(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	arn := br.images.plant(testBuilder, ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	br.images.versionOf = map[string]string{arn: "2.0"}
+	br.images.artifactOf[arn] = ownArtifact(t, br)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Version != "2.0" {
+		t.Errorf("a build whose name's image is at 2.0 is recorded %+v %v", b, err)
+	}
+
+	unread := newBuildRig(t)
+	unreadARN := unread.images.plant(testBuilder, ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	unread.images.artifactOf[unreadARN] = ownArtifact(t, unread)
+	unread.images.readErr = errors.New("throttled")
+
+	if _, err := unread.launchBuild(t); err == nil {
+		t.Fatal("a build whose name's version could not be read was launched")
+	}
+
+	if b, _, err := unread.p.bs.get(testBuilder); err != nil || b.Image != "" {
+		t.Errorf("the build is recorded %+v %v, want no image", b, err)
+	}
+}
+
+// ownArtifact is the code artifact's URI a build of br's records, as a build would put it.
+func ownArtifact(t *testing.T, br *buildRig) string {
+	t.Helper()
+
+	artifact, err := br.p.artifact()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256(artifact)
+
+	return "s3://artifacts/" + artifactPrefix + "deployment-1/" + testBuilder + "/" + hex.EncodeToString(sum[:]) +
+		".zip"
+}
+
+// AN IMAGE OF THE NAME BUILT FROM ANOTHER ARTIFACT IS NEVER THIS BUILD'S, whatever its tag: one an
+// earlier record of the name made. Nothing is recorded, and nothing deleted.
+func TestAnImageOfTheNameBuiltFromAnotherArtifactIsNeverAdopted(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	arn := br.images.plant(testBuilder, ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
+	br.images.artifactOf[arn] = "s3://artifacts/billet-microvm-images/" + testBuilder + "/another.zip"
+
+	if _, err := br.launchBuild(t); err == nil {
+		t.Fatal("a build whose name holds an image of another artifact was launched")
+	}
+
+	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Image != "" {
+		t.Errorf("the build is recorded %+v %v, want no image", b, err)
+	}
+
+	// HELD FOR GOOD, which an operator ends: its end asks again and is refused again, deleting
+	// nothing and keeping its record.
+	br.order = nil
+
+	if td, err := br.p.Destroy(t.Context(), testBuilder); err == nil || td != provider.TeardownRequested {
+		t.Errorf("its end: %v %v, want requested", td, err)
+	}
+
+	if _, found, err := br.p.bs.get(testBuilder); !found || err != nil {
+		t.Errorf("its record after its end: %v %v, want kept", found, err)
+	}
+
+	if len(br.order) != 0 {
+		t.Errorf("its end asked %v, want nothing made or deleted", br.order)
+	}
+}
+
+// A BASE IMAGE'S PARTITION IS ITS IMAGE'S: the ARN a conflict is read by is in it.
+func TestAConflictReadsTheImageInItsBasesPartition(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.p.cfg.Build.BaseImage = "arn:aws-cn:lambda:us-west-2:aws:microvm-image:al2023-1"
+
+	arn := "arn:aws-cn:lambda:us-west-2:111122223333:microvm-image:" + testBuilder
+	br.images.mu.Lock()
+	br.images.versions[arn] = &fakeVersion{state: awsmicrovm.VersionSuccessful}
+	br.images.versions["arn:aws:lambda:us-west-2:111122223333:microvm-image:"+testBuilder] =
+		&fakeVersion{state: awsmicrovm.VersionSuccessful}
+	br.images.tags[arn] = ownerTags("deployment-1")
+	br.images.artifactOf[arn] = ownArtifact(t, br)
+	br.images.mu.Unlock()
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if b, _, err := br.p.bs.get(testBuilder); err != nil || b.Image != arn {
+		t.Errorf("the build is recorded %+v %v, want the image in its base's partition", b, err)
+	}
+}
+
 // WHAT A NODE'S IAM GRANT IS SCOPED TO IS WHAT A BUILD MAKES: its image's name and its artifact's
-// key are inside the patterns the grant names, and its tags are the owner tag alone, as the
-// create's condition asks.
+// key are inside the patterns the grant names, its deployment's and no other's, and its tags are the
+// owner tag alone, as the create's condition asks.
 func TestABuildsImageAndArtifactAreWhatItsGrantNames(t *testing.T) {
 	t.Parallel()
 
@@ -1201,8 +1409,12 @@ func TestABuildsImageAndArtifactAreWhatItsGrantNames(t *testing.T) {
 	}
 
 	key, ok := strings.CutPrefix(in.Artifact, "s3://artifacts/")
-	if !ok || !matches(ArtifactPrefix+ImageNamePattern(), key) {
-		t.Errorf("the artifact %q is outside the grant's %q", in.Artifact, ArtifactPrefix+ImageNamePattern())
+	if !ok || !matches(ArtifactPattern("deployment-1"), key) {
+		t.Errorf("the artifact %q is outside the grant's %q", in.Artifact, ArtifactPattern("deployment-1"))
+	}
+
+	if matches(ArtifactPattern("deployment-2"), key) {
+		t.Errorf("the artifact %q is inside another deployment's grant", in.Artifact)
 	}
 
 	if len(in.Tags) != 1 || in.Tags[OwnerTagKey] != "deployment-1" {

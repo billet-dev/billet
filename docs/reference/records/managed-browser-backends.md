@@ -172,6 +172,32 @@ Measured 2026-12-12 between 06:45 and 06:46 UTC in `us-west-2`, with the aws CLI
 
 So a lost answer is asked again with the same token, a run's state is read only with Get and never from a run's answer, and a run that ended is followed by one of a new token. Not measured: how long a token is remembered past about 30 s, and whether the same token with another payload alone is refused.
 
+## Images, measured before their reclaim (#1031's build)
+
+Measured 2026-12-12 between 13:52 and 14:46 UTC in `us-west-2`, with the aws CLI and billet's own client from the development Mac. Four images were used, each Amazon Linux 2023 running `sleep infinity`, or one whose Dockerfile fails, at a 1 GB minimum, plus one MicroVM. The CLI's answers, the account and tags replaced, are in `internal/awsmicrovm/testdata/images/`.
+
+| Asked | Answered |
+|---|---|
+| An image's create asked again under its token, the same request, while its version builds | `ConflictException`: "The request conflicts with the current state of the resource" |
+| The same, with other tags | `ConflictException` |
+| The same, after its version built | `ConflictException`, never the first answer |
+| A create of a name already held, under a new token | `ConflictException` |
+| `GetMicrovmImage` naming an image by its name | `ValidationException`: "Invalid ARN format"; by its ARN, the image |
+| A create naming a build role that does not exist | accepted (`CREATING`); its version `FAILED`, the image `CREATE_FAILED` |
+| A build whose Dockerfile fails | the version `FAILED`, the image `CREATE_FAILED`, `latestFailedImageVersion` 1.0 |
+| An image's every first version (four images) | 1.0 |
+| A building image's version 1.0, read by its ARN | `IN_PROGRESS` while the image read `CREATING` |
+| A version's read | its `codeArtifact`'s URI, base image, build role and description beside its state; the URI as it was sent, for a key of one segment (`ok.zip`; billet's keys have three, not measured) |
+| An image deleted | `DELETING` within a second, then `ResourceNotFoundException` by 61 s, image and version alike; never `DELETED` |
+| An image deleted while its version builds | `ValidationException`: "Cannot delete MicroVM image in its current state"; the build went on, built about 160 s later |
+| An image deleted while a MicroVM of it runs | `ValidationException`: "Cannot delete microvm image with running microvms"; the MicroVM, the image and the version unchanged |
+| `ListMicrovms` by image and version, right after a run's answer | the new MicroVM, listed at once (`PENDING`) |
+| `ListMicrovmImages`' name filter | a substring, case-sensitive (`i-a` matched `woei282-i-a`; `WOEI282-I` matched nothing) |
+| `GetMicrovmImage`'s version fields and tags | strings, and the image's own tags as a map, no `aws:` tag among them |
+| An image created naming no egress connector | its version names AWS's `INTERNET_EGRESS` connector |
+
+So an image's name is its identity: a create's lost answer is recovered from the image its name holds, read by its ARN, never from its token. billet's client names an image by its ARN, every colon escaped, and its signer encodes such a path once more for every service but S3, as botocore does. Lambda itself refuses to delete an image while it builds or while a MicroVM runs from it. billet's own client, built with those changes, listed and read the probe's images and their versions. The probe's own first run waited past its builds, its waits matching no state; it was stopped and resumed from the images it had made, and nothing more was made.
+
 ## Lambda MicroVMs for billet's builds (#1031's question 9, now #1564)
 
 - **Docker runs in one**, with `additionalOsCapabilities: ALL`: dockerd started once `iptables` was there, `hello-world` ran in 1.7 s with its pull, and a `--privileged` container had every capability. dockerd could not enable the cgroup controllers for its containers (`cgroup.subtree_control` is absent), so a job's containers would have no CPU or memory limits of their own.
@@ -242,3 +268,15 @@ The client-token measurement (2026-12-12) made its own, each named `woei282-t-*`
 | 06:42 | IAM role `woei282-t-mvm-build` (inline policy: the artifact's read) | 06:46 |
 | 06:42 | MicroVM image `woei282-t` (version 1.0, built in under three minutes) | 06:46, gone from the listing at 06:47 |
 | 06:45 | Ten MicroVMs, each terminated by the probe within a minute | 06:45 to 06:46 |
+
+The image measurement (2026-12-12) made its own, each named `woei282-i-*`, tagged the same, recorded as made and deleted by exact name. Afterwards no MicroVM, image, log group, bucket or role of it remained, by tag (only the INACTIVE ECS cluster `woei282` of 12-07, already recorded) and by each service's own listing, at 14:46 UTC.
+
+| Made (UTC, 2026-12-12) | What | Deleted (UTC) |
+|---|---|---|
+| 13:51 | S3 bucket `woei282-i-mvm-<account>` (two code artifacts) | 14:45 |
+| 13:51 | IAM role `woei282-i-mvm-build` (inline policy: the artifacts' read) | 14:45 |
+| 13:52 | MicroVM image `woei282-i-f` (its build failed) | asked 14:06, gone by 14:08 |
+| 13:52 | MicroVM image `woei282-i-a` | 14:45, gone by 14:46 |
+| 14:05 | MicroVM image `woei282-i-r` (a role that does not exist; its build failed) | 14:45, gone by 14:46 |
+| 14:21 | MicroVM image `woei282-i-d` (its delete refused while it built) | 14:45, gone by 14:46 |
+| 14:36 | One MicroVM of `woei282-i-a`, terminated by the probe | 14:37 |
