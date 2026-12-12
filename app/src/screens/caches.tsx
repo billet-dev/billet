@@ -1,8 +1,8 @@
 // What the caches did for the jobs a person may see over a window, as the API counts it (#519
 // phase 5): each cache's outcomes in the node's own words, how often a store was found warm, and
 // each repository's warm and cold restores. A job a cache said nothing of is not counted, never as
-// a miss. How large each cache is, and the sticky disks, are kept in the site's store, which the
-// control plane does not read; `billet cache status` on a site host says them.
+// a miss. How much each cache holds is kept in the site's store, which the control plane does not
+// read; `billet cache status` on a site host says what the store reports.
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -31,14 +31,14 @@ export const cacheNames: Record<string, string> = {
   npm: "npm",
 };
 
-// warmWords is how often a store was found warm, of the restores that found it warm or cold; a
-// cache that found it neither has no share, never a share of none.
+// warmWords is how often a store was found warm, of the jobs whose cache found it warm or cold; a
+// cache that recorded neither has no share, never a share of none.
 export function warmWords(warm: number, cold: number): string {
   if (warm + cold === 0) {
-    return "no restores";
+    return "no warm or cold recorded";
   }
 
-  return `${Math.round((warm / (warm + cold)) * 100)}% warm of ${grouped(warm + cold)}`;
+  return `${Math.round((warm / (warm + cold)) * 100)}% warm of ${grouped(warm + cold)} jobs`;
 }
 
 // outcomeWords is a cache's outcomes, the most common first, each with how many jobs.
@@ -66,7 +66,11 @@ export function CachesView({ caches }: { caches: JobCaches }) {
   const repos = caches.repositories ?? [];
 
   if (caches.jobs === 0) {
-    return <Text style={styles.muted}>No job you may see started in this window.</Text>;
+    return (
+      <Text style={styles.muted}>
+        {caches.partial ? "No job you may see is in the part of this window read; the window held more jobs than one read takes, so its oldest were left out." : "No job you may see started in this window."}
+      </Text>
+    );
   }
 
   return (
@@ -83,7 +87,7 @@ export function CachesView({ caches }: { caches: JobCaches }) {
             ) : (
               <>
                 <Text style={styles.figure}>{warmWords(c.warm, c.cold)}</Text>
-                <Share warm={c.warm} cold={c.cold} />
+                {c.warm + c.cold > 0 ? <Share warm={c.warm} cold={c.cold} /> : null}
               </>
             )}
             <Text style={styles.muted}>{outcomeWords(c)}</Text>
@@ -106,13 +110,13 @@ export function CachesView({ caches }: { caches: JobCaches }) {
             </Text>
             <Text style={styles.cell} role="cell">
               {(r.caches ?? []).length === 0
-                ? "no restores"
+                ? "no warm or cold recorded"
                 : (r.caches ?? []).map((c) => `${cacheNames[c.cache] ?? c.cache} ${warmWords(c.warm, c.cold)}`).join(" · ")}
             </Text>
           </View>
         ))}
       </View>
-      <Text style={styles.muted}>How large each cache is, and the sticky disks themselves, are in the site's store; `billet cache status` on a site host says them.</Text>
+      <Text style={styles.muted}>How much each cache holds is kept in the site's store, which the control plane does not read; `billet cache status` on a site host says what the store reports.</Text>
     </View>
   );
 }

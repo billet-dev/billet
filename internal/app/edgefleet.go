@@ -73,9 +73,17 @@ func (f *edgeFleet) Fleet(ctx context.Context) (api.Fleet, error) {
 		}
 		out.Tiers = append(out.Tiers, row)
 	}
+	// A HOST NO LONGER IN THE FLEET says nothing of it: its store's last word is left with it.
+	members := make(map[string]bool, len(hosts))
+	for i := range hosts {
+		members[hosts[i].Name] = true
+	}
 	out.Stores = make([]api.FleetStore, 0, len(stores))
 	for i := range stores {
 		s := &stores[i]
+		if !members[s.Node] {
+			continue
+		}
 		out.Stores = append(out.Stores, api.FleetStore{Node: s.Node, Store: s.Store, State: string(s.State),
 			Since: stamp(s.Since), ReportedAt: stamp(s.ReceivedAt), Failures: s.Failures, Reason: string(s.Reason),
 			Live: s.Live})

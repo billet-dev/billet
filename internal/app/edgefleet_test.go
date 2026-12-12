@@ -55,7 +55,10 @@ func TestTheEdgesFleetSaysEachHostsStateAndEachTiersQueue(t *testing.T) {
 		},
 		stores: []alloc.NodeCacheStore{{Node: "a", Live: true, ReceivedAt: at.Add(-time.Minute),
 			CacheStoreReport: alloc.CacheStoreReport{Store: "ceph", State: alloc.CacheStoreClosed,
-				Since: at.Add(-time.Hour), Failures: 3}}},
+				Since: at.Add(-time.Hour), Failures: 3}},
+			// A HOST NO LONGER IN THE FLEET: its store's last word is left with it.
+			{Node: "decommissioned", ReceivedAt: at, CacheStoreReport: alloc.CacheStoreReport{Store: "ceph",
+				State: alloc.CacheStoreOpen, Since: at}}},
 	}
 	f := &edgeFleet{jobs: ledger, server: &config.ServerConfig{MaxVCPU: 180, MaxMemory: 512 * config.GiB},
 		now: func() time.Time { return at }}

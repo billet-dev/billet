@@ -63,7 +63,7 @@ type FleetTier struct {
 // FleetStore is one host's word about the cache store it serves its jobs from, as it last
 // reported it, in a breaker's words: closed (jobs use the store's caches), open (the store
 // stopped answering, so new jobs start cold) or probation (it answered a probe and jobs ask it
-// again). A host that never reported one is not listed.
+// again). A host that never reported one, and one no longer in the fleet, is not listed.
 type FleetStore struct {
 	Node  string `json:"node"`
 	Store string `json:"store"`
@@ -71,8 +71,8 @@ type FleetStore struct {
 	// Since is when it entered that state, and ReportedAt when the report arrived, RFC 3339.
 	Since      string `json:"since"`
 	ReportedAt string `json:"reported_at"`
-	// Failures is how many calls failed in a row, and Reason the node's word for what opened the
-	// breaker, empty while it is closed.
+	// Failures is how many failures opened the breaker, kept through its probation, and Reason the
+	// node's word for the last of them, empty while it is closed.
 	Failures int    `json:"failures"`
 	Reason   string `json:"reason"`
 	// Live is whether the host is in contact; an offline host's word is its last.

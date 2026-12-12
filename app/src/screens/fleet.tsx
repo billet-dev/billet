@@ -197,7 +197,7 @@ export function FleetView({ fleet, now }: { fleet: Fleet; now: Date }) {
                   {s.node}
                 </Text>
                 <Text style={[styles.tierWaiting, { color: state.tone }]} role="cell">
-                  {`${s.store}: ${state.words}${s.failures > 0 ? ` · ${grouped(s.failures)} failed in a row` : ""}${s.reason ? ` (${s.reason})` : ""}${s.since ? ` · since ${agoWords(s.since, now)} ago` : ""}${s.live ? "" : " · its last word; the host is not in contact"}`}
+                  {`${s.store}: ${state.words}${s.failures > 0 ? ` · opened after ${grouped(s.failures)} ${s.failures === 1 ? "failure" : "failures"}` : ""}${s.reason ? ` (${s.reason})` : ""}${s.since ? ` · since ${agoWords(s.since, now)} ago` : ""}${s.live ? "" : ` · last reported ${agoWords(s.reported_at, now)} ago; the host is not in contact`}`}
                 </Text>
               </View>
             );

@@ -20,8 +20,8 @@ const aRead = (): JobCaches => ({
 
 describe("the caches", () => {
   it("says a share of warm restores only where there were restores, never a share of none", () => {
-    expect(warmWords(360, 40)).toBe("90% warm of 400");
-    expect(warmWords(0, 0)).toBe("no restores");
+    expect(warmWords(360, 40)).toBe("90% warm of 400 jobs");
+    expect(warmWords(0, 0)).toBe("no warm or cold recorded");
     expect(outcomeWords(kind({}))).toBe("nothing observed");
     expect(outcomeWords(aRead().caches![1]!)).toBe("served 290 · unavailable 10");
   });
@@ -29,14 +29,16 @@ describe("the caches", () => {
   it("draws each cache and each repository, and says where the sizes are", async () => {
     await render(<CachesView caches={aRead()} />);
     expect(screen.getByText("412 jobs")).toBeTruthy();
-    expect(screen.getByText("90% warm of 400")).toBeTruthy();
+    expect(screen.getByText("90% warm of 400 jobs")).toBeTruthy();
     expect(screen.getByText("300 jobs observed")).toBeTruthy();
-    expect(screen.getByText("Docker images 93% warm of 300")).toBeTruthy();
-    expect(screen.getByText(/`billet cache status` on a site host says them/)).toBeTruthy();
+    expect(screen.getByText("Docker images 93% warm of 300 jobs")).toBeTruthy();
+    expect(screen.getByText(/`billet cache status` on a site host says what the store reports/)).toBeTruthy();
   });
 
-  it("says a window with no job in it, never a page of zeros", async () => {
-    await render(<CachesView caches={{ ...aRead(), jobs: 0, caches: [], repositories: [] }} />);
+  it("says a window with no job in it, never a page of zeros, and a partial one as only partly read", async () => {
+    const { rerender } = await render(<CachesView caches={{ ...aRead(), jobs: 0, caches: [], repositories: [] }} />);
     expect(screen.getByText("No job you may see started in this window.")).toBeTruthy();
+    await rerender(<CachesView caches={{ ...aRead(), partial: true, jobs: 0, caches: [], repositories: [] }} />);
+    expect(screen.getByText(/^No job you may see is in the part of this window read/)).toBeTruthy();
   });
 });

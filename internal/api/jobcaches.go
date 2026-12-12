@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -154,7 +155,10 @@ func cachesOf(window string, read statsRead, seen []*alloc.JobFact) JobCaches {
 	byRepo := map[string]map[string]*warmCold{}
 	jobsOf := map[string]int{}
 	for _, f := range seen {
-		jobsOf[f.Repo]++
+		// ONE REPOSITORY WHATEVER ITS CASE: GitHub's names are case-insensitive, as a grant reads
+		// them, and the history keeps whatever spelling a job came with.
+		repo := strings.ToLower(f.Repo)
+		jobsOf[repo]++
 		for cache, outcome := range factCaches(f) {
 			if outcome == "" {
 				continue
@@ -166,13 +170,13 @@ func cachesOf(window string, read statsRead, seen []*alloc.JobFact) JobCaches {
 			if outcome != outcomeWarm && outcome != outcomeCold {
 				continue
 			}
-			if byRepo[f.Repo] == nil {
-				byRepo[f.Repo] = map[string]*warmCold{}
+			if byRepo[repo] == nil {
+				byRepo[repo] = map[string]*warmCold{}
 			}
-			wc := byRepo[f.Repo][cache]
+			wc := byRepo[repo][cache]
 			if wc == nil {
 				wc = &warmCold{}
-				byRepo[f.Repo][cache] = wc
+				byRepo[repo][cache] = wc
 			}
 			if outcome == outcomeWarm {
 				wc.warm++

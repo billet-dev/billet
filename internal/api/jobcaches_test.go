@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,12 @@ func cachesOf(t *testing.T, code int, body []byte) api.JobCaches {
 	}
 
 	return c
+}
+
+func withGit(f alloc.JobFact, git alloc.BuildCache) alloc.JobFact {
+	f.Caches.Git = git
+
+	return f
 }
 
 func withCaches(f alloc.JobFact, image alloc.ImageCache, actions alloc.ActionsCache, sticky alloc.BuildCache) alloc.JobFact {
@@ -42,9 +49,10 @@ func TestTheCachesAreCountedForTheJobsTheCallerMaySee(t *testing.T) {
 			alloc.ImageCacheWarm, alloc.ActionsCacheServed, alloc.BuildCacheWarm),
 		withCaches(startedAt(2, "acme/api", at, time.Second, time.Minute, "succeeded"),
 			alloc.ImageCacheWarm, alloc.ActionsCacheServed, alloc.BuildCacheCold),
-		withCaches(startedAt(3, "acme/web", at, time.Second, time.Minute, "succeeded"),
-			alloc.ImageCacheCold, alloc.ActionsCacheUnavailable, ""),
-		withCaches(startedAt(4, "acme/web", at, time.Second, time.Minute, "failed"), "", "", ""),
+		withGit(withCaches(startedAt(3, "acme/web", at, time.Second, time.Minute, "succeeded"),
+			alloc.ImageCacheCold, alloc.ActionsCacheUnavailable, ""), alloc.BuildCacheWarm),
+		// ONE REPOSITORY WHATEVER ITS CASE, as the grant reads it.
+		withCaches(startedAt(4, "Acme/Web", at, time.Second, time.Minute, "failed"), "", "", ""),
 		withCaches(startedAt(5, "acme/secret", at, time.Second, time.Minute, "succeeded"),
 			alloc.ImageCacheWarm, alloc.ActionsCacheServed, alloc.BuildCacheWarm),
 	}}
@@ -52,12 +60,15 @@ func TestTheCachesAreCountedForTheJobsTheCallerMaySee(t *testing.T) {
 	code, body := get(t, a, grantFor(t, "acme/api", "acme/web"), cachesPath, cachesPath+"?window=24h")
 	c := cachesOf(t, code, body)
 
-	if c.Jobs != 4 || len(c.Caches) != 7 {
-		t.Fatalf("jobs %d, caches %d; want the 4 the caller may see and every cache", c.Jobs, len(c.Caches))
-	}
+	var names []string
 	byCache := map[string]api.CacheOutcomes{}
 	for _, x := range c.Caches {
+		names = append(names, x.Cache)
 		byCache[x.Cache] = x
+	}
+	if want := []string{"image", "actions", "sticky", "git", "bazel", "go", "npm"}; c.Jobs != 4 ||
+		strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("jobs %d, caches %v; want the 4 the caller may see and every cache once, in order", c.Jobs, names)
 	}
 	if img := byCache[api.CacheImage]; img.Observed != 3 || img.Warm != 2 || img.Cold != 1 ||
 		len(img.Outcomes) != 2 || img.Outcomes[0] != (api.OutcomeCount{Outcome: "warm", Jobs: 2}) {
@@ -70,8 +81,11 @@ func TestTheCachesAreCountedForTheJobsTheCallerMaySee(t *testing.T) {
 	if sticky := byCache[api.CacheSticky]; sticky.Observed != 2 || sticky.Warm != 1 || sticky.Cold != 1 {
 		t.Errorf("sticky = %+v", sticky)
 	}
-	if npm := byCache[api.CacheNpm]; npm.Observed != 0 || len(npm.Outcomes) != 0 {
+	if npm := byCache[api.CacheNpm]; npm.Cache != api.CacheNpm || npm.Observed != 0 || len(npm.Outcomes) != 0 {
 		t.Errorf("npm = %+v; want nothing observed", npm)
+	}
+	if git := byCache[api.CacheGit]; git.Observed != 1 || git.Warm != 1 {
+		t.Errorf("git = %+v; want acme/web's one warm", git)
 	}
 
 	if len(c.Repositories) != 2 || c.Repositories[0].Repository != "acme/api" || c.Repositories[0].Jobs != 2 ||
@@ -83,8 +97,9 @@ func TestTheCachesAreCountedForTheJobsTheCallerMaySee(t *testing.T) {
 		api0[1] != (api.RepositoryCache{Cache: api.CacheSticky, Warm: 1, Cold: 1}) {
 		t.Errorf("acme/api's caches = %+v; want image 2 warm, sticky 1 and 1, nothing for the Actions cache", api0)
 	}
-	if web := c.Repositories[1].Caches; len(web) != 1 || web[0] != (api.RepositoryCache{Cache: api.CacheImage, Cold: 1}) {
-		t.Errorf("acme/web's caches = %+v; want image 1 cold", web)
+	if web := c.Repositories[1].Caches; len(web) != 2 || web[0] != (api.RepositoryCache{Cache: api.CacheImage, Cold: 1}) ||
+		web[1] != (api.RepositoryCache{Cache: api.CacheGit, Warm: 1}) {
+		t.Errorf("acme/web's caches = %+v; want image 1 cold, git 1 warm", web)
 	}
 }
 
@@ -93,7 +108,7 @@ func TestTheCachesRefuseWhatTheyDoNotTake(t *testing.T) {
 	t.Parallel()
 
 	a, _ := statsAPI(t, &fakeJobs{})
-	for _, target := range []string{cachesPath + "?window=1y", cachesPath + "?compare=true"} {
+	for _, target := range []string{cachesPath + "?window=1y", cachesPath + "?compare=before"} {
 		if code, body := get(t, a, grantFor(t, "acme/api"), cachesPath, target); code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s, want 400", target, code, body)
 		}

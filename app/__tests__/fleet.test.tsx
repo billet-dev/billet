@@ -98,7 +98,7 @@ describe("the fleet", () => {
     expect(screen.getByText("6 jobs · 2 workspace computes")).toBeTruthy();
     // A STORE IN A BREAKER'S TERMS, said as a person reads it: closed is in use.
     expect(screen.getByText("ceph: in use · since 2h ago")).toBeTruthy();
-    expect(screen.getByText("ceph: not answering; jobs start cold · 4 failed in a row (timeout) · since 1m ago")).toBeTruthy();
+    expect(screen.getByText("ceph: not answering; jobs start cold · opened after 4 failures (timeout) · since 1m ago")).toBeTruthy();
   });
 });
 
