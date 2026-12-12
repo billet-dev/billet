@@ -11,7 +11,9 @@ import (
 // naming its image: a create, a write and a removal succeed, and a listing is empty. It says
 // whether args named it.
 func registryCall(args []string) ([]byte, bool) {
-	if !slices.ContainsFunc(args, func(a string) bool { return strings.HasSuffix(a, "/"+discardsImage) }) {
+	if !slices.ContainsFunc(args, func(a string) bool {
+		return strings.HasSuffix(a, "/"+discardsImage) || strings.HasSuffix(a, "/"+capturesImage)
+	}) {
 		return nil, false
 	}
 

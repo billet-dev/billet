@@ -155,6 +155,12 @@ func (c *Client) PublishRoot( //nolint:nonamedreturns // the deferred release of
 	// ended: a snapshot that may exist is removed, and a rename that may have happened
 	// is renamed back from whichever name holds the clone (WithdrawRoot). Each undo is
 	// tried undoAttempts times before it is reported.
+	// THE CAPTURE RECORDED BY THE CLONE'S IMAGE ID FIRST (#1914), so its teardown proves it gone by
+	// the id and a create that lands late is still known as this capture's.
+	if err := c.recordCapture(ctx, name, generation, meta["deployment"]); err != nil {
+		return "", err
+	}
+
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("snap", "create",
 		clone+"@"+generation)...); err != nil {
 		// A SNAPSHOT THAT WAS THERE BEFORE IS NOT THIS CREATE'S TO UNDO: it is another
@@ -285,7 +291,33 @@ func (c *Client) RemoveRootGeneration(ctx context.Context, name, generation stri
 
 	clone := c.cfg.CachePool + "/" + name
 
-	_, err := c.rbdCmd(ctx, false, noBlocklist("snap", "rm", clone+"@"+generation)...)
+	// BY ITS RECORD WHERE IT HAS ONE (#1914): removed by the name only while the name is still the
+	// image its capture recorded, and proved gone by that image's id, wherever it is now and whatever
+	// it is called. A registry that cannot be told holds.
+	cs, err := c.capturesNow(ctx)
+	if err != nil {
+		return fmt.Errorf("ceph: whether %s@%s is gone could not be told: %w", clone, generation, err)
+	}
+
+	if record, ok := cs.of(name, generation); ok {
+		removal := errors.New("its clone's name no longer holds its image")
+
+		if id, idErr := c.claimImageID(ctx, clone); idErr == nil && id == record.ID {
+			_, removal = c.rbdCmd(ctx, false, noBlocklist("snap", "rm", clone+"@"+generation)...)
+			if removal == nil {
+				return nil
+			}
+
+			if !isNoSuchFile(removal) {
+				return fmt.Errorf("ceph: remove the generation %s@%s as client.%s: %w", clone, generation, c.cfg.User,
+					removal)
+			}
+		}
+
+		return c.generationGoneByID(ctx, record, removal)
+	}
+
+	_, err = c.rbdCmd(ctx, false, noBlocklist("snap", "rm", clone+"@"+generation)...)
 	if err == nil {
 		return nil
 	}
