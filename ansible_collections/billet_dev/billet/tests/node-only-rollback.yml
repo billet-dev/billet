@@ -61,7 +61,7 @@
           existed: false
           validates: false
         - name: server-postgres
-          config: "server:\n  identity_dir: /var/lib/billet/server\n  state:\n    backend: postgres\n    dsn_file: /etc/billet/dsn\nnode:\n  name: node-1\n"
+          config: "server:\n  identity_dir: /var/lib/billet/server\n  state:\n    backend: postgres\n    postgres:\n      dsn_env: BILLET_STATE_DSN\nnode:\n  name: node-1\n"
           existed: true
           validates: false
         - name: server
@@ -71,6 +71,18 @@
           directory_key: state_dir
         - name: server-identity-dir
           config: "server:\n  identity_dir: /var/lib/billet/server\n  state:\n    backend: sqlite\nnode:\n  name: node-1\n"
+          existed: true
+          validates: true
+          directory_key: identity_dir
+        # WHAT IS NOT EXACTLY `postgres` IS CHECKED (#1628), so a configuration config refuses
+        # stops the rollback before the executable is hidden rather than after.
+        - name: server-backend-unwritten
+          config: "server:\n  identity_dir: /var/lib/billet/server\n  state: {}\nnode:\n  name: node-1\n"
+          existed: true
+          validates: true
+          directory_key: identity_dir
+        - name: server-backend-misspelt
+          config: "server:\n  identity_dir: /var/lib/billet/server\n  state:\n    backend: postgresql\nnode:\n  name: node-1\n"
           existed: true
           validates: true
           directory_key: identity_dir
