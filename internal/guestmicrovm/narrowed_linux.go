@@ -8,27 +8,35 @@ import (
 	"strings"
 )
 
-// ErrNotNarrowed is a process that should run narrowed with a Switch and does not, as its status
-// reads: some other capability in any set, one to hand a child, privileges it could gain, or not
-// exactly the one filter NarrowAndExec installs.
-var ErrNotNarrowed = errors.New("the process is not narrowed as its switch requires")
+// ErrNotNarrowed is a process that should run narrowed and does not, as its status reads: some
+// other capability in any set, one to hand a child, privileges it could gain, or not exactly the
+// one filter NarrowAndExec installs.
+var ErrNotNarrowed = errors.New("the process is not narrowed as it must be")
 
 // ProveNarrowedToSwitch proves, from what the kernel says of this process, that it runs as
-// NarrowAndExec with a Switch left it and ShedForChildren after: its bounding, permitted and
-// effective sets exactly SwitchCapabilities, its inheritable and ambient sets empty, no new
-// privileges, and exactly one seccomp filter. The program NarrowAndExec execs runs it before it
-// trusts anything, so a start that skipped the narrowing serves nothing; could-not-tell refuses.
-func ProveNarrowedToSwitch() error {
+// NarrowAndExec with a Switch left it and ShedForChildren after: ProveNarrowed of
+// SwitchCapabilities.
+func ProveNarrowedToSwitch() error { return ProveNarrowed(keepableToSwitch) }
+
+// ProveNarrowed proves, from what the kernel says of this process, that it runs as NarrowAndExec
+// left it keeping keep: its bounding, permitted and effective sets exactly keep, its inheritable
+// and ambient sets empty (a Switch's after ShedForChildren), no new privileges, and exactly one
+// seccomp filter. The program NarrowAndExec execs runs it before it trusts anything, so a start
+// that skipped the narrowing serves nothing; could-not-tell refuses.
+func ProveNarrowed(keep []uintptr) error {
 	status, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		return fmt.Errorf("%w: its status could not be read: %w", ErrNotNarrowed, err)
 	}
 
-	return judgeNarrowed(string(status))
+	return judgeNarrowedTo(string(status), keep)
 }
 
 // judgeNarrowed holds a /proc/<pid>/status to ProveNarrowedToSwitch's rule.
-func judgeNarrowed(status string) error {
+func judgeNarrowed(status string) error { return judgeNarrowedTo(status, keepableToSwitch) }
+
+// judgeNarrowedTo holds a /proc/<pid>/status to ProveNarrowed's rule for keep.
+func judgeNarrowedTo(status string, keep []uintptr) error {
 	fields := map[string]string{}
 
 	for _, line := range strings.Split(status, "\n") {
@@ -41,15 +49,15 @@ func judgeNarrowed(status string) error {
 		}
 	}
 
-	var switchOnly uint64
-	for _, c := range keepableToSwitch {
-		switchOnly |= 1 << c
+	var kept uint64
+	for _, c := range keep {
+		kept |= 1 << c
 	}
 
 	for _, set := range []struct {
 		name string
 		want uint64
-	}{{"CapBnd", switchOnly}, {"CapPrm", switchOnly}, {"CapEff", switchOnly}, {"CapInh", 0}, {"CapAmb", 0}} {
+	}{{"CapBnd", kept}, {"CapPrm", kept}, {"CapEff", kept}, {"CapInh", 0}, {"CapAmb", 0}} {
 		v, ok := fields[set.name]
 		if !ok {
 			return fmt.Errorf("%w: no %s in its status", ErrNotNarrowed, set.name)

@@ -2,6 +2,7 @@ package guest
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http/httptest"
@@ -30,6 +32,7 @@ import (
 	"github.com/billet-dev/billet/internal/guestcgroup"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
 	"github.com/billet-dev/billet/internal/microvmbridge"
+	"github.com/billet-dev/billet/internal/microvmegress"
 	"github.com/billet-dev/billet/internal/relay/mux"
 )
 
@@ -101,7 +104,7 @@ func runSessionStandIn() int {
 		BrowserDir: filepath.Join(a.Root, "browser"), Policy: filepath.Join(a.Root, "policy"),
 		Egress: filepath.Join(a.Root, "egress"), MachineID: filepath.Join(a.Root, "machine-id"),
 		DmesgRestrict: filepath.Join(a.Root, "dmesg_restrict"), CgroupMount: cgroups, AgentLeaf: "billet-agent",
-		Subtree: "billet-browser",
+		Subtree: "billet-browser", ForwarderLeaf: "billet-egress",
 	}, a.Bin, testLimits, l, os.Stderr, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err != nil {
 		fmt.Println("stand-in:", err)
@@ -126,6 +129,9 @@ func runSessionStandIn() int {
 
 	_, err = os.Stat(filepath.Join(cgroups, "billet-browser"))
 	fmt.Println("subtree gone:", errors.Is(err, os.ErrNotExist))
+
+	_, err = os.Stat(filepath.Join(cgroups, "billet-egress"))
+	fmt.Println("forwarder leaf gone:", errors.Is(err, os.ErrNotExist))
 
 	return 0
 }
@@ -192,8 +198,8 @@ func (r *sessionRun) next(key string) string {
 
 // startSessionStandIn starts the stand-in, as root, into a cgroup of the test's with a cgroup,
 // mount and pid namespace of its own, its session starting the engine from engine (this test
-// binary when empty).
-func startSessionStandIn(t *testing.T, engine string) *sessionRun {
+// binary when empty), the test's accounts all present unless without names one to leave out.
+func startSessionStandIn(t *testing.T, engine string, without ...string) *sessionRun {
 	t.Helper()
 
 	self, err := os.Executable()
@@ -271,6 +277,27 @@ func startSessionStandIn(t *testing.T, engine string) *sessionRun {
 	digest := sha256.Sum256(r.secret[:])
 	passwd, group := testAccounts(t)
 
+	for _, name := range without {
+		for _, file := range []string{passwd, group} {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var kept []string
+
+			for _, line := range strings.SplitAfter(string(b), "\n") {
+				if !strings.HasPrefix(line, name+":") {
+					kept = append(kept, line)
+				}
+			}
+
+			if err := os.WriteFile(file, []byte(strings.Join(kept, "")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
 	standIn, err := json.Marshal(sessionStandIn{Passwd: passwd, Group: group, Bin: engine, Root: root,
 		Digest: hex.EncodeToString(digest[:]), HostCgroupNS: host})
 	if err != nil {
@@ -334,6 +361,10 @@ func (r *sessionRun) stop() {
 
 	if got := r.next("subtree gone"); got != "true" {
 		r.t.Errorf("the engine's subtree after the stop: gone %s", got)
+	}
+
+	if got := r.next("forwarder leaf gone"); got != "true" {
+		r.t.Errorf("the forwarder's leaf after the stop: gone %s", got)
 	}
 }
 
@@ -455,6 +486,129 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 		}
 	}
 
+	// THE NODE HANDS THE GRANT on the agent's own stream, answered once the forwarder is started;
+	// a second grant is refused, whatever it says.
+	gateway, identity, named := pinnedGateway(t)
+
+	cred, err := microvmegress.NewCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	grant, err := microvmegress.AppendGrant(nil, microvmegress.Grant{Credential: cred, Gateway: gateway, Identity: identity})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hand := func() string {
+		t.Helper()
+
+		es, err := session.Open(ctx, []byte(microvmbridge.StreamEgress))
+		if err != nil {
+			t.Fatalf("the egress stream: %v", err)
+		}
+
+		defer func() { _ = es.Close() }()
+
+		if _, err := es.Write(grant); err != nil {
+			t.Fatal(err)
+		}
+
+		answer, err := bufio.NewReader(es).ReadString('\n')
+		if err != nil {
+			t.Fatalf("the agent's answer on the egress stream: %v\n%s", err, r.log())
+		}
+
+		return answer
+	}
+
+	// A GRANT THAT IS NOT ONE, of another version, is refused, and spends nothing: the grant after
+	// it is taken.
+	whole := grant
+	grant = bytes.Clone(whole)
+	grant[0]++
+
+	if got := hand(); got != egressRefused {
+		t.Errorf("a grant of another version was answered %q, want it refused", got)
+	}
+
+	grant = whole
+
+	if got := hand(); got != egressStarted {
+		t.Fatalf("the grant was answered %q\n%s", got, r.log())
+	}
+
+	// THE FORWARDER, AS THE HOST SEES IT: alone in its own leaf, held to its limits.
+	leaf := filepath.Join(r.ns, "billet-egress")
+
+	fprocs := strings.Fields(readFileOrEmpty(filepath.Join(leaf, "cgroup.procs")))
+	if len(fprocs) != 1 {
+		t.Fatalf("the forwarder's leaf holds %v, want the forwarder alone", fprocs)
+	}
+
+	if got, want := strings.TrimSpace(readFileOrEmpty("/proc/"+fprocs[0]+"/cgroup")),
+		"0::"+strings.TrimPrefix(leaf, "/sys/fs/cgroup"); got != want {
+		t.Errorf("the forwarder's cgroup: %q, want %q", got, want)
+	}
+
+	for file, want := range map[string]string{
+		"pids.max": strconv.Itoa(forwarderPids), "memory.max": strconv.Itoa(forwarderMemoryBytes), "memory.swap.max": "0",
+	} {
+		if got := strings.TrimSpace(readFileOrEmpty(filepath.Join(leaf, file))); got != want {
+			t.Errorf("the forwarder's %s: %q, want %q", file, got, want)
+		}
+	}
+
+	if got := hand(); got != egressRefused {
+		t.Errorf("a second grant was answered %q, want it refused", got)
+	}
+
+	// THE WHOLE WAY OUT: from the engine's network namespace, the relay, the forwarder, and the
+	// gateway the grant pins, named the session's credential, the bytes coming back unread.
+	inNetns(t, pid, func() {
+		var c net.Conn
+
+		for deadline := time.Now().Add(10 * time.Second); ; {
+			c, err = (&net.Dialer{}).DialContext(ctx, "tcp", "127.0.0.1:9223")
+			if err == nil || time.Now().After(deadline) {
+				break
+			}
+
+			time.Sleep(50 * time.Millisecond)
+		}
+
+		if err != nil {
+			t.Errorf("the relay: %v", err)
+
+			return
+		}
+
+		defer func() { _ = c.Close() }()
+
+		sent := []byte("CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+		if _, err := c.Write(sent); err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck // a read past it fails below
+
+		got := make([]byte, len(sent))
+		if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, sent) {
+			t.Errorf("the way out: %q, %v; want %q\n%s", got, err, sent, r.log())
+		}
+	})
+
+	select {
+	case n := <-named:
+		if !n.Equal(cred) {
+			t.Error("the gateway was named another credential")
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the gateway was named no credential")
+	}
+
 	// ANOTHER SECRET IS REFUSED.
 	var other [microvmbridge.SecretSize]byte
 	_, _ = rand.Read(other[:])
@@ -491,6 +645,84 @@ func TestAMicroVMSessionWhoseEngineEndsAtOnceFailsItsStart(t *testing.T) {
 	// AT ONCE, not past the start's bound: the end is seen between asks.
 	if took := time.Since(began); took > 10*time.Second {
 		t.Errorf("a session whose engine ended at once took %s to fail its start", took)
+	}
+
+	r.stop()
+}
+
+// A SESSION WHOSE FORWARDER CANNOT SERVE ANSWERS ITS GRANT REFUSED, and leaves nothing of it
+// running: the node is told the session's egress is up only on the forwarder's own word, which
+// one that refused (here, an image with no billet-egress account) never gives.
+func TestAMicroVMSessionWhoseForwarderCannotServeRefusesItsGrant(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which makes the session's namespaces and delegates its subtree")
+	}
+
+	r := startSessionStandIn(t, "", microvmForwarderUser)
+	addr := r.next("bridge")
+
+	if got := r.next("start"); got != "ok" {
+		t.Fatalf("the session's start: %s\n%s", got, r.log())
+	}
+
+	target, err := url.Parse("http://" + addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	endpoint := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
+	t.Cleanup(endpoint.Close)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	session, err := microvmbridge.Dial(ctx, "wss://"+strings.TrimPrefix(endpoint.URL, "https://")+microvmbridge.Path, nil,
+		endpoint.Client(), microvmbridge.Interactive, r.secret, microvmbridge.Options{})
+	if err != nil {
+		t.Fatalf("the node's connection: %v\n%s", err, r.log())
+	}
+
+	defer func() { _ = session.Close() }()
+
+	gateway, identity, _ := pinnedGateway(t)
+
+	cred, err := microvmegress.NewCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	grant, err := microvmegress.AppendGrant(nil, microvmegress.Grant{Credential: cred, Gateway: gateway, Identity: identity})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	es, err := session.Open(ctx, []byte(microvmbridge.StreamEgress))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = es.Close() }()
+
+	if _, err := es.Write(grant); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := time.Now()
+
+	answer, err := bufio.NewReader(es).ReadString('\n')
+
+	// AT ONCE: a forwarder that ended without saying it serves is seen at its pipe's end, not
+	// waited out.
+	if took := time.Since(asked); took > 5*time.Second {
+		t.Errorf("a grant whose forwarder could not serve was answered after %s", took)
+	}
+
+	if err != nil || answer != egressRefused {
+		t.Errorf("a grant whose forwarder could not serve was answered %q, %v; want it refused\n%s", answer, err, r.log())
+	}
+
+	if procs := strings.Fields(readFileOrEmpty(filepath.Join(r.ns, "billet-egress", "cgroup.procs"))); len(procs) != 0 {
+		t.Errorf("the forwarder that could not serve left %v running", procs)
 	}
 
 	r.stop()

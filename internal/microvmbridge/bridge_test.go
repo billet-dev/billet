@@ -175,8 +175,8 @@ func openFrame(s Stream) []byte {
 }
 
 // A CONNECTION ADMITTED ON THE SECRET CARRIES THE STREAMS ITS CLASS CARRIES to the engine's
-// ports, and refuses the others: the interactive one control and CDP, the bulk one the view
-// and the input.
+// ports, and refuses the others: the interactive one control, CDP and the agent's egress stream,
+// the bulk one the view and the input.
 func TestAnAdmittedConnectionCarriesItsClassesStreams(t *testing.T) {
 	t.Parallel()
 
@@ -184,8 +184,8 @@ func TestAnAdmittedConnectionCarriesItsClassesStreams(t *testing.T) {
 	g := serve(t, e, Options{})
 
 	for class, streams := range map[Class][2][]Stream{
-		Interactive: {{StreamControl, StreamCDP}, {StreamView, StreamInput, "profile"}},
-		Bulk:        {{StreamView, StreamInput}, {StreamControl, StreamCDP, ""}},
+		Interactive: {{StreamControl, StreamCDP, StreamEgress}, {StreamView, StreamInput, "profile"}},
+		Bulk:        {{StreamView, StreamInput}, {StreamControl, StreamCDP, StreamEgress, ""}},
 	} {
 		session, err := g.dial(t, class, secret)
 		if err != nil {
@@ -208,7 +208,7 @@ func TestAnAdmittedConnectionCarriesItsClassesStreams(t *testing.T) {
 		}
 	}
 
-	if n := e.count(); n != 4 {
+	if n := e.count(); n != 5 {
 		t.Errorf("the engine was dialled %d times, want each carried stream once", n)
 	}
 }

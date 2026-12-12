@@ -32,6 +32,7 @@ import (
 var (
 	rootTestEngine  = guestmicrovm.Account{UID: 65530, GID: 65529}
 	rootTestBrowser = guestmicrovm.Account{UID: 4251, GID: 4251}
+	rootTestEgress  = guestmicrovm.Account{UID: 65528, GID: 65527}
 )
 
 // asAgentEnv, set, makes this test binary a stand-in for a MicroVM's agent: PID 1 of a pid
@@ -169,10 +170,11 @@ func testAccounts(t *testing.T) (string, string) {
 	}
 
 	return write("passwd", "/etc/passwd", fmt.Sprintf("%s:x:%d:%d::/nonexistent:/usr/sbin/nologin\n"+
-			"%s:x:%d:%d::/nonexistent:/usr/sbin/nologin\n", defaultBrowserUser, rootTestBrowser.UID, rootTestBrowser.GID,
-			microvmEngineUser, rootTestEngine.UID, rootTestEngine.GID)),
-		write("group", "/etc/group", fmt.Sprintf("%s:x:%d:\n%s:x:%d:\n", defaultBrowserUser, rootTestBrowser.GID,
-			microvmEngineUser, rootTestEngine.GID))
+			"%s:x:%d:%d::/nonexistent:/usr/sbin/nologin\n%s:x:%d:%d::/nonexistent:/usr/sbin/nologin\n",
+			defaultBrowserUser, rootTestBrowser.UID, rootTestBrowser.GID, microvmEngineUser, rootTestEngine.UID,
+			rootTestEngine.GID, microvmForwarderUser, rootTestEgress.UID, rootTestEgress.GID)),
+		write("group", "/etc/group", fmt.Sprintf("%s:x:%d:\n%s:x:%d:\n%s:x:%d:\n", defaultBrowserUser, rootTestBrowser.GID,
+			microvmEngineUser, rootTestEngine.GID, microvmForwarderUser, rootTestEgress.GID))
 }
 
 // startMicroVMEngine starts this test binary as a MicroVM's engine exactly as the agent will,

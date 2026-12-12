@@ -46,6 +46,11 @@ func TestMain(m *testing.M) {
 		os.Exit(runAgentStandIn())
 	}
 
+	// A STAND-IN FOR A MICROVM'S AGENT STARTING ITS FORWARDER.
+	if os.Getenv(asForwarderAgentEnv) != "" {
+		os.Exit(runForwarderStandIn())
+	}
+
 	// A STAND-IN FOR A MICROVM'S AGENT RUNNING A SESSION.
 	if os.Getenv(asSessionEnv) != "" {
 		os.Exit(runSessionStandIn())

@@ -118,11 +118,30 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 			return secrets(ctx, env, args[1:])
 		case "setup":
 			return setup(ctx, env, args[1:])
+		case "microvm":
+			return microvm(ctx, env, args[1:])
 		}
 	}
 
 	return errors.New("usage: billet guest <monitor|flush|attach-serve|browser|checkout|clone|golden|hold|home|agent|" +
-		"repository-token|secrets|setup> [flags] (run inside a job's or a workspace's VM)")
+		"repository-token|secrets|setup|microvm> [flags] (run inside a job's or a workspace's VM)")
+}
+
+// microvm is `billet guest microvm`: what runs a Lambda MicroVM's session beside its engine
+// (ADR-057). `forward` is its forwarder, which only the guest's agent starts.
+func microvm(ctx context.Context, env cli.Env, args []string) error {
+	if len(args) == 0 || args[0] != "forward" {
+		return errors.New("usage: billet guest microvm forward [--narrowed]")
+	}
+
+	fs := cli.NewFlagSet("billet guest microvm forward", env.Stdout)
+	narrowed := fs.Bool("narrowed", false, "the forwarder's narrowed stage, which its first stage execs")
+
+	if err := cli.Parse(fs, args[1:]); err != nil {
+		return err
+	}
+
+	return forwardMicroVM(ctx, env, *narrowed)
 }
 
 // hold is `billet guest hold`, which a golden build's agent runs before it reads
