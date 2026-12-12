@@ -17,13 +17,16 @@ import (
 // measurement of the fleet.
 const hostChoicesPerMinute = 30
 
-// HostChoices is a backend that says which hosts a create of a repository may name (#519): the
-// golden the create would start from, by its id, and every host by the judgement a create naming it
-// makes, a host such a create would find unavailable left out. task says the create gives its
-// agent a task, which raises the wire a host must speak. Each error is a *Refusal it worded, or
-// anything else, which is could-not-tell. A backend without it offers no choices.
+// HostChoices is a backend that says which hosts a create of a repository may name (#519): every
+// host by the judgement a create naming it makes, a host such a create would find unavailable left
+// out. task says the create gives its agent a task, which raises the wire a host must speak. Each
+// error is a *Refusal it worded, ErrNoGoldenToChoose, or anything else, which is could-not-tell. A
+// backend without it offers no choices.
 type HostChoices interface {
-	HostChoices(ctx context.Context, owner WorkspaceOwner, repository, golden string, task bool) (string,
+	// HostChoicesOffered says this deployment runs workspaces at all, decided before any
+	// repository is looked at.
+	HostChoicesOffered() bool
+	HostChoices(ctx context.Context, owner WorkspaceOwner, repository, golden string, task bool) (
 		[]alloc.HostChoice, error)
 }
 
@@ -37,12 +40,24 @@ type HostChoicesResponse = apiwire.HostChoicesResponse
 // HostChoice is one host a create may name.
 type HostChoice = apiwire.HostChoice
 
-var refuseHostsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
-	"too many requests for host choices just now; try again in a minute"}
+var (
+	refuseHostsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
+		"too many requests for host choices just now; try again in a minute"}
+	// refuseNoGoldenToChoose is a repository with no golden a create could start from, or one the
+	// caller does not see, in one answer.
+	refuseNoGoldenToChoose = &Refusal{http.StatusConflict, CodeConflict,
+		"no published golden of this repository, and no base golden, is one a create could start from"}
+	// refuseHostsToToken is a token's request: it carries no repository a person sees, so nothing
+	// says which repositories' choices it may learn.
+	refuseHostsToToken = &Refusal{http.StatusForbidden, CodeForbidden,
+		"the host choices are shown to a signed-in session; a create from a token may still name a host"}
+)
 
 // workspaceHosts answers the hosts a create of the repository asked for may name: each host's name
 // and state, and, for a person who sees the deployment's fleet, its free vCPU and memory, which
-// nobody else is shown. A repository the caller does not see is answered as one with no golden.
+// nobody else is shown. A repository the caller's session does not see is answered as one with no
+// golden, asking the backend nothing; whether the deployment offers choices is decided first, of
+// no repository; and every outcome is settled against the grant before it is said.
 func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	o := a.workspaces
 
@@ -53,8 +68,13 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 		return
 	}
 	hc, ok := o.ws.(HostChoices)
-	if !ok {
+	if !ok || !hc.HostChoicesOffered() {
 		a.writeRefusal(w, refuseNotOffered)
+
+		return
+	}
+	if g.IsToken() {
+		a.writeRefusal(w, refuseHostsToToken)
 
 		return
 	}
@@ -93,27 +113,34 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 
 	// ANOTHER'S REPOSITORY IS ONE WITH NO GOLDEN, in the words a create gives one: its goldens, and
 	// whether it has any, are not the caller's to learn.
-	if !g.Scope().Sees(repository) {
-		a.writeRefusal(w, refuseNoGoldenToChoose)
-
-		return
+	var (
+		choices []alloc.HostChoice
+		err     error
+	)
+	if g.Scope().Sees(repository) {
+		choices, err = hc.HostChoices(r.Context(), owner, repository, golden, task == "true")
+	} else {
+		err = ErrNoGoldenToChoose
 	}
 
-	id, choices, err := hc.HostChoices(r.Context(), owner, repository, golden, task == "true")
 	switch {
 	case errors.Is(err, ErrNoGoldenToChoose):
-		a.writeRefusal(w, refuseNoGoldenToChoose)
-
-		return
+		refused = refuseNoGoldenToChoose
 	case err != nil:
-		a.writeRefusal(w, asRefusal(err))
+		refused = asRefusal(err)
+	}
+
+	// SETTLED AGAINST THE GRANT WHATEVER CAME BACK: a sign-in that ended meanwhile hears that, never
+	// what the read found.
+	if refusal := settle(r.Context(), g, refused, a.now()); refusal != nil {
+		a.writeRefusal(w, refusal)
 
 		return
 	}
 
 	// THE FREE FIGURES ARE THE FLEET'S, shown only to the people who see it (#519).
 	figures := a.seesFleet(g)
-	out := HostChoicesResponse{Golden: id, Hosts: make([]HostChoice, 0, len(choices))}
+	out := HostChoicesResponse{Hosts: make([]HostChoice, 0, len(choices))}
 	for _, c := range choices {
 		h := HostChoice{Name: c.Name, State: hostState(c.Refusal)}
 		if figures {
@@ -123,19 +150,8 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 		out.Hosts = append(out.Hosts, h)
 	}
 
-	if refusal := afterRead(r.Context(), g, a.now()); refusal != nil {
-		a.writeRefusal(w, refusal)
-
-		return
-	}
-
 	WriteJSON(w, http.StatusOK, out)
 }
-
-// refuseNoGoldenToChoose is a repository with no golden a create could start from, or one the
-// caller does not see, in one answer.
-var refuseNoGoldenToChoose = &Refusal{http.StatusConflict, CodeConflict,
-	"no published golden of this repository, and no base golden, is one a create could start from"}
 
 // hostState is a choice's state in the API's words.
 func hostState(r alloc.HostRefusal) string {

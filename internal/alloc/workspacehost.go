@@ -114,7 +114,9 @@ type HostChoice struct {
 func (a *Allocator) HostChoices(ctx context.Context, id string, minWire int) ([]HostChoice, error) {
 	var out []HostChoice
 
-	err := a.db.View(ctx, func(tx querier) error {
+	// ONE SNAPSHOT OF THE LEDGER on either engine: a host's fingerprint and its registration's room
+	// read from one instant, never a host that qualified at none.
+	err := a.db.ViewSnapshot(ctx, func(tx querier) error {
 		q := state.ReadQueries(tx)
 
 		golden, err := readGoldenTx(ctx, q, id)
@@ -192,16 +194,7 @@ func (a *Allocator) placeOnHost(ctx context.Context, tx *sql.Tx, golden workspac
 func (a *Allocator) judgeChoice(wp *preparedPlacement, golden workspace.Golden, minWire int, fork bool,
 	host string, fits func(n nodeRow, c workspaceCaps) bool, ch choiceOf,
 ) HostRefusal {
-	var (
-		n     nodeRow
-		found bool
-	)
-	for _, row := range wp.p.order {
-		if row.name == host {
-			n, found = row, true
-		}
-	}
-
+	n, found := wp.rows[host]
 	c := wp.caps[host]
 
 	switch {

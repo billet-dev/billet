@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { Refusal } from "../src/api/client";
 import { createRequestOf, freeWords, NewWorkspaceView, type HostChoices } from "../src/screens/newworkspace";
@@ -6,7 +6,6 @@ import { createRequestOf, freeWords, NewWorkspaceView, type HostChoices } from "
 const blank = { repository: "", name: "", ref: "", golden: "", prompt: "", mode: "auto", host: "" };
 
 const someHosts: HostChoices = {
-  golden: "ab".repeat(16),
   hosts: [
     { name: "ubuntu-01", state: "room" },
     { name: "ubuntu-02", state: "full" },
@@ -125,7 +124,7 @@ describe("a new workspace", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
     expect(await screen.findByText("no published golden of this repository")).toBeTruthy();
 
-    const full: HostChoices = { golden: "ab".repeat(16), hosts: [{ name: "ubuntu-02", state: "full" }] };
+    const full: HostChoices = { hosts: [{ name: "ubuntu-02", state: "full" }] };
     await rerender(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={async () => full} />);
     await fireEvent.press(screen.getByRole("button", { name: "Find hosts again" }));
     expect(await screen.findByText("No host has room for this workspace now; find hosts again later.")).toBeTruthy();
@@ -134,5 +133,62 @@ describe("a new workspace", () => {
     expect(freeWords({ name: "ubuntu-01", state: "room", free_vcpu: 0, free_memory_bytes: 0 })).toBe(
       "ubuntu-01: 0 vCPU and 0 B free",
     );
+  });
+
+  it("forgets the host chosen once the question changes, even changed back", async () => {
+    const create = jest.fn();
+    await render(<NewWorkspaceView onCreate={create} busy={false} refusal={null} hostsFor={async () => someHosts} />);
+
+    await typeIn();
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "ubuntu-01" }));
+
+    await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "Fix the login.");
+    await fireEvent.changeText(screen.getByLabelText("Task (optional)"), "");
+    expect(screen.queryByRole("button", { name: "ubuntu-01" })).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "Create" }));
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("takes only the answer to the newest asking, whichever comes back first", async () => {
+    const answers: Array<(c: HostChoices) => void> = [];
+    const hostsFor = jest.fn(() => new Promise<HostChoices>((resolve) => answers.push(resolve)));
+    const answer = (i: number, c: HostChoices) => {
+      const resolve = answers[i];
+      if (resolve === undefined) {
+        throw new Error(`asking ${i} was never made`);
+      }
+      resolve(c);
+    };
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={hostsFor} />);
+
+    await typeIn("acme/web");
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/api");
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+
+    // THE NEWER ANSWER FIRST, THEN THE OLDER: the older is dropped.
+    await act(async () => {
+      answer(1, { hosts: [{ name: "newer", state: "room" }] });
+    });
+    await act(async () => {
+      answer(0, { hosts: [{ name: "older", state: "room" }] });
+    });
+    expect(screen.getByRole("button", { name: "newer" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "older" })).toBeNull();
+  });
+
+  it("shows a host's free figures where the API answered them, and none where it did not", async () => {
+    const withFigures: HostChoices = {
+      hosts: [
+        { name: "ubuntu-01", state: "room", free_vcpu: 12, free_memory_bytes: 24 * 2 ** 30 },
+        { name: "ubuntu-02", state: "full" },
+      ],
+    };
+    await render(<NewWorkspaceView onCreate={jest.fn()} busy={false} refusal={null} hostsFor={async () => withFigures} />);
+    await typeIn();
+    await fireEvent.press(screen.getByRole("button", { name: "Find hosts" }));
+    expect(await screen.findByText("ubuntu-01: 12 vCPU and 24.0 GiB free")).toBeTruthy();
+    expect(screen.queryByText(/ubuntu-02: .* free/)).toBeNull();
   });
 });

@@ -1128,8 +1128,8 @@ func (c *Requests) Fork(ctx context.Context, sourceID, name, branch, by string) 
 // from, for the host choices a person is shown (#519), with the oldest wire a host must speak to
 // take it: the newest published golden built for repository, else the deployment's base golden,
 // as a create chooses, but matched by the repository's name, never GitHub's id for it, which only
-// a create proves. The create judges again by its own proof; a golden of another repository that
-// took the name answers host states, never anything of its repository. A golden id names only a
+// a create proves. The create judges again by its own proof; a golden of a repository whose name
+// another took answers host states alone, and its id is said to nobody. A golden id names only a
 // published golden of repository, as a create's does; anything else is ErrNoGolden.
 func (c *Requests) ChoiceGolden(ctx context.Context, repository, id string) (workspace.Golden, int, error) {
 	if id != "" {
@@ -1138,7 +1138,7 @@ func (c *Requests) ChoiceGolden(ctx context.Context, repository, id string) (wor
 		case errors.Is(err, alloc.ErrGoldenNotFound):
 		case err != nil:
 			return workspace.Golden{}, 0, err
-		case g.Kind == workspace.GoldenRepository && strings.EqualFold(g.Scope, repository) &&
+		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0 && strings.EqualFold(g.Scope, repository) &&
 			g.State == workspace.GoldenPublished:
 			return g, alloc.WorkspaceWireVersion, nil
 		}
@@ -1158,7 +1158,8 @@ func (c *Requests) ChoiceGolden(ctx context.Context, repository, id string) (wor
 		g := &published[i]
 
 		switch {
-		case g.Kind == workspace.GoldenRepository && strings.EqualFold(g.Scope, repository):
+		// RECORDED WITHOUT GITHUB'S ID, a golden is none a create could start from.
+		case g.Kind == workspace.GoldenRepository && g.RepositoryID > 0 && strings.EqualFold(g.Scope, repository):
 			err = own.offer(g)
 		case g.Kind == workspace.GoldenBase && c.cfg.BaseImage != "" && g.Image == c.cfg.BaseImage &&
 			g.Scope == workspace.BaseScope(g.Image):

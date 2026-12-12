@@ -3785,10 +3785,6 @@
         "additionalProperties": false,
         "description": "HostChoicesResponse is the hosts a create of a repository may name (#519), each by the judgement a create naming it makes; a host such a create would find unavailable is not among them.",
         "properties": {
-          "golden": {
-            "description": "Golden is the golden the create would start from, by its id, which a create may name to be judged by the same one.",
-            "type": "string"
-          },
           "hosts": {
             "description": "Hosts are by name.",
             "items": {
@@ -3801,7 +3797,6 @@
           }
         },
         "required": [
-          "golden",
           "hosts"
         ],
         "type": "object"
@@ -12112,10 +12107,10 @@
         "operationId": "listWorkspaceHosts",
         "parameters": [
           {
-            "description": "owner/name, required",
+            "description": "owner/name",
             "in": "query",
             "name": "repository",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }

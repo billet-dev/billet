@@ -1,7 +1,7 @@
 // A new workspace: a repository, a name, the ref its checkout is cloned at, the task its agent is
 // asked, and the host it runs on, chosen among those the API says a create may name. What may be
 // created is the API's to decide, and its refusal is shown in its words.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { defaultMode, modesSaid, permissionModes } from "../agent/modes";
 import type { components } from "../api/schema";
@@ -75,9 +75,9 @@ export function freeWords(h: HostChoice): string {
 
 type Hosts =
   | { state: "idle" }
-  | { state: "loading"; asked: string }
-  | { state: "ok"; asked: string; choices: HostChoices }
-  | { state: "refused"; asked: string; refusal: Refusal };
+  | { state: "loading" }
+  | { state: "ok"; choices: HostChoices }
+  | { state: "refused"; refusal: Refusal };
 
 export function NewWorkspaceView({
   onCreate,
@@ -100,35 +100,44 @@ export function NewWorkspaceView({
   const [hosts, setHosts] = useState<Hosts>({ state: "idle" });
   const [host, setHost] = useState("");
 
-  // WHAT THE CHOICES WERE ASKED FOR: a change to any of it makes them another question, so the host
-  // chosen from them is let go and they are asked again.
+  // WHAT THE CHOICES WERE ASKED FOR: a change to any of it is another question, which forgets the
+  // choices and the host chosen from them, even if it is later changed back; and only the answer to
+  // the newest asking is taken, whichever comes back first.
   const asked = `${repository.trim()}\u0000${golden.trim()}\u0000${prompt.trim() !== ""}`;
-  const current = hosts.state !== "idle" && hosts.asked === asked;
+  const generation = useRef(0);
+  useEffect(() => {
+    generation.current++;
+    setHosts({ state: "idle" });
+    setHost("");
+  }, [asked]);
 
   const findHosts = () => {
-    const question = asked;
+    const mine = ++generation.current;
     setHost("");
-    setHosts({ state: "loading", asked: question });
+    setHosts({ state: "loading" });
     hostsFor(repository.trim(), golden.trim(), prompt.trim() !== "").then(
-      (choices) => setHosts((was) => (was.state === "loading" && was.asked === question ? { state: "ok", asked: question, choices } : was)),
-      (err: unknown) =>
-        setHosts((was) =>
-          was.state === "loading" && was.asked === question
-            ? {
-                state: "refused",
-                asked: question,
-                refusal: err instanceof Refusal ? err : new Refusal(0, "failed", "The hosts could not be asked for."),
-              }
-            : was,
-        ),
+      (choices) => {
+        if (generation.current === mine) {
+          setHosts({ state: "ok", choices });
+        }
+      },
+      (err: unknown) => {
+        if (generation.current === mine) {
+          setHosts({
+            state: "refused",
+            refusal: err instanceof Refusal ? err : new Refusal(0, "failed", "The hosts could not be asked for."),
+          });
+        }
+      },
     );
   };
 
-  const choices = current && hosts.state === "ok" ? (hosts.choices.hosts ?? []) : [];
+  const current = hosts.state !== "idle";
+  const choices = hosts.state === "ok" ? (hosts.choices.hosts ?? []) : [];
   const withRoom = choices.filter((h) => h.state === "room").map((h) => h.name);
   const without = choices.filter((h) => h.state !== "room");
   const figures = choices.map(freeWords).filter((w) => w !== "");
-  const chosen = current && withRoom.includes(host) ? host : "";
+  const chosen = withRoom.includes(host) ? host : "";
 
   return (
     <Screen>

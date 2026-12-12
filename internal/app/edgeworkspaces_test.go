@@ -242,15 +242,22 @@ func TestTheEdgesHostChoicesAreForTheGoldenACreateWouldStartFrom(t *testing.T) {
 	owner := api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}
 	e := edgeOver(t, a, grantedAccess{})
 
-	id, choices, err := e.HostChoices(t.Context(), owner, "acme/web", "", false)
-	if err != nil || id != newer.ID || len(choices) != 1 || choices[0].Name != ctlNode || choices[0].Refusal != "" {
-		t.Errorf("acme/web's choices: %s, %+v, %v; want golden %s and %s with room", id, choices, err, newer.ID, ctlNode)
+	choices, err := e.HostChoices(t.Context(), owner, "acme/web", "", false)
+	if err != nil || len(choices) != 1 || choices[0].Name != ctlNode || choices[0].Refusal != "" {
+		t.Errorf("acme/web's choices: %+v, %v; want %s with room", choices, err, ctlNode)
+	}
+	// NAMING THE NEWEST GOLDEN is the same question.
+	if named, err := e.HostChoices(t.Context(), owner, "acme/web", newer.ID, false); err != nil || len(named) != 1 {
+		t.Errorf("acme/web's choices naming %s: %+v, %v", newer.ID, named, err)
+	}
+	if !e.HostChoicesOffered() {
+		t.Error("a control plane running workspaces does not offer host choices")
 	}
 
-	if _, _, err := e.HostChoices(t.Context(), owner, "acme/none", "", false); !errors.Is(err, api.ErrNoGoldenToChoose) {
+	if _, err := e.HostChoices(t.Context(), owner, "acme/none", "", false); !errors.Is(err, api.ErrNoGoldenToChoose) {
 		t.Errorf("a repository with no golden: %v; want api.ErrNoGoldenToChoose", err)
 	}
-	if _, _, err := e.HostChoices(t.Context(), owner, "acme/web", theirs.ID, false); !errors.Is(err,
+	if _, err := e.HostChoices(t.Context(), owner, "acme/web", theirs.ID, false); !errors.Is(err,
 		api.ErrNoGoldenToChoose) {
 		t.Errorf("another repository's golden named: %v; want api.ErrNoGoldenToChoose", err)
 	}

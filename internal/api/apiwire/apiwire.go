@@ -459,9 +459,6 @@ const (
 // HostChoicesResponse is the hosts a create of a repository may name (#519), each by the judgement a
 // create naming it makes; a host such a create would find unavailable is not among them.
 type HostChoicesResponse struct {
-	// Golden is the golden the create would start from, by its id, which a create may name to be
-	// judged by the same one.
-	Golden string `json:"golden"`
 	// Hosts are by name.
 	Hosts []HostChoice `json:"hosts"`
 }

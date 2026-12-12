@@ -2086,8 +2086,6 @@ export interface components {
         };
         /** @description HostChoicesResponse is the hosts a create of a repository may name (#519), each by the judgement a create naming it makes; a host such a create would find unavailable is not among them. */
         "apiwire.HostChoicesResponse": {
-            /** @description Golden is the golden the create would start from, by its id, which a create may name to be judged by the same one. */
-            golden: string;
             /** @description Hosts are by name. */
             hosts: components["schemas"]["apiwire.HostChoice"][] | null;
         };
@@ -7163,9 +7161,9 @@ export interface operations {
     };
     listWorkspaceHosts: {
         parameters: {
-            query?: {
-                /** @description owner/name, required */
-                repository?: string;
+            query: {
+                /** @description owner/name */
+                repository: string;
                 /** @description the golden the create names; empty is the one it would start from */
                 golden?: string;
                 /** @description true when the create gives its agent a task, which needs a newer host */
