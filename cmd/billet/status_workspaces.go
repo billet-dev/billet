@@ -246,13 +246,41 @@ func unplaceableGoldenLines(goldens []alloc.GoldenUnplaceable) []string {
 
 		if g.Other > 0 {
 			why = fmt.Sprintf("%d host(s) said another fingerprint: it was built under a host build none of "+
-				"them has now; rebuild it", g.Other)
+				"them has now; %s", g.Other, rebuildWords(g))
 		}
 
 		lines = append(lines, fmt.Sprintf("          %-24s %s", g.Golden.ID, why))
 	}
 
 	return lines
+}
+
+// rebuildWords says what became of the rebuild the control plane asks of a golden no host can restore
+// (#1928): the failure its build said, so a golden left unrestorable is never left unexplained.
+func rebuildWords(g *alloc.GoldenUnplaceable) string {
+	if g.Golden.Kind != workspace.GoldenRepository && g.Golden.Kind != workspace.GoldenBase {
+		return "rebuild it"
+	}
+
+	r := g.Rebuild
+	switch {
+	case r == nil:
+		return "the control plane rebuilds it when it is what a workspace starts from (its repository's newest, or " +
+			"base_image's), every host holding it has said another, no build of its scope builds and its scope's " +
+			"last rebuild was asked over 6h ago; a host not asked yet keeps it, and a rebuild refused is said in " +
+			"the control plane's log"
+	case r.State == workspace.GoldenBuilding || r.State == workspace.GoldenPublishing:
+		return fmt.Sprintf("its rebuild %s is %s", r.ID, r.State)
+	case r.State == workspace.GoldenFailed:
+		detail := r.Detail
+		if detail == "" {
+			detail = "its build said nothing"
+		}
+
+		return fmt.Sprintf("its rebuild %s failed (%s); its scope is asked another 6h after it was", r.ID, detail)
+	default:
+		return fmt.Sprintf("its rebuild %s is %s", r.ID, r.State)
+	}
 }
 
 // printImagesWaited names every Firecracker host placed none of a tier's work for want of the
