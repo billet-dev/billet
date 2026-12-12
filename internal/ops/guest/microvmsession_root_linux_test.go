@@ -106,7 +106,7 @@ func runSessionStandIn() int {
 	// proof of Chrome's taking goes.
 	programs := filepath.Join(a.Root, "programs")
 
-	for _, d := range []string{programs, filepath.Join(programs, "chrome"), filepath.Join(a.Root, "run")} {
+	for _, d := range []string{programs, filepath.Join(programs, "chrome"), filepath.Join(programs, "fonts"), filepath.Join(a.Root, "run")} {
 		if err := os.Mkdir(d, 0o755); err != nil || os.Chmod(d, 0o755) != nil {
 			fmt.Println("stand-in: the programs' directory:", err)
 
@@ -138,6 +138,8 @@ func runSessionStandIn() int {
 		Subtree: "billet-browser", ForwarderLeaf: "billet-egress",
 		Chrome: filepath.Join(programs, "chrome", "chrome"), Xvfb: filepath.Join(programs, "Xvfb"),
 		Marker: filepath.Join(a.Root, "run", "browser-path"),
+		// FONTS OF ITS OWN, root's: a host's fonts are no guest's to prove.
+		Fonts: []string{filepath.Join(programs, "fonts"), filepath.Join(programs, "no-fonts")},
 	}, a.Bin, testLimits, l, os.Stderr, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err != nil {
 		fmt.Println("stand-in:", err)
@@ -778,12 +780,19 @@ func TestAMicroVMSessionWhosePathsAreNotRootsStartsNoEngine(t *testing.T) {
 
 	r := startSessionStandInWith(t, "", true)
 
-	if got := r.next("start"); !strings.Contains(got, "not proved root's") {
+	if got := r.next("start"); !strings.Contains(got, "not proved root's") || !strings.Contains(got, "may be written by another account") {
 		t.Errorf("a session whose layout's parent any account may write: start %q, want it refused for that\n%s", got, r.log())
 	}
 
 	if procs := strings.Fields(readFileOrEmpty(filepath.Join(r.ns, "billet-browser", "engine", "cgroup.procs"))); len(procs) != 0 {
 		t.Errorf("an engine started: %v", procs)
+	}
+
+	// NOTHING MADE UNDER IT, refused before anything was: no machine id written, no directory made.
+	for _, made := range []string{"machine-id", "sockets", "state"} {
+		if _, err := os.Lstat(filepath.Join(r.root, made)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was made under a directory not proved: %v", made, err)
+		}
 	}
 
 	r.stop()

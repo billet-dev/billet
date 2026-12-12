@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestbrowser"
 	"github.com/billet-dev/billet/internal/guestcgroup"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
 )
@@ -33,6 +34,7 @@ var defaultMicroVMLayout = microvmLayout{
 	Chrome:        defaultBrowserChrome,
 	Xvfb:          defaultBrowserXvfb,
 	Marker:        "/run/billet/browser-path",
+	Fonts:         guestbrowser.FontDirs,
 	DmesgRestrict: "/proc/sys/kernel/dmesg_restrict",
 	CgroupMount:   "/sys/fs/cgroup",
 	AgentLeaf:     "billet-agent",
