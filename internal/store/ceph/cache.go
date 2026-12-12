@@ -2006,6 +2006,11 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	// trash goes, an entry this pass deleted on the next pass, which no longer lists it.
 	if ctx.Err() == nil {
 		failures = append(failures, c.sweepDiscardRecords(ctx, records)...)
+
+		// THE CAPTURE REGISTRY BOUNDED TOO (#1914), on the same proof, when it can be told.
+		if cs, err := c.capturesNow(ctx); err == nil {
+			failures = append(failures, c.sweepCaptureRecords(ctx, cs)...)
+		}
 	}
 
 	if err := ctx.Err(); err != nil {

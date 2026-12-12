@@ -172,7 +172,7 @@ func (c *Client) judgeVolumes(ctx context.Context, opts OrphanOptions) (OrphanRe
 	for _, name := range names {
 		// BILLET'S OWN RECORDS, OF ITS CLAIMS' INTENTS (#1443) AND ITS DISCARDS (#1518), never a
 		// volume.
-		if name == claimIntentsImage || name == discardsImage {
+		if name == claimIntentsImage || name == discardsImage || name == capturesImage {
 			continue
 		}
 

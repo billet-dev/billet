@@ -258,7 +258,7 @@ func (c *Client) settleCarriedGenerations(ctx context.Context, name, id string) 
 		return false, err
 	}
 
-	if err := captureGenerationsOnly(name, snaps); err != nil {
+	if err := c.capturesOnly(ctx, name, id, snaps); err != nil {
 		return false, err
 	}
 
@@ -352,7 +352,7 @@ func (c *Client) finishTrashClaim(ctx context.Context, claim, id string) error {
 		return err
 	}
 
-	if err := captureGenerationsOnly(handle, snaps); err != nil {
+	if err := c.capturesOnly(ctx, handle, id, snaps); err != nil {
 		return errors.Join(err, c.returnToTrash(ctx, handle, id))
 	}
 

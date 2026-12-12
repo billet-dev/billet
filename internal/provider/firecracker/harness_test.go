@@ -495,6 +495,8 @@ type fakeDisk struct {
 	// the clone beside the one it created.
 	carried []string
 	// generationTaken has PublishRoot find its generation already on the clone.
+	// captureNotMade refuses a publication before anything of it is made (#1914).
+	captureNotMade  bool
 	generationTaken bool
 	// nextGeneration is what NameGeneration answers, fakeGeneration when empty.
 	nextGeneration string
@@ -793,6 +795,11 @@ func (d *fakeDisk) PublishRoot(_ context.Context, name, golden, generation strin
 	defer d.mu.Unlock()
 
 	d.generations = append(d.generations, name+"@"+generation)
+
+	// REFUSED BEFORE ANYTHING WAS MADE (#1914): no snapshot anywhere.
+	if d.captureNotMade {
+		return "", fmt.Errorf("%w: the capture registry records it for another image", ErrCaptureNotMade)
+	}
 
 	if d.generationTaken {
 		if d.snapshots == nil {

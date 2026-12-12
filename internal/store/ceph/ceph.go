@@ -154,6 +154,8 @@ type Client struct {
 	deployment string
 	// discards is what this client knows of the cache pool's discard registry.
 	discards discardRegistry
+	// captures is what this client knows of the cache pool's capture registry (#1914).
+	captures captureRegistry
 	// intentsHeld is what this pass's recovery could not tell of its claims' intents (#1443),
 	// which no new claim takes.
 	intentsHeld heldIntents

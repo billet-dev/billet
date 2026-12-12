@@ -363,9 +363,10 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		"deployment": p.owner, "node": p.nodeName, "snapshot": snapshot, "scope": scope, "builder": lease,
 	})
 	if err != nil {
-		// A GENERATION THAT WAS ALREADY THERE IS NOT THIS CAPTURE'S: the record no longer
-		// names it, so no teardown removes a snapshot on this capture's say.
-		if errors.Is(err, ErrGenerationTaken) {
+		// A GENERATION THAT WAS ALREADY THERE IS NOT THIS CAPTURE'S, and one refused before
+		// anything was made is nowhere: the record no longer names either, so no teardown
+		// asks about a snapshot on this capture's say.
+		if errors.Is(err, ErrGenerationTaken) || errors.Is(err, ErrCaptureNotMade) {
 			if forgetErr := p.forgetCaptureGeneration(j, res, generation); forgetErr != nil {
 				return provider.SnapshotEvidence{}, errors.Join(err, forgetErr)
 			}
@@ -515,6 +516,10 @@ func (p *Provider) recordCaptureGeneration(ctx context.Context, goldens GoldenRo
 // ErrGenerationTaken is a generation a publication found already on its builder's clone,
 // which it neither created nor removes: the disk answers it, through the error it wraps.
 var ErrGenerationTaken = errors.New("the generation was already on the builder's root disk")
+
+// ErrCaptureNotMade is a capture its store refused before anything of it was made (#1914): the
+// generation exists nowhere, so the record no longer names it.
+var ErrCaptureNotMade = errors.New("the capture was refused before anything of it was made")
 
 // forgetCaptureGeneration takes generation out of j's record, whose capture found it
 // already on the clone and so did not create it. The caller holds the lease's lock.

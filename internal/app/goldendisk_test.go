@@ -164,3 +164,14 @@ func TestATakenGenerationIsTheProvidersWord(t *testing.T) {
 		t.Fatalf("reclaimRefusal = %v, want the provider's ErrGenerationTaken", err)
 	}
 }
+
+// A CAPTURE THE STORE REFUSED BEFORE ANYTHING WAS MADE IS THE PROVIDER'S ErrCaptureNotMade (#1914),
+// which a capture reads to stop naming a generation that exists nowhere.
+func TestACaptureNotMadeIsTheProvidersWord(t *testing.T) {
+	t.Parallel()
+
+	err := reclaimRefusal(fmt.Errorf("%w: the registry records it for another image", ceph.ErrCaptureNotMade))
+	if !errors.Is(err, firecracker.ErrCaptureNotMade) {
+		t.Fatalf("reclaimRefusal = %v, want the provider's ErrCaptureNotMade", err)
+	}
+}
