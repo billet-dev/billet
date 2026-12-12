@@ -1416,6 +1416,23 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 	if err != nil {
 		out.NothingStarted = nothing
 
+		// A DENY LIST THAT COVERS ITS HOME'S STORAGE NETWORK (#1470) is the operator's to fix, and its
+		// generation is unclaimed: answered not attempted once the home this resume attached is let
+		// go of, so it is asked again, and resumes once the deny list leaves that network, never sent
+		// to recovery; saying which entry and which network, the operator's own configuration.
+		if denied, ok := errors.AsType[*egress.DenyCoversStorage](err); ok && nothing {
+			err := r.homeNotAttached(ctx, cmd.Compute, err, out)
+
+			// SAID ONLY BESIDE NOT ATTEMPTED: a home that could not be let go of leaves the answer
+			// could-not-tell, which carries no reason to retry for.
+			if out.NotAttempted {
+				out.StorageDenied = &nodeapi.StorageDenial{Deny: denied.Deny.String(),
+					Storage: denied.Storage.String()}
+			}
+
+			return err
+		}
+
 		return err
 	}
 
@@ -1737,7 +1754,8 @@ func (r *Runner) settleOutlived(asked time.Time, out *nodeapi.WorkspaceResult) {
 	}
 }
 
-// homeNotAttached answers a start whose home could not be attached: what the attach
+// homeNotAttached answers a start whose home could not be attached, or a resume its deny list
+// refused beside the home it attached (#1470): what the attach
 // may have given is let go of, and a start that then provably started nothing is
 // answered not attempted, so the plane asks it again rather than refuse it. A cluster
 // that did not answer for a moment would otherwise end a new workspace (a refused

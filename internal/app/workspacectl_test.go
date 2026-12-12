@@ -34,8 +34,10 @@ type scriptedWire struct {
 	// unwound answers every capture as one an earlier capture made impossible (#1434).
 	unwound bool
 	disks   []nodeapi.GoldenDisk
-	// unattempted answers every start as one nothing acted on.
-	unattempted bool
+	// unattempted answers every start as one nothing acted on, and storageDenied, when set, says
+	// which deny entry covers which storage network beside it (#1470).
+	unattempted   bool
+	storageDenied *nodeapi.StorageDenial
 	// loseResume loses every resume's answer after the node took it, and loseLaunch
 	// every launch's.
 	loseResume, loseLaunch bool
@@ -257,7 +259,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 	if w.unattempted && (kind == nodeapi.CommandGoldenBuild || kind == nodeapi.CommandWorkspaceLaunch ||
 		kind == nodeapi.CommandWorkspaceResume || kind == nodeapi.CommandWorkspaceFork) {
 		return nodeapi.CommandResult{Error: "no node process took the command",
-			Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}, "", nil
+			Workspace: &nodeapi.WorkspaceResult{NotAttempted: true, StorageDenied: w.storageDenied}}, "", nil
 	}
 
 	if (w.loseResume && kind == nodeapi.CommandWorkspaceResume) ||
