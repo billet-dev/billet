@@ -86,6 +86,9 @@ type microvmSession struct {
 	engineLog *os.File
 	log       *slog.Logger
 
+	// procs is what the session started, shared with the agent's reaper.
+	procs *procSet
+
 	mu         sync.Mutex
 	started    bool
 	stopped    bool
@@ -110,7 +113,8 @@ func newMicroVMSession(layout microvmLayout, bin string, limits guestcgroup.Limi
 		return nil, errors.New("billet guest microvm: a session needs its binary, its bridge's listener and its logs")
 	}
 
-	return &microvmSession{layout: layout, bin: bin, limits: limits, bridge: bridge, engineLog: engineLog, log: log}, nil
+	return &microvmSession{layout: layout, bin: bin, limits: limits, bridge: bridge, engineLog: engineLog, log: log,
+		procs: &procSet{}}, nil
 }
 
 // Start starts the session for s, whose fork /run proved.
@@ -469,7 +473,7 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
-		if err := cmd.Start(); err != nil {
+		if err := m.procs.start(cmd); err != nil {
 			started <- err
 
 			return
@@ -477,7 +481,7 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 
 		started <- nil
 
-		err := cmd.Wait()
+		err := m.procs.wait(cmd)
 		m.log.Info("the engine ended", "error", err)
 		close(done)
 	}()

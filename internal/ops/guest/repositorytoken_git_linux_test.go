@@ -46,6 +46,11 @@ func TestMain(m *testing.M) {
 		os.Exit(runAgentStandIn())
 	}
 
+	// PID 1 RUNNING THE AGENT'S REAPER.
+	if os.Getenv(asReaperEnv) != "" {
+		os.Exit(runReaperStandIn())
+	}
+
 	// A STAND-IN FOR A MICROVM'S AGENT STARTING ITS FORWARDER.
 	if os.Getenv(asForwarderAgentEnv) != "" {
 		os.Exit(runForwarderStandIn())
