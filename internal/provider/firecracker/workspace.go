@@ -483,7 +483,14 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		return err
 	}
 
-	return p.hostRulesHold(ctx, script)
+	if err := p.hostRulesHold(ctx, script); err != nil {
+		return err
+	}
+
+	// WHAT WAS WRITTEN AND PROVED, which a change of the host's networks is held to (#1467).
+	p.onLinkApplied = slices.Clone(onLink)
+
+	return nil
 }
 
 // hostRulesHold says whether the host's tables hold every rule script makes.
