@@ -381,7 +381,7 @@ func (f *claimFake) trashVerb(args []string) ([]byte, error) {
 		}
 
 		// THE ID STILL IN THE TRASH, a restore half landed: the move drops the name and answers ESTALE
-		// (measured on billet-testceph, Ceph 20.2.0, 2026-12-12).
+		// (measured on billet-testceph, rbd 20.2.0 against a 20.2.3 cluster, 2026-12-12).
 		if _, half := f.trash[id]; half {
 			delete(f.pool, name)
 
