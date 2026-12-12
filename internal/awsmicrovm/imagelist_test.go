@@ -140,11 +140,10 @@ func TestAnImagesTagsAreReadAsTheModelGivesThem(t *testing.T) {
 		body string
 		ok   bool
 	}{
-		"absent":    {head + `}`, true},
-		"null":      {head + `,"tags":null}`, true},
-		"not a map": {head + `,"tags":["a"]}`, false},
-		"a key the model refuses": {head + `,"tags":{"a
-b":"c"}}`, false},
+		"absent":                  {head + `}`, true},
+		"null":                    {head + `,"tags":null}`, true},
+		"not a map":               {head + `,"tags":["a"]}`, false},
+		"a key the model refuses": {head + `,"tags":{"a#b":"c"}}`, false},
 	} {
 		c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, tc.body) //nolint:errcheck // as above

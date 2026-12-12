@@ -49,8 +49,10 @@ type fakeImages struct {
 	tags        map[string]map[string]string
 	listErr     error
 	getImageErr map[string]error
-	// noVersions answers every image naming no version.
+	// noVersions answers every image naming no version; imageState answers an image in a state of
+	// its own, whatever its version's.
 	noVersions bool
+	imageState map[string]awsmicrovm.ImageState
 }
 
 type fakeVersion struct {

@@ -29,12 +29,16 @@ func imageState(v awsmicrovm.ImageVersionState) awsmicrovm.ImageState {
 
 func (f *fakeImages) image(arn string) (awsmicrovm.Image, bool) {
 	v, ok := f.versions[arn]
-	if !ok || v.state == awsmicrovm.VersionDeleted {
+	if !ok || (v.state == awsmicrovm.VersionDeleted && f.imageState[arn] == "") {
 		return awsmicrovm.Image{}, false
 	}
 
 	img := awsmicrovm.Image{ARN: arn, Name: arn[strings.LastIndex(arn, ":")+1:], State: imageState(v.state),
 		Tags: f.tags[arn]}
+
+	if s := f.imageState[arn]; s != "" {
+		img.State = s
+	}
 
 	switch {
 	case f.noVersions:
@@ -174,7 +178,7 @@ func TestGoldenImagesAreListedByTheirOwnerTags(t *testing.T) {
 
 	// BILLET-SCRATCH IS ITS OWN BUILDER'S, its tag proving it this deployment's; BILLET- NAMES NONE.
 	if len(got) != 5 || got[own].Deployment != "deployment-1" || !got[own].Read ||
-		got["scratch"].Deployment != "deployment-1" || got["1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"].Deployment != "" ||
+		got["scratch"].Deployment != "deployment-1" || got["1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"].Deployment != "" || got["1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"].Read ||
 		got[otherBuilder].Deployment != "deployment-2" || got["0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"].Deployment != "" ||
 		got["0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"].Read {
 		t.Errorf("the store's goldens: %+v", got)
@@ -335,6 +339,29 @@ func TestAReclaimDeletesOnlyWhatItProved(t *testing.T) {
 
 	if order, err := reclaim(failed, otherBuilder); err != nil || strings.Join(order, " ") != "delete-image" {
 		t.Errorf("an image whose delete failed: %v %v, want its delete asked again", order, err)
+	}
+
+	// LISTED AND DELETED: nothing to reclaim, and nothing asked.
+	deleted := newBuildRig(t)
+	arnDeleted := deleted.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"),
+		awsmicrovm.VersionSuccessful)
+	deleted.images.imageState = map[string]awsmicrovm.ImageState{arnDeleted: awsmicrovm.ImageDeleted}
+
+	if order, err := reclaim(deleted, otherBuilder); err != nil || len(order) != 0 {
+		t.Errorf("an image already deleted: %v %v, want nothing to reclaim", order, err)
+	}
+
+	// AN UPDATE'S STATE, WHICH BILLET NEVER MAKES: could-not-tell, whatever its latest version says.
+	for _, state := range []awsmicrovm.ImageState{awsmicrovm.ImageUpdated, awsmicrovm.ImageUpdateFailed} {
+		updated := newBuildRig(t)
+		arnUpdated := updated.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"),
+			awsmicrovm.VersionSuccessful)
+		updated.images.imageState = map[string]awsmicrovm.ImageState{arnUpdated: state}
+
+		if order, err := reclaim(updated, otherBuilder); err == nil || errors.Is(err, provider.ErrGoldenInUse) ||
+			len(order) != 0 {
+			t.Errorf("an image %s: %v %v, want could-not-tell", state, order, err)
+		}
 	}
 
 	// NAMING NO VERSION: nothing of its MicroVMs is proved, could-not-tell.
