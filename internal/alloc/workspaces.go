@@ -472,43 +472,24 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 func (a *Allocator) placeFromGolden(ctx context.Context, tx *sql.Tx, q state.WriteOps, golden workspace.Golden,
 	minWire int, fork bool, host string,
 ) (string, string, placementCost, error) {
-	matching, other, err := goldenFingerprintHosts(ctx, q, golden)
+	ch, err := readGoldenChoice(ctx, q, golden)
 	if err != nil {
 		return "", "", placementCost{}, err
 	}
+	other, present := ch.other, ch.present
 
-	// A GOLDEN NOT SHARED THROUGH ITS STORE IS RESTORED ONLY WHERE A COPY IS: a host
-	// of the same store that cannot fetch it would hold the workspace's charge in
-	// creating for good.
-	copies, err := q.ListGoldenCopies(ctx, golden.ID)
-	if err != nil {
-		return "", "", placementCost{}, fmt.Errorf("alloc: list golden %s's copies: %w", golden.ID, err)
-	}
-
-	present := map[string]bool{}
-	for _, cp := range copies {
-		present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
-	}
-
-	// fitsAs says a host whose fingerprint fingerprinted admits may run it, room aside.
 	fitsAs := func(minWire int, fingerprinted func(node string) bool) func(n nodeRow, c workspaceCaps) bool {
-		return func(n nodeRow, c workspaceCaps) bool {
-			return c.runs && n.wire >= max(WorkspaceWireVersion, minWire) &&
-				n.provider == golden.Provider &&
-				c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || present[n.name]) &&
-				(!fork || c.forks) && a.guestAdmits(c)
-		}
+		return a.goldenFitsAs(golden, ch, minWire, fork, fingerprinted)
 	}
 
 	fits := func(minWire int) func(n nodeRow, c workspaceCaps) bool {
-		return fitsAs(minWire, func(node string) bool { return matching[node] })
+		return a.goldenFits(golden, ch, minWire, fork)
 	}
 
 	// ONE HOST ASKED FOR IS PLACED THERE OR REFUSED FOR WHAT THAT HOST IS, never by the fleet-wide
 	// verdicts below: another host's room, wire or fingerprint says nothing of it.
 	if host != "" {
-		return a.placeOnHost(ctx, tx, golden, minWire, fork, host, fits(minWire), choiceOf{matching: matching,
-			other: other, present: present})
+		return a.placeOnHost(ctx, tx, golden, minWire, fork, host, fits(minWire), ch)
 	}
 
 	node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(minWire))

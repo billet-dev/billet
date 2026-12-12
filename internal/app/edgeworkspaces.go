@@ -257,6 +257,25 @@ func workspaceRefusal(err error, repository string) error {
 	return err
 }
 
+// HostChoicesOffered says this control plane runs workspaces.
+func (e *edgeWorkspaces) HostChoicesOffered() bool { return e.req.Configured() }
+
+// HostChoices is the hosts a create of repository naming golden (empty for the one it would start
+// from) may name (#519): the golden chosen and the hosts judged by the allocator in one snapshot, as
+// a create naming each would be. A repository with no golden a create could start from is
+// api.ErrNoGoldenToChoose.
+func (e *edgeWorkspaces) HostChoices(ctx context.Context, _ api.WorkspaceOwner, repository, golden string,
+	task bool,
+) ([]alloc.HostChoice, error) {
+	choices, err := e.a.HostChoices(ctx, alloc.ChoiceRequest{Repository: repository, Golden: golden,
+		BaseImage: e.req.BaseImage(), Task: task})
+	if errors.Is(err, alloc.ErrNoChoiceGolden) {
+		return nil, api.ErrNoGoldenToChoose
+	}
+
+	return choices, err
+}
+
 // hostRefusal is a create refused on the host it asked for, by its closed reason (#519), in billet's
 // own words, which never name the host, its wire or its room.
 func hostRefusal(err error) *api.Refusal {

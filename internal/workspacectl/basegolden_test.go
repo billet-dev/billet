@@ -1,6 +1,7 @@
 package workspacectl
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -150,6 +151,30 @@ func TestARepositoryWithNoGoldenStartsFromTheBase(t *testing.T) {
 
 	if ws.GoldenID != own.ID {
 		t.Fatalf("the workspace started from %s, not the repository's own %s", ws.GoldenID, own.ID)
+	}
+}
+
+// A BASE GOLDEN CARRYING A REPOSITORY'S ID IS NONE A CREATE STARTS FROM (#519), as the allocator holds
+// a create to: an older base that may be used is chosen over a newer one so recorded, so the host
+// choices, which choose by the same rule, judge the golden a create would start from.
+func TestABaseGoldenCarryingARepositorysIDIsPassedOver(t *testing.T) {
+	t.Parallel()
+
+	h := newNetworkHarness(t, workspace.Network{})
+	usable := h.publishBase(t)
+	marked := h.publishBase(t)
+	if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE goldens SET repository_id = 7777, published_at = '2099-01-01T00:00:00Z' WHERE id = '`+marked.ID+`'`)
+
+		return err
+	}); err != nil {
+		t.Fatalf("record a base golden with a repository's id: %v", err)
+	}
+	h.cfg.BaseImage = netImage
+
+	ws, err := h.create(t, "from-usable", "", nil)
+	if err != nil || ws.GoldenID != usable.ID {
+		t.Fatalf("the create started from %q, %v; want the base %s that may be used", ws.GoldenID, err, usable.ID)
 	}
 }
 

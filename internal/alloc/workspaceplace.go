@@ -409,18 +409,18 @@ type preparedPlacement struct {
 	p     *placer
 	shape config.Tier
 	caps  map[string]workspaceCaps
+	// rows is each host admitted, by name.
+	rows map[string]nodeRow
 }
 
 // roomOn says whether node is among the hosts admitted and has room for one more of the shape,
 // its floors and the deployment's ceiling held back, as a placement would find it.
 func (wp *preparedPlacement) roomOn(node string) bool {
-	for _, n := range wp.p.order {
-		if n.name == node {
-			return wp.p.roomFor(node, wp.shape) > 0
-		}
+	if _, ok := wp.rows[node]; !ok {
+		return false
 	}
 
-	return false
+	return wp.p.roomFor(node, wp.shape) > 0
 }
 
 // workspacePlacer measures the fleet once and prepares the placer for a workspace compute of
@@ -491,5 +491,10 @@ func (a *Allocator) workspacePlacer(
 	p.deploymentVCPU = max(a.limits.MaxVCPU-p.committed.VCPU-floors.vcpu, 0)
 	p.deploymentMemory = max(a.limits.MaxMemory-p.committed.Memory-floors.memory, 0)
 
-	return &preparedPlacement{p: p, shape: shape, caps: caps}, nil
+	rows := make(map[string]nodeRow, len(p.order))
+	for _, n := range p.order {
+		rows[n.name] = n
+	}
+
+	return &preparedPlacement{p: p, shape: shape, caps: caps, rows: rows}, nil
 }
