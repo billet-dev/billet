@@ -316,7 +316,7 @@ func (b *Barrier) judge(ctx context.Context) ([]string, *warmStack, string) {
 
 // Prove makes this fork unique against its node's time, host, read at received on this
 // guest's monotonic clock, and answers its new identity, or the closed reason it could
-// not. It is run until it passes (guesthold.Fork).
+// not. Its hold runs it once and keeps what it answered (guesthold.Fork).
 //
 // IN THIS ORDER: the reseed before anything is drawn from the kernel's random; what
 // runs judged before anything is changed; the identity before the clock, because a step

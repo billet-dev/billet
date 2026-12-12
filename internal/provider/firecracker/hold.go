@@ -273,6 +273,11 @@ func (p *Provider) barrierSteps(ctx context.Context, instance string, revision i
 		return nil
 	}
 
+	// THE DIAL, ITS HANDSHAKE AND THE EXCHANGE TOGETHER within stepsBound: the exchange's own bound
+	// starts only once the dial is made.
+	ctx, cancel := context.WithTimeout(ctx, stepsBound)
+	defer cancel()
+
 	var steps []guesthold.StepTime
 
 	err := p.askOnce(ctx, instance, stepsBound, func(stream io.Reader) error {

@@ -803,10 +803,15 @@ func TestARestoreSaysItsGuestsBarrierSteps(t *testing.T) {
 	for name, c := range map[string]struct {
 		revision int
 		asked    bool
-		want     string
+		// answer is the fork's line; empty, the one above; "-", none at all.
+		answer string
+		want   string
 	}{
 		"a fork that answers it":       {revision: guesthold.StepsRevision, asked: true, want: "reseed=12 judge=1500 finish=3"},
 		"a fork older than the answer": {revision: guesthold.StepsRevision - 1, asked: false, want: "-"},
+		// A FORK THAT ANSWERS NOTHING READABLE IS STILL RELEASED, and says none.
+		"a fork that hangs up":    {revision: guesthold.StepsRevision, asked: true, answer: "-", want: "-"},
+		"a fork that answers ill": {revision: guesthold.StepsRevision, asked: true, answer: guesthold.Steps + " judge=ten", want: "-"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -820,6 +825,14 @@ func TestARestoreSaysItsGuestsBarrierSteps(t *testing.T) {
 			h.hold.mu.Lock()
 			h.hold.revision = c.revision
 			h.hold.steps = guesthold.Steps + " reseed=12 judge=1500 finish=3"
+
+			switch c.answer {
+			case "":
+			case "-":
+				h.hold.steps = ""
+			default:
+				h.hold.steps = c.answer
+			}
 			h.hold.mu.Unlock()
 
 			if _, _, err := h.restoreWith(t, "gold-1"); err != nil {
@@ -845,6 +858,10 @@ func TestARestoreSaysItsGuestsBarrierSteps(t *testing.T) {
 
 			if said != c.want {
 				t.Fatalf("the line says guest_steps %q, want %q", said, c.want)
+			}
+
+			if !slices.Contains(h.hold.events(), "released "+theInstance) {
+				t.Fatalf("the fork was not released: %v", h.hold.events())
 			}
 		})
 	}

@@ -360,10 +360,6 @@ func (p *Provider) restoreInto(
 
 	proved := time.Now()
 
-	// HOW LONG EACH STEP OF ITS BARRIER TOOK, as the guest timed it (#1910), asked while it is still
-	// held and only of a guest whose barrier answers it: the guest's word, said on the line below.
-	steps := p.barrierSteps(ctx, spec.Name, revision)
-
 	// READ AGAIN rather than taken from res, under the lease's lock the start holds, so
 	// nothing recorded since the claim is written back over.
 	recorded, err := claimedResources(j, res)
@@ -389,6 +385,13 @@ func (p *Provider) restoreInto(
 	if err := refuseUntakenTask(spec, recorded.Unique); err != nil {
 		return nil, fmt.Errorf("firecracker: %s: %w", spec.Name, err)
 	}
+
+	// HOW LONG EACH STEP OF ITS BARRIER TOOK, as the guest timed it (#1910), asked once its proof is
+	// recorded and while it is still held, only of a guest whose barrier answers it: the guest's word,
+	// said on the line below, the ask timed apart so the other phases keep their meaning.
+	asking := time.Now()
+	steps := p.barrierSteps(ctx, spec.Name, revision)
+	asked := time.Since(asking)
 
 	// A RUNNER'S FORK'S CACHES, IN THE GOLDEN'S EMPTY SLOTS, before it is released (#939): its
 	// agent reads its metadata, which names where each mounts, only once released, so it
@@ -428,7 +431,8 @@ func (p *Provider) restoreInto(
 
 	p.log.Info("restored a fork", "instance", spec.Name, "workload", spec.Workload, "forked", spec.Forked,
 		"load_ms", loaded.Sub(begun).Milliseconds(),
-		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", prepared.Sub(proved).Milliseconds(),
+		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", (prepared.Sub(proved) - asked).Milliseconds(),
+		"steps_ms", asked.Milliseconds(),
 		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds(),
 		"guest_steps", guestSteps(steps))
 
