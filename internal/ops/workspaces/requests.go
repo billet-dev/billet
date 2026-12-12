@@ -156,15 +156,19 @@ func approveGoldenRequest(ctx context.Context, env cli.Env, args []string) error
 
 	// THE ADMISSION AN OPERATOR'S OWN BUILD TAKES, its declaration read at the default branch;
 	// the ledger records the golden with the request's move, or nothing.
-	g, err := workspacectl.ApproveGoldenRequest(ctx, block, app.NewWorkspaceAccess(cfg), a, id,
+	built, err := workspacectl.ApproveGoldenRequest(ctx, block, app.NewWorkspaceAccess(cfg), a, id,
 		alloc.GoldenBuildRequest{Image: *image, VCPU: *vcpu, Memory: mem,
 			Network: buildNetwork(egress, ports, *empty, shape)}, operatorName(*by))
 	if err != nil {
 		return err
 	}
 
-	fmt.Fprintf(env.Stdout, "Approved request %s: recorded golden %s of %s on %s; the control plane builds and "+
-		"publishes it.\n", id, g.ID, g.Scope, g.Node)
+	fmt.Fprintf(env.Stdout, "Approved request %s:\n", id)
+	for i := range built {
+		g := &built[i]
+		fmt.Fprintf(env.Stdout, "  recorded golden %s of %s (%d vCPU, %s) on %s; the control plane builds and "+
+			"publishes it.\n", g.ID, g.Scope, g.VCPU, g.Memory, g.Node)
+	}
 
 	return nil
 }

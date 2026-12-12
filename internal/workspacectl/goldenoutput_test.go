@@ -24,11 +24,12 @@ func TestAFailedBuildsOutputIsReadOnlyOnAFreshProof(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{Image: netImage,
+	built, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{Image: netImage,
 		VCPU: 2, Memory: 4 * config.GiB}, "ops")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(built) != 1 {
+		t.Fatalf("ApproveGoldenRequest: %+v, %v; want one golden", built, err)
 	}
+	g := built[0]
 
 	const said = "npm ERR! missing script: seed\n"
 

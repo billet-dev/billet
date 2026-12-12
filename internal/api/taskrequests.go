@@ -37,7 +37,7 @@ type TaskRequests interface {
 	// AskTask records ask for ws, waiting for its owner.
 	AskTask(ctx context.Context, ws workspace.Workspace, ask alloc.TaskAsk) (workspace.TaskRequest, error)
 	// CreateAsked creates a workspace as Workspaces.Create does, recording ask with it.
-	CreateAsked(ctx context.Context, owner WorkspaceOwner, repository, name, golden, ref, host string,
+	CreateAsked(ctx context.Context, owner WorkspaceOwner, repository, name, golden, ref, host, size string,
 		ask alloc.TaskAsk,
 	) (workspace.Workspace, error)
 	// ConfirmTask carries out ws's owner's confirmation of its waiting task id, the owner proved

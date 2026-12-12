@@ -191,6 +191,8 @@ func baseRoutes() []Route {
 			Response: HostChoicesResponse{},
 			Parameters: []Parameter{{Name: "repository", Description: "owner/name", Required: true},
 				{Name: "golden", Description: "the golden the create names; empty is the one it would start from"},
+				{Name: "size", Description: "the size of the repository's golden the create asks for, by the name " +
+					"its .billet/golden.yaml declares it by; not with golden; empty is the size it would start from"},
 				{Name: "task", Description: "true when the create gives its agent a task, which needs a newer host"}},
 			Refusals: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict,
 				http.StatusNotImplemented, http.StatusTooManyRequests}, SessionOnly: true},

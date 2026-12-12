@@ -3525,6 +3525,10 @@
               }
             ],
             "description": "Resume is a conversation of the asker's, by its id, that the new workspace's agent resumes rather than beginning a new one (#1037); none of their open workspaces may still hold it. An empty repository is the one its workspace was of, and an empty ref the branch that workspace's guest last said its checkout was on. Given empty, it is refused: an unset variable is never a new conversation."
+          },
+          "size": {
+            "description": "Size is the size of its repository's golden it starts from, by the name the repository's .billet/golden.yaml declares it by (#519); never beside a golden named. Empty is the first declared size that has a golden, or, where the repository declares none, its newest golden.",
+            "type": "string"
           }
         },
         "required": [
@@ -3739,6 +3743,29 @@
         ],
         "type": "object"
       },
+      "apiwire.GoldenSizeChoice": {
+        "additionalProperties": false,
+        "description": "GoldenSizeChoice is one size of a repository's goldens a create may ask for (#519), as its .billet/golden.yaml declares it.",
+        "properties": {
+          "memory_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "vcpu": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "memory_bytes",
+          "name",
+          "vcpu"
+        ],
+        "type": "object"
+      },
       "apiwire.HostChoice": {
         "additionalProperties": false,
         "description": "HostChoice is one host a create may name.",
@@ -3789,6 +3816,20 @@
             "description": "Hosts are by name.",
             "items": {
               "$ref": "#/components/schemas/apiwire.HostChoice"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "Size is the size of the golden the hosts were judged for, by the name its repository declares it by (#519); absent where the repository declares none, or the golden is the base golden.",
+            "type": "string"
+          },
+          "sizes": {
+            "description": "Sizes are the sizes the repository declares that have a published golden, in its declaration's order: what a create's size may name. Absent where it declares none.",
+            "items": {
+              "$ref": "#/components/schemas/apiwire.GoldenSizeChoice"
             },
             "type": [
               "array",
@@ -12124,6 +12165,15 @@
             "description": "the golden the create names; empty is the one it would start from",
             "in": "query",
             "name": "golden",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the size of the repository's golden the create asks for, by the name its .billet/golden.yaml declares it by; not with golden; empty is the size it would start from",
+            "in": "query",
+            "name": "size",
             "required": false,
             "schema": {
               "type": "string"

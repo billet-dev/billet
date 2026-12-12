@@ -80,10 +80,10 @@ const insertGolden = `-- name: InsertGolden :exec
 INSERT INTO goldens
    (id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
     state, requested_by, created_at, repository_id, kind, network, application, application_commit,
-    application_digest, rebuild, root_bytes)
+    application_digest, rebuild, root_bytes, sizes)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
         $10, 'building', $11, $12, $13, $14, $15, $16,
-        $17, $18, $19, $20)
+        $17, $18, $19, $20, $21)
 `
 
 type InsertGoldenParams struct {
@@ -107,6 +107,7 @@ type InsertGoldenParams struct {
 	ApplicationDigest string
 	Rebuild           string
 	RootBytes         int64
+	Sizes             string
 }
 
 // Goldens: the ledger's record of each golden snapshot, the manifest every restore
@@ -133,6 +134,7 @@ func (q *Queries) InsertGolden(ctx context.Context, arg InsertGoldenParams) erro
 		arg.ApplicationDigest,
 		arg.Rebuild,
 		arg.RootBytes,
+		arg.Sizes,
 	)
 	return err
 }
@@ -232,7 +234,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes
+       rebuild, root_bytes, sizes
   FROM goldens
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -288,6 +290,7 @@ func (q *Queries) ListGoldens(ctx context.Context, arg ListGoldensParams) ([]Gol
 			&i.BarrierRevision,
 			&i.Rebuild,
 			&i.RootBytes,
+			&i.Sizes,
 		); err != nil {
 			return nil, err
 		}
@@ -307,7 +310,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes
+       rebuild, root_bytes, sizes
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id
@@ -359,6 +362,7 @@ func (q *Queries) ListPublishedGoldens(ctx context.Context) ([]Golden, error) {
 			&i.BarrierRevision,
 			&i.Rebuild,
 			&i.RootBytes,
+			&i.Sizes,
 		); err != nil {
 			return nil, err
 		}
@@ -378,7 +382,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes
+       rebuild, root_bytes, sizes
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id
@@ -429,6 +433,7 @@ func (q *Queries) ListUnsettledGoldens(ctx context.Context) ([]Golden, error) {
 			&i.BarrierRevision,
 			&i.Rebuild,
 			&i.RootBytes,
+			&i.Sizes,
 		); err != nil {
 			return nil, err
 		}
@@ -459,7 +464,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes
+       rebuild, root_bytes, sizes
   FROM goldens WHERE id = $1
 `
 
@@ -501,6 +506,7 @@ func (q *Queries) ReadGolden(ctx context.Context, id string) (Golden, error) {
 		&i.BarrierRevision,
 		&i.Rebuild,
 		&i.RootBytes,
+		&i.Sizes,
 	)
 	return i, err
 }
