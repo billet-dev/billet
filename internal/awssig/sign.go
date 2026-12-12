@@ -156,7 +156,7 @@ func sign(
 	}
 	canonicalRequest := strings.Join([]string{
 		req.Method,
-		canonicalURI(req.URL),
+		canonicalURI(req.URL, service),
 		query,
 		canonicalHeaders,
 		signedHeaders,
@@ -246,7 +246,7 @@ func Presign(
 
 	canonicalRequest := strings.Join([]string{
 		req.Method,
-		canonicalURI(req.URL),
+		canonicalURI(req.URL, service),
 		query,
 		"host:" + host + "\n",
 		"host",
@@ -353,12 +353,34 @@ func canonicalizeHeaders(h http.Header, host string, contentLength int64) (strin
 	return b.String(), strings.Join(names, ";")
 }
 
-func canonicalURI(u *url.URL) string {
-	if u.EscapedPath() == "" {
+// canonicalURI is the path a request is signed by: as it is sent for S3, and encoded once more for
+// every other service, as AWS's own signers do (botocore signs a path sent as arn%3Aaws as
+// arn%253Aaws, measured 2026-12-12 against lambda-microvms). A path of unreserved characters and
+// slashes alone, which is every path but an ARN's, is the same either way.
+func canonicalURI(u *url.URL, service string) string {
+	path := u.EscapedPath()
+	if path == "" {
 		return "/"
 	}
 
-	return u.EscapedPath()
+	if service == "s3" {
+		return path
+	}
+
+	var b strings.Builder
+
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_', c == '.', c == '~', c == '/':
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+
+	return b.String()
 }
 
 // CanonicalQuery renders a query exactly as AWS's signer does.

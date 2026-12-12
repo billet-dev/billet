@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,35 @@ func TestSignCanonicalIsTheSignersOwnChain(t *testing.T) {
 	for name, c := range map[string]Credentials{"no key id": {SecretAccessKey: "s"}, "no secret": {AccessKeyID: "a"}} {
 		if _, err := SignCanonical(c, "us-west-2", "s3", now, canonical); !errors.Is(err, ErrNoCredentials) {
 			t.Errorf("%s: SignCanonical = %v, want ErrNoCredentials", name, err)
+		}
+	}
+}
+
+// A PATH IS SIGNED AS AWS'S OWN SIGNER SIGNS IT: for every service but S3 encoded once more than it is
+// sent, so an ARN sent as arn%3Aaws is signed as arn%253Aaws (botocore's canonical request for
+// lambda-microvms' GetMicrovmImage, measured 2026-12-12); for S3, as it is sent; and a path of
+// unreserved characters alone the same either way.
+func TestAPathIsSignedAsAWSsOwnSignerSignsIt(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		path, service, want string
+	}{
+		{
+			"/2025-09-09/microvm-images/arn%3Aaws%3Alambda%3Aus-west-2%3A111122223333%3Amicrovm-image%3Awoei282-i-r", "lambda",
+			"/2025-09-09/microvm-images/arn%253Aaws%253Alambda%253Aus-west-2%253A111122223333%253Amicrovm-image%253Awoei282-i-r",
+		},
+		{"/bucket/a%3Ab", "s3", "/bucket/a%3Ab"},
+		{"/2015-02-01/access-points/fsap-0123", "elasticfilesystem", "/2015-02-01/access-points/fsap-0123"},
+		{"", "sts", "/"},
+	} {
+		u, err := url.Parse("https://example.amazonaws.com" + tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := canonicalURI(u, tc.service); got != tc.want {
+			t.Errorf("%s %s is signed as %s, want %s", tc.service, tc.path, got, tc.want)
 		}
 	}
 }
