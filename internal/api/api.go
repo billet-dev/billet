@@ -182,6 +182,15 @@ func baseRoutes() []Route {
 			Summary: "Record a workspace for the caller; the control plane starts it", Response: WorkspaceResponse{},
 			Status: http.StatusAccepted, Request: CreateWorkspaceRequest{},
 			Refusals: []int{http.StatusConflict, http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/workspace-hosts", OperationID: "listWorkspaceHosts",
+			Summary: "The hosts a create of a repository may name, by the judgement a create naming each makes: " +
+				"room, full or no_golden, and free figures only for the people who see the deployment's fleet",
+			Response: HostChoicesResponse{},
+			Parameters: []Parameter{{Name: "repository", Description: "owner/name, required"},
+				{Name: "golden", Description: "the golden the create names; empty is the one it would start from"},
+				{Name: "task", Description: "true when the create gives its agent a task, which needs a newer host"}},
+			Refusals: []int{http.StatusBadRequest, http.StatusConflict, http.StatusNotImplemented,
+				http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/workspaces/{id}", OperationID: "getWorkspace",
 			Summary: "One of the caller's workspaces, or one shared with them", Response: WorkspaceResponse{},
 			PathParameter: "id", Refusals: []int{http.StatusNotFound, http.StatusNotImplemented,
@@ -405,6 +414,8 @@ type API struct {
 	seriesAsks perPerson
 	// trendsAsks bounds how often one person asks for trends, apart from the statistics.
 	trendsAsks perPerson
+	// hostAsks bounds how often one person asks for a repository's host choices (#519).
+	hostAsks perPerson
 	// logs is jobs' logs (#534), nil where the edge reads none.
 	logs *jobLogs
 	// terminals decides jobs' terminals (#533), nil where no tier offers one, and
@@ -480,7 +491,7 @@ func New(jobs Jobs, ws Workspaces, secrets Secrets, apps Applications, now func(
 	a := &API{jobs: jobs, workspaces: NewWorkspaceOps(ws), secrets: NewSecretOps(secrets, now), applications: apps,
 		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now), before: newSharedBefore(now),
 		counts: newSharedCounts(now), seriesAsks: perPerson{now: now, span: time.Minute, limit: seriesPerMinute},
-		trendsAsks: perPerson{now: now, span: time.Minute, limit: trendsPerMinute}}
+		trendsAsks: perPerson{now: now, span: time.Minute, limit: trendsPerMinute}, hostAsks: newHostAsks(now)}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -593,6 +604,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/tasks/{task}/discard", person(on(a.discardTask)))
 	handle("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
 	handle("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
+	handle("GET /api/v1/workspace-hosts", person(on(a.workspaceHosts)))
 	handle("POST /api/v1/golden-requests", person(on(a.requestGolden)))
 	handle("GET /api/v1/golden-requests", person(on(a.listGoldenRequests)))
 	handle("GET /api/v1/golden-requests/{id}", person(on(a.getGoldenRequest)))

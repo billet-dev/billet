@@ -4,7 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
@@ -48,6 +53,109 @@ func (e *HostRefusedError) Is(target error) bool { return target == ErrHostRefus
 // another, and those holding a present copy.
 type choiceOf struct {
 	matching, other, present map[string]bool
+}
+
+// readGoldenChoice reads what placing golden needs of the hosts: whose fingerprint for it,
+// asked under their current registration, is its or another's, and who holds a present copy.
+func readGoldenChoice(ctx context.Context, q state.ReadOps, golden workspace.Golden) (choiceOf, error) {
+	matching, other, err := goldenFingerprintHosts(ctx, q, golden)
+	if err != nil {
+		return choiceOf{}, err
+	}
+
+	// A GOLDEN NOT SHARED THROUGH ITS STORE IS RESTORED ONLY WHERE A COPY IS: a host
+	// of the same store that cannot fetch it would hold the workspace's charge in
+	// creating for good.
+	copies, err := q.ListGoldenCopies(ctx, golden.ID)
+	if err != nil {
+		return choiceOf{}, fmt.Errorf("alloc: list golden %s's copies: %w", golden.ID, err)
+	}
+
+	present := map[string]bool{}
+	for _, cp := range copies {
+		present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
+	}
+
+	return choiceOf{matching: matching, other: other, present: present}, nil
+}
+
+// goldenFitsAs says a host whose fingerprint fingerprinted admits may run a workspace compute of
+// golden at minWire or later, one that forks where fork, room aside.
+func (a *Allocator) goldenFitsAs(golden workspace.Golden, ch choiceOf, minWire int, fork bool,
+	fingerprinted func(node string) bool,
+) func(n nodeRow, c workspaceCaps) bool {
+	return func(n nodeRow, c workspaceCaps) bool {
+		return c.runs && n.wire >= max(WorkspaceWireVersion, minWire) &&
+			n.provider == golden.Provider &&
+			c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || ch.present[n.name]) &&
+			(!fork || c.forks) && a.guestAdmits(c)
+	}
+}
+
+// goldenFits is goldenFitsAs of the hosts whose fingerprint is golden's.
+func (a *Allocator) goldenFits(golden workspace.Golden, ch choiceOf, minWire int, fork bool,
+) func(n nodeRow, c workspaceCaps) bool {
+	return a.goldenFitsAs(golden, ch, minWire, fork, func(node string) bool { return ch.matching[node] })
+}
+
+// HostChoice is one host a create of a golden may name (#519): its node name, why a create naming it
+// would be refused (empty for one with room: never HostUnavailable, which is not shown), and its free
+// vCPU and memory, which only the people who see the deployment's fleet are shown.
+type HostChoice struct {
+	Name       string
+	Refusal    HostRefusal
+	FreeVCPU   int
+	FreeMemory config.ByteSize
+}
+
+// HostChoices is every host a create of the published golden id at minWire would be placed on or
+// refused full or without its golden, by the judgement a create naming it makes, read from one
+// measurement of the fleet; a host such a create would find unavailable is left out. By name.
+func (a *Allocator) HostChoices(ctx context.Context, id string, minWire int) ([]HostChoice, error) {
+	var out []HostChoice
+
+	err := a.db.View(ctx, func(tx querier) error {
+		q := state.ReadQueries(tx)
+
+		golden, err := readGoldenTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if golden.State != workspace.GoldenPublished {
+			return fmt.Errorf("%w: golden %s is %s, and a workspace starts only from a published one",
+				ErrWorkspaceRefused, golden.ID, golden.State)
+		}
+
+		ch, err := readGoldenChoice(ctx, q, golden)
+		if err != nil {
+			return err
+		}
+
+		wp, err := a.workspacePlacer(ctx, tx, golden.VCPU, golden.Memory,
+			func(nodeRow, workspaceCaps) bool { return true })
+		if err != nil {
+			return err
+		}
+
+		fits := a.goldenFits(golden, ch, minWire, false)
+		for _, n := range wp.p.order {
+			refusal := a.judgeChoice(wp, golden, minWire, false, n.name, fits, ch)
+			if refusal == HostUnavailable {
+				continue
+			}
+			out = append(out, HostChoice{Name: n.name, Refusal: refusal, FreeVCPU: max(wp.p.freeVCPU[n.name], 0),
+				FreeMemory: max(wp.p.freeMemory[n.name], 0)})
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	slices.SortFunc(out, func(x, y HostChoice) int { return strings.Compare(x.Name, y.Name) })
+
+	return out, nil
 }
 
 // placeOnHost places a workspace compute of golden on host or refuses it there with a

@@ -229,6 +229,33 @@ func TestAHostACreateAsksForIsWhereItIsPlaced(t *testing.T) {
 	}
 }
 
+// THE HOST CHOICES ARE JUDGED FOR THE GOLDEN A CREATE WOULD START FROM (#519): its repository's newest,
+// named back by its id, the controller's host shown with room; a repository with no golden a create
+// could start from is api.ErrNoGoldenToChoose, and a golden of another repository named is too.
+func TestTheEdgesHostChoicesAreForTheGoldenACreateWouldStartFrom(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _ := controllerOver(t)
+	publishGolden(t, ctl, a, "acme/web", provedOctocat.Repository)
+	newer := publishGolden(t, ctl, a, "acme/web", provedOctocat.Repository)
+	theirs := publishGolden(t, ctl, a, "acme/other", provedOctocat.Repository+1)
+	owner := api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}
+	e := edgeOver(t, a, grantedAccess{})
+
+	id, choices, err := e.HostChoices(t.Context(), owner, "acme/web", "", false)
+	if err != nil || id != newer.ID || len(choices) != 1 || choices[0].Name != ctlNode || choices[0].Refusal != "" {
+		t.Errorf("acme/web's choices: %s, %+v, %v; want golden %s and %s with room", id, choices, err, newer.ID, ctlNode)
+	}
+
+	if _, _, err := e.HostChoices(t.Context(), owner, "acme/none", "", false); !errors.Is(err, api.ErrNoGoldenToChoose) {
+		t.Errorf("a repository with no golden: %v; want api.ErrNoGoldenToChoose", err)
+	}
+	if _, _, err := e.HostChoices(t.Context(), owner, "acme/web", theirs.ID, false); !errors.Is(err,
+		api.ErrNoGoldenToChoose) {
+		t.Errorf("another repository's golden named: %v; want api.ErrNoGoldenToChoose", err)
+	}
+}
+
 // A GOLDEN A CREATE NAMES IS THE PROVED REPOSITORY'S OR NOTHING: another
 // repository's is refused exactly as one that does not exist, naming nothing of it.
 func TestACreateNamingAnotherRepositorysGoldenLearnsNothing(t *testing.T) {
