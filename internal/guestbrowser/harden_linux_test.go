@@ -123,6 +123,53 @@ func TestHardenTakesChromesPathForTheEngine(t *testing.T) {
 // directory on the way that is a link, a name in Chrome's directory that is neither a file,
 // a directory nor a link, a path that is not absolute and clean, and a Chrome that is
 // not there.
+// AN ABSOLUTE LINK TO A FILE ROOT'S ALONE IS ADMITTED, AS GOOGLE'S RPM MAKES THEM: a link out of
+// Chrome's directory to a system library no other account may change, on a path none may, is
+// taken, and what it leads to is left as it was.
+func TestHardenAdmitsALinkToAFileRootsAlone(t *testing.T) {
+	t.Parallel()
+
+	owner := uint32(os.Getuid())
+	_, chrome := chromeTree(t)
+
+	lib64 := t.TempDir()
+	if err := os.Chmod(lib64, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	lib := filepath.Join(lib64, "libnss3.so")
+	if err := forkSafeWriteFile(lib, []byte("x"), 0o755); err != nil || os.Chmod(lib, 0o755) != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(lib, filepath.Join(filepath.Dir(chrome), "libnss3.so.1d")); err != nil {
+		t.Fatal(err)
+	}
+
+	proof := filepath.Join(t.TempDir(), "proof")
+	if err := harden(chrome, owner, proof); err != nil {
+		t.Fatalf("a directory holding a link to a file root's alone: %v", err)
+	}
+
+	if taken, err := pathTaken(proof, owner, chrome); err != nil || !taken {
+		t.Errorf("Chrome's path after the link was admitted: taken %t, %v", taken, err)
+	}
+
+	if got := mode(t, lib); got != 0o755 {
+		t.Errorf("what the link leads to was changed to %v", got)
+	}
+
+	// TO A DIRECTORY, root's alone or not, it is no library: refused.
+	_, other := chromeTree(t)
+	if err := os.Symlink(lib64, filepath.Join(filepath.Dir(other), "lib64")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := harden(other, owner, filepath.Join(t.TempDir(), "proof")); err == nil {
+		t.Error("a directory holding an absolute link to a directory was taken")
+	}
+}
+
 func TestHardenRefusesAPathItCannotTake(t *testing.T) {
 	t.Parallel()
 
@@ -212,17 +259,27 @@ func TestHardenRefusesAPathItCannotTake(t *testing.T) {
 		}
 	})
 
-	t.Run("an absolute link", func(t *testing.T) {
+	t.Run("an absolute link to a file another account may write", func(t *testing.T) {
 		t.Parallel()
 
 		_, chrome := chromeTree(t)
 
-		if err := os.Symlink(chrome, filepath.Join(filepath.Dir(chrome), "absolute")); err != nil {
+		lib := filepath.Join(t.TempDir(), "libnss3.so")
+		if err := forkSafeWriteFile(lib, []byte("x"), 0o666); err != nil || os.Chmod(lib, 0o666) != nil {
 			t.Fatal(err)
 		}
 
-		if err := harden(chrome, owner, filepath.Join(t.TempDir(), "proof")); err == nil {
-			t.Error("a directory holding an absolute link was taken")
+		if err := os.Symlink(lib, filepath.Join(filepath.Dir(chrome), "libnss3.so.1d")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := harden(chrome, owner, filepath.Join(t.TempDir(), "proof")); err == nil ||
+			!strings.Contains(err.Error(), "to nothing root's alone") {
+			t.Errorf("a directory holding an absolute link to a file another account may write: %v, want it refused", err)
+		}
+
+		if got := mode(t, lib); got != 0o666 {
+			t.Errorf("what the link leads to was changed to %v", got)
 		}
 	})
 

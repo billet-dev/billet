@@ -334,7 +334,11 @@ func (w *unsharing) onMount(fd int) error {
 const maxLink = 4096
 
 // link admits a link at rel/name in the directory fd only when root owns it and its target,
-// read once, is relative and stays inside Chrome's directory.
+// read once, is relative and stays inside Chrome's directory, or is absolute and leads to a
+// regular file root's alone on a path no other account may change (rootsAlone): the walk takes
+// only Chrome's directory, so a link out of it is admitted only on that proof of what it reaches.
+// Google's rpm makes such links to the system's NSS libraries (libnss3.so.1d and its kin, to
+// /lib64; read on Amazon Linux 2023, 2026-12-12), which its deb does not.
 func (w *unsharing) link(fd int, rel, name string, st unix.Stat_t) error {
 	if st.Uid != 0 && st.Uid != w.owner {
 		return errNotRoots
@@ -356,8 +360,17 @@ func (w *unsharing) link(fd int, rel, name string, st unix.Stat_t) error {
 	// however clean its spelling. A target of plain names only goes down from its link's
 	// directory, every link it passes held to the same rule.
 	target := string(buf[:n])
-	if target == "" || filepath.IsAbs(target) || slices.Contains(strings.Split(target, "/"), "..") ||
-		!filepath.IsLocal(filepath.Join(rel, target)) {
+
+	if filepath.IsAbs(target) {
+		_, info, ok, err := rootsAlone(target, w.owner)
+		if err != nil || !ok || !info.Mode().IsRegular() {
+			return errors.New("guestbrowser: a link in Chrome's directory leads out of it, to nothing root's alone")
+		}
+
+		return nil
+	}
+
+	if target == "" || slices.Contains(strings.Split(target, "/"), "..") || !filepath.IsLocal(filepath.Join(rel, target)) {
 		return errors.New("guestbrowser: a link in Chrome's directory leads out of it")
 	}
 

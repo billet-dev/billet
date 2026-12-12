@@ -294,26 +294,24 @@ func parseIDs(uidText, gidText string) (uint32, uint32, error) {
 	return uint32(uid), uint32(gid), nil
 }
 
-// executable answers whether path is a regular file someone may run: false for one
-// absent, an error for one whose answer could not be read.
-// errUntrustedPath is a program's path that some account but root (or the engine's owner,
-// in tests) owns or may change: the engine never runs it, whatever is asked again.
-var errUntrustedPath = errors.New("guestbrowser: the program's path is not root's alone")
-
-func executable(path string, owner uint32) (bool, error) {
-	// THE FILE CHECKED IS THE FILE RUN: a bare name is found through PATH and a relative
+// rootsAlone answers whether path, absolute and clean, leads to something root (or owner, in
+// tests) owns that no other account may change, through names no other account may change: the
+// name it resolves to, and what it is. A path not there is false; one that could not be read is an
+// error, as is one another account owns or may change on the way.
+func rootsAlone(path string, owner uint32) (string, fs.FileInfo, bool, error) {
+	// THE FILE CHECKED IS THE FILE OPENED: a bare name is found through PATH and a relative
 	// one from the launch's own directory, neither what is checked here.
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return false, errors.New("guestbrowser: " + path + " is not an absolute, clean path")
+		return "", nil, false, errors.New("guestbrowser: " + path + " is not an absolute, clean path")
 	}
 
 	resolved, steps, err := walkPath(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return "", nil, false, nil
 	}
 
 	if err != nil {
-		return false, err
+		return "", nil, false, err
 	}
 
 	// AND NO ONE BUT ROOT CAN CHANGE WHAT IT IS: every directory and link the path passes
@@ -324,12 +322,12 @@ func executable(path string, owner uint32) (bool, error) {
 	for _, step := range steps {
 		st, ok := step.info.Sys().(*syscall.Stat_t)
 		if !ok || (st.Uid != 0 && st.Uid != owner) {
-			return false, fmt.Errorf("%w: %s passes through a name another account owns", errUntrustedPath, path)
+			return "", nil, false, fmt.Errorf("%w: %s passes through a name another account owns", errUntrustedPath, path)
 		}
 
 		if step.info.Mode()&fs.ModeSymlink == 0 && step.info.Mode().Perm()&0o022 != 0 &&
 			(!step.info.IsDir() || step.info.Mode()&fs.ModeSticky == 0) {
-			return false, fmt.Errorf("%w: %s passes through a name another account may write", errUntrustedPath,
+			return "", nil, false, fmt.Errorf("%w: %s passes through a name another account may write", errUntrustedPath,
 				path)
 		}
 	}
@@ -339,7 +337,22 @@ func executable(path string, owner uint32) (bool, error) {
 	// AND THE PATH ITSELF LEADS THERE, as exec will open it.
 	opened, err := os.Stat(path)
 	if err != nil || !os.SameFile(opened, info) {
-		return false, errors.New("guestbrowser: " + path + " does not lead where it was resolved")
+		return "", nil, false, errors.New("guestbrowser: " + path + " does not lead where it was resolved")
+	}
+
+	return resolved, info, true, nil
+}
+
+// errUntrustedPath is a program's path that some account but root (or the engine's owner,
+// in tests) owns or may change: the engine never runs it, whatever is asked again.
+var errUntrustedPath = errors.New("guestbrowser: the program's path is not root's alone")
+
+// executable answers whether path is a regular file someone may run, root's alone
+// (rootsAlone): false for one absent, an error for one whose answer could not be read.
+func executable(path string, owner uint32) (bool, error) {
+	resolved, info, ok, err := rootsAlone(path, owner)
+	if err != nil || !ok {
+		return false, err
 	}
 
 	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {

@@ -72,7 +72,7 @@ func TestARealMicroVMImageBuildsAndRunsItsAgent(t *testing.T) {
 	unzip(t, art, dir)
 
 	tag := "billet-test-microvm-image:" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
-	t.Cleanup(func() { _ = exec.Command("docker", "rmi", "-f", tag).Run() }) //nolint:noctx // cleanup past the test's context
+	t.Cleanup(func() { _ = exec.Command("docker", "rmi", "-f", tag).Run() }) //nolint:noctx,errcheck // cleanup past the test's context
 
 	docker(t, ctx, "build", "--platform", "linux/amd64", "-t", tag, dir)
 
@@ -93,7 +93,7 @@ func TestARealMicroVMImageBuildsAndRunsItsAgent(t *testing.T) {
 	name := "billet-test-microvm-agent-" + itoa(uint32(os.Getpid()))
 	docker(t, ctx, "run", "-d", "--name", name, "-p", "127.0.0.1::9000", tag)
 
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() }) //nolint:noctx // as above
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() }) //nolint:noctx,errcheck // as above
 
 	port := strings.TrimSpace(docker(t, ctx, "port", name, "9000/tcp"))
 	if _, _, err := net.SplitHostPort(port); err != nil {
@@ -103,7 +103,7 @@ func TestARealMicroVMImageBuildsAndRunsItsAgent(t *testing.T) {
 	var status int
 
 	for deadline := time.Now().Add(30 * time.Second); ; {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+port+"/aws/lambda-microvms/runtime/v1/ready", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+port+"/aws/lambda-microvms/runtime/v1/ready", http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +175,8 @@ func unzip(t *testing.T, art []byte, dir string) {
 			t.Fatal(err)
 		}
 
-		if err := os.WriteFile(filepath.Join(dir, f.Name), body, f.Mode().Perm()); err != nil {
+		// EVERY FILE NO PROGRAM'S MODE: the Dockerfile gives billet its own.
+		if err := os.WriteFile(filepath.Join(dir, f.Name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
