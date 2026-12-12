@@ -84,6 +84,9 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 - **The gateway's registrations are held by the node, since the gateway keeps them in memory.**
 - **One bridge connection of a class a session.**
 - **A grant asked again is answered as it was.**
+- **A browser golden is a Lambda MicroVM image of its own, and its evidence is its record.**
+- **A golden build is recorded whole before anything is asked, and its artifact is put once.**
+- **A bridge stream is handed to the node as a net.Conn whose passed deadline ends it.**
 - **A run's life is Lambda's whole eight hours, never a node's choice.**
 
 ## Checklists

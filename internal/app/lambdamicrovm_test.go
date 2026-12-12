@@ -1,10 +1,15 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"os/user"
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/archivestore"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider/lambdamicrovm"
 )
@@ -18,6 +23,11 @@ func lambdaMicroVMNodeConfig(t *testing.T, account string) *config.Config {
 			Region: "us-west-2", EgressConnector: "arn:aws:lambda:us-west-2:111122223333:network-connector:sessions",
 			Gateway: config.LambdaMicroVMGateway{
 				Address: "10.0.1.5:3128", ControlSocket: "/run/billet-gateway/control.sock", Account: account,
+			},
+			Build: config.LambdaMicroVMBuild{
+				BaseImage: "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
+				Role:      "arn:aws:iam::111122223333:role/billet-build", Bucket: "billet-artifacts",
+				Billet: "/usr/lib/billet/linux-amd64/billet",
 			},
 		},
 	}}
@@ -53,8 +63,53 @@ func TestALambdaMicroVMNodesProviderIsBuiltAsTheCLIBuildsIt(t *testing.T) {
 	stop := runProviderKeeper(t.Context(), p)
 	stop()
 
+	// A NODE OF IT BUILDS BROWSER GOLDENS THROUGH ITS ACCOUNT'S AND REGION'S STORE, AND SAYS IT RUNS
+	// BROWSERS ONLY ONCE ITS GATEWAY ANSWERS, as the registration reads its capability; one that cannot
+	// tell its account says nothing.
+	cfg := lambdaMicroVMNodeConfig(t, me.Username)
+
+	known, err := newLambdaMicroVM(cfg, "deployment", func(context.Context) (string, error) { return "111122223333", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := NodeWorkspaceCapability(t.Context(), known, slog.New(slog.DiscardHandler))
+	if c == nil || !c.Builds || c.Store != "lambda-microvm:111122223333:us-west-2" || c.Browsers || c.Runs {
+		t.Errorf("a lambda-microvm node whose gateway answers nothing says %+v, want it builds through its "+
+			"account's and region's store and runs nothing", c)
+	}
+
+	unknown, err := newLambdaMicroVM(cfg, "deployment", func(context.Context) (string, error) {
+		return "", errors.New("no credentials")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if c := NodeWorkspaceCapability(t.Context(), unknown, slog.New(slog.DiscardHandler)); c != nil {
+		t.Errorf("a node that cannot tell its account says %+v", c)
+	}
+
 	if _, err := NewProvider(lambdaMicroVMNodeConfig(t, "root"), "deployment"); err == nil ||
 		!strings.Contains(err.Error(), "no gateway's own") {
 		t.Errorf("a gateway of root's account: %v, want refused", err)
+	}
+}
+
+// A KEY THE BUCKET ALREADY HOLDS REACHES THE BACKEND AS ITS OWN WORD, which a build reads back; any
+// other refusal stays what it was.
+func TestAnOccupiedArtifactKeyIsTheBackendsWord(t *testing.T) {
+	t.Parallel()
+
+	occupied := artifactPut(func(context.Context, string, []byte) error {
+		return fmt.Errorf("%w: key", archivestore.ErrObjectExists)
+	})
+	if err := occupied(t.Context(), "key", nil); !errors.Is(err, lambdamicrovm.ErrArtifactExists) {
+		t.Errorf("an occupied key answered %v, want the backend's ErrArtifactExists", err)
+	}
+
+	refused := artifactPut(func(context.Context, string, []byte) error { return errors.New("access denied") })
+	if err := refused(t.Context(), "key", nil); err == nil || errors.Is(err, lambdamicrovm.ErrArtifactExists) {
+		t.Errorf("a refusal answered %v, want itself", err)
 	}
 }

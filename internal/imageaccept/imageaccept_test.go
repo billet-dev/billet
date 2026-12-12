@@ -195,3 +195,25 @@ func TestAFailedWriteLeavesTheEarlierRecordAndRemoveTakesIt(t *testing.T) {
 		t.Fatalf("a removal whose directory sync failed answered %v", err)
 	}
 }
+
+// A RECORD ACCEPTS A COMPONENT ONLY AS ITS DEPLOYMENT'S CONTROL PLANE SAID IT: carried, of that
+// deployment, and naming it.
+func TestARecordAcceptsOnlyWhatItsDeploymentNamed(t *testing.T) {
+	t.Parallel()
+
+	whole := Record{Deployment: "d1", Carried: true, Components: []string{"google-chrome"}}
+	if !whole.Accepts("d1", "google-chrome") {
+		t.Error("a record naming a component does not accept it")
+	}
+
+	for name, r := range map[string]Record{
+		"not carried":    {Deployment: "d1", Components: []string{"google-chrome"}},
+		"another's":      {Deployment: "d2", Carried: true, Components: []string{"google-chrome"}},
+		"naming another": {Deployment: "d1", Carried: true, Components: []string{"other"}},
+		"naming none":    {Deployment: "d1", Carried: true},
+	} {
+		if r.Accepts("d1", "google-chrome") {
+			t.Errorf("a record %s accepts google-chrome", name)
+		}
+	}
+}
