@@ -22,6 +22,10 @@ func ownerTags(deployment string) map[string]string {
 // imagePrefix is every golden image's name's beginning, a builder's instance name.
 var imagePrefix = provider.InstanceName("")
 
+// ImageNamePattern is every golden image's name as an IAM resource matches it, and every code
+// artifact's directory under ArtifactPrefix.
+func ImageNamePattern() string { return imagePrefix + "*" }
+
 // GoldenDisks lists the goldens this node's store holds: every image named as billet names a
 // builder, by its builder, its deployment as its owner tag says. An image whose tags cannot be read,
 // a NotFound for one just listed among them, names no deployment, which the plane leaves alone. The
