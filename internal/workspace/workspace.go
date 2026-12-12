@@ -884,6 +884,17 @@ func CheckName(name string) error {
 	return nil
 }
 
+// CheckHost refuses a host a create asks for that is not a node's name as the configuration
+// holds one (#519): the one rule, config.ValidateNodeName's, whatever host it names.
+func CheckHost(host string) error {
+	if err := config.ValidateNodeName("host", host); err != nil {
+		return fmt.Errorf("workspace: a host is a node's name, a letter or digit then up to 63 letters, "+
+			"digits, dots, underscores and hyphens, and %q is not", bounded(host))
+	}
+
+	return nil
+}
+
 // conversationRule is a conversation's id as the agent prints one and billet makes one:
 // a UUID in lower case.
 var conversationRule = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)

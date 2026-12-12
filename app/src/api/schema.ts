@@ -1971,6 +1971,8 @@ export interface components {
             accept_unsettled?: boolean;
             /** @description Golden is the golden to restore from; empty is the newest published golden of the repository. */
             golden?: string;
+            /** @description Host is the host the workspace is placed on, by its node name (#519): placed there or refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any host with room. */
+            host?: string;
             /** @description Name is a lowercase DNS label, unique among the owner's open workspaces. */
             name: string;
             /** @description PermissionMode is how the agent asks for a tool's permission while it runs the task: auto (the default), acceptEdits or bypassPermissions; only beside Prompt. */

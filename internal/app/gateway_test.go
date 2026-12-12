@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -232,6 +234,10 @@ func TestGatewayActivationHelper(t *testing.T) {
 func TestAGatewayTakesTheSocketSystemdHandsIt(t *testing.T) {
 	t.Parallel()
 
+	if runtime.GOOS != "linux" {
+		t.Skip("socket activation is systemd's, and whether a socket listens is Linux's to say")
+	}
+
 	dir := gatewayDir(t)
 	path := filepath.Join(dir, "activated.sock")
 
@@ -336,6 +342,32 @@ func TestAGatewaysStateAndStaleSocketAreItsOwn(t *testing.T) {
 	if _, _, err := gatewayKey(link); err == nil || !strings.Contains(err.Error(), "a link is not its own") {
 		t.Errorf("a state directory that is a link: %v, want refused as one", err)
 	}
+
+	// A DIRECTORY ABOVE THE SOCKET'S ANOTHER ACCOUNT MAY WRITE, not sticky, refuses the bind: it
+	// could rename the socket's directory away.
+	above := filepath.Join(dir, "above")
+	inner := filepath.Join(above, "run")
+
+	if os.Mkdir(above, 0o755) != nil || os.Chmod(above, 0o777) != nil || os.Mkdir(inner, 0o755) != nil {
+		t.Fatal("make a directory above another account may write")
+	}
+
+	if _, err := gatewayControlListener(t.Context(), filepath.Join(inner, "control.sock")); err == nil ||
+		!strings.Contains(err.Error(), above+" may be changed") {
+		t.Errorf("a directory above another account may write: %v, want refused by it", err)
+	}
+
+	// STICKY, it may: /tmp is.
+	if err := os.Chmod(above, 0o777|fs.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+
+	sticky, err := gatewayControlListener(t.Context(), filepath.Join(inner, "control.sock"))
+	if err != nil {
+		t.Fatalf("a sticky directory above: %v", err)
+	}
+
+	_ = sticky.Close()
 
 	// A CONTROL SOCKET'S DIRECTORY ANOTHER ACCOUNT MAY WRITE refuses the bind, and binds nothing.
 	open := filepath.Join(dir, "open")
@@ -494,6 +526,10 @@ func TestAGatewaysLookupAsksItsResolversTheNameAlone(t *testing.T) {
 // listening is refused where systemd could hand it, and a listening one is taken.
 func TestAGatewayTakesOnlyASocketThatListens(t *testing.T) {
 	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("socket activation is systemd's, and whether a socket listens is Linux's to say")
+	}
 
 	dir := gatewayDir(t)
 	path := filepath.Join(dir, "bound.sock")

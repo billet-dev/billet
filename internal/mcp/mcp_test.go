@@ -23,8 +23,10 @@ import (
 // backend is the API's workspaces, as the tools reach them: two people's rows, and
 // a Get that can be made to wait for its context.
 type backend struct {
-	mu      sync.Mutex
-	rows    []workspace.Workspace
+	mu   sync.Mutex
+	rows []workspace.Workspace
+	// hosts is the host each create asked for.
+	hosts   []string
 	block   chan struct{}
 	blocked chan struct{}
 	removed []string
@@ -82,9 +84,13 @@ func (b *backend) Get(ctx context.Context, id string) (workspace.Workspace, erro
 	return workspace.Workspace{}, api.ErrNoWorkspace
 }
 
-func (b *backend) Create(_ context.Context, o api.WorkspaceOwner, repo, name, _, ref, resume string, _ bool,
+func (b *backend) Create(_ context.Context, o api.WorkspaceOwner, repo, name, _, ref, host, resume string, _ bool,
 	_ *alloc.Task,
 ) (workspace.Workspace, error) {
+	b.mu.Lock()
+	b.hosts = append(b.hosts, host)
+	b.mu.Unlock()
+
 	return workspace.Workspace{ID: strings.Repeat("c", 32), OwnerID: o.ID, Owner: o.Login, Repository: repo, Name: name,
 		State: workspace.StateCreating, Ref: ref, Clone: workspace.ClonePending, Conversation: resume,
 		ConversationResumed: resume != ""}, nil
@@ -399,9 +405,16 @@ func TestEachCallActsForItsOwnPerson(t *testing.T) {
 
 	var created api.WorkspaceResponse
 	structured(t, call(t, me, "create_workspace", map[string]any{"repository": "acme/api", "name": "new-one",
-		"ref": "release/1"}), &created)
+		"ref": "release/1", "host": "ubuntu-01"}), &created)
 	if created.Owner != "p1001" || created.Name != "new-one" || created.Ref != "release/1" || created.Clone != "pending" {
 		t.Errorf("a create made %+v", created)
+	}
+	// THE HOST ASKED FOR (#519) reaches the backend.
+	b.mu.Lock()
+	hosts := slices.Clone(b.hosts)
+	b.mu.Unlock()
+	if len(hosts) != 1 || hosts[0] != "ubuntu-01" {
+		t.Errorf("the backend was asked for hosts %v; want ubuntu-01", hosts)
 	}
 
 	// AN EMPTY RESUME IS REFUSED, never a new conversation (#1037).

@@ -141,6 +141,7 @@ type (
 		AcceptUnsettled bool    `json:"accept_unsettled,omitempty" jsonschema:"with resume, go on from what your home holds of a conversation whose workspace was stopped before its home was written back, whose latest turns may be missing; without it, such a resume is refused"`
 		Prompt          string  `json:"prompt,omitempty" jsonschema:"a task for the new workspace's agent, at most 8 KiB; recorded waiting for the workspace's owner to confirm outside MCP, never asked of the agent from here"`
 		PermissionMode  string  `json:"permission_mode,omitempty" jsonschema:"with prompt, auto (the default) or acceptEdits, the mode the task runs in once confirmed; never bypassPermissions from here"`
+		Host            string  `json:"host,omitempty" jsonschema:"the host this create first places it on, by its node name: placed there or refused (host_full, host_no_golden or host_unavailable), never placed elsewhere by this create; a later resume or recovery places it as any other; empty places it on any host with room"`
 	}
 	taskArgs struct {
 		ID             string `json:"id" jsonschema:"the id of one of your workspaces"`
@@ -203,7 +204,7 @@ func tools(ops *api.WorkspaceOps) []tool {
 				// RECORDED, NEVER GIVEN: a prompt waits for the workspace's owner (#1623).
 				return ops.CreateAsking(ctx, g, api.CreateWorkspaceRequest{Repository: in.Repository, Name: in.Name,
 					Golden: in.Golden, Ref: in.Ref, Resume: in.Resume, AcceptUnsettled: in.AcceptUnsettled,
-					Prompt: in.Prompt, PermissionMode: in.PermissionMode})
+					Prompt: in.Prompt, PermissionMode: in.PermissionMode, Host: in.Host})
 			}),
 		add(sdk.Tool{Name: "give_workspace_task", Description: "Ask a task of the agent of one of your workspaces. " +
 			"It is NOT asked of the agent from here: an agent is asked nothing on a connector's word alone, so the " +

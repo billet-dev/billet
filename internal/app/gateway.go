@@ -365,45 +365,34 @@ func gatewayDeny(cfg *config.GatewayConfig) ([]netip.Prefix, error) {
 }
 
 // ownDirectory refuses dir unless it is a directory root's or this account's that no other account
-// may write.
+// may write, and every directory above it is root's or this account's and writable by no other
+// account unless sticky; none of them a link. Another account able to rename any of them could
+// put a directory of its own in the socket's place between the check and the chmod.
 func ownDirectory(dir string) error {
-	info, err := os.Lstat(dir) //nolint:gosec // the control socket its operator configured
-	if err != nil {
-		return fmt.Errorf("billet gateway: its control socket's directory: %w", err)
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return fmt.Errorf("billet gateway: %s is not an absolute, clean path", dir)
 	}
 
-	st, ok := info.Sys().(*syscall.Stat_t)
+	for d, first := dir, true; ; d, first = filepath.Dir(d), false {
+		info, err := os.Lstat(d) //nolint:gosec // the control socket its operator configured
+		if err != nil {
+			return fmt.Errorf("billet gateway: its control socket's directory: %w", err)
+		}
 
-	switch {
-	case !info.IsDir() || !ok:
-		return fmt.Errorf("billet gateway: %s is not a directory", dir)
-	case st.Uid != 0 && int(st.Uid) != os.Geteuid():
-		return fmt.Errorf("billet gateway: %s is another account's", dir)
-	case info.Mode().Perm()&0o022 != 0:
-		return fmt.Errorf("billet gateway: %s may be changed by another account", dir)
+		st, ok := info.Sys().(*syscall.Stat_t)
+		writable := info.Mode().Perm()&0o022 != 0
+
+		switch {
+		case !info.IsDir() || !ok:
+			return fmt.Errorf("billet gateway: %s is not a directory", d)
+		case st.Uid != 0 && int(st.Uid) != os.Geteuid():
+			return fmt.Errorf("billet gateway: %s is another account's", d)
+		case writable && (first || info.Mode()&fs.ModeSticky == 0):
+			return fmt.Errorf("billet gateway: %s may be changed by another account", d)
+		}
+
+		if d == filepath.Dir(d) {
+			return nil
+		}
 	}
-
-	return nil
-}
-
-// listening is whether l's socket listens, as the kernel says: systemd's stream socket always does,
-// and anything else it could be handed refuses the start.
-func listening(l *net.UnixListener) bool {
-	rc, err := l.SyscallConn()
-	if err != nil {
-		return false
-	}
-
-	var (
-		on    int
-		opErr error
-	)
-
-	if err := rc.Control(func(fd uintptr) {
-		on, opErr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN)
-	}); err != nil || opErr != nil {
-		return false
-	}
-
-	return on == 1
 }
