@@ -404,6 +404,10 @@ func isDeviceBusy(err error) bool {
 func (c *Client) removeClone(ctx context.Context, name string) error {
 	spec := c.cfg.CachePool + "/" + name
 
+	if err := c.recordDiscard(ctx, spec, c.discardOwner()); err != nil {
+		return err
+	}
+
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("trash", "mv", spec)...); err != nil {
 		if isNoSuchFile(err) {
 			return nil

@@ -37,6 +37,22 @@ var openPoolStatus = func(cfg *config.Config) (poolStatusReader, error) {
 	return client, nil
 }
 
+// discardOptions are what a command that discards gives the store so its discards are recorded
+// for this node's deployment (#1518): none for a node with no identity yet, whose discards are
+// recorded by nobody, as every discard was before the record.
+func discardOptions(cfg *config.Config) ([]ceph.Option, error) {
+	deployment, ok, err := app.PeekNodeDeploymentID(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if !ok {
+		return nil, nil
+	}
+
+	return []ceph.Option{ceph.WithDeployment(deployment)}, nil
+}
+
 // nodeCacheNamespace is the namespace this node keys its caches under: its deployment's
 // and its site's, read from its identity as the node would claim it.
 var nodeCacheNamespace = func(cfg *config.Config) (string, error) {

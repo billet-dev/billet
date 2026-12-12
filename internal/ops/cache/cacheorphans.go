@@ -48,7 +48,12 @@ func cmdCacheOrphans(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	client, err := ceph.New(*cfg.Node.Ceph)
+	options, err := discardOptions(cfg)
+	if err != nil {
+		return err
+	}
+
+	client, err := ceph.New(*cfg.Node.Ceph, options...)
 	if err != nil {
 		return err
 	}
