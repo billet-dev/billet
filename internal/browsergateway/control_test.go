@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -35,6 +36,11 @@ func newControlRig(t *testing.T, admit func(int) bool) *controlRig {
 	}
 
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	// ITS LINKS RESOLVED, as macOS's /var is one, which the proof refuses on the way.
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -183,7 +189,7 @@ func TestTheControlChannelTakesOnlyWhatItSpeaks(t *testing.T) {
 	}
 }
 
-// A PEER THE GATEWAY DOES NOT ADMIT IS ANSWERED NOTHING: its request is never read.
+// A PEER THE GATEWAY DOES NOT ADMIT IS ANSWERED NOTHING.
 func TestAPeerTheGatewayDoesNotAdmitIsAnsweredNothing(t *testing.T) {
 	t.Parallel()
 
@@ -230,5 +236,108 @@ func TestANodeBelievesOnlyTheGatewaysSocket(t *testing.T) {
 
 	if _, err := r.client.Identity(t.Context()); err != nil {
 		t.Errorf("the gateway's own socket, its directory restored: %v", err)
+	}
+}
+
+// THE NODE'S PROOF OF THE GATEWAY'S DIRECTORIES: the socket's own directory writable by another,
+// sticky or not, is refused; a directory above it writable by another is refused unless sticky; a
+// linked directory on the way, a file that is not a socket, and no gateway account named are
+// refused.
+func TestTheNodesProofOfTheGatewaysDirectories(t *testing.T) {
+	t.Parallel()
+
+	r := newControlRig(t, ownAccount)
+	ctx := t.Context()
+	sock := filepath.Base(r.path)
+	parent := filepath.Dir(r.path)
+
+	// A NESTED COPY: the socket's directory under an ancestor whose mode the cases set.
+	base := filepath.Join(filepath.Dir(parent), filepath.Base(parent)+"-base")
+	if err := os.Mkdir(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(base, 0o755); _ = os.RemoveAll(base) }) //nolint:errcheck // a cleanup that fails leaves a temporary directory
+
+	nested := filepath.Join(base, "run")
+	if err := os.Mkdir(nested, 0o755); err != nil || os.Chmod(nested, 0o755) != nil {
+		t.Fatal(err)
+	}
+
+	l, err := (&net.ListenConfig{}).Listen(ctx, "unix", filepath.Join(nested, sock))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = l.Close() })
+
+	go func() {
+		s := &ControlServer{Registry: NewRegistry(), Admit: ownAccount, Log: slog.New(slog.DiscardHandler)}
+		_ = s.Serve(ctx, l.(*net.UnixListener)) //nolint:errcheck // what it serves is the test's to judge
+	}()
+
+	at := func(path string) error {
+		_, err := (&Control{Path: path, GatewayUID: os.Getuid(), dirOwner: os.Getuid()}).Identity(ctx)
+
+		return err
+	}
+
+	for why, c := range map[string]struct {
+		base, parent fs.FileMode
+		ok           bool
+	}{
+		"both closed":                         {0o755, 0o755, true},
+		"an ancestor sticky and open":         {fs.ModeSticky | 0o777, 0o755, true},
+		"an ancestor open, not sticky":        {0o777, 0o755, false},
+		"the socket's directory sticky, open": {0o755, fs.ModeSticky | 0o777, false},
+		"the socket's directory open":         {0o755, 0o777, false},
+	} {
+		if os.Chmod(base, c.base) != nil || os.Chmod(nested, c.parent) != nil {
+			t.Fatal("chmod")
+		}
+
+		err := at(filepath.Join(nested, sock))
+		if (err == nil) != c.ok || (err != nil && !errors.Is(err, ErrNotTheGateway)) {
+			t.Errorf("%s: %v, want admitted %t", why, err, c.ok)
+		}
+	}
+
+	if os.Chmod(base, 0o755) != nil || os.Chmod(nested, 0o755) != nil {
+		t.Fatal("chmod")
+	}
+
+	link := base + "-link"
+	if err := os.Symlink(base, link); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Remove(link) })
+
+	if err := at(filepath.Join(link, "run", sock)); !errors.Is(err, ErrNotTheGateway) {
+		t.Errorf("a linked directory on the way: %v, want refused", err)
+	}
+
+	file := filepath.Join(nested, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := at(file); !errors.Is(err, ErrNotTheGateway) {
+		t.Errorf("a file that is not a socket: %v, want refused", err)
+	}
+
+	if _, err := (&Control{Path: r.path}).Identity(ctx); !errors.Is(err, ErrNotTheGateway) {
+		t.Errorf("no gateway account named: %v, want refused", err)
+	}
+}
+
+// A GATEWAY'S REFUSAL REACHES THE NODE AS ITS KIND: a rule refused is ErrRule.
+func TestAGatewaysRefusalReachesTheNodeAsItsKind(t *testing.T) {
+	t.Parallel()
+
+	r := newControlRig(t, ownAccount)
+
+	if err := r.client.Register(t.Context(), sha256.Sum256([]byte("x")), []string{"*.example"}); !errors.Is(err, ErrRule) {
+		t.Errorf("a rule the gateway refused: %v, want ErrRule", err)
 	}
 }

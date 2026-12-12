@@ -8,7 +8,8 @@
 // address judged and never resolved again. A listed session's tunnel is admitted only once its
 // TLS server name is the name it was opened for (#1641). The gateway answers a refusal 403, never
 // 407, so nothing ever asks the browser for a credential; and forgetting a session closes every
-// connection it opened. A leaf: the standard library and microvmegress.
+// connection it opened. A node registers its sessions over a Unix socket each end proves
+// (ControlServer, Control). A leaf: the standard library, microvmegress and peercred.
 package browsergateway
 
 import (
@@ -51,7 +52,7 @@ const maxConnsPerSession = 256
 type Digest [sha256.Size]byte
 
 // Registry is the sessions the gateway knows, by their credentials' digests, each held by the
-// registrant (a node, by its name) that registered it, and each one's open connections, which
+// registrant that registered it (a node, by its control peer's uid, "uid:N"), and each one's open connections, which
 // forgetting it closes.
 type Registry struct {
 	mu       sync.Mutex

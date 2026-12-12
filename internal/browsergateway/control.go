@@ -22,10 +22,12 @@ import (
 	"github.com/billet-dev/billet/internal/peercred"
 )
 
-// The control channel's bounds: one request and one answer a connection, each at most maxControl
-// bytes, within controlWait.
+// The control channel's bounds: one request and one answer a connection, within controlWait; a
+// request of at most maxControl bytes, and an answer of at most maxAnswer, which holds a read-back
+// of some 60,000 sessions.
 const (
 	maxControl  = 64 << 10
+	maxAnswer   = 4 << 20
 	controlWait = 10 * time.Second
 )
 
@@ -93,6 +95,7 @@ func (s *ControlServer) Serve(ctx context.Context, l *net.UnixListener) error {
 				return nil
 			}
 
+			s.Log.Warn("the gateway's control channel could not accept", "error", err)
 			time.Sleep(10 * time.Millisecond)
 
 			continue
@@ -120,12 +123,28 @@ func (s *ControlServer) handle(conn *net.UnixConn) {
 
 	req, err := readControl[controlRequest](conn)
 	if err != nil {
+		s.Log.Info("the gateway's control channel refused a request", "why", controlRefusedRequest)
 		writeControl(conn, controlAnswer{Error: controlRefusedRequest})
 
 		return
 	}
 
-	writeControl(conn, s.answer(registrant, req))
+	ans := s.answer(registrant, req)
+	if ans.Error != "" {
+		s.Log.Info("the gateway's control channel refused a request", "op", opName(req.Op), "why", ans.Error)
+	}
+
+	writeControl(conn, ans)
+}
+
+// opName is op as a log may say it: one of the operations, or "other", never a peer's words.
+func opName(op string) string {
+	switch op {
+	case opRegister, opForget, opRegistered, opIdentity:
+		return op
+	}
+
+	return "other"
 }
 
 // answer carries out req for registrant.
@@ -207,13 +226,16 @@ func parseDigest(s string) (Digest, bool) {
 	return d, true
 }
 
-// readControl reads one control message from r: one JSON value on one line, at most maxControl
+// readControl reads one control request from r: one JSON value on one line, at most maxControl
 // bytes, with no field its type lacks and nothing after it.
-func readControl[T any](r io.Reader) (T, error) {
+func readControl[T any](r io.Reader) (T, error) { return readControlWithin[T](r, maxControl) }
+
+// readControlWithin is readControl for a message of at most limit bytes.
+func readControlWithin[T any](r io.Reader, limit int) (T, error) {
 	var v T
 
-	line, err := bufio.NewReaderSize(io.LimitReader(r, maxControl+1), 4096).ReadBytes('\n')
-	if err != nil || len(line) > maxControl {
+	line, err := bufio.NewReaderSize(io.LimitReader(r, int64(limit)+1), 4096).ReadBytes('\n')
+	if err != nil || len(line) > limit {
 		return v, fmt.Errorf("%w: a message that is not one line within its bound", ErrControl)
 	}
 
@@ -287,8 +309,9 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		}
 	}
 
-	// THE PEER IS THE GATEWAY'S ACCOUNT, as the kernel recorded it.
-	if uid, err := peercred.UID(conn); err != nil || uid != c.GatewayUID {
+	// THE LISTENING END IS ROOT'S OR THE GATEWAY'S, as the kernel recorded it (whoever called
+	// listen: systemd for a socket-activated gateway, else the gateway).
+	if uid, err := peercred.UID(conn); err != nil || !c.trusted(uid) {
 		return controlAnswer{}, fmt.Errorf("%w: its peer", ErrNotTheGateway)
 	}
 
@@ -301,22 +324,41 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		return controlAnswer{}, fmt.Errorf("browsergateway: ask the gateway: %w", err)
 	}
 
-	ans, err := readControl[controlAnswer](conn)
+	ans, err := readControlWithin[controlAnswer](conn, maxAnswer)
 	if err != nil {
 		return controlAnswer{}, err
 	}
 
-	if ans.Error != "" {
-		return ans, fmt.Errorf("%w: %s", ErrControl, ans.Error)
+	// A REFUSAL IS ONE OF ITS KINDS, never the gateway's words quoted.
+	switch ans.Error {
+	case "":
+		return ans, nil
+	case controlRefusedRule:
+		return ans, fmt.Errorf("%w: the gateway refused the rule", ErrRule)
+	case controlRefusedRegistrant:
+		return ans, fmt.Errorf("%w: the gateway says another holds the session", ErrRegistrant)
+	case controlRefusedRequest:
+		return ans, fmt.Errorf("%w: the request", ErrControl)
+	default:
+		return ans, fmt.Errorf("%w: an answer of no kind it speaks", ErrControl)
 	}
-
-	return ans, nil
 }
 
-// prove holds the socket to the gateway's account and its directory, and every one above it, to
-// root's alone (dirOwner's in tests): a socket another account could replace is none to believe.
+// trusted is whether uid may hold the gateway's socket, its directory, or its listening end: root
+// (systemd, making it for a socket-activated gateway) or the gateway's account (binding it itself,
+// in a directory of its own), both of whom the node trusts.
+func (c *Control) trusted(uid int) bool { return uid == 0 || uid == c.GatewayUID }
+
+// prove holds the socket, and its directory, to root's or the gateway's account's alone and
+// writable by no other account, and every directory above to root's (or one the test's in tests)
+// and writable by no other unless sticky: only root or the gateway could have made what the node
+// is about to believe.
 func (c *Control) prove() error {
-	if !filepath.IsAbs(c.Path) || filepath.Clean(c.Path) != c.Path {
+	switch {
+	case c.GatewayUID <= 0:
+		// ZERO IS NO GATEWAY: an account of its own, never root's.
+		return fmt.Errorf("%w: no gateway account named", ErrNotTheGateway)
+	case !filepath.IsAbs(c.Path) || filepath.Clean(c.Path) != c.Path:
 		return fmt.Errorf("%w: not an absolute, clean path", ErrNotTheGateway)
 	}
 
@@ -325,20 +367,32 @@ func (c *Control) prove() error {
 		return fmt.Errorf("%w: %w", ErrNotTheGateway, err)
 	}
 
-	if st, ok := info.Sys().(*syscall.Stat_t); !ok || info.Mode()&fs.ModeSocket == 0 || int(st.Uid) != c.GatewayUID {
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || info.Mode()&fs.ModeSocket == 0 || !c.trusted(int(st.Uid)) {
 		return fmt.Errorf("%w: the socket", ErrNotTheGateway)
 	}
 
-	for dir := filepath.Dir(c.Path); ; dir = filepath.Dir(dir) {
+	parent := filepath.Dir(c.Path)
+
+	for dir := parent; ; dir = filepath.Dir(dir) {
 		info, err := os.Lstat(dir)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrNotTheGateway, err)
 		}
 
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.IsDir() || (st.Uid != 0 && int(st.Uid) != c.dirOwner) || info.Mode().Perm()&0o022 != 0 &&
-			(dir == filepath.Dir(c.Path) || info.Mode()&fs.ModeSticky == 0) {
-			return fmt.Errorf("%w: a directory another account may change", ErrNotTheGateway)
+		if !ok || !info.IsDir() {
+			return fmt.Errorf("%w: %s is no directory", ErrNotTheGateway, dir)
+		}
+
+		uid, perm, sticky := int(st.Uid), info.Mode().Perm(), info.Mode()&fs.ModeSticky != 0
+
+		switch {
+		case dir == parent && (!c.trusted(uid) || perm&0o022 != 0):
+			// THE SOCKET'S OWN DIRECTORY, root's or the gateway's, writable by no one else, sticky
+			// or not: a name in it is only theirs to make.
+			return fmt.Errorf("%w: the socket's directory", ErrNotTheGateway)
+		case dir != parent && ((uid != 0 && (c.dirOwner == 0 || uid != c.dirOwner)) || (perm&0o022 != 0 && !sticky)):
+			return fmt.Errorf("%w: a directory above the socket's", ErrNotTheGateway)
 		}
 
 		if dir == "/" {
