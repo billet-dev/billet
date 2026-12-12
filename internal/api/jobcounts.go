@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -21,11 +22,16 @@ func newSharedCounts(now func() time.Time) *sharedCounts {
 		statsReadBudget)
 }
 
+// countsWindows are the windows the counts take: the statistics' own, and the last hour and
+// six, which a list of the newest jobs is read over (#519).
+var countsWindows = map[string]time.Duration{"1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour,
+	"7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour}
+
 // sharedCounts is the counts' shared read: every repository's groups of a window.
 type sharedCounts = sharedRead[[]alloc.JobStateCount]
 
 var countsParameters = []Parameter{
-	{Name: "window", Description: "the jobs assigned in the last 24h, 7d or 30d; default 7d"},
+	{Name: "window", Description: "the jobs assigned in the last 1h, 6h, 24h, 7d or 30d; default 7d"},
 	{Name: "repository", Description: "only this repository, owner/name, compared without case"},
 	{Name: "tier", Description: "only this tier"},
 }
@@ -127,7 +133,10 @@ func (a *API) jobCounts(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 // readCountsQuery reads a counts request, as the statistics' are read: a parameter given
 // at all and not understood is refused, never read as none.
 func readCountsQuery(r *http.Request) (statsQuery, error) {
-	v := r.URL.Query()
+	v, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return statsQuery{}, errors.New("the query does not decode")
+	}
 	for k, vals := range v {
 		if len(vals) != 1 {
 			return statsQuery{}, errors.New("a parameter is given more than once")
@@ -142,9 +151,9 @@ func readCountsQuery(r *http.Request) (statsQuery, error) {
 		q.window = s
 	}
 
-	span, ok := statsWindows[q.window]
+	span, ok := countsWindows[q.window]
 	if !ok {
-		return statsQuery{}, errors.New("window must be 24h, 7d or 30d")
+		return statsQuery{}, errors.New("window must be 1h, 6h, 24h, 7d or 30d")
 	}
 	q.span = span
 

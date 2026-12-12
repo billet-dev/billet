@@ -4963,6 +4963,10 @@ export interface operations {
                 workflow?: string;
                 /** @description only this tier */
                 tier?: string;
+                /** @description only jobs in this state: waiting, running, finished or ended */
+                state?: string;
+                /** @description only finished jobs with this result from GitHub, such as succeeded, failed or cancelled; lowercase letters and underscores, at most 32 */
+                result?: string;
                 /** @description only jobs billet was assigned at or after this time; default seven days before until */
                 since?: string;
                 /** @description only jobs billet was assigned before this time; default now */
@@ -5099,7 +5103,7 @@ export interface operations {
     getJobCounts: {
         parameters: {
             query?: {
-                /** @description the jobs assigned in the last 24h, 7d or 30d; default 7d */
+                /** @description the jobs assigned in the last 1h, 6h, 24h, 7d or 30d; default 7d */
                 window?: string;
                 /** @description only this repository, owner/name, compared without case */
                 repository?: string;

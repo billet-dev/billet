@@ -88,13 +88,14 @@ describe("the jobs list", () => {
     cp.stage(list, 200, { jobs: [aJob({ job_name: "e2e", state: "finished", result: "failed" })], next_cursor: "" });
     await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
     await screen.findByText("e2e");
-    // THE JOB'S OWN ROW, since the legend beside the list draws a success's colour too.
+    // THE JOB'S OWN ROW, since the legend beside the list draws a success's colour too, and the
+    // chart's dot links the job as well.
     const rows: unknown[] = [];
     const walk = (n: unknown) => {
       if (!n || typeof n !== "object") return;
       if (Array.isArray(n)) return n.forEach(walk);
       const node = n as { props: Record<string, unknown>; children: unknown };
-      if (node.props.role === "link" && String(node.props.href).startsWith("/jobs/0")) rows.push(node);
+      if (node.props.role === "link" && String(node.props.href).startsWith("/jobs/0") && node.props["data-part"] !== "dot") rows.push(node);
       walk(node.children);
     };
     walk(screen.toJSON());

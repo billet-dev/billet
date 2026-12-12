@@ -149,16 +149,31 @@ func TestCountsAreOneReadOfAWindowAMinute(t *testing.T) {
 		t.Errorf("another window's reads = %v; want a read of its own", reads)
 	}
 
+	// THE LAST HOUR AND SIX, the newest jobs' windows (#519), each a read of its own, and neither the
+	// statistics' window.
+	for i, w := range []struct {
+		name string
+		span time.Duration
+	}{{"1h", time.Hour}, {"6h", 6 * time.Hour}} {
+		c := countsAt(t, a, grantFor(t, "acme/api"), countsPath+"?window="+w.name)
+		if reads := jobs.countReads(); len(reads) != 3+i || !reads[2+i][0].Equal(now.Add(-w.span)) || c.Window != w.name {
+			t.Errorf("window %s read %v and answered %q; want a read of its own over its span", w.name, reads, c.Window)
+		}
+	}
+	if code, _ := get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats?window=1h"); code != http.StatusBadRequest {
+		t.Errorf("the statistics took the counts' 1h window: %d", code)
+	}
+
 	// THE STATISTICS' READ IS NOT THE COUNTS', nor the other way round.
 	get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats")
-	if len(jobs.countReads()) != 2 || len(jobs.factReads()) != 1 {
+	if len(jobs.countReads()) != 4 || len(jobs.factReads()) != 1 {
 		t.Errorf("counts read %d times and facts %d; want each its own read", len(jobs.countReads()),
 			len(jobs.factReads()))
 	}
 
 	advance(time.Minute)
 	get(t, a, grantFor(t, "acme/api"), countsPath, countsPath)
-	if n := len(jobs.countReads()); n != 3 {
+	if n := len(jobs.countReads()); n != 5 {
 		t.Errorf("a window a minute old was not read again: %d reads", n)
 	}
 }
@@ -197,7 +212,7 @@ func TestCountsRefuseWhatTheyCannotAnswer(t *testing.T) {
 
 	jobs := &fakeJobs{}
 	a, _ := statsAPI(t, jobs)
-	for _, target := range []string{"?window=1y", "?window=", "?workflow=acme/api/.github/workflows/ci.yml",
+	for _, target := range []string{"?window=1y", "?window=", "?window=%ZZ", "?repository=acme%2Fapi&tier=%", "?workflow=acme/api/.github/workflows/ci.yml",
 		"?repository=acme", "?tier=a&tier=b"} {
 		code, body := get(t, a, grantFor(t, "acme/api"), countsPath, countsPath+target)
 		if code != http.StatusBadRequest || codeOf(t, body) != api.CodeBadRequest {
