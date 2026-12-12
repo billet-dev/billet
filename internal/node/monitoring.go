@@ -811,7 +811,9 @@ func (r *Runner) reportWorkspaceEgress(ctx context.Context) {
 	}
 }
 
-// workspaceComputeOf is the workspace compute an egress key names, if it names one.
+// workspaceComputeOf is the workspace compute an egress key names, if it names one. A runner fork's
+// lease id has the same shape and passes, which the plane records nothing for: its write names only a
+// workspace whose current compute it is.
 func workspaceComputeOf(key string) (string, bool) {
 	id, ours := provider.LeaseOf(key)
 	if !ours || workspace.CheckID(id) != nil {

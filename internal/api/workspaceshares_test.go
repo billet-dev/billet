@@ -928,7 +928,8 @@ func TestEveryAnswerFieldIsPlacedForAGrantee(t *testing.T) {
 		"RemovalGuarded": true, "Ref": true, "Clone": true, "CheckoutBranch": true,
 		"IdleWarnedAt": true, "CreatedAt": true, "UpdatedAt": true, "DestroyedAt": true, "Role": true,
 		"Agent": true, "Previews": true, "GoldenBase": true, "Setup": true,
-		"NewerGolden": true, "GoldenRequest": true, "RecoveredAt": true}
+		"NewerGolden": true, "GoldenRequest": true, "RecoveredAt": true, "EgressClosed": true,
+		"EgressClosedSince": true}
 	hidden := map[string]bool{"RequestedBy": true, "ForkedFrom": true, "TokenRefusal": true, "WaitingTask": true,
 		"SecretsRefusal": true, "RemovalRefusal": true, "CloneRefusal": true, "Conversation": true,
 		"ConversationResumed": true, "ConversationInHome": true, "HomeUnsettled": true, "HomePersistRefusal": true,
@@ -1010,5 +1011,34 @@ func TestOnlyItsOwnerRevokesAShare(t *testing.T) {
 
 	if len(ws.sharing.unshared) != 0 || len(ws.sharing.shares[wsID(1)]) != 1 {
 		t.Errorf("a refused revocation revoked: %v, %v", ws.sharing.unshared, ws.sharing.shares[wsID(1)])
+	}
+}
+
+// A WORKSPACE ITS NODE CLOSED IS ANSWERED SO, AND SINCE WHEN (#1484), to its owner and to a
+// collaborator alike, only while it runs on the VMM its node said so of.
+func TestAWorkspaceItsNodeClosedIsAnsweredSo(t *testing.T) {
+	t.Parallel()
+
+	ws := sharedBackend(workspace.RoleCollaborator)
+	row := ws.rows[wsID(1)]
+	row.EgressClosed, row.EgressClosedSince, row.EgressClosedCompute = string(workspace.EgressRulesUnrestored),
+		"2026-12-12T09:00:00.123456789Z", row.CurrentCompute
+	ws.rows[wsID(1)] = row
+	a := workspacesAPI(t, ws)
+
+	for who, g := range map[string]*webauth.Grant{"the owner": person(t, ""), "a collaborator": hubot(t)} {
+		code, got, body := getAs(t, a, g, wsID(1))
+		if code != http.StatusOK || !strings.Contains(got.EgressClosed, "could not be put back") ||
+			got.EgressClosedSince != "2026-12-12T09:00:00Z" {
+			t.Errorf("%s reads a workspace its node closed as %d %s", who, code, body)
+		}
+	}
+
+	row.CurrentCompute = "another"
+	ws.rows[wsID(1)] = row
+
+	if code, got, body := getAs(t, a, person(t, ""), wsID(1)); code != http.StatusOK || got.EgressClosed != "" ||
+		got.EgressClosedSince != "" {
+		t.Errorf("a workspace on another VMM reads as %d %s", code, body)
 	}
 }

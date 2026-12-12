@@ -12,16 +12,19 @@ const (
 	// ClosedUnread is a guest whose record could not be read, or named no policy, so nothing can
 	// say what its rules should be.
 	ClosedUnread ClosedWhy = "record_unread"
+	// ClosedUnproved is a guest this process serves whose rules could not be proved in force, nor
+	// written (the host's networks unread, an own address its rules do not refuse), so it closed it.
+	ClosedUnproved ClosedWhy = "rules_unproved"
 )
 
 // Valid says whether w is one of the closed set.
 func (w ClosedWhy) Valid() bool {
-	return w == ClosedUnrestored || w == ClosedUnread
+	return w == ClosedUnrestored || w == ClosedUnread || w == ClosedUnproved
 }
 
 // RoutedState is what this process says of the routed guests it books (#1484), each by its key:
-// those closed because it cannot serve them, with why, and those whose rules it serves. A guest in
-// neither is one it says nothing of.
+// those closed because it cannot serve them, lost or closed while it serves them, with why, and those
+// whose rules it serves. A guest in neither is one it says nothing of.
 type RoutedState struct {
 	Closed map[string]ClosedWhy
 	Served []string
@@ -53,6 +56,8 @@ func (h *Host) Routed() (RoutedState, bool) {
 		case a.Kind != Routed:
 		case a.lost:
 			state.Closed[key] = a.lostWhy
+		case a.closing && a.listed:
+			state.Closed[key] = a.closingWhy
 		case a.applied != "" && !a.closing:
 			state.Served = append(state.Served, key)
 		}

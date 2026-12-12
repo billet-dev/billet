@@ -486,11 +486,15 @@ const (
 	EgressRulesUnrestored EgressClosedWhy = "rules_unrestored"
 	// EgressRecordUnread is a workspace whose node could not read what its network rules should be.
 	EgressRecordUnread EgressClosedWhy = "record_unread"
+	// EgressRulesUnproved is a workspace whose node could not prove its network rules in force, nor
+	// write them.
+	EgressRulesUnproved EgressClosedWhy = "rules_unproved"
 )
 
-// Valid says whether w is one of the closed set.
+// Valid says whether w is one of the closed set, which is wire 119's: a reason a later billet adds is
+// carried only from a later version.
 func (w EgressClosedWhy) Valid() bool {
-	return w == EgressRulesUnrestored || w == EgressRecordUnread
+	return w == EgressRulesUnrestored || w == EgressRecordUnread || w == EgressRulesUnproved
 }
 
 // Describe is w in words, empty for nothing said and for a reason this billet does not know.
@@ -503,6 +507,9 @@ func (w EgressClosedWhy) Describe() string {
 			reaches
 	case EgressRecordUnread:
 		return "closed by its node: its node could not read what its network rules should be" + reaches
+	case EgressRulesUnproved:
+		return "closed by its node: its node could not prove its network rules in force, nor write them" +
+			reaches
 	default:
 		return ""
 	}

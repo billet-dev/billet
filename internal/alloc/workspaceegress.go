@@ -66,6 +66,10 @@ func (a *Allocator) RecordWorkspaceEgress(ctx context.Context, node string, r Wo
 		return err
 	}
 
+	if len(r.Closed) == 0 && len(r.Served) == 0 {
+		return nil
+	}
+
 	now := ts(a.now())
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {

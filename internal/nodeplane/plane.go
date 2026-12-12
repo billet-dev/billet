@@ -2313,6 +2313,26 @@ func (p *Plane) CheckIncarnation(name, claimed string) error {
 		ErrSuperseded, name, n.incarnation, claimed)
 }
 
+// HoldsRegistration refuses any process but the one registered under name with this plane now: one
+// this plane holds no registration for (a plane restarted before its node registered again), one that
+// names no process, and one superseded. A report that only this process may make is kept only past it
+// (#1484), where CheckIncarnation lets through a node this plane has not seen.
+func (p *Plane) HoldsRegistration(name, incarnation string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	n, ok := p.nodes[name]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrUnregistered, name)
+	}
+
+	if incarnation == "" || n.incarnation == "" {
+		return fmt.Errorf("%w: node %q's report names no process the plane holds", ErrRefused, name)
+	}
+
+	return supersededLocked(n, name, incarnation)
+}
+
 // ErrNotEntitled means a node asked for something no command it holds allows.
 var ErrNotEntitled = errors.New("nodeplane: this node holds no command that entitles it to that")
 

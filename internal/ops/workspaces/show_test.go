@@ -59,4 +59,14 @@ func TestShowSaysAWorkspaceItsNodeClosed(t *testing.T) {
 	if strings.Contains(out.String(), "egress:") {
 		t.Errorf("a workspace on another VMM is shown closed: %q", out.String())
 	}
+
+	// NOR ONE NOT RUNNING, whose VMM is stopping or gone, on the compute it was said of.
+	ws.CurrentCompute, ws.State = "c1", workspace.StateSuspending
+	out.Reset()
+
+	printWorkspace(&out, ws, nil, nil)
+
+	if strings.Contains(out.String(), "egress:") {
+		t.Errorf("a workspace not running is shown closed: %q", out.String())
+	}
 }

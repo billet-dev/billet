@@ -1530,7 +1530,10 @@ const (
 	// VersionWorkspaceEgress is the version from which a node says which of its workspaces its egress
 	// host closed because it cannot serve their network rules, with why, and which it serves
 	// (WorkspaceEgressRequest, POST /v1/nodes/{node}/workspace-egress, #1484), after every sweep, and
-	// the plane records the closure on each workspace for its compute, which its shows say.
+	// the plane records the closure on each workspace for its compute, which its shows say. Its reasons
+	// (rules_unrestored, rules_unproved, record_unread) are this version's closed set, which the plane
+	// refuses a report outside of whole: a reason a later billet adds is carried only from a later
+	// version, below which its node leaves that compute out.
 	//
 	// REPORTED BELOW IT, never refused: a plane below has no such route and is not asked, so its
 	// workspaces' shows say nothing, and the node's log is the only word. MinVersion does not move.

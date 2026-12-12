@@ -537,6 +537,19 @@ func TestAWorkspaceIsClosedOrLeftWhileTheHostsNetworksCannotBeRead(t *testing.T)
 				t.Errorf("closed %t, want %t; scripts:\n%s", closed, c.closed, strings.Join(after, "\n"))
 			}
 
+			// AND SAID SO OF THE WORKSPACE (#1484), why from whether its own rules had gone; one left as
+			// it is, served.
+			state, ok := h.Routed()
+
+			switch want := map[bool]ClosedWhy{true: ClosedUnrestored, false: ClosedUnproved}[c.gone]; {
+			case !ok:
+				t.Error("the host said nothing of its workspaces")
+			case c.closed && state.Closed[guestKey] != want:
+				t.Errorf("a workspace closed while served was said %+v, want closed %q", state, want)
+			case !c.closed && (len(state.Closed) != 0 || !slices.Equal(state.Served, []string{guestKey})):
+				t.Errorf("a workspace left as it is was said %+v, want served", state)
+			}
+
 			for _, s := range after {
 				if strings.Contains(s, "@allow_"+guestKey+" accept") {
 					t.Errorf("rules were written from networks this sweep could not read:\n%s", s)

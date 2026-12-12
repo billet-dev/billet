@@ -2007,6 +2007,14 @@ func (h *handler) workspaceEgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ONLY THE PROCESS REGISTERED HERE NOW, never one this plane has not seen since it started: a
+	// superseded process's word that a workspace is served would clear what its replacement said.
+	if err := h.plane.HoldsRegistration(r.PathValue("node"), r.Header.Get(nodeapi.HeaderIncarnation)); err != nil {
+		writeStoreErr(w, err)
+
+		return
+	}
+
 	report := alloc.WorkspaceEgressReport{Closed: make(map[string]workspace.EgressClosedWhy, len(req.Closed)),
 		Served: req.Served}
 

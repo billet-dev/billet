@@ -134,6 +134,9 @@ type attached struct {
 	// replaces without reporting them as removed by something else; closing says this process owes
 	// it that drop, written or not, until its rules are written again. Under the lifecycle lock.
 	closedByUs, closing bool
+	// closingWhy is why this process closed it while serving it (#1484), set with closing. Under the
+	// lifecycle lock.
+	closingWhy ClosedWhy
 	// pendingMark is a mark an adoption gave nft that may or may not have committed: held for this
 	// guest and freed at its removal, but never its mark, which a quarantine would take for the one
 	// its rules carry. Under the lifecycle lock.
@@ -1727,6 +1730,13 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 // whole job's.
 func (h *Host) closeLive(ctx context.Context, a *attached, why error, gone bool) {
 	a.applied, a.closing = "", true
+
+	// WHY IT IS CLOSED, said of a workspace (#1484): its own rules had gone and could not be put
+	// back, or they could not be proved in force nor written.
+	a.closingWhy = ClosedUnproved
+	if gone {
+		a.closingWhy = ClosedUnrestored
+	}
 
 	if gone {
 		a.rec.incomplete()

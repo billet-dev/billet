@@ -35,6 +35,12 @@ func (p *egressPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	case "/v1/nodes/n1/workspace-egress":
+		if r.Method != http.MethodPost {
+			http.Error(w, "the route is POST", http.StatusMethodNotAllowed)
+
+			return
+		}
+
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
 
@@ -66,10 +72,19 @@ func (p *egressPlane) sent() []nodeapi.WorkspaceEgressRequest {
 func TestAWorkspaceEgressReportGoesOnlyToAPlaneWithTheRoute(t *testing.T) {
 	t.Parallel()
 
-	a, b, c := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)
-	report := alloc.WorkspaceEgressReport{
-		Closed: map[string]workspace.EgressClosedWhy{b: workspace.EgressRecordUnread, a: workspace.EgressRulesUnrestored},
-		Served: []string{c},
+	c := strings.Repeat("c", 32)
+	report := alloc.WorkspaceEgressReport{Closed: map[string]workspace.EgressClosedWhy{}, Served: []string{c}}
+
+	// EIGHT CLOSED, so an order the map gave is never the sorted one by chance.
+	var sorted []nodeapi.WorkspaceEgressClosed
+	for _, d := range "01234567" {
+		id, why := strings.Repeat(string(d), 32), workspace.EgressRulesUnrestored
+		if d%2 == 1 {
+			why = workspace.EgressRecordUnread
+		}
+
+		report.Closed[id] = why
+		sorted = append(sorted, nodeapi.WorkspaceEgressClosed{Compute: id, Reason: string(why)})
 	}
 
 	for version, want := range map[int]int{nodeapi.VersionWorkspaceEgress - 1: 0, nodeapi.VersionWorkspaceEgress: 1} {
@@ -103,9 +118,7 @@ func TestAWorkspaceEgressReportGoesOnlyToAPlaneWithTheRoute(t *testing.T) {
 			continue
 		}
 
-		if !slices.Equal(got[0].Closed, []nodeapi.WorkspaceEgressClosed{
-			{Compute: a, Reason: "rules_unrestored"}, {Compute: b, Reason: "record_unread"},
-		}) || !slices.Equal(got[0].Served, []string{c}) {
+		if !slices.Equal(got[0].Closed, sorted) || !slices.Equal(got[0].Served, []string{c}) {
 			t.Fatalf("v%d: the plane heard %+v", version, got[0])
 		}
 	}
