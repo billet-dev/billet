@@ -352,3 +352,61 @@ func TestAResumeItsDenyListRefusedSaysWhatToChangeAtOnce(t *testing.T) {
 		})
 	}
 }
+
+// A DENIAL THAT PASSED IS NEVER SAID ON (#1470): the deny list fixed, a resume then not attempted
+// for a reason without words of its own is forgotten until its threshold, and said only then.
+func TestAStorageDenialThatPassedIsForgottenUntilTheThreshold(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	ctl, a, wire := controllerOver(t, workspacectl.WithClock(clock.now),
+		workspacectl.WithGenerationKeys(&countingGenerationKeys{}))
+	ws := resumeRefused(t, ctl, a, wire)
+
+	wire.mu.Lock()
+	wire.storageDenied = &nodeapi.StorageDenial{Deny: "10.20.0.0/16", Storage: "10.20.0.0/24"}
+	wire.wires = map[string]int{ctlNode: nodeapi.VersionStorageDenied}
+	wire.mu.Unlock()
+
+	passes(t, ctl, 1)
+
+	waiting := func() string {
+		t.Helper()
+
+		got, err := a.Workspace(t.Context(), ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		w, _ := got.WaitingStart()
+
+		return w
+	}
+
+	if w := waiting(); !strings.Contains(w, "covers 10.20.0.0/24") {
+		t.Fatalf("the denial was said as %q", w)
+	}
+
+	wire.mu.Lock()
+	wire.storageDenied = nil
+	wire.mu.Unlock()
+
+	for range 3 {
+		clock.advance(time.Minute)
+		passes(t, ctl, 1)
+	}
+
+	if w := waiting(); w != "" {
+		t.Fatalf("three minutes after the denial passed the workspace still says %q, want nothing", w)
+	}
+
+	// ITS ASKS BACK OFF, so the threshold is said at the first ask past it.
+	for range 20 {
+		clock.advance(time.Minute)
+		passes(t, ctl, 1)
+	}
+
+	if w := waiting(); w == "" || strings.Contains(w, "covers") {
+		t.Fatalf("past its threshold the workspace says %q, want its host not taking it", w)
+	}
+}

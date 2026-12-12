@@ -1739,3 +1739,38 @@ func TestAResumeWhoseDenyListCoversItsHomesStorageIsNotAttempted(t *testing.T) {
 		t.Errorf("the home's record outlived the release (%v)", err)
 	}
 }
+
+// A VMM FOUND IS NEVER ANSWERED NOT ATTEMPTED (#1470): its guest may hold the home an earlier
+// resume attached, so a deny list covering the home's storage answers a plain error, says no
+// denial, and lets go of nothing.
+func TestAResumeWhoseDenyListCoversItsHomesStorageWithAVMMFoundIsAnError(t *testing.T) {
+	t.Parallel()
+
+	cmd := withGenerationKey(aLaunch())
+	cmd.GenerationEvidence = &nodeapi.GenerationEvidence{}
+	cmd.Deliveries = nodeapi.WorkspaceDeliveries{aHomeDelivery()}
+	cmd.Network.Deny = []string{"10.20.0.0/16"}
+
+	records := filepath.Join(t.TempDir(), "homes")
+	homes := &recordingHomes{records: records}
+
+	host := &suspendingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{kind: config.ProviderFirecracker,
+		live: map[string]*provider.Instance{provider.InstanceName(cmd.Compute): {Running: false}}}}}
+	a, node := newAllocatorWithHost(t)
+	r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil,
+		WithHomes(map[string]HomeAttacher{config.HomesCephFS: homes}, records),
+		WithGenerationSealers(fakeGenerationSealers))
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceResume, cmd, false)
+	if res.OK || res.Workspace.NotAttempted || res.Workspace.NothingStarted || res.Workspace.StorageDenied != nil {
+		t.Fatalf("a resume with its VMM found answered %+v (%s), want a plain error", res.Workspace, res.Error)
+	}
+
+	if host.resumed != 0 {
+		t.Error("the backend was asked to resume beside a deny list covering its home's storage")
+	}
+
+	if attached, detached := homes.seen(); len(attached) != 1 || len(detached) != 0 {
+		t.Errorf("the home attached %v was let go of %v, want it kept for the VMM found", attached, detached)
+	}
+}

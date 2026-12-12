@@ -174,20 +174,41 @@ func (c *Computes) startNotAttempted(ctx context.Context, cmp workspace.Compute,
 	r.next = now.Add(min(startRetryFirst<<min(r.asks-1, 10), startRetryMax))
 
 	// SAID AGAIN WHEN WHAT IS SAID CHANGES (#1470): a deny list fixed, the resume then not attempted for
-	// another reason, says that reason, never the denial that passed.
+	// another reason, says that reason, never the denial that passed; and a reason without words of
+	// its own is said only past the threshold, its denial forgotten until then.
 	words := startWaitingWords
 	if said != "" {
 		words = said
 	}
 
-	say := (!r.said && (said != "" || now.Sub(r.since) >= startWaitSaid)) || (r.said && words != r.words)
+	due := said != "" || now.Sub(r.since) >= startWaitSaid
+	say := due && (!r.said || words != r.words)
+	forget := !due && r.said
+
 	if say {
 		r.said, r.words = true, words
+	}
+
+	if forget {
+		r.said, r.words = false, ""
 	}
 
 	since, asks, next := r.since, r.asks, r.next
 
 	c.mu.Unlock()
+
+	if forget {
+		if err := c.ledger.ForgetStartWaiting(ctx, cmp.WorkspaceID); err != nil {
+			c.log.Warn("could not forget a waiting start's reason that passed; it is said again at the next answer",
+				"workspace", cmp.WorkspaceID, "compute", cmp.ID, "error", err)
+
+			c.mu.Lock()
+			r.said, r.words = true, ""
+			c.mu.Unlock()
+		}
+
+		return
+	}
 
 	if !say {
 		return
