@@ -849,7 +849,8 @@ const MaxRebuildsRead = 1000
 // fingerprint for it recorded under its current registration, each another than its own, and there is
 // at least one. A host not asked yet keeps it, as does one of its own fingerprint that takes no work now,
 // a golden that records no fingerprint, and a store no such host serves: could-not-tell is never
-// unrestorable.
+// unrestorable. An unshared golden is judged on the hosts its copy is present on alone, since none other
+// restores it now, one still copying it among them.
 func (a *Allocator) GoldenUnrestorable(ctx context.Context, golden workspace.Golden) (bool, error) {
 	if golden.Evidence.Fingerprint == "" {
 		return false, nil

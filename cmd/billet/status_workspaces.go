@@ -266,8 +266,9 @@ func rebuildWords(g *alloc.GoldenUnplaceable) string {
 	switch {
 	case r == nil:
 		return "the control plane rebuilds it when it is what a workspace starts from (its repository's newest, or " +
-			"base_image's) and every host holding it has said another; a host not asked yet keeps it, and a rebuild " +
-			"refused is said in the control plane's log"
+			"base_image's), every host holding it has said another, no build of its scope builds and its scope's " +
+			"last rebuild was asked over 6h ago; a host not asked yet keeps it, and a rebuild refused is said in " +
+			"the control plane's log"
 	case r.State == workspace.GoldenBuilding || r.State == workspace.GoldenPublishing:
 		return fmt.Sprintf("its rebuild %s is %s", r.ID, r.State)
 	case r.State == workspace.GoldenFailed:

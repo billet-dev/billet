@@ -432,8 +432,7 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 
 	for i := range unsettled {
 		u := &unsettled[i]
-		if _, ok := workspace.UnrestorableRebuildOf(u.RequestedBy); ok && stillBuilding(u) &&
-			u.Kind == workspace.GoldenRepository && strings.EqualFold(u.Scope, g.Scope) {
+		if _, ok := workspace.UnrestorableRebuildOf(u.RequestedBy); ok && stillBuilding(u) && sameScope(u, &g) {
 			return nil
 		}
 	}

@@ -323,8 +323,8 @@ func TestAGoldenIsNotRebuiltWhileABuildOfItsScopeBuilds(t *testing.T) {
 	}
 }
 
-// A REBUILD A GOLDEN OF ITS SCOPE ASKED AFTER IT WAS PUBLISHED BESIDE IS RETIRED WITH THE GOLDEN IT
-// REPLACED, whichever published first: the later choice stays the newest.
+// A REBUILD A LATER BUILD OF ITS SCOPE WAS PUBLISHED BEFORE IS RETIRED WITH THE GOLDEN IT REPLACED: the
+// later choice stays the newest.
 func TestARebuildAnOperatorsLaterBuildSupersedesIsRetired(t *testing.T) {
 	t.Parallel()
 
@@ -361,12 +361,13 @@ func TestARebuildAnOperatorsLaterBuildSupersedesIsRetired(t *testing.T) {
 	}
 }
 
-// A REPOSITORY THE REBUILD LOOP OWES A REBUILD IS ONE BUILD OF ITS SCOPE, never two: the rebuild of
-// its golden no host could restore, asked first, is waited for.
+// A REPOSITORY THE REBUILD LOOP OWES A REBUILD IS ONE BUILD OF ITS SCOPE, never two, whatever room
+// the cap leaves: the rebuild of its golden no host could restore, asked first, is waited for, and the
+// owed one is dropped once that is the newest, owing nothing it already holds.
 func TestAnOwedRebuildAndAnUnrestorableGoldenBuildOnce(t *testing.T) {
 	t.Parallel()
 
-	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true, MaxConcurrentBuilds: 2})
 	h.changes.answers(rebuildHead, false, "package-lock.json")
 	h.declaresAt(optedIn, rebuildHead)
 	h.hostSays(t, h.golden, "sha256:another")
@@ -376,8 +377,9 @@ func TestAnOwedRebuildAndAnUnrestorableGoldenBuildOnce(t *testing.T) {
 		t.Fatalf("a pass asked %d builds of one scope, want one", n)
 	}
 
-	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 1 {
-		t.Fatalf("the golden no host restores was asked %d rebuilds, want the one", n)
+	rebuild := h.rebuildsOf(t, h.golden.ID)
+	if len(rebuild) != 1 {
+		t.Fatalf("the golden no host restores was asked %d rebuilds, want the one", len(rebuild))
 	}
 
 	if row := h.row(t); row.BuildingGolden != "" || row.QueuedCommit != rebuildHead {
@@ -389,6 +391,68 @@ func TestAnOwedRebuildAndAnUnrestorableGoldenBuildOnce(t *testing.T) {
 
 	if n := len(h.buildingOf(t, netRepository)); n != 1 {
 		t.Fatalf("a pass later %d builds of one scope build, want one", n)
+	}
+
+	h.carried(t, rebuild[0].ID, true)
+	h.hostSays(t, h.golden, netFingerprint)
+	h.advance(config.DefaultGoldenPoll)
+	h.pass(t)
+	h.advance(config.DefaultGoldenPoll)
+	h.pass(t)
+
+	if row := h.row(t); row.QueuedCommit != "" || row.BuildingGolden != "" {
+		t.Fatalf("once the rebuild is the newest, the owed rebuild is %+v, want dropped", row)
+	}
+
+	if n := len(h.buildingOf(t, netRepository)); n != 0 {
+		t.Fatalf("once the rebuild is the newest, %d builds of its scope were asked", n)
+	}
+}
+
+// A REBUILD THE LOOP ONLY OWES DOES NOT HOLD A GOLDEN NO HOST CAN RESTORE: with rebuilds off it would
+// never be asked, so the golden is rebuilt.
+func TestAnOwedRebuildWithRebuildsOffHoldsNothing(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{})
+	h.declaresAt(optedIn, rebuildHead)
+
+	if _, err := h.a.QueueGoldenRebuild(t.Context(), netRepoID, netRepository, rebuildHead,
+		workspace.RebuildChanged, h.golden.ID); err != nil {
+		t.Fatalf("QueueGoldenRebuild: %v", err)
+	}
+
+	if row := h.row(t); row.QueuedCommit != rebuildHead {
+		t.Fatalf("the row is %+v, want owed", row)
+	}
+
+	h.hostSays(t, h.golden, "sha256:another")
+	h.pass(t)
+
+	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 1 {
+		t.Fatalf("a golden whose rebuild is only owed was asked %d rebuilds, want one", n)
+	}
+}
+
+// A REBUILD THE LOOP BUILDS HOLDS IT: that rebuild, at the same default branch, answers it.
+func TestARebuildTheLoopBuildsHoldsIt(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true, MaxConcurrentBuilds: 2})
+	h.changes.answers(rebuildHead, false, "package-lock.json")
+	h.declaresAt(optedIn, rebuildHead)
+	h.pass(t)
+
+	if row := h.row(t); row.BuildingGolden == "" {
+		t.Fatalf("the loop's rebuild is %+v, want building", row)
+	}
+
+	h.hostSays(t, h.golden, "sha256:another")
+	h.advance(config.DefaultGoldenPoll)
+	h.pass(t)
+
+	if n := len(h.rebuildsOf(t, h.golden.ID)); n != 0 {
+		t.Fatalf("a golden the loop's rebuild builds for was asked %d rebuilds", n)
 	}
 }
 
@@ -467,5 +531,45 @@ func TestOnlyWhatACreateStartsFromIsJudged(t *testing.T) {
 
 	if want := []string{"base", "kept", "other-repo", "repo-new"}; !slices.Equal(ids, want) {
 		t.Fatalf("judged %v, want %v", ids, want)
+	}
+}
+
+// A REBUILD PUBLISHED BEFORE A LATER BUILD OF ITS SCOPE IS KEPT, as any golden is: the later one is its
+// scope's newest already, and nothing published since retires a golden.
+func TestARebuildPublishedFirstIsKept(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{})
+	h.declaresAt(optedIn, rebuildHead)
+	h.hostSays(t, h.golden, "sha256:another")
+	h.pass(t)
+
+	rebuild := h.rebuildsOf(t, h.golden.ID)
+	if len(rebuild) != 1 {
+		t.Fatalf("a golden no host restores was asked %d rebuilds, want one", len(rebuild))
+	}
+
+	h.advance(time.Minute)
+
+	operators, err := h.req.BuildGolden(t.Context(), alloc.GoldenBuildRequest{Scope: netRepository, Image: netImage,
+		VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "operator test"}, DeclarationRead{})
+	if err != nil {
+		t.Fatalf("BuildGolden: %v", err)
+	}
+
+	h.carried(t, rebuild[0].ID, true)
+	h.hostSays(t, h.golden, netFingerprint)
+	h.pass(t)
+
+	h.advance(time.Minute)
+	h.carried(t, operators.ID, true)
+	h.pass(t)
+
+	for id, want := range map[string]workspace.GoldenState{
+		h.golden.ID: workspace.GoldenRetired, rebuild[0].ID: workspace.GoldenPublished, operators.ID: workspace.GoldenPublished,
+	} {
+		if st := goldenState(t, h, id); st != want {
+			t.Errorf("golden %s is %s, want %s", id, st, want)
+		}
 	}
 }
