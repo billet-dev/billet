@@ -218,11 +218,19 @@ func (r JobRecord) Runtime() (time.Duration, bool) {
 }
 
 // Duration is how long the job ran, from GitHub starting it to GitHub's result
-// reaching billet, as `billet jobs stats` takes it (JobFact.Duration), and false
-// while either is not recorded. The lease's teardown is not in it.
+// reaching billet, by the rule every report counts it by (JobFact.Duration), and
+// false while either is not recorded or the two are out of order. The lease's
+// teardown is not in it.
 func (r JobRecord) Duration() (time.Duration, bool) {
-	return between(parseStamp(r.StartedAt), parseStamp(r.ResultAt))
+	f := JobFact{StartedAt: parseStamp(r.StartedAt), ResultAt: parseStamp(r.ResultAt)}
+
+	return f.Duration()
 }
+
+// Wait is the job's queue wait by the rule every report counts it by
+// (JobWait.Wait): from GitHub queueing it to its start, false when either end is
+// not recorded.
+func (r JobRecord) Wait() (time.Duration, bool) { return r.Waited().Wait() }
 
 // Job reads one lease's history row. A lease that was never assigned a job is
 // ErrLeaseNotFound.

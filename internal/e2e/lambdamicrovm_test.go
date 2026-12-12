@@ -51,6 +51,8 @@ type e2eLambda struct {
 	// asked; loseCreate loses the next create's answer after it made one.
 	created    []string
 	tokens     map[string]string
+	tags       map[string]map[string]string
+	artifacts  map[string]string
 	creates    []string
 	loseCreate bool
 }
@@ -68,21 +70,22 @@ func (l *e2eLambda) CreateImage(_ context.Context, in awsmicrovm.ImageInput) (aw
 	arn := "arn:aws:lambda:us-west-2:111122223333:microvm-image:" + in.Name
 	l.creates = append(l.creates, in.ClientToken)
 
-	// A NAME IS ONE IMAGE: asked again under another token, it is a conflict, never the same image.
-	if token, ok := l.tokens[arn]; ok && token != in.ClientToken {
-		return awsmicrovm.ImageVersion{}, errors.New("ConflictException: the image exists")
+	// A NAME HELD IS A CONFLICT, under its own token or another, in flight or built (measured
+	// 2026-12-12): never the first answer again.
+	if _, ok := l.images[arn]; ok {
+		return awsmicrovm.ImageVersion{}, awsmicrovm.ErrConflict
 	}
 
-	if _, ok := l.images[arn]; !ok {
-		l.images[arn] = 0
-		l.tokens[arn] = in.ClientToken
-		l.created = append(l.created, arn)
+	l.images[arn] = 0
+	l.tokens[arn] = in.ClientToken
+	l.tags[arn] = in.Tags
+	l.artifacts[arn] = in.Artifact
+	l.created = append(l.created, arn)
 
-		if l.loseCreate {
-			l.loseCreate = false
+	if l.loseCreate {
+		l.loseCreate = false
 
-			return awsmicrovm.ImageVersion{}, errors.New("an answer lost on the way back")
-		}
+		return awsmicrovm.ImageVersion{}, errors.New("an answer lost on the way back")
 	}
 
 	return awsmicrovm.ImageVersion{Image: arn, Version: "1.0", State: awsmicrovm.VersionPending}, nil
@@ -105,7 +108,7 @@ func (l *e2eLambda) GetImageVersion(_ context.Context, image, version string) (a
 		state = awsmicrovm.VersionSuccessful
 	}
 
-	return awsmicrovm.ImageVersion{Image: image, Version: version, State: state}, nil
+	return awsmicrovm.ImageVersion{Image: image, Version: version, State: state, Artifact: l.artifacts[image]}, nil
 }
 
 func (l *e2eLambda) DeleteImage(context.Context, string) error { return nil }
@@ -113,8 +116,23 @@ func (l *e2eLambda) DeleteImage(context.Context, string) error { return nil }
 // ListImages, GetImage and List are the reclaim's, which this deployment's one golden never asks.
 func (l *e2eLambda) ListImages(context.Context, string) ([]awsmicrovm.Image, error) { return nil, nil }
 
-func (l *e2eLambda) GetImage(context.Context, string) (awsmicrovm.Image, error) {
-	return awsmicrovm.Image{}, awsmicrovm.ErrNotFound
+// GetImage answers an image made, building until its version's second read, with its tags.
+func (l *e2eLambda) GetImage(_ context.Context, arn string) (awsmicrovm.Image, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	reads, ok := l.images[arn]
+	if !ok {
+		return awsmicrovm.Image{}, awsmicrovm.ErrNotFound
+	}
+
+	img := awsmicrovm.Image{ARN: arn, Name: arn[strings.LastIndex(arn, ":")+1:], State: awsmicrovm.ImageCreating,
+		Tags: l.tags[arn]}
+	if reads > 1 {
+		img.State, img.Active = awsmicrovm.ImageCreated, "1.0"
+	}
+
+	return img, nil
 }
 
 func (l *e2eLambda) List(context.Context, string, string) ([]awsmicrovm.MicroVM, error) {
@@ -316,7 +334,8 @@ func lambdaGoldenSession(t *testing.T, loseCreate bool) {
 
 	engines := newSessionEngines(t)
 	lambda := &e2eLambda{t: t, engines: engines, images: map[string]int{}, imageOf: map[string]string{},
-		vms: map[string]*e2eVM{}, byToken: map[string]string{}, tokens: map[string]string{}, loseCreate: loseCreate}
+		vms: map[string]*e2eVM{}, byToken: map[string]string{}, tokens: map[string]string{}, tags: map[string]map[string]string{}, artifacts: map[string]string{},
+		loseCreate: loseCreate}
 	gw := &e2eGateway{held: map[browsergateway.Digest][]string{}}
 
 	var (

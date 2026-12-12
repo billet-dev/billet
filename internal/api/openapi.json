@@ -6098,6 +6098,17 @@
             "format": "int64",
             "type": "integer"
           },
+          "run_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "runner_id": {
             "description": "RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.",
             "format": "int64",
@@ -6136,6 +6147,18 @@
           "vcpu": {
             "format": "int64",
             "type": "integer"
+          },
+          "wait_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WaitMillis is the job's queue wait and RunMillis how long it ran, by the rules the job list counts them by (alloc.JobRecord.Wait and Duration), each null where an end is not recorded, never zero."
           },
           "window": {
             "anyOf": [
@@ -6194,6 +6217,7 @@
           "result",
           "run_attempt",
           "run_id",
+          "run_ms",
           "runner_id",
           "series_retired_at",
           "started_at",
@@ -6202,6 +6226,7 @@
           "tier",
           "usage",
           "vcpu",
+          "wait_ms",
           "workflow_ref"
         ],
         "type": "object"
@@ -6377,6 +6402,17 @@
             "format": "int64",
             "type": "integer"
           },
+          "run_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "runner_id": {
             "description": "RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.",
             "format": "int64",
@@ -6415,6 +6451,18 @@
           "vcpu": {
             "format": "int64",
             "type": "integer"
+          },
+          "wait_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WaitMillis is the job's queue wait and RunMillis how long it ran, by the rules the job list counts them by (alloc.JobRecord.Wait and Duration), each null where an end is not recorded, never zero."
           },
           "workflow_ref": {
             "type": "string"
@@ -6458,6 +6506,7 @@
           "rerun_decision",
           "result",
           "run_attempt",
+          "run_ms",
           "runner_id",
           "series_retired_at",
           "started_at",
@@ -6466,6 +6515,7 @@
           "tier",
           "usage",
           "vcpu",
+          "wait_ms",
           "workflow_ref"
         ],
         "type": "object"

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/usage"
@@ -48,6 +49,11 @@ type Record struct {
 	AssignedAt  string `json:"assigned_at"`
 	StartedAt   string `json:"started_at"`
 	FinishedAt  string `json:"finished_at"`
+	// WaitMillis is the job's queue wait and RunMillis how long it ran, by the
+	// rules the job list counts them by (alloc.JobRecord.Wait and Duration), each
+	// null where an end is not recorded, never zero.
+	WaitMillis *int64 `json:"wait_ms"`
+	RunMillis  *int64 `json:"run_ms"`
 	// GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are
 	// GitHub's clock; BoughtAt is when billet bought the lease, on billet's.
 	GitHubQueuedAt           string `json:"github_queued_at"`
@@ -189,6 +195,7 @@ func Build(p Parts) Record {
 			Npm: string(rec.Caches.Npm),
 		},
 	}
+	out.WaitMillis, out.RunMillis = millis(rec.Wait()), millis(rec.Duration())
 	out.EnergyEstimate = EnergyEstimateJSONOf(RecordEnergyEstimate(rec, u))
 	out.EgressUnreadable = p.Egress.Unreadable
 	if r := p.Egress.Row; r != nil {
@@ -205,6 +212,16 @@ func Build(p Parts) Record {
 	}
 
 	return out
+}
+
+// millis is a duration in milliseconds, or nil when it was not measured.
+func millis(d time.Duration, ok bool) *int64 {
+	if !ok {
+		return nil
+	}
+	ms := d.Milliseconds()
+
+	return &ms
 }
 
 // Encode writes the record as an indented JSON object and a newline, which is

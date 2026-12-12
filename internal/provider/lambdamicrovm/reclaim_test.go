@@ -44,10 +44,10 @@ func (f *fakeImages) image(arn string) (awsmicrovm.Image, bool) {
 	switch {
 	case f.noVersions:
 	case v.state == awsmicrovm.VersionFailed:
-		img.Failed = "1.0"
+		img.Failed = f.version(arn)
 	case v.state == awsmicrovm.VersionPending, v.state == awsmicrovm.VersionInProgress:
 	default:
-		img.Active = "1.0"
+		img.Active = f.version(arn)
 	}
 
 	return img, true

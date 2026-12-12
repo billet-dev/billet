@@ -20,10 +20,12 @@ import {
   type Step,
   type UsageSeries,
 } from "../jobs/series";
+import { stripOf, type Cut } from "../jobs/strip";
 import { bytesWords, durationWords, grouped, joulesWords, when } from "../jobs/words";
 import { Body, colors, Hint, Loading, Refused } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
+import { StepStrip } from "../ui/strip";
 import { radius, space, type } from "../ui/theme";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
@@ -46,6 +48,8 @@ export function JobUsageView({
   memoryBytes,
   reportedAt,
   ended,
+  steps = [],
+  cut,
 }: {
   lease: string;
   api: Api;
@@ -54,6 +58,10 @@ export function JobUsageView({
   memoryBytes: number;
   reportedAt: string;
   ended: boolean;
+  // steps are the job's steps as its VM reported them, drawn above the charts on its VM's clock, and
+  // cut what its report says of its own end.
+  steps?: { name: string; at_s: number }[];
+  cut?: Cut;
 }) {
   // READ AGAIN WHEN THE JOB ENDS, so a live answer is never left standing for one that has ended.
   const [series, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}/usage", { params: { path: { lease } } })), [lease, reportedAt, ended]);
@@ -72,6 +80,8 @@ export function JobUsageView({
           memoryBytes={memoryBytes}
           ended={ended || reportedAt !== ""}
           stale={series.value.live && series.stale ? series.stale.message : ""}
+          steps={steps}
+          cut={cut}
         />
       );
   }
@@ -85,12 +95,16 @@ export function SeriesView({
   memoryBytes,
   ended = true,
   stale = "",
+  steps = [],
+  cut,
 }: {
   series: UsageSeries;
   vcpu: number;
   memoryBytes: number;
   ended?: boolean;
   stale?: string;
+  steps?: { name: string; at_s: number }[];
+  cut?: Cut;
 }) {
   const points = series.points ?? [];
   if (points.length < 2) {
@@ -118,6 +132,8 @@ export function SeriesView({
   const thinned = points.length < series.samples || wide * 2 > spacings.length;
   const typical = [...spacings].sort((x, y) => x - y)[Math.floor(spacings.length / 2)] ?? 0;
   const stretch = thinned ? spanWords(points.length < series.samples ? span / (points.length - 1) : typical, durationWords) : "";
+  // THE STEPS ARE ITS VM'S, laid on its host's axis from the series' first sample.
+  const first = Date.parse(series.started_at);
 
   return (
     <View style={styles.charts}>
@@ -129,6 +145,7 @@ export function SeriesView({
           {`${series.live ? `Still running: what the node running it has measured so far, read again every five seconds; the final series comes with its usage report.${stale ? ` The last read failed (${stale}), so this is the last answer.` : ""} ` : ""}Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${grouped(series.samples)} points kept${thinned ? `, drawn as ${grouped(points.length)}, each about ${stretch} with every total kept` : ""}.${unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}`}
         </Hint>
       </View>
+      {steps.length > 0 && !Number.isNaN(first) ? <StepStrip strip={stripOf(steps, first, first + span, cut)} label="Its steps, by its VM's clock, laid on its host's time with no correction between the two" /> : null}
 
       <Chart
         title="CPU"

@@ -2830,6 +2830,7 @@ export interface components {
             run_attempt: number;
             /** Format: int64 */
             run_id: number;
+            run_ms: number | null;
             /**
              * Format: int64
              * @description RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.
@@ -2844,6 +2845,8 @@ export interface components {
             usage: components["schemas"]["jobrecord.UsageJSON"] | null;
             /** Format: int64 */
             vcpu: number;
+            /** @description WaitMillis is the job's queue wait and RunMillis how long it ran, by the rules the job list counts them by (alloc.JobRecord.Wait and Duration), each null where an end is not recorded, never zero. */
+            wait_ms: number | null;
             /** @description Window is present only when a window was asked for. */
             window?: components["schemas"]["jobrecord.WindowJSON"] | null;
             workflow_ref: string;
@@ -2911,6 +2914,7 @@ export interface components {
              * @description RunAttempt is which attempt of that run the job was, from GitHub's REST record; zero is not recorded, never a first attempt.
              */
             run_attempt: number;
+            run_ms: number | null;
             /**
              * Format: int64
              * @description RunnerID is GitHub's id for the runner registered, zero when none was recorded; LaunchIncarnation is the node process that launched the job and HolderIncarnation the one the ledger last recorded holding its compute, which for a quarantined lease is the holder before the quarantine.
@@ -2925,6 +2929,8 @@ export interface components {
             usage: components["schemas"]["jobrecord.UsageJSON"] | null;
             /** Format: int64 */
             vcpu: number;
+            /** @description WaitMillis is the job's queue wait and RunMillis how long it ran, by the rules the job list counts them by (alloc.JobRecord.Wait and Duration), each null where an end is not recorded, never zero. */
+            wait_ms: number | null;
             workflow_ref: string;
         };
         /** @description SeriesJSON is the series' account of its own sampling in a JSON record: its first and last sample on the host's clock, how many samples it holds, how long it did not see in all, and each interval it did not see, the first MaxGapsListed of them, with GapsMore the count past those. */
