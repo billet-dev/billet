@@ -1155,6 +1155,9 @@ func TestAnEndpointIsOneLabelUnderLambdaMicroVM(t *testing.T) {
 		"-abc.lambda-microvm.us-west-2.on.aws":                         false,
 		"ABC.lambda-microvm.us-west-2.on.aws":                          false,
 		".lambda-microvm.us-west-2.on.aws":                             false,
+		strings.Repeat("a", 64) + ".lambda-microvm.us-west-2.on.aws":   false,
+		strings.Repeat("a", 63) + ".lambda-microvm.us-west-2.on.aws":   true,
+		"abc.lambda-microvm.us-west-2.evil.on.aws":                     false,
 	} {
 		sub := endpointRe.FindStringSubmatch(host)
 		if got := len(sub) == 2 && sub[1] == "us-west-2"; got != want {

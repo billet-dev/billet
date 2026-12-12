@@ -73,7 +73,8 @@ func (dnsPipeConn) ReadFrom([]byte) (int, net.Addr, error) { return 0, nil, erro
 func (dnsPipeConn) WriteTo([]byte, net.Addr) (int, error) { return 0, errors.ErrUnsupported }
 
 // answerDNS answers one conversation on the UDP framing: A queries under the test's
-// domain with 127.0.0.1, and everything else with no record.
+// domain with 127.0.0.1, and everything else with no record, or, in a real test's run,
+// as a public resolver answers it.
 func answerDNS(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 
@@ -87,7 +88,7 @@ func answerDNS(conn net.Conn) {
 
 		answer := dnsAnswer(query[:n])
 		if realNames && !strings.HasSuffix(questionName(query[:n]), ".billet.example.") {
-			answer = forwardDNS(query[:n], answer)
+			answer = forwardDNS(query[:n])
 		}
 
 		if _, err := conn.Write(answer); err != nil {
@@ -100,8 +101,11 @@ func answerDNS(conn net.Conn) {
 // but the test's own is asked of a public resolver, since what it dials is real.
 var realNames = os.Getenv("BILLET_TEST_MICROVM_REGION") != ""
 
-// forwardDNS asks a public resolver query, answering fallback when it cannot.
-func forwardDNS(query, fallback []byte) []byte {
+// forwardDNS asks a public resolver query, answering a server failure when it cannot: could
+// not tell, never no such name.
+func forwardDNS(query []byte) []byte {
+	fallback := serverFailure(query)
+
 	d := net.Dialer{Timeout: 5 * time.Second}
 
 	conn, err := d.DialContext(context.Background(), "udp", "1.1.1.1:53")
@@ -127,6 +131,16 @@ func forwardDNS(query, fallback []byte) []byte {
 	}
 
 	return answer[:n]
+}
+
+// serverFailure is the answer to query that says its server failed (RCODE 2), its question kept.
+func serverFailure(query []byte) []byte {
+	answer := dnsAnswer(query)
+	if len(answer) >= 4 {
+		answer[3] = answer[3]&0xf0 | 2
+	}
+
+	return answer
 }
 
 // questionName is query's one question's name.

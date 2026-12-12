@@ -62,7 +62,10 @@ func requireRealMicroVM(t *testing.T) realMicroVMEnv {
 // (ADR-057): the real plane, wire and node, the provider built as the CLI builds it against Lambda,
 // EC2, S3 and a running gateway, a golden built as an image of this deployment's, a session of an
 // application listed for example.com alone, its listed page loaded and an unlisted one refused
-// through its own CDP, then released on AWS's TERMINATED and its golden's image reclaimed.
+// through its own CDP, then released on AWS's TERMINATED; the test's cleanup deletes its images.
+// IT DOES NOT PASS YET (measured 2026-12-12, docs/reference/records/managed-browser-backends.md):
+// the node cannot build a golden's image under its grant, and a session's forwarder never reached
+// the gateway.
 func TestRealLambdaMicroVMRunsASessionHeldToItsHosts(t *testing.T) {
 	env := requireRealMicroVM(t)
 
@@ -185,11 +188,12 @@ func TestRealLambdaMicroVMRunsASessionHeldToItsHosts(t *testing.T) {
 	cdp.call(t, "", "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &attached)
 
 	// THE LISTED HOST LOADS THROUGH THE GATEWAY, and an unlisted one is refused.
+	// AN UNLISTED HOST'S REFUSAL MEANS SOMETHING ONLY ONCE THE LISTED ONE LOADED: a session that
+	// reaches nothing is refused everything.
 	if got := cdp.navigate(t, attached.SessionID, "https://example.com/"); !strings.HasPrefix(got, "https://example.com/") {
 		t.Errorf("the session navigated to its listed host and came to %q", got)
-	}
-
-	if got := cdp.navigate(t, attached.SessionID, "https://www.iana.org/"); strings.HasPrefix(got, "https://www.iana.org/") {
+	} else if got := cdp.navigate(t, attached.SessionID, "https://www.iana.org/"); strings.HasPrefix(got,
+		"https://www.iana.org/") {
 		t.Errorf("the session navigated to an unlisted host and came to %q", got)
 	}
 
@@ -236,7 +240,13 @@ func reclaimRealImages(t *testing.T, region, deployment string) {
 		listed := &images[i]
 
 		img, err := c.GetImage(ctx, listed.ARN)
-		if err != nil || img.Tags[lambdamicrovm.OwnerTagKey] != deployment {
+		if err != nil {
+			t.Errorf("read %s to reclaim it, which may be the test's: %v", listed.Name, err)
+
+			continue
+		}
+
+		if img.Tags[lambdamicrovm.OwnerTagKey] != deployment {
 			continue
 		}
 
