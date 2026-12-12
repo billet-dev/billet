@@ -101,6 +101,9 @@ type ImageVersion struct {
 	Image   string
 	Version string
 	State   ImageVersionState
+	// Artifact is the code artifact's S3 URI the version was built from, as its read answers it:
+	// what proves which request built it.
+	Artifact string
 }
 
 // ImageInput is one build of an image: its first version (CreateImage) or another
@@ -314,7 +317,17 @@ func (c *Client) GetImageVersion(ctx context.Context, image, version string) (Im
 		return ImageVersion{}, ErrBadAnswer
 	}
 
-	return ImageVersion{Image: arn, Version: got, State: ImageVersionState(state)}, nil
+	// ITS CODE ARTIFACT, which the version's read answers (measured 2026-12-12); one absent is
+	// empty, and one not the model's shape refuses the read.
+	var artifact struct {
+		URI string `json:"uri"`
+	}
+
+	if present, ok := w.field("codeArtifact", &artifact); present && !ok {
+		return ImageVersion{}, ErrBadAnswer
+	}
+
+	return ImageVersion{Image: arn, Version: got, State: ImageVersionState(state), Artifact: artifact.URI}, nil
 }
 
 // DeleteImageVersion asks that one version of image be deleted; Lambda refuses an image's last

@@ -182,28 +182,39 @@ func (p *Provider) FetchGolden(ctx context.Context, _ string, want provider.Snap
 // its image is, which every node of the deployment acting there reads. The account is asked once
 // answered; could-not-tell is an error, never a store.
 func (p *Provider) StoreID(ctx context.Context) (string, error) {
+	account, err := p.accountID(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	return "lambda-microvm:" + account + ":" + p.cfg.Region, nil
+}
+
+// accountID is the account the node's credentials act in, asked once answered and held to an
+// account's id.
+func (p *Provider) accountID(ctx context.Context) (string, error) {
 	p.mu.Lock()
 	account := p.account
 	p.mu.Unlock()
 
-	if account == "" {
-		got, err := p.cfg.Account(ctx)
-		if err != nil {
-			return "", fmt.Errorf("lambdamicrovm: which account this node acts in: %w", err)
-		}
-
-		if len(got) != 12 || strings.Trim(got, "0123456789") != "" {
-			return "", errors.New("lambdamicrovm: the account this node acts in is not an account's id")
-		}
-
-		p.mu.Lock()
-		p.account = got
-		p.mu.Unlock()
-
-		account = got
+	if account != "" {
+		return account, nil
 	}
 
-	return "lambda-microvm:" + account + ":" + p.cfg.Region, nil
+	got, err := p.cfg.Account(ctx)
+	if err != nil {
+		return "", fmt.Errorf("lambdamicrovm: which account this node acts in: %w", err)
+	}
+
+	if len(got) != 12 || strings.Trim(got, "0123456789") != "" {
+		return "", errors.New("lambdamicrovm: the account this node acts in is not an account's id")
+	}
+
+	p.mu.Lock()
+	p.account = got
+	p.mu.Unlock()
+
+	return got, nil
 }
 
 // The bounds the provider holds itself to.

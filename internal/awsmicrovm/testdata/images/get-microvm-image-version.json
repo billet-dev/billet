@@ -1,0 +1,38 @@
+{
+    "baseImageArn": "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
+    "baseImageVersion": "4.2",
+    "buildRoleArn": "arn:aws:iam::111122223333:role/woei282-i-mvm-build",
+    "description": "woei282 image probe",
+    "codeArtifact": {
+        "uri": "s3://woei282-i-mvm-111122223333/ok.zip"
+    },
+    "logging": {
+        "cloudWatch": {
+            "logGroup": "/aws/lambda-microvms/woei282-i-a"
+        }
+    },
+    "egressNetworkConnectors": [
+        "arn:aws:lambda:us-west-2:aws:network-connector:aws-network-connector:INTERNET_EGRESS"
+    ],
+    "cpuConfigurations": [
+        {
+            "architecture": "X86_64"
+        }
+    ],
+    "resources": [
+        {
+            "minimumMemoryInMiB": 1024
+        }
+    ],
+    "imageArn": "arn:aws:lambda:us-west-2:111122223333:microvm-image:woei282-i-a",
+    "imageVersion": "1.0",
+    "state": "SUCCESSFUL",
+    "status": "ACTIVE",
+    "createdAt": "2026-12-12T05:52:11.078000-08:00",
+    "updatedAt": "2026-12-12T05:54:49.443000-08:00",
+    "tags": {
+        "tag-1": "value-1",
+        "tag-2": "value-2",
+        "tag-3": "value-3"
+    }
+}
