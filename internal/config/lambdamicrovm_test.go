@@ -21,6 +21,11 @@ const lambdaMicroVMNode = `node:
       address: 10.0.1.5:3128
       control_socket: /run/billet-gateway/control.sock
       account: billet-gateway
+    build:
+      base_image: arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1
+      role: arn:aws:iam::111122223333:role/billet-build
+      artifact_bucket: billet-artifacts
+      billet: /usr/lib/billet/linux-amd64/billet
 `
 
 func lambdaMicroVMConfig(t *testing.T, old, replacement string) string {
@@ -75,7 +80,7 @@ func TestALambdaMicroVMNodesBlockIsHeldToItsRules(t *testing.T) {
 	for _, tc := range []struct {
 		name, old, replacement, want string
 	}{
-		{"no block", "  lambda_microvm:\n    region: us-west-2\n    egress_connector: arn:aws:lambda:us-west-2:111122223333:network-connector:sessions\n    gateway:\n      address: 10.0.1.5:3128\n      control_socket: /run/billet-gateway/control.sock\n      account: billet-gateway\n", "", "node.lambda_microvm is required"},
+		{"no block", "  lambda_microvm:\n    region: us-west-2\n    egress_connector: arn:aws:lambda:us-west-2:111122223333:network-connector:sessions\n    gateway:\n      address: 10.0.1.5:3128\n      control_socket: /run/billet-gateway/control.sock\n      account: billet-gateway\n    build:\n      base_image: arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1\n      role: arn:aws:iam::111122223333:role/billet-build\n      artifact_bucket: billet-artifacts\n      billet: /usr/lib/billet/linux-amd64/billet\n", "", "node.lambda_microvm is required"},
 		{"no region", "    region: us-west-2\n", "    region: \"\"\n", "node.lambda_microvm.region is required"},
 		{"a region misspelled", "region: us-west-2", "region: uswest2", "does not look like an aws region"},
 		{"no vcpu", "  max_vcpu: 16\n", "", "node.max_vcpu is required when provider is lambda-microvm"},
@@ -175,6 +180,8 @@ func TestALambdaMicroVMNodesBlockIsHeldToWhatItsRunsUse(t *testing.T) {
 		"a gateway on every address":            {"address: 10.0.1.5:3128", "address: 0.0.0.0:3128", "gateway.address"},
 		"a relative socket":                     {"control_socket: /run/billet-gateway/control.sock", "control_socket: run/control.sock", "control_socket"},
 		"root's account":                        {"account: billet-gateway", "account: root", "gateway.account"},
+		"a relative billet":                     {"billet: /usr/lib/billet/linux-amd64/billet", "billet: billet", "build.billet"},
+		"a role by its name":                    {"role: arn:aws:iam::111122223333:role/billet-build", "role: billet-build", "build.role"},
 		"a gateway on loopback":                 {"address: 10.0.1.5:3128", "address: 127.0.0.1:3128", "gateway.address"},
 		"a gateway on a link-local address":     {"address: 10.0.1.5:3128", "address: 169.254.1.1:3128", "gateway.address"},
 	} {

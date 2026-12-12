@@ -41,6 +41,9 @@ type Lambda interface {
 	Get(ctx context.Context, id string) (awsmicrovm.MicroVM, error)
 	Terminate(ctx context.Context, id string) error
 	AuthToken(ctx context.Context, id string, port int, ttl time.Duration) (awsmicrovm.Token, error)
+	CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error)
+	GetImageVersion(ctx context.Context, image, version string) (awsmicrovm.ImageVersion, error)
+	DeleteImage(ctx context.Context, image string) error
 }
 
 // Gateway is the node's end of the gateway's control channel; *browsergateway.Control is one.
@@ -60,6 +63,9 @@ type Dialer func(ctx context.Context, url string, token awsmicrovm.Token, class 
 type Config struct {
 	// StateDir is the node's state directory; the run records are under it.
 	StateDir string
+	// Region is the AWS region its MicroVMs and images are in: the store its goldens are shared
+	// through, every node of the deployment in it seeing them.
+	Region string
 	// Ingress and Egress are the network connectors every run names: the endpoint's ingress,
 	// and the deployment's egress connector, which reaches only the gateway.
 	Ingress, Egress []string
@@ -70,19 +76,27 @@ type Config struct {
 
 	Lambda  Lambda
 	Gateway Gateway
+	// Account answers the AWS account the node's credentials act in, whose images it reads: a
+	// MicroVM image is its account's alone.
+	Account func(ctx context.Context) (string, error)
 	Dial    Dialer
 	Log     *slog.Logger
 	// Now is the node's clock, which a run's payload carries to its guest.
 	Now func() time.Time
+	// Build is what a golden build needs; a node without it builds none.
+	Build *BuildConfig
 }
 
 // Provider runs browser sessions in Lambda MicroVMs.
 type Provider struct {
 	cfg Config
 	rs  records
+	bs  builds
 
 	mu    sync.Mutex
 	conns map[string]map[microvmbridge.Class]*mux.Session
+	// account is the node's account, once Account answered it.
+	account string
 	// ends ends each held connection's context; dialing holds a name's dials of a class.
 	ends    map[*mux.Session]context.CancelFunc
 	dialing map[string]*sync.Mutex
@@ -93,8 +107,100 @@ type Provider struct {
 	launching map[string]*sync.Mutex
 }
 
-var _ provider.Provider = (*Provider)(nil)
-var _ provider.BrowserHost = (*Provider)(nil)
+var (
+	_ provider.Provider            = (*Provider)(nil)
+	_ provider.BrowserHost         = (*Provider)(nil)
+	_ provider.GoldenStore         = (*Provider)(nil)
+	_ provider.HostFingerprinter   = (*Provider)(nil)
+	_ provider.GoldenFingerprinter = (*Provider)(nil)
+	_ provider.GoldenSharer        = (*Provider)(nil)
+	_ provider.GoldenFetcher       = (*Provider)(nil)
+	_ provider.GoldenCapturer      = (*Provider)(nil)
+	_ provider.GoldenBuildHolder   = (*Provider)(nil)
+	_ provider.GoldenRemover       = (*Provider)(nil)
+)
+
+// Fingerprint is every lambda-microvm node's, whatever image it is asked of: a session runs on
+// Lambda's x86_64 MicroVMs, not this host, so a golden built through one node of the deployment
+// restores through any.
+const Fingerprint = "lambda-microvm/x86_64"
+
+// Fingerprint answers Fingerprint.
+func (p *Provider) Fingerprint(context.Context, string) (string, error) { return Fingerprint, nil }
+
+// GoldenFingerprint answers this node's fingerprint for a golden by its evidence, which is its
+// record here: a disk naming an image and version a run reads. Every MicroVM in the region is the
+// one machine, so the answer is the constant, asked of no one; a golden whose image is gone is
+// refused by its run.
+func (p *Provider) GoldenFingerprint(_ context.Context, _ string, want provider.SnapshotEvidence) (string, error) {
+	if _, _, err := snapshotOf(want.Disk); err != nil {
+		return "", err
+	}
+
+	return Fingerprint, nil
+}
+
+// ShareGolden shares nothing: a golden is its image, which every node of its region reads already.
+func (p *Provider) ShareGolden(_ context.Context, _ string, want provider.SnapshotEvidence) error {
+	_, _, err := snapshotOf(want.Disk)
+
+	return err
+}
+
+// FetchGolden holds a golden another node of its region built to an image version that built, its
+// evidence this backend's: a version gone, or never built, is absent here, and could-not-tell is
+// an error.
+func (p *Provider) FetchGolden(ctx context.Context, _ string, want provider.SnapshotEvidence) error {
+	image, version, err := snapshotOf(want.Disk)
+	if err != nil {
+		return err
+	}
+
+	if want.Fingerprint != Fingerprint {
+		return fmt.Errorf("lambdamicrovm: a golden of fingerprint %q is no image this backend runs", want.Fingerprint)
+	}
+
+	v, err := p.cfg.Lambda.GetImageVersion(ctx, image, version)
+
+	switch {
+	case errors.Is(err, awsmicrovm.ErrNotFound):
+		return provider.ErrGoldenAbsent
+	case err != nil:
+		return fmt.Errorf("lambdamicrovm: read a golden's image: %w", err)
+	case v.State != awsmicrovm.VersionSuccessful:
+		return fmt.Errorf("%w: its image version is %s", provider.ErrGoldenAbsent, v.State)
+	}
+
+	return nil
+}
+
+// StoreID is the store a golden of this backend is shared through: its account and region, where
+// its image is, which every node of the deployment acting there reads. The account is asked once
+// answered; could-not-tell is an error, never a store.
+func (p *Provider) StoreID(ctx context.Context) (string, error) {
+	p.mu.Lock()
+	account := p.account
+	p.mu.Unlock()
+
+	if account == "" {
+		got, err := p.cfg.Account(ctx)
+		if err != nil {
+			return "", fmt.Errorf("lambdamicrovm: which account this node acts in: %w", err)
+		}
+
+		if len(got) != 12 || strings.Trim(got, "0123456789") != "" {
+			return "", errors.New("lambdamicrovm: the account this node acts in is not an account's id")
+		}
+
+		p.mu.Lock()
+		p.account = got
+		p.mu.Unlock()
+
+		account = got
+	}
+
+	return "lambda-microvm:" + account + ":" + p.cfg.Region, nil
+}
 
 // The bounds the provider holds itself to.
 const (
@@ -118,6 +224,8 @@ func New(cfg Config) (*Provider, error) {
 	switch {
 	case cfg.StateDir == "" || !filepath.IsAbs(cfg.StateDir):
 		return nil, errors.New("lambdamicrovm: the node's state directory is not absolute")
+	case cfg.Region == "":
+		return nil, errors.New("lambdamicrovm: no region")
 	case len(cfg.Egress) == 0:
 		return nil, errors.New("lambdamicrovm: no egress connector: a run without one would reach the internet around the gateway")
 	case cfg.MaxDuration <= 0 || cfg.MaxDuration > config.LambdaMicroVMMaxLifetime:
@@ -125,8 +233,8 @@ func New(cfg Config) (*Provider, error) {
 			config.LambdaMicroVMMaxLifetime)
 	case !cfg.GatewayAddress.IsValid() || cfg.GatewayAddress.Port() == 0:
 		return nil, errors.New("lambdamicrovm: no gateway address for a session's forwarder")
-	case cfg.Lambda == nil || cfg.Gateway == nil || cfg.Dial == nil:
-		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway or its dialer")
+	case cfg.Lambda == nil || cfg.Account == nil || cfg.Gateway == nil || cfg.Dial == nil:
+		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway, its dialer or its account")
 	}
 
 	if cfg.Log == nil {
@@ -139,11 +247,16 @@ func New(cfg Config) (*Provider, error) {
 
 	p := &Provider{
 		cfg: cfg, rs: records{dir: filepath.Join(cfg.StateDir, "lambda-microvm", "runs")},
+		bs:    builds{dir: filepath.Join(cfg.StateDir, "lambda-microvm", "builds")},
 		conns: map[string]map[microvmbridge.Class]*mux.Session{}, launching: map[string]*sync.Mutex{},
 		ends: map[*mux.Session]context.CancelFunc{}, dialing: map[string]*sync.Mutex{}, said: map[string]string{},
 	}
 
 	if err := p.rs.ensure(); err != nil {
+		return nil, err
+	}
+
+	if err := records(p.bs).ensure(); err != nil {
 		return nil, err
 	}
 
@@ -163,10 +276,15 @@ func (p *Provider) Accepts(trust provider.TrustClass) error {
 	return nil
 }
 
-// Launch refuses: this provider runs no job, only browser sessions, which LaunchBrowser starts.
-func (p *Provider) Launch(_ context.Context, spec provider.Spec) (*provider.Instance, error) {
-	return nil, fmt.Errorf("lambdamicrovm: %s asks to run a %s, and this backend runs browser sessions alone",
-		spec.Name, spec.Workload)
+// Launch starts a browser golden's build, and refuses anything else: this provider runs no job,
+// and its browser sessions are started by LaunchBrowser.
+func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	if spec.Workload == provider.WorkloadGoldenBuild {
+		return p.launchBuild(ctx, spec)
+	}
+
+	return nil, fmt.Errorf("lambdamicrovm: %s asks to run a %s, and this backend runs browser sessions and "+
+		"builds their goldens alone", spec.Name, spec.Workload)
 }
 
 // lock holds name against every other act of the provider's on it, and answers its release.
@@ -222,6 +340,16 @@ func (p *Provider) tryLock(name string) (func(), bool) {
 // record whose run has no MicroVM answered yet is there and not running, since its run may have
 // been sent; any read AWS did not answer is an error.
 func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, bool, error) {
+	if b, found, err := p.bs.get(name); err != nil || found {
+		if err != nil {
+			return nil, false, err
+		}
+
+		inst, err := p.buildInstance(ctx, b)
+
+		return inst, err == nil, err
+	}
+
 	r, found, err := p.rs.get(name)
 	if err != nil || !found {
 		return nil, false, err
@@ -307,6 +435,13 @@ func (p *Provider) List(ctx context.Context) ([]*provider.Instance, error) {
 		return nil, err
 	}
 
+	built, err := p.bs.names()
+	if err != nil {
+		return nil, err
+	}
+
+	names = append(names, built...)
+
 	var out []*provider.Instance
 
 	for _, name := range names {
@@ -329,6 +464,14 @@ func (p *Provider) List(ctx context.Context) ([]*provider.Instance, error) {
 func (p *Provider) Destroy(ctx context.Context, name string) (provider.Teardown, error) {
 	unlock := p.lock(name)
 	defer unlock()
+
+	if b, found, err := p.bs.get(name); err != nil || found {
+		if err != nil {
+			return provider.TeardownRequested, err
+		}
+
+		return p.destroyBuild(ctx, b)
+	}
 
 	r, found, err := p.rs.get(name)
 	if err != nil {

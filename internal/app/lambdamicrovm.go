@@ -8,21 +8,28 @@ import (
 	"net/http"
 	"net/netip"
 	"os/user"
+	"slices"
 	"strconv"
 	"time"
 
+	"github.com/billet-dev/billet/internal/archivestore"
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/awsmicrovm"
+	"github.com/billet-dev/billet/internal/awssts"
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/imageaccept"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/lambdamicrovm"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // newLambdaMicroVM is a lambda-microvm node's provider: Lambda in its region with the node's own
 // credential, the deployment's gateway over its control socket, held to the gateway's account
 // (looked up by name, the account the package makes), and the bridge over the endpoint's TLS.
-func newLambdaMicroVM(cfg *config.Config) (provider.Provider, error) {
+func newLambdaMicroVM(cfg *config.Config, deployment string, account func(context.Context) (string, error)) (
+	provider.Provider, error,
+) {
 	b := cfg.Node.LambdaMicroVM
 	if b == nil {
 		return nil, errors.New("billet: node.lambda_microvm is missing; the provider is lambda-microvm")
@@ -38,17 +45,81 @@ func newLambdaMicroVM(cfg *config.Config) (provider.Provider, error) {
 		return nil, err
 	}
 
+	// THE CODE ARTIFACTS' BUCKET, through the one S3 put billet has: the no-delete hop the deployment
+	// archive goes through, under a prefix of the images' own.
+	artifacts, err := archivestore.NewS3(config.BackupS3Config{Bucket: b.Build.Bucket, Region: b.Region,
+		Prefix: "billet-microvm-images"}, awscreds.Default())
+	if err != nil {
+		return nil, fmt.Errorf("billet: node.lambda_microvm.build.artifact_bucket: %w", err)
+	}
+
 	return lambdamicrovm.New(lambdamicrovm.Config{
-		StateDir: cfg.Node.StateDir, Ingress: []string{config.IngressConnector(b.Region)},
+		StateDir: cfg.Node.StateDir, Region: b.Region, Ingress: []string{config.IngressConnector(b.Region)},
 		// LAMBDA'S WHOLE EIGHT HOURS, which the allocator places a session to (fitsBackendLife).
 		Egress: []string{b.EgressConnector}, MaxDuration: config.LambdaMicroVMMaxLifetime, GatewayAddress: addr,
 		Lambda:  awsmicrovm.New(b.Region, "", awscreds.Default(), nil),
 		Gateway: browsergateway.NewControl(b.Gateway.ControlSocket, uid),
 		// NO TIMEOUT ON THE CLIENT: a bridge connection lives as long as its session; its dial
 		// is bounded by its context, and its hello by the bridge's own wait.
-		Dial: lambdamicrovm.BridgeDialer(&http.Client{}),
-		Log:  slog.Default(),
+		Dial:    lambdamicrovm.BridgeDialer(&http.Client{}),
+		Account: account,
+		Log:     slog.Default(),
+		Build: &lambdamicrovm.BuildConfig{
+			Deployment: deployment, BaseImage: b.Build.BaseImage, BuildRole: b.Build.Role, Bucket: b.Build.Bucket,
+			Put: artifactPut(artifacts.Put),
+			Get: artifacts.Get,
+			// READ AT EACH BUILD, so a billet the operator replaced is the one the next image runs:
+			// a regular file, bounded, never a FIFO or a device.
+			Billet: func() ([]byte, error) {
+				return regularfile.ReadFile(b.Build.Billet, maxImageBillet, regularfile.Options{})
+			},
+			ChromeAccepted: func() bool { return chromeAccepted(cfg, deployment) },
+		},
 	})
+}
+
+// artifactPut is the bucket's no-clobber put in the backend's words: a key already written is
+// lambdamicrovm.ErrArtifactExists, which a build reads back rather than fails on.
+func artifactPut(put func(context.Context, string, []byte) error) func(context.Context, string, []byte) error {
+	return func(ctx context.Context, key string, body []byte) error {
+		err := put(ctx, key, body)
+		if errors.Is(err, archivestore.ErrObjectExists) {
+			return fmt.Errorf("%w: %w", lambdamicrovm.ErrArtifactExists, err)
+		}
+
+		return err
+	}
+}
+
+// stsAccount answers the account the node's credentials act in, as STS says.
+func stsAccount(region string) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		id, err := awssts.New(region, "", awscreds.Default(), nil).Whoami(ctx)
+
+		return id.Account, err
+	}
+}
+
+// maxImageBillet bounds the billet an image's artifact carries, several times the binary's size.
+const maxImageBillet = 512 << 20
+
+// chromeAccepted says whether google-chrome is accepted for this node: by its own images.accept,
+// or by its control plane's, as its registration recorded it for this deployment (#584).
+func chromeAccepted(cfg *config.Config, deployment string) bool {
+	if cfg.Images != nil && slices.Contains(cfg.Images.Accept, string(config.ComponentGoogleChrome)) {
+		return true
+	}
+
+	rec, ok, err := imageaccept.Read(cfg.Node.StateDir)
+	if err != nil {
+		// REFUSED, AND SAID: a record that cannot be read accepts nothing.
+		slog.Default().Warn("could not read the image acceptance this node's control plane recorded; "+
+			"no browser golden is built until it reads", "error", err)
+
+		return false
+	}
+
+	return ok && rec.Accepts(deployment, string(config.ComponentGoogleChrome))
 }
 
 // gatewayUID is account's uid, which must not be root's.

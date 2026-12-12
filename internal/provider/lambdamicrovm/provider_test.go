@@ -32,6 +32,29 @@ import (
 
 const testImage = "arn:aws:lambda:us-west-2:111122223333:microvm-image:browser"
 
+// testGolden is the plane's name for the golden, and testEvidence what its capture recorded: the
+// image and version a launch runs are the evidence's disk, never the golden's name.
+const testGolden = "golden-0123"
+
+var testEvidence = provider.SnapshotEvidence{Disk: testImage + "@1.0", Fingerprint: Fingerprint}
+
+// A RUN NAMES ONLY A GOLDEN OF THIS BACKEND'S FINGERPRINT.
+func TestARunNamesOnlyAGoldenOfThisBackend(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	other := testEvidence
+	other.Fingerprint = "firecracker/x86_64"
+
+	if _, err := r.p.LaunchBrowser(t.Context(), browserSpec(t, "billet-ws-other", nil), testGolden, other); err == nil {
+		t.Error("a golden of another backend was run")
+	}
+
+	if len(r.order) != 0 {
+		t.Errorf("a golden of another backend asked %v", r.order)
+	}
+}
+
 // fakeLambda is Lambda as measured on 2026-12-12: a token names its MicroVM for good, its
 // replayed answer the first one; a token in flight answers ErrConflict; another request's
 // parameters under a token answer ErrValidation. Each MicroVM it makes serves a real bridge.
@@ -49,6 +72,8 @@ type fakeLambda struct {
 	beforeRun func(token string)
 	getErr    error
 	order     *[]string
+	// images is its image calls', when a test builds one.
+	images *fakeImages
 	// stuck keeps a terminated MicroVM TERMINATING, never TERMINATED; terminateErr fails the next
 	// terminate.
 	stuck        bool
@@ -320,8 +345,10 @@ func newRig(t *testing.T) *rig {
 	r.g = &fakeGateway{held: map[browsergateway.Digest][]string{}, order: &r.order, identity: sha256.Sum256([]byte("gw"))}
 
 	p, err := New(Config{
-		StateDir: t.TempDir(), Ingress: []string{"ingress"}, Egress: []string{"egress"}, MaxDuration: time.Hour,
+		StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{"egress"},
+		MaxDuration:    time.Hour,
 		GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"), Lambda: r.l, Gateway: r.g,
+		Account: func(context.Context) (string, error) { return "111122223333", nil },
 		Dial: func(ctx context.Context, url string, _ awsmicrovm.Token, class microvmbridge.Class,
 			secret [microvmbridge.SecretSize]byte,
 		) (*mux.Session, error) {
@@ -381,7 +408,7 @@ func browserSpec(t *testing.T, name string, hosts []string) provider.Spec {
 func (r *rig) launch(t *testing.T, spec provider.Spec) (*provider.Instance, error) {
 	t.Helper()
 
-	return r.p.LaunchBrowser(t.Context(), spec, testImage+"@1.0", provider.SnapshotEvidence{})
+	return r.p.LaunchBrowser(t.Context(), spec, testGolden, testEvidence)
 }
 
 // A SESSION'S LAUNCH RECORDS ITS RUN BEFORE IT IS SENT, PROVES ITS FORK BY ITS BRIDGE, HANDS ITS
@@ -689,6 +716,11 @@ func TestADialReachesTheEngineOnlyThroughItsSessionsBridge(t *testing.T) {
 			t.Fatalf("dial %d: %v", port, err)
 		}
 
+		// A NET.CONN TAKING A DEADLINE, which the node's engine calls refuse to run without.
+		if c, ok := s.(net.Conn); !ok || c.SetDeadline(time.Now().Add(time.Minute)) != nil {
+			t.Errorf("port %d's stream takes no deadline", port)
+		}
+
 		if _, err := s.Write([]byte("ping")); err != nil {
 			t.Fatal(err)
 		}
@@ -930,7 +962,7 @@ func TestABridgesDialIsBoundedByItsCaller(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := r.p.LaunchBrowser(ctx, browserSpec(t, "billet-ws-hang", nil), testImage+"@1.0", provider.SnapshotEvidence{})
+		_, err := r.p.LaunchBrowser(ctx, browserSpec(t, "billet-ws-hang", nil), testGolden, testEvidence)
 		done <- err
 	}()
 
@@ -965,7 +997,7 @@ func TestAConnectionOutlivesTheCallThatOpenedIt(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 
-	if _, err := r.p.LaunchBrowser(ctx, spec, testImage+"@1.0", provider.SnapshotEvidence{}); err != nil {
+	if _, err := r.p.LaunchBrowser(ctx, spec, testGolden, testEvidence); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1340,5 +1372,88 @@ func TestARunReplacedBeforeItsMarkIsNeverMarkedEnded(t *testing.T) {
 
 	if now := mustRecord(t, r.p, spec.Name); now.Ended {
 		t.Error("the new run's record was marked ended for the old run's end")
+	}
+}
+
+// A LAUNCH RUNS THE IMAGE ITS GOLDEN'S EVIDENCE NAMES, never one its snapshot's name could be read as:
+// the plane names a golden by its own id.
+func TestALaunchRunsTheImageItsEvidenceNames(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-evidence", nil)
+
+	if _, err := r.p.LaunchBrowser(t.Context(), spec, testImage+"@1.0", provider.SnapshotEvidence{}); err == nil {
+		t.Error("a launch whose evidence names no image ran one its snapshot's name could be read as")
+	}
+
+	if _, err := r.p.LaunchBrowser(t.Context(), spec, testGolden, testEvidence); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := mustRecord(t, r.p, spec.Name); rec.Image != testImage || rec.ImageVersion != "1.0" {
+		t.Errorf("the run is of %s@%s, want the evidence's", rec.Image, rec.ImageVersion)
+	}
+}
+
+func (l *fakeLambda) CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error) {
+	if l.images == nil {
+		return awsmicrovm.ImageVersion{}, errors.New("no image in this test")
+	}
+
+	return l.images.CreateImage(ctx, in)
+}
+
+func (l *fakeLambda) GetImageVersion(ctx context.Context, image, version string) (awsmicrovm.ImageVersion, error) {
+	if l.images == nil {
+		return awsmicrovm.ImageVersion{}, awsmicrovm.ErrNotFound
+	}
+
+	return l.images.GetImageVersion(ctx, image, version)
+}
+
+func (l *fakeLambda) DeleteImage(ctx context.Context, image string) error {
+	if l.images == nil {
+		return awsmicrovm.ErrNotFound
+	}
+
+	return l.images.DeleteImage(ctx, image)
+}
+
+// THE STORE IS THE NODE'S ACCOUNT AND REGION, the account asked once answered and held to an
+// account's id; could-not-tell is no store.
+func TestTheStoreIsTheAccountAndRegion(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	var asked int
+
+	r.p.cfg.Account = func(context.Context) (string, error) {
+		asked++
+
+		return "111122223333", nil
+	}
+
+	for range 2 {
+		if id, err := r.p.StoreID(t.Context()); err != nil || id != "lambda-microvm:111122223333:us-west-2" {
+			t.Errorf("the store: %q %v", id, err)
+		}
+	}
+
+	if asked != 1 {
+		t.Errorf("the account was asked %d times, want once", asked)
+	}
+
+	for name, answer := range map[string]func(context.Context) (string, error){
+		"not an id":      func(context.Context) (string, error) { return "arn:aws:iam::111122223333:root", nil },
+		"could not tell": func(context.Context) (string, error) { return "", errors.New("no credentials") },
+	} {
+		other := newRig(t)
+		other.p.cfg.Account = answer
+
+		if id, err := other.p.StoreID(t.Context()); err == nil {
+			t.Errorf("an account %s is the store %q", name, id)
+		}
 	}
 }
