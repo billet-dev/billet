@@ -125,8 +125,9 @@ func (o *RepositoryGoldens) Choose(repository string, want GoldenSize) (*workspa
 		return o.newestOfShape(want.VCPU, want.Memory)
 	}
 
-	// A SHAPE DECIDED NOT KEPT takes the newest, whatever sizes the goldens offered declare.
-	if want.VCPU > 0 && want.Decided {
+	// A SHAPE DECIDED NOT KEPT takes the newest, whatever sizes the goldens offered declare, a shape
+	// known or not.
+	if want.Decided && !want.Kept {
 		return o.newest.golden, nil
 	}
 

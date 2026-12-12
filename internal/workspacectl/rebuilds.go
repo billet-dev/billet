@@ -53,7 +53,7 @@ type Rebuilds struct {
 	// comparison it was given for (#519): another size's golden at the same commit was never
 	// compared with it, and its staleness is not what that answer said.
 	polled map[int64]time.Time
-	tags   map[int64]map[string]string
+	tags   map[int64]map[string]headTag
 	// turnAt is, for each repository, when each of its watched sizes was last compared, by its
 	// shape (shapeKey), in this process (#519): a pass compares the size that waited longest for
 	// its turn, so every size is compared in turn however the head moves or a comparison fails,
@@ -101,7 +101,7 @@ func NewRebuilds(a *alloc.Allocator, cfg *config.WorkspacesConfig, access Rebuil
 	}
 
 	r := &Rebuilds{alloc: a, cfg: cfg, access: access, log: log, now: time.Now, every: rebuildTick,
-		polled: map[int64]time.Time{}, tags: map[int64]map[string]string{}, waitUntil: map[int64]time.Time{},
+		polled: map[int64]time.Time{}, tags: map[int64]map[string]headTag{}, waitUntil: map[int64]time.Time{},
 		turnAt:  map[int64]map[string]time.Time{},
 		capSaid: map[int64]time.Time{}, requestWaits: map[string]time.Time{},
 		unrestorableWaits: map[string]time.Time{}}
@@ -410,7 +410,8 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 	// A TAG IS ONLY WORTH SENDING FOR THE COMMIT IT WAS COMPARED WITH: a head unchanged since
 	// a comparison with another golden's commit says nothing of this one's, so a newer golden,
 	// or a process that never compared, asks plainly and compares again.
-	etag := r.tags[g.RepositoryID][g.ID]
+	last := r.tags[g.RepositoryID][g.ID]
+	etag := last.etag
 
 	changes, err := r.access.ChangesSince(ctx, g.Scope, g.RepositoryID, g.ApplicationCommit, etag)
 	if err != nil {
@@ -432,19 +433,27 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 		return nil
 	}
 
+	// UNCHANGED SINCE THIS GOLDEN'S LAST COMPARISON, whose head the row records again where another
+	// size's comparison recorded another since (#519): a branch rewound to it is said as it is.
 	if changes.NotModified {
-		if row.PollDetail != "" {
-			return r.alloc.RecordGoldenPoll(ctx, g.RepositoryID, g.Scope, row.Head, row.HeadETag, "")
+		if last.head != row.Head || row.PollDetail != "" {
+			return r.alloc.RecordGoldenPoll(ctx, g.RepositoryID, g.Scope, last.head, last.etag, "")
 		}
 
 		return nil
 	}
+
+	// A STALE COMPARISON THE ROW DID NOT TAKE (a hold on a failed head, say) keeps no tag, so it is
+	// compared again, plainly, and owed once the row takes it.
+	keep := true
 
 	if reason, stale := staleBy(w, changes); stale {
 		queued, err := r.alloc.QueueGoldenRebuild(ctx, g.RepositoryID, g.Scope, changes.Head, reason, g.ID)
 		if err != nil {
 			return err
 		}
+
+		keep = queued
 
 		if queued && row.QueuedCommit != changes.Head {
 			r.log.Info("a golden is owed a rebuild", "repository", g.Scope, "head", changes.Head,
@@ -460,12 +469,21 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 	}
 
 	if r.tags[g.RepositoryID] == nil {
-		r.tags[g.RepositoryID] = map[string]string{}
+		r.tags[g.RepositoryID] = map[string]headTag{}
 	}
 
-	r.tags[g.RepositoryID][g.ID] = changes.ETag
+	if keep {
+		r.tags[g.RepositoryID][g.ID] = headTag{etag: changes.ETag, head: changes.Head}
+	} else {
+		delete(r.tags[g.RepositoryID], g.ID)
+	}
 
 	return nil
+}
+
+// headTag is GitHub's tag for a golden's comparison with the head, and that head.
+type headTag struct {
+	etag, head string
 }
 
 // pruneTurns forgets the turns of every size, and the tags of every golden, no longer watched, and of
@@ -528,7 +546,19 @@ func (r *Rebuilds) cadence(ctx context.Context, w watched, row workspace.GoldenR
 		return nil
 	}
 
-	since := max(w.newest.PublishedAt, row.StartedAt, row.LastAt)
+	// FROM THIS SIZE'S OWN LAST REBUILD (#519): the row is the repository's, so its start and outcome
+	// count only where its last rebuild was of this size, or of a size it cannot tell; another size's
+	// rebuild never puts this one's cadence off.
+	since := w.newest.PublishedAt
+
+	ofThis, err := r.lastRebuildOf(ctx, row, w.newest)
+	if err != nil {
+		return err
+	}
+
+	if ofThis {
+		since = max(since, row.StartedAt, row.LastAt)
+	}
 
 	at, err := time.Parse(time.RFC3339Nano, since)
 	if err != nil {
@@ -547,6 +577,25 @@ func (r *Rebuilds) cadence(ctx context.Context, w watched, row workspace.GoldenR
 	}
 
 	return err
+}
+
+// lastRebuildOf says whether row's last rebuild was of g's size, true where it cannot tell (no golden
+// recorded, or one whose record is gone), so the repository's start and outcome then count.
+func (r *Rebuilds) lastRebuildOf(ctx context.Context, row workspace.GoldenRebuild, g workspace.Golden) (bool, error) {
+	if row.LastGolden == "" {
+		return true, nil
+	}
+
+	last, err := r.alloc.Golden(ctx, row.LastGolden)
+
+	switch {
+	case errors.Is(err, alloc.ErrGoldenNotFound):
+		return true, nil
+	case err != nil:
+		return false, err
+	}
+
+	return last.VCPU == g.VCPU && last.Memory == g.Memory, nil
 }
 
 // ask asks the rebuild a repository is owed, once min_interval has passed since its last:

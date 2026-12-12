@@ -1177,9 +1177,11 @@ func (c *Requests) newestGoldenAmong(published []workspace.Golden, repository st
 ) (workspace.Golden, error) {
 	var err error
 
+	// base is the base golden a create or a recovery may take: of a kept shape, the newest of that
+	// shape (#519), else the newest; anyBase the newest whatever its shape, which a refusal names.
 	var (
-		own  ownGoldens
-		base newestOf
+		own           ownGoldens
+		base, anyBase newestOf
 	)
 
 	for i := range published {
@@ -1196,7 +1198,10 @@ func (c *Requests) newestGoldenAmong(published []workspace.Golden, repository st
 		// so recorded is never chosen over a base golden that may be used.
 		case g.Kind == workspace.GoldenBase && c.cfg.BaseImage != "" && g.Image == c.cfg.BaseImage &&
 			g.Scope == workspace.BaseScope(g.Image) && g.RepositoryID == 0:
-			err = base.offer(g)
+			err = anyBase.offer(g)
+			if err == nil && (!want.Kept || want.VCPU <= 0 || (g.VCPU == want.VCPU && g.Memory == want.Memory)) {
+				err = base.offer(g)
+			}
 		}
 
 		if err != nil {
@@ -1214,8 +1219,8 @@ func (c *Requests) newestGoldenAmong(published []workspace.Golden, repository st
 	switch {
 	case chosen != nil:
 		return *chosen, nil
-	case want.Kept && base.golden != nil && base.golden.VCPU == want.VCPU && base.golden.Memory == want.Memory:
-		// A KEPT SHAPE THE BASE GOLDEN IS, where the repository has none of it here (#519).
+	case want.Kept && want.VCPU > 0 && base.golden != nil:
+		// A KEPT SHAPE A BASE GOLDEN IS, where the repository has none of it here (#519).
 		return *base.golden, nil
 	case own.Newest() != nil && want.Kept:
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
@@ -1227,12 +1232,12 @@ func (c *Requests) newestGoldenAmong(published []workspace.Golden, repository st
 	case want.Name != "":
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: %s has no golden of its own, so none of size %q",
 			alloc.ErrWorkspaceRefused, ErrNoGolden, alloc.ErrNoGoldenOfSize, repository, want.Name)
-	case want.Kept && base.golden != nil && (base.golden.VCPU != want.VCPU || base.golden.Memory != want.Memory):
+	case want.Kept && want.VCPU > 0 && anyBase.golden != nil:
 		// A SHAPE KEPT IS NEVER CHANGED BY THE BASE (#519): a workspace of a size its repository
 		// declared is recovered at that size or not at all.
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %w: no golden of %s of %d vCPU and %s, its workspace's size, "+
 			"is published here, and the base golden is %d vCPU and %s", alloc.ErrWorkspaceRefused, ErrNoGolden,
-			errShapeKept, repository, want.VCPU, want.Memory, base.golden.VCPU, base.golden.Memory)
+			errShapeKept, repository, want.VCPU, want.Memory, anyBase.golden.VCPU, anyBase.golden.Memory)
 	case base.golden != nil:
 		return *base.golden, nil
 	case c.cfg.BaseImage == "":

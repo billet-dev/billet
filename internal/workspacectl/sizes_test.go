@@ -169,6 +169,9 @@ func TestAWorkspacesShapeIsKeptWhereSizesAreDeclared(t *testing.T) {
 		g == nil || g.ID != "newest" {
 		t.Errorf("a shape decided not kept: %+v, %v; want the newest, never the first declared size", g, err)
 	}
+	if g, err := declared.choose("acme/web", sizeWant{Decided: true}); err != nil || g == nil || g.ID != "newest" {
+		t.Errorf("no shape known, decided not kept: %+v, %v; want the newest", g, err)
+	}
 
 	// A GOLDEN THAT RECORDED SIZES KEEPS ITS SHAPE where its repository declares none now.
 	kept := sizedGolden(t, "kept", 2, 4*config.GiB, "2026-12-01T00:00:00Z", smallLarge)
@@ -431,7 +434,8 @@ func TestTheTurnsAreThoseOfTheSizesWatched(t *testing.T) {
 	kept := workspace.Golden{ID: "kept", VCPU: 2, Memory: 4 * config.GiB}
 	r := &Rebuilds{
 		turnAt: map[int64]map[string]time.Time{7: {shapeKey(kept): now, "8/1": now}, 8: {"2/4": now}},
-		tags:   map[int64]map[string]string{7: {"kept": "a", "replaced": "b"}, 8: {"gone": "c"}},
+		tags: map[int64]map[string]headTag{7: {"kept": {etag: "a"}, "replaced": {etag: "b"}},
+			8: {"gone": {etag: "c"}}},
 	}
 
 	r.pruneTurns(map[int64][]watched{7: {{newest: kept}}})
@@ -439,7 +443,7 @@ func TestTheTurnsAreThoseOfTheSizesWatched(t *testing.T) {
 	if len(r.turnAt) != 1 || len(r.turnAt[7]) != 1 || r.turnAt[7][shapeKey(kept)] != now {
 		t.Errorf("the turns after pruning: %v; want the kept size's alone", r.turnAt)
 	}
-	if len(r.tags) != 1 || len(r.tags[7]) != 1 || r.tags[7]["kept"] != "a" {
+	if len(r.tags) != 1 || len(r.tags[7]) != 1 || r.tags[7]["kept"].etag != "a" {
 		t.Errorf("the tags after pruning: %v; want the kept golden's alone", r.tags)
 	}
 }

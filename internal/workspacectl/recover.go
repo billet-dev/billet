@@ -64,25 +64,15 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		c.noteRecoveryDiscarded(ws)
 	}
 
-	// OF THE WORKSPACE'S OWN SIZE where its golden recorded sizes, or its repository declares sizes now
-	// in any store (#519), the declaration being the repository's and not a store's: a recovery never
-	// changes its shape.
-	// ITS SHAPE IS ITS GOLDEN'S, A REPOSITORY'S OR A BASE GOLDEN IT WAS RECOVERED ONTO, or, its golden's row
-	// gone, its last VMM's; whether it is kept is decided once, over every store, never by what one
-	// store's goldens declare, and from the same read of the ledger the golden is chosen from.
+	// ITS SHAPE IS ITS GOLDEN'S, A REPOSITORY'S OR A BASE GOLDEN IT WAS RECOVERED ONTO (#519), and whether it
+	// is kept is decided once, over every store, never by what one store's goldens declare, and from the
+	// same read of the ledger the golden is chosen from: a recovery never changes its shape.
 	want := sizeWant{Decided: true}
 	if from, ferr := c.alloc.Golden(ctx, ws.GoldenID); ferr == nil {
 		want.VCPU, want.Memory = from.VCPU, from.Memory
 		want.Kept = from.Kind == workspace.GoldenRepository && from.Sizes != ""
 	} else if !errors.Is(ferr, alloc.ErrGoldenNotFound) {
 		return ferr
-	} else if ws.CurrentCompute != "" {
-		compute, cerr := c.alloc.WorkspaceCompute(ctx, ws.CurrentCompute)
-		if cerr != nil && !errors.Is(cerr, alloc.ErrComputeNotFound) {
-			return cerr
-		}
-
-		want.VCPU, want.Memory = compute.VCPU, compute.Memory
 	}
 
 	published, err := c.alloc.PublishedGoldens(ctx)
@@ -97,7 +87,7 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 
 	// A SHAPE NOT ESTABLISHED WHERE SIZES ARE DECLARED is refused, never answered with any size.
 	if declared && want.VCPU <= 0 {
-		return c.refuseRecovery(ctx, ws, "its size cannot be read from its golden or its last VMM, and "+
+		return c.refuseRecovery(ctx, ws, "its size cannot be read, its golden's record being gone, and "+
 			ws.Repository+" declares sizes, so no golden of it can be chosen; build one and create the workspace again")
 	}
 
