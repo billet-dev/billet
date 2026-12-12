@@ -262,6 +262,36 @@ SELECT c.node,
           FROM workspace_computes WHERE phase NOT IN ('gone','refused')) c
  GROUP BY c.node, c.tier;
 
+-- name: ListFleetHosts :many
+-- Every host the fleet still expects to answer, offline ones included and decommissioned ones
+-- not, with what it contributes, whether an operator cordoned it, and what is charged to it now:
+-- its open leases of a tier and its workspace computes still charged (migration 86), counted
+-- apart, for the fleet its deployment's admins see (#519 phase 5).
+--
+-- ONE STATEMENT, so the hosts, their charges and their cordons are one moment's on either
+-- engine: separate reads in one view are separate snapshots under PostgreSQL's READ COMMITTED,
+-- and a decommission between two would show a host with no capacity that no committed state
+-- described.
+SELECT n.name, n.provider, n.site, n.live, n.total_vcpu, n.total_memory, n.cordoned_at,
+       CAST(COALESCE(c.vcpu, 0) AS BIGINT) AS charged_vcpu,
+       CAST(COALESCE(c.memory, 0) AS BIGINT) AS charged_memory,
+       CAST(COALESCE(c.job_leases, 0) AS BIGINT) AS job_leases,
+       CAST(COALESCE(c.computes, 0) AS BIGINT) AS computes
+  FROM nodes n
+  LEFT JOIN (SELECT u.node,
+                    SUM(u.vcpu) AS vcpu,
+                    SUM(u.memory) AS memory,
+                    SUM(u.job_lease) AS job_leases,
+                    SUM(1 - u.job_lease) AS computes
+               FROM (SELECT COALESCE(node, target_node, '') AS node, vcpu, memory, 1 AS job_lease
+                       FROM leases WHERE phase NOT IN ('done','failed')
+                     UNION ALL
+                     SELECT node, vcpu, memory, 0 AS job_lease
+                       FROM workspace_computes WHERE phase NOT IN ('gone','refused')) u
+              GROUP BY u.node) c ON c.node = n.name
+ WHERE n.decommissioned_at = ''
+ ORDER BY n.name;
+
 -- name: ListLiveNodeNames :many
 -- Every host still in contact, draining or not: where a lease counts toward
 -- its tier's floor (CountOpenPerTierOnLiveHosts says why a draining one does).

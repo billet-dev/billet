@@ -686,6 +686,12 @@ func (r *recording) SetDeadline(d time.Time) error {
 }
 
 func (r *recording) SetWriteDeadline(d time.Time) error {
+	// A CLEAR TAKES A WHILE HERE, as the forwarder's goroutine may be slow to reach it: the echo
+	// it carried is answered first, so a test that reads the events at the echo alone fails.
+	if d.IsZero() {
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	r.note(deadlineEvent("write", d))
 
 	return r.Conn.SetWriteDeadline(d)
@@ -725,23 +731,46 @@ func TestNoDeadlineOutlivesWhatItBounded(t *testing.T) {
 
 	r := <-held
 
-	r.mu.Lock()
-	events := slices.Clone(r.events)
-	r.mu.Unlock()
+	// THE CLEAR FOLLOWS THE WRITE ON THE FORWARDER'S OWN GOROUTINE, which the echo's arrival here
+	// is not ordered with: the gateway can answer, and this test read its answer, before the
+	// forwarder has cleared the deadline its write set. So the events are read once the browser's
+	// write was taken and what followed it settled, within a bound, never at the echo alone.
+	lastWrite := func(events []string) string {
+		var last string
+
+		for _, e := range events[min(3, len(events)):] {
+			if strings.HasPrefix(e, "write:") {
+				last = e
+			}
+		}
+
+		return last
+	}
+
+	var events []string
+
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		r.mu.Lock()
+		events = slices.Clone(r.events)
+		r.mu.Unlock()
+
+		if lastWrite(events) == "write:cleared" || time.Now().After(deadline) {
+			break
+		}
+
+		time.Sleep(time.Millisecond)
+	}
 
 	if len(events) < 3 || !slices.Equal(events[:3], []string{"both:set", "wrote", "both:cleared"}) {
 		t.Fatalf("the preamble's deadlines: %v, want it set, written and cleared", events)
 	}
 
-	var lastWrite string
-
-	for _, e := range events[3:] {
-		if strings.HasPrefix(e, "write:") {
-			lastWrite = e
-		}
+	if got := lastWrite(events); got != "write:cleared" {
+		t.Errorf("after the browser's write the gateway's write deadline was %q, want it cleared; %v", got, events)
 	}
 
-	if lastWrite != "write:cleared" {
-		t.Errorf("after the browser's write the gateway's write deadline was %q, want it cleared; %v", lastWrite, events)
+	// THE BROWSER'S WRITE WAS ITSELF BETWEEN A SET AND ITS CLEAR, never written without its bound.
+	if !slices.Contains(events[3:], "wrote") || !slices.Equal(events[len(events)-3:], []string{"write:set", "wrote", "write:cleared"}) {
+		t.Errorf("the browser's write: %v, want it set, written and cleared", events)
 	}
 }

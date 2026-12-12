@@ -117,6 +117,10 @@ func baseRoutes() []Route {
 			Summary: "The energy of the jobs the caller may see that started in a window, each source apart: " +
 				"the whole window, bucket by bucket, and by tier, workflow, repository and host", Response: JobEnergy{},
 			Parameters: statsParameters[:3], Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/caches", OperationID: "getJobCaches",
+			Summary: "What each cache did for the jobs the caller may see that started in a window, and each " +
+				"repository's warm and cold restores", Response: JobCaches{},
+			Parameters: statsParameters[:3], Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/counts", OperationID: "getJobCounts",
 			Summary: "How many of the jobs the caller may see were assigned in a window, by state and " +
 				"GitHub's result", Response: JobCounts{},
@@ -149,6 +153,10 @@ func baseRoutes() []Route {
 			Summary: "The deployment's alert rules and the newest notices about jobs the caller may see; " +
 				"read-only", Response: AlertsResponse{},
 			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/fleet", OperationID: "getFleet",
+			Summary: "The deployment's hosts, what the ledger charges each, and each tier's queue; only to the " +
+				"people server.edge.fleet.viewers names", Response: Fleet{},
+			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}", OperationID: "getJob", Summary: "One job's record",
 			Response: jobrecord.Record{}, PathParameter: "lease", Withheld: jobrecord.WithheldFromReaders,
 			Refusals: []int{http.StatusNotFound}},
@@ -392,6 +400,8 @@ type API struct {
 	terminalAsks perPerson
 	// alerts is the deployment's alert rules (#537), nil where it names none.
 	alerts *alertsReader
+	// fleet is the deployment's fleet and who sees it (#519 phase 5), nil where nobody does.
+	fleet *fleetAccess
 }
 
 // Option configures the API.
@@ -526,6 +536,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/jobs/counts", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCounts(w, r, grant) }))
 	handle("GET /api/v1/jobs/trends", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobTrends(w, r, grant) }))
 	handle("GET /api/v1/jobs/energy", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobEnergy(w, r, grant) }))
+	handle("GET /api/v1/jobs/caches", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCaches(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}/usage", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobUsage(w, r, grant, r.PathValue("lease"))
 	}))
@@ -540,6 +551,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 		a.jobTerminal(w, r, grant, r.PathValue("lease"))
 	}))
 	handle("GET /api/v1/alerts", jobs(func(w http.ResponseWriter, r *http.Request) { a.alertsRead(w, r, grant) }))
+	handle("GET /api/v1/fleet", jobs(func(w http.ResponseWriter, r *http.Request) { a.fleetRead(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.job(w, r, grant, r.PathValue("lease"))
 	}))
@@ -621,6 +633,8 @@ type SessionResponse struct {
 	Linked bool `json:"linked"`
 	// Scope is what they may see now, which a recheck can narrow.
 	Scope ScopeResponse `json:"scope"`
+	// Fleet says they see the deployment's fleet (server.edge.fleet.viewers).
+	Fleet bool `json:"fleet"`
 }
 
 // ScopeResponse is the organisations seen whole and the single repositories
@@ -636,7 +650,7 @@ func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {
 
 	out := SessionResponse{Kind: string(p.Kind), Issuer: p.Issuer, Subject: p.Subject,
 		DisplayName: p.DisplayName, SessionID: p.SessionID, ExpiresAt: g.ExpiresAt.UTC().Format(time.RFC3339),
-		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories()}}
+		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories()}, Fleet: a.seesFleet(g)}
 	if id, ok := p.GitHubID(); ok {
 		out.GitHubID = id
 		out.GitHubLogin, _ = p.GitHubLogin()

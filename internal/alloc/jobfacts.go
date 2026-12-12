@@ -48,6 +48,9 @@ type JobFact struct {
 	// groups, the window, CPU, peak memory, OOM kills, CPU pressure and energy;
 	// disk, network and the counters are not read.
 	Usage *JobUsage
+	// Caches is what the node saw each cache do for the job, each empty where it
+	// observed nothing; its generation is not read.
+	Caches CacheObservation
 }
 
 // Duration is how long the job ran on billet's clock, from GitHub starting it to
@@ -151,6 +154,9 @@ func jobFactOf(r *ledgerdb.ListJobFactsRow) JobFact {
 		Conclusion: r.Conclusion, Disruption: r.Disruption, StartedAt: parseStamp(r.StartedAt),
 		ResultAt: parseStamp(r.ResultAt), GitHubQueuedAt: parseStamp(r.GithubQueuedAt),
 		VCPU: r.Vcpu, Memory: r.Memory, PriceMicrosPerHour: r.PriceMicrosPerHour, InstanceType: r.InstanceType,
+		Caches: CacheObservation{ImageCache: ImageCache(r.ImageCache), ActionsCache: ActionsCache(r.ActionsCache),
+			BuildCaches: BuildCaches{Sticky: BuildCache(r.StickyCache), Git: BuildCache(r.GitCache),
+				Bazel: BuildCache(r.BazelCache), Go: BuildCache(r.GoCache), Npm: BuildCache(r.NpmCache)}},
 	}
 	if r.HasUsage == 0 {
 		return fact
