@@ -33,6 +33,8 @@ type session struct {
 	// marker is the file Stop looks for, and markedAtStop whether it was there.
 	marker       string
 	markedAtStop []bool
+	// stopLive is whether each Stop's context was live, with a deadline, when it was asked.
+	stopLive []bool
 }
 
 func (s *session) Start(_ context.Context, st Started) error {
@@ -44,11 +46,14 @@ func (s *session) Start(_ context.Context, st Started) error {
 	return s.fail
 }
 
-func (s *session) Stop(context.Context) error {
+func (s *session) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.stops++
+
+	_, bounded := ctx.Deadline()
+	s.stopLive = append(s.stopLive, ctx.Err() == nil && bounded)
 
 	_, err := os.Stat(s.marker)
 	s.markedAtStop = append(s.markedAtStop, err == nil)
@@ -881,5 +886,39 @@ func TestAHookIsAPost(t *testing.T) {
 
 	if rec.Code != http.StatusMethodNotAllowed || h.a.look != nil {
 		t.Errorf("GET /ready = %d, look %+v", rec.Code, h.a.look)
+	}
+}
+
+// THE AGENT'S OWN END ENDS THE SESSION AND TAKES NO HOOK AFTER: a started session is stopped once,
+// its marker removed first, whatever the context it was asked with allows, and a hook after it is
+// refused as one after an end.
+func TestTheAgentsEndEndsTheSessionForGood(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.restore()
+	h.call(t, "run", runBody(t, h.payload()))
+
+	spent, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := h.a.End(spent); err != nil || h.s.stops != 1 || len(h.s.markedAtStop) != 1 || h.s.markedAtStop[0] {
+		t.Errorf("the end: %v, stopped %d times, marked at its stop %v", err, h.s.stops, h.s.markedAtStop)
+	}
+
+	// ITS OWN BOUND, whatever the context it was asked with: live, with a deadline.
+	if len(h.s.stopLive) != 1 || !h.s.stopLive[0] {
+		t.Errorf("the session was stopped on a context live and bounded %v, want so", h.s.stopLive)
+	}
+
+	if err := h.a.End(t.Context()); err != nil || h.s.stops != 1 {
+		t.Errorf("a second end: %v, stopped %d times", err, h.s.stops)
+	}
+
+	for _, after := range []string{"ready", "validate", "run"} {
+		if code := h.call(t, after, runBody(t, h.payload())); code != http.StatusConflict {
+			t.Errorf("/%s after the end = %d", after, code)
+		}
 	}
 }

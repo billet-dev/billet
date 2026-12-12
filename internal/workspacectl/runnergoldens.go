@@ -322,10 +322,12 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 		r.copy(ctx, t, current, view.stores)
 	}
 
-	// A CURRENT GOLDEN A NODE REPORTED STALE IS REPLACED, no oftener than runnerStaleEvery a tier, and
-	// after a replacement that failed only once the failure's wait has passed; it is restored meanwhile
-	// where it is not stale, and retired once its successor is published.
-	stale := current != nil && r.stale.Reported(current.ID) && !r.now().Before(r.staleUntil[t.Label])
+	// A CURRENT GOLDEN A NODE REPORTED STALE, OR ONE NO HOST OF ITS TIER CAN RESTORE ANY MORE, IS REPLACED,
+	// no oftener than runnerStaleEvery a tier, and after a replacement that failed only once the failure's
+	// wait has passed; it is restored meanwhile where it still can be, and retired once its successor is
+	// published.
+	unrestorable := current != nil && r.unrestorable(ctx, t, current)
+	stale := current != nil && (r.stale.Reported(current.ID) || unrestorable) && !r.now().Before(r.staleUntil[t.Label])
 
 	if (current != nil && !stale) || pending || r.now().Before(r.waitUntil[t.Label]) {
 		return errors.Join(errs...)
@@ -345,7 +347,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 		}
 
 		r.log.Info("asked a tier's runner golden's build", "tier", t.Label, "golden", g.ID, "node", g.Node,
-			"replacing_stale", stale)
+			"replacing_stale", stale, "no_host_restores_it", unrestorable)
 	case errors.Is(err, alloc.ErrNoCapacity), errors.Is(err, alloc.ErrAdmissionSealed):
 		// NO ROOM, OR A DEPLOYMENT SEALED FOR A DRAIN: asked again after the wait, which no failure grows.
 		r.waitUntil[t.Label] = r.now().Add(runnerRetryAfter)
@@ -380,6 +382,10 @@ func (r *RunnerGoldens) follow(ctx context.Context, t *config.Tier) error {
 	case workspace.GoldenFailed:
 		delete(r.asked, t.Label)
 		r.failed(t, "its golden failed to build", g.Detail)
+
+		// A REPLACEMENT THAT FAILED IS ASKED AGAIN AFTER THE FAILURE'S WAIT, not the stale bound's, which
+		// holds back only replacements that were built.
+		delete(r.staleUntil, t.Label)
 	default:
 		delete(r.asked, t.Label)
 		r.failures[t.Label] = 0
@@ -430,6 +436,46 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 				"there meanwhile", "tier", t.Label, "golden", g.ID, "node", node, "error", err)
 		}
 	}
+}
+
+// unrestorable says whether no host of t can restore g any more (#939), as when its builder's host booted
+// another kernel since its capture: a launch names it nowhere then, so its tier boots cold until it is built
+// again. Judged on the tier's hosts holding a present copy of it, the only ones a launch is ever named it on,
+// and only on proof: every one of them has a fingerprint for it recorded under its current registration, and
+// each is another than its own, as alloc.goldenStale judges a repository's golden (#1678). One whose
+// fingerprint is not recorded yet (a node restarted and not yet asked again) is could-not-tell, which keeps
+// it, as does a read that failed and a tier none of whose hosts holds a copy.
+func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *workspace.Golden) bool {
+	nodes, err := r.alloc.TierNodes(ctx, *t)
+	if err != nil {
+		return false
+	}
+
+	copies, err := r.alloc.GoldenCopies(ctx, g.ID)
+	if err != nil {
+		return false
+	}
+
+	fingerprints, err := r.alloc.NodeFingerprints(ctx, g.FingerprintKey())
+	if err != nil {
+		return false
+	}
+
+	var holders int
+
+	for _, node := range nodes {
+		if copies[node] != workspace.CopyPresent {
+			continue
+		}
+
+		holders++
+
+		if f, ok := fingerprints[node]; !ok || f == g.Evidence.Fingerprint {
+			return false
+		}
+	}
+
+	return holders > 0
 }
 
 // runnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size

@@ -147,7 +147,7 @@ func TestASessionsDirectoryIsMadeAfresh(t *testing.T) {
 func TestASessionStartsOnceAndStopsWhateverItReached(t *testing.T) {
 	t.Parallel()
 
-	m := &microvmSession{layout: microvmLayout{MachineID: filepath.Join(t.TempDir(), "machine-id")}}
+	m := &microvmSession{layout: microvmLayout{MachineID: filepath.Join(t.TempDir(), "machine-id")}, procs: &procSet{}}
 
 	if err := m.Start(t.Context(), guestmicrovm.Started{Digest: "not hex"}); err == nil {
 		t.Fatal("a start with no digest was taken")

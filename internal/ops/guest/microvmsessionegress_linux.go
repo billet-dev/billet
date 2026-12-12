@@ -164,7 +164,7 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 	done := make(chan struct{})
 
 	go func() {
-		if err := cmd.Start(); err != nil {
+		if err := m.procs.start(cmd); err != nil {
 			started <- err
 
 			return
@@ -172,7 +172,7 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 
 		started <- nil
 
-		err := cmd.Wait()
+		err := m.procs.wait(cmd)
 		m.log.Info("the forwarder ended", "error", err)
 		close(done)
 	}()
