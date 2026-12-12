@@ -932,7 +932,7 @@ func TestEveryAnswerFieldIsPlacedForAGrantee(t *testing.T) {
 	hidden := map[string]bool{"RequestedBy": true, "ForkedFrom": true, "TokenRefusal": true, "WaitingTask": true,
 		"SecretsRefusal": true, "RemovalRefusal": true, "CloneRefusal": true, "Conversation": true,
 		"ConversationResumed": true, "ConversationInHome": true, "HomeUnsettled": true, "HomePersistRefusal": true,
-		"Recovery": true, "SuspendEndHolders": true, "SuspendHolders": true, "SuspendEnded": true,
+		"Recovery": true, "SuspendEndHolders": true, "SuspendHolders": true, "SuspendEnded": true, "SuspendRefusal": true,
 		"Shares": true, "StartWaiting": true, "StartWaitingSince": true}
 
 	var full api.WorkspaceResponse

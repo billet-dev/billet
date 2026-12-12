@@ -103,7 +103,8 @@ func TestASuspendEndingItsHoldersIsTakenOnlyWhereTheWireCarriesIt(t *testing.T) 
 		t.Errorf("a destroy ending its holders = %v, want refused", err)
 	}
 
-	// A HOST THAT REGISTERED BELOW THE WIRE SINCE IS ASKED NOTHING: BeginSuspend holds it there again.
+	// A HOST THAT REGISTERED BELOW THE WIRE SINCE IS ASKED NOTHING, AND THE SUSPEND IS ANSWERED SAYING
+	// SO (#1430): its own word that it cannot end the holders, never held for good.
 	below := testRegistration(wsHost, config.ProviderFirecracker)
 	below.VCPU, below.Memory = 8, 16*config.GiB
 	below.WireMax, below.WireVersion = SuspendHoldersWireVersion-1, SuspendHoldersWireVersion-1
@@ -122,10 +123,21 @@ func TestASuspendEndingItsHoldersIsTakenOnlyWhereTheWireCarriesIt(t *testing.T) 
 		t.Fatalf("a refused begin opened %d generations (%v)", len(gens), err)
 	}
 
+	if got := wsOf(t, a, ws.ID); got.Request != workspace.RequestNone ||
+		got.SuspendRefusal != workspace.SuspendHostCannotEndHolders {
+		t.Fatalf("a suspend ending its holders below its wire is request %q, refusal %q, want answered %q",
+			got.Request, got.SuspendRefusal, workspace.SuspendHostCannotEndHolders)
+	}
+
+	// AT THE WIRE AGAIN IT IS ASKED AGAIN, and its refusal forgotten.
 	atHoldersWire(t, a)
 
+	if err := a.RequestSuspend(ctx, ws.ID, "hubot", true); err != nil {
+		t.Fatalf("the suspend asked again at its wire = %v", err)
+	}
+
 	// ITS REFUSAL'S HOLDERS ARE RECORDED, AND THE FLAG GOES WITH THE REQUEST.
-	gen, err := a.BeginSuspend(ctx, ws.ID, before.Epoch)
+	gen, err := a.BeginSuspend(ctx, ws.ID, wsOf(t, a, ws.ID).Epoch)
 	if err != nil {
 		t.Fatalf("BeginSuspend: %v", err)
 	}

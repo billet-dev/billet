@@ -1,4 +1,4 @@
--- migration 143: golden_sizes
+-- migration 144: golden_sizes
 --
 -- A REPOSITORY'S GOLDEN SIZES (#519). A repository may declare, in its .billet/golden.yaml, the
 -- sizes its golden is built in: each a name and a shape (vCPUs and memory), built as a golden of

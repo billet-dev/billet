@@ -115,7 +115,18 @@ func heldToTheWorkspacesWire(t *testing.T, network workspace.Network) {
 		t.Fatalf("a suspend on a host below wire %d answered %v, want refused", WorkspaceWireVersion, err)
 	}
 
+	// ANSWERED ON THE HOST'S OWN WORD (#1430), never held for good, and asked again at the wire.
+	if got := wsOf(t, a, ws.ID); got.Request != workspace.RequestNone ||
+		got.SuspendRefusal != workspace.SuspendHostCannot {
+		t.Fatalf("a suspend on a host below wire %d is request %q, refusal %q, want answered", WorkspaceWireVersion,
+			got.Request, got.SuspendRefusal)
+	}
+
 	at(WorkspaceWireVersion)
+
+	if err := a.RequestWorkspace(ctx, ws.ID, workspace.RequestSuspend, "octocat"); err != nil {
+		t.Fatalf("RequestWorkspace suspend again: %v", err)
+	}
 
 	ws = wsOf(t, a, ws.ID)
 

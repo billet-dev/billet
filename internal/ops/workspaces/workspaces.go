@@ -208,6 +208,10 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 		fmt.Fprintf(out, "  suspend:     ends the processes holding its owner's home first\n")
 	}
 
+	if ws.SuspendRefusal != "" {
+		fmt.Fprintf(out, "  suspend:     its last was answered without being carried out: %s\n", ws.SuspendRefusal.Describe())
+	}
+
 	printHolders(out, "holding its owner's home when its last suspension was refused", ws.SuspendHolders)
 	printHolders(out, "ended by its last suspension, as it asked", ws.SuspendEnded)
 

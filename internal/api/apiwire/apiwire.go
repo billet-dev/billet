@@ -89,6 +89,9 @@ type WorkspaceResponse struct {
 	// with its writes held, or it was not running (#1039). The workspace runs on. Empty
 	// when none was refused, or a removal was asked since.
 	RemovalRefusal string `json:"removal_refusal"`
+	// SuspendRefusal says why its last suspend was answered without being carried out (#1430), in
+	// its owner's words; empty for none since a suspend was last asked.
+	SuspendRefusal string `json:"suspend_refusal"`
 	// RemovalGuarded says the removal Request names is carried out only once its guest,
 	// its checkout's writes held, reports nothing unsaved, and is refused otherwise
 	// (#1039). False for a removal asked with discard, or of a workspace with nothing to

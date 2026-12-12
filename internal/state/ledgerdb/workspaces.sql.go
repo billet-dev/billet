@@ -774,7 +774,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id
@@ -840,6 +840,7 @@ func (q *Queries) ListOpenWorkspaces(ctx context.Context) ([]Workspace, error) {
 			&i.RecoveredAt,
 			&i.StartWaiting,
 			&i.StartWaitingSince,
+			&i.SuspendRefusal,
 		); err != nil {
 			return nil, err
 		}
@@ -1142,7 +1143,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -1214,6 +1215,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.RecoveredAt,
 			&i.StartWaiting,
 			&i.StartWaitingSince,
+			&i.SuspendRefusal,
 		); err != nil {
 			return nil, err
 		}
@@ -1291,7 +1293,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0 AND conversation = $2 AND conversation <> ''
    AND (CAST($3 AS BIGINT) = 0 OR conversation_home <> '')
@@ -1367,6 +1369,7 @@ func (q *Queries) ListWorkspacesOfConversation(ctx context.Context, arg ListWork
 			&i.RecoveredAt,
 			&i.StartWaiting,
 			&i.StartWaitingSince,
+			&i.SuspendRefusal,
 		); err != nil {
 			return nil, err
 		}
@@ -1389,7 +1392,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0
    AND (CAST($2 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -1464,6 +1467,7 @@ func (q *Queries) ListWorkspacesOfOwner(ctx context.Context, arg ListWorkspacesO
 			&i.RecoveredAt,
 			&i.StartWaiting,
 			&i.StartWaitingSince,
+			&i.SuspendRefusal,
 		); err != nil {
 			return nil, err
 		}
@@ -1544,7 +1548,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since
+       start_waiting, start_waiting_since, suspend_refusal
   FROM workspaces WHERE id = $1
 `
 
@@ -1600,6 +1604,7 @@ func (q *Queries) ReadWorkspace(ctx context.Context, id string) (Workspace, erro
 		&i.RecoveredAt,
 		&i.StartWaiting,
 		&i.StartWaitingSince,
+		&i.SuspendRefusal,
 	)
 	return i, err
 }
@@ -1846,6 +1851,7 @@ UPDATE workspaces
    SET request = $1, requested_by = $2, requested_at = $3,
        request_guarded = $4, request_end_holders = $5,
        removal_refusal = CASE WHEN $1 = 'destroy' THEN '' ELSE removal_refusal END,
+       suspend_refusal = CASE WHEN $1 = 'suspend' THEN '' ELSE suspend_refusal END,
        updated_at = $3, epoch = epoch + 1
  WHERE id = $6 AND state NOT IN ('destroyed', 'failed')
    AND (request = '' OR (request = $1 AND request_end_holders = $5))
@@ -1863,8 +1869,9 @@ type RequestWorkspaceParams struct {
 // Record an explicit request that names a workspace. Only an open workspace with no
 // other request outstanding takes one; the same request again is the same act. Whether
 // a destroy is guarded (#1039) is written with it, and a removal's last refusal is
-// forgotten when a removal is recorded again. Whether a suspend ends the holders of its
-// home (#514 (d)) is written with it too, and a suspend outstanding is asked again only
+// forgotten when a removal is recorded again, as a suspend's is when a suspend is
+// (#1430). Whether a suspend ends the holders of its home (#514 (d)) is written with it
+// too, and a suspend outstanding is asked again only
 // the same way, so a generation being written is asked of its node one way alone.
 func (q *Queries) RequestWorkspace(ctx context.Context, arg RequestWorkspaceParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, requestWorkspace,
@@ -2212,6 +2219,26 @@ type SetWorkspaceSuspendHoldersParams struct {
 // answers the suspension, whose own write moves the epoch.
 func (q *Queries) SetWorkspaceSuspendHolders(ctx context.Context, arg SetWorkspaceSuspendHoldersParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setWorkspaceSuspendHolders, arg.SuspendHolders, arg.SuspendEndedHolders, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setWorkspaceSuspendRefusal = `-- name: SetWorkspaceSuspendRefusal :execrows
+UPDATE workspaces SET suspend_refusal = $1
+ WHERE id = $2 AND suspend_refusal <> $1
+`
+
+type SetWorkspaceSuspendRefusalParams struct {
+	SuspendRefusal string
+	ID             string
+}
+
+// Why a suspend was answered without being carried out (#1430), a closed reason code. Written in
+// the transaction that answers the suspend, whose own write moves the epoch.
+func (q *Queries) SetWorkspaceSuspendRefusal(ctx context.Context, arg SetWorkspaceSuspendRefusalParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setWorkspaceSuspendRefusal, arg.SuspendRefusal, arg.ID)
 	if err != nil {
 		return 0, err
 	}
