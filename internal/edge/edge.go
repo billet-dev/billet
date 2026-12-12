@@ -232,7 +232,11 @@ type Options struct {
 	Recheck  time.Duration
 	// Served is what the deployment serves; no grant reaches past it.
 	Served webauth.Scope
-	Store  SessionStore
+	// IssuerGrant, when set, is an issuer's grant as last resolved to GitHub's ids
+	// (#519), read without waiting on anything; unset, the grant is its names alone,
+	// which admit no job's history.
+	IssuerGrant func(route string, grant webauth.Scope) webauth.Scope
+	Store       SessionStore
 	// GitHub is nil when GitHub sign-in is not configured.
 	GitHub GitHub
 	// OrgRoles, when set, asks GitHub with a GitHub sign-in's own token whether the person owns
@@ -663,4 +667,15 @@ func visibleScope(repos []github.VisibleRepository, served webauth.Scope) webaut
 	}
 
 	return webauth.NewScopeOf(nil, rs).Within(served)
+}
+
+// issuerScope is what an issuer's person may see: its grant, as last resolved to GitHub's ids, within
+// what the deployment serves.
+func (s *Server) issuerScope(issuer Issuer) webauth.Scope {
+	grant := issuer.Grant
+	if s.opts.IssuerGrant != nil {
+		grant = s.opts.IssuerGrant(issuer.Route, grant)
+	}
+
+	return grant.Within(s.opts.Served)
 }

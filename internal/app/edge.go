@@ -149,6 +149,18 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		return nil, err
 	}
 
+	// EACH ISSUER'S GRANT RESOLVED TO GITHUB'S IDS (#519), now and every few minutes, read by the
+	// edge without waiting on GitHub.
+	grants := newIssuerGrants(terminals.targets, log)
+	configured := map[string]webauth.Scope{}
+	for _, iss := range opts.Issuers {
+		configured[iss.Route] = iss.Grant
+	}
+	opts.IssuerGrant = grants.Of
+	if len(configured) > 0 {
+		background("issuer grants", func(loop context.Context) { grants.run(loop, configured) })
+	}
+
 	// A WORKSPACE IS REACHED ONLY OVER ITS NODE'S RELAY CHANNEL, and what reaches it is
 	// bound to the compute it runs on by one binding loop: a terminal always, wherever
 	// the node wire is served, and previews where they are configured.

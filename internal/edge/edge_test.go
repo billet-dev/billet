@@ -651,7 +651,8 @@ func (a *whoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	encodeAnswer(w, map[string]any{"subject": g.Principal.Subject, "kind": g.Principal.Kind,
 		"repositories": g.Scope().Repositories(), "owners": g.Scope().Owners(), "github": login, "github_id": id,
 		"application": g.Principal.ApplicationID, "key": g.Principal.KeyID, "scopes": g.Scopes,
-		"own_hand": g.OwnHand(), "token_client": g.Principal.TokenClient, "org_admin": g.OrgAdmin()})
+		"own_hand": g.OwnHand(), "token_client": g.Principal.TokenClient, "org_admin": g.OrgAdmin(),
+		"sees_infra_by_ids": g.Scope().SeesIDs(900, 1)})
 }
 
 type rig struct {
@@ -710,7 +711,15 @@ func (r *rig) restart(ctx context.Context, now func() time.Time) {
 	srv, err := New(ctx, Options{Origin: origin, Secure: true, Lifetime: 12 * time.Hour, Recheck: 5 * time.Minute,
 		Served: webauth.NewScope([]string{"acme"}, nil), Store: r.store, GitHub: r.gh, OrgRoles: r.orgRoles,
 		Issuers: issuers,
-		API:     r.api, Schema: []byte(`{}`), Now: now, Log: slog.New(slog.DiscardHandler)})
+		// THE CORP ISSUER'S GRANT AS RESOLVED TO GITHUB'S IDS (#519); every other issuer's never was.
+		IssuerGrant: func(route string, grant webauth.Scope) webauth.Scope {
+			if route == "corp" {
+				return webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/infra", ID: 900, OwnerID: 1}})
+			}
+
+			return grant
+		},
+		API: r.api, Schema: []byte(`{}`), Now: now, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		r.t.Fatalf("New: %v", err)
 	}
@@ -1858,6 +1867,10 @@ func TestABearerTokenIsJudgedByItsOwnIssuer(t *testing.T) {
 	if ok.Code != http.StatusOK || !strings.Contains(ok.Body.String(), `"subject":"u-1"`) ||
 		!strings.Contains(ok.Body.String(), `"acme/infra"`) {
 		t.Errorf("a configured issuer's token: %d %s", ok.Code, ok.Body)
+	}
+	// THE GRANT AS RESOLVED TO GITHUB'S IDS (#519), which alone admit a job's history.
+	if !strings.Contains(ok.Body.String(), `"sees_infra_by_ids":true`) {
+		t.Errorf("a configured issuer's token is granted no ids: %s", ok.Body)
 	}
 
 	before := r.issuer.verified

@@ -333,7 +333,7 @@ func (s *Server) issuerBearer(ctx context.Context, raw string) (*webauth.Grant, 
 		return nil, refuseBearer
 	}
 
-	scope := issuer.Grant.Within(s.opts.Served)
+	scope := s.issuerScope(issuer)
 	if scope.Empty() {
 		return nil, refuseNoAccess
 	}
@@ -945,7 +945,7 @@ func (s *Server) liveFor(row *Session, gen uint64) (*live, bool, bool) {
 		return nil, false, true
 	}
 
-	scope := issuer.Grant.Within(s.opts.Served)
+	scope := s.issuerScope(issuer)
 	if scope.Empty() {
 		return nil, false, false
 	}

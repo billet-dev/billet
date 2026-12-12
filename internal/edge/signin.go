@@ -409,7 +409,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scope := issuer.Grant.Within(s.opts.Served)
+	scope := s.issuerScope(issuer)
 	if scope.Empty() {
 		api.WriteError(w, http.StatusForbidden, api.CodeForbidden,
 			"the issuer's grant covers nothing this deployment serves")
