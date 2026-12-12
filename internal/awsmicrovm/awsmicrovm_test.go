@@ -1139,3 +1139,26 @@ func TestTheClientRendersOnlyItsEndpoint(t *testing.T) {
 		t.Errorf("logged %s", logged.String())
 	}
 }
+
+// AN ENDPOINT'S LABEL IS LAMBDA'S TO CHOOSE: a UUID (measured 2026-12-05) and 28 lower-case letters
+// and digits (measured 2026-12-12) are each a MicroVM's endpoint; anything but one label under
+// lambda-microvm in the client's region, on.aws, is not.
+func TestAnEndpointIsOneLabelUnderLambdaMicroVM(t *testing.T) {
+	t.Parallel()
+
+	for host, want := range map[string]bool{
+		testEndpoint: true,
+		"abcdefghijklmnopqrstuvwxyz23.lambda-microvm.us-west-2.on.aws": true,
+		"a.b.lambda-microvm.us-west-2.on.aws":                          false,
+		"evil.example.com":                                             false,
+		"abc.lambda-microvm.us-west-2.on.aws.example.com":              false,
+		"-abc.lambda-microvm.us-west-2.on.aws":                         false,
+		"ABC.lambda-microvm.us-west-2.on.aws":                          false,
+		".lambda-microvm.us-west-2.on.aws":                             false,
+	} {
+		sub := endpointRe.FindStringSubmatch(host)
+		if got := len(sub) == 2 && sub[1] == "us-west-2"; got != want {
+			t.Errorf("%s read as an endpoint: %v, want %v", host, got, want)
+		}
+	}
+}

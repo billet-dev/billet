@@ -129,13 +129,13 @@ func TestRealLambdaMicroVMRunsASessionHeldToItsHosts(t *testing.T) {
 		return got.State == workspace.GoldenPublished
 	})
 
-	app := anApplication(t, s)
+	application := anApplication(t, s)
 
-	if _, err := s.alloc.SetApplicationAllowedHosts(t.Context(), app.ID, []string{"example.com"}, "e2e"); err != nil {
+	if _, err := s.alloc.SetApplicationAllowedHosts(t.Context(), application.ID, []string{"example.com"}, "e2e"); err != nil {
 		t.Fatalf("SetApplicationAllowedHosts: %v", err)
 	}
 
-	started, err := s.scheduler.Browsers().Start(t.Context(), browserctl.StartRequest{ApplicationID: app.ID})
+	started, err := s.scheduler.Browsers().Start(t.Context(), browserctl.StartRequest{ApplicationID: application.ID})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -151,8 +151,12 @@ func TestRealLambdaMicroVMRunsASessionHeldToItsHosts(t *testing.T) {
 		return sess.State == sessions.StateRunning
 	})
 
-	stream, err := s.provider.(provider.BrowserHost).DialBrowser(t.Context(), provider.InstanceName(sess.ComputeID),
-		sess.ID, guestbrowser.CDPPort)
+	host, ok := s.provider.(provider.BrowserHost)
+	if !ok {
+		t.Fatal("the lambda-microvm provider hosts no browser")
+	}
+
+	stream, err := host.DialBrowser(t.Context(), provider.InstanceName(sess.ComputeID), sess.ID, guestbrowser.CDPPort)
 	if err != nil {
 		t.Fatalf("DialBrowser CDP: %v", err)
 	}
@@ -192,7 +196,7 @@ func TestRealLambdaMicroVMRunsASessionHeldToItsHosts(t *testing.T) {
 	_ = conn.Close()
 
 	if err := s.scheduler.Browsers().Release(t.Context(), sess.ID, sessions.ReleaseExplicit,
-		"application "+app.ID); err != nil {
+		"application "+application.ID); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
@@ -215,7 +219,8 @@ func reclaimRealImages(t *testing.T, region, deployment string) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// THE TEST'S CONTEXT IS ENDED BEFORE ITS CLEANUPS RUN, so this one keeps its values alone.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Minute)
 	defer cancel()
 
 	c := awsmicrovm.New(region, "", awscreds.Default(), nil)
@@ -227,7 +232,9 @@ func reclaimRealImages(t *testing.T, region, deployment string) {
 		return
 	}
 
-	for _, listed := range images {
+	for i := range images {
+		listed := &images[i]
+
 		img, err := c.GetImage(ctx, listed.ARN)
 		if err != nil || img.Tags[lambdamicrovm.OwnerTagKey] != deployment {
 			continue
@@ -243,9 +250,9 @@ func reclaimRealImages(t *testing.T, region, deployment string) {
 				t.Errorf("list %s's MicroVMs: %v", listed.Name, err)
 			}
 
-			for _, vm := range vms {
-				if err := c.Terminate(ctx, vm.ID); err != nil {
-					t.Errorf("terminate %s: %v", vm.ID, err)
+			for j := range vms {
+				if err := c.Terminate(ctx, vms[j].ID); err != nil {
+					t.Errorf("terminate %s: %v", vms[j].ID, err)
 				}
 			}
 		}

@@ -175,7 +175,10 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 	// TAGGED AS IT IS MADE, or again with its own value as a create asked again under its token
 	// tags it: an image carrying another deployment's tag is never retagged as this one's and then
 	// deleted. An image carrying no owner tag at all, which billet never makes, may be (IAM offers
-	// no condition that says a tag is the create's own, read 2026-12-12).
+	// no condition that says a tag is the create's own, read 2026-12-12). ON NO RESOURCE: a create's
+	// tagging is asked on `*`, never the image's ARN (measured 2026-12-12: a grant on billet-* images
+	// refused every create, CloudTrail naming lambda:TagResource on resource *), so the conditions
+	// alone hold it, to the owner tag's key and this deployment's value.
 	untagged, err := mergeConditions(asked(), map[string]any{"Null": map[string]any{ownerKey: "true"}})
 	if err != nil {
 		return nil, err
@@ -201,12 +204,12 @@ func lambdaMicroVMStatements(partition, suffix, region, owner string, m LambdaMi
 		},
 		Statement{
 			Sid: "BilletMicroVMImageTag", Effect: "Allow",
-			Action: awsmicrovm.ImageTagIAMActions(), Resource: []string{images},
+			Action: awsmicrovm.ImageTagIAMActions(), Resource: []string{"*"},
 			Condition: untagged,
 		},
 		Statement{
 			Sid: "BilletMicroVMImageTagOwn", Effect: "Allow",
-			Action: awsmicrovm.ImageTagIAMActions(), Resource: []string{images},
+			Action: awsmicrovm.ImageTagIAMActions(), Resource: []string{"*"},
 			Condition: own,
 		},
 		Statement{

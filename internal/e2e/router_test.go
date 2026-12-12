@@ -85,10 +85,62 @@ func answerDNS(conn net.Conn) {
 			return
 		}
 
-		if _, err := conn.Write(dnsAnswer(query[:n])); err != nil {
+		answer := dnsAnswer(query[:n])
+		if realNames && !strings.HasSuffix(questionName(query[:n]), ".billet.example.") {
+			answer = forwardDNS(query[:n], answer)
+		}
+
+		if _, err := conn.Write(answer); err != nil {
 			return
 		}
 	}
+}
+
+// realNames is a real test's run, against a deployment it names in the environment: every name
+// but the test's own is asked of a public resolver, since what it dials is real.
+var realNames = os.Getenv("BILLET_TEST_MICROVM_REGION") != ""
+
+// forwardDNS asks a public resolver query, answering fallback when it cannot.
+func forwardDNS(query, fallback []byte) []byte {
+	d := net.Dialer{Timeout: 5 * time.Second}
+
+	conn, err := d.DialContext(context.Background(), "udp", "1.1.1.1:53")
+	if err != nil {
+		return fallback
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return fallback
+	}
+
+	if _, err := conn.Write(query); err != nil {
+		return fallback
+	}
+
+	answer := make([]byte, 1232)
+
+	n, err := conn.Read(answer)
+	if err != nil {
+		return fallback
+	}
+
+	return answer[:n]
+}
+
+// questionName is query's one question's name.
+func questionName(query []byte) string {
+	end := 12
+	for end < len(query) && query[end] != 0 {
+		end += int(query[end]) + 1
+	}
+
+	if end >= len(query) {
+		return ""
+	}
+
+	return dnsName(query[12 : end+1])
 }
 
 // dnsAnswer builds the response to one question, keeping the query's id and question.
