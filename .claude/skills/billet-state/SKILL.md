@@ -69,6 +69,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Migration 122 carries why a workspace's home persists none of its directories: a closed reason on the workspace's row, an observation that moves no epoch (#1339).**
 - **Migration 125 carries applications' audit: what each action was done to, where it came from, the key's listed prefix and a count, on the record of what was done to the application (#1029).**
 - **Migration 147 carries a job's repository ids: GitHub's, read from the record of the run the job names by its id under its recorded name, and bound to that run (#519).**
+- **Migration 148 carries the reads of a person's own jobs by GitHub's ids (#519).**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).
 
