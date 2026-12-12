@@ -163,7 +163,10 @@ func TestPartsAreReadWholeOrNotAtAll(t *testing.T) {
 				return
 			}
 
-			_, _ = io.WriteString(guest, strings.Join(c.answer, "\n")+"\n")
+			// A NODE THAT STOPPED READING LEAVES THE REST UNWRITTEN, which is the case under test.
+			if _, err := io.WriteString(guest, strings.Join(c.answer, "\n")+"\n"); err != nil {
+				return
+			}
 		}()
 
 		if parts, err := AskParts(node); !errors.Is(err, c.want) || parts != nil {
