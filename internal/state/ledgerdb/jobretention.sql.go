@@ -124,7 +124,7 @@ type ListRetirableJobDetailParams struct {
 
 // Job detail retention: a job's destinations, egress report and guest report are
 // kept for a bounded time and then deleted, its usage summary kept (migration
-// 63); its series has a retention of its own, stamped apart (migration 144).
+// 63); its series has a retention of its own, stamped apart (migration 145).
 //
 // FOUND ON A READ, RETIRED IN A WRITE. The candidates are listed outside any
 // write transaction, since listing them reads every unretired job's detail;
