@@ -499,8 +499,12 @@ func TestNothingIsSuspendedForkedOrResumedOnAHostThatCannot(t *testing.T) {
 		t.Fatalf("BeginSuspend on a host that does not suspend = %v, want ErrWorkspaceRefused", err)
 	}
 
-	if after := wsOf(t, a, ws.ID); after.State != workspace.StateRunning || after.Epoch != ws.Epoch {
-		t.Errorf("a refused suspend moved the workspace to %s at epoch %d", after.State, after.Epoch)
+	// ANSWERED, NEVER LEFT OUTSTANDING (#1430): the workspace runs on with nothing outstanding, and why
+	// is recorded.
+	if after := wsOf(t, a, ws.ID); after.State != workspace.StateRunning || after.Request != workspace.RequestNone ||
+		after.SuspendRefusal != workspace.SuspendHostCannot {
+		t.Errorf("a refused suspend left the workspace %s with request %q and refusal %q", after.State, after.Request,
+			after.SuspendRefusal)
 	}
 
 	// A SECOND WORKSPACE: its suspend request and its fork are refused outright.
