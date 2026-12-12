@@ -12,8 +12,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// groups are the rtnetlink multicast groups of an address's and a route's change, both families.
-const groups = unix.RTMGRP_IPV4_IFADDR | unix.RTMGRP_IPV4_ROUTE | unix.RTMGRP_IPV6_IFADDR | unix.RTMGRP_IPV6_ROUTE
+// groups are the rtnetlink multicast groups of an IPv4 address's and route's change: what a node
+// refuses its workspaces is read from IPv4's alone, and IPv6's (a router advertisement's refresh among
+// them) would only wake it to read nothing new.
+const groups = unix.RTMGRP_IPV4_IFADDR | unix.RTMGRP_IPV4_ROUTE
 
 // pollEvery bounds how long a read waits before it looks at ctx again: closing a socket another
 // goroutine is reading does not wake it on Linux.

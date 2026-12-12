@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/netwatch"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // hostNetworksSettle is how long a burst of the kernel's notices is let settle before the host's
@@ -25,9 +26,11 @@ const hostNetworksRetry = time.Minute
 // sweeps (a new address, a VPN that comes up, a route an operator adds) would be reachable from a
 // running workspace until the next sweep. The sweep stays the backstop.
 //
-// THE SAME REWRITE THE SWEEP RUNS (KeepWorkspaces), under the namespace's exclusion as it is
-// (ADR-049), and only when the networks read now are not those last written, so billet's own route
-// changes, a workspace's veth among them, rewrite nothing. A NOTICE LOST, the kernel's socket
+// THE HOST'S RULES ALONE, AS THE SWEEP WRITES THEM (ensureHostRules), under the namespace's exclusion
+// as it is (ADR-049), where a workspace runs, and only when the networks read now are not those last
+// written, so billet's own route changes, a workspace's veth among them, rewrite nothing. Never behind
+// a workspace's lifecycle lock, which a launch holds for its whole length: what else the sweep keeps
+// (a workspace's DHCP) waits for it. A NOTICE LOST, the kernel's socket
 // overrun, is could-not-tell, answered by the rewrite whatever the networks read. A platform with no
 // such notice, and a host that runs no workspaces, watch nothing.
 func (p *Provider) WatchHostNetworks(ctx context.Context) {
@@ -115,7 +118,29 @@ func (p *Provider) hostNetworksChanged(ctx context.Context, lost bool) {
 		return
 	}
 
-	p.KeepWorkspaces(ctx, instances)
+	if !slices.ContainsFunc(instances, func(inst *provider.Instance) bool {
+		if inst == nil || !inst.Running {
+			return false
+		}
+
+		_, _, _, err := p.workspaceJail(inst.Name)
+
+		return !errors.Is(err, provider.ErrNotWorkspace)
+	}) {
+		return
+	}
+
+	if err := p.ownedElsewhere(); err != nil {
+		p.log.Warn("this host's networks changed, and the rules around running workspaces are not rewritten for "+
+			"them while this node does not hold its network namespace's egress tables", "error", err)
+
+		return
+	}
+
+	if err := p.ensureHostRules(ctx); err != nil && ctx.Err() == nil {
+		p.log.Error("this host's networks changed, and the rules around running workspaces could not be rewritten "+
+			"for them; this is tried again at the next notice or sweep", "error", err)
+	}
 }
 
 // onLinkWritten says whether now are the networks the host's rules around workspaces were last

@@ -397,6 +397,11 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	p.hostRulesMu.Lock()
 	defer p.hostRulesMu.Unlock()
 
+	// WHAT WAS LAST WRITTEN IS FORGOTTEN UNTIL THIS WRITE IS PROVED (#1467): a write that fails, or
+	// writes the rules without the host's networks, leaves rules in force that no record vouches for,
+	// so the next change of the networks rewrites them.
+	p.onLinkApplied = nil
+
 	// THE NAMESPACE'S, so only while this node holds its exclusion (#1197): every caller,
 	// a launch's and a recovery's, is refused rather than rewrite another node's.
 	if err := p.ownedElsewhere(); err != nil {

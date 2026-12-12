@@ -14,7 +14,7 @@ import (
 // ErrUnsupported is a platform with no notice of its addresses' and routes' changes.
 var ErrUnsupported = errors.New("netwatch: this platform says nothing of its network changes")
 
-// Watch calls changed each time the kernel says an address or a route of this network namespace
+// Watch calls changed each time the kernel says an IPv4 address or route of this network namespace
 // changed, and with lost true when a notice may have been lost (the socket overran), which a caller
 // answers by reading everything again, until ctx ends. A batch the kernel sent together is one call.
 // It answers nil once ctx ends, ErrUnsupported where there is no such notice, and any other error
