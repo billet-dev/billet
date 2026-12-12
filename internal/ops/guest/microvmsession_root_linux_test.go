@@ -609,7 +609,8 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 	}
 
 	// THE NODE HANDS THE GRANT on the agent's own stream, answered once the forwarder is started;
-	// a second grant is refused, whatever it says.
+	// the same grant asked again is answered again while its forwarder serves (a node whose answer
+	// was lost asks again), and any other grant is refused.
 	gateway, identity, named := pinnedGateway(t)
 
 	cred, err := microvmegress.NewCredential()
@@ -681,9 +682,27 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 		}
 	}
 
-	if got := hand(); got != egressRefused {
-		t.Errorf("a second grant was answered %q, want it refused", got)
+	if got := hand(); got != egressStarted {
+		t.Errorf("the grant asked again was answered %q, want it answered again", got)
 	}
+
+	otherCred, err := microvmegress.NewCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	served := grant
+
+	grant, err = microvmegress.AppendGrant(nil, microvmegress.Grant{Credential: otherCred, Gateway: gateway, Identity: identity})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := hand(); got != egressRefused {
+		t.Errorf("another grant was answered %q, want it refused", got)
+	}
+
+	grant = served
 
 	// THE WHOLE WAY OUT: from the engine's network namespace, the relay, the forwarder, and the
 	// gateway the grant pins, named the session's credential, the bytes coming back unread.
