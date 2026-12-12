@@ -25,7 +25,7 @@ func TestASessionHoldsAtMostItsBoundOfConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := reg.Register(cred, Rule{}); err != nil {
+	if err := reg.Register(testNode, digestOf(t, cred), Rule{}); err != nil {
 		t.Fatal(err)
 	}
 

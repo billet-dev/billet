@@ -59,19 +59,19 @@ func TestARuleIsExactNamesOrNone(t *testing.T) {
 	}
 
 	for _, ok := range []Rule{{}, {Hosts: []string{"a.example", "b-c.example"}}} {
-		if err := reg.Register(cred, ok); err != nil {
+		if err := reg.Register(testNode, digestOf(t, cred), ok); err != nil {
 			t.Errorf("%v: %v", ok, err)
 		}
 	}
 
 	for _, bad := range [][]string{{}, {"*.example"}, {"A.example"}, {"a.example."}, {"1.2.3.4:80"}, {""}, {"-a.example"}} {
-		if err := reg.Register(cred, Rule{Hosts: bad}); !errors.Is(err, ErrRule) {
+		if err := reg.Register(testNode, digestOf(t, cred), Rule{Hosts: bad}); !errors.Is(err, ErrRule) {
 			t.Errorf("%q: %v, want ErrRule", bad, err)
 		}
 	}
 
-	if err := reg.Register(microvmegress.Credential{}, Rule{}); err == nil {
-		t.Error("a credential never made was registered")
+	if err := reg.Register("", digestOf(t, cred), Rule{}); !errors.Is(err, ErrRegistrant) {
+		t.Errorf("a registration with no registrant: %v, want ErrRegistrant", err)
 	}
 }
 
@@ -139,8 +139,69 @@ func FuzzServerName(f *testing.F) {
 			return
 		}
 
-		if name == "" || !bytes.Contains(bytes.ToLower(b), []byte(name)) {
+		if name == "" || !bytes.Contains(asciiLowerBytes(b), []byte(name)) {
 			t.Errorf("named %q, which the bytes do not hold", name)
 		}
 	})
+}
+
+// asciiLowerBytes is b with A to Z lower-cased and nothing else changed, as the hello reader folds.
+func asciiLowerBytes(b []byte) []byte {
+	out := bytes.Clone(b)
+
+	for i, c := range out {
+		if c >= 'A' && c <= 'Z' {
+			out[i] = c + 'a' - 'A'
+		}
+	}
+
+	return out
+}
+
+// A REGISTRATION IS ITS REGISTRANT'S: another may neither replace nor forget it, and each reads
+// back only its own.
+func TestARegistrationIsItsRegistrants(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+
+	a, err := microvmegress.NewCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := microvmegress.NewCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	da, db := digestOf(t, a), digestOf(t, b)
+
+	if err := reg.Register("node-a", da, Rule{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reg.Register("node-b", db, Rule{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reg.Register("node-b", da, Rule{Hosts: []string{"x.example"}}); !errors.Is(err, ErrRegistrant) {
+		t.Errorf("another registrant replacing a session: %v, want ErrRegistrant", err)
+	}
+
+	reg.Forget("node-b", da)
+
+	if got := reg.Registered("node-a"); len(got) != 1 || got[0] != da {
+		t.Errorf("node-a holds %v after node-b forgot its session, want it kept", got)
+	}
+
+	if got := reg.Registered("node-b"); len(got) != 1 || got[0] != db {
+		t.Errorf("node-b reads back %v, want its own alone", got)
+	}
+
+	reg.Forget("node-a", da)
+
+	if got := reg.Registered("node-a"); len(got) != 0 {
+		t.Errorf("node-a holds %v after forgetting its session", got)
+	}
 }

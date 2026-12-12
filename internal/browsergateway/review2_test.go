@@ -58,7 +58,7 @@ func TestForgettingASessionClosesItsOriginsUnderWay(t *testing.T) {
 		t.Fatal("the request never reached its origin")
 	}
 
-	r.reg.Forget(cred)
+	r.reg.Forget(testNode, digestOf(t, cred))
 
 	select {
 	case <-closed:
@@ -191,5 +191,45 @@ func TestAPlainRequestsBodyIsReadUnderItsExchangesBound(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("a body sent after the head's bound never reached its origin")
+	}
+}
+
+// A PLAIN REQUEST'S HOST THAT IS NOT ASCII IS REFUSED: on a session listing kite.example, a host
+// spelled with U+212A KELVIN SIGN, raw or percent-encoded, is refused 403 and reaches nothing; its
+// ASCII spelling in another case is carried.
+func TestAPlainRequestsHostThatIsNotASCIIIsRefused(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	reached := make(chan string, 4)
+	port := rawOrigin(t, func(c net.Conn, q *http.Request, _ string) {
+		reached <- q.Host
+
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") //nolint:errcheck // the test reads what arrived
+	})
+	r.resolved["kite.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+	cred := r.session(Rule{Hosts: []string{"kite.example"}})
+
+	for _, host := range []string{"\u212aite.example", "%E2%84%AAite.example"} {
+		c, br := r.open(cred)
+		if code, _ := exchange(t, c, br, "GET http://"+host+":"+port+"/ HTTP/1.1\r\n\r\n"); code != http.StatusForbidden {
+			t.Errorf("%q: %d, want 403", host, code)
+		}
+	}
+
+	c, br := r.open(cred)
+	if code, _ := exchange(t, c, br, "GET http://KITE.example:"+port+"/ HTTP/1.1\r\n\r\n"); code != http.StatusOK {
+		t.Errorf("an ASCII host in upper case: %d, want 200", code)
+	}
+
+	if got := <-reached; got != "KITE.example:"+port {
+		t.Errorf("the origin was reached as %q", got)
+	}
+
+	select {
+	case host := <-reached:
+		t.Errorf("a refused host reached its origin as %q", host)
+	default:
 	}
 }

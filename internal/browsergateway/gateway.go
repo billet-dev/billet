@@ -277,7 +277,28 @@ func parseAuthority(authority string, def uint16) (target, error) {
 		return target{}, refusedForm
 	}
 
-	return target{host: strings.ToLower(host), port: uint16(p)}, nil
+	// ASCII ALONE, folded as ASCII: Unicode's case mapping (U+212A KELVIN SIGN to "k", U+0130 to
+	// "i") would judge one name and send another, which Go's writer turns into punycode.
+	for i := range len(host) {
+		if host[i] >= 0x80 {
+			return target{}, refusedForm
+		}
+	}
+
+	return target{host: asciiLower(host), port: uint16(p)}, nil
+}
+
+// asciiLower is s with A to Z lower-cased and nothing else changed.
+func asciiLower(s string) string {
+	b := []byte(s)
+
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+
+	return string(b)
 }
 
 // judge answers the addresses a session may reach t at, in the order to try them: its name held to
@@ -414,7 +435,9 @@ func (g *Gateway) connect(ctx context.Context, conn net.Conn, br *bufio.Reader, 
 
 		name, err := serverName(br)
 		if err != nil || name != t.host {
-			g.cfg.Log.Info("the gateway refused a session's tunnel", "why", refusedHello.Error())
+			if ctx.Err() == nil {
+				g.cfg.Log.Info("the gateway refused a session's tunnel", "why", refusedHello.Error())
+			}
 
 			return
 		}
@@ -427,14 +450,16 @@ func (g *Gateway) connect(ctx context.Context, conn net.Conn, br *bufio.Reader, 
 	g.splice(conn, br, origin)
 }
 
-// active is a writer that notes when it last carried a byte.
+// active is a writer that notes when it last carried a byte, as time since since on the monotonic
+// clock, which a wall clock's step never moves.
 type active struct {
-	w    io.Writer
-	last *atomic.Int64
+	w     io.Writer
+	since time.Time
+	last  *atomic.Int64
 }
 
 func (a active) Write(p []byte) (int, error) {
-	a.last.Store(time.Now().UnixNano())
+	a.last.Store(int64(time.Since(a.since)))
 
 	return a.w.Write(p)
 }
@@ -444,19 +469,19 @@ func (a active) Write(p []byte) (int, error) {
 func (g *Gateway) splice(conn net.Conn, br *bufio.Reader, origin net.Conn) {
 	var last atomic.Int64
 
-	last.Store(time.Now().UnixNano())
+	since := time.Now()
 
 	done := make(chan struct{}, 2)
 
 	// EITHER WAY'S END ENDS BOTH, whatever it was: a tunnel's copy has no error but its end.
 	go func() {
-		_, _ = io.Copy(active{origin, &last}, br) //nolint:errcheck // its end is the tunnel's
+		_, _ = io.Copy(active{origin, since, &last}, br) //nolint:errcheck // its end is the tunnel's
 		_ = origin.Close()
 		done <- struct{}{}
 	}()
 
 	go func() {
-		_, _ = io.Copy(active{conn, &last}, origin) //nolint:errcheck // its end is the tunnel's
+		_, _ = io.Copy(active{conn, since, &last}, origin) //nolint:errcheck // its end is the tunnel's
 		_ = conn.Close()
 		done <- struct{}{}
 	}()
@@ -473,7 +498,7 @@ func (g *Gateway) splice(conn net.Conn, br *bufio.Reader, origin net.Conn) {
 
 			return
 		case <-tick.C:
-			if time.Since(time.Unix(0, last.Load())) >= g.idle {
+			if time.Since(since)-time.Duration(last.Load()) >= g.idle {
 				_ = conn.Close()
 				_ = origin.Close()
 			}
@@ -551,6 +576,11 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 
 	if _, ok := req.Header["User-Agent"]; !ok {
 		req.Header["User-Agent"] = nil // nothing of Go's own is added
+	}
+
+	// NOTHING WRITTEN TO AN ORIGIN once the session is forgotten.
+	if ctx.Err() != nil {
+		return false
 	}
 
 	if err := req.Write(origin); err != nil {

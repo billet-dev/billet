@@ -86,11 +86,16 @@ func TestAHeadPastItsBoundEndsItsConnection(t *testing.T) {
 
 	r := newRig(t)
 
-	reached := make(chan struct{}, 1)
+	reached, held := make(chan struct{}, 1), make(chan struct{})
+	t.Cleanup(func() { close(held) })
+
+	// AN ORIGIN THAT KEEPS ITS CONNECTION OPEN after its endless head: a gateway reading without a
+	// bound would wait on it, never answer at once.
 	port := rawOrigin(t, func(c net.Conn, _ *http.Request, _ string) {
 		reached <- struct{}{}
 
 		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nX-Endless: "+strings.Repeat("a", 200<<10)) //nolint:errcheck // the gateway reads what it may
+		<-held
 	})
 	r.resolved["listed.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 	cred := r.session(Rule{Hosts: []string{"listed.example"}})
@@ -99,6 +104,20 @@ func TestAHeadPastItsBoundEndsItsConnection(t *testing.T) {
 	if code, _ := exchange(t, c, br, "GET http://listed.example:"+port+"/ HTTP/1.1\r\nX-Long: "+strings.Repeat("b", 100<<10)+
 		"\r\n\r\n"); code != 0 {
 		t.Errorf("a request head past its bound was answered %d", code)
+	}
+
+	// A HEAD WELL WITHIN THE BOUND IS JUDGED AND CARRIED, its origin reached: the bound is no
+	// smaller than a browser's heads need.
+	c, br = r.open(cred)
+	if code, _ := exchange(t, c, br, "GET http://listed.example:"+port+"/ HTTP/1.1\r\nX-Long: "+strings.Repeat("b", 32<<10)+
+		"\r\n\r\n"); code != http.StatusBadGateway {
+		t.Errorf("a 32 KiB request head: answered %d, want its origin's endless answer refused", code)
+	}
+
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Error("a 32 KiB request head never reached its origin")
 	}
 
 	select {
@@ -197,7 +216,7 @@ func TestForgettingASessionEndsWhatItHasUnderWay(t *testing.T) {
 		}
 	}
 
-	r.reg.Forget(cred)
+	r.reg.Forget(testNode, digestOf(t, cred))
 
 	select {
 	case <-w.ended:
@@ -282,8 +301,8 @@ func (r *recorded) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr,
 }
 
 // AN UNLISTED NAME NEVER REACHES THE RESOLVER, AND WHAT THE DEPLOYMENT DENIES IS NEVER DIALLED:
-// with the gateway's own rule (not a test's), a listed session's unlisted name is refused before
-// it is asked of anyone; an open session's name resolving to a denied public address is refused
+// with the gateway's own admission rule over a deny prefix written in mapped form (New's is held
+// below), a listed session's unlisted name is refused before it is asked of anyone; an open session's name resolving to a denied public address is refused
 // with nothing dialled, and one resolving to a public address outside it is dialled at exactly that
 // address.
 func TestAnUnlistedNameIsNeverResolvedAndADeniedAddressNeverDialled(t *testing.T) {

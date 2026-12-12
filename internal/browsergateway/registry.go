@@ -12,6 +12,7 @@
 package browsergateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -45,30 +46,39 @@ var ErrRule = errors.New("browsergateway: not a session's rule")
 // maxConnsPerSession bounds the connections one session holds open at once.
 const maxConnsPerSession = 256
 
-// Registry is the sessions the gateway knows, by their credentials' digests, and each one's open
-// connections, which forgetting it closes.
+// Digest is a session's proxy credential's SHA-256 (microvmegress.Credential.Digest): what the
+// gateway knows a session by, holding no credential of any session's.
+type Digest [sha256.Size]byte
+
+// Registry is the sessions the gateway knows, by their credentials' digests, each held by the
+// registrant (a node, by its name) that registered it, and each one's open connections, which
+// forgetting it closes.
 type Registry struct {
 	mu       sync.Mutex
-	sessions map[[sha256.Size]byte]*session
+	sessions map[Digest]*session
 }
 
 type session struct {
-	rule Rule
+	registrant string
+	rule       Rule
 	// conns is each open connection's own cancel, which ends what it reaches out with too.
 	conns map[net.Conn]context.CancelFunc
 }
 
 // NewRegistry is a registry knowing no session.
 func NewRegistry() *Registry {
-	return &Registry{sessions: map[[sha256.Size]byte]*session{}}
+	return &Registry{sessions: map[Digest]*session{}}
 }
 
-// Register makes the session cred names known, with rule; registering it again replaces its rule
-// for the connections it opens after.
-func (r *Registry) Register(cred microvmegress.Credential, rule Rule) error {
-	key, err := cred.Digest()
-	if err != nil {
-		return fmt.Errorf("browsergateway: register a session: %w", err)
+// ErrRegistrant is a registration another registrant holds, or one with no registrant: a node
+// registers, replaces and forgets only its own sessions.
+var ErrRegistrant = errors.New("browsergateway: a session another registrant holds")
+
+// Register makes the session d names known as registrant's, with rule; registering it again
+// replaces its rule for the connections it opens after.
+func (r *Registry) Register(registrant string, d Digest, rule Rule) error {
+	if registrant == "" {
+		return fmt.Errorf("%w: no registrant", ErrRegistrant)
 	}
 
 	if err := checkRule(rule); err != nil {
@@ -80,29 +90,55 @@ func (r *Registry) Register(cred microvmegress.Credential, rule Rule) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if s, ok := r.sessions[key]; ok {
+	if s, ok := r.sessions[d]; ok {
+		if s.registrant != registrant {
+			return ErrRegistrant
+		}
+
 		s.rule = rule
 
 		return nil
 	}
 
-	r.sessions[key] = &session{rule: rule, conns: map[net.Conn]context.CancelFunc{}}
+	r.sessions[d] = &session{registrant: registrant, rule: rule, conns: map[net.Conn]context.CancelFunc{}}
 
 	return nil
 }
 
-// Forget makes the session cred names unknown and ends every connection it holds, and what each
-// reaches out with: whatever it had open ends now, a lookup or a dial under way included, and
-// nothing it opens after is admitted.
-func (r *Registry) Forget(cred microvmegress.Credential) {
-	key, err := cred.Digest()
-	if err != nil {
-		return
+// Registered is every session registrant holds, in its digests' order: what a node reads back to
+// register again what it still runs, after the gateway's restart or its own.
+func (r *Registry) Registered(registrant string) []Digest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var out []Digest
+
+	for d, s := range r.sessions {
+		if s.registrant == registrant {
+			out = append(out, d)
+		}
 	}
 
+	slices.SortFunc(out, func(a, b Digest) int { return bytes.Compare(a[:], b[:]) })
+
+	return out
+}
+
+// Forget makes registrant's session d names unknown and ends every connection it holds, and what
+// each reaches out with: whatever it had open ends now, a lookup or a dial under way included, and
+// nothing it opens after is admitted. A session another registrant holds is left as it is.
+func (r *Registry) Forget(registrant string, d Digest) {
 	// THE CONNECTIONS TAKEN UNDER THE LOCK, closed outside it: each one's own release takes the lock
 	// as it ends.
 	r.mu.Lock()
+
+	if s := r.sessions[d]; s == nil || s.registrant != registrant {
+		r.mu.Unlock()
+
+		return
+	}
+
+	key := d
 
 	// EACH ENDED BY ITS OWN CANCEL, which closes the connection and what it reaches out with
 	// (handle's): one mechanism, at once, none waiting on another's close.
@@ -126,10 +162,12 @@ func (r *Registry) Forget(cred microvmegress.Credential) {
 // forgotten, answering its rule and a release to call when conn ends; an unknown session, or one at
 // its bound, is refused.
 func (r *Registry) claim(cred microvmegress.Credential, conn net.Conn, cancel context.CancelFunc) (Rule, func(), error) {
-	key, err := cred.Digest()
+	sum, err := cred.Digest()
 	if err != nil {
 		return Rule{}, nil, err
 	}
+
+	key := Digest(sum)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

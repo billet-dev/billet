@@ -158,7 +158,7 @@ func (r *rig) session(rule Rule) microvmegress.Credential {
 		r.t.Fatal(err)
 	}
 
-	if err := r.reg.Register(cred, rule); err != nil {
+	if err := r.reg.Register(testNode, digestOf(r.t, cred), rule); err != nil {
 		r.t.Fatal(err)
 	}
 
@@ -368,7 +368,7 @@ func TestAnUnknownSessionIsAnsweredNothing(t *testing.T) {
 		t.Fatalf("a registered session's tunnel: %d", code)
 	}
 
-	r.reg.Forget(cred)
+	r.reg.Forget(testNode, digestOf(t, cred))
 
 	// THE SAME TUNNEL, ITS TLS ALREADY MADE, CARRIES NOTHING ONCE ITS SESSION IS FORGOTTEN.
 	if echoesOn(tunnel) {
@@ -502,3 +502,18 @@ func TestAnAddressTheSessionMayNotReachIsRefusedWhereSomethingAnswers(t *testing
 		}
 	}
 }
+
+// digestOf is cred's digest, as a node registers it.
+func digestOf(t *testing.T, cred microvmegress.Credential) Digest {
+	t.Helper()
+
+	d, err := cred.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return d
+}
+
+// testNode is the registrant the tests register as.
+const testNode = "node-1"
