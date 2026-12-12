@@ -2,20 +2,30 @@ package alloc
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
-// reregisterSuspends registers the workspace host again, saying whether it suspends.
+// reregisterSuspends registers the workspace host again, running workspaces and saying whether it
+// suspends.
 func reregisterSuspends(t *testing.T, a *Allocator, suspends bool) int64 {
+	t.Helper()
+
+	return reregisterHost(t, a, true, suspends, WorkspaceWireVersion)
+}
+
+// reregisterHost registers the workspace host again at wire, saying whether it runs workspaces and
+// whether it suspends them.
+func reregisterHost(t *testing.T, a *Allocator, runs, suspends bool, wire int) int64 {
 	t.Helper()
 
 	reg := testRegistration(wsHost, config.ProviderFirecracker)
 	reg.VCPU, reg.Memory = 8, 16*config.GiB
-	reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
-	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+	reg.WireMax, reg.WireVersion = wire, wire
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = runs, true, wsStore
 	reg.SuspendsWorkspaces = suspends
 
 	epoch, err := a.RegisterNode(t.Context(), reg)
@@ -68,8 +78,19 @@ func TestASuspendItsHostCanNoLongerCarryOutIsAnswered(t *testing.T) {
 	// ASKED AGAIN ONCE THE HOST SUSPENDS, THE OLD REFUSAL IS FORGOTTEN.
 	ws2, _ := runningWorkspace(t, a, publishedGolden(t, a, reregisterSuspends(t, a, true)), "asked-again")
 
-	if err := a.answerSuspendForTest(t, ws2.ID); err != nil {
-		t.Fatal(err)
+	answerSuspendForTest(t, a, ws2.ID)
+
+	// A REMOVAL ASKED SINCE KEEPS WHY THE SUSPEND WAS ANSWERED; only a suspend asked again forgets it.
+	if err := a.RequestRemoval(t.Context(), ws2.ID, "octocat", true); err != nil {
+		t.Fatalf("RequestRemoval: %v", err)
+	}
+
+	if got := wsOf(t, a, ws2.ID); got.SuspendRefusal != workspace.SuspendHostCannot {
+		t.Fatalf("a removal asked since left the suspend's refusal %q", got.SuspendRefusal)
+	}
+
+	if err := a.RefuseRemoval(t.Context(), ws2.ID, wsOf(t, a, ws2.ID).Epoch, workspace.RemovalUnsaved); err != nil {
+		t.Fatalf("RefuseRemoval: %v", err)
 	}
 
 	if err := a.RequestWorkspace(t.Context(), ws2.ID, workspace.RequestSuspend, "octocat"); err != nil {
@@ -82,12 +103,12 @@ func TestASuspendItsHostCanNoLongerCarryOutIsAnswered(t *testing.T) {
 }
 
 // answerSuspendForTest asks a suspend of id and answers it as its host no longer suspending would, so
-// a refusal is recorded on it.
-func (a *Allocator) answerSuspendForTest(t *testing.T, id string) error {
+// a refusal is recorded on it, then registers the host suspending again.
+func answerSuspendForTest(t *testing.T, a *Allocator, id string) {
 	t.Helper()
 
 	if err := a.RequestWorkspace(t.Context(), id, workspace.RequestSuspend, "octocat"); err != nil {
-		return err
+		t.Fatalf("RequestWorkspace suspend: %v", err)
 	}
 
 	reregisterSuspends(t, a, false)
@@ -101,8 +122,6 @@ func (a *Allocator) answerSuspendForTest(t *testing.T, id string) error {
 	}
 
 	reregisterSuspends(t, a, true)
-
-	return nil
 }
 
 // A HOST OUT OF CONTACT HOLDS A SUSPEND, never answers it: it may say otherwise when it is back.
@@ -120,11 +139,69 @@ func TestASuspendWhoseHostIsOutOfContactIsHeld(t *testing.T) {
 		t.Fatalf("NodeGone: %v", err)
 	}
 
-	if _, err := a.BeginSuspend(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch); err == nil || errors.Is(err, ErrHostCannot) {
-		t.Fatalf("a suspend begun with its host out of contact answered %v, want held", err)
+	if _, err := a.BeginSuspend(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch); !errors.Is(err, ErrWorkspaceRefused) ||
+		errors.Is(err, ErrHostCannot) || !strings.Contains(err.Error(), "not in contact") {
+		t.Fatalf("a suspend begun with its host out of contact answered %v, want held for its contact", err)
+	}
+
+	if got := wsOf(t, a, ws.ID); got.State != workspace.StateRunning || got.Request != workspace.RequestSuspend ||
+		got.SuspendRefusal != "" {
+		t.Fatalf("a suspend held for its host is %s, request %q, refusal %q", got.State, got.Request,
+			got.SuspendRefusal)
+	}
+}
+
+// A HOST THAT RUNS NO WORKSPACES NOW HOLDS A SUSPEND, never answers it (#1430): a node not ready yet
+// registers so, and again once it is ready, so it cannot say it does not suspend.
+func TestASuspendWhoseHostRunsNoWorkspacesNowIsHeld(t *testing.T) {
+	a, epoch := newWorkspaceAllocator(t)
+	keyed(t, a)
+	ws, _ := runningWorkspace(t, a, publishedGolden(t, a, epoch), "not-ready")
+
+	if err := a.RequestWorkspace(t.Context(), ws.ID, workspace.RequestSuspend, "octocat"); err != nil {
+		t.Fatalf("RequestWorkspace suspend: %v", err)
+	}
+
+	reregisterHost(t, a, false, false, WorkspaceWireVersion)
+
+	if _, err := a.BeginSuspend(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch); err == nil {
+		t.Fatal("a suspend begun on a host running no workspaces was begun")
 	}
 
 	if got := wsOf(t, a, ws.ID); got.Request != workspace.RequestSuspend || got.SuspendRefusal != "" {
-		t.Fatalf("a suspend held for its host is request %q, refusal %q", got.Request, got.SuspendRefusal)
+		t.Fatalf("a suspend on a host not ready is request %q, refusal %q, want held", got.Request,
+			got.SuspendRefusal)
+	}
+
+	// READY AGAIN, IT IS BEGUN.
+	reregisterSuspends(t, a, true)
+
+	if _, err := a.BeginSuspend(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch); err != nil {
+		t.Fatalf("a suspend begun once its host is ready = %v", err)
+	}
+}
+
+// A SUSPEND ENDING ITS HOLDERS ON A HOST THAT SUSPENDS BELOW THAT WIRE IS ANSWERED SAYING SO (#1430).
+func TestASuspendEndingItsHoldersBelowItsWireIsAnsweredSayingSo(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	keyed(t, a)
+	held := reregisterHost(t, a, true, true, SuspendHoldersWireVersion)
+
+	ws, _ := runningWorkspace(t, a, publishedGolden(t, a, held), "end-holders")
+
+	if err := a.RequestSuspend(t.Context(), ws.ID, "octocat", true); err != nil {
+		t.Fatalf("RequestSuspend ending holders: %v", err)
+	}
+
+	reregisterHost(t, a, true, true, WorkspaceWireVersion)
+
+	if _, err := a.BeginSuspend(t.Context(), ws.ID, wsOf(t, a, ws.ID).Epoch); !errors.Is(err, ErrHostCannot) {
+		t.Fatalf("BeginSuspend = %v, want ErrHostCannot", err)
+	}
+
+	if got := wsOf(t, a, ws.ID); got.Request != workspace.RequestNone ||
+		got.SuspendRefusal != workspace.SuspendHostCannotEndHolders {
+		t.Fatalf("the suspend is request %q, refusal %q, want answered %q", got.Request, got.SuspendRefusal,
+			workspace.SuspendHostCannotEndHolders)
 	}
 }

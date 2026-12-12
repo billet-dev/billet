@@ -482,18 +482,26 @@ const (
 	// SuspendHostCannot is a host that registered, since the suspend was accepted, saying it no longer
 	// suspends a workspace, or below the wire a suspend needs.
 	SuspendHostCannot SuspendRefusal = "host_cannot"
+	// SuspendHostCannotEndHolders is a host that suspends a workspace, but speaks below the wire that
+	// ends the processes holding its owner's home first, which the suspend asked.
+	SuspendHostCannotEndHolders SuspendRefusal = "host_cannot_end_holders"
 	// SuspendUnsealable is a ledger with no sealing key, which no generation can be sealed under.
 	SuspendUnsealable SuspendRefusal = "unsealable"
 )
 
 // Valid says whether r is one of the closed set.
-func (r SuspendRefusal) Valid() bool { return r == SuspendHostCannot || r == SuspendUnsealable }
+func (r SuspendRefusal) Valid() bool {
+	return r == SuspendHostCannot || r == SuspendHostCannotEndHolders || r == SuspendUnsealable
+}
 
 // Describe says r in an owner's words, empty for none.
 func (r SuspendRefusal) Describe() string {
 	switch r {
 	case SuspendHostCannot:
 		return "its host no longer suspends a workspace; ask again once it does, or once the workspace runs elsewhere"
+	case SuspendHostCannotEndHolders:
+		return "its host does not end the processes holding your home when it suspends; suspend it without " +
+			"--end-holders, or once its host is upgraded"
 	case SuspendUnsealable:
 		return "this deployment has no sealing key to seal its suspension under; an operator makes one " +
 			"(billet sealing key init)"

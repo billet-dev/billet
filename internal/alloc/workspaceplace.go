@@ -257,7 +257,8 @@ func readCordonedSuspendCaps(ctx context.Context, tx querier) (map[string]worksp
 	out := make(map[string]workspaceCaps, len(rows))
 	for i := range rows {
 		row := &rows[i]
-		out[row.Name] = workspaceCaps{suspends: row.SuspendsWorkspaces == 1, wire: row.WireVersion}
+		out[row.Name] = workspaceCaps{runs: row.RunsWorkspaces == 1, suspends: row.SuspendsWorkspaces == 1,
+			wire: row.WireVersion}
 	}
 
 	return out, nil

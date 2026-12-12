@@ -230,7 +230,9 @@ func tools(ops *api.WorkspaceOps) []tool {
 		add(sdk.Tool{Name: "suspend_workspace", Description: "Suspend one of your running workspaces: its " +
 			"memory and disks are kept and its compute released, until you resume it. It is refused while " +
 			"processes hold your home, which get_workspace's suspend_holders then names as its guest named them, " +
-			"unless end_holders is true, which ends them first; suspend_ended names those it ended.",
+			"unless end_holders is true, which ends them first; suspend_ended names those it ended. One its host " +
+			"can no longer carry out is answered, the workspace running on, and get_workspace's suspend_refusal " +
+			"says why.",
 			Annotations: &sdk.ToolAnnotations{Title: "Suspend a workspace", DestructiveHint: boolPtr(true),
 				IdempotentHint: true, OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in suspendArgs) (api.WorkspaceResponse, *api.Refusal) {

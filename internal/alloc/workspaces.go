@@ -1477,11 +1477,22 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 		// SUSPEND, NOT HOLDS IT (#1430): it would otherwise stand for ever, holding every later
 		// request behind it. A host that could not be asked, out of contact, holds it, since it may
 		// say otherwise.
-		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", suspendWire(ws.RequestEndHolders)); errors.Is(err,
-			ErrHostCannot) {
+		floor := suspendWire(ws.RequestEndHolders)
+		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", floor); errors.Is(err, ErrHostCannot) {
+			why, rerr := suspendRefusalOf(ctx, tx, c.Node, floor)
+			if rerr != nil {
+				return rerr
+			}
+
+			// A HOST THAT RUNS NO WORKSPACES NOW CANNOT SAY: one not ready yet registers again once
+			// it is, so its suspend is held, never answered as one it refused.
+			if why == "" {
+				return err
+			}
+
 			answered = err
 
-			return a.answerSuspendTx(ctx, q, ws, epoch, workspace.SuspendHostCannot)
+			return a.answerSuspendTx(ctx, q, ws, epoch, why)
 		} else if err != nil {
 			return err
 		}
@@ -1526,11 +1537,47 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 	return gen, err
 }
 
+// suspendRefusalOf is why node's refusal of a suspend at floor answers it rather than holds it (#1430),
+// read in the caller's transaction: only the host's own word, a host in contact, cordoned or not, that
+// runs workspaces and said it does not suspend one, or speaks below the wire the suspend needs. One
+// that runs none now (a node not yet ready, which registers again once it is) cannot say: "", held.
+func suspendRefusalOf(ctx context.Context, tx querier, node string, floor int64) (workspace.SuspendRefusal, error) {
+	caps, err := readWorkspaceCaps(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+
+	c, ok := caps[node]
+	if !ok {
+		cordoned, err := readCordonedSuspendCaps(ctx, tx)
+		if err != nil {
+			return "", err
+		}
+
+		c, ok = cordoned[node]
+	}
+
+	switch {
+	case !ok || !c.runs:
+		return "", nil
+	case !c.suspends || c.wire < suspendWire(false):
+		return workspace.SuspendHostCannot, nil
+	case c.wire < floor:
+		return workspace.SuspendHostCannotEndHolders, nil
+	default:
+		return "", nil
+	}
+}
+
 // answerSuspendTx answers ws's suspend without carrying it out, the workspace running on, and records
 // why, in the caller's transaction, fenced on epoch.
 func (a *Allocator) answerSuspendTx(ctx context.Context, q state.WriteOps, ws workspace.Workspace, epoch int64,
 	why workspace.SuspendRefusal,
 ) error {
+	if !why.Valid() {
+		return fmt.Errorf("%w: %q is not why a suspend is answered", ErrWorkspaceRefused, why)
+	}
+
 	if err := a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: ws.ID, Epoch: epoch, To: workspace.StateRunning,
 		Answers: workspace.RequestSuspend}); err != nil {
 		return err

@@ -171,8 +171,9 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
 -- Record an explicit request that names a workspace. Only an open workspace with no
 -- other request outstanding takes one; the same request again is the same act. Whether
 -- a destroy is guarded (#1039) is written with it, and a removal's last refusal is
--- forgotten when a removal is recorded again, as a suspend's is when a suspend is (#1430). Whether a suspend ends the holders of its
--- home (#514 (d)) is written with it too, and a suspend outstanding is asked again only
+-- forgotten when a removal is recorded again, as a suspend's is when a suspend is
+-- (#1430). Whether a suspend ends the holders of its home (#514 (d)) is written with it
+-- too, and a suspend outstanding is asked again only
 -- the same way, so a generation being written is asked of its node one way alone.
 UPDATE workspaces
    SET request = @request, requested_by = @requested_by, requested_at = @requested_at,
