@@ -15,9 +15,7 @@ import (
 // lostLaunchController is a controller whose node speaks this wire and attaches EFS homes, made
 // by a fake that refuses on asking, under a configuration that allows one host, which a test
 // narrows as an operator's restart would.
-func lostLaunchController(t *testing.T) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *fakeHomes,
-	*config.WorkspacesConfig, *tokenClock,
-) {
+func lostLaunchController(t *testing.T) lostLaunch {
 	t.Helper()
 
 	clock := &tokenClock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
@@ -35,7 +33,17 @@ func lostLaunchController(t *testing.T) (*workspacectl.Controller, *alloc.Alloca
 	wire.homes = []string{config.HomesEFS}
 	wire.mu.Unlock()
 
-	return ctl, a, wire, homes, cfg, clock
+	return lostLaunch{ctl: ctl, a: a, wire: wire, homes: homes, cfg: cfg, clock: clock}
+}
+
+// lostLaunch is what lostLaunchController makes.
+type lostLaunch struct {
+	ctl   *workspacectl.Controller
+	a     *alloc.Allocator
+	wire  *scriptedWire
+	homes *fakeHomes
+	cfg   *config.WorkspacesConfig
+	clock *tokenClock
 }
 
 // A START WHOSE LAUNCH WAS SENT AND ITS ANSWER LOST IS NEVER STOPPED ON A REFUSAL ALONE (#1428):
@@ -63,7 +71,8 @@ func TestALostLaunchIsSettledByItsHostNotEndedOnARefusal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			ctl, a, wire, homes, cfg, clock := lostLaunchController(t)
+			h := lostLaunchController(t)
+			ctl, a, wire, homes, cfg, clock := h.ctl, h.a, h.wire, h.homes, h.cfg, h.clock
 			ctx := t.Context()
 
 			wire.mu.Lock()
@@ -151,7 +160,8 @@ func TestALostLaunchIsSettledByItsHostNotEndedOnARefusal(t *testing.T) {
 func TestAHeldLostLaunchIsSentAgainOnceItsRefusalPasses(t *testing.T) {
 	t.Parallel()
 
-	ctl, a, wire, _, cfg, clock := lostLaunchController(t)
+	h := lostLaunchController(t)
+	ctl, a, wire, cfg, clock := h.ctl, h.a, h.wire, h.cfg, h.clock
 
 	wire.mu.Lock()
 	wire.loseLaunch = true
@@ -197,7 +207,8 @@ func TestAHeldLostLaunchIsSentAgainOnceItsRefusalPasses(t *testing.T) {
 func TestAStartNeverSentIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 
-	ctl, a, wire, _, cfg, _ := lostLaunchController(t)
+	h := lostLaunchController(t)
+	ctl, a, wire, cfg := h.ctl, h.a, h.wire, h.cfg
 
 	cfg.Network.Egress.Allow = []string{"example.com"}
 
@@ -240,7 +251,8 @@ func TestAHeldLostLaunchIsRemovedOnlyOnceItsCheckoutIsSaved(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			ctl, a, wire, _, cfg, _ := lostLaunchController(t)
+			h := lostLaunchController(t)
+			ctl, a, wire, cfg := h.ctl, h.a, h.wire, h.cfg
 			ctx := t.Context()
 
 			wire.mu.Lock()
@@ -311,7 +323,8 @@ func TestAHeldLostLaunchIsRemovedOnlyOnceItsCheckoutIsSaved(t *testing.T) {
 	}
 
 	// NEVER SENT: refused before it is recorded.
-	ctl, a, _, _, cfg, _ := lostLaunchController(t)
+	h := lostLaunchController(t)
+	ctl, a, cfg := h.ctl, h.a, h.cfg
 
 	ws := createdWorkspace(t, ctl, a, "placed")
 	cfg.Network.Egress.Allow = []string{}
@@ -327,7 +340,8 @@ func TestAHeldLostLaunchIsRemovedOnlyOnceItsCheckoutIsSaved(t *testing.T) {
 func TestAGuardedRemovalOfASentStartIsLeftToTheRemoval(t *testing.T) {
 	t.Parallel()
 
-	ctl, a, wire, _, cfg, clock := lostLaunchController(t)
+	h := lostLaunchController(t)
+	ctl, a, wire, cfg, clock := h.ctl, h.a, h.wire, h.cfg, h.clock
 
 	wire.mu.Lock()
 	wire.loseLaunch = true
