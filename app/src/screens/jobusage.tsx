@@ -328,7 +328,7 @@ function peakWords(top: Step | null, sampleMs: number, stretch: string): string 
   if (top !== null && sampleMs > 0) {
     const ms = top.to - top.from;
 
-    return ms > 1.5 * sampleMs ? `highest ${spanWords(ms, durationWords)} mean` : "peak";
+    return ms > 1.25 * sampleMs ? `highest ${spanWords(ms, durationWords)} mean` : "peak";
   }
 
   return stretch ? `highest ${stretch} mean` : "peak";

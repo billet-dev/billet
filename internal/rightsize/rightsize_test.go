@@ -59,3 +59,29 @@ func TestARunIsMeasuredByTheWholeIntervalsInsideIt(t *testing.T) {
 		t.Errorf("a run idle inside its whole intervals: %v cores, measured %t; want 0, measured", cores, measured)
 	}
 }
+
+// A GAP INSIDE A RUN COUNTS AGAINST ITS WHOLE INTERVALS (#519): their span may cover it while what the host
+// saw of them does not.
+func TestAGapInsideARunCountsAgainstIt(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+	// A POINT EVERY FIVE SECONDS TO 210 S, but none from 100 S to 120 S, that interval unseen.
+	var points []usage.Point
+	for off := int64(0); off <= 210_000; off += 5000 {
+		if off > 100_000 && off < 120_000 {
+			continue
+		}
+		pt := usage.Point{OffsetMillis: off, CPUUsage: off * 1000}
+		if off == 120_000 {
+			pt.Gap = usage.GapMissedTick
+		}
+		points = append(points, pt)
+	}
+	tl := usage.Timeline{First: at, Points: points}
+
+	if _, measured := runCores(tl, at.Add(time.Second), at.Add(201*time.Second)); measured {
+		t.Error("a run whose whole intervals the host saw 175 s of 200 was measured")
+	}
+}

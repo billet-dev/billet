@@ -282,9 +282,11 @@ func ThinByAge(points []Point, early, late, boundary time.Duration) []Point {
 		return points
 	}
 
+	// A FALL BY THE VALUES KEPT, OR BY THE MARK SETTLE LEFT where it collapsed two readings at one
+	// offset, the fall between them gone from the values.
 	held := make([]bool, len(points))
 	for i := 1; i < len(points); i++ {
-		if falls(points[i-1], points[i]) {
+		if falls(points[i-1], points[i]) || points[i].Gap == GapCounterFell || points[i].Gap == GapSeveral {
 			held[i-1], held[i] = true, true
 			if i+1 < len(points) {
 				held[i+1] = true
@@ -319,9 +321,24 @@ func ThinByAge(points []Point, early, late, boundary time.Duration) []Point {
 
 // ThinRecorded is data, a series of codec, decoded, thinned by age to the
 // spacing it is kept at (RecordedEarly, RecordedLate, RecordedBoundary) and
-// encoded in codec again within limit; a codec it does not know, or a series
-// that does not decode, is an error, which leaves the series as it came.
+// encoded in codec again within limit; a codec it does not know, a series that
+// does not decode, or one whose thinned points do not fit limit whole, which
+// halving would drop held points of, is an error, which leaves the series as it
+// came.
 func ThinRecorded(codec int, data []byte, limit int) ([]byte, error) {
+	out, stride, err := thinRecorded(codec, data, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	if stride != 1 {
+		return nil, errors.New("usage: the thinned series does not fit its bound whole")
+	}
+
+	return out, nil
+}
+
+func thinRecorded(codec int, data []byte, limit int) ([]byte, int, error) {
 	thin := func(points []Point) []Point {
 		return ThinByAge(points, RecordedEarly, RecordedLate, RecordedBoundary)
 	}
@@ -330,32 +347,26 @@ func ThinRecorded(codec int, data []byte, limit int) ([]byte, error) {
 	case SeriesCodec:
 		points, err := DecodeSeries(data)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
-		out, _, err := EncodeSeries(thin(points), limit)
-
-		return out, err
+		return EncodeSeries(thin(points), limit)
 	case SeriesCodecClocked:
 		tl, err := DecodeSeriesAt(data)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
-		out, _, err := EncodeSeriesAt(thin(tl.Points), tl.First, limit)
-
-		return out, err
+		return EncodeSeriesAt(thin(tl.Points), tl.First, limit)
 	case SeriesCodecGaps:
 		tl, err := DecodeSeriesGaps(data)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
-		out, _, err := EncodeSeriesGaps(thin(tl.Points), tl.First, limit)
-
-		return out, err
+		return EncodeSeriesGaps(thin(tl.Points), tl.First, limit)
 	default:
-		return nil, fmt.Errorf("usage: series codec %d is not one billet thins", codec)
+		return nil, 0, fmt.Errorf("usage: series codec %d is not one billet thins", codec)
 	}
 }
 

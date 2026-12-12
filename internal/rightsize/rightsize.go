@@ -409,8 +409,9 @@ func runCores(tl usage.Timeline, from, to time.Time) (float64, bool) {
 		return 0, false
 	}
 
+	// THE INTERVALS THE HOST SAW INSIDE IT, not only their span: a gap inside counts against it.
 	in := tl.Window(inner.From, inner.To)
-	if in.Covered <= 0 {
+	if in.Covered <= 0 || float64(in.Covered) < rightsizeCoverage*float64(w.Span) {
 		return 0, false
 	}
 

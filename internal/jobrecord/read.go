@@ -171,9 +171,13 @@ func Consistently(ctx context.Context, a *alloc.Allocator, leaseID string, build
 	}
 
 	// TWO RETIREMENTS, THE DETAIL'S AND THE SERIES' (#519), each of which may commit while the
-	// report is read, each written once: it is built again whenever either moved, until the marker
-	// a build read is the one read after it, so at most three builds, and never once both had.
-	for range 2 {
+	// report is read, each written once: it is built again whenever either moved since the last read
+	// of the job's row, until the marker a build read is the one read after it, and never once both
+	// had. A build that failed is built again only where a stamp moved since that last read, so a
+	// failure with nothing moving never spends a turn; two stamps moving bound it to four builds.
+	seen, read := "", false
+
+	for range 3 {
 		both := retired != "" && !strings.HasPrefix(retired, "/") && !strings.HasSuffix(retired, "/")
 		if both || errors.Is(err, ErrNotAdmitted) {
 			return err
@@ -186,10 +190,14 @@ func Consistently(ctx context.Context, a *alloc.Allocator, leaseID string, build
 			return err
 		case readErr != nil:
 			return readErr
-		case RetiredMarker(again) == retired:
+		}
+
+		now := RetiredMarker(again)
+		if now == retired || (err != nil && read && now == seen) || (err != nil && !read && now == "") {
 			return err
 		}
 
+		seen, read = now, true
 		retired, err = build()
 	}
 

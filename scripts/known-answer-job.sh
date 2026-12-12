@@ -140,23 +140,21 @@ mkdir -p "$work"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq stress-ng fio curl
 
-# QUIET FOR A RECORDED INTERVAL AND TWO SECONDS MORE (a stamp's second and the
-# sampler's jitter) wherever a load starts or ends near a stamp: the control plane
-# keeps a job's series at a point every 5 seconds (#519), and a window's edge
-# interval holds whatever ran in it, so a shorter quiet stretch lets a load in.
-quiet=7
+# QUIET FOR THE WIDEST RECORDED INTERVAL AND TWO SECONDS MORE (a stamp's second and
+# the sampler's jitter) wherever a load starts or ends near a stamp: the control
+# plane keeps a job's series at a point every 5 seconds, or every second sample
+# where the node samples less often, at most 10 seconds apart (#519), and a
+# window's edge interval holds whatever ran in it. EVERY KIND waits the same before
+# and after its load, so the idle VM a CPU job is compared with spends the same.
+quiet=12
 
 # THE IDLE, DISK AND NETWORK JOBS' WINDOWS HOLD NOTHING OF THEIR SETUP. Their
 # checks read the CPU, the writes or the received bytes between the two stamps, and a stamp is
 # cut to the second, so the window can open up to a second before the stamp
 # was taken: the setup's writes are flushed and a recorded interval passes quiet
 # before it is taken.
-case "$kind" in
-idle | disk | network)
-	sync
-	sleep "$quiet"
-	;;
-esac
+sync
+sleep "$quiet"
 load_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 case "$kind" in
 baseline) ;;
@@ -197,9 +195,7 @@ disk)
 esac
 load_finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # AND NOTHING OF WHAT FOLLOWS: the window closes a second after the stamp.
-case "$kind" in
-idle | disk | network) sleep "$quiet" ;;
-esac
+sleep "$quiet"
 
 expected='{}'
 if [ -n "$expected_key" ]; then

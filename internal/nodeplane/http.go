@@ -2055,23 +2055,7 @@ func (h *handler) leaseUsage(w http.ResponseWriter, r *http.Request) {
 	// series at; a series that does not thin is kept as it came, its decoder's word for
 	// whoever reads it.
 	if req.Series != nil {
-		// AT MOST thinSlots AT ONCE, a decode being up to MaxUsageSeriesBytes inflated: a request
-		// that ends while it waits is answered as one that ended.
-		select {
-		case thinSlots <- struct{}{}:
-		case <-r.Context().Done():
-			writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable, "the request ended before its "+
-				"series could be recorded")
-
-			return
-		}
-
-		thinned, err := usage.ThinRecorded(req.Series.Codec, req.Series.Data, alloc.MaxUsageSeriesBytes)
-		<-thinSlots
-
-		if err == nil {
-			req.Series = &alloc.UsageSeries{Codec: req.Series.Codec, Data: thinned}
-		}
+		req.Series = thinned(r.Context(), req.Series)
 	}
 
 	if err := h.store.RecordLeaseUsage(r.Context(), r.PathValue("lease"), req.Epoch,
@@ -2087,6 +2071,38 @@ func (h *handler) leaseUsage(w http.ResponseWriter, r *http.Request) {
 // thinSlots bounds the usage series the plane thins at once (#519): each decode inflates up to the
 // series' bound and holds its points, and completions arrive together.
 var thinSlots = make(chan struct{}, 4)
+
+// thinWait is how long a report waits for a slot before its series is kept as it came: a node sends a
+// report once, within a short bound, so a report is never refused for the plane being busy.
+const thinWait = 250 * time.Millisecond
+
+// thinned is series thinned as it is recorded (#519), or series as it came where no slot freed within
+// thinWait, the request ended, or it does not thin.
+func thinned(ctx context.Context, series *alloc.UsageSeries) *alloc.UsageSeries {
+	wait := time.NewTimer(thinWait)
+	defer wait.Stop()
+
+	select {
+	case thinSlots <- struct{}{}:
+	case <-wait.C:
+		return series
+	case <-ctx.Done():
+		return series
+	}
+
+	defer func() { <-thinSlots }()
+
+	if ctx.Err() != nil {
+		return series
+	}
+
+	data, err := usage.ThinRecorded(series.Codec, series.Data, alloc.MaxUsageSeriesBytes)
+	if err != nil {
+		return series
+	}
+
+	return &alloc.UsageSeries{Codec: series.Codec, Data: data}
+}
 
 // guestReport keeps what the agent inside a lease's guest told the node, the
 // guest's own unverified view, which nothing on the control plane decides from.

@@ -136,8 +136,11 @@ func TestAFallIsKeptWhereItFell(t *testing.T) {
 	t.Parallel()
 
 	points := secondly(30 * time.Second)
+	for i := range points {
+		points[i].CPUUsage = int64(i) * 10
+	}
 	for i := 3; i < len(points); i++ {
-		points[i].CPUUsage -= 10
+		points[i].CPUUsage -= 25
 	}
 
 	kept := map[int64]bool{}
@@ -152,5 +155,50 @@ func TestAFallIsKeptWhereItFell(t *testing.T) {
 	}
 	if kept[1000] || kept[6000] {
 		t.Errorf("points away from the fall were kept: %v", kept)
+	}
+}
+
+// A FALL BETWEEN TWO READINGS AT ONE OFFSET IS HELD TOO (#519): settle collapses them, the fall gone from the
+// values, and its mark holds the samples around it; and a thinned series that does not fit its bound whole is
+// left as it came, never halved past the points held.
+func TestAFallAtOneOffsetIsHeldAndASeriesIsNeverHalved(t *testing.T) {
+	t.Parallel()
+
+	points := secondly(30 * time.Second)
+	for i := range points {
+		points[i].CPUUsage = int64(i) * 10
+	}
+	// 100 AND THEN 20 AT TWO SECONDS: the counter fell between two readings of one instant.
+	fell := append(append([]Point{}, points[:2]...), Point{OffsetMillis: 2000, CPUUsage: 100})
+	fell = append(fell, points[2:]...)
+
+	kept := map[int64]bool{}
+	for _, p := range ThinByAge(fell, RecordedEarly, RecordedLate, RecordedBoundary) {
+		kept[p.OffsetMillis] = true
+	}
+	for _, at := range []int64{1000, 2000, 3000} {
+		if !kept[at] {
+			t.Errorf("the point at %d ms, around a fall at one offset, was dropped; kept %v", at, kept)
+		}
+	}
+
+	// IRREGULAR, so the series compresses little and half of it fits where the whole does not.
+	irregular := secondly(10 * time.Minute)
+	var cpu int64
+	for i := range irregular {
+		cpu += int64((i*i*7919)%100003) + 1
+		irregular[i].CPUUsage, irregular[i].NetRx = cpu, cpu*3
+	}
+	first := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	data, _, err := EncodeSeriesGaps(irregular, first, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := ThinRecorded(SeriesCodecGaps, data, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ThinRecorded(SeriesCodecGaps, data, len(whole)-1); err == nil {
+		t.Error("a thinned series a byte past its bound was halved and kept; want it left as it came")
 	}
 }
