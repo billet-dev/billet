@@ -142,10 +142,24 @@ func microvm(ctx context.Context, env cli.Env, args []string) error {
 		return microvmAgent(ctx, env, args[1:])
 	case len(args) > 0 && args[0] == "forward":
 		return microvmForward(ctx, env, args[1:])
+	case len(args) > 0 && args[0] == "check":
+		return microvmCheck(env, args[1:])
 	default:
 		return errors.New("usage: billet guest microvm agent [--hooks ADDR] [--bridge ADDR] [--dir DIR]\n" +
-			"       billet guest microvm forward [--narrowed]")
+			"       billet guest microvm forward [--narrowed]\n" +
+			"       billet guest microvm check")
 	}
+}
+
+// microvmCheck is `billet guest microvm check`.
+func microvmCheck(env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet guest microvm check", env.Stdout)
+
+	if err := cli.Parse(fs, args); err != nil {
+		return err
+	}
+
+	return checkMicroVM(env)
 }
 
 // microvmAgent is `billet guest microvm agent`.
