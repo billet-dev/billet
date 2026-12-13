@@ -39,13 +39,14 @@ func (h *Homes) RemovalAvailable(ctx context.Context) error {
 	}
 }
 
-// Remove removes owner's home: its subvolume, which takes its files and the keys
-// authorized to it with it. Nil only on proof the subvolume is gone (subvolumeAbsent): a
-// home already gone is removed, an identity without the cap is ErrRemovalUnavailable,
-// and anything else is could-not-tell, after which the home may or may not be there.
+// Remove removes owner's home: its subvolume and its files. Nil only on proof the subvolume
+// is gone (subvolumeAbsent): a home already gone is removed, an identity without the cap is
+// ErrRemovalUnavailable, and anything else is could-not-tell, after which the home may or may
+// not be there.
 //
-// A KEY STILL OWED ITS REVOCATION IS THE CALLER'S TO REFUSE (alloc.BeginHomeRemoval): a
-// removal takes no key out of the ledger's obligations.
+// A KEY STILL AUTHORIZED IS THE CALLER'S TO REFUSE (alloc.BeginHomeRemoval refuses while any
+// is owed): `rm` succeeds beside one and leaves its entity, which Revoke can no longer remove,
+// since the subvolume it would deauthorize is gone (measured on 20.2.3, 2026-12-13).
 func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner) error {
 	if err := owner.Validate(); err != nil {
 		return err

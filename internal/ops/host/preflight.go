@@ -1221,7 +1221,8 @@ func printCephReport(env cli.Env, cfg *config.CephConfig, report ceph.Report) {
 	// permission to create, clone or remove an image, which is what a launch does.
 	fmt.Fprintf(env.Stdout, "         (read only — launching also needs create, clone, snapshot and remove in "+
 		"both pools; `ceph auth get-or-create client.<user> mon 'profile rbd' osd 'profile rbd "+
-		"pool=<images>, profile rbd pool=<cache>'` grants exactly that)\n")
+		"pool=<images>, profile rbd pool=<cache>' -o /etc/ceph/ceph.client.<user>.keyring` grants exactly that, "+
+		"written to a file, since on stdout it prints the key)\n")
 }
 
 // iamEndpointOverride points the instance-profile probe at a fake for tests —

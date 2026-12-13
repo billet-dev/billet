@@ -44,4 +44,4 @@ SELECT id, org_id, user_id, backend, requested_by, requested_at, state, detail, 
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id
  ORDER BY requested_at DESC, id DESC
- LIMIT @row_limit;
+ LIMIT CAST(@row_limit AS BIGINT);

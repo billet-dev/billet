@@ -37,7 +37,8 @@ ceph osd pool create billet-cache  && rbd pool init billet-cache
 ceph osd set-require-min-compat-client mimic     # see "clone v2", below
 ceph auth get-or-create client.billet \
   mon 'profile rbd' \
-  osd 'profile rbd pool=billet-images, profile rbd pool=billet-cache'
+  osd 'profile rbd pool=billet-images, profile rbd pool=billet-cache' \
+  -o /etc/ceph/ceph.client.billet.keyring   # never to stdout, which prints the key
 ```
 
 `ceph orch daemon add osd` names each device, deliberately, rather than `ceph orch apply osd --all-available-devices`. The second installs a standing rule that consumes any device that later becomes free — including a disk pulled out of the root mirror to be replaced, at the moment it is least wanted.

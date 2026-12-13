@@ -276,7 +276,8 @@
       WARN client.{{ billet_homes_user }} holds its caps from before a home could be removed, so `billet
       workspaces homes remove` refuses until its mgr caps carry `fs subvolume rm`: run
       ceph auth caps client.{{ billet_homes_user }} mon '{{ billet_homes_mon_caps }}' mgr '{{ billet_homes_mgr_caps }}'
-      on a host that administers the cluster, then converge again.
+      > /dev/null on a host that administers the cluster (its output is the identity's keyring, key included),
+      then converge again.
   when: billet_homes_created_identity.rc != 0
 
 - name: Read the provisioning identity's keyring

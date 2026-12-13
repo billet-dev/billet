@@ -394,6 +394,22 @@ var errHomeElsewhere = errors.New("workspacectl: the home's key was given somewh
 func (c *Controller) makeStartHome(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute) (
 	nodeapi.HomeDelivery, error,
 ) {
+	// NO HOME IS MADE UNDER ITS REMOVAL (#1465): a workspace created while its owner's home is
+	// being removed waits for the removal to be proved done, and is given a new home after
+	// it, never the one going, and never one remade beside the removal.
+	if ws.OrganisationID > 0 && ws.OwnerID > 0 {
+		removal, open, err := c.alloc.OpenHomeRemoval(ctx, ws.OrganisationID, ws.OwnerID)
+
+		switch {
+		case err != nil:
+			return nodeapi.HomeDelivery{}, fmt.Errorf("whether the owner's home is being removed could not be told: %w",
+				err)
+		case open:
+			return nodeapi.HomeDelivery{}, fmt.Errorf("the owner's home is being removed (removal %s), and a start "+
+				"waits until that is proved done", removal.ID)
+		}
+	}
+
 	r, revokes := c.homes.(HomeRevoker)
 	if !revokes {
 		return c.homes.Home(ctx, ws, cmp)

@@ -43,7 +43,7 @@ type HomeRemoval struct {
 // maxHomeRemovalDetail is what a removal's detail holds, in bytes, cut at a rune.
 const maxHomeRemovalDetail = 512
 
-func homeRemovalOf(r ledgerdb.HomeRemoval) HomeRemoval {
+func homeRemovalOf(r *ledgerdb.HomeRemoval) HomeRemoval {
 	return HomeRemoval{
 		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, RequestedBy: r.RequestedBy,
 		RequestedAt: r.RequestedAt, Open: r.State == "removing", Detail: r.Detail, FinishedAt: r.FinishedAt,
@@ -86,7 +86,7 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 					"are %s", ErrHomeRemovalRefused, open.Backend, backend)
 			}
 
-			out = homeRemovalOf(open)
+			out = homeRemovalOf(&open)
 
 			return nil
 		case !errors.Is(err, sql.ErrNoRows):
@@ -182,7 +182,7 @@ func (a *Allocator) OpenHomeRemoval(ctx context.Context, org, user int64) (HomeR
 			return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", org, user, err)
 		}
 
-		out, found = homeRemovalOf(r), true
+		out, found = homeRemovalOf(&r), true
 
 		return nil
 	})
@@ -200,13 +200,13 @@ func (a *Allocator) HomeRemovals(ctx context.Context, org, user int64, limit int
 
 	err := a.db.View(ctx, func(tx querier) error {
 		rows, err := state.ReadQueries(tx).ListHomeRemovalsOfOwner(ctx, ledgerdb.ListHomeRemovalsOfOwnerParams{
-			OrgID: org, UserID: user, RowLimit: int32(limit)})
+			OrgID: org, UserID: user, RowLimit: int64(limit)})
 		if err != nil {
 			return fmt.Errorf("alloc: list owner %d/%d's home removals: %w", org, user, err)
 		}
 
-		for _, r := range rows {
-			out = append(out, homeRemovalOf(r))
+		for i := range rows {
+			out = append(out, homeRemovalOf(&rows[i]))
 		}
 
 		return nil

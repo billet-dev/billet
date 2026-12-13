@@ -105,13 +105,13 @@ SELECT id, org_id, user_id, backend, requested_by, requested_at, state, detail, 
   FROM home_removals
  WHERE org_id = $1 AND user_id = $2
  ORDER BY requested_at DESC, id DESC
- LIMIT $3
+ LIMIT CAST($3 AS BIGINT)
 `
 
 type ListHomeRemovalsOfOwnerParams struct {
 	OrgID    int64
 	UserID   int64
-	RowLimit int32
+	RowLimit int64
 }
 
 // An owner's removals, newest first.
