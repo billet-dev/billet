@@ -1531,6 +1531,15 @@ func settleWaits(ctx context.Context, ask func(context.Context) (bool, error)) (
 	defer tick.Stop()
 
 	for {
+		// A TICK THAT CAME WITH THE BOUND asks nothing more: a session that runs at the bound runs.
+		if bounded.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				return false, fmt.Errorf("could not tell whether the agent's session ended: %w", err)
+			}
+
+			return true, nil
+		}
+
 		running, err := ask(bounded)
 
 		switch {

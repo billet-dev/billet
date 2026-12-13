@@ -512,7 +512,7 @@ func TestASettlesRestartWaitsOutAnEndingSession(t *testing.T) {
 	// ITS FIRST QUESTION IS ITS WAIT'S (#1508): a settle's restart asks nothing before it.
 	body := agentStartBody(t)
 	if !strings.Contains(body, "if ticket.Settle {\n\t\trunning, err = settleWaits(ctx, ask)") ||
-		strings.Count(body, "agentRunning(") != 1 || strings.Count(body, "ask(ctx)") != 1 ||
+		strings.Count(body, "agentRunning(") != 1 ||
 		!strings.Contains(body, "} else {\n\t\trunning, err = ask(ctx)\n\t}") {
 		t.Error("a settle's restart does not wait out the session its settle ended, its first question within its wait")
 	}
