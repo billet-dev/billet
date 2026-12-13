@@ -222,3 +222,53 @@ func TestOpenDirBeneathRootWalksOnlyWhatItMay(t *testing.T) {
 
 	_ = unix.Close(fd)
 }
+
+// THE REAL openat2, UNPRIVILEGED, under a directory of the test's own (#2071): a directory opened as
+// that directory by its device and inode, a link at the end or on the way refused ELOOP, as
+// RESOLVE_NO_SYMLINKS answers.
+func TestOpenDirBeneathRootRefusesLinksThroughOpenat2(t *testing.T) {
+	t.Parallel()
+
+	top := t.TempDir()
+
+	if err := os.MkdirAll(top+"/dir/sub", 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(top+"/dir", top+"/link"); err != nil {
+		t.Fatal(err)
+	}
+
+	fd, err := OpenDirBeneathRoot(top + "/dir/sub")
+	if err != nil {
+		t.Fatalf("OpenDirBeneathRoot = %v, want it opened", err)
+	}
+
+	var got, want unix.Stat_t
+	if err := unix.Fstat(fd, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := unix.Close(fd); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := unix.Stat(top+"/dir/sub", &want); err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Dev != want.Dev || got.Ino != want.Ino {
+		t.Errorf("OpenDirBeneathRoot opened another directory than %s", top+"/dir/sub")
+	}
+
+	for _, path := range []string{top + "/link", top + "/link/sub"} {
+		fd, err := OpenDirBeneathRoot(path)
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+
+		if !errors.Is(err, unix.ELOOP) {
+			t.Errorf("OpenDirBeneathRoot(%q) = %v, want ELOOP", path, err)
+		}
+	}
+}

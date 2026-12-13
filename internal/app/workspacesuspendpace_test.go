@@ -1,9 +1,11 @@
 package app
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -55,6 +57,14 @@ func suspendPaced(t *testing.T, mode string) {
 
 	if n := asked(); n != 1 {
 		t.Fatalf("the suspend was asked %d times in its first pass, want once", n)
+	}
+
+	// A CAPTURE NOT STOPPED IS STILL RECORDED, its evidence kept: only its stop is asked again.
+	if mode == "captured, its stop not proved" {
+		gens, err := a.Generations(t.Context(), ws.ID)
+		if err != nil || len(gens) != 1 || gens[0].State != workspace.GenerationComplete {
+			t.Fatalf("the capture's generation is %+v (%v), want it complete", gens, err)
+		}
 	}
 
 	for _, step := range []struct {
@@ -109,7 +119,15 @@ func TestARefusedCaptureNotStoppedIsPaced(t *testing.T) {
 		t.Fatalf("request a suspend: %v", err)
 	}
 
-	passes(t, ctl, 1)
+	if err := ctl.Pass(t.Context()); !errors.Is(err, alloc.ErrEvidenceRefused) {
+		t.Fatalf("the pass answered %v, want the evidence refused", err)
+	}
+
+	// REFUSED, ITS GENERATION IS STILL BEING WRITTEN, never complete on evidence of another.
+	if gens, err := a.Generations(t.Context(), ws.ID); err != nil || len(gens) != 1 ||
+		gens[0].State != workspace.GenerationWriting {
+		t.Fatalf("the capture's generation is %+v (%v), want it still writing", gens, err)
+	}
 
 	asked := wire.count(nodeapi.CommandWorkspaceSuspend)
 
