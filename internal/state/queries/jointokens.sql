@@ -5,9 +5,10 @@
 
 -- name: InsertJoinToken :exec
 -- Mint one join token. pool_order is the order a pool minted it for, and empty for
--- one an operator minted (migration 76).
-INSERT INTO join_tokens (token_sha256, note, uses_remaining, created_at, expires_at, pool_order)
-VALUES (@token_sha256, @note, @uses_remaining, @created_at, @expires_at, @pool_order);
+-- one an operator minted (migration 76); minted_release is the build of the plane that
+-- minted a pool's, and empty for an operator's (migration 148).
+INSERT INTO join_tokens (token_sha256, note, uses_remaining, created_at, expires_at, pool_order, minted_release)
+VALUES (@token_sha256, @note, @uses_remaining, @created_at, @expires_at, @pool_order, @minted_release);
 
 -- name: SpendJoinToken :execresult
 -- Check a token and consume one use, in one statement.
@@ -41,19 +42,21 @@ SELECT EXISTS(SELECT 1 FROM join_tokens
                  AND expires_at > @now);
 
 -- name: ReadJoinTokenOrder :one
--- The pool order a token was minted for, spent or not, and whether it could still be
--- spent: a host polls with the token it booted with long after the admission spent
--- it, and its poll is still the order's. Empty for an operator's token;
--- sql.ErrNoRows for no such token.
-SELECT pool_order,
+-- The pool order a token was minted for, spent or not, the release of the plane that
+-- minted it, and whether it could still be spent: a host polls with the token it booted
+-- with long after the admission spent it, and its poll is still the order's. Empty for
+-- an operator's token; sql.ErrNoRows for no such token.
+SELECT pool_order, minted_release,
        CAST(CASE WHEN uses_remaining > 0 AND expires_at > @now THEN 1 ELSE 0 END AS BIGINT) AS live
   FROM join_tokens WHERE token_sha256 = @token_sha256;
 
 -- name: SpendPoolJoinToken :execresult
--- Consume one use of a token, only while it is live AND minted for this order, in
--- one statement, so a token of one order never admits another's host.
+-- Consume one use of a token, only while it is live AND minted for this order by a
+-- plane of this release, in one statement, so a token of one order never admits
+-- another's host, nor one minted under another release this plane's (#1591).
 UPDATE join_tokens SET uses_remaining = uses_remaining - 1
  WHERE token_sha256 = @token_sha256 AND pool_order = @pool_order
+   AND minted_release = @minted_release AND minted_release != ''
    AND uses_remaining > 0 AND expires_at > @now;
 
 -- name: RetirePoolJoinTokens :exec

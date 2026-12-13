@@ -24,6 +24,33 @@ var ErrPoolOrderNotPlaced = errors.New("alloc: this pool order's host is not yet
 // ErrPoolJoinHeld is a join from an order a person has to look at first (ADR-030).
 var ErrPoolJoinHeld = errors.New("alloc: this pool order's join is held for a person")
 
+// ErrPoolTokenRelease is a join under a pool order's token that a plane of another release
+// minted (#1591), or one a plane minted before tokens recorded their release, which only an
+// older release did. A PoolTokenReleaseError carries both releases.
+var ErrPoolTokenRelease = errors.New("alloc: this pool order's join token was minted under another release")
+
+// PoolTokenReleaseError says which release minted a pool order's token and which plane
+// refused it. Minted is empty for a token from before migration 148.
+type PoolTokenReleaseError struct {
+	Order, Minted, Plane string
+}
+
+func (e *PoolTokenReleaseError) Error() string {
+	minted := e.Minted
+	if minted == "" {
+		minted = "a release from before tokens recorded theirs"
+	}
+
+	return fmt.Sprintf("alloc: pool order %s's join token was minted under %s, and this control plane is %s",
+		e.Order, minted, e.Plane)
+}
+
+func (e *PoolTokenReleaseError) Unwrap() error { return ErrPoolTokenRelease }
+
+// errNoRelease refuses a pool token's mint or spend by an allocator not told its release.
+var errNoRelease = errors.New("alloc: this allocator was not given its release, so it mints and spends no " +
+	"pool order's join token")
+
 // PoolNodeName is the name a node that joins from a pool order takes. It is the one
 // place the name is derived: the boot that orders the host and the admission that
 // names its node both read it here, so a request naming anything else is refused.
@@ -42,6 +69,10 @@ func IsPoolNodeName(name string) bool { return strings.HasPrefix(name, poolNodeP
 func (a *Allocator) NewPoolJoinToken(ctx context.Context, order string, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		return "", errors.New("alloc: a join token needs a positive lifetime")
+	}
+
+	if a.release == "" {
+		return "", errNoRelease
 	}
 
 	token, err := newJoinTokenSecret()
@@ -65,7 +96,7 @@ func (a *Allocator) NewPoolJoinToken(ctx context.Context, order string, ttl time
 			return fmt.Errorf("%w: pool order %s is %s", ErrPoolOrderClosed, order, row.State)
 		}
 
-		return insertJoinTokenTx(ctx, q, token, "pool order "+order, order, 1, now, ttl)
+		return insertJoinTokenTx(ctx, q, token, "pool order "+order, order, a.release, 1, now, ttl)
 	})
 
 	return token, err
@@ -496,8 +527,32 @@ func (a *Allocator) spendPoolJoinTokenTx(ctx context.Context, tx *sql.Tx, order,
 		return ErrBadJoinToken
 	}
 
-	res, err := state.WriteQueries(tx).SpendPoolJoinToken(ctx, ledgerdb.SpendPoolJoinTokenParams{
-		TokenSha256: hashJoinToken(token), PoolOrder: order, Now: ts(a.now().UTC()),
+	if a.release == "" {
+		return errNoRelease
+	}
+
+	q := state.WriteQueries(tx)
+	now := ts(a.now().UTC())
+
+	// A TOKEN MINTED UNDER ANOTHER RELEASE IS REFUSED, NAMING BOTH (#1591): its host was
+	// booted held to the release that minted it (#1558), so this plane changed release
+	// while the host prepared. A token that names none was minted before tokens recorded
+	// one, by an older release, and is refused the same way. A lapsed or another order's
+	// token falls through to the spend, which refuses it as before.
+	row, err := q.ReadJoinTokenOrder(ctx, ledgerdb.ReadJoinTokenOrderParams{
+		TokenSha256: hashJoinToken(token), Now: now,
+	})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrBadJoinToken
+	case err != nil:
+		return fmt.Errorf("alloc: read which release minted a join token: %w", err)
+	case row.PoolOrder == order && row.MintedRelease != a.release:
+		return &PoolTokenReleaseError{Order: order, Minted: row.MintedRelease, Plane: a.release}
+	}
+
+	res, err := q.SpendPoolJoinToken(ctx, ledgerdb.SpendPoolJoinTokenParams{
+		TokenSha256: hashJoinToken(token), PoolOrder: order, MintedRelease: a.release, Now: now,
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: spend a join token: %w", err)
