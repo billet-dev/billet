@@ -214,10 +214,12 @@ type agentRestart struct {
 	Held    bool   `json:"held"`
 	Task    bool   `json:"task"`
 	Mode    string `json:"mode"`
+	// Conversation is a new conversation an owner's start begins the agent on (#1526), "" for none.
+	Conversation string `json:"conversation"`
 }
 
 var restartMembers = map[string]bool{"attempt": true, "request": true, "settle": true, "owner": true,
-	"stop": true, "held": true, "task": true, "mode": true}
+	"stop": true, "held": true, "task": true, "mode": true, "conversation": true}
 
 // heldPath is where the start acting on the restart at path answers that a settle held it back.
 func heldPath(path string) string { return path + ".held" }
@@ -240,6 +242,9 @@ func readRestart(path string, rootOnly func(iofs.FileInfo) bool) (agentRestart, 
 	case r.Task != (r.Mode != "") || r.Task && (!r.Owner || !slices.Contains(agentPermissionModes, r.Mode)):
 		// A TASK ONLY AN OWNER'S, ALWAYS IN A MODE OF THE SET, and a mode only a task's.
 		return agentRestart{}, errors.New("the agent's restart names a task that is not an owner's in a mode it may run")
+	case r.Conversation != "" && (!r.Owner || r.Task || !conversationRe.MatchString(r.Conversation)):
+		// A NEW CONVERSATION ONLY AN OWNER'S START'S, never a task's, and named as the plane names one.
+		return agentRestart{}, errors.New("the agent's restart names a new conversation that is not an owner's start's")
 	}
 
 	return r, nil

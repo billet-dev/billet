@@ -234,6 +234,54 @@ type agentStartConfig struct {
 	// turn is where an owner's task asks its conversation's next turn (#1623), root's, its
 	// prompt, empty for none: this start's alone, never its request's, so no later start asks it.
 	turn string
+	// conversationFile is where an owner's new conversation is recorded (#1526), root's: every
+	// start after its request reads it, and goes on with that conversation in place of the
+	// request's, which is never rewritten (#1391).
+	conversationFile string
+}
+
+// defaultAgentConversation is where an owner's start records the new conversation it began
+// (#1526), root's.
+const defaultAgentConversation = "/run/billet/agent-conversation"
+
+// agentConversation is the record of an owner's new conversation (#1526).
+type agentConversation struct {
+	Conversation string `json:"conversation"`
+}
+
+var conversationMembers = map[string]bool{"conversation": true}
+
+// takeConversation puts the new conversation an owner's start recorded at c.conversationFile in c
+// in place of its request's (#1526): none recorded leaves c as its request says, and a record that
+// cannot be read, or names no conversation as the plane names one, starts nothing.
+func takeConversation(c *agentStartConfig, roots func(iofs.FileInfo) bool) error {
+	var r agentConversation
+
+	err := readRootRecord(c.conversationFile, roots, conversationMembers, &r)
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the agent's new conversation: %w", err)
+	case !conversationRe.MatchString(r.Conversation):
+		return errors.New("the agent's new conversation is named as no conversation is")
+	}
+
+	*c = onConversation(*c, r.Conversation)
+
+	return nil
+}
+
+// onConversation is c on a new conversation its owner began (#1526): begun under its id, as the
+// request's own conversation is where it was begun here, so a start of one Claude Code keeps already
+// resumes it (startAndWatch's fallback); and none of a scheduled run's, whose prompt, task and mode
+// were its own conversation's, never this one's.
+func onConversation(c agentStartConfig, conversation string) agentStartConfig {
+	c.conversation, c.resume, c.beganHere = conversation, false, false
+	c.prompt, c.task, c.permissionMode, c.scheduled, c.continued = "", "", "", false, false
+
+	return c
 }
 
 // ownerTaskFile is where an owner's task leaves its prompt, root's, for the agent's command to
@@ -640,14 +688,16 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 		"where an owner's start names each attempt it begins, root's, for the supervisor")
 	fs.StringVar(&c.finished, "finished", defaultAgentFinished,
 		"where a scheduled run's finish is latched before its agent is started again, root's")
+	fs.StringVar(&c.conversationFile, "conversation-file", defaultAgentConversation,
+		"where an owner's new conversation is recorded, root's, which a start goes on with in place of its request's")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 
 	if !filepath.IsAbs(c.attempt) || !filepath.IsAbs(c.promptFile) || !filepath.IsAbs(c.lineage) ||
-		!filepath.IsAbs(c.finished) {
-		return errors.New("--attempt, --prompt-file, --lineage and --finished are absolute paths")
+		!filepath.IsAbs(c.finished) || !filepath.IsAbs(c.conversationFile) {
+		return errors.New("--attempt, --prompt-file, --lineage, --finished and --conversation-file are absolute paths")
 	}
 
 	// THIS BINARY, which reads a scheduled run's prompt for the agent's command (#1321).
@@ -660,6 +710,11 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 
 	if *request != "" {
 		if err := readAgentRequest(*request, &c); err != nil {
+			return err
+		}
+
+		// AN OWNER'S NEW CONVERSATION OVER ITS REQUEST'S (#1526), for every start after it.
+		if err := takeConversation(&c, startRoots); err != nil {
 			return err
 		}
 	}
@@ -754,6 +809,14 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 
 		if ok {
 			c, ticket = owned, taken
+		}
+	}
+
+	// AN OWNER'S NEW CONVERSATION IS RECORDED ONCE ITS TICKET IS THIS START'S TO ACT ON (#1526),
+	// before it is begun, so every later start goes on with it, whatever becomes of this one.
+	if ticket.Owner && ticket.Conversation != "" {
+		if err := writeRootRecord(c.conversationFile, agentConversation{Conversation: ticket.Conversation}); err != nil {
+			return fmt.Errorf("record the agent's new conversation: %w", err)
 		}
 	}
 
@@ -1290,8 +1353,16 @@ func restartOf(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) 
 	error,
 ) {
 	c, r, err := restartOfTicket(c, path, roots)
-	if err != nil || !r.Task {
+
+	switch {
+	case err != nil:
 		return c, r, err
+	case r.Conversation != "":
+		// AN OWNER'S NEW CONVERSATION (#1526) IS BEGUN by this start under the id its ticket names,
+		// never resumed: no earlier start began it.
+		return onConversation(c, r.Conversation), r, nil
+	case !r.Task:
+		return c, r, nil
 	}
 
 	c.turn, c.permissionMode, c.continued, c.prompt = ownerTaskFile, r.Mode, false, ""
@@ -1311,6 +1382,12 @@ func restartOfTicket(c agentStartConfig, path string, roots func(iofs.FileInfo) 
 	r, err := readRestart(path, roots)
 	if err != nil {
 		return c, r, fmt.Errorf("read the agent's restart: %w", err)
+	}
+
+	// AN OWNER'S NEW CONVERSATION (#1526) IS THE ONE THIS START IS ON, judged as such below, a
+	// request that names none among them.
+	if r.Conversation != "" {
+		c = onConversation(c, r.Conversation)
 	}
 
 	// AN OWNER'S START IS THE OWNER'S, its attempts a lineage of their own (#1462), under its request.

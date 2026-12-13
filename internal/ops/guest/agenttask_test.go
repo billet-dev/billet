@@ -202,3 +202,65 @@ func TestATaskOnAScheduledRunsWorkspaceLatchesItsFinish(t *testing.T) {
 		})
 	}
 }
+
+// AN OWNER'S START NAMING A NEW CONVERSATION CARRIES IT IN ITS TICKET (#1526), and the start that
+// takes the ticket up begins it under its id, never resumes it: its command names the id with
+// --session-id. A conversation that is not a lower-case UUID, or beside a task, is could-not-tell.
+func TestAnOwnersNewConversationIsCarriedInItsTicket(t *testing.T) {
+	t.Parallel()
+
+	// A PLAIN START OF AN AGENT UP IS REFUSED RUNNING, a new conversation or not: its owner asks a restart.
+	ow := newOwned(t)
+	working(t, ow, "Stop")
+
+	if a := ow.o.Admit(t.Context(), guestcheckout.StartAsk{Conversation: another}); a.Why != guestcheckout.WhyRunning {
+		t.Fatalf("a plain start of an agent up was admitted %+v, want refused running", a)
+	}
+
+	{
+		ow := newOwned(t)
+		working(t, ow, "Stop")
+
+		a := ow.o.Admit(t.Context(), guestcheckout.StartAsk{Restart: true, Conversation: another})
+		if a.Why != "" || a.Start == nil {
+			t.Fatalf("admitted %+v, want a start", a)
+		}
+
+		// WHAT BECAME OF ITS START IS THE FAKES' TO SAY; its ticket is asserted below.
+		if err := a.Start(t.Context()); err != nil {
+			t.Logf("the start: %v", err)
+		}
+
+		r, err := readRestart(ow.o.settle.ticket, ow.c.rootOnly)
+		if err != nil || !r.Owner || r.Conversation != another || r.Task {
+			t.Fatalf("its ticket is %+v (%v), want an owner's start naming %s", r, err, another)
+		}
+
+		cfg := agentStartConfig{attempt: ow.c.attempt, state: ow.c.state, conversation: conversation,
+			billet: "/billet", claude: "/claude", name: "w"}
+
+		got, _, err := restartOf(cfg, ow.o.settle.ticket, ow.c.rootOnly)
+		if err != nil || got.conversation != another || got.resume || got.beganHere {
+			t.Fatalf("the start its ticket asks is %+v (%v), want a begin of %s", got, err, another)
+		}
+
+		argv := got.argv()
+		if i := slices.Index(argv, "--session-id"); i < 0 || i+1 >= len(argv) || argv[i+1] != another ||
+			slices.Contains(argv, "--resume") {
+			t.Errorf("the new conversation's start is %q, want it begun under %s", argv, another)
+		}
+	}
+
+	for name, ask := range map[string]guestcheckout.StartAsk{
+		"in capitals":   {Conversation: strings.ToUpper(another)},
+		"not one":       {Conversation: "not-a-conversation"},
+		"beside a task": {Conversation: another, Task: &guestcheckout.Task{Prompt: "Fix it.", Mode: "auto"}},
+	} {
+		ow := newOwned(t)
+		working(t, ow, "Stop")
+
+		if a := ow.o.Admit(t.Context(), ask); a.Why != guestcheckout.WhyAgent || a.Start != nil {
+			t.Errorf("a new conversation %s was admitted %+v, want could-not-tell", name, a)
+		}
+	}
+}

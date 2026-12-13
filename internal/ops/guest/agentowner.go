@@ -423,7 +423,8 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 	refuse := func(why string) guestcheckout.Admission { return guestcheckout.Admission{Why: why} }
 
 	restart := ask.Restart || ask.Task != nil
-	if ask.Task != nil && ask.Task.Check() != nil {
+	if ask.Task != nil && ask.Task.Check() != nil || ask.Task != nil && ask.Conversation != "" ||
+		ask.Conversation != "" && !conversationRe.MatchString(ask.Conversation) {
 		return refuse(guestcheckout.WhyAgent)
 	}
 
@@ -517,7 +518,8 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 
 	return guestcheckout.Admission{Request: request, Start: func(ctx context.Context) error {
 		// A SESSION ENDED ONLY WHERE ONE WAS UP: one already down has no end to wait for.
-		return o.carry(ctx, request, attempt, state, restart && answer.Session == guestagentstate.SessionUp, ask.Task)
+		return o.carry(ctx, request, attempt, state, restart && answer.Session == guestagentstate.SessionUp, ask.Task,
+			ask.Conversation)
 	}, Abandon: func() {
 		// NEVER CARRIED OUT, its asker never having heard it accepted.
 		if err := o.recordOutcome(request, guestagentstate.StartNotStarted); err != nil {
@@ -536,7 +538,7 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 // lapses to could-not-tell: its job may still run. A systemctl that answered done is proof its job
 // is over.
 func (o agentOwner) carry(ctx context.Context, request, attempt, state string, stop bool,
-	task *guestcheckout.Task,
+	task *guestcheckout.Task, conversation string,
 ) error {
 	outcome := guestagentstate.StartUnknown
 
@@ -557,7 +559,8 @@ func (o agentOwner) carry(ctx context.Context, request, attempt, state string, s
 	}()
 
 	active := state == unitActive
-	ticket := agentRestart{Attempt: attempt, Request: request, Owner: true, Stop: stop && active}
+	ticket := agentRestart{Attempt: attempt, Request: request, Owner: true, Stop: stop && active,
+		Conversation: conversation}
 
 	// A TASK'S PROMPT IS LEFT ROOT'S BEFORE ITS TICKET NAMES IT (#1623), installed whole, for the
 	// agent's own command to read: never in the ticket, the request, or tmux's command.

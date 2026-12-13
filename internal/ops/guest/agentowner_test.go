@@ -646,7 +646,9 @@ func TestAnOwnersTicketResumesItsConversation(t *testing.T) {
 		chose     bool
 		spent     bool
 		refused   bool
-		want      agentStartConfig
+		// begin is a new conversation the ticket names (#1526).
+		begin string
+		want  agentStartConfig
 	}{
 		"a begin": {cfg: agentStartConfig{conversation: conversation}, attempt: 1,
 			want: agentStartConfig{conversation: conversation, resume: true, beganHere: true}},
@@ -676,6 +678,17 @@ func TestAnOwnersTicketResumesItsConversation(t *testing.T) {
 			want: agentStartConfig{conversation: conversation, resume: true, beganHere: true}},
 		"an attempt since": {cfg: agentStartConfig{conversation: conversation}, attempt: 2, refused: true,
 			spent: true},
+		// A NEW CONVERSATION (#1526) IS BEGUN under the ticket's id, never resumed, and none of a
+		// scheduled run's prompt, task or mode goes with it; a request naming none is no bar.
+		"a new conversation": {cfg: agentStartConfig{conversation: conversation}, attempt: 1, begin: another,
+			want: agentStartConfig{conversation: another}},
+		"a new conversation of a scheduled run's": {cfg: agentStartConfig{conversation: conversation,
+			prompt: prompt, permissionMode: "acceptEdits", task: prompt, scheduled: true}, attempt: 1,
+			begunWith: "prompt", hook: true, begin: another, want: agentStartConfig{conversation: another}},
+		"a new conversation where the request names none": {cfg: agentStartConfig{prompt: prompt}, attempt: 1,
+			begin: another, want: agentStartConfig{conversation: another}},
+		"a new conversation of an attempt since": {cfg: agentStartConfig{conversation: conversation}, attempt: 2,
+			begin: another, refused: true, spent: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -684,7 +697,7 @@ func TestAnOwnersTicketResumesItsConversation(t *testing.T) {
 			dir := filepath.Dir(sc.state)
 			path, lineage := filepath.Join(dir, "agent-restart"), filepath.Join(dir, "agent-lineage")
 
-			ticket := agentRestart{Request: "0123456789abcdef0123456789abcdef", Owner: true}
+			ticket := agentRestart{Request: "0123456789abcdef0123456789abcdef", Owner: true, Conversation: c.begin}
 
 			if c.attempt > 0 {
 				begun := agentStartConfig{state: sc.state, attempt: sc.attempt, conversation: conversation}
@@ -1191,6 +1204,15 @@ func TestAnOwnersTicketIsReadAsOneAskers(t *testing.T) {
 		"an owner's and a settle's": {agentRestart{Request: request, Owner: true, Settle: true}, false},
 		"a supervisor's stop":       {agentRestart{Request: request, Attempt: request, Stop: true}, false},
 		"a settle's stop":           {agentRestart{Request: request, Settle: true, Stop: true}, false},
+		// A NEW CONVERSATION (#1526) ONLY AN OWNER'S START'S, never a task's, named as the plane names one.
+		"an owner's new conversation": {agentRestart{Request: request, Owner: true, Conversation: another}, true},
+		"a supervisor's new conversation": {agentRestart{Request: request, Attempt: request, Conversation: another},
+			false},
+		"a settle's new conversation": {agentRestart{Request: request, Settle: true, Conversation: another}, false},
+		"a task's new conversation": {agentRestart{Request: request, Owner: true, Task: true, Mode: "auto",
+			Conversation: another}, false},
+		"a new conversation in capitals": {agentRestart{Request: request, Owner: true,
+			Conversation: strings.ToUpper(another)}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1269,3 +1291,73 @@ func TestTheUnitsStartIsAskedNeverOverAnotherJob(t *testing.T) {
 		}
 	}
 }
+
+// AN OWNER'S NEW CONVERSATION, ONCE RECORDED, IS EVERY LATER START'S (#1526), in place of its
+// request's, which is never rewritten: begun under its id (a start of one Claude Code keeps resumes
+// it), none of a scheduled run's prompt, task or mode with it; none recorded leaves the start as its
+// request says; a record that cannot be read, is not root's, or names no conversation starts nothing.
+func TestAnOwnersNewConversationIsEveryLaterStarts(t *testing.T) {
+	t.Parallel()
+
+	roots := func(os.FileInfo) bool { return true }
+	request := agentStartConfig{conversation: conversation, resume: true, prompt: "Fix it.", task: "Fix it.",
+		permissionMode: "auto", scheduled: true}
+
+	for name, c := range map[string]struct {
+		record string
+		roots  func(os.FileInfo) bool
+		err    bool
+		want   agentStartConfig
+	}{
+		"none recorded": {want: request},
+		"one recorded": {record: `{"conversation":"` + another + `"}`,
+			want: agentStartConfig{conversation: another}},
+		"one not root's": {record: `{"conversation":"` + another + `"}`, roots: func(os.FileInfo) bool { return false },
+			err: true},
+		"no conversation": {record: `{"conversation":"not-one"}`, err: true},
+		"an empty one":    {record: `{"conversation":""}`, err: true},
+		"more than it":    {record: `{"conversation":"` + another + `","resume":true}`, err: true},
+		"not a record":    {record: `x`, err: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := request
+			cfg.conversationFile = filepath.Join(t.TempDir(), "agent-conversation")
+
+			if c.record != "" {
+				if err := os.WriteFile(cfg.conversationFile, []byte(c.record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			judge := roots
+			if c.roots != nil {
+				judge = c.roots
+			}
+
+			err := takeConversation(&cfg, judge)
+			if c.err {
+				if err == nil {
+					t.Fatalf("took %+v, want refused", cfg)
+				}
+
+				return
+			}
+
+			want := c.want
+			want.conversationFile = cfg.conversationFile
+
+			if err != nil || cfg != want {
+				t.Errorf("took %+v (%v), want %+v", cfg, err, want)
+			}
+
+			if err := cfg.check(); err != nil && !strings.Contains(err.Error(), "checkout") {
+				t.Errorf("the start it takes is no start: %v", err)
+			}
+		})
+	}
+}
+
+// another is a conversation besides conversation: an owner's new one (#1526).
+const another = "7a1d3c5e-9b2f-4e6a-8c4d-1f3e5a7b9c2d"
