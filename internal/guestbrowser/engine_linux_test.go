@@ -1651,7 +1651,7 @@ func TestAFreshContainersEngineHasNoForkToProve(t *testing.T) {
 	e, _, ran := testEngine(t)
 	e.freshBoot = true
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, nil, &countingPack{}); !errors.Is(err, ErrIdentityMismatch) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, false, &countingPack{}); !errors.Is(err, ErrIdentityMismatch) {
 		t.Fatalf("Start = %v, want it past the barrier and refused at the fonts", err)
 	}
 
@@ -1659,7 +1659,7 @@ func TestAFreshContainersEngineHasNoForkToProve(t *testing.T) {
 
 	fork, _, ran := testEngine(t)
 
-	if _, err := fork.Start(t.Context(), validIdentity(), false, nil, &countingPack{}); !errors.Is(err, ErrNotUnique) {
+	if _, err := fork.Start(t.Context(), validIdentity(), false, nil, false, &countingPack{}); !errors.Is(err, ErrNotUnique) {
 		t.Fatalf("a fork's engine with no marker: %v, want ErrNotUnique", err)
 	}
 
@@ -1673,7 +1673,7 @@ func TestAFreshContainersEngineHasNoForkToProve(t *testing.T) {
 
 	microvm.cfg.Log = slog.New(slog.NewTextHandler(&said, nil))
 
-	if _, err := microvm.Start(t.Context(), validIdentity(), false, nil, &countingPack{}); !errors.Is(err, ErrInternal) {
+	if _, err := microvm.Start(t.Context(), validIdentity(), false, nil, false, &countingPack{}); !errors.Is(err, ErrInternal) {
 		t.Fatalf("a fresh engine asked as an unproved MicroVM's: %v, want ErrInternal", err)
 	}
 

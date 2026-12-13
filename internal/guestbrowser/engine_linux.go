@@ -2804,6 +2804,7 @@ func (e *Engine) Hosts(_ context.Context, launch string) (RecordedHosts, error) 
 	}
 
 	return b.rec.snapshot(), nil
+}
 
 // The refusals of a fresh container's engine, each before anything listens.
 var (
