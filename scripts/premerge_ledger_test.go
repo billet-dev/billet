@@ -61,7 +61,7 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 	containerOf := func(t *testing.T, run string) string {
 		t.Helper()
 
-		m := regexp.MustCompile(`\[--name\] \[(premerge-pg-[0-9]+-[0-9]+)\]`).FindStringSubmatch(run)
+		m := regexp.MustCompile(`\[--name\] \[(premerge-pg-\d+-\d+)\]`).FindStringSubmatch(run)
 		if m == nil {
 			t.Fatalf("the container was started without a premerge-pg name of the run's own: %s", run)
 		}
