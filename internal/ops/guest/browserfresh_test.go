@@ -2,31 +2,55 @@ package guest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestbrowser"
 )
 
-// --FRESH-BOOT AND --SOCKETS GO TOGETHER, with none of a MicroVM's flags: a fresh engine started any
-// other way serves nothing.
+// --FRESH-BOOT SERVES A FRESH ENGINE, with the image's paths and its own account, and goes with none
+// of a MicroVM's flags: a fresh engine started with one serves nothing.
 func TestAFreshContainersEngineIsStartedWhole(t *testing.T) {
-	t.Parallel()
+	var served []guestbrowser.Config
 
-	for _, args := range [][]string{
-		{"serve", "--fresh-boot"},
-		{"serve", "--sockets", "/run/billet/engine"},
-		{"serve", "--fresh-boot", "--sockets", "/run/billet/engine", "--microvm"},
-		{"serve", "--fresh-boot", "--sockets", "/run/billet/engine", "--narrowed"},
-		{"serve", "--fresh-boot", "--sockets", "/run/billet/engine", "--launches", "/sys/fs/cgroup/x"},
-		{"serve", "--fresh-boot", "--sockets", "/run/billet/engine", "--egress-port", "1"},
-	} {
+	serveFreshEngine = func(_ context.Context, cfg guestbrowser.Config) error {
+		served = append(served, cfg)
+
+		return nil
+	}
+
+	t.Cleanup(func() { serveFreshEngine = guestbrowser.ServeFresh })
+
+	run := func(args ...string) error {
 		var out bytes.Buffer
 
 		env := cli.Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}
-		if err := browser(t.Context(), env, args); !errors.Is(err, errFreshFlags) {
-			t.Errorf("%q: %v, want errFreshFlags", args, err)
+
+		return browser(t.Context(), env, args)
+	}
+
+	if err := run("serve", "--fresh-boot"); err != nil {
+		t.Fatalf("--fresh-boot: %v", err)
+	}
+
+	if len(served) != 1 || served[0].Chrome != defaultBrowserChrome || served[0].User != defaultBrowserUser ||
+		served[0].State != defaultBrowserState || served[0].Launches != "" {
+		t.Fatalf("--fresh-boot served %+v, want one fresh engine on the image's paths", served)
+	}
+
+	for _, flag := range [][]string{
+		{"--microvm"}, {"--narrowed"}, {"--launches", "/sys/fs/cgroup/x"}, {"--browser-dir", "/var/lib/x"},
+		{"--devtools-port", "1"}, {"--egress-port", "1"}, {"--egress-socket", "/run/x"}, {"--microvm=false"},
+	} {
+		if err := run(append([]string{"serve", "--fresh-boot"}, flag...)...); !errors.Is(err, errFreshFlags) {
+			t.Errorf("--fresh-boot %q: %v, want errFreshFlags", flag, err)
 		}
+	}
+
+	if len(served) != 1 {
+		t.Errorf("a refused fresh engine was served: %d served", len(served))
 	}
 }

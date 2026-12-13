@@ -662,7 +662,7 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if len(args) == 0 || args[0] != "serve" {
-		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR] [--microvm ... | --fresh-boot --sockets DIR]\n" +
+		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR] [--microvm ... | --fresh-boot]\n" +
 			"       billet guest browser harden [--chrome PATH]\n" +
 			"       billet guest browser helper DIR OP NAME")
 	}
@@ -678,9 +678,8 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	devtoolsPort := fs.Int("devtools-port", defaultMicroVMDevToolsPort, "with --microvm, Chrome's fixed DevTools port")
 	egressPort := fs.Int("egress-port", defaultMicroVMEgressPort, "with --microvm, the relay's port Chrome's proxy names")
 	egressSocket := fs.String("egress-socket", defaultMicroVMEgressSocket, "with --microvm, the agent's forwarder's socket")
-	freshBoot := fs.Bool("fresh-boot", false, "serve a container started fresh from its image (billet dev browsers), "+
-		"no fork's engine, on Unix sockets in --sockets")
-	sockets := fs.String("sockets", "", "with --fresh-boot, the directory the engine's sockets are made in")
+	freshBoot := fs.Bool("fresh-boot", false, "serve a container started fresh from its image for local development, "+
+		"no fork's engine, on Unix sockets in "+guestbrowser.FreshSocketDir)
 
 	if err := cli.Parse(fs, args[1:]); err != nil {
 		return err
@@ -690,16 +689,16 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("--chrome, --xvfb and --state each name something")
 	}
 
-	if *freshBoot || *sockets != "" {
-		if err := freshFlags(fs, *freshBoot, *sockets); err != nil {
+	if *freshBoot {
+		if err := freshFlags(fs); err != nil {
 			return err
 		}
 
 		ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
 
-		return guestbrowser.ServeFresh(ctx, guestbrowser.Config{Chrome: *chrome, Xvfb: *xvfb, User: defaultBrowserUser,
-			State: *state, Log: slog.New(slog.NewTextHandler(env.Stderr, nil))}, *sockets)
+		return serveFreshEngine(ctx, guestbrowser.Config{Chrome: *chrome, Xvfb: *xvfb, User: defaultBrowserUser,
+			State: *state, Log: slog.New(slog.NewTextHandler(env.Stderr, nil))})
 	}
 
 	if *microvm || *narrowed {
@@ -724,16 +723,14 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	})
 }
 
-// errFreshFlags is a fresh container's engine asked with what is not its own: --fresh-boot without
-// --sockets or the other way round, or with a MicroVM's flags.
-var errFreshFlags = errors.New("--fresh-boot and --sockets go together, with none of --microvm's flags")
+// errFreshFlags is a fresh container's engine asked with a MicroVM's flags.
+var errFreshFlags = errors.New("--fresh-boot goes with none of --microvm's flags")
 
-// freshFlags refuses a fresh engine's flags unless both are given and none of a MicroVM's is.
-func freshFlags(fs *flag.FlagSet, freshBoot bool, sockets string) error {
-	if !freshBoot || sockets == "" {
-		return errFreshFlags
-	}
+// serveFreshEngine is what serves a fresh container's engine, a test's stand-in but in production.
+var serveFreshEngine = guestbrowser.ServeFresh
 
+// freshFlags refuses a fresh engine asked with any of a MicroVM's flags.
+func freshFlags(fs *flag.FlagSet) error {
 	var microvm []string
 
 	fs.Visit(func(f *flag.Flag) {

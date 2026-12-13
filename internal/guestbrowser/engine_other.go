@@ -17,7 +17,7 @@ func Serve(context.Context, Config) error {
 
 // ServeFresh refuses: a fresh container's engine runs inside a Linux container, and this is not
 // Linux.
-func ServeFresh(context.Context, Config, string) error {
+func ServeFresh(context.Context, Config) error {
 	return fmt.Errorf("billet guest browser runs inside a Linux container, and this is %s", runtime.GOOS)
 }
 

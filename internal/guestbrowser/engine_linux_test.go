@@ -1689,7 +1689,9 @@ func TestAFreshContainersEngineHasNoForkToProve(t *testing.T) {
 	}
 }
 
-// shortDir is a directory whose sockets' paths are within a Unix socket's bound.
+// shortDir is a directory whose sockets' paths are within a Unix socket's bound. It is under the
+// system's temporary directory, which these tests need every directory to whose root or the test's
+// account owns and no other account may write (a sticky one aside), as the engine trusts its own.
 func shortDir(t *testing.T) string {
 	t.Helper()
 
@@ -1703,21 +1705,32 @@ func shortDir(t *testing.T) string {
 	return dir
 }
 
+// freshAt is a fresh engine's place in base, as the test's account, on a guest with no vsock.
+func freshAt(base string) freshPlace {
+	return freshPlace{dir: filepath.Join(base, "engine"), owner: uint32(os.Getuid()), vsock: filepath.Join(base, "no-vsock")}
+}
+
 // A FRESH CONTAINER'S ENGINE IS SERVED FRESH, its sockets made in a directory it makes its owner's
-// alone; a MicroVM's engine is refused before anything is made.
+// alone and holds locked exactly while it serves; a MicroVM's engine, or one in a guest with
+// vsock, is refused before anything is made.
 func TestAFreshContainersEngineIsServedFresh(t *testing.T) {
-	dir := filepath.Join(shortDir(t), "engine")
-	owner := uint32(os.Getuid())
+	base := shortDir(t)
+	place := freshAt(base)
 
 	var got *Engine
 
-	err := serveFresh(t.Context(), Config{}, dir, owner, func(_ context.Context, e *Engine, ls Listeners) error {
+	err := serveFresh(t.Context(), Config{}, place, func(_ context.Context, e *Engine, ls Listeners) error {
 		got = e
 
 		for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
 			if l == nil {
 				t.Error("a listener was not made")
 			}
+		}
+
+		// HELD WHILE IT SERVES.
+		if _, err := freshListeners(t.Context(), place.dir, place.owner); !errors.Is(err, ErrFreshHeld) {
+			t.Errorf("a second engine while the first serves: %v, want ErrFreshHeld", err)
 		}
 
 		closeListeners(&ls)
@@ -1728,34 +1741,64 @@ func TestAFreshContainersEngineIsServedFresh(t *testing.T) {
 		t.Fatalf("serveFresh = %v, engine %v; want a fresh engine served", err, got)
 	}
 
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+	if info, err := os.Lstat(place.dir); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 		t.Errorf("the directory: %v, %v; want its owner's alone", info, err)
 	}
 
-	never := filepath.Join(filepath.Dir(dir), "never")
+	// RELEASED ONCE IT HAS SERVED.
+	f, err := freshListeners(t.Context(), place.dir, place.owner)
+	if err != nil {
+		t.Fatalf("an engine after the first served: %v", err)
+	}
 
-	err = serveFresh(t.Context(), Config{Launches: "/sys/fs/cgroup/x"}, never, owner, func(context.Context, *Engine, Listeners) error {
-		t.Error("a MicroVM's engine was served fresh")
+	closeListeners(&f.ls)
+	f.unlock()
 
-		return nil
-	})
-	if !errors.Is(err, ErrFreshMicroVM) {
+	refused := func(cfg Config, place freshPlace) error {
+		return serveFresh(t.Context(), cfg, place, func(context.Context, *Engine, Listeners) error {
+			t.Error("a refused engine was served")
+
+			return nil
+		})
+	}
+
+	microvm := freshAt(shortDir(t))
+	if err := refused(Config{Launches: "/sys/fs/cgroup/x"}, microvm); !errors.Is(err, ErrFreshMicroVM) {
 		t.Errorf("a MicroVM's engine: %v, want ErrFreshMicroVM", err)
 	}
 
-	if _, err := os.Lstat(never); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a MicroVM's refusal made its directory: %v", err)
+	vm := freshAt(shortDir(t))
+	if err := os.WriteFile(vm.vsock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := refused(Config{}, vm); !errors.Is(err, ErrFreshVM) {
+		t.Errorf("a guest with vsock: %v, want ErrFreshVM", err)
+	}
+
+	for _, p := range []freshPlace{microvm, vm} {
+		if _, err := os.Lstat(p.dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a refusal made %s: %v", p.dir, err)
+		}
 	}
 }
 
 // A FRESH CONTAINER'S ENGINE LISTENS ON ITS FOUR SOCKETS IN ITS DIRECTORY, each made afresh and its
 // owner's alone, under a lock no second engine takes; a stale socket is cleared and anything else
-// under a socket's name refused, closing what was made.
+// under a socket's name refused, closing what was made and releasing the lock.
 func TestAFreshContainersEngineListensOnItsSocketsInItsDirectory(t *testing.T) {
-	dir := shortDir(t)
+	dir := filepath.Join(shortDir(t), "engine")
 	owner := uint32(os.Getuid())
 
-	// WHAT AN EARLIER ENGINE LEFT: a socket nothing listens on.
+	// WHAT AN EARLIER ENGINE LEFT: its directory, open to others, and a socket nothing listens on.
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, FreshCDPSocket), Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
@@ -1767,6 +1810,10 @@ func TestAFreshContainersEngineListensOnItsSocketsInItsDirectory(t *testing.T) {
 	f, err := freshListeners(t.Context(), dir, owner)
 	if err != nil {
 		t.Fatalf("freshListeners: %v", err)
+	}
+
+	if info, err := os.Lstat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the directory an earlier engine left: %v, %v; want its owner's alone", info, err)
 	}
 
 	for name, l := range map[string]net.Listener{FreshControlSocket: f.ls.Control, FreshCDPSocket: f.ls.CDP,
@@ -1796,7 +1843,8 @@ func TestAFreshContainersEngineListensOnItsSocketsInItsDirectory(t *testing.T) {
 	f.unlock()
 
 	// SOMETHING OTHER THAN A SOCKET under a socket's name is refused, and what was made is closed.
-	if err := os.WriteFile(filepath.Join(dir, FreshViewSocket), nil, 0o600); err != nil {
+	view := filepath.Join(dir, FreshViewSocket)
+	if err := os.WriteFile(view, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1810,20 +1858,50 @@ func TestAFreshContainersEngineListensOnItsSocketsInItsDirectory(t *testing.T) {
 		}
 	}
 
-	if info, err := os.Lstat(filepath.Join(dir, FreshViewSocket)); err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Lstat(view); err != nil || !info.Mode().IsRegular() {
 		t.Errorf("the refused file was touched: %v, %v", info, err)
+	}
+
+	// THE REFUSAL RELEASED THE LOCK: once the file is gone, the next engine serves.
+	if err := os.Remove(view); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := freshListeners(t.Context(), dir, owner)
+	if err != nil {
+		t.Fatalf("an engine after a refusal: %v", err)
+	}
+
+	closeListeners(&again.ls)
+	again.unlock()
+
+	// A LINK FOR THE LOCK is never followed.
+	if err := os.Remove(filepath.Join(dir, freshLock)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(filepath.Dir(dir), "elsewhere"), filepath.Join(dir, freshLock)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := freshListeners(t.Context(), dir, owner); err == nil {
+		t.Error("a link for the lock was followed")
+	}
+
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(dir), "elsewhere")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the lock's link made what it leads to: %v", err)
 	}
 }
 
-// A DIRECTORY THE ENGINE CANNOT TRUST holds no socket of its: one not absolute and clean, or one
-// another account may write.
+// A DIRECTORY THE ENGINE CANNOT TRUST holds nothing it makes: one not absolute and clean, one under
+// a directory another account may write, or one another account may write itself.
 func TestAFreshContainersEngineRefusesADirectoryItCannotTrust(t *testing.T) {
-	dir := shortDir(t)
+	base := shortDir(t)
 	owner := uint32(os.Getuid())
 
-	t.Chdir(dir)
+	t.Chdir(base)
 
-	open := filepath.Join(dir, "open")
+	open := filepath.Join(base, "open")
 	if err := os.Mkdir(open, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1832,15 +1910,17 @@ func TestAFreshContainersEngineRefusesADirectoryItCannotTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, bad := range []string{".", "open", dir + "/.", dir + "/../" + filepath.Base(dir), open} {
+	for _, bad := range []string{".", "new/engine", "/", base + "/.", base + "/../" + filepath.Base(base), open,
+		filepath.Join(open, "engine")} {
 		if _, err := freshListeners(t.Context(), bad, owner); !errors.Is(err, ErrFreshSockets) {
 			t.Errorf("%q: %v, want ErrFreshSockets", bad, err)
 		}
 	}
 
-	for _, d := range []string{dir, open} {
-		if _, err := os.Lstat(filepath.Join(d, FreshControlSocket)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("a refused directory %s holds a socket: %v", d, err)
+	for _, made := range []string{"new", filepath.Join(open, "engine"), filepath.Join(base, FreshControlSocket),
+		filepath.Join(open, FreshControlSocket)} {
+		if _, err := os.Lstat(made); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a refusal made %s: %v", made, err)
 		}
 	}
 }

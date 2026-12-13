@@ -2697,34 +2697,55 @@ func Serve(ctx context.Context, cfg Config) error {
 var (
 	// ErrFreshMicroVM is a fresh start asked of a MicroVM's engine.
 	ErrFreshMicroVM = errors.New("guestbrowser: a fresh container's engine is no MicroVM's")
+	// ErrFreshVM is a fresh start asked in a guest with vsock, which is a VM's and may be a fork's.
+	ErrFreshVM = errors.New("guestbrowser: a guest with vsock is a VM's, never a fresh container")
 	// ErrFreshSockets is a directory for the sockets that is not one the engine makes and
-	// trusts: not absolute and clean, writable by another account, or holding something other
-	// than a socket under a socket's name.
+	// trusts: not absolute and clean, under a directory another account may write, or holding
+	// something other than a socket under a socket's name.
 	ErrFreshSockets = errors.New("guestbrowser: not a directory a fresh engine's sockets are made in")
 	// ErrFreshHeld is a directory another engine serves from.
 	ErrFreshHeld = errors.New("guestbrowser: another engine serves from this directory")
 )
 
-// freshLock is the file in a fresh engine's directory it holds locked while it serves.
-const freshLock = "lock"
+// The paths a fresh start reads: the lock it serves under, and vsock's device, whose presence says
+// the guest is a VM's.
+const (
+	freshLock   = "lock"
+	vsockDevice = "/dev/vsock"
+)
 
 // ServeFresh serves the engine of a container started fresh from its image, for local development:
 // never a fork of a snapshot, so nothing it holds was any other guest's and ADR-042's proof that a
-// fork was made unique has nothing to prove. Its four ports are Unix sockets in dir, which it makes
-// root's alone; a container has no vsock, and its node reaches them through the container.
-func ServeFresh(ctx context.Context, cfg Config, dir string) error {
-	return serveFresh(ctx, cfg, dir, 0, ServeOn)
+// fork was made unique has nothing to prove. Its four ports are Unix sockets in FreshSocketDir,
+// which it makes root's alone; a container has no vsock, and a guest with vsock is refused, since
+// it is a VM's and may be a fork's. Its node reaches the sockets through the container.
+func ServeFresh(ctx context.Context, cfg Config) error {
+	return serveFresh(ctx, cfg, freshPlace{dir: FreshSocketDir, vsock: vsockDevice}, ServeOn)
 }
 
-// serveFresh is ServeFresh, with dir's owner and what serves the engine its caller's.
-func serveFresh(ctx context.Context, cfg Config, dir string, owner uint32,
-	serve func(context.Context, *Engine, Listeners) error,
-) error {
+// freshPlace is where a fresh engine serves: its sockets' directory, whose owner is root but in a
+// test, and the vsock device whose presence refuses it.
+type freshPlace struct {
+	dir   string
+	owner uint32
+	vsock string
+}
+
+// serveFresh is ServeFresh, in place, with what serves the engine its caller's.
+func serveFresh(ctx context.Context, cfg Config, place freshPlace, serve func(context.Context, *Engine, Listeners) error) error {
 	if cfg.Launches != "" {
 		return ErrFreshMicroVM
 	}
 
-	fresh, err := freshListeners(ctx, dir, owner)
+	// NO VSOCK, OR NO FRESH START: a guest that cannot show it has none is refused.
+	switch _, err := os.Lstat(place.vsock); {
+	case err == nil:
+		return ErrFreshVM
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("guestbrowser: whether this guest has vsock: %w", err)
+	}
+
+	fresh, err := freshListeners(ctx, place.dir, place.owner)
 	if err != nil {
 		return err
 	}
@@ -2750,29 +2771,36 @@ type freshSockets struct {
 // unlock closes the listeners' lock, once they are closed.
 func (f freshSockets) unlock() { _ = f.lock.Close() }
 
-// freshListeners makes a fresh container's four sockets in dir, an absolute, clean directory it
-// makes owner's alone and proves no other account can write, or any directory above it, under a
-// lock no other engine holds; each socket made afresh, a stale one cleared and anything else
-// under its name refused.
+// freshListeners makes a fresh container's four sockets in dir, an absolute, clean directory under
+// a directory no other account may write, or any above it, which it makes owner's alone; under a
+// lock no other engine holds; each socket made afresh, a stale one cleared and anything else under
+// its name refused.
 func freshListeners(ctx context.Context, dir string, owner uint32) (freshSockets, error) {
-	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
-		return freshSockets{}, fmt.Errorf("%w: %q is not absolute and clean", ErrFreshSockets, dir)
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
+		return freshSockets{}, fmt.Errorf("%w: %q is not an absolute, clean directory", ErrFreshSockets, dir)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-		return freshSockets{}, fmt.Errorf("guestbrowser: make %s: %w", filepath.Dir(dir), err)
+	// WHAT LEADS TO IT IS PROVED BEFORE ANYTHING IS MADE THERE: no other account could have put a
+	// link or a directory of its own on the way.
+	parent := filepath.Dir(dir)
+
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return freshSockets{}, fmt.Errorf("guestbrowser: make %s: %w", parent, err)
+	}
+
+	if err := trustedFresh(parent, owner); err != nil {
+		return freshSockets{}, err
 	}
 
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return freshSockets{}, fmt.Errorf("guestbrowser: make %s: %w", dir, err)
 	}
 
-	// NO OTHER ACCOUNT CAN CHANGE WHAT IT HOLDS, nor what leads to it, before anything in it is
-	// trusted; then nobody else may reach in at all.
-	if err := trusted(dir, owner); err != nil {
-		return freshSockets{}, fmt.Errorf("%w: %w", ErrFreshSockets, err)
+	if err := trustedFresh(dir, owner); err != nil {
+		return freshSockets{}, err
 	}
 
+	// NOBODY ELSE MAY REACH IN AT ALL, whatever an earlier engine left the directory as.
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return freshSockets{}, fmt.Errorf("guestbrowser: hold %s to its owner: %w", dir, err)
 	}
@@ -2828,6 +2856,21 @@ func freshListeners(ctx context.Context, dir string, owner uint32) (freshSockets
 	}
 
 	return f, nil
+}
+
+// trustedFresh is trusted for a fresh engine's directory: one another account may write is
+// ErrFreshSockets, and one that could not be read is said as that, never as untrusted.
+func trustedFresh(dir string, owner uint32) error {
+	err := trusted(dir, owner)
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errUntrustedDir):
+		return fmt.Errorf("%w: %w", ErrFreshSockets, err)
+	default:
+		return fmt.Errorf("guestbrowser: read what leads to %s: %w", dir, err)
+	}
 }
 
 // clearSocket removes what an earlier engine's socket left at path, and refuses anything else there.
