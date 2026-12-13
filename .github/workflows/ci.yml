@@ -1663,6 +1663,15 @@ jobs:
           cat "$RUNNER_TEMP/browsergateway.out"
           grep -q -- "^--- PASS: TestANodeHoldsTheSocketAndItsPeerApart " "$RUNNER_TEMP/browsergateway.out" || { echo "TestANodeHoldsTheSocketAndItsPeerApart did not pass"; exit 1; }
 
+      - name: Prove the browser gateway's own unit is what its refusals proof reads as held
+        if: matrix.group == 'policy'
+        run: |
+          go test -c -o "$RUNNER_TEMP/browsergateway.test" ./internal/browsergateway
+          cd internal/browsergateway
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/browsergateway.test" -test.count=1 -test.v -test.run '^(TestAUnitsOwnDenialsAreWhatTheProofReadsAsRefused)$' > "$RUNNER_TEMP/browsergateway-refusals.out" 2>&1 || { cat "$RUNNER_TEMP/browsergateway-refusals.out"; exit 1; }
+          cat "$RUNNER_TEMP/browsergateway-refusals.out"
+          grep -q -- "^--- PASS: TestAUnitsOwnDenialsAreWhatTheProofReadsAsRefused " "$RUNNER_TEMP/browsergateway-refusals.out" || { echo "TestAUnitsOwnDenialsAreWhatTheProofReadsAsRefused did not pass"; exit 1; }
+
       - name: Prove the browser gateway binds its control socket only below directories no other account may change
         if: matrix.group == 'policy'
         run: |
