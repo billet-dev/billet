@@ -200,8 +200,12 @@ func TestACommentsDisclosureNotSaidCreatesNoApp(t *testing.T) {
 	if flow.calls != 0 {
 		t.Errorf("the App was created (%d flows) without its disclosure", flow.calls)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "comments-app-private-key.pem")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a key file was reserved without the disclosure: %v", err)
+	// NEITHER THE KEY NOR ITS RESERVATION: a reservation left behind would refuse the next run.
+	key := filepath.Join(filepath.Dir(path), "comments-app-private-key.pem")
+	for _, p := range []string{key, StagingPath(key)} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s exists without the disclosure: %v", p, err)
+		}
 	}
 }
 
