@@ -39,6 +39,12 @@ var engineEvents = map[string]bool{
 	"Target.targetInfoChanged":  true,
 	"Page.screencastFrame":      true,
 	"Page.frameNavigated":       true,
+	// A recording launch's network events (#1587), which only its Network.enable makes
+	// Chrome send.
+	"Network.requestWillBeSent": true,
+	"Network.responseReceived":  true,
+	"Network.loadingFailed":     true,
+	"Network.loadingFinished":   true,
 }
 
 // cdpCaller is what the engine asks Chrome through: a command in a session ("" is the

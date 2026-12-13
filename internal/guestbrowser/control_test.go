@@ -46,6 +46,26 @@ type fakeBrowsers struct {
 	probedOf []string
 	probed   ProbeAnswer
 	probeErr error
+	// records are whether each start asked to record its hosts (#1587); recorded is what a
+	// hosts request is answered, and hostsErr its refusal.
+	records  []bool
+	recorded RecordedHosts
+	hostsErr error
+}
+
+func (f *fakeBrowsers) Hosts(_ context.Context, launch string) (RecordedHosts, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.hostsErr != nil {
+		return RecordedHosts{}, f.hostsErr
+	}
+
+	if launch != testLaunch {
+		return RecordedHosts{}, ErrNotRunning
+	}
+
+	return f.recorded, nil
 }
 
 func (f *fakeBrowsers) Probe(_ context.Context, launch string, p Probe) (ProbeAnswer, error) {
@@ -62,12 +82,13 @@ func (f *fakeBrowsers) Probe(_ context.Context, launch string, p Probe) (ProbeAn
 	return f.probed, nil
 }
 
-func (f *fakeBrowsers) Start(_ context.Context, id Identity, learn bool, hosts []string, pack io.Reader,
+func (f *fakeBrowsers) Start(_ context.Context, id Identity, learn bool, hosts []string, record bool, pack io.Reader,
 ) (Started, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.hosts = hosts
+	f.records = append(f.records, record)
 
 	if f.startErr != nil {
 		return Started{}, f.startErr

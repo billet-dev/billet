@@ -25,7 +25,7 @@ func TestAStartsListIsWrittenIntoItsPolicy(t *testing.T) {
 	id := validIdentity()
 	id.Fonts = digest
 
-	if _, err := e.Start(t.Context(), id, false, []string{"*"}, nil); !errors.Is(err, ErrRequestInvalid) {
+	if _, err := e.Start(t.Context(), id, false, []string{"*"}, false, nil); !errors.Is(err, ErrRequestInvalid) {
 		t.Errorf("a start held to a star = %v, want refused", err)
 	}
 
@@ -34,7 +34,7 @@ func TestAStartsListIsWrittenIntoItsPolicy(t *testing.T) {
 	}
 
 	// WHATEVER BECOMES OF THE LAUNCH AFTER IT (its browser here is a tripwire), its policy is written.
-	_, startErr := e.Start(t.Context(), id, false, []string{"www.amazon.com", "amazon.com"}, nil)
+	_, startErr := e.Start(t.Context(), id, false, []string{"www.amazon.com", "amazon.com"}, false, nil)
 
 	got, err := os.ReadFile(filepath.Join(e.cfg.PolicyDir, policyFile))
 	if err != nil {

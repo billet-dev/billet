@@ -74,7 +74,9 @@ type Browsers interface {
 	// the identity is verified on a page. With learn, id names no guest field and the
 	// engine reads each from its page (GuestFields) before it verifies the rest.
 	// With hosts, Chrome is held to that list of allowed hosts by its policy (#1031); nil is none.
-	Start(ctx context.Context, id Identity, learn bool, hosts []string, pack io.Reader) (Started, error)
+	// With record, it records the hostnames the launch's requests name (#1587), which Hosts
+	// answers.
+	Start(ctx context.Context, id Identity, learn bool, hosts []string, record bool, pack io.Reader) (Started, error)
 	// Stop ends launch's browser and, if save, packs its profile. A save asked of a
 	// launch that already stopped with one answers that pack again, so a node that lost
 	// the answer asks again and hears it; a launch that is not the engine's is
@@ -85,6 +87,10 @@ type Browsers interface {
 	// Probe opens p's URL in a page of launch's browser and answers whether its profile is
 	// signed in (#1032); a launch that is not the engine's running one is ErrNotRunning.
 	Probe(ctx context.Context, launch string, p Probe) (ProbeAnswer, error)
+	// Hosts is what launch's requests named so far, for a launch started recording (#1587):
+	// a launch that is not the engine's running one is ErrNotRunning, and one not recording
+	// is ErrNotRecording.
+	Hosts(ctx context.Context, launch string) (RecordedHosts, error)
 }
 
 // The operations.
@@ -93,6 +99,7 @@ const (
 	opStop   = "stop"
 	opStatus = "status"
 	opProbe  = "probe"
+	opHosts  = "hosts"
 )
 
 // The control protocol's bounds. The node bounds each operation by these whatever its
@@ -100,8 +107,11 @@ const (
 const (
 	maxRequestLine = 64 << 10
 	maxReplyLine   = 4 << 10
-	requestBound   = 30 * time.Second
-	transferBound  = 10 * time.Minute
+	// maxHostsReplyLine bounds a hosts reply: MaxRecordedHosts names of at most 253 bytes,
+	// each with its count, and room to spare.
+	maxHostsReplyLine = 96 << 10
+	requestBound      = 30 * time.Second
+	transferBound     = 10 * time.Minute
 	// lingerBound bounds reading past a pack a start was refused before reading.
 	lingerBound = time.Minute
 	startBound  = 2 * time.Minute
@@ -132,6 +142,10 @@ type controlRequest struct {
 	// to: an engine older than it refuses the request (strict decoding), so a guest that could
 	// not hold Chrome to it never starts one without it.
 	Hosts []string `json:"hosts,omitempty"`
+	// RecordHosts asks a start to record the hostnames its requests name (#1587): an engine
+	// older than it refuses the request (strict decoding), and the node starts again without
+	// it, so a recording never fails a session.
+	RecordHosts bool `json:"record_hosts,omitempty"`
 }
 
 // probing says req carries any of a probe's fields, which only a probe may.
@@ -151,6 +165,8 @@ type controlReply struct {
 	// Answer and Reason are a probe's answer (#1032), each from its closed vocabulary.
 	Answer ProbeResult `json:"answer,omitempty"`
 	Reason ProbeReason `json:"reason,omitempty"`
+	// Recorded is a hosts reply's record (#1587).
+	Recorded *RecordedHosts `json:"recorded,omitempty"`
 }
 
 var (
@@ -329,6 +345,8 @@ func answerControl(ctx context.Context, conn net.Conn, b Browsers, log *slog.Log
 		reply, saved = answerStop(ctx, conn, req, b, log)
 	case req.Op == opProbe:
 		reply = answerProbe(ctx, conn, req, b, log)
+	case req.Op == opHosts:
+		reply = answerHosts(ctx, req, b)
 	default:
 		reply = refused(ErrRequestInvalid)
 	}
@@ -407,7 +425,7 @@ func answerStart(ctx context.Context, conn net.Conn, br *bufio.Reader, req contr
 		source = pack
 	}
 
-	started, err := b.Start(ctx, id, req.Learn, req.Hosts, source)
+	started, err := b.Start(ctx, id, req.Learn, req.Hosts, req.RecordHosts, source)
 	if err != nil {
 		log.Info("a start was refused", "code", string(firstCode(err)))
 
@@ -554,15 +572,18 @@ var (
 	// probeRefusals are a probe's: its launch busy or not running, or a request the
 	// engine does not take, which is also an engine older than the probe (#1032).
 	probeRefusals = []Code{CodeBusy, CodeNotRunning, CodeRequestInvalid, CodeInternal}
+	// hostsRefusals are a hosts request's (#1587).
+	hostsRefusals = []Code{CodeNotRunning, CodeNotRecording, CodeRequestInvalid, CodeInternal}
 )
 
 // replyNames are a reply's members, by the one spelling each has.
-var replyNames = []string{"ok", "error", "field", "state", "product", "profile", "launch", "identity", "answer", "reason"}
+var replyNames = []string{"ok", "error", "field", "state", "product", "profile", "launch", "identity", "answer", "reason",
+	"recorded"}
 
 // The members a refusal may carry, and a success; ok is both's.
 var (
 	refusalNames = []string{"ok", "error", "field"}
-	successNames = []string{"ok", "state", "product", "profile", "launch", "identity", "answer", "reason"}
+	successNames = []string{"ok", "state", "product", "profile", "launch", "identity", "answer", "reason", "recorded"}
 )
 
 // replyMembers answers the members line names, if it is one JSON object naming each of
@@ -600,7 +621,7 @@ func replyMembers(line []byte) (map[string]bool, bool) {
 			ok = string(value) == "true" || string(value) == "false"
 		case "profile":
 			ok = value[0] == '-' || (value[0] >= '0' && value[0] <= '9')
-		case "identity":
+		case "identity", "recorded":
 			ok = value[0] == '{'
 		default:
 			ok = value[0] == '"'
@@ -635,6 +656,8 @@ type expect struct {
 	resetEnds bool
 	// hosts says the request named a list of allowed hosts, whose refusal names it (#1031).
 	hosts bool
+	// limit is the reply line's bound, maxReplyLine where zero.
+	limit int
 }
 
 // carries says seen is members, and of optional what it holds, and nothing else.
@@ -670,7 +693,12 @@ func endsHere(br *bufio.Reader, resetEnds bool) bool {
 // anything else the node cannot read is ErrUnknown. Nothing of what the guest wrote is
 // quoted.
 func readReply(br *bufio.Reader, want expect) (controlReply, error) {
-	line, err := readLine(br, maxReplyLine)
+	limit := maxReplyLine
+	if want.limit > 0 {
+		limit = want.limit
+	}
+
+	line, err := readLine(br, limit)
 	if err != nil {
 		return controlReply{}, fmt.Errorf("%w: the guest's reply did not arrive whole", ErrUnknown)
 	}
@@ -733,15 +761,19 @@ func sendRequest(conn net.Conn, req controlRequest) error {
 // THE PACK'S SOURCE IS THE NODE'S OWN, and must not stall: a refusal or the deadline
 // closes the connection, which ends a write, but a read of the source is the source's.
 func Start(ctx context.Context, conn net.Conn, id Identity, pack io.Reader, size int64) (Started, error) {
-	return start(ctx, conn, id, false, nil, pack, size)
+	return start(ctx, conn, id, false, nil, false, pack, size)
 }
 
 // StartHeld is Start, or StartLearning with learn, for a launch whose Chrome is held to hosts,
 // a list of allowed hosts (#1031): an engine that cannot hold it to one refuses the request,
 // which is ErrEngineTooOld, never a start without it.
-func StartHeld(ctx context.Context, conn net.Conn, id Identity, learn bool, hosts []string, pack io.Reader,
-	size int64,
+func StartHeld(ctx context.Context, conn net.Conn, id Identity, learn bool, hosts []string, record bool,
+	pack io.Reader, size int64,
 ) (Started, error) {
+	if record {
+		return startRecording(ctx, conn, id, learn, hosts, pack, size)
+	}
+
 	if hosts == nil {
 		if learn {
 			return StartLearning(ctx, conn, id, pack, size)
@@ -758,7 +790,7 @@ func StartHeld(ctx context.Context, conn net.Conn, id Identity, learn bool, host
 		id = id.Chosen()
 	}
 
-	started, err := start(ctx, conn, id, learn, hosts, pack, size)
+	started, err := start(ctx, conn, id, learn, hosts, false, pack, size)
 
 	// A REFUSAL NAMING THE LIST IS AN ENGINE THAT READ IT; any other refusal of a request it could not
 	// read is one too old to.
@@ -779,7 +811,37 @@ func StartHeld(ctx context.Context, conn net.Conn, id Identity, learn bool, host
 // as the guest's, and pinned by a context, #1023) and every other field exactly id's. An
 // engine that cannot learn is ErrEngineTooOld.
 func StartLearning(ctx context.Context, conn net.Conn, id Identity, pack io.Reader, size int64) (Started, error) {
-	started, err := start(ctx, conn, id.Chosen(), true, nil, pack, size)
+	started, err := start(ctx, conn, id.Chosen(), true, nil, false, pack, size)
+	if errors.Is(err, ErrRequestInvalid) {
+		return Started{}, fmt.Errorf("%w: %w", ErrEngineTooOld, err)
+	}
+
+	return started, err
+}
+
+// startRecording is StartHeld for a launch that records its hostnames (#1587): an engine that
+// refuses the request, whatever it read, is ErrEngineTooOld, on which the node starts again
+// without recording rather than fail the session; a refusal naming the list is still the list's.
+func startRecording(ctx context.Context, conn net.Conn, id Identity, learn bool, hosts []string, pack io.Reader,
+	size int64,
+) (Started, error) {
+	if hosts != nil {
+		if err := checkHosts(hosts); err != nil {
+			return Started{}, err
+		}
+	}
+
+	if learn {
+		id = id.Chosen()
+	}
+
+	started, err := start(ctx, conn, id, learn, hosts, true, pack, size)
+
+	if e, ok := errors.AsType[*Error](err); ok && e.Code == CodeRequestInvalid && hosts != nil &&
+		e.Field == ErrHostsInvalid.Field {
+		return Started{}, fmt.Errorf("%w: %w", ErrHostsRefused, err)
+	}
+
 	if errors.Is(err, ErrRequestInvalid) {
 		return Started{}, fmt.Errorf("%w: %w", ErrEngineTooOld, err)
 	}
@@ -788,7 +850,7 @@ func StartLearning(ctx context.Context, conn net.Conn, id Identity, pack io.Read
 }
 
 // start is Start and StartLearning.
-func start(ctx context.Context, conn net.Conn, id Identity, learn bool, hosts []string, pack io.Reader,
+func start(ctx context.Context, conn net.Conn, id Identity, learn bool, hosts []string, record bool, pack io.Reader,
 	size int64,
 ) (Started, error) {
 	unbind, err := bound(ctx, conn, requestBound+transferBound+startBound)
@@ -817,7 +879,7 @@ func start(ctx context.Context, conn net.Conn, id Identity, learn bool, hosts []
 	}
 
 	if err := sendRequest(conn, controlRequest{Op: opStart, Identity: ident, Profile: size, Learn: learn,
-		Hosts: hosts}); err != nil {
+		Hosts: hosts, RecordHosts: record}); err != nil {
 		return Started{}, err
 	}
 
@@ -1076,6 +1138,60 @@ func ProbeOn(ctx context.Context, conn net.Conn, launch string, p Probe) (ProbeA
 	}
 
 	return ProbeAnswer{Result: r.Answer, Reason: r.Reason}, nil
+}
+
+// HostsOn asks the engine on conn what launch's requests named so far (#1587). An engine
+// older than the request refuses it, which is ErrEngineTooOld; one not recording answers
+// ErrNotRecording; anything the node cannot read is ErrUnknown, and the record is held to its
+// own bounds before it is answered.
+func HostsOn(ctx context.Context, conn net.Conn, launch string) (RecordedHosts, error) {
+	if !launchShape.MatchString(launch) {
+		return RecordedHosts{}, ErrRequestInvalid
+	}
+
+	unbind, err := bound(ctx, conn, requestBound)
+	if err != nil {
+		return RecordedHosts{}, err
+	}
+	defer unbind()
+
+	if err := sendRequest(conn, controlRequest{Op: opHosts, Launch: launch}); err != nil {
+		return RecordedHosts{}, err
+	}
+
+	br := bufio.NewReaderSize(conn, 4096)
+
+	r, err := readReply(br, expect{refusals: hostsRefusals, members: []string{"ok", "state", "launch", "recorded"},
+		limit: maxHostsReplyLine})
+
+	switch {
+	case errors.Is(err, ErrRequestInvalid):
+		return RecordedHosts{}, fmt.Errorf("%w: %w", ErrEngineTooOld, err)
+	case err != nil:
+		return RecordedHosts{}, err
+	}
+
+	if r.State != StateRunning || r.Launch != launch || r.Recorded == nil || r.Product != "" || r.Profile != 0 ||
+		len(r.Identity) != 0 || !endsHere(br, false) || checkRecorded(*r.Recorded) != nil {
+		return RecordedHosts{}, ErrUnknown
+	}
+
+	return *r.Recorded, nil
+}
+
+// answerHosts answers a hosts request: launch's record, which names only the running launch.
+func answerHosts(ctx context.Context, req controlRequest, b Browsers) controlReply {
+	if len(req.Identity) != 0 || req.Profile != 0 || req.Save || req.Learn || req.probing() || req.Hosts != nil ||
+		req.RecordHosts || !launchShape.MatchString(req.Launch) {
+		return refused(ErrRequestInvalid)
+	}
+
+	recorded, err := b.Hosts(ctx, req.Launch)
+	if err != nil {
+		return refused(err)
+	}
+
+	return controlReply{OK: true, State: StateRunning, Launch: req.Launch, Recorded: &recorded}
 }
 
 // Status asks the engine on conn what it is doing.

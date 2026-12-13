@@ -131,6 +131,24 @@ func (r *hostRecorder) snapshot() RecordedHosts {
 	return out
 }
 
+// checkRecorded holds a record from the guest to its own bounds before the node answers it:
+// at most MaxRecordedHosts hosts, sorted and each once, each a hostname hostOf would keep, each
+// asked at least once, and its counts not negative.
+func checkRecorded(r RecordedHosts) error {
+	if len(r.Hosts) > MaxRecordedHosts || r.NotHostnames < 0 || r.Dropped < 0 {
+		return ErrUnknown
+	}
+
+	for i, h := range r.Hosts {
+		if kept, ok := hostOf("https://" + h.Host + "/"); !ok || kept != h.Host || h.Requests < 1 ||
+			(i > 0 && r.Hosts[i-1].Host >= h.Host) {
+			return ErrUnknown
+		}
+	}
+
+	return nil
+}
+
 // hostOf is the hostname a request's URL names, lower-cased and without its port or a
 // trailing dot, with ok true; an empty host with ok false for a URL whose scheme reaches no
 // network; and ok false with a host for one that names something that is no hostname: an

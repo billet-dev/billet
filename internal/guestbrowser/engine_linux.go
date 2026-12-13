@@ -153,14 +153,18 @@ type browser struct {
 	// cg is the launch's leaf of the delegated subtree, in a MicroVM: every process of the
 	// launch starts into it, and it is removed only once nothing of it runs. Nil elsewhere,
 	// and once removed.
-	cg      *guestcgroup.Launch
-	cdp     *cdpConn
-	hub     *hub
-	port    int
-	path    string
-	scripts []string
-	cancel  context.CancelFunc
-	exited  chan struct{}
+	cg *guestcgroup.Launch
+	// rec is a recording launch's hosts (#1587), nil for one that records none; recording
+	// arms it once the start has verified its identity.
+	rec       *hostRecorder
+	recording atomic.Bool
+	cdp       *cdpConn
+	hub       *hub
+	port      int
+	path      string
+	scripts   []string
+	cancel    context.CancelFunc
+	exited    chan struct{}
 	// closedClean is whether Chrome closed cleanly when it was stopped, and saveAsked
 	// whether that stop asked for its profile, both kept for a stop asked again of a
 	// launch whose cleanup could not be proved.
@@ -451,7 +455,8 @@ func (e *Engine) Status() Report {
 
 // Start launches from id, restoring pack first when it is not nil; with learn, the
 // guest fields are read from the verification page rather than held to id's.
-func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []string, pack io.Reader) (Started, error) {
+func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []string, record bool, pack io.Reader,
+) (Started, error) {
 	if !e.op.TryLock() {
 		return Started{}, ErrBusy
 	}
@@ -491,6 +496,13 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		return Started{}, err
 	}
 
+	// A RECORDING LAUNCH (#1587) holds its recorder from its start, and records only once its
+	// start has verified its identity (armed below), so nothing of the engine's own pages is
+	// ever kept.
+	if record {
+		b.rec = newHostRecorder()
+	}
+
 	if err := e.prepare(ctx, b, pack); err != nil {
 		return Started{}, err
 	}
@@ -513,6 +525,10 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		e.removeDir(ctx, b)
 
 		return Started{}, err
+	}
+
+	if b.rec != nil {
+		b.recording.Store(true)
 	}
 
 	e.mu.Lock()
@@ -882,8 +898,16 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 		return Started{}, ErrStartFailed
 	}
 
+	// A RECORDING LAUNCH ATTACHES WORKERS TOO (#1587), whose requests a page's fetch from one
+	// names; they are given the Network domain and let run, nothing of a page's.
+	filter := []map[string]any{{"type": "page"}}
+	if b.rec != nil {
+		filter = append(filter, map[string]any{"type": "worker"}, map[string]any{"type": "shared_worker"},
+			map[string]any{"type": "service_worker"})
+	}
+
 	if err := b.cdp.Call(vctx, "", "Target.setAutoAttach", map[string]any{"autoAttach": true,
-		"waitForDebuggerOnStart": true, "flatten": true, "filter": []map[string]any{{"type": "page"}}}, nil); err != nil {
+		"waitForDebuggerOnStart": true, "flatten": true, "filter": filter}, nil); err != nil {
 		return Started{}, ErrStartFailed
 	}
 
@@ -1425,7 +1449,16 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 				continue
 			}
 
+			if workerTarget(p.TargetInfo.Type) {
+				b.loops.Go(func() { e.setupWorker(ctx, b, p.SessionID, p.Waiting) })
+
+				continue
+			}
+
 			b.loops.Go(func() { e.setupPage(ctx, b, p.SessionID, p.TargetInfo, p.Waiting) })
+		case "Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFailed",
+			"Network.loadingFinished":
+			b.recordNetwork(ev)
 		case "Target.detachedFromTarget":
 			var p struct {
 				SessionID string `json:"sessionId"`
@@ -1564,6 +1597,12 @@ type pageStep struct {
 // let run with less than the identity, and is never shown to a viewer.
 func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info targetInfo, waiting bool) {
 	steps := []pageStep{{"Page.enable", nil}}
+
+	// A RECORDING LAUNCH'S PAGE GIVES ITS NETWORK EVENTS (#1587); a page's network events are
+	// not what Runtime.enable is, and no page can see them.
+	if b.rec != nil {
+		steps = append(steps, pageStep{"Network.enable", nil})
+	}
 
 	for _, s := range b.scripts {
 		steps = append(steps, pageStep{"Page.addScriptToEvaluateOnNewDocument",
@@ -2683,4 +2722,78 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 
 	return ServeOn(ctx, NewEngine(cfg), ls)
+}
+
+// workerTarget says a target type is a worker's, which a recording launch attaches (#1587).
+func workerTarget(t string) bool {
+	return t == "worker" || t == "shared_worker" || t == "service_worker"
+}
+
+// setupWorker gives an attached worker of a recording launch its network events and lets
+// it run. A worker that could not be given them still runs: a record is the guest's word,
+// and a worker held paused would break the page that started it.
+func (e *Engine) setupWorker(ctx context.Context, b *browser, session string, waiting bool) {
+	wctx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
+	defer cancel()
+
+	if b.rec != nil {
+		_ = b.cdp.Call(wctx, session, "Network.enable", nil, nil)
+	}
+
+	if waiting {
+		_ = b.cdp.Call(wctx, session, "Runtime.runIfWaitingForDebugger", nil, nil)
+	}
+}
+
+// recordNetwork puts one network event to a recording launch's record (#1587): a request's
+// URL, of which only the host is kept; a redirect, which answered the request's earlier
+// host; a response; and the request's end. A request id is unique within its target's
+// session, so it is keyed by both.
+func (b *browser) recordNetwork(ev cdpEvent) {
+	if b.rec == nil || !b.recording.Load() {
+		return
+	}
+
+	var p struct {
+		RequestID string `json:"requestId"`
+		Request   struct {
+			URL string `json:"url"`
+		} `json:"request"`
+		Redirect json.RawMessage `json:"redirectResponse"`
+	}
+
+	if json.Unmarshal(ev.Params, &p) != nil || p.RequestID == "" {
+		return
+	}
+
+	id := ev.Session + "/" + p.RequestID
+
+	switch ev.Method {
+	case "Network.requestWillBeSent":
+		if len(p.Redirect) != 0 && string(p.Redirect) != "null" {
+			b.rec.answered(id)
+		}
+
+		b.rec.request(id, p.Request.URL)
+	case "Network.responseReceived":
+		b.rec.answered(id)
+	default:
+		b.rec.finished(id)
+	}
+}
+
+// Hosts is what launch's requests named so far, for a recording launch (#1587).
+func (e *Engine) Hosts(_ context.Context, launch string) (RecordedHosts, error) {
+	e.mu.Lock()
+	b := e.cur
+	e.mu.Unlock()
+
+	switch {
+	case b == nil || b.launch != launch:
+		return RecordedHosts{}, ErrNotRunning
+	case b.rec == nil:
+		return RecordedHosts{}, ErrNotRecording
+	}
+
+	return b.rec.snapshot(), nil
 }

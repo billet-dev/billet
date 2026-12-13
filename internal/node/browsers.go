@@ -492,10 +492,10 @@ func (r *Runner) startEngine(ctx context.Context, host provider.BrowserHost, com
 	// engine is asked; none is a fresh one.
 	return engineCall(ctx, host, name, session, func(conn net.Conn) (guestbrowser.Started, error) {
 		if pack == nil {
-			return guestbrowser.StartHeld(ctx, conn, id, learn, hosts, nil, 0)
+			return guestbrowser.StartHeld(ctx, conn, id, learn, hosts, record, nil, 0)
 		}
 
-		return guestbrowser.StartHeld(ctx, conn, id, learn, hosts, io.NewSectionReader(pack, 0, size), size)
+		return guestbrowser.StartHeld(ctx, conn, id, learn, hosts, record, io.NewSectionReader(pack, 0, size), size)
 	})
 }
 
