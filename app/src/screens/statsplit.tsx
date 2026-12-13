@@ -102,7 +102,7 @@ export function SplitView({ trends }: { trends: Trends }) {
     return (
       <Text style={styles.empty}>
         {trends.partial
-          ? "No job you may see is in the part of this window read; the jobs you may see in it are more than one read takes, so their oldest were left out."
+          ? "No job matching what you asked for is in the part of this window read; the jobs you may see in it are more than one read takes, so their oldest were left out, and they may match."
           : "No job you may see started in this window."}
       </Text>
     );
@@ -184,7 +184,8 @@ function Card({ s, trends, scale }: { s: Series; trends: Trends; scale: { jobs: 
 
 const styles = StyleSheet.create({
   body: { gap: space.m },
-  legend: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.m },
+  // ABOVE THE CARDS, so the partial hint's panel opens over them.
+  legend: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.m, zIndex: 1 },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 6 },
   legendText: { fontSize: type.small, color: colors.muted },
   swatch: { width: 10, height: 6, borderRadius: 1 },

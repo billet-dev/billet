@@ -10228,7 +10228,7 @@
             }
           },
           {
-            "description": "taken for the statistics' sake and answered nothing: the trends compare no window",
+            "description": "before, and nothing else, taken for the statistics' sake and changing nothing: the trends compare no window",
             "in": "query",
             "name": "compare",
             "required": false,

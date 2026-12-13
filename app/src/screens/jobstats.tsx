@@ -156,7 +156,7 @@ function OverTime({ api, ask, asked, split, onSplit }: { api: Api; ask: Ask; ask
         {trends.state === "refused" ? <Refused refusal={trends.refusal} retry={reloadTrends} /> : null}
         {trends.state === "ok" ? (
           <>
-            <Text style={styles.coverText}>{`${rangeWords(trends.value.since, trends.value.until)} · split by ${split}`}</Text>
+            <Text style={styles.coverText}>{`${rangeWords(trends.value.since, trends.value.until)} · split by ${trends.value.split}`}</Text>
             <SplitView trends={trends.value} />
           </>
         ) : null}

@@ -393,21 +393,29 @@ describe("the jobs over time", () => {
 
     const partial = aControlPlane(200, someStats(), { ...empty, partial: true });
     await render(<JobStatsScreen api={partial.api} ask={(c) => answer(c)} />);
-    expect(await screen.findByText(/^No job you may see is in the part of this window read/)).toBeTruthy();
+    expect(await screen.findByText(/^No job matching what you asked for is in the part of this window read/)).toBeTruthy();
   });
 
-  it("draws every card to one scale: a group of half the jobs, half as tall", async () => {
-    const cp = aControlPlane(200, someStats(), someTrends({
-      series: [someSeries("tier-alpha", 6, 0), someSeries("tier-beta", 3, 0)],
-    }));
+  it("draws every card to one scale: a group of half the jobs, half as tall; half the run, half as high", async () => {
+    const beta = someSeries("tier-beta", 3, 0);
+    beta.buckets = (beta.buckets ?? []).map((b) => (b.jobs > 0 ? { ...b, run_p90_ms: 60_000 } : b));
+    const cp = aControlPlane(200, someStats(), someTrends({ series: [someSeries("tier-alpha", 6, 0), beta] }));
     await render(<JobStatsScreen api={cp.api} ask={(c) => answer(c)} />);
     await screen.findByText("tier-beta");
     const height = (part: string) => Number(parts().get(part)?.height);
     expect(height("tier-alpha/succeeded-1")).toBeGreaterThan(0);
     expect(height("tier-beta/succeeded-1") / height("tier-alpha/succeeded-1")).toBeCloseTo(0.5);
-    // A RUN LINE IS DRAWN for each, to one scale: both p90s are 2m00s, so at one height.
-    const y = (part: string) => String(parts().get(part)?.d).split(",")[1];
-    expect(y("tier-alpha/p90")).toBe(y("tier-beta/p90"));
+    // THE RUN TO ONE SCALE, the longest p90 (2m00s) with a tenth above it, in a chart 48 high: alpha's
+    // 2m00s at 4.36 from the top, beta's 1m00s at 26.18.
+    const y = (part: string) => {
+      const d = String(parts().get(part)?.d ?? "");
+      const m = /^M[\d.]+,([\d.]+)/.exec(d);
+      expect(m).not.toBeNull();
+
+      return Number(m![1]);
+    };
+    expect(y("tier-alpha/p90")).toBeCloseTo(4.36);
+    expect(y("tier-beta/p90")).toBeCloseTo(26.18);
   });
 
   it("names each series, the rest and a group with no name, and draws every chart to one scale", () => {

@@ -26,7 +26,8 @@ const trendSeries = 8
 // trendsParameters is the statistics' window, repository and tier, their compare (taken and answered
 // nothing, as the trends always took it), and split.
 var trendsParameters = append(slices.Clone(statsParameters[:3]),
-	Parameter{Name: "compare", Description: "taken for the statistics' sake and answered nothing: the trends compare no window"},
+	Parameter{Name: "compare", Description: "before, and nothing else, taken for the statistics' sake and changing " +
+		"nothing: the trends compare no window"},
 	Parameter{Name: "split", Description: "tier or workflow, nothing else: the busiest eight groups of the jobs by " +
 		"it, each a series of the same buckets, and the rest of the jobs as one more"})
 
