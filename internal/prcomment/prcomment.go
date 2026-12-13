@@ -43,6 +43,21 @@ const (
 	Ended    State = "ended"
 )
 
+// StateOf is where a job is, by internal/api's rule (jobStateOf), which a test there holds this to: GitHub's
+// result first, then its lease's end, then its start.
+func StateOf(result string, concluded, started bool) State {
+	switch {
+	case result != "":
+		return Finished
+	case concluded:
+		return Ended
+	case started:
+		return Running
+	default:
+		return Waiting
+	}
+}
+
 // Job is one of the pull request's own jobs, as its comment shows it.
 type Job struct {
 	// Workflow and Name are the workflow's and the job's names as GitHub gave them.
@@ -54,7 +69,7 @@ type Job struct {
 	Result string
 	// Wait and Run are how long it waited and ran, by the API's rules; nil when not measured.
 	Wait, Run *time.Duration
-	// Disrupted says billet disrupted it; Rerun that billet asked GitHub to run it again.
+	// Disrupted says billet disrupted it; Rerun that it is a later attempt of its run.
 	Disrupted, Rerun bool
 	// Lease is billet's id for the job, which names its page in the app.
 	Lease string

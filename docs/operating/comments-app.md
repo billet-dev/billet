@@ -36,6 +36,31 @@ github:
     private_key_path: /etc/billet/comments-app-private-key.pem
 ```
 
+## What a comment says
+
+One comment a pull request, edited in place as its jobs progress, at most once a minute ([ADR-061](../reference/decisions/adr-061-pull-request-comments.md)). For each workflow's newest run attempt it shows:
+- each job's name, its tier and its state;
+- how long it waited and ran, by the rules the API counts by;
+- whether billet disrupted it, and whether it is a later attempt;
+- a link to the job's page in the app, where the edge is served over https.
+
+A line of totals counts the pull request's own jobs and nothing else.
+
+It never shows anything a job wrote, a host, or a figure over more than the pull request's own jobs. Every name GitHub gave (a workflow's, a job's) is shown as inert text, so a name cannot mention anyone, reference an issue, or make a link.
+
+**Whose jobs.** A job is shown only where all three hold:
+- its repository is proved by GitHub's ids from the record of the run it started in;
+- those ids are the pull request's repository's;
+- that run's record lists the pull request.
+
+The repository-id sweep reads that record already, through the runner App, and records the run's pull requests with its proof; the comments App never reads a run. A run proved before this was installed was never read for its pull requests, so a pull request is commented on from its next push. A fork's pull request is listed by no run of its base repository, so it gets no comment.
+
+**When nothing is written.**
+- A pull request the App's installation does not reach is left for an hour.
+- A body GitHub refused is not sent again.
+- A pull request whose jobs ran for two targets is commented on by neither.
+- A pull request holding two comments that look like billet's is left alone.
+
 ## What `billet check` says
 
 `billet check` proves each target's comments App the way it proves a workspaces App:
@@ -49,4 +74,4 @@ A mismatch fails the check. GitHub not answering is reported as UNVERIFIED and d
 ## What is not here yet
 
 - The key is kept only in a file under the file identity backend: `comments_app` is refused under `server.identity.backend: aws-ssm` and under `server.token_broker`, and `billet local backup` does not archive it (it says so) ([#991](https://github.com/billet-dev/billet/issues/991)).
-- The comments themselves come with the loop that writes them: the switch is read by nothing yet.
+- Nothing here is measured against GitHub yet: that a `pull_requests: write` token may create, edit and list a pull request's comments, that a run's record lists each pull request's base repository id, that a fork's pull request is listed by none, GitHub's limit on a comment's size, and whether the escaping holds in its renderer ([ADR-061](../reference/decisions/adr-061-pull-request-comments.md)).

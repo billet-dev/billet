@@ -265,7 +265,10 @@ func OpenControlPlane(
 	if err != nil {
 		return nil, errors.Join(err, db.UnclaimedMove(), db.Close())
 	}
-	serverOpts = append(serverOpts, server.WithAlerts(alerts))
+	// AND EACH TARGET'S COMMENTS APP, where the deployment turned comments on (#519): a key that
+	// cannot be read is logged and stops nothing else.
+	serverOpts = append(serverOpts, server.WithAlerts(alerts),
+		server.WithPullRequestComments(BuildPullRequestComments(cfg, slog.Default())))
 
 	cp := &ControlPlane{
 		listenerTimings: &server.ListenerTimings{},
