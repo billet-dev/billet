@@ -430,31 +430,63 @@ func keyStands(k *alloc.ApplicationKey) bool {
 func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, store devGoldenStore, record string,
 	out io.Writer,
 ) (string, error) {
+	return devGoldenRun{
+		ledger: a,
+		build: func(ctx context.Context) (workspace.Golden, error) {
+			return scheduler.Browsers().BuildGolden(ctx, DevGoldenImage, devSessionVCPU, devSessionMemory, devBy)
+		},
+		store: store, record: record, out: out,
+		pace: 2 * time.Second, nodeWithin: devNodeWithin, buildWithin: devBuildWithin,
+	}.golden(ctx)
+}
+
+// devGoldenLedger is what the dev golden's wait reads of the ledger and asks of it.
+type devGoldenLedger interface {
+	devGoldenFingerprints
+	Goldens(ctx context.Context, includeRemoved bool, limit int) ([]workspace.Golden, error)
+	RetireGolden(ctx context.Context, id string) error
+}
+
+// devGoldenRun is one start's wait for its dev golden: the ledger, how a build is asked for, the
+// daemon it runs on, the record its billet makes, where it says what it does, how often it looks,
+// and its bounds.
+type devGoldenRun struct {
+	ledger                        devGoldenLedger
+	build                         func(context.Context) (workspace.Golden, error)
+	store                         devGoldenStore
+	record                        string
+	out                           io.Writer
+	pace, nodeWithin, buildWithin time.Duration
+}
+
+// golden is the dev golden sessions can start from: one published from this start's billet that
+// its node has taken, the others retired, or one built for it. A build this start asked for that
+// fails ends it, as does one its daemon would never place from; a published one its node has not
+// taken within the node's bound, another daemon's, or one whose image is gone is built anew.
+func (r devGoldenRun) golden(ctx context.Context) (string, error) {
 	scope := workspace.BrowserScope(DevGoldenImage)
 
-	var building, requested, waiting string
-
-	// superseded are goldens this start judged it can never place from: another daemon's, or one
-	// whose image the daemon no longer holds. A new build is asked for in their place.
-	superseded := map[string]bool{}
+	// superseded are goldens this start judged it will not place from; placeBy when each published
+	// one waited for must have been taken by.
+	superseded, placeBy := map[string]bool{}, map[string]time.Time{}
 
 	// THE NODE REGISTERS BESIDE THIS: until it has, no host builds a golden. AND A BUILD ENDS WITHIN
 	// ITS BOUND, so a golden whose builder nothing resolves never holds the command for ever.
-	nodeBy, builtBy := time.Now().Add(devNodeWithin), time.Now().Add(devBuildWithin)
+	nodeBy, builtBy := time.Now().Add(r.nodeWithin), time.Now().Add(r.buildWithin)
 
-	var placeBy time.Time
+	var requested, said string
 
-	for said := false; ; {
+	for {
 		if time.Now().After(builtBy) {
-			return "", fmt.Errorf("app: no dev browser golden was published within %s", devBuildWithin)
+			return "", fmt.Errorf("app: no dev browser golden was published within %s", r.buildWithin)
 		}
 
-		goldens, err := a.Goldens(ctx, false, 100)
+		goldens, err := r.ledger.Goldens(ctx, false, 100)
 		if err != nil {
 			return "", err
 		}
 
-		building = ""
+		var building, waiting string
 
 		for i := range goldens {
 			g := &goldens[i]
@@ -465,49 +497,60 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, st
 
 			switch {
 			case superseded[g.ID]:
-			case g.State == workspace.GoldenPublished && g.Evidence.Record == record:
-				verdict, err := judgeDevGolden(ctx, a, store, *g)
+			case g.ID == requested && g.State == workspace.GoldenFailed:
+				// A FAILED BUILD THIS START ASKED FOR ENDS IT; one an earlier process left is passed over.
+				return "", fmt.Errorf("app: the dev browser golden %s failed: %s", g.ID, g.Detail)
+			case g.State == workspace.GoldenPublished && g.Evidence.Record == r.record:
+				verdict, err := judgeDevGolden(ctx, r.ledger, r.store, *g)
 
 				switch {
 				case err != nil:
 					return "", err
 				case verdict == devGoldenUsable:
-					return g.ID, retireOtherDevGoldens(ctx, a, goldens, g.ID, out)
+					return g.ID, retireOtherDevGoldens(ctx, r.ledger, goldens, g.ID, r.out)
+				case verdict == devGoldenSuperseded && g.ID == requested:
+					// BUILT FOR THIS START, AND STILL NOT ITS DAEMON'S: the daemon changed under it.
+					return "", fmt.Errorf("app: the dev browser golden %s this start built is not the Docker "+
+						"daemon's now; start billet dev browsers again", g.ID)
 				case verdict == devGoldenSuperseded:
 					superseded[g.ID] = true
 
 					continue
 				}
 
-				// SESSIONS CAN START ONCE IT IS PLACEABLE, never at its publication alone: shared,
-				// and fingerprinted by the node, which its next report says; within the node's
-				// bound, else it is built anew.
-				if waiting != g.ID {
-					waiting, building = g.ID, g.ID
-					placeBy = time.Now().Add(devNodeWithin)
+				// SESSIONS CAN START ONCE IT IS PLACEABLE, never at its publication alone: shared, and
+				// fingerprinted by the node, which its next report says; within the node's bound, each
+				// golden its own, else it is built anew.
+				by, seen := placeBy[g.ID]
+				if !seen {
+					by = time.Now().Add(r.nodeWithin)
+					placeBy[g.ID] = by
 
-					fmt.Fprintf(out, "Waiting for the node to take browser golden %s.\n", g.ID)
+					fmt.Fprintf(r.out, "Waiting for the node to take browser golden %s.\n", g.ID)
 				}
 
-				if time.Now().After(placeBy) {
+				if time.Now().After(by) {
 					superseded[g.ID] = true
+
+					fmt.Fprintf(r.out, "The node did not take browser golden %s within %s; building anew.\n", g.ID,
+						r.nodeWithin)
 
 					continue
 				}
 
-				building = g.ID
+				waiting = g.ID
 			case g.State == workspace.GoldenBuilding || g.State == workspace.GoldenPublishing:
 				building = g.ID
 			}
 		}
 
-		if building == "" {
-			g, err := scheduler.Browsers().BuildGolden(ctx, DevGoldenImage, devSessionVCPU, devSessionMemory, devBy)
+		if building == "" && waiting == "" {
+			g, err := r.build(ctx)
 
 			switch {
 			case errors.Is(err, alloc.ErrNoCapacity) && time.Now().Before(nodeBy):
 				// THE NODE IN THIS PROCESS HAS NOT REGISTERED YET: asked again once it has.
-				if err := sleepCtx(ctx, 2*time.Second); err != nil {
+				if err := sleepCtx(ctx, r.pace); err != nil {
 					return "", err
 				}
 
@@ -519,25 +562,18 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, st
 			building, requested = g.ID, g.ID
 		}
 
-		if !said && building != waiting {
-			fmt.Fprintf(out, "Building browser golden %s on the local Docker daemon; a first build takes a few "+
-				"minutes.\n", building)
+		if building != "" && building != said {
+			if building == requested {
+				fmt.Fprintf(r.out, "Building browser golden %s on the local Docker daemon; a first build takes a "+
+					"few minutes.\n", building)
+			} else {
+				fmt.Fprintf(r.out, "Waiting for browser golden %s, whose build had begun.\n", building)
+			}
 
-			said = true
+			said = building
 		}
 
-		g, err := a.Golden(ctx, building)
-		if err != nil {
-			return "", err
-		}
-
-		// A FAILED BUILD THIS START ASKED FOR ENDS IT; one an earlier process left (stopped mid-build)
-		// is passed over, and the next pass builds anew.
-		if g.State == workspace.GoldenFailed && g.ID == requested {
-			return "", fmt.Errorf("app: the dev browser golden %s failed: %s", g.ID, g.Detail)
-		}
-
-		if err := sleepCtx(ctx, 2*time.Second); err != nil {
+		if err := sleepCtx(ctx, r.pace); err != nil {
 			return "", err
 		}
 	}
@@ -545,7 +581,7 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, st
 
 // retireOtherDevGoldens retires every published dev golden but keep: one built from another billet or
 // Dockerfile, which no session starts from once retired, and a context pinned to moves forward from.
-func retireOtherDevGoldens(ctx context.Context, a *alloc.Allocator, goldens []workspace.Golden, keep string,
+func retireOtherDevGoldens(ctx context.Context, a devGoldenLedger, goldens []workspace.Golden, keep string,
 	out io.Writer,
 ) error {
 	scope := workspace.BrowserScope(DevGoldenImage)
@@ -561,7 +597,7 @@ func retireOtherDevGoldens(ctx context.Context, a *alloc.Allocator, goldens []wo
 			return fmt.Errorf("app: retire the superseded dev browser golden %s: %w", g.ID, err)
 		}
 
-		fmt.Fprintf(out, "Retired browser golden %s, built from another billet.\n", g.ID)
+		fmt.Fprintf(out, "Retired browser golden %s, which %s supersedes.\n", g.ID, keep)
 	}
 
 	return nil

@@ -6,7 +6,9 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
@@ -178,23 +180,41 @@ func TestADevPlanePlacesAListOnlyBehindItsGateway(t *testing.T) {
 	}
 }
 
-// devStore is a daemon as a dev golden is judged against it.
+// devStore is a daemon as a dev golden is judged against it: it holds the image disk names alone,
+// unless fetchErr says otherwise.
 type devStore struct {
 	id       string
 	idErr    error
+	disk     string
 	fetchErr error
 }
 
-func (s devStore) FetchGolden(context.Context, string, provider.SnapshotEvidence) error {
-	return s.fetchErr
+func (s devStore) FetchGolden(_ context.Context, _ string, want provider.SnapshotEvidence) error {
+	switch {
+	case s.fetchErr != nil:
+		return s.fetchErr
+	case want.Disk != s.disk:
+		return provider.ErrGoldenAbsent
+	}
+
+	return nil
 }
+
 func (s devStore) StoreID(context.Context) (string, error) { return s.id, s.idErr }
 
-// devFingerprints is the ledger's fingerprints of a golden, by node.
-type devFingerprints map[string]string
+// devFingerprints is the ledger's fingerprints of the golden key names, by node; any other key's,
+// none.
+type devFingerprints struct {
+	key    string
+	prints map[string]string
+}
 
-func (f devFingerprints) NodeFingerprints(context.Context, string) (map[string]string, error) {
-	return f, nil
+func (f devFingerprints) NodeFingerprints(_ context.Context, key string) (map[string]string, error) {
+	if key != f.key {
+		return map[string]string{}, nil
+	}
+
+	return f.prints, nil
 }
 
 // A PUBLISHED DEV GOLDEN IS JUDGED AGAINST THE DAEMON IT WOULD RUN ON (#1031): another daemon's, or one
@@ -206,7 +226,7 @@ func TestAPublishedDevGoldenIsJudgedAgainstItsDaemon(t *testing.T) {
 
 	g := workspace.Golden{ID: "g", StoreID: "dev-docker:one", Shared: true,
 		Evidence: workspace.GoldenEvidence{Disk: "sha256:aa", Fingerprint: "dev-docker/amd64"}}
-	taken := devFingerprints{devNodeName: "dev-docker/amd64"}
+	taken := devFingerprints{key: g.FingerprintKey(), prints: map[string]string{devNodeName: "dev-docker/amd64"}}
 	unshared := g
 	unshared.Shared = false
 
@@ -218,12 +238,14 @@ func TestAPublishedDevGoldenIsJudgedAgainstItsDaemon(t *testing.T) {
 		want   devGoldenVerdict
 		err    bool
 	}{
-		{"usable", devStore{id: "dev-docker:one"}, g, taken, devGoldenUsable, false},
-		{"another daemon's", devStore{id: "dev-docker:two"}, g, taken, devGoldenSuperseded, false},
-		{"its image gone", devStore{id: "dev-docker:one", fetchErr: provider.ErrGoldenAbsent}, g, taken, devGoldenSuperseded, false},
-		{"not yet shared", devStore{id: "dev-docker:one"}, unshared, taken, devGoldenWaiting, false},
-		{"not yet fingerprinted", devStore{id: "dev-docker:one"}, g, devFingerprints{}, devGoldenWaiting, false},
-		{"its image unreadable", devStore{id: "dev-docker:one", fetchErr: errors.New("daemon down")}, g, taken, devGoldenWaiting, true},
+		{"usable", devStore{id: "dev-docker:one", disk: "sha256:aa"}, g, taken, devGoldenUsable, false},
+		{"another daemon's", devStore{id: "dev-docker:two", disk: "sha256:aa"}, g, taken, devGoldenSuperseded, false},
+		{"its image gone", devStore{id: "dev-docker:one", disk: "sha256:bb"}, g, taken, devGoldenSuperseded, false},
+		{"not yet shared", devStore{id: "dev-docker:one", disk: "sha256:aa"}, unshared, taken, devGoldenWaiting, false},
+		{"not yet fingerprinted", devStore{id: "dev-docker:one", disk: "sha256:aa"}, g,
+			devFingerprints{key: g.FingerprintKey()}, devGoldenWaiting, false},
+		{"its image unreadable", devStore{id: "dev-docker:one", disk: "sha256:aa", fetchErr: errors.New("daemon down")}, g,
+			taken, devGoldenWaiting, true},
 		{"its daemon's id unreadable", devStore{idErr: errors.New("daemon down")}, g, taken, devGoldenWaiting, true},
 	} {
 		got, err := judgeDevGolden(t.Context(), c.prints, c.store, c.golden)
@@ -231,4 +253,175 @@ func TestAPublishedDevGoldenIsJudgedAgainstItsDaemon(t *testing.T) {
 			t.Errorf("%s: judged %d, %v; want %d with error %v", c.name, got, err, c.want, c.err)
 		}
 	}
+}
+
+// devLedger is the ledger as the dev golden's wait reads it: its goldens, as a test lays them out
+// pass by pass, the fingerprints of each, and what it was asked to retire.
+type devLedger struct {
+	mu      sync.Mutex
+	goldens []workspace.Golden
+	prints  map[string]string
+	retired []string
+	// passes counts the listings, and onPass changes the goldens at a listing.
+	passes int
+	onPass func(pass int, goldens []workspace.Golden) []workspace.Golden
+}
+
+func (l *devLedger) Goldens(context.Context, bool, int) ([]workspace.Golden, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.passes++
+	if l.onPass != nil {
+		l.goldens = l.onPass(l.passes, l.goldens)
+	}
+
+	return slices.Clone(l.goldens), nil
+}
+
+func (l *devLedger) NodeFingerprints(_ context.Context, key string) (map[string]string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return map[string]string{devNodeName: l.prints[key]}, nil
+}
+
+func (l *devLedger) RetireGolden(_ context.Context, id string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.retired = append(l.retired, id)
+
+	return nil
+}
+
+// devBrowserGolden is a browser golden of the dev scope.
+func devBrowserGolden(id string, state workspace.GoldenState, store, disk string) workspace.Golden {
+	return workspace.Golden{ID: id, Kind: workspace.GoldenBrowser, Scope: workspace.BrowserScope(DevGoldenImage),
+		State: state, StoreID: store, Shared: true, Image: DevGoldenImage,
+		Evidence: workspace.GoldenEvidence{Disk: disk, Record: "record", Fingerprint: "dev-docker/amd64"}}
+}
+
+// THE DEV GOLDEN'S WAIT ENDS ON WHAT IT CAN PROVE (#1031): a build it asked for that fails ends it,
+// however fast; a published golden of another daemon's is built anew once, and retired once the new
+// one is taken; one its node never takes is built anew after the node's bound, each golden's bound
+// its own; and a golden it built itself that its daemon would not place from ends it.
+func TestTheDevGoldensWaitEndsOnWhatItCanProve(t *testing.T) {
+	t.Parallel()
+
+	store := devStore{id: "dev-docker:here", disk: "sha256:new"}
+	run := func(l *devLedger, build func(context.Context) (workspace.Golden, error)) (string, string, error) {
+		var out strings.Builder
+
+		r := devGoldenRun{ledger: l, build: build, store: store, record: "record", out: &out,
+			pace: time.Millisecond, nodeWithin: 50 * time.Millisecond, buildWithin: 5 * time.Second}
+		id, err := r.golden(t.Context())
+
+		return id, out.String(), err
+	}
+
+	t.Run("a build it asked for that fails", func(t *testing.T) {
+		t.Parallel()
+
+		builds := 0
+		l := &devLedger{}
+
+		_, _, err := run(l, func(context.Context) (workspace.Golden, error) {
+			builds++
+
+			l.mu.Lock()
+			l.goldens = append(l.goldens, devBrowserGolden("asked", workspace.GoldenFailed, "dev-docker:here", ""))
+			l.mu.Unlock()
+
+			return workspace.Golden{ID: "asked"}, nil
+		})
+
+		if err == nil || !strings.Contains(err.Error(), "asked failed") || builds != 1 {
+			t.Errorf("a failed build it asked for: %v after %d builds, want its failure after one", err, builds)
+		}
+	})
+
+	t.Run("another daemon's, built anew once and retired", func(t *testing.T) {
+		t.Parallel()
+
+		builds := 0
+		l := &devLedger{
+			goldens: []workspace.Golden{devBrowserGolden("old", workspace.GoldenPublished, "dev-docker:there", "sha256:old")},
+			prints:  map[string]string{},
+		}
+
+		id, out, err := run(l, func(context.Context) (workspace.Golden, error) {
+			builds++
+
+			l.mu.Lock()
+			defer l.mu.Unlock()
+
+			fresh := devBrowserGolden("new", workspace.GoldenBuilding, "dev-docker:here", "sha256:new")
+			l.goldens = append(l.goldens, fresh)
+			l.onPass = func(pass int, goldens []workspace.Golden) []workspace.Golden {
+				// PUBLISHED AND TAKEN some passes later.
+				if pass > 5 {
+					for i := range goldens {
+						if goldens[i].ID == "new" {
+							goldens[i].State = workspace.GoldenPublished
+							l.prints[goldens[i].FingerprintKey()] = "dev-docker/amd64"
+						}
+					}
+				}
+
+				return goldens
+			}
+
+			return fresh, nil
+		})
+
+		if err != nil || id != "new" || builds != 1 || !slices.Equal(l.retired, []string{"old"}) {
+			t.Errorf("another daemon's golden: %q, %v after %d builds, retired %v; want new after one, old retired\n%s",
+				id, err, builds, l.retired, out)
+		}
+	})
+
+	t.Run("one its node never takes, each by its own bound", func(t *testing.T) {
+		t.Parallel()
+
+		builds := 0
+		l := &devLedger{
+			goldens: []workspace.Golden{
+				devBrowserGolden("a", workspace.GoldenPublished, "dev-docker:here", "sha256:new"),
+				devBrowserGolden("b", workspace.GoldenPublished, "dev-docker:here", "sha256:new"),
+			},
+			prints: map[string]string{},
+		}
+
+		_, out, err := run(l, func(context.Context) (workspace.Golden, error) {
+			builds++
+
+			return workspace.Golden{}, errors.New("stop here")
+		})
+
+		if err == nil || !strings.Contains(err.Error(), "stop here") || builds != 1 ||
+			strings.Count(out, "Waiting for the node to take browser golden") != 2 ||
+			strings.Count(out, "did not take") != 2 {
+			t.Errorf("goldens never taken: %v after %d builds; want each given up once and one build\n%s", err, builds, out)
+		}
+	})
+
+	t.Run("its own, not its daemon's", func(t *testing.T) {
+		t.Parallel()
+
+		l := &devLedger{prints: map[string]string{}}
+
+		_, _, err := run(l, func(context.Context) (workspace.Golden, error) {
+			l.mu.Lock()
+			l.goldens = append(l.goldens, devBrowserGolden("mine", workspace.GoldenPublished, "dev-docker:there",
+				"sha256:new"))
+			l.mu.Unlock()
+
+			return workspace.Golden{ID: "mine"}, nil
+		})
+
+		if err == nil || !strings.Contains(err.Error(), "not the Docker daemon's now") {
+			t.Errorf("a golden it built, of another daemon: %v, want the daemon changed under it", err)
+		}
+	})
 }

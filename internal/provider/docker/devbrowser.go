@@ -1093,7 +1093,7 @@ func (d *DevBrowsers) release(ctx context.Context, gate SessionGate, container s
 	switch {
 	case err != nil:
 		return err
-	case found && held.running && held.addr == at.Unmap():
+	case found && held.running && held.addr.Unmap() == at.Unmap():
 		return nil
 	}
 
@@ -1144,6 +1144,9 @@ type devContainer struct {
 	addr     netip.Addr
 	networks int
 }
+
+// devNoAddress is how a stopped container's address on a network renders.
+const devNoAddress = "invalid IP"
 
 // gated is whether c is on the dev network and on no other, which would be a way around the gateway.
 func (c devContainer) gated() bool { return c.addr.IsValid() && c.networks == 1 }
@@ -1208,15 +1211,13 @@ func (d *DevBrowsers) container(ctx context.Context, name string) (devContainer,
 
 	// A STOPPED CONTAINER HAS NO ADDRESS, which its network's entry renders "invalid IP" (Docker
 	// 29.9.2, 2026-12-13): only a running one's unparsable address is could-not-tell.
-	if f[4] != "" {
+	if f[4] != "" && (c.running || f[4] != devNoAddress) {
 		addr, err := netip.ParseAddr(f[4])
-
-		switch {
-		case err == nil:
-			c.addr = addr
-		case c.running:
+		if err != nil {
 			return devContainer{}, false, fmt.Errorf("docker: %s's address on the dev network: %w", name, err)
 		}
+
+		c.addr = addr
 	}
 
 	return c, true, nil

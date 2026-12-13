@@ -49,7 +49,7 @@ container) for last; do :; done
   if [ -f "$D/container@$last" ]; then cat "$D/container@$last"; exit 0; fi
   if [ -f "$D/ran" ] && [ -f "$D/container.after" ]; then cat "$D/container.after"; exit 0; fi; answer container ;;
 ps) answer ps ;;
-run) : > "$D/ran"; echo 0123456789abcdef0123456789abcdef ;;
+run) : > "$D/ran"; n=0; for c in "$D"/calls/*; do [ "$(head -1 "$c")" = rm ] && n=$((n+1)); done; echo "$n" > "$D/rms-at-run"; echo 0123456789abcdef0123456789abcdef ;;
 exec) exit 0 ;;
 esac
 exit 0
@@ -824,6 +824,8 @@ func TestADevContainerNotWhereItShouldBeIsStartedAfresh(t *testing.T) {
 	}{
 		{"on a second network", true, "\ttrue\t172.18.0.5\t2\n"},
 		{"on the dev network with no gate", false, "\ttrue\t172.18.0.5\t1\n"},
+		{"stopped with no gate", false, "\tfalse\t\t1\n"},
+		{"stopped behind the gate", true, "\tfalse\tinvalid IP\t1\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeDaemon(t)
@@ -936,9 +938,13 @@ func TestALaunchLetsGoOfItsNamesLastContainerOnlyOnceItIsNotThere(t *testing.T) 
 				t.Errorf("a name's last container %s: forgotten %v, want %v (%v)", c.name, forgot, c.forget, gate.got())
 			}
 
-			// THE STOPPED CONTAINER UNDER THE NAME, ITS ADDRESS "invalid IP", was ended for the fresh one.
-			if rms := f.called(t, "rm"); len(rms) == 0 {
-				t.Errorf("a stopped container whose address reads invalid IP was not ended: %v", f.calls(t))
+			// THE STOPPED CONTAINER UNDER THE NAME, ITS ADDRESS "invalid IP", was ended for the fresh one,
+			// before it was run.
+			rmsAtRun, err := os.ReadFile(filepath.Join(f.dir, "rms-at-run"))
+			if err != nil || strings.TrimSpace(string(rmsAtRun)) != "1" ||
+				!containsAll(f.called(t, "rm")[0], "0123456789abcdef") {
+				t.Errorf("a stopped container whose address reads invalid IP: %q removals before the fresh run (%v), "+
+					"want its own one", rmsAtRun, err)
 			}
 		})
 	}
