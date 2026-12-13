@@ -1564,7 +1564,7 @@ func (t Tier) RunnerCommand() []string {
 
 // AllowsSite reports whether this tier may be placed on a host at site: any host where it
 // names no site, the one it names (Site), or one it lists (Sites).
-func (t *Tier) AllowsSite(site string) bool {
+func (t Tier) AllowsSite(site string) bool {
 	switch {
 	case t.Site != "":
 		return site == t.Site
@@ -1578,7 +1578,7 @@ func (t *Tier) AllowsSite(site string) bool {
 // SiteRank is where site stands in this tier's site preference (Sites), first being 0,
 // and 0 for a tier that lists none: placement ranks a host by its provider's preference,
 // then by this, then by server.placement.
-func (t *Tier) SiteRank(site string) int {
+func (t Tier) SiteRank(site string) int {
 	if i := slices.Index(t.Sites, site); i > 0 {
 		return i
 	}
@@ -1587,6 +1587,6 @@ func (t *Tier) SiteRank(site string) int {
 }
 
 // SitePreferences is how many site ranks this tier has, at least one.
-func (t *Tier) SitePreferences() int {
+func (t Tier) SitePreferences() int {
 	return max(len(t.Sites), 1)
 }
