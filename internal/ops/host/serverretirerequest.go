@@ -441,7 +441,9 @@ func publishMissingIntentStatus(ctx context.Context, m retireMode, db *state.DB,
 		return nil
 	case retirement.StatusAbsent:
 	default:
-		return retireUnknown(retireReasonStatus, "read the published status: "+err.Error(), "")
+		return retireUnknown(retireReasonStatus, "read the published status: "+err.Error(), "if the status file is "+
+			"damaged, remove "+retirement.StatusPath()+" and converge again: the continuation then collects the "+
+			"survivor's report and judges the keys before it publishes the status")
 	}
 
 	if in == nil || in.Survivor == nil {

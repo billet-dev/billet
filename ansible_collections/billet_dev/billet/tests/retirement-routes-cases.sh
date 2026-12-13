@@ -58,8 +58,16 @@ if doc['survivor'] is None or doc['survivor']['host'] != 'control-b' or doc['sur
     sys.exit('the continuation did not carry the survivor report it collected')
 if doc['nodes'] != {} or doc['desired'] is not None or doc['self']['host'] != 'control-a':
     sys.exit('the continuation carried more than its survivor')
-if doc['survivor']['collected_at'] < doc['round']['started_at']:
+import datetime, re
+def instant(value):
+    # Nanoseconds cut to microseconds: datetime holds no finer, and the order is the second's.
+    value = re.sub(r'(\.\d{6})\d+', r'\1', value).replace('Z', '+00:00')
+    return datetime.datetime.fromisoformat(value)
+if instant(doc['survivor']['collected_at']) < instant(doc['round']['started_at']):
     sys.exit('the survivor report predates its round')
+argv = requests[0]['argv']
+if argv[argv.index('--report-max-age') + 1] != '10m':
+    sys.exit('the collecting continuation did not pass the inventory report age bound')
 PYUNPUBLISHED
 
 # R3/R5 lazy preparation: real main must reach the journal-only command with

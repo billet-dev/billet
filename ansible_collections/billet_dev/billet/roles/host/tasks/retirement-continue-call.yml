@@ -8,7 +8,8 @@
           '--run', billet_exclusion_holder, '--retiring-host', inventory_hostname,
           '--survivor-host', billet_retirement_survivor,
           '--config', '/etc/billet/billet.yaml']
-         + (['--environment-file', billet_retirement_local_environment_file] if billet_retirement_local_environment_file | length > 0 else []) }}
+         + (['--environment-file', billet_retirement_local_environment_file] if billet_retirement_local_environment_file | length > 0 else [])
+         + (['--report-max-age', billet_retirement_report_max_age] if billet_retirement_continue_collects | default(false) | bool else []) }}
     expand_argument_vars: false
     stdin: "{{ billet_retirement_document | to_json }}"
     stdin_add_newline: false
