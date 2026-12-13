@@ -276,11 +276,15 @@ const (
 	PublishNodeTooOld = "node_too_old"
 	// PublishNoWriteAccess is an owner GitHub no longer lets write the repository.
 	PublishNoWriteAccess = "no_write_access"
-	// PublishNotTheRuns is a branch billet cannot prove the run's own (#1425): GitHub's comparison
-	// with the commit the run started from is not ahead, lists less than all it adds, or holds a
-	// commit neither authored nor committed under the identity the run's guest commits as; or the
-	// run's start was never recorded.
+	// PublishNotTheRuns is a branch billet cannot prove the run's own (#1425): it is not built on
+	// the commit the run started from, adds nothing its base does not hold, or adds a commit
+	// neither authored nor committed under the identity the run's guest commits as or by its
+	// owner's account (authored, for a pull request found open); or the run's start was never
+	// recorded.
 	PublishNotTheRuns = "not_the_runs"
+	// PublishCommitsUnlisted is a branch adding more commits than GitHub lists in one comparison
+	// (100), so not every one could be judged (#1425).
+	PublishCommitsUnlisted = "commits_unlisted"
 )
 
 // What GitHub said of a run's branch.

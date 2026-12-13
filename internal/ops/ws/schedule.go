@@ -791,6 +791,8 @@ func publishWords(detail string) string {
 	case "not_the_runs":
 		return "GitHub does not show its branch as the run's own: built on the commit the run started from, every " +
 			"commit it adds made under your identity"
+	case "commits_unlisted":
+		return "its branch adds more commits than GitHub lists in one comparison, so billet could not judge them all"
 	default:
 		return "for a reason this billet does not name"
 	}

@@ -138,11 +138,11 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 		}
 
 		// THE RUN'S OWN, ON GITHUB'S WORD (#1425), before its pull request is recorded or opened.
-		switch own, told := c.runsOwn(ctx, run, s, a.Head); {
+		switch why, told := c.runsOwn(ctx, run, s, ws, a.Head, pr.Open); {
 		case !told:
 			return undecided
-		case !own:
-			return refusedWith(schedule.PublishNotTheRuns, pr)
+		case why != "":
+			return refusedWith(why, pr)
 		case pr.Open:
 			return published{decided: true, publish: schedule.PublishFound, by: schedule.PRByFound,
 				pushed: schedule.Pushed, number: pr.Number, url: pr.URL}
@@ -167,28 +167,32 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 			return undecided
 		}
 
-		switch own, told := c.runsOwn(ctx, run, s, a.Head); {
+		switch why, told := c.runsOwn(ctx, run, s, ws, a.Head, false); {
 		case !told:
 			return undecided
-		case !own:
-			return refusedWith(schedule.PublishNotTheRuns, again)
+		case why != "":
+			return refusedWith(why, again)
 		}
 
 		return c.open(ctx, run, s, branch, a.Head)
 	}
 }
 
-// runsOwn says whether GitHub proves head, the very commit the run's branch was found at, the run's
-// own (#1425): built on the commit the run started from, which it adds to, and every commit it adds
-// that its base does not hold now (its base's head now compared with it, so the base's own commits
-// since the start, cloned or merged in, are never judged) listed, each authored or committed under
-// the identity the run's guest commits as (its owner's noreply address, #1521) or by its owner's
-// GitHub account, as GitHub maps the email git recorded. told is false where GitHub could not
-// answer.
-func (c *Controller) runsOwn(ctx context.Context, run schedule.Run, s schedule.Schedule, head string,
-) (bool, bool) {
+// runsOwn says why GitHub does not prove head, the very commit the run's branch was found at, the
+// run's own (#1425), empty where it does: built on the commit the run started from, which it adds
+// to, and every commit it adds that its base does not hold now (its base's head now, read at the
+// ref the run's workspace was made at, compared with it, so the base's own commits since the start,
+// cloned or merged in, are never judged) listed, each made under the identity the run's guest
+// commits as (its owner's noreply address, #1521) or by its owner's GitHub account, as GitHub maps
+// the email git recorded. A pull request found open must hold commits its owner authored; one
+// billet opens may hold commits its owner only committed (a rebase's or a cherry-pick's), which
+// make a head of their own that no existing pull request is at. told is false where GitHub could
+// not answer.
+func (c *Controller) runsOwn(ctx context.Context, run schedule.Run, s schedule.Schedule, ws workspace.Workspace,
+	head string, found bool,
+) (string, bool) {
 	if s.OwnerID <= 0 {
-		return false, true
+		return schedule.PublishNotTheRuns, true
 	}
 
 	compareCtx, cancel := context.WithTimeout(ctx, 3*githubBound)
@@ -198,14 +202,14 @@ func (c *Controller) runsOwn(ctx context.Context, run schedule.Run, s schedule.S
 
 	switch {
 	case !built.Told:
-		return false, false
+		return "", false
 	case built.Status != "ahead":
-		return false, true
+		return schedule.PublishNotTheRuns, true
 	}
 
-	now := c.prs.StartOf(compareCtx, s.Repository, s.RepositoryID, s.Ref)
+	now := c.prs.StartOf(compareCtx, s.Repository, s.RepositoryID, ws.Ref)
 	if !now.Told {
-		return false, false
+		return "", false
 	}
 
 	added := built
@@ -213,23 +217,29 @@ func (c *Controller) runsOwn(ctx context.Context, run schedule.Run, s schedule.S
 		added = c.prs.Compare(compareCtx, s.Repository, s.RepositoryID, now.Commit, head)
 	}
 
+	// NOTHING THE BASE DOES NOT HOLD is nothing of the run's: GitHub lists no commit for a head the
+	// base holds (behind or identical, measured 2026-12-13).
 	switch {
 	case !added.Told:
-		return false, false
-	case added.Status != "ahead" && added.Status != "diverged", !added.Listed, len(added.Commits) == 0:
-		return false, true
+		return "", false
+	case len(added.Commits) == 0:
+		return schedule.PublishNotTheRuns, true
+	case !added.Listed:
+		return schedule.PublishCommitsUnlisted, true
 	}
 
 	identity := strconv.FormatInt(s.OwnerID, 10) + "+" + s.Owner + "@users.noreply.github.com"
 
 	for _, by := range added.Commits {
-		if !strings.EqualFold(by.AuthorEmail, identity) && !strings.EqualFold(by.CommitterEmail, identity) &&
-			by.AuthorID != s.OwnerID && by.CommitterID != s.OwnerID {
-			return false, true
+		authored := strings.EqualFold(by.AuthorEmail, identity) || by.AuthorID == s.OwnerID
+		committed := strings.EqualFold(by.CommitterEmail, identity) || by.CommitterID == s.OwnerID
+
+		if !authored && (found || !committed) {
+			return schedule.PublishNotTheRuns, true
 		}
 	}
 
-	return true, true
+	return "", true
 }
 
 // baseOf is the branch the schedule's ref names, by its short name, which is how a checkout's
