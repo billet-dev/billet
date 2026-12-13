@@ -334,6 +334,117 @@ func TestVerifyTestsWhatReadsAChangedFile(t *testing.T) {
 		}
 	})
 
+	// A FIXTURE DELETED WITH ITS LINE OF THE DECLARATION STILL SELECTS WHAT READ IT
+	// (#1294): w reads s/y.txt, which is gone with the line that said so, and the
+	// merge base's declaration names w, whose test now fails.
+	t.Run("a file deleted with its declaration selects the reader the merge base declared", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := readersFixture(t)
+		if err := os.Remove(filepath.Join(dir, "s", "y.txt")); err != nil {
+			t.Fatal(err)
+		}
+
+		hookWrite(t, dir, "scripts/verify-readers.tsv", "# What reads a file by a path.\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1,
+			"./w (s/y.txt is gone, and scripts/verify-readers.tsv at the merge base says it reads it)",
+			"FAILED: the root module: go test")
+	})
+
+	// AN EMPTY DECLARATION DECLARES NOTHING, and is never read as the changed paths
+	// (#1294: awk's NR == FNR took them for its lines).
+	t.Run("an empty declaration selects no reader and fails nothing", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := readersFixture(t)
+		hookWrite(t, dir, "scripts/verify-readers.tsv", "")
+		hookWrite(t, dir, "s/y.txt", "two\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "./s (s/y.txt changed beside it)", "every check that ran passed")
+
+		if strings.Contains(out, "./w (") || strings.Contains(out, "is not a path, a tab") {
+			t.Errorf("an empty declaration was read as declaring something:\n%s", out)
+		}
+	})
+
+	// THE IMPORTERS' BOUND IS A NUMBER, or the run fails and 10 bounds it (#1294).
+	t.Run("an importers' bound that is not a number fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := readersFixture(t)
+		hookWrite(t, dir, "s/x.sh", "echo two\n")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_MAX_IMPORTERS=lots")
+		wantVerify(t, out, code, 1, "VERIFY_MAX_IMPORTERS is a number of importers, at most nine digits: lots",
+			"./u (s/x.sh changed, and u imports s, which embeds it)", "FAILED: VERIFY_MAX_IMPORTERS (not a number)")
+	})
+
+	// A PATH NO PACKAGE COULD EMBED ASKS THE GO TOOL NOTHING (#1294): an embed names
+	// files at or below its package's directory, and nothing above notes/ holds Go.
+	t.Run("a path no package could embed lists nothing", func(t *testing.T) {
+		t.Parallel()
+
+		goTool, err := exec.LookPath("go")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for path, want := range map[string]bool{"notes/readme.md": false, "s/x.sh": true} {
+			dir, bin := readersFixture(t)
+			listings := filepath.Join(t.TempDir(), "listings")
+			writeExecutable(t, filepath.Join(bin, "go"), "#!/bin/sh\n"+
+				"if [ \"$1\" = list ] && [ \"$2\" = -e ] && [ \"$3\" = -test ]; then echo listed >>"+shellQuote(listings)+"; fi\n"+
+				"exec "+shellQuote(goTool)+" \"$@\"\n")
+
+			code, out := runSelectFor(t, dir, bin, path)
+			if code != 0 {
+				t.Fatalf("--select-for %s exited %d\n%s", path, code, out)
+			}
+
+			_, err := os.Stat(listings)
+			if listed := err == nil; listed != want {
+				t.Errorf("--select-for %s listed the module's packages: %v, want %v\n%s", path, listed, want, out)
+			}
+		}
+	})
+
+	// AN EMBED PATTERN THIS CANNOT MATCH IS COULD-NOT-TELL for a path that is gone below
+	// it (#1294): k embeds k[\-a]x.txt, which path.Match takes as k-x.txt or kax.txt,
+	// and POSIX ERE would not translate faithfully.
+	t.Run("a deleted path under an untranslatable embed pattern is could-not-tell", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := readersFixture(t)
+		hookWrite(t, dir, "k/k.go", "package k\n\nimport \"embed\"\n\n//go:embed k[\\-a]x.txt\nvar F embed.FS\n")
+		hookWrite(t, dir, "k/kax.txt", "still embedded\n")
+
+		code, out := runSelectFor(t, dir, bin, "k/k-x.txt")
+		wantVerify(t, out, code, 2, `k embeds by a pattern this check cannot match (k[\-a]x.txt), so whether it embedded k/k-x.txt is not known`,
+			"could not tell what the paths select")
+	})
+
+	// A PACKAGE THAT DOES NOT BUILD HERE IS REPORTED FOR CI whether a listing ran
+	// (#1294): a Go file alone lists nothing, and the report still asks the go tool.
+	for _, pkg := range []struct{ name, file, goos string }{{"lxe", "lxe_linux.go", "linux"}, {"dxe", "dxe_darwin.go", "darwin"}} {
+		t.Run("a Go file of a package built only for "+pkg.goos+" is reported where it builds", func(t *testing.T) {
+			t.Parallel()
+
+			dir, bin := readersFixture(t)
+			path := pkg.name + "/" + pkg.file
+
+			code, out := runSelectFor(t, dir, bin, path)
+			want := "verify: ci: " + path + " -> " + pkg.name + " "
+			if runtime.GOOS == pkg.goos {
+				want = "verify: select: " + path + " -> " + pkg.name + " "
+			}
+
+			wantVerify(t, out, code, 0, want)
+		})
+	}
+
 	t.Run("a declared reader that holds no Go file fails the run", func(t *testing.T) {
 		t.Parallel()
 

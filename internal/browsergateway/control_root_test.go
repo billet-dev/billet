@@ -25,6 +25,10 @@ func TestMain(m *testing.M) {
 		os.Exit(serveControlHelper(path))
 	}
 
+	if targets := os.Getenv(refusalHelperEnv); targets != "" {
+		os.Exit(proveRefusalsHelper(targets))
+	}
+
 	os.Exit(m.Run())
 }
 
