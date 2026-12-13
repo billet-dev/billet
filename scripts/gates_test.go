@@ -95,7 +95,7 @@ func gateEnv(t *testing.T, bin string, extra ...string) []string {
 		}
 
 		switch name {
-		case "NICE", "TEST_PARALLEL", "GOEXPERIMENT", "GOOS", "GOARCH", "CI", "CHECK_LOCK", "COVERPROFILE",
+		case "NICE", "TEST_PARALLEL", "GOEXPERIMENT", "GOOS", "GOARCH", "CGO_ENABLED", "CI", "CHECK_LOCK", "COVERPROFILE",
 			"BILLET_NICED", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH",
 			"GLOBIGNORE", "PWD", "OLDPWD", "VERIFY_BASE":
 			continue
@@ -368,7 +368,13 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 
 		for _, step := range workflow.Jobs[job].Steps {
 			for line := range strings.SplitSeq(strings.ReplaceAll(step.Run, "\\\n", " "), "\n") {
-				if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "go test -race "); ok {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "go test -race ") {
+					t.Errorf("the %s job runs `go test -race` without CGO_ENABLED=1, which the race detector needs "+
+						"and the workflow's env turns off: %s", job, trimmed)
+				}
+
+				if rest, ok := strings.CutPrefix(trimmed, "CGO_ENABLED=1 go test -race "); ok {
 					command, _, _ := strings.Cut(rest, " |")
 					ci = append([]string{"test", "-race"}, strings.Fields(command)...)
 				}
@@ -630,5 +636,67 @@ func TestTheLintGateLintsForTheHostAndTheOtherPlatform(t *testing.T) {
 	exit, ok := errors.AsType[*exec.ExitError](err)
 	if !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), "glob syntax") || strings.Contains(string(out), "niced=") {
 		t.Errorf("gates/lint.sh under %s = %v, %q; want exit 1 naming the glob, and no lint run", globbed, err, out)
+	}
+}
+
+// EVERY GATE BUILDS AS BILLET SHIPS, WITHOUT CGO, and the race suite alone turns it on (#2025):
+// env.sh exports CGO_ENABLED=0 to whatever a gate runs, test.sh hands go CGO_ENABLED=1 for its
+// -race build, and CI's workflow sets the same default, each race step turning it on alone.
+func TestEveryGateBuildsWithoutCgoButTheRaceSuite(t *testing.T) {
+	t.Parallel()
+
+	const reportCgo = "#!/bin/sh\nprintf 'cgo=%s\\n' \"${CGO_ENABLED-unset}\"\n"
+
+	for gate, want := range map[string]string{"bench.sh": "cgo=0", "test.sh": "cgo=1"} {
+		root := gateFixture(t, []string{gate}, true, map[string]string{"bin/go": reportCgo, "bin/nice": niceStandIn})
+
+		out, err := gateCommand(t, root, "scripts/gates/"+gate, "CGO_ENABLED=1", "NICE=", "COVERPROFILE=c.out").CombinedOutput()
+		if err != nil {
+			t.Fatalf("gates/%s: %v (%s)", gate, err, out)
+		}
+
+		if got := strings.TrimSpace(string(out)); !strings.HasPrefix(got, want) {
+			t.Errorf("gates/%s ran go with %q, want %s", gate, got, want)
+		}
+	}
+
+	var workflow struct {
+		Env  map[string]string `yaml:"env"`
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(readFile(t, filepath.Join("..", ".github", "workflows", "ci.yml"))), &workflow); err != nil {
+		t.Fatal(err)
+	}
+
+	if workflow.Env["CGO_ENABLED"] != "0" {
+		t.Errorf("ci.yml's workflow env sets CGO_ENABLED to %q, want 0", workflow.Env["CGO_ENABLED"])
+	}
+
+	races := 0
+
+	for name, job := range workflow.Jobs {
+		for _, step := range job.Steps {
+			for line := range strings.SplitSeq(step.Run, "\n") {
+				before, _, ok := strings.Cut(strings.TrimSpace(line), "go test -race ")
+				if !ok {
+					continue
+				}
+
+				races++
+
+				if before != "CGO_ENABLED=1 " {
+					t.Errorf("ci.yml's %s job runs `go test -race` without CGO_ENABLED=1 before it: %s", name,
+						strings.TrimSpace(line))
+				}
+			}
+		}
+	}
+
+	if races < 6 {
+		t.Errorf("ci.yml runs %d `go test -race` lines, want the 6 this test was written against", races)
 	}
 }
