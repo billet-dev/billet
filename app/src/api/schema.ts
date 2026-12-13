@@ -2231,6 +2231,8 @@ export interface components {
             state: string;
             /** @description Suspension is what became of the suspend that stops the agent of a run billet ended before its agent finished, whose workspace stays (due, requested, done or refused): a workspace its run suspended stays, counted against its owner's workspace cap, until they resume or remove it. */
             suspension?: string;
+            /** @description SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459): no_sealing_key, the deployment holding no sealing key, which an operator makes with billet sealing key init. */
+            suspension_detail?: string;
             /** @description WorkspaceID and WorkspaceName are the run's workspace, Renamed its name suffixed past one taken. */
             workspace_id?: string;
             workspace_name?: string;
