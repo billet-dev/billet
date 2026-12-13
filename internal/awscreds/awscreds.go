@@ -23,6 +23,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -740,6 +741,40 @@ func isRoleName(s string) bool {
 }
 
 // imdsToken performs the PUT that IMDSv2 requires before it will answer anything.
+// InstancePublicIPv4 is this instance's public IPv4 address, its Elastic IP where one is
+// associated, as its metadata service answers over IMDSv2; found is false for an instance IMDS
+// says has none (a 404), and an error is could-not-tell (not on EC2, IMDS closed, an answer that
+// is no address), never no address.
+func InstancePublicIPv4(ctx context.Context, endpoint string) (netip.Addr, bool, error) {
+	if endpoint == "" {
+		endpoint = defaultIMDSEndpoint
+	}
+
+	client := &http.Client{Timeout: imdsTimeout}
+
+	token, err := imdsToken(ctx, client, endpoint)
+	if err != nil {
+		return netip.Addr{}, false, err
+	}
+
+	body, err := imdsGet(ctx, client, endpoint, "/latest/meta-data/public-ipv4", token)
+	if status, ok := errors.AsType[statusError](err); ok && status.code == http.StatusNotFound {
+		return netip.Addr{}, false, nil
+	}
+
+	if err != nil {
+		return netip.Addr{}, false, fmt.Errorf("awscreds: read this instance's public address: %w", err)
+	}
+
+	addr, err := netip.ParseAddr(strings.TrimSpace(body))
+	if err != nil || !addr.Is4() {
+		// THE ANSWER IS NOT QUOTED: it is whatever answered at the metadata address.
+		return netip.Addr{}, false, errors.New("awscreds: this instance's public address is no IPv4 address")
+	}
+
+	return addr, true, nil
+}
+
 func imdsToken(ctx context.Context, client *http.Client, endpoint string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+"/latest/api/token", http.NoBody)
 	if err != nil {

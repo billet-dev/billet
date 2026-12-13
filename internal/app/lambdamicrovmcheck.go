@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/awscreds"
@@ -27,6 +28,12 @@ type LambdaMicroVMProof struct {
 	// account, as a node asks it before every session; Identity is what it answered.
 	Gateway  error
 	Identity [32]byte
+	// Refusals is what the gateway proved it cannot reach from inside its own unit (ADR-057): the
+	// metadata service, loopback, this host's own and public addresses, billet's state; and
+	// RefusalsErr whether every one is held, anything open or could-not-tell failing it, as does a
+	// gateway that cannot be asked or a public address that cannot be read.
+	Refusals    []browsergateway.Refusal
+	RefusalsErr error
 	// Connector is the provider's own proof of the deployment's egress connector, and Version the
 	// version it proved.
 	Connector error
@@ -41,7 +48,7 @@ type LambdaMicroVMProof struct {
 
 // Err is every part that was not proved, joined.
 func (p LambdaMicroVMProof) Err() error {
-	return errors.Join(p.Billet, p.Gateway, p.Connector, p.Builder)
+	return errors.Join(p.Billet, p.Gateway, p.RefusalsErr, p.Connector, p.Builder)
 }
 
 // ProveLambdaMicroVMNode proves cfg's lambda-microvm node as `billet check` reports it: what its
@@ -63,10 +70,25 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 
 	proof := LambdaMicroVMProof{Billet: proveAMD64Billet(b.Build.Billet), Asked: askAWS}
 
-	if uid, err := gatewayUID(b.Gateway.Account); err != nil {
+	uid, err := gatewayUID(b.Gateway.Account)
+
+	switch {
+	case err != nil:
 		proof.Gateway = err
-	} else if proof.Identity, err = browsergateway.NewControl(b.Gateway.ControlSocket, uid).Identity(ctx); err != nil {
-		proof.Gateway = fmt.Errorf("the gateway does not answer on %s: %w", b.Gateway.ControlSocket, err)
+	default:
+		control := browsergateway.NewControl(b.Gateway.ControlSocket, uid)
+
+		if proof.Identity, err = control.Identity(ctx); err != nil {
+			proof.Gateway = fmt.Errorf("the gateway does not answer on %s: %w", b.Gateway.ControlSocket, err)
+
+			break
+		}
+
+		proof.Refusals, proof.RefusalsErr = proveGatewayRefusals(ctx, control, askAWS)
+	}
+
+	if proof.Gateway != nil {
+		proof.RefusalsErr = errors.New("not proved: the gateway was not asked")
 	}
 
 	if !askAWS {
@@ -95,6 +117,47 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 	}
 
 	return proof, nil
+}
+
+// proveGatewayRefusals asks the gateway to prove, from inside its own unit, what it cannot reach,
+// this host's public address among it, which the gateway cannot see on its own interfaces and the
+// node reads from the instance's metadata service, and judges every answer held. A public address
+// that cannot be read is could-not-tell, never none to prove; one the metadata service says there
+// is none of is none.
+func proveGatewayRefusals(ctx context.Context, control *browsergateway.Control, readPublic bool) (
+	[]browsergateway.Refusal, error,
+) {
+	var (
+		public    []netip.Addr
+		publicErr error
+	)
+
+	if !readPublic {
+		publicErr = errors.New("this host's public address was not read during maintenance")
+	} else if addr, found, err := awscreds.InstancePublicIPv4(ctx, ""); err != nil {
+		publicErr = fmt.Errorf("could not tell this host's public address: %w", err)
+	} else if found {
+		public = []netip.Addr{addr}
+	}
+
+	refusals, err := control.Refusals(ctx, public)
+	if err != nil {
+		return nil, errors.Join(publicErr, fmt.Errorf("the gateway did not prove its refusals: %w", err))
+	}
+
+	var open []string
+
+	for _, r := range refusals {
+		if !r.Held() {
+			open = append(open, r.What+" "+r.Verdict)
+		}
+	}
+
+	if len(open) > 0 {
+		return refusals, errors.Join(publicErr, fmt.Errorf("the gateway is not held from %s", strings.Join(open, ", ")))
+	}
+
+	return refusals, publicErr
 }
 
 // proveAMD64Billet proves the billet at path is a linux/amd64 executable: an image is x86_64

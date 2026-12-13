@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -350,6 +351,9 @@ func TestTheChainDoesNotFallPastAMisconfiguredSource(t *testing.T) {
 type fakeIMDS struct {
 	*httptest.Server
 
+	// public is what it answers for the instance's public IPv4 address; empty is none (a 404).
+	public string
+
 	// role is the instance profile the listing names. Configurable so a test can use
 	// a name exercising every character AWS's documented set allows, rather than only
 	// the tidy one every other case happens to use.
@@ -464,6 +468,9 @@ func newFakeIMDS(t *testing.T, keyID string, expires time.Time) *fakeIMDS {
 			}
 
 			write(t, w, string(doc))
+
+		case r.URL.Path == "/latest/meta-data/public-ipv4" && f.public != "":
+			write(t, w, f.public)
 
 		case r.URL.Path == "/latest/dynamic/instance-identity/document" && f.identity:
 			write(t, w, `{"instanceId":"i-1","region":"us-west-2"}`)
@@ -1598,4 +1605,40 @@ type leakySource struct{ secret string }
 
 func (leakySource) Credentials(context.Context) (awssig.Credentials, error) {
 	return awssig.Credentials{}, errNoCredentials
+}
+
+// AN INSTANCE'S PUBLIC IPv4 ADDRESS IS READ OVER IMDSv2: an address when it has one, none on IMDS's
+// 404, and could-not-tell for an answer that is no IPv4 address or a host IMDS does not answer for.
+func TestAnInstancesPublicAddressIsReadOverIMDSv2(t *testing.T) {
+	t.Parallel()
+
+	imds := newFakeIMDS(t, "ASIAFROMROLEEXAMP001", time.Now().Add(time.Hour))
+	imds.public = "203.0.113.7"
+
+	if addr, found, err := InstancePublicIPv4(t.Context(), imds.URL); err != nil || !found ||
+		addr != netip.MustParseAddr("203.0.113.7") || imds.tokens != 1 {
+		t.Errorf("read %v, %v, %v with %d tokens", addr, found, err, imds.tokens)
+	}
+
+	none := newFakeIMDS(t, "ASIAFROMROLEEXAMP001", time.Now().Add(time.Hour))
+	if addr, found, err := InstancePublicIPv4(t.Context(), none.URL); err != nil || found {
+		t.Errorf("an instance with no public address: %v, %v, %v", addr, found, err)
+	}
+
+	for _, bad := range []string{"not an address", "2001:db8::1"} {
+		odd := newFakeIMDS(t, "ASIAFROMROLEEXAMP001", time.Now().Add(time.Hour))
+		odd.public = bad
+
+		if _, found, err := InstancePublicIPv4(t.Context(), odd.URL); err == nil || found ||
+			strings.Contains(err.Error(), bad) {
+			t.Errorf("an answer %q: %v, %v; want could-not-tell quoting nothing", bad, found, err)
+		}
+	}
+
+	v1 := newFakeIMDS(t, "ASIAFROMROLEEXAMP001", time.Now().Add(time.Hour))
+	v1.public, v1.v1Only = "203.0.113.7", true
+
+	if _, _, err := InstancePublicIPv4(t.Context(), v1.URL); err == nil {
+		t.Error("an IMDSv1 host's address was read without a session token")
+	}
 }
