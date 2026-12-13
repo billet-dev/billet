@@ -3184,9 +3184,14 @@ func TestTheOrderSaysWhatIsRestartedAlone(t *testing.T) {
 		"a last signal not SIGKILL leaves them too": {after: []string{"", "", "", ""},
 			modes: []string{"mixed", "control-group", "control-group", "mixed"}, finals: []string{"9", "3", "9", "15"},
 			alone: []bool{false, true, false, true}},
+		// A AND B, WHICH IT REQUIRES; C AND D AS EACH REQUIRES THE OTHER.
 		"requiring another among them active": {after: []string{"", "", "", ""},
-			modes: []string{"mixed", "mixed", "mixed", "mixed"}, requisites: []string{"b.service", "", "a.service x.target", "c.service"},
-			alone: []bool{true, false, true, true}},
+			modes: []string{"mixed", "mixed", "mixed", "mixed"}, requisites: []string{"b.service", "", "d.service x.target", "c.service"},
+			alone: []bool{true, true, true, true}},
+		// B AND C, WHICH A REQUIRES, never down together, nor with a.
+		"requiring two among them active": {after: []string{"", "", "", ""},
+			modes: []string{"mixed", "mixed", "mixed", "mixed"}, requisites: []string{"b.service c.service", "", "", ""},
+			alone: []bool{true, true, true, false}},
 		"requiring only what is not among them, or itself": {after: []string{"", "", "", ""},
 			modes: []string{"mixed", "mixed", "mixed", "mixed"}, requisites: []string{"x.service", "b.service", "", ""},
 			alone: []bool{false, false, false, false}},
@@ -3411,7 +3416,11 @@ func TestARunWithAnEmptyCgroupIsRestartedOneAtATime(t *testing.T) {
 				return "\n", nil
 			}
 
-			raw, _ := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/rsyslog.service/cgroup.kill"))
+			raw, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/rsyslog.service/cgroup.kill"))
+			if err != nil {
+				return "", err
+			}
+
 			rsyslogKilledAtReread = string(raw) == "1"
 			rsyslogProvedAtReread = rsyslogProved && slices.Contains(g.ran, "systemctl restart rsyslog.service")
 		}
@@ -3449,9 +3458,10 @@ func TestARunWithAnEmptyCgroupIsRestartedOneAtATime(t *testing.T) {
 func TestARunRestartedOneAtATimeRefusesOnAFailure(t *testing.T) {
 	t.Parallel()
 
-	for _, failing := range []string{"systemctl restart rsyslog.service", "systemctl is-active --quiet rsyslog.service"} {
+	for _, failing := range []string{"systemctl restart rsyslog.service", "systemctl is-active --quiet rsyslog.service",
+		"systemctl is-active --quiet systemd-journald.service"} {
 		g := newGuest(t)
-		asked := 0
+		asked, fired := 0, false
 
 		output := g.b.output
 		g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
@@ -3464,15 +3474,29 @@ func TestARunRestartedOneAtATimeRefusesOnAFailure(t *testing.T) {
 			}
 
 			if line == failing {
+				fired = true
+
 				return "", errors.New("failed")
 			}
 
 			return output(ctx, bound, cmd, args...)
 		}
 
-		if refusal := g.prove(t); refusal != guesthold.RefusedServices {
-			t.Errorf("%s failing in a run restarted one at a time: Prove = %q, want %q", failing, refusal,
-				guesthold.RefusedServices)
+		if refusal := g.prove(t); refusal != guesthold.RefusedServices || !fired {
+			t.Errorf("%s failing in a run restarted one at a time: Prove = %q (fired %t), want %q", failing, refusal,
+				fired, guesthold.RefusedServices)
+		}
+
+		// RSYSLOG'S FAILURE ENDS THE RUN THERE: journald is not asked again, killed or restarted.
+		if strings.HasSuffix(failing, "rsyslog.service") {
+			if asked > 1 || slices.Contains(g.ran, "systemctl restart systemd-journald.service") {
+				t.Errorf("%s failing: journald was asked again (%d) or restarted after it", failing, asked)
+			}
+
+			if raw, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/systemd-journald.service/cgroup.kill")); err != nil ||
+				string(raw) == "1" {
+				t.Errorf("%s failing: journald was killed (%q, %v) after it", failing, raw, err)
+			}
 		}
 
 		if slices.Contains(g.ran, "systemctl list-jobs --no-legend --no-pager") {
@@ -3570,5 +3594,112 @@ func TestABatchedUnitsKillFailingRefuses(t *testing.T) {
 
 	if _, err := os.Stat(g.b.path(MarkerPath)); err == nil {
 		t.Error("the fork was marked unique")
+	}
+}
+
+// A UNIT REQUIRING ANOTHER OF ITS RANK ACTIVE IS RESTARTED ALONE, ONCE THAT ONE RUNS AGAIN (#939):
+// journald's Requisite= on rsyslog, which its order puts before it.
+func TestAUnitRequiringAnotherActiveIsRestartedAloneAfterIt(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		answer, err := output(ctx, bound, cmd, args...)
+		if len(args) > 3 && args[0] == "show" && args[3] == "--property=KillMode" {
+			journald := strings.Index(answer, "Id=systemd-journald.service\n")
+			if journald < 0 {
+				return answer, errors.New("no journald in the order's answer")
+			}
+
+			answer = answer[:journald] + strings.Replace(answer[journald:], "Requisite=\n",
+				"Requisite=rsyslog.service\n", 1)
+		}
+
+		return answer, err
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	restarted := slices.Index(g.ran, "systemctl restart systemd-journald.service")
+	proved := slices.Index(g.ran, "systemctl is-active --quiet rsyslog.service")
+
+	if restarted < 0 || proved < 0 || restarted < proved {
+		t.Errorf("journald restarted alone at %d, rsyslog proved at %d: the barrier ran %v", restarted, proved, g.ran)
+	}
+
+	if slices.ContainsFunc(g.ran, func(line string) bool {
+		return restartsLine(line, "systemd-journald.service") && restartsLine(line, "rsyslog.service")
+	}) {
+		t.Error("journald was restarted together with rsyslog, which it requires active")
+	}
+}
+
+// A WRONG CGROUP AFTER AN EMPTY ONE IN A RUN'S READS STILL REFUSES BEFORE ANY KILL (#939): every read
+// is finished before the run is restarted, together or one unit at a time.
+func TestAWrongCgroupAfterAnEmptyOneRefusesBeforeAnyKill(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	asked := 0
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		switch strings.Join(append([]string{cmd}, args...), " ") {
+		case "systemctl show --property=ControlGroup --value rsyslog.service":
+			asked++
+			if asked == 1 {
+				return "\n", nil
+			}
+		case "systemctl show --property=ControlGroup --value systemd-journald.service":
+			return "/other.slice/systemd-journald.service\n", nil
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if refusal := g.prove(t); refusal != guesthold.RefusedServices {
+		t.Errorf("Prove = %q, want %q", refusal, guesthold.RefusedServices)
+	}
+
+	if asked != 1 {
+		t.Errorf("rsyslog's cgroup was asked %d times, want once, the run refused at its reads", asked)
+	}
+
+	for _, unit := range []string{"rsyslog.service", "systemd-journald.service"} {
+		if raw, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/" + unit + "/cgroup.kill")); err != nil || string(raw) == "1" {
+			t.Errorf("%s was killed (%q, %v) though its run's reads refused", unit, raw, err)
+		}
+
+		if slices.ContainsFunc(g.ran, func(line string) bool { return restartsLine(line, unit) }) {
+			t.Errorf("%s was restarted though its run's reads refused", unit)
+		}
+	}
+}
+
+// A NEWCOMER SYSTEMD NAMES NO CGROUP IS NOT JUDGED (#939): the cgroup found is not one systemd
+// says is its unit's, so what runs in it is no unit's word; one placed elsewhere is in
+// TestAUnitThatCameWhileTheBarrierRanIsDated.
+func TestANewcomerSystemdNamesNoCgroupRefuses(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	g.appear = []string{"system.slice/apt-daily.service"}
+	g.startedAt = map[string]uint64{"apt-daily.service": 1_000_500_000}
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value apt-daily.service" {
+			return "\n", nil
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if refusal := g.prove(t); refusal != guesthold.RefusedServices {
+		t.Errorf("a unit that came with no cgroup of systemd's: Prove = %q, want %q", refusal, guesthold.RefusedServices)
 	}
 }

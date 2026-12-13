@@ -1875,8 +1875,9 @@ func digest(s string) string {
 // THE REST TOGETHER (#939): the units of one rank after the bus and systemd's re-exec are
 // each killed whole, then restarted in one systemctl call, whose jobs systemd runs at once
 // as each unit's own order allows, and each is then proved active on its own; but for one
-// whose stop can leave its children (its KillMode, SendSIGKILL or FinalKillSignal), and every
-// one where their After= holds a cycle, restarted alone at its place (restartTogether). Restarted one
+// whose stop can leave its children (its KillMode, SendSIGKILL or FinalKillSignal) or that
+// requires another of them active (Requisite), and every one where their After= holds a cycle,
+// restarted alone at its place (restartTogether). Restarted one
 // after another they took about two seconds of the barrier, some seventeen units at 36 to
 // 197 ms each (measured 2026-12-13 on v0.72's guest image, #1986).
 func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack, mark uint64) (warm, error) {
@@ -2159,7 +2160,8 @@ func (b *Barrier) groupOf(ctx context.Context, p string) (string, error) {
 	return group, nil
 }
 
-// killFound kills every process in the unit's cgroup group, as systemd named it (groupOf).
+// killFound kills every process in the unit's cgroup group, as systemd named it: groupOf's
+// answer, which is the one the barrier found or none.
 func (b *Barrier) killFound(p, group string) error {
 	name := filepath.Base(p)
 
@@ -2178,12 +2180,6 @@ func (b *Barrier) killFound(p, group string) error {
 		}
 
 		return nil
-	}
-
-	// THE CGROUP SYSTEMD NAMES IS THE ONE FOUND, or the barrier would kill one cgroup and
-	// judge another.
-	if group != "/"+p {
-		return fmt.Errorf("systemd's cgroup for %s is not the one the barrier found", name)
 	}
 
 	if err := killGroup(b.path(filepath.Join(cgroupRoot, group))); err != nil {
@@ -2761,8 +2757,7 @@ func (b *Barrier) newcomers(ctx context.Context, names []string, settled uint64)
 
 		name := filepath.Base(p)
 
-		group, err := b.output(ctx, commandBound, "systemctl", "show", "--property=ControlGroup", "--value", name)
-		if err != nil || strings.TrimSpace(group) != "/"+p {
+		if group, err := b.groupOf(ctx, p); err != nil || group == "" {
 			return fmt.Errorf("systemd's cgroup for %s is not the one the barrier found", name)
 		}
 
@@ -2806,8 +2801,8 @@ type unitOrder struct {
 	paths []string
 	// alone says, by place in paths, the unit is restarted alone, at its place: its KillMode
 	// (process, none), or a stop whose last signal is not SIGKILL, can leave its children to a
-	// restart, so it is killed only once everything before it is running again, as the serial loop
-	// killed every unit.
+	// restart, or it requires another of them active at its start (Requisite), so it is killed
+	// only once everything before it is running again, as the serial loop killed every unit.
 	alone []bool
 	// cyclic says the units' After= holds a cycle: their jobs pending at once could wait for each
 	// other for good, or be refused by systemd, so every one is restarted alone.
@@ -2816,12 +2811,14 @@ type unitOrder struct {
 
 // inOrder answers how paths are restarted: ordered so that each unit follows every unit among them
 // it is ordered After= (systemd holds a Before= as its inverse's After=), and otherwise as given,
-// with each one whose stop can leave children (its KillMode, SendSIGKILL or FinalKillSignal), or
-// that requires another among them active at its start (Requisite), marked to restart alone. One restart call holds
-// After= only between the units it names in that order: a dependent killed, as the barrier kills it,
-// and named before what it waits for starts beside it (measured 2026-12-13 on Ubuntu 24.04's systemd
-// 255.4, #939). Where none is free, a cycle is broken at its first unit as given among those whose
-// every wait is within its own cycle, so no wait out of a cycle is broken, and the order is cyclic.
+// with each one whose stop can leave children (its KillMode, SendSIGKILL or FinalKillSignal),
+// or that requires another among them active at its start (Requisite), marked to restart
+// alone, as is every one such a unit requires among them. One restart call holds After= only
+// between the units it names in that order: a
+// dependent killed, as the barrier kills it, and named before what it waits for starts beside
+// it (measured 2026-12-13 on Ubuntu 24.04's systemd 255.4, #939). Where none is free, a cycle
+// is broken at its first unit as given among those whose every wait is within its own cycle,
+// so no wait out of a cycle is broken, and the order is cyclic.
 func (b *Barrier) inOrder(ctx context.Context, paths []string) (unitOrder, error) {
 	names := make([]string, len(paths))
 	member := make(map[string]int, len(paths))
@@ -2888,13 +2885,14 @@ func (b *Barrier) inOrder(ctx context.Context, paths []string) (unitOrder, error
 		}
 
 		// ONE THAT REQUIRES ANOTHER AMONG THEM ACTIVE (Requisite=) at its start fails it where that
-		// one was killed with it and is not started yet; alone, at its place, the other still runs.
-		if slices.ContainsFunc(strings.Fields(requisite), func(unit string) bool {
-			_, among := member[unit]
-
-			return among && unit != names[i]
-		}) {
-			leaves[i] = true
+		// one was killed with it and is not started yet, and so does a start of it systemd makes
+		// itself when one of those it requires restarts (RequisiteOf=) while another is killed: it
+		// and every one it requires among them are restarted alone, so none is down with another.
+		for _, unit := range strings.Fields(requisite) {
+			if j, among := member[unit]; among && j != i {
+				leaves[i] = true
+				leaves[j] = true
+			}
 		}
 
 		for _, unit := range strings.Fields(after) {
@@ -2988,8 +2986,8 @@ func batched(p string, stack *warmStack) bool {
 
 // restartTogether restarts the units of paths in their order (inOrder): each run of those whose
 // restart ends all they run killed whole and restarted in one systemctl call, whose jobs systemd runs
-// at once as that order allows, and each that leaves its children restarted alone at its place, as
-// is every one where their After= holds a cycle; each proved active on its own, since systemctl
+// at once as that order allows, and each that leaves its children or requires another of them
+// active restarted alone at its place, as is every one where their After= holds a cycle; each proved active on its own, since systemctl
 // is-active succeeds when any one it is given is. Containerd under a warm stack is never among them
 // (its rank is its own).
 func (b *Barrier) restartTogether(ctx context.Context, paths []string, lap *time.Time) error {
