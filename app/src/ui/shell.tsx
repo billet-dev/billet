@@ -45,7 +45,7 @@ export const fleetGroup: { title: string; items: Item[] } = {
   items: [{ href: "/fleet", label: "Capacity", current: under("/fleet") }],
 };
 
-const account: Item = { href: "/account", label: "Account", current: under("/account") };
+export const account: Item = { href: "/account", label: "Account", current: under("/account") };
 
 // Wordmark is billet's name beside its mark: a bar of metal seen end on and along.
 export function Wordmark() {
@@ -147,13 +147,33 @@ function Foot({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
 }
 
 // Shell is the frame around every screen, on the window's width.
-export function Shell({ path, fleet = false, children }: { path: string; fleet?: boolean; children: ReactNode }) {
+export function Shell({
+  path,
+  fleet = false,
+  onPalette,
+  children,
+}: {
+  path: string;
+  fleet?: boolean;
+  onPalette?: () => void;
+  children: ReactNode;
+}) {
   const { width } = useWindowDimensions();
 
   return (
-    <Frame path={path} wide={width >= wideFrom} fleet={fleet}>
+    <Frame path={path} wide={width >= wideFrom} fleet={fleet} onPalette={onPalette}>
       {children}
     </Frame>
+  );
+}
+
+// PaletteButton opens the command palette, which Ctrl+K or ⌘K also opens.
+function PaletteButton({ onPress }: { onPress: () => void }) {
+  return (
+    <Pressable role="button" aria-label="Go to a page, a job or a run" aria-keyshortcuts="Control+K Meta+K" onPress={onPress} style={styles.palette}>
+      <Text style={styles.paletteText}>Go to…</Text>
+      <Text style={styles.paletteKey}>⌘K</Text>
+    </Pressable>
   );
 }
 
@@ -161,7 +181,19 @@ export function Shell({ path, fleet = false, children }: { path: string; fleet?:
 // THE SCREEN KEEPS ONE PLACE IN BOTH, by its key, so a window crossing wideFrom (a resize, a
 // zoom, a tablet turned) never mounts it again and loses what it held: a form half typed, an open
 // terminal.
-export function Frame({ path, wide, fleet = false, children }: { path: string; wide: boolean; fleet?: boolean; children: ReactNode }) {
+export function Frame({
+  path,
+  wide,
+  fleet = false,
+  onPalette,
+  children,
+}: {
+  path: string;
+  wide: boolean;
+  fleet?: boolean;
+  onPalette?: () => void;
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
 
   // THE MENU CLOSES ON ANY MOVE, its own links', a link in a screen's or the browser's back.
@@ -172,6 +204,7 @@ export function Frame({ path, wide, fleet = false, children }: { path: string; w
       {wide ? (
         <View key="side" style={styles.side}>
           <Wordmark />
+          {onPalette ? <PaletteButton onPress={onPalette} /> : null}
           <Nav path={path} fleet={fleet} />
           <Foot path={path} />
         </View>
@@ -191,6 +224,14 @@ export function Frame({ path, wide, fleet = false, children }: { path: string; w
       )}
       {!wide && open ? (
         <View key="drawer" nativeID="billet-menu" style={styles.drawer}>
+          {onPalette ? (
+            <PaletteButton
+              onPress={() => {
+                setOpen(false);
+                onPalette();
+              }}
+            />
+          ) : null}
           <Nav path={path} fleet={fleet} onNavigate={() => setOpen(false)} />
           <Foot path={path} onNavigate={() => setOpen(false)} />
         </View>
@@ -203,6 +244,18 @@ export function Frame({ path, wide, fleet = false, children }: { path: string; w
 }
 
 const styles = StyleSheet.create({
+  palette: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingVertical: 6,
+    paddingHorizontal: space.s,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius,
+  },
+  paletteText: { fontSize: type.small, color: colors.muted },
+  paletteKey: { fontSize: type.small, color: colors.muted, fontFamily: type.mono },
   frame: { flex: 1, flexDirection: "row", backgroundColor: colors.page },
   narrow: { flex: 1, backgroundColor: colors.page },
   side: {
