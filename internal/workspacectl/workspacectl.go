@@ -1366,6 +1366,17 @@ func (c *Requests) Remove(ctx context.Context, id, by string, guarded bool) erro
 	return c.alloc.RequestRemoval(ctx, id, by, guarded)
 }
 
+// RemoveOn is Remove fenced on compute (#1426): refused with alloc.ErrWorkspaceMoved unless the
+// workspace still runs on it as the removal is recorded.
+func (c *Requests) RemoveOn(ctx context.Context, id, compute, by string, guarded bool) error {
+	return c.alloc.RequestRemovalOn(ctx, id, compute, by, guarded)
+}
+
+// SuspendOn is a suspend fenced on compute, as RemoveOn is (#1426).
+func (c *Requests) SuspendOn(ctx context.Context, id, compute, by string) error {
+	return c.alloc.RequestSuspendOn(ctx, id, compute, by, false)
+}
+
 // Resume records a resume of a suspended workspace once its owner is proved, by the
 // ids it recorded, still able to write: a resume mints the guest a fresh repository
 // token, so it grants access again, as a create does (#517). A workspace from
