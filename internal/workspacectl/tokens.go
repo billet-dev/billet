@@ -946,6 +946,18 @@ func (c *Controller) forgetTokens(open map[string]bool) {
 		}
 	}
 
+	for id := range c.narrowedSaid {
+		if !open[id] {
+			delete(c.narrowedSaid, id)
+		}
+	}
+
+	for id := range c.waitedResumes {
+		if !open[id] {
+			delete(c.waitedResumes, id)
+		}
+	}
+
 	for id, st := range c.tokens {
 		if open[id] {
 			continue

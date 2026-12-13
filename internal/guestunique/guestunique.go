@@ -110,6 +110,8 @@ type Barrier struct {
 	// steps is how long each step of the last Prove took (#1910), on this guest's monotonic clock.
 	stepsMu sync.Mutex
 	steps   []guesthold.StepTime
+	// parts are how long each part of the last Prove's slow steps took (#1986), under stepsMu.
+	parts []guesthold.PartTime
 	// heldSeq is the kernel log's last record when the hold began, and held whether
 	// one was read: a reseed proved is a record after it.
 	heldSeq uint64
@@ -399,11 +401,15 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	// warm container is left out on purpose: it sees its image's root by design, and what
 	// forks of one golden share of it (its hostname, its addresses, its data's own ids) is
 	// each VM's alone (ADR-017, measured 2026-12-03).
+	ownLap := time.Now()
+
 	if err := b.noOwnFiles(ctx, slices.DeleteFunc(slices.Clone(names), stack.scope)); err != nil {
 		b.logger.Warn("a service started again may see an identity the barrier did not make", "error", err)
 
 		return guesthold.Identity{}, guesthold.RefusedIdentity
 	}
+
+	b.part("restart", "own-files", &ownLap)
 
 	settled, err := b.past()
 	if err != nil {
@@ -529,12 +535,33 @@ func (b *Barrier) step(name string, lap *time.Time) {
 	*lap = now
 }
 
-// resetSteps forgets what an earlier Prove timed.
+// part records that a part of the barrier's step ended now, timed from *lap, and starts the next
+// there (#1986).
+func (b *Barrier) part(step, name string, lap *time.Time) {
+	now := time.Now()
+
+	b.stepsMu.Lock()
+	b.parts = append(b.parts, guesthold.PartTime{Step: step, Name: name, Took: now.Sub(*lap)})
+	b.stepsMu.Unlock()
+
+	*lap = now
+}
+
+// resetSteps forgets what an earlier Prove timed, its parts among it.
 func (b *Barrier) resetSteps() {
 	b.stepsMu.Lock()
 	defer b.stepsMu.Unlock()
 
-	b.steps = nil
+	b.steps, b.parts = nil, nil
+}
+
+// Parts is how long each part of the last Prove's slow steps took (#1986), in the order timed: the
+// guest's word, answered at its hold.
+func (b *Barrier) Parts() []guesthold.PartTime {
+	b.stepsMu.Lock()
+	defer b.stepsMu.Unlock()
+
+	return slices.Clone(b.parts)
 }
 
 // Steps is how long each step of the last Prove took (#1910), the ones it reached, in order: the
@@ -732,6 +759,10 @@ func within(got, want time.Time) bool {
 // identity of its own, from the kernel's reseeded random, and answers their digests,
 // each refused if it is still the golden's.
 func (b *Barrier) regenerate(ctx context.Context) (guesthold.Identity, error) {
+	// EACH PART TIMED (#1986), from the end of the one before: the guest's word of where identity's
+	// time goes.
+	lap := time.Now()
+
 	if err := b.layouts(ctx); err != nil {
 		return guesthold.Identity{}, err
 	}
@@ -740,6 +771,8 @@ func (b *Barrier) regenerate(ctx context.Context) (guesthold.Identity, error) {
 	if err != nil {
 		return guesthold.Identity{}, fmt.Errorf("read the golden's identity: %w", err)
 	}
+
+	b.part("identity", "layouts", &lap)
 
 	raw := make([]byte, 16)
 	if _, err := io.ReadFull(b.random, raw); err != nil {
@@ -752,23 +785,33 @@ func (b *Barrier) regenerate(ctx context.Context) (guesthold.Identity, error) {
 		return guesthold.Identity{}, err
 	}
 
+	b.part("identity", "machine-id", &lap)
+
 	// THE NAME BEFORE THE KEYS, which carry the hostname they were made under.
 	if err := b.rename(machineID); err != nil {
 		return guesthold.Identity{}, err
 	}
 
+	b.part("identity", "hostname", &lap)
+
 	if err := b.hostKeys(ctx); err != nil {
 		return guesthold.Identity{}, err
 	}
+
+	b.part("identity", "ssh-keys", &lap)
 
 	if err := b.dockerIdentity(); err != nil {
 		return guesthold.Identity{}, err
 	}
 
+	b.part("identity", "docker", &lap)
+
 	now, err := b.identity()
 	if err != nil {
 		return guesthold.Identity{}, fmt.Errorf("read the fork's identity: %w", err)
 	}
+
+	b.part("identity", "read-back", &lap)
 
 	for _, same := range []struct {
 		what   string
@@ -871,9 +914,9 @@ func (b *Barrier) proveMachineID(id string) error {
 	}
 }
 
-// hostKeys replaces the SSH host keys the image carried with new ones of the same
-// types, and makes none where it carried none. Each type it removed must come back as
-// a private key whose public half is the one beside it.
+// hostKeys replaces the SSH host keys the image carried with new ones of the same types but RSA,
+// and makes none where it carried none (#1986). Each type it made must come back as a private key
+// whose public half is the one beside it; the RSA key is proved gone, and made after the release.
 func (b *Barrier) hostKeys(ctx context.Context) error {
 	keys, all, err := b.sshFiles()
 	if err != nil {
@@ -911,26 +954,52 @@ func (b *Barrier) hostKeys(ctx context.Context) error {
 		}
 	}
 
-	// ONLY WHAT `ssh-keygen -A` MAKES: each type the server's defaults name, under
-	// /etc/ssh.
-	if err := b.run(ctx, "ssh-keygen", "-A"); err != nil {
-		return fmt.Errorf("make new SSH host keys: %w", err)
+	// EACH TYPE THE GOLDEN CARRIED BUT RSA, made one at a time where `ssh-keygen -A` would make it
+	// (#1986): an RSA key's prime search was most of identity's time (255 to 1357 ms on one CPU, against
+	// 4 ms for ECDSA and Ed25519), so it is made after the release, by billet-ssh-rsa-key.service, which
+	// the SSH server requires and orders itself after. No fork holds the golden's RSA key, and its server
+	// never answers without one of its own.
+	for _, private := range keys {
+		kind, ok := hostKeyType(private)
+
+		switch {
+		case !ok:
+			return fmt.Errorf("the SSH host key %s is of no type the barrier makes", filepath.Base(private))
+		case kind == "rsa":
+			continue
+		}
+
+		if err := b.run(ctx, "ssh-keygen", "-q", "-N", "", "-t", kind, "-f", private); err != nil {
+			return fmt.Errorf("make a new SSH host key %s: %w", filepath.Base(private), err)
+		}
 	}
 
-	// EVERY KEY THERE NOW, the types `ssh-keygen -A` added among them, and every one the
-	// image carried.
+	// EVERY KEY THERE NOW: each one the image carried, but its RSA key, which is proved gone until the
+	// release.
 	made, _, err := b.sshFiles()
 	if err != nil {
 		return err
 	}
 
 	for _, private := range keys {
-		if !slices.Contains(made, private) {
+		kind, _ := hostKeyType(private)
+
+		switch has := slices.Contains(made, private); {
+		case kind == "rsa" && has:
+			return fmt.Errorf("the SSH host key %s is there before the release", filepath.Base(private))
+		case kind != "rsa" && !has:
 			return fmt.Errorf("the SSH host key %s did not come back", filepath.Base(private))
 		}
 	}
 
-	b.made.keys, b.made.golden = made, golden
+	// THE KEYS IT MADE, never the directory's listing: a key there it did not make, an RSA pair made
+	// before the release among them, is one the SSH server would load that reprove refuses.
+	b.made.keys = slices.DeleteFunc(slices.Clone(keys), func(private string) bool {
+		kind, _ := hostKeyType(private)
+
+		return kind == "rsa"
+	})
+	b.made.golden = golden
 
 	return b.proveKeys(ctx)
 }
@@ -1700,7 +1769,24 @@ type execStart struct {
 // sshdConfigDir is where the SSH server's configuration includes more of it from.
 const sshdConfigDir = "/etc/ssh/sshd_config.d"
 
-// defaultHostKey reports whether a host key's path is one `ssh-keygen -A` makes.
+// hostKeyType is the type of the SSH host key at a private key's path, ssh_host_<type>_key, if it is
+// one `ssh-keygen -t` makes.
+func hostKeyType(private string) (string, bool) {
+	name, ok := strings.CutPrefix(filepath.Base(private), "ssh_host_")
+	if !ok {
+		return "", false
+	}
+
+	kind, ok := strings.CutSuffix(name, "_key")
+	if !ok || !slices.Contains([]string{"rsa", "ecdsa", "ed25519"}, kind) {
+		return "", false
+	}
+
+	return kind, true
+}
+
+// defaultHostKey reports whether a host key's path is one of the defaults under /etc/ssh, the paths
+// the barrier makes keys at.
 func defaultHostKey(p string) bool {
 	name, ok := strings.CutPrefix(p, "/etc/ssh/ssh_host_")
 
@@ -1789,6 +1875,9 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 	order := slices.Clone(paths)
 	slices.SortStableFunc(order, func(x, y string) int { return rank(x, stack) - rank(y, stack) })
 
+	// EACH UNIT TIMED (#1986), its kill, its restart and its proof together, by its name.
+	lap := time.Now()
+
 	for _, p := range order {
 		name := filepath.Base(p)
 
@@ -1800,6 +1889,8 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 				return warm{}, err
 			}
 
+			b.part("restart", "systemd-reexec", &lap)
+
 			continue
 		case stack.scope(p):
 			// A WARM CONTAINER COMES BACK THROUGH DOCKERD, below.
@@ -1810,6 +1901,8 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 			if err := b.end(ctx, p); err != nil {
 				return warm{}, err
 			}
+
+			b.part("restart", name, &lap)
 
 			continue
 		}
@@ -1834,6 +1927,8 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 		if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
 			return warm{}, fmt.Errorf("%s is not running after its restart: %w", name, err)
 		}
+
+		b.part("restart", name, &lap)
 	}
 
 	var kept warm
@@ -1843,9 +1938,15 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 		if kept, err = b.warmUp(ctx, stack, mark); err != nil {
 			return warm{}, err
 		}
+
+		b.part("restart", "warm-stack", &lap)
 	}
 
-	return kept, b.endWhatCame(ctx, paths)
+	err := b.endWhatCame(ctx, paths)
+
+	b.part("restart", "what-came", &lap)
+
+	return kept, err
 }
 
 // cameRounds is how many times the barrier ends what came while the services started

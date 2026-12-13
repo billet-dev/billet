@@ -241,7 +241,11 @@ type Controller struct {
 	heldDispatched map[string]heldStart
 	// heldRefused is the same for each start sent whose answer was lost and that a refusal now
 	// holds (refuseStart, #1428): its network no longer covered, or its home never to be made.
-	heldRefused    map[string]heldStart
+	heldRefused map[string]heldStart
+	// narrowedSaid is each claimed resume said to wait on a narrowed configuration (#1447), by compute.
+	narrowedSaid map[string]bool
+	// waitedResumes is each placed resumed create said to wait for its node (#1471), by compute.
+	waitedResumes  map[string]bool
 	startHomeRetry map[string]startRetry
 	// homeRevokeSpent is the wall-clock time this pass has spent revoking keys owed their
 	// revocation, and homeRevokeRetry when each that failed is asked again (homes.go).
@@ -340,6 +344,8 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		heldResumes:     map[string]bool{},
 		heldDispatched:  map[string]heldStart{},
 		heldRefused:     map[string]heldStart{},
+		narrowedSaid:    map[string]bool{},
+		waitedResumes:   map[string]bool{},
 		startHomeRetry:  map[string]startRetry{},
 		homeRevokeRetry: map[string]startRetry{},
 		cloneAsked:      map[string]time.Time{}, cloneUnanswered: map[string]int{},

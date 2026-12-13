@@ -90,6 +90,9 @@ type OnboardOptions struct {
 	// deployment that publishes caches from a default branch, write for one that
 	// re-runs a job billet disrupted.
 	Actions ActionsAccess
+	// PullRequests asks for `pull_requests: read` too (#1733), for a deployment with a
+	// ref-scoped tier, which retires a pull request's caches once GitHub lists it closed.
+	PullRequests bool
 	// Target is the organization or repository the App will manage runners
 	// for. Required.
 	Target Target
@@ -637,6 +640,24 @@ func (f *onboardFlow) install(ctx context.Context, app *App) (*Installation, err
 	}
 }
 
+// pullRequestsMismatch is onboarding's own judgement of `pull_requests: read` (#1733), which billet
+// check tolerates either way: what this run asked for, exactly. Held without being asked, the App
+// reads pull requests' patches though the command said billet cannot read code; asked and not
+// held, a ref-scoped tier's closed pull requests keep their caches to age and quota.
+func (f *onboardFlow) pullRequestsMismatch(inst *Installation) []string {
+	got, held := inst.Permissions[pullRequestsPermission]
+
+	switch {
+	case held && got == pullRequestsReadLevel && !f.opts.PullRequests:
+		return []string{"pull_requests: granted read, but this App was created without --pull-requests-read, so " +
+			"it can read pull requests' patches though billet said it could not read code"}
+	case f.opts.PullRequests && (!held || got != pullRequestsReadLevel):
+		return []string{fmt.Sprintf("pull_requests: want read, granted %q", got)}
+	}
+
+	return nil
+}
+
 // verify fails onboarding when the installation's permissions are not exactly
 // what billet asked for.
 //
@@ -652,6 +673,8 @@ func (f *onboardFlow) verify(inst *Installation) (*Installation, error) {
 	problems := inst.PermissionMismatches(f.opts.Target.Scope(), f.opts.Actions)
 	if f.opts.Role == RoleWorkspaces {
 		problems = inst.WorkspacesPermissionMismatches()
+	} else {
+		problems = append(problems, f.pullRequestsMismatch(inst)...)
 	}
 
 	if len(problems) == 0 {
@@ -718,6 +741,7 @@ func (f *onboardFlow) openOrPrint(ctx context.Context, target string) {
 func (f *onboardFlow) handleStart(w http.ResponseWriter, _ *http.Request) {
 	manifest := NewManifest(f.opts.Name, f.base+"/callback", f.base+"/installed",
 		f.opts.Target.Scope(), f.opts.Actions)
+	manifest.Permissions = ManifestPermissions(f.opts.Target.Scope(), f.opts.Actions, f.opts.PullRequests)
 	if f.opts.Role == RoleWorkspaces {
 		manifest = NewWorkspacesManifest(f.opts.Name, f.base+"/callback", f.base+"/installed")
 	}

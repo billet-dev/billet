@@ -452,11 +452,11 @@ var idRe = regexp.MustCompile(`^microvm-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 // ValidID says whether id is a MicroVM's id as Lambda writes one.
 func ValidID(id string) bool { return idRe.MatchString(id) }
 
-// endpointRe is a MicroVM's endpoint host as Lambda answers it (measured 2026-12-05 and
-// 2026-12-08 in us-west-2: "<uuid>.lambda-microvm.us-west-2.on.aws"); the region is
-// matched by the caller. Only the aws partition was measured: elsewhere an endpoint in
-// another shape makes a live MicroVM could-not-tell and is left empty on one ending.
-var endpointRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.lambda-microvm\.([a-z0-9-]+)\.on\.aws$`)
+// endpointRe is a MicroVM's endpoint host as Lambda answers it: one DNS label of Lambda's own,
+// under lambda-microvm in a region, on.aws. The label's shape is Lambda's to choose (a UUID
+// measured 2026-12-05, 28 lower-case letters and digits measured 2026-12-12), so it is held to a
+// label alone; where a token is sent is held by what follows it.
+var endpointRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.lambda-microvm\.([a-z0-9-]+)\.on\.aws$`)
 
 // imageARNRe is an image's ARN as the service's model writes it, with a partition, a
 // region and a 12-digit account.

@@ -172,8 +172,13 @@ const ClockTolerance = time.Second
 // barrier of a suspension (Suspends, #514); 12, its checkout service publishing a scheduled
 // run's branch (PublishesBranch); 13, its start running a scheduled run as this billet does
 // (RunsScheduled); 14, its hold answering how long each step of its barrier took
-// (StepsRevision, #1910).
-const BarrierRevision = 14
+// (StepsRevision, #1910); 15, its hold answering how long each part of its barrier's identity and
+// restart took (PartsRevision, #1986).
+const BarrierRevision = 15
+
+// PartsRevision is the first revision whose hold answers Parts (#1986): a node asks it of no fork
+// whose proof names less, since an older guest's hold would not answer it.
+const PartsRevision = 15
 
 // StepsRevision is the first revision whose hold answers Steps (#1910): a node asks it of no
 // fork whose proof names less, since an older guest's hold would not answer it.
@@ -1071,6 +1076,9 @@ type Fork struct {
 	// Steps, if set, is how long each step of the barrier Prove ran took (#1910), answered to Steps
 	// once the fork proved itself.
 	Steps func() []StepTime
+	// Parts, if set, is how long each part of the barrier's slow steps took (#1986), answered to Parts
+	// once the fork proved itself: the guest's word.
+	Parts func() []PartTime
 	// Stopping reports whether the guest's hold is ending: a release then is refused, so
 	// nothing starts in a guest that is stopping. Nil never stops.
 	Stopping func() bool
@@ -1214,6 +1222,13 @@ func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
 		// HOW LONG EACH STEP OF THE BARRIER TOOK, once it ran and passed (#1910): the guest's word.
 		if _, err := io.WriteString(stream, encodeSteps(fork)+"\n"); err != nil {
 			return false, fmt.Errorf("guesthold: write %q: %w", Steps, err)
+		}
+
+		return false, nil
+	case got == Parts:
+		// HOW LONG EACH PART OF ITS SLOW STEPS TOOK, once it ran and passed (#1986): the guest's word.
+		if _, err := io.WriteString(stream, strings.Join(encodeParts(fork), "\n")+"\n"); err != nil {
+			return false, fmt.Errorf("guesthold: write %q: %w", Parts, err)
 		}
 
 		return false, nil

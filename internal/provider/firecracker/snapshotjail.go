@@ -319,7 +319,7 @@ func (p *Provider) restoreInto(
 	// load, the barrier as the node sees it (the hold's one exchange, the guest's steps inside it),
 	// recording it and filling its cache slots, and the release. Said only of a restore that released,
 	// so a line means a fork that ran.
-	begun := time.Now()
+	begun := p.phaseTime()
 
 	if err := restore(ctx, api, restoreSpec{
 		ID: spec.Name,
@@ -341,7 +341,7 @@ func (p *Provider) restoreInto(
 		return nil, err
 	}
 
-	loaded := time.Now()
+	loaded := p.phaseTime()
 
 	// UNIQUE BEFORE IT IS RELEASED (#938): every fork comes back holding the golden's
 	// identity and random state, and one never proved unique is never released, so it
@@ -358,7 +358,7 @@ func (p *Provider) restoreInto(
 		return nil, err
 	}
 
-	proved := time.Now()
+	proved := p.phaseTime()
 
 	// READ AGAIN rather than taken from res, under the lease's lock the start holds, so
 	// nothing recorded since the claim is written back over.
@@ -389,9 +389,14 @@ func (p *Provider) restoreInto(
 	// HOW LONG EACH STEP OF ITS BARRIER TOOK, as the guest timed it (#1910), asked once its proof is
 	// recorded and while it is still held, only of a guest whose barrier answers it: the guest's word,
 	// said on the line below, the ask timed apart so the other phases keep their meaning.
-	asking := time.Now()
-	steps := p.barrierSteps(ctx, spec.Name, revision)
-	asked := time.Since(asking)
+	// AND EACH PART OF ITS SLOW STEPS (#1986), BOTH WITHIN ONE stepsBound: a fork waits on the two
+	// questions together no longer than on one.
+	asking := p.phaseTime()
+	askCtx, cancelAsk := context.WithTimeout(ctx, stepsBound)
+	steps := p.barrierSteps(askCtx, spec.Name, revision)
+	parts := p.barrierParts(askCtx, spec.Name, revision)
+	cancelAsk()
+	asked := p.phaseTime().Sub(asking)
 
 	// A RUNNER'S FORK'S CACHES, IN THE GOLDEN'S EMPTY SLOTS, before it is released (#939): its
 	// agent reads its metadata, which names where each mounts, only once released, so it
@@ -412,7 +417,7 @@ func (p *Provider) restoreInto(
 		}
 	}
 
-	prepared := time.Now()
+	prepared := p.phaseTime()
 
 	// NOT RELEASED FOR A CALLER THAT GAVE UP while it was proved: once a release begins
 	// it is carried through on a context of its own (releaseHold), so this is the last
@@ -427,14 +432,14 @@ func (p *Provider) restoreInto(
 		return nil, err
 	}
 
-	released := time.Now()
+	released := p.phaseTime()
 
 	p.log.Info("restored a fork", "instance", spec.Name, "workload", spec.Workload, "forked", spec.Forked,
 		"load_ms", loaded.Sub(begun).Milliseconds(),
 		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", (prepared.Sub(proved) - asked).Milliseconds(),
-		"steps_ms", asked.Milliseconds(),
+		"asks_ms", asked.Milliseconds(),
 		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds(),
-		"guest_steps", guestSteps(steps))
+		"guest_steps", guestSteps(steps), "guest_parts", guestParts(parts))
 
 	return &Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
 }
@@ -448,6 +453,21 @@ func guestSteps(steps []guesthold.StepTime) string {
 	words := make([]string, 0, len(steps))
 	for _, s := range steps {
 		words = append(words, s.Name+"="+strconv.FormatInt(s.Took.Milliseconds(), 10))
+	}
+
+	return strings.Join(words, " ")
+}
+
+// guestParts is a fork's barrier parts as its guest said them, "step/name=ms" each, or "-" for none.
+// Every name was held to the hold's grammar as it was read.
+func guestParts(parts []guesthold.PartTime) string {
+	if len(parts) == 0 {
+		return "-"
+	}
+
+	words := make([]string, 0, len(parts))
+	for _, p := range parts {
+		words = append(words, p.Step+"/"+p.Name+"="+strconv.FormatInt(p.Took.Milliseconds(), 10))
 	}
 
 	return strings.Join(words, " ")
@@ -557,4 +577,14 @@ func (p *Provider) goldenOf(name string, spec provider.Spec, want provider.Snaps
 	}
 
 	return record, nil
+}
+
+// phaseTime is the clock a restore's phases are timed on: the wall clock, or the one a test gives
+// (Provider.phaseNow), so a phase's span is told apart from another's whatever the host's load.
+func (p *Provider) phaseTime() time.Time {
+	if p.phaseNow != nil {
+		return p.phaseNow()
+	}
+
+	return time.Now()
 }

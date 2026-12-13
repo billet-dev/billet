@@ -239,6 +239,9 @@ func TestTheRelayClosesWhatTheForwarderDoesNotTake(t *testing.T) {
 type failingListener struct {
 	net.Listener
 	fail chan struct{}
+	// waiting is told each time an Accept has committed to waiting for a connection, past its
+	// check of fail, so a test knows which Accept a connection meets.
+	waiting chan struct{}
 }
 
 var errOutOfDescriptors = &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
@@ -250,6 +253,13 @@ func (f *failingListener) Accept() (net.Conn, error) {
 
 		return nil, errOutOfDescriptors
 	default:
+		if f.waiting != nil {
+			select {
+			case f.waiting <- struct{}{}:
+			default:
+			}
+		}
+
 		return f.Listener.Accept()
 	}
 }
@@ -263,7 +273,7 @@ func TestAnAcceptThatFailsIsTriedAgain(t *testing.T) {
 	socket, _ := forwarder(t, true)
 	fail := make(chan struct{})
 
-	l := &failingListener{Listener: loopback(t), fail: fail}
+	l := &failingListener{Listener: loopback(t), fail: fail, waiting: make(chan struct{}, 8)}
 	addr, cancel, ended := relayOn(t, l, socket, 4)
 
 	held := dialRelay(t, addr)
@@ -271,7 +281,16 @@ func TestAnAcceptThatFailsIsTriedAgain(t *testing.T) {
 		t.Fatal("a joined connection did not echo")
 	}
 
-	// THE ACCEPT ALREADY WAITING takes the next connection; the one after it fails.
+	// THE ACCEPT ALREADY WAITING takes the next connection; the one after it fails. It is waited
+	// for, the first Accept's word and then the second's, so the connection it takes is certain.
+	for range 2 {
+		select {
+		case <-l.waiting:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the relay did not wait for a connection again")
+		}
+	}
+
 	close(fail)
 
 	if !echoed(dialRelay(t, addr)) {

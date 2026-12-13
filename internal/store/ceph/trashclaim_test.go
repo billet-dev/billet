@@ -407,8 +407,9 @@ func (f *claimFake) snapVerb(args []string) ([]byte, error) {
 
 		var id string
 		if i := slices.Index(args, "--image-id"); i >= 0 {
+			// BY ITS ID, in the trash or the pool under whatever name.
 			id = args[i+1]
-			if _, ok := f.trash[id]; !ok {
+			if _, ok := f.trash[id]; !ok && !slices.Contains(slices.Collect(maps.Values(f.pool)), id) {
 				return nil, exitError(2, "rbd: (2) No such file or directory")
 			}
 		} else {
@@ -995,7 +996,9 @@ func roundTripWhileAbsenceIsRead(t *testing.T, relaunched bool) {
 			"read caught on the second trash listing", err)
 	}
 
-	if want := []string{"pool", "trash", "pool", "trash"}; !slices.Equal(listings, want) {
+	// THE FIRST POOL LISTING PROVES THE CAPTURE REGISTRY MISSING (#1914): a capture with no record is
+	// proved by its name, POOL, TRASH, POOL, TRASH, as every capture was.
+	if want := []string{"pool", "pool", "trash", "pool", "trash"}; !slices.Equal(listings, want) {
 		t.Fatalf("the absence proof listed %v, want %v", listings, want)
 	}
 }

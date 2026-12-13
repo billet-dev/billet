@@ -64,6 +64,11 @@ func (f *cloneFake) run(ctx context.Context, _ string, args []string) ([]byte, e
 	// "rm")` matches `--format`, so a case staging a failed REMOVE failed the
 	// device listing instead and the test reported the wrong conclusion about the
 	// code. Found by that test.
+	// THE CAPTURE AND DISCARD REGISTRIES (#1914, #1518), which this fake models nothing of.
+	if out, ok := registryCall(args); ok {
+		return out, nil
+	}
+
 	sub := subcommandOf(args)
 
 	// THE GENERATION LOCK'S OWN METADATA (a publication's waiting token) IS ITS OWN VERB,
@@ -136,8 +141,9 @@ func (f *cloneFake) run(ctx context.Context, _ string, args []string) ([]byte, e
 	case "device list":
 		return []byte(f.mapped), nil
 	case "info":
-		return fmt.Appendf(nil, `{"size":%d,"parent":{"pool":"billet-images","image":"ubuntu",`+
-			`"snapshot":"g20261020000000"}}`, f.size), nil
+		// AN ID OF ITS OWN, which a capture's record reads (#1914).
+		return fmt.Appendf(nil, `{"id":%q,"size":%d,"parent":{"pool":"billet-images","image":"ubuntu",`+
+			`"snapshot":"g20261020000000"}}`, fakeImageID(args[len(args)-1]), f.size), nil
 	case "snap ls":
 		switch {
 		case f.snapListErr != nil:

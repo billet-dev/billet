@@ -495,6 +495,8 @@ type fakeDisk struct {
 	// the clone beside the one it created.
 	carried []string
 	// generationTaken has PublishRoot find its generation already on the clone.
+	// captureNotMade refuses a publication before anything of it is made (#1914).
+	captureNotMade  bool
 	generationTaken bool
 	// nextGeneration is what NameGeneration answers, fakeGeneration when empty.
 	nextGeneration string
@@ -793,6 +795,11 @@ func (d *fakeDisk) PublishRoot(_ context.Context, name, golden, generation strin
 	defer d.mu.Unlock()
 
 	d.generations = append(d.generations, name+"@"+generation)
+
+	// REFUSED BEFORE ANYTHING WAS MADE (#1914): no snapshot anywhere.
+	if d.captureNotMade {
+		return "", fmt.Errorf("%w: the capture registry records it for another image", ErrCaptureNotMade)
+	}
 
 	if d.generationTaken {
 		if d.snapshots == nil {
@@ -1211,7 +1218,9 @@ type fakeHold struct {
 	slowReleasedAgain time.Duration
 	// whileProving runs as a guest has proved itself, before it answers, and
 	// silentUntilClosed makes it answer nothing until the node hangs up.
-	whileProving      func(instance string)
+	whileProving func(instance string)
+	// whileReleasing runs as a guest has been released, before it answers "released".
+	whileReleasing    func(instance string)
 	silentUntilClosed bool
 	// revision is the barrier's revision a guest's proof names, this billet's when 0: an
 	// older guest's is 1, which runs no receiver of secrets.
@@ -1240,6 +1249,8 @@ type fakeHold struct {
 	// steps is the line a proved guest answers when asked its barrier's steps (#1910); empty, it hangs
 	// up, as a guest whose billet predates the question does.
 	steps string
+	// parts is a fork's whole answer to Parts (#1986), its lines joined; empty, none at all.
+	parts string
 	// quietWhilePaused, set, says whether instance's guest is paused now, and a dial to a paused
 	// one waits until its caller gives up, as a real one does: its vCPUs run nothing, so its
 	// vsock accepts no connection (#1434). Unset, a paused guest answers as a running one.
@@ -1463,6 +1474,23 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 			return
 		}
 
+		// ITS BARRIER'S PARTS, answered where it says some, and the guest still held (#1986).
+		if err == nil && line == guesthold.Parts {
+			f.mu.Lock()
+			parts := f.parts
+			f.mu.Unlock()
+
+			f.record("parts " + instance)
+
+			if parts != "" {
+				if _, err := io.WriteString(guest, parts+"\n"); err != nil {
+					f.record("unanswered " + instance)
+				}
+			}
+
+			return
+		}
+
 		// THE PROOF, which leaves the guest held, as the real one does.
 		if word, rest, _ := strings.Cut(line, " "); err == nil && word == guesthold.Unique {
 			f.prove(r, guest, instance, rest)
@@ -1519,7 +1547,7 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 		}
 
 		f.released[instance] = true
-		lose, slow := f.loseReleased, f.slowReleased
+		lose, slow, hook := f.loseReleased, f.slowReleased, f.whileReleasing
 		f.mu.Unlock()
 
 		if lose {
@@ -1527,6 +1555,10 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 		}
 
 		time.Sleep(slow)
+
+		if hook != nil {
+			hook(instance)
+		}
 
 		if _, err := io.WriteString(guest, guesthold.Released+"\n"); err != nil {
 			f.record("unanswered " + instance)

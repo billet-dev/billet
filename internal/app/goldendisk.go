@@ -51,6 +51,8 @@ func reclaimRefusal(err error) error {
 	switch {
 	case errors.Is(err, ceph.ErrGenerationTaken):
 		return fmt.Errorf("%w: %w", firecracker.ErrGenerationTaken, err)
+	case errors.Is(err, ceph.ErrCaptureNotMade):
+		return fmt.Errorf("%w: %w", firecracker.ErrCaptureNotMade, err)
 	case errors.Is(err, ceph.ErrGoldenRetired):
 		return fmt.Errorf("%w: %w", provider.ErrGoldenRetired, err)
 	case errors.Is(err, ceph.ErrGoldenOpen):
