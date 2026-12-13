@@ -2,8 +2,10 @@ package awssts
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -62,6 +64,13 @@ func (r *Role) GoString() string { return r.redacted() }
 
 // LogValue is the source without its credential.
 func (r *Role) LogValue() slog.Value { return slog.StringValue(r.redacted()) }
+
+// Format is the source without its credential under every verb: one a Stringer does not answer
+// (%d, %t) would otherwise print the struct's fields, its cached credential's among them.
+func (r *Role) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, r.redacted()) } //nolint:errcheck // a formatter's writer reports nothing
+
+// MarshalJSON is the source without its credential.
+func (r *Role) MarshalJSON() ([]byte, error) { return json.Marshal(r.redacted()) }
 
 // Credentials answers the role's credential, asking STS for a new one once the cached one is
 // within the margin of its expiry.
