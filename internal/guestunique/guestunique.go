@@ -2137,7 +2137,9 @@ func (b *Barrier) killUnit(ctx context.Context, p string) error {
 	return b.killFound(p, group)
 }
 
-// groupOf is the cgroup systemd names as a unit's own, read before it is killed.
+// groupOf is the cgroup systemd names as a unit's own, read before it is killed, or none. One
+// that is not the one the barrier found refuses at once, so a run's reads refuse before any of
+// it is killed.
 func (b *Barrier) groupOf(ctx context.Context, p string) (string, error) {
 	name := filepath.Base(p)
 
@@ -2146,7 +2148,15 @@ func (b *Barrier) groupOf(ctx context.Context, p string) (string, error) {
 		return "", fmt.Errorf("find %s's cgroup: %w", name, err)
 	}
 
-	return strings.TrimSpace(group), nil
+	group = strings.TrimSpace(group)
+
+	// THE CGROUP SYSTEMD NAMES IS THE ONE FOUND, or the barrier would kill one cgroup and
+	// judge another.
+	if group != "" && group != "/"+p {
+		return "", fmt.Errorf("systemd's cgroup for %s is not the one the barrier found", name)
+	}
+
+	return group, nil
 }
 
 // killFound kills every process in the unit's cgroup group, as systemd named it (groupOf).
@@ -2806,8 +2816,8 @@ type unitOrder struct {
 
 // inOrder answers how paths are restarted: ordered so that each unit follows every unit among them
 // it is ordered After= (systemd holds a Before= as its inverse's After=), and otherwise as given,
-// with each one whose stop can leave children (its KillMode, SendSIGKILL or FinalKillSignal)
-// marked to restart alone. One restart call holds
+// with each one whose stop can leave children (its KillMode, SendSIGKILL or FinalKillSignal), or
+// that requires another among them active at its start (Requisite), marked to restart alone. One restart call holds
 // After= only between the units it names in that order: a dependent killed, as the barrier kills it,
 // and named before what it waits for starts beside it (measured 2026-12-13 on Ubuntu 24.04's systemd
 // 255.4, #939). Where none is free, a cycle is broken at its first unit as given among those whose
@@ -2823,7 +2833,7 @@ func (b *Barrier) inOrder(ctx context.Context, paths []string) (unitOrder, error
 
 	shown, err := b.output(ctx, commandBound, "systemctl",
 		append([]string{"show", "--property=Id", "--property=After", "--property=KillMode",
-			"--property=SendSIGKILL", "--property=FinalKillSignal"}, names...)...)
+			"--property=SendSIGKILL", "--property=FinalKillSignal", "--property=Requisite"}, names...)...)
 	if err != nil {
 		return unitOrder{}, fmt.Errorf("read the order of the units restarted together: %w", err)
 	}
@@ -2844,7 +2854,8 @@ func (b *Barrier) inOrder(ctx context.Context, paths []string) (unitOrder, error
 
 	for i, block := range blocks {
 		after, ok := block["After"]
-		if block["Id"] != names[i] || !ok || len(block) != 5 {
+		requisite, rok := block["Requisite"]
+		if block["Id"] != names[i] || !ok || !rok || len(block) != 6 {
 			return unitOrder{}, fmt.Errorf("systemd's order for %s is not whole", names[i])
 		}
 
@@ -2873,6 +2884,16 @@ func (b *Barrier) inOrder(ctx context.Context, paths []string) (unitOrder, error
 		}
 
 		if final != int(syscall.SIGKILL) {
+			leaves[i] = true
+		}
+
+		// ONE THAT REQUIRES ANOTHER AMONG THEM ACTIVE (Requisite=) at its start fails it where that
+		// one was killed with it and is not started yet; alone, at its place, the other still runs.
+		if slices.ContainsFunc(strings.Fields(requisite), func(unit string) bool {
+			_, among := member[unit]
+
+			return among && unit != names[i]
+		}) {
 			leaves[i] = true
 		}
 
