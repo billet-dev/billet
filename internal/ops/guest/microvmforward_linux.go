@@ -46,9 +46,13 @@ func forwardMicroVM(ctx context.Context, env cli.Env, narrowed bool) error {
 		}
 
 		// NO DEATH SIGNAL IS ASKED: its parent is the agent, PID 1, whose end ends every process
-		// of its pid namespace, and the narrowing asks for a parent it can tell from PID 1.
+		// of its pid namespace, and the narrowing asks for a parent it can tell from PID 1. NO
+		// TRACEBACK of the stage that holds the credential, whose frames carry its words, into the
+		// output the agent keeps for the node: the runtime takes its level from the environment
+		// alone, at its start.
 		return guestmicrovm.NarrowAndExec(guestmicrovm.Credential{UID: account.UID, GID: account.GID}, nil,
-			"/proc/self/exe", []string{"/proc/self/exe", "guest", "microvm", "forward", "--narrowed"}, []string{}, env.Stderr)
+			"/proc/self/exe", []string{"/proc/self/exe", "guest", "microvm", "forward", "--narrowed"},
+			forwarderEnv, env.Stderr)
 	}
 
 	if err := guestmicrovm.CloseInheritedOnExec(); err != nil {
@@ -102,6 +106,9 @@ func forwardMicroVM(ctx context.Context, env cli.Env, narrowed bool) error {
 	return microvmegress.Serve(ctx, l, microvmegress.PinnedDialer(grant), grant.Credential,
 		slog.New(slog.NewTextHandler(env.Stderr, nil)))
 }
+
+// forwarderEnv is the narrowed forwarder's whole environment.
+var forwarderEnv = []string{"GOTRACEBACK=none"}
 
 // errNoGrant is a forwarder started without a grant the node wrote.
 var errNoGrant = errors.New("billet guest microvm forward: no grant on its pipe")

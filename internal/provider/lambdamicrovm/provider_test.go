@@ -61,8 +61,10 @@ func TestARunNamesOnlyAGoldenOfThisBackend(t *testing.T) {
 // replayed answer the first one; a token in flight answers ErrConflict; another request's
 // parameters under a token answer ErrValidation. Each MicroVM it makes serves a real bridge.
 type fakeLambda struct {
-	// guestLog is what a MicroVM run since it was set answers on its log stream.
+	// guestLog is what a MicroVM run since it was set answers on its log stream, and holdLog makes
+	// its log stream answer nothing and never end.
 	guestLog []byte
+	holdLog  chan struct{}
 	// connector, when set, is every read of the connector; versions each version's own read;
 	// latest the version an unqualified read names (3 unless set); connectorErr its refusal.
 	connector    *awsmicrovm.Connector
@@ -218,7 +220,7 @@ func (l *fakeLambda) newVM(in awsmicrovm.RunInput) *fakeVM {
 	copy(digest[:], b)
 
 	vm := &fakeVM{state: awsmicrovm.StatePending, payload: payload, granted: make(chan microvmegress.Grant, 4), runAfter: 1}
-	guestLog := l.guestLog
+	guestLog, holdLog := l.guestLog, l.holdLog
 	bridge := microvmbridge.NewBridge(digest, func(_ context.Context, s microvmbridge.Stream) (io.ReadWriteCloser, error) {
 		ours, theirs := net.Pipe()
 
@@ -227,6 +229,14 @@ func (l *fakeLambda) newVM(in awsmicrovm.RunInput) *fakeVM {
 
 			// THE AGENT'S LOG, written whole and ended, as the real one answers it.
 			if s == microvmbridge.StreamLog {
+				if holdLog != nil {
+					holdLog <- struct{}{}
+
+					_, _ = io.Copy(io.Discard, ours) //nolint:errcheck // until the node lets go
+
+					return
+				}
+
 				if _, err := ours.Write(guestLog); err != nil {
 					return
 				}
@@ -839,6 +849,53 @@ func TestASessionsGuestLogIsReadWholeAndBounded(t *testing.T) {
 
 	if got, err := r.p.GuestLog(ctx, long.Name, long.Browser.SessionID); err == nil || !strings.Contains(err.Error(), "longer than") {
 		t.Errorf("a log past its bound: %d bytes, %v; want it refused", len(got), err)
+	}
+}
+
+// A GUEST LOG'S READ ENDS WITH ITS CONTEXT, deadline or none, and as an error, never a short log.
+func TestAGuestLogsReadEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	held := make(chan struct{}, 1)
+
+	r.l.mu.Lock()
+	r.l.holdLog = held
+	r.l.mu.Unlock()
+
+	spec := browserSpec(t, "billet-ws-log-held", nil)
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := r.p.GuestLog(ctx, spec.Name, spec.Browser.SessionID)
+		done <- err
+	}()
+
+	// ENDED ONLY ONCE THE STREAM IS OPEN AND HELD, so it is the read the context ends.
+	select {
+	case <-held:
+	case err := <-done:
+		t.Fatalf("the read ended before its stream was held: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the log stream was never opened")
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a read its context ended answered a log")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a read outlived its context")
 	}
 }
 

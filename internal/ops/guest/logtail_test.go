@@ -34,4 +34,15 @@ func TestALogsTailKeepsItsLastBytes(t *testing.T) {
 	if got := l.Snapshot(); !bytes.Equal(got, bytes.Repeat([]byte("z"), 8)) {
 		t.Errorf("a write past the bound kept %q, want its last eight bytes", got)
 	}
+
+	// WHAT IT HOLDS IS BOUNDED, at twice the bound, however much it is given.
+	for range 100 {
+		if _, err := l.Write([]byte("abc")); err != nil {
+			t.Fatal(err)
+		}
+
+		if held := len(l.buf); held > 16 {
+			t.Fatalf("the tail holds %d bytes, past twice its bound", held)
+		}
+	}
 }
