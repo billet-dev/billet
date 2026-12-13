@@ -2,7 +2,10 @@ package docker
 
 import (
 	"errors"
+	"io"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,6 +54,13 @@ exit 0
 	f.set(t, "ncpu", "4\n")
 	f.set(t, "container.err", "Error: No such container: billet-x\n")
 
+	// A BUILD THE TEST NEVER RELEASED ENDS WITH IT, never outliving its directory.
+	t.Cleanup(func() {
+		if err := os.WriteFile(filepath.Join(dir, "release"), []byte("1"), 0o600); err != nil {
+			t.Errorf("release the fake's build: %v", err)
+		}
+	})
+
 	return f
 }
 
@@ -63,11 +73,11 @@ func (f *fakeDaemon) set(t *testing.T, name, body string) {
 	}
 }
 
-// clear stops the fake answering name with what it was set to.
+// clear stops the fake answering name with what it was set to, or forgets the calls it recorded.
 func (f *fakeDaemon) clear(t *testing.T, name string) {
 	t.Helper()
 
-	if err := os.Remove(filepath.Join(f.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.RemoveAll(filepath.Join(f.dir, name)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -286,6 +296,10 @@ func TestADevDaemonThatCannotSayIsNeverAGoldenAbsent(t *testing.T) {
 		t.Errorf("a session whose image could not be read: %v, want could-not-tell, never absent", err)
 	}
 
+	if err := d.ReclaimGolden(ctx, strings.Repeat("c", 32)); err == nil {
+		t.Error("a reclaim whose image could not be read answered reclaimed")
+	}
+
 	f.set(t, "image.err", "Error: No such image: "+want.Disk+"\n")
 
 	if _, err := d.LaunchBrowser(ctx, devSessionSpec(t, nil), "", want); !errors.Is(err, provider.ErrGoldenAbsent) {
@@ -330,6 +344,19 @@ func TestADevSessionsContainerIsLabelledAndPinned(t *testing.T) {
 		t.Fatalf("a refused session started a container: %v", runs)
 	}
 
+	// AS MANY CPUS AS THE DAEMON RUNS is no more than it runs, and is started.
+	spec.VCPU = 4
+
+	if _, err := d.LaunchBrowser(ctx, spec, "", want); !errors.Is(err, provider.ErrNotWorkspace) {
+		t.Errorf("a session asking the daemon's 4 CPUs: %v, want it started", err)
+	}
+
+	if runs := f.called(t, "run"); len(runs) != 1 || !containsAll(runs[0], "0-3") {
+		t.Fatalf("a session asking the daemon's 4 CPUs was run as %v", runs)
+	}
+
+	f.clear(t, "calls")
+
 	spec.VCPU = 2
 
 	// THE CONTAINER IS NEVER SEEN AGAIN, so the launch ends at once, as one gone, never waiting out
@@ -370,6 +397,21 @@ func TestADevSessionsContainerIsLabelledAndPinned(t *testing.T) {
 			t.Errorf("a listing asked %v, want this deployment's dev label alone", call)
 		}
 	}
+
+	// A CONTAINER THAT HAS STOPPED is said at once too, ended and restarted afresh by the launch,
+	// whose container then never runs.
+	f.clear(t, "container.err")
+	f.set(t, "container", "0123456789abcdef\tdev-deployment\t"+spec.Browser.SessionID+"\tfalse\n")
+
+	began = time.Now()
+
+	if _, err := d.LaunchBrowser(ctx, spec, "", want); !errors.Is(err, provider.ErrWorkspaceNotRunning) {
+		t.Errorf("a session whose container stopped: %v, want ErrWorkspaceNotRunning", err)
+	}
+
+	if took := time.Since(began); took > devReadyWithin/2 {
+		t.Errorf("a session whose container stopped took %s to say so, waiting on its engine", took)
+	}
 }
 
 // containsAll says whether args hold every one of want: exactly, or, for a want ending in "=",
@@ -403,4 +445,49 @@ func containsPrefix(args []string, prefix string) bool {
 	}
 
 	return false
+}
+
+// AN EXEC'S CONNECTION HALF-CLOSES AS A SOCKET DOES: its input ended tells the far end nothing more
+// comes, a deadline set after asks nothing of the closed half, and what the far end still says is
+// read to its end.
+func TestAnExecsConnectionHalfClosesAsASocketDoes(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "cat")
+	cmd.Stdin, cmd.Stdout = inR, outW
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = inR.Close(), outW.Close()
+
+	c := newExecConn(cmd, inW, outR, slog.New(slog.DiscardHandler))
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	if _, err := c.Write([]byte("echo")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Errorf("a deadline after the half-close: %v", err)
+	}
+
+	got, err := io.ReadAll(c)
+	if err != nil || string(got) != "echo" {
+		t.Errorf("read after the half-close: %q, %v; want what the far end said, to its end", got, err)
+	}
 }

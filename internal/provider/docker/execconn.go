@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,8 +22,9 @@ type execConn struct {
 	out *os.File
 	log *slog.Logger
 
-	closeIn sync.Once
-	close   sync.Once
+	closeIn    sync.Once
+	close      sync.Once
+	halfClosed atomic.Bool
 }
 
 var _ net.Conn = (*execConn)(nil)
@@ -38,7 +40,10 @@ func (c *execConn) Write(p []byte) (int, error) { return c.in.Write(p) }
 func (c *execConn) CloseWrite() error {
 	var err error
 
-	c.closeIn.Do(func() { err = c.in.Close() })
+	c.closeIn.Do(func() {
+		c.halfClosed.Store(true)
+		err = c.in.Close()
+	})
 
 	return err
 }
@@ -83,11 +88,12 @@ func (c *execConn) reap() {
 func (c *execConn) LocalAddr() net.Addr  { return execAddr{} }
 func (c *execConn) RemoteAddr() net.Addr { return execAddr{} }
 
-// SetDeadline sets both halves', the input's once closed by CloseWrite asking nothing.
+// SetDeadline sets both halves', the input's once closed by CloseWrite asking nothing: a closed
+// file's deadline answers poll's own error, which no os error names.
 func (c *execConn) SetDeadline(t time.Time) error {
-	in := c.in.SetWriteDeadline(t)
-	if errors.Is(in, os.ErrClosed) {
-		in = nil
+	var in error
+	if !c.halfClosed.Load() {
+		in = c.in.SetWriteDeadline(t)
 	}
 
 	return errors.Join(in, c.out.SetReadDeadline(t))

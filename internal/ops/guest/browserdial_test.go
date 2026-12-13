@@ -2,11 +2,13 @@ package guest
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -199,25 +201,39 @@ func TestADialLingersForTheEnginesLastWord(t *testing.T) {
 	}
 }
 
-// AN ENGINE THAT STOPS READING AND REFUSES STILL GETS ITS REFUSAL TO THE CALLER, though the caller's
-// side fails as it does: the refusal is the answer.
+// failingCaller is a caller's side that fails at its first read, saying so on failed.
+type failingCaller struct {
+	failed chan struct{}
+	once   sync.Once
+}
+
+func (f *failingCaller) Read([]byte) (int, error) {
+	f.once.Do(func() { close(f.failed) })
+
+	return 0, errors.New("the caller's input broke")
+}
+
+// AN ENGINE THAT ANSWERS AFTER ITS CALLER'S SIDE FAILED STILL GETS ITS ANSWER TO THE CALLER, as a
+// refusal mid-transfer does: the caller's side fails first, and the engine's word, sent after,
+// is read within the dial's linger, its failure said beside it.
 func TestADialCarriesTheEnginesRefusalPastAFailedCaller(t *testing.T) {
 	t.Parallel()
 
+	caller := &failingCaller{failed: make(chan struct{})}
+
 	dir := engineAt(t, func(c net.Conn) {
-		buf := make([]byte, 16)
-		if _, err := io.ReadFull(c, buf); err != nil {
-			return
-		}
+		<-caller.failed
+
+		// THE DIAL HAS TAKEN THE CALLER'S FAILURE by now, and waits on the engine.
+		time.Sleep(200 * time.Millisecond)
 
 		if _, err := c.Write([]byte("refused")); err != nil {
 			return
 		}
 	})
 
-	// FAR MORE THAN A SOCKET'S BUFFER, so the caller's copy is still writing when the engine ends.
-	out, err := dialWith(t, dir, bytes.NewReader(make([]byte, 64<<20)), time.Minute)
-	if out != "refused" || err != nil && !strings.Contains(err.Error(), "the caller's side") {
-		t.Errorf("dial = %q, %v; want the engine's refusal, and at most the caller's side's failure", out, err)
+	out, err := dialWith(t, dir, caller, time.Minute)
+	if out != "refused" || err == nil || !strings.Contains(err.Error(), "the caller's side") {
+		t.Errorf("dial = %q, %v; want the engine's refusal beside the caller's side's failure", out, err)
 	}
 }

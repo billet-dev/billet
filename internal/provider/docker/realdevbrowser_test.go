@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -212,11 +213,38 @@ func TestARealDevBrowserSessionRunsAndEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = guestbrowser.Stop(ctx, stop, started.Launch, false, nil)
+	// A PROFILE SAVED AND RESTORED THROUGH THE EXEC'S PIPES, both ways: the stop's pack comes back
+	// whole, and a start from it is answered.
+	var pack bytes.Buffer
+
+	size, err := guestbrowser.Stop(ctx, stop, started.Launch, true, &pack)
+	_ = stop.Close()
+
+	if err != nil || size <= 0 || int64(pack.Len()) != size {
+		t.Fatalf("stop the browser saving its profile: %d bytes said, %d read, %v", size, pack.Len(), err)
+	}
+
+	restore, err := d.dial(ctx, name, session, guestbrowser.ControlPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restored, err := guestbrowser.StartLearning(ctx, restore, id, bytes.NewReader(pack.Bytes()), size)
+	_ = restore.Close()
+
+	if err != nil || restored.Launch == "" || restored.Launch == started.Launch {
+		t.Fatalf("start the browser from its saved profile: %+v, %v", restored, err)
+	}
+
+	if stop, err = d.dial(ctx, name, session, guestbrowser.ControlPort); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = guestbrowser.Stop(ctx, stop, restored.Launch, false, nil)
 	_ = stop.Close()
 
 	if err != nil {
-		t.Errorf("stop the browser: %v", err)
+		t.Errorf("stop the restored browser: %v", err)
 	}
 
 	// THE REAL CONTAINER IS THIS DEPLOYMENT'S, UNDER THE PROFILE, and holds its golden from a reclaim.

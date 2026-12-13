@@ -53,12 +53,12 @@ type DevBrowsers struct {
 	pending map[string]*devBuild
 }
 
-// devBuild is a golden build this process started: its image's build, which ends once, and how.
+// devBuild is a golden build this process started: its image's build, which ends once, and how,
+// err written before done is closed and read only after.
 type devBuild struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
-	record string
 }
 
 // The labels a dev browser's containers and images carry. A CONTAINER'S OWNER IS A LABEL OF ITS
@@ -211,50 +211,18 @@ func (d *DevBrowsers) Launch(ctx context.Context, spec provider.Spec) (*provider
 		return nil, ErrChromeNotAccepted
 	}
 
-	if b := d.built(spec.Name); b.known {
-		return buildInstance(spec.Name, b), nil
-	}
-
-	// NOTHING SLOW UNDER THE LOCK, which every List and Find of the node's sweep takes.
-	arch, err := d.daemonArch(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	billet, err := d.billet()
-	if err != nil {
-		return nil, fmt.Errorf("docker: the billet a browser image carries: %w", err)
-	}
-
-	if err := linuxExecutableFor(billet, arch); err != nil {
-		return nil, err
-	}
-
-	dir, err := os.MkdirTemp(d.builds, builder+"-")
-	if err != nil {
-		return nil, fmt.Errorf("docker: make %s's build context: %w", spec.Name, err)
-	}
-
-	record, err := writeDevContext(dir, billet)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-
-		return nil, err
-	}
-
-	// THE BUILD IS THE BACKEND'S, NOT THE COMMAND'S: it ends on its own, or on Destroy.
+	// THE BUILD IS RECORDED BEFORE ANYTHING SLOW, and everything slow is the build's: a Destroy asked
+	// meanwhile finds it and waits for it, as for any build.
 	bctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	b := &devBuild{cancel: cancel, done: make(chan struct{}), record: record}
+	b := &devBuild{cancel: cancel, done: make(chan struct{})}
 
 	d.mu.Lock()
 
-	if _, raced := d.pending[spec.Name]; raced {
+	if known, ok := d.pending[spec.Name]; ok {
 		d.mu.Unlock()
 		cancel()
 
-		_ = os.RemoveAll(dir)
-
-		return buildInstance(spec.Name, d.built(spec.Name)), nil
+		return buildInstance(spec.Name, stateOf(known)), nil
 	}
 
 	d.pending[spec.Name] = b
@@ -262,17 +230,50 @@ func (d *DevBrowsers) Launch(ctx context.Context, spec provider.Spec) (*provider
 
 	go func() {
 		defer close(b.done)
-		defer func() { _ = os.RemoveAll(dir) }()
 
-		_, b.err = d.run(bctx, "build", "--quiet", "--pull=false", "--tag", imageTag(builder),
-			"--label", devImageLabel+"="+d.owner, "--label", devBuilderLabel+"="+builder,
-			"--label", devRecordLabel+"="+record, dir)
-		if b.err != nil {
+		if b.err = d.build(bctx, builder); b.err != nil {
 			d.log.Warn("a dev browser image's build failed", "builder", builder, "error", b.err)
 		}
 	}()
 
-	return buildInstance(spec.Name, buildState{known: true, record: record}), nil
+	return buildInstance(spec.Name, buildState{known: true}), nil
+}
+
+// build builds builder's image: the billet it carries checked against the daemon's machine, its
+// context written, and the daemon asked, under labels naming this deployment, the builder and the
+// context's digest, which a capture reads back.
+func (d *DevBrowsers) build(ctx context.Context, builder string) error {
+	arch, err := d.daemonArch(ctx)
+	if err != nil {
+		return err
+	}
+
+	billet, err := d.billet()
+	if err != nil {
+		return fmt.Errorf("docker: the billet a browser image carries: %w", err)
+	}
+
+	if err := linuxExecutableFor(billet, arch); err != nil {
+		return err
+	}
+
+	dir, err := os.MkdirTemp(d.builds, builder+"-")
+	if err != nil {
+		return fmt.Errorf("docker: make %s's build context: %w", builder, err)
+	}
+
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	record, err := writeDevContext(dir, billet)
+	if err != nil {
+		return err
+	}
+
+	_, err = d.run(ctx, "build", "--quiet", "--pull=false", "--tag", imageTag(builder),
+		"--label", devImageLabel+"="+d.owner, "--label", devBuilderLabel+"="+builder,
+		"--label", devRecordLabel+"="+record, dir)
+
+	return err
 }
 
 // buildInstance is a build's instance: running while it builds and once it is built, as a builder
@@ -313,13 +314,9 @@ func (d *DevBrowsers) daemonArch(ctx context.Context) (config.Arch, error) {
 	return arch, nil
 }
 
-// buildState is a golden build as this process knows it.
-type buildState struct {
-	// known says this process started it; ended that its build ended, failed that it failed.
-	known, ended, failed bool
-	// record is its build context's digest.
-	record string
-}
+// buildState is a golden build as this process knows it: known says this process started it,
+// ended that its build ended, failed that it failed.
+type buildState struct{ known, ended, failed bool }
 
 // built answers name's build as this process knows it.
 func (d *DevBrowsers) built(name string) buildState {
@@ -331,11 +328,16 @@ func (d *DevBrowsers) built(name string) buildState {
 		return buildState{}
 	}
 
+	return stateOf(b)
+}
+
+// stateOf is b's state now.
+func stateOf(b *devBuild) buildState {
 	select {
 	case <-b.done:
-		return buildState{known: true, ended: true, failed: b.err != nil, record: b.record}
+		return buildState{known: true, ended: true, failed: b.err != nil}
 	default:
-		return buildState{known: true, record: b.record}
+		return buildState{known: true}
 	}
 }
 
