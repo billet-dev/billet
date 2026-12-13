@@ -553,3 +553,32 @@ func TestAnEndedGrantsJobIsOneThatDoesNotExist(t *testing.T) {
 		t.Errorf("the same, its grant ended while the job was read = %d %s; want 404", code, body)
 	}
 }
+
+// A RUN OF A REPOSITORY IT COULD NOT TELL OF IS COULD-NOT-TELL (#519): asked by a name the grant holds
+// without GitHub's ids, a run nothing of which is admitted answers 503; asked by a name it holds with
+// them, 404.
+func TestARunOfARepositoryItCouldNotTellOfIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	rows := []alloc.JobSummary{{LeaseID: lease(216), Repo: "acme/api", Tier: "small", GitHubRunID: 4242, StartedAt: "2026-12-12T10:00:00Z",
+		Admission: provedJob("acme/api")}}
+	a, err := api.New(&fakeJobs{rows: rows}, nil, nil, nil, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := func(scope webauth.Scope) *webauth.Grant {
+		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+			Subject: "octocat", SessionID: lease(996)}, scope, now.Add(time.Hour))
+		t.Cleanup(g.End)
+
+		return g
+	}
+	target := "/api/v1/runs/4242?repository=acme/api"
+	if code, body := get(t, a, grant(webauth.NewScope(nil, []string{"acme/api"})), "/api/v1/runs/{run}", target); code != http.StatusServiceUnavailable {
+		t.Errorf("a run of a name held without ids = %d %s; want 503", code, body)
+	}
+	if code, body := get(t, a, grant(testScope(nil, []string{"acme/other"})), "/api/v1/runs/{run}",
+		"/api/v1/runs/4242?repository=acme/other"); code != http.StatusNotFound {
+		t.Errorf("a run asked by another repository the grant holds with its ids = %d %s; want 404", code, body)
+	}
+}

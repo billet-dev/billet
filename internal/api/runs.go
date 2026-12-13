@@ -80,7 +80,7 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 	// while it ran has ended (and the read with it), and a repository it no longer sees is one whose
 	// run it may not be shown, which is 404 whatever became of the read; a request that only ran
 	// out of time is could-not-tell.
-	admit := a.admitJobs(g)
+	one := a.admitOneJob(g)
 	// THE REPOSITORY ASKED FOR BY GITHUB'S ID TOO, where the grant holds one, so a run recorded under
 	// the name the repository had before a rename is its run (#519).
 	askedID, _ := g.Scope().RepositoryIDFor(repository)
@@ -106,7 +106,7 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 		if rowID := rows[i].Admission.IDs.RepositoryID; askedID > 0 && rowID > 0 {
 			named = rowID == askedID
 		}
-		if asciiName(rows[i].Repo) && admit(rows[i].Admission) && named {
+		if asciiName(rows[i].Repo) && named && one.Admit(rows[i].Admission) {
 			admitted = append(admitted, rows[i])
 		}
 	}
@@ -115,6 +115,13 @@ func (a *API) runJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant, 
 	partial := len(admitted) > maxRunJobs || len(rows) == runScan
 	admitted = admitted[:min(len(admitted), maxRunJobs)]
 	if len(admitted) == 0 {
+		// A RUN OF A REPOSITORY IT COULD NOT TELL OF, or a row of it it could not, is could-not-tell.
+		if (one.couldNotTell.Load() || g.Scope().Unresolved(repository)) && g.HoldsAt(a.now()) {
+			WriteError(w, http.StatusServiceUnavailable, CodeUnavailable,
+				"whether you may see the run could not be told; try again")
+
+			return
+		}
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no run you may see has that number")
 
 		return
