@@ -28,8 +28,17 @@ func TestARecoveryResumesOnlyAConversationItsHomeSafelyKept(t *testing.T) {
 		ws              workspace.Workspace
 		recoveryResumes bool
 		resumes         bool
+		launchResumes   bool
 	}{
+		// BEGUN UNDER ITS ID, NEVER RESUMED (#2055): Claude Code may never have kept it, and a begin of one
+		// it keeps falls back to its resume in the guest.
 		"kept in its home, settled": {ws: recovering(here, ""), recoveryResumes: true, resumes: true},
+		"kept in its home, its owner's at its create": {ws: func() workspace.Workspace {
+			ws := recovering(here, "")
+			ws.ConversationResumed = true
+
+			return ws
+		}(), recoveryResumes: true, resumes: true, launchResumes: true},
 		// DECIDED NOT TO RESUME, which its recovery then records as a new conversation, kept nowhere yet
 		// (alloc.BeginRecover): its start resumes nothing.
 		"kept in its home, left unsettled": {ws: recovering(here, "the guest did not answer"), resumes: true},
@@ -39,12 +48,16 @@ func TestARecoveryResumesOnlyAConversationItsHomeSafelyKept(t *testing.T) {
 		"a first start": {ws: workspace.Workspace{State: workspace.StateCreating, Conversation: "conv",
 			ConversationHome: here}, recoveryResumes: true},
 		"a first start that resumes": {ws: workspace.Workspace{State: workspace.StateCreating, Conversation: "conv",
-			ConversationResumed: true}, resumes: true},
+			ConversationResumed: true}, resumes: true, launchResumes: true},
 	} {
 		if got, resumes := c.recoveryResumes(tc.ws), c.resumesConversation(tc.ws); got != tc.recoveryResumes ||
 			resumes != tc.resumes {
 			t.Errorf("%s: a recovery resumes %t and the start resumes %t, want %t and %t", name, got, resumes,
 				tc.recoveryResumes, tc.resumes)
+		}
+
+		if got := launchResumes(tc.ws); got != tc.launchResumes {
+			t.Errorf("%s: the launch asks a resume %t, want %t", name, got, tc.launchResumes)
 		}
 	}
 }
