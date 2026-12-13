@@ -29,13 +29,16 @@ type LambdaMicroVMConfig struct {
 }
 
 // LambdaMicroVMBuild is how a lambda-microvm node builds a browser golden: AWS's base image, the
-// role Lambda builds with, the bucket its code artifacts are put in, and the linux/amd64 billet the
-// image runs, which an arm64 host does not run itself.
+// role Lambda builds with, the role the node assumes to create an image and nothing else (an image's build has
+// Lambda's own egress, which the node's grant denies, measured 2026-12-12), the bucket its code
+// artifacts are put in, and the linux/amd64 billet the image runs, which an arm64 host does not
+// run itself.
 type LambdaMicroVMBuild struct {
-	BaseImage string `yaml:"base_image"`
-	Role      string `yaml:"role"`
-	Bucket    string `yaml:"artifact_bucket"`
-	Billet    string `yaml:"billet"`
+	BaseImage   string `yaml:"base_image"`
+	Role        string `yaml:"role"`
+	BuilderRole string `yaml:"builder_role"`
+	Bucket      string `yaml:"artifact_bucket"`
+	Billet      string `yaml:"billet"`
 }
 
 // LambdaMicroVMGateway is how a node reaches the deployment's browser gateway: the address
@@ -96,6 +99,15 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 
 	if r := b.Build.Role; !strings.HasPrefix(r, "arn:aws") || !strings.Contains(r, ":role/") {
 		errs = append(errs, fmt.Errorf("node.lambda_microvm.build.role %q is not a role's ARN", r))
+	}
+
+	if r := b.Build.BuilderRole; !strings.HasPrefix(r, "arn:aws") || !strings.Contains(r, ":role/") ||
+		strings.ContainsAny(r, " \t\r\n*?") {
+		errs = append(errs, fmt.Errorf("node.lambda_microvm.build.builder_role %q is not a role's ARN: an image is "+
+			"created as it, never as the node", r))
+	} else if r == b.Build.Role {
+		errs = append(errs, errors.New("node.lambda_microvm.build.builder_role is the build role: the node "+
+			"assumes the one and Lambda the other, two principals"))
 	}
 
 	if bk := b.Build.Bucket; bk == "" || strings.ContainsAny(bk, "/ \t\r\n") {
@@ -166,8 +178,12 @@ func checkLambdaMicroVMRegion(region string) error {
 	return nil
 }
 
-// lambdaMicroVMUnavailable refuses a configuration naming lambda-microvm until its
-// sessions can run (#1031): until then a node of it would register and serve nothing.
+// lambdaMicroVMUnavailable refuses a configuration naming lambda-microvm until its sessions can run
+// (#1031): until then a node of it would register and serve nothing. Before it is lifted the real
+// test measures, against AWS: a golden's image created as the image builder under its grant; a
+// session's run, its image's egress INTERNET_EGRESS, not asked to pass that connector (which the
+// node's grant denies) and reaching nothing but through the deployment's connector; and a
+// session's forwarder reaching the gateway.
 func lambdaMicroVMUnavailable(where string) error {
 	return fmt.Errorf("%s: provider %q is not yet available: its sessions' proof of a fork and their "+
 		"egress through the deployment's gateway are still being built (#1031)", where, ProviderLambdaMicroVM)

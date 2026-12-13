@@ -42,7 +42,6 @@ type Lambda interface {
 	Get(ctx context.Context, id string) (awsmicrovm.MicroVM, error)
 	Terminate(ctx context.Context, id string) error
 	AuthToken(ctx context.Context, id string, port int, ttl time.Duration) (awsmicrovm.Token, error)
-	CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error)
 	GetImageVersion(ctx context.Context, image, version string) (awsmicrovm.ImageVersion, error)
 	DeleteImage(ctx context.Context, image string) error
 	ListImages(ctx context.Context, prefix string) ([]awsmicrovm.Image, error)
@@ -258,6 +257,9 @@ func New(cfg Config) (*Provider, error) {
 	case cfg.Lambda == nil || cfg.Account == nil || cfg.Gateway == nil || cfg.Dial == nil || cfg.Network == nil:
 		return nil, errors.New("lambdamicrovm: a provider without Lambda, its gateway, its dialer, its account or " +
 			"its network's reader")
+	case cfg.Build != nil && cfg.Build.Creator == nil:
+		return nil, errors.New("lambdamicrovm: a node that builds goldens creates their images as its builder " +
+			"role, and none is given")
 	}
 
 	if cfg.Log == nil {

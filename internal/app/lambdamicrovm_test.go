@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/archivestore"
+	"github.com/billet-dev/billet/internal/awsmicrovm"
+	"github.com/billet-dev/billet/internal/awssts"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider/lambdamicrovm"
 )
@@ -27,7 +29,8 @@ func lambdaMicroVMNodeConfig(t *testing.T, account string) *config.Config {
 			Build: config.LambdaMicroVMBuild{
 				BaseImage: "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
 				Role:      "arn:aws:iam::111122223333:role/billet-build", Bucket: "billet-artifacts",
-				Billet: "/usr/lib/billet/linux-amd64/billet",
+				BuilderRole: "arn:aws:iam::111122223333:role/billet-image-builder",
+				Billet:      "/usr/lib/billet/linux-amd64/billet",
 			},
 		},
 	}}
@@ -111,5 +114,43 @@ func TestAnOccupiedArtifactKeyIsTheBackendsWord(t *testing.T) {
 	refused := artifactPut(func(context.Context, string, []byte) error { return errors.New("access denied") })
 	if err := refused(t.Context(), "key", nil); err == nil || errors.Is(err, lambdamicrovm.ErrArtifactExists) {
 		t.Errorf("a refusal answered %v, want itself", err)
+	}
+}
+
+// A NODE'S IMAGES ARE CREATED AS ITS BUILDER ROLE, assembled as the CLI assembles it: the build's
+// creator signs with the builder role's assumed credential, never the node's own.
+func TestALambdaMicroVMNodesImagesAreCreatedAsItsBuilderRole(t *testing.T) {
+	t.Parallel()
+
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if me.Uid == "0" {
+		t.Skip("run unprivileged: the gateway's account here is the test's own, which root's is not")
+	}
+
+	cfg := lambdaMicroVMNodeConfig(t, me.Username)
+
+	p, err := NewProvider(cfg, "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lp, ok := p.(*lambdamicrovm.Provider)
+	if !ok {
+		t.Fatalf("the provider is %T", p)
+	}
+
+	client, ok := lp.Creator().(*awsmicrovm.Client)
+	if !ok {
+		t.Fatalf("the build's creator is %T, want a Lambda client", lp.Creator())
+	}
+
+	role, ok := client.Source().(*awssts.Role)
+	if !ok || role.ARN() != cfg.Node.LambdaMicroVM.Build.BuilderRole {
+		t.Errorf("the build's creator signs as %v, want the builder role %s", client.Source(),
+			cfg.Node.LambdaMicroVM.Build.BuilderRole)
 	}
 }
