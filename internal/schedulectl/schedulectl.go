@@ -32,11 +32,12 @@ type Proofs interface {
 	ProveRun(ctx context.Context, p workspacectl.RunProof) (alloc.ScheduledStart, error)
 }
 
-// Removals ask a workspace's removal and its other requests: workspacectl.Requests's
-// Remove and Request.
+// Removals ask a workspace's removal and its suspend, each fenced on the compute its run was
+// created on (#1426): workspacectl.Requests's RemoveOn and SuspendOn, refused with
+// alloc.ErrWorkspaceMoved where the workspace no longer runs on it.
 type Removals interface {
-	Remove(ctx context.Context, id, by string, guarded bool) error
-	Request(ctx context.Context, id string, req workspace.Request, by string) error
+	RemoveOn(ctx context.Context, id, compute, by string, guarded bool) error
+	SuspendOn(ctx context.Context, id, compute, by string) error
 }
 
 // Agent is what a workspace's agent is doing, as its guest reports it: Read false is a read
@@ -1067,14 +1068,21 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 	case ws.State != workspace.StateRunning:
 		removal = schedule.RemovalUnread
 	default:
-		if err := c.removals.Remove(ctx, ws.ID, by, true); err != nil {
+		err := c.removals.RemoveOn(ctx, ws.ID, run.ComputeID, by, true)
+
+		switch {
+		case errors.Is(err, alloc.ErrWorkspaceMoved):
+			// NO LONGER ON THE RUN'S COMPUTE since it was read (#1426), suspended, recovering or
+			// resumed onto another: as above.
+			removal = schedule.RemovalUnread
+		case err != nil:
 			c.log.Info("a scheduled run's workspace's removal was not asked now; asked again next pass", "run", run.ID,
 				"error", err)
 
 			return
+		default:
+			removal = schedule.RemovalRequested
 		}
-
-		removal = schedule.RemovalRequested
 	}
 
 	c.recordRemoval(ctx, run, removal, detail)
@@ -1189,11 +1197,15 @@ func (c *Controller) carrySuspensions(ctx context.Context) error {
 			continue
 		default:
 			c.asked[run.ID] = now
-			err := c.removals.Request(ctx, ws.ID, workspace.RequestSuspend, "schedule:"+run.ScheduleID)
+			err := c.removals.SuspendOn(ctx, ws.ID, run.ComputeID, "schedule:"+run.ScheduleID)
 
 			switch {
 			case err == nil:
 				suspension = schedule.SuspensionRequested
+			case errors.Is(err, alloc.ErrWorkspaceMoved):
+				// NO LONGER ON THE RUN'S COMPUTE since it was read (#1426), suspended, recovering or
+				// resumed onto another: no longer the run's agent to stop, as stopped says.
+				suspension = schedule.SuspensionDone
 			case errors.Is(err, alloc.ErrHostCannot), errors.Is(err, alloc.ErrNoSealingKey):
 				// SAID FOR GOOD NOW, by its host or by a deployment with no key to seal a
 				// suspension under: asked again each askAgainEvery, never every pass.
