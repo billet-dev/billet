@@ -123,8 +123,9 @@ func baseRoutes() []Route {
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/trends", OperationID: "getJobTrends",
 			Summary: "How the jobs the caller may see that started in a window went over it, bucket by " +
-				"bucket: results, and wait and run at p50 and p90", Response: JobTrends{},
-			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+				"bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked",
+			Response:   JobTrends{},
+			Parameters: trendsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/energy", OperationID: "getJobEnergy",
 			Summary: "The energy of the jobs the caller may see that started in a window, each source apart: " +
 				"the whole window, bucket by bucket, and by tier, workflow, repository and host", Response: JobEnergy{},
@@ -328,10 +329,11 @@ func baseRoutes() []Route {
 			PathParameter: "id", Refusals: []int{http.StatusNotFound, http.StatusConflict,
 				http.StatusNotImplemented, http.StatusServiceUnavailable}},
 		{Method: http.MethodPost, Pattern: "/api/v1/schedules/{id}/run", OperationID: "runScheduleNow",
-			Summary:  "Fire one of the caller's schedules now; the run is recorded whatever its quotas say",
+			Summary: "Fire one of the caller's schedules now; the run is recorded whatever its quotas say, " +
+				"at most six a minute, a call past them refused and recorded nowhere",
 			Response: RunResponse{}, PathParameter: "id", Status: http.StatusAccepted,
-			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusNotImplemented,
-				http.StatusServiceUnavailable}},
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
+				http.StatusNotImplemented, http.StatusServiceUnavailable}},
 		{Method: http.MethodGet, Pattern: "/api/v1/schedules/{id}/runs", OperationID: "listScheduleRuns",
 			Summary: "One of the caller's schedules' runs, newest first", Response: RunList{}, PathParameter: "id",
 			Refusals: []int{http.StatusNotFound, http.StatusNotImplemented, http.StatusServiceUnavailable}},

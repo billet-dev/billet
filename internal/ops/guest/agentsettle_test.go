@@ -301,14 +301,17 @@ func TestASettleReadsTheEndOfTheAttemptThatRuns(t *testing.T) {
 func TestTheCheckoutsServiceSettlesByTheAttempt(t *testing.T) {
 	t.Parallel()
 
+	// ITS AGENT IS checkoutAgent'S, whose settle's every hook TestTheCheckoutsAgentNamesWhatItEnds
+	// runs.
 	body := bodyOf(t, "checkout.go", "func checkoutServe(")
-	if !strings.Contains(body, "AttemptEnded: settle.attemptEnded, Restart: settle.startAgain") {
+	if !strings.Contains(body, "checkoutAgent(newAgentSettle(*systemctl, *agentUnit), *systemctl, *agentUnit, "+
+		"*home, *dir)") {
 		t.Error("billet guest checkout serve gives its agent no settle by the attempt")
 	}
 
 	settle := newAgentSettle("/usr/bin/systemctl", defaultAgentUnit)
 	if settle.attempt != defaultAgentAttempt || settle.state != defaultAgentState ||
-		settle.ticket != defaultAgentRestart {
+		settle.ticket != defaultAgentRestart || settle.note != defaultAgentSettleEnded {
 		t.Errorf("the settle reads %+v, want the start's own attempt, state and restart", settle)
 	}
 }
@@ -331,12 +334,15 @@ func TestARestartHeldBackBySettleSaysSo(t *testing.T) {
 }
 
 // A SETTLE NAMES THE ATTEMPT IT ENDS (#1463), and the supervisor reads that name for that attempt
-// alone.
+// alone: by its time until its cgroup drained, then by the attempt recorded once it did (#1508), so
+// a later attempt a refused removal began, stopped by its owner inside the settle's hold, is its own.
 func TestASettleNamesTheAttemptItEnds(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		st := newSettled(t, unitActive)
+		ended := started(t, st.c)
+		before := ended.id
 
 		if err := st.s.ending(); err != nil {
 			t.Fatal(err)
@@ -344,7 +350,13 @@ func TestASettleNamesTheAttemptItEnds(t *testing.T) {
 
 		signalled := time.Now()
 
-		for name, c := range map[string]struct {
+		// THE DRAIN COMES LATER, and a start that recorded its attempt as the settle signalled is the
+		// attempt it ended: the note keeps its signal's time and names what was recorded once it drained.
+		time.Sleep(time.Second)
+
+		ended = started(t, st.c)
+
+		cases := map[string]struct {
 			at   time.Time
 			came bool
 		}{
@@ -352,16 +364,91 @@ func TestASettleNamesTheAttemptItEnds(t *testing.T) {
 			"within its hold":           {at: signalled.Add(guestcheckout.SettledFor / 2), came: true},
 			"before it signalled":       {at: signalled.Add(-time.Second)},
 			"long after, past its hold": {at: signalled.Add(guestcheckout.SettledFor)},
-		} {
-			if got := bySettle(st.s.note, c.at, st.c.rootOnly); got != c.came {
-				t.Errorf("%s: came of the settle %t, want %t", name, got, c.came)
+		}
+
+		// BEFORE THE CGROUP DRAINED, by its time alone: any attempt's stop in it may be the settle's.
+		for name, c := range cases {
+			for _, attempt := range []string{ended.id, "another"} {
+				if got := bySettle(st.s.note, attempt, c.at, st.c.rootOnly); got != c.came {
+					t.Errorf("%s, %s, its cgroup not drained: came of the settle %t, want %t", name, attempt, got,
+						c.came)
+				}
 			}
 		}
 
-		if bySettle(st.s.note, signalled, func(os.FileInfo) bool { return false }) {
+		if err := st.s.ended(); err != nil {
+			t.Fatal(err)
+		}
+
+		later := started(t, st.c)
+
+		for name, c := range cases {
+			if got := bySettle(st.s.note, ended.id, c.at, st.c.rootOnly); got != c.came {
+				t.Errorf("%s, the attempt it ended: came of the settle %t, want %t", name, got, c.came)
+			}
+
+			if bySettle(st.s.note, later.id, c.at, st.c.rootOnly) {
+				t.Errorf("%s, a later attempt: came of the settle, want its own", name)
+			}
+		}
+
+		if at, ok := settledAt(st.s.note, st.c.rootOnly); !ok || !at.Equal(signalled) {
+			t.Errorf("the note naming its attempt says it signalled at %v (%t), want %v", at, ok, signalled)
+		}
+
+		if bySettle(st.s.note, before, signalled, st.c.rootOnly) {
+			t.Error("the attempt recorded before the settle signalled, replaced as it drained, came of the settle")
+		}
+
+		if bySettle(st.s.note, ended.id, signalled, func(os.FileInfo) bool { return false }) {
 			t.Error("a note not root's alone was read")
 		}
 	})
+}
+
+// A NOTE THAT CANNOT BE READ NAMES NO ATTEMPT (#1508): the drain's name is written only over a note
+// that dates the settle, never over nothing.
+func TestASettlesDrainNamesItsAttemptOnlyOverItsNote(t *testing.T) {
+	t.Parallel()
+
+	st := newSettled(t, unitActive)
+	started(t, st.c)
+
+	if err := st.s.ended(); err == nil {
+		t.Error("a drain with no note named its attempt")
+	}
+
+	if _, err := os.Stat(st.s.note); !os.IsNotExist(err) {
+		t.Errorf("a drain with no note wrote one: %v", err)
+	}
+}
+
+// A SETTLE THAT DRAINED WITH NO ATTEMPT RECORDED STOPPED NONE (#1508): its note names that, so the
+// first attempt a refused removal begins is its own, however soon its owner stops it.
+func TestASettleThatDrainedWithNoAttemptRecordedStoppedNone(t *testing.T) {
+	t.Parallel()
+
+	st := newSettled(t, unitActive)
+
+	if err := st.s.ending(); err != nil {
+		t.Fatal(err)
+	}
+
+	signalled, _ := settledAt(st.s.note, st.c.rootOnly)
+
+	if err := st.s.ended(); err != nil {
+		t.Fatal(err)
+	}
+
+	first := started(t, st.c)
+
+	if bySettle(st.s.note, first.id, signalled, st.c.rootOnly) {
+		t.Error("the first attempt begun after a settle that stopped none came of the settle")
+	}
+
+	if at, ok := settledAt(st.s.note, st.c.rootOnly); !ok || !at.Equal(signalled) {
+		t.Errorf("the note says it signalled at %v (%t), want %v", at, ok, signalled)
+	}
 }
 
 // A SETTLE'S RESTART NEVER UNDOES ITS OWNER'S EXIT, and may name no attempt only where none is
@@ -487,27 +574,34 @@ func TestASettlesRestartWaitsOutAnEndingSession(t *testing.T) {
 		asks := 0
 		ending := func(context.Context) (bool, error) { asks++; return asks < 4, nil }
 
-		if running, err := settleWaits(t.Context(), true, nil, ending); err != nil || running {
+		if running, err := settleWaits(t.Context(), ending); err != nil || running {
 			t.Errorf("a session that ends within the bound answered running %t (%v), want ended", running, err)
 		}
 
 		began := time.Now()
 		stays := func(context.Context) (bool, error) { return true, nil }
 
-		if running, err := settleWaits(t.Context(), true, nil, stays); err != nil || !running ||
+		if running, err := settleWaits(t.Context(), stays); err != nil || !running ||
 			time.Since(began) < agentEndWait {
 			t.Errorf("a session that stays answered running %t (%v) after %v, want running once %v passed",
 				running, err, time.Since(began), agentEndWait)
 		}
 
-		if running, err := settleWaits(t.Context(), false, nil, stays); err != nil || running {
-			t.Errorf("no session answered running %t (%v), want none, never asked again", running, err)
+		asks = 0
+		gone := func(context.Context) (bool, error) { asks++; return false, nil }
+
+		if running, err := settleWaits(t.Context(), gone); err != nil || running || asks != 1 {
+			t.Errorf("no session answered running %t (%v) after %d questions, want none, asked once", running, err,
+				asks)
 		}
 	})
 
+	// ITS FIRST QUESTION IS ITS WAIT'S (#1508): a settle's restart asks nothing before it.
 	body := agentStartBody(t)
-	if !strings.Contains(body, "if ticket.Settle {\n\t\trunning, err = settleWaits(") {
-		t.Error("a settle's restart does not wait out the session its settle ended")
+	if !strings.Contains(body, "if ticket.Settle {\n\t\trunning, err = settleWaits(ctx, ask)") ||
+		strings.Count(body, "agentRunning(") != 1 ||
+		!strings.Contains(body, "} else {\n\t\trunning, err = ask(ctx)\n\t}") {
+		t.Error("a settle's restart does not wait out the session its settle ended, its first question within its wait")
 	}
 }
 
@@ -598,7 +692,8 @@ func testAnExitChosenAsTheRestartWaitedStands(t *testing.T) {
 	}
 }
 
-// EACH WAIT'S BOUND HOLDS ITS QUESTIONS (#1463): one asked as the bound nears ends with it.
+// EACH WAIT'S BOUND HOLDS ITS QUESTIONS (#1463), its first among them (#1508): one the bound ends,
+// or a wait its caller ended, could not tell, never a session that runs.
 func TestAWaitsBoundHoldsItsQuestions(t *testing.T) {
 	t.Parallel()
 
@@ -610,10 +705,32 @@ func TestAWaitsBoundHoldsItsQuestions(t *testing.T) {
 		}
 
 		began := time.Now()
-		if running, err := settleWaits(t.Context(), true, nil, blocks); err != nil || !running ||
+		if running, err := settleWaits(t.Context(), blocks); err == nil || running ||
 			time.Since(began) > agentEndWait {
-			t.Errorf("a session asked as the bound neared answered running %t (%v) after %v, want running within %v",
-				running, err, time.Since(began), agentEndWait)
+			t.Errorf("a first question the bound ended answered running %t (%v) after %v, want could-not-tell "+
+				"within %v", running, err, time.Since(began), agentEndWait)
+		}
+
+		asks := 0
+		laterBlocks := func(ctx context.Context) (bool, error) {
+			asks++
+			if asks > 1 {
+				return blocks(ctx)
+			}
+
+			return true, nil
+		}
+
+		if running, err := settleWaits(t.Context(), laterBlocks); err == nil || running {
+			t.Errorf("a later question the bound ended answered running %t (%v), want could-not-tell", running, err)
+		}
+
+		short, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		stays := func(context.Context) (bool, error) { return true, nil }
+		if running, err := settleWaits(short, stays); err == nil || running {
+			t.Errorf("a wait its caller ended answered running %t (%v), want could-not-tell", running, err)
 		}
 
 		st := newSettled(t, unitActive)

@@ -84,7 +84,7 @@ func (b *schedulesBackend) Edit(_ context.Context, id string, _ int64, by schedu
 	return s, nil
 }
 
-func (b *schedulesBackend) RunNow(_ context.Context, id string, guard func(schedule.Schedule) error) (schedule.Run,
+func (b *schedulesBackend) RunNow(_ context.Context, id string, _ schedule.Attribution, guard func(schedule.Schedule) error) (schedule.Run,
 	error,
 ) {
 	b.mu.Lock()
@@ -189,7 +189,8 @@ func TestAnMCPChangeIsRecordedAsItsConnectors(t *testing.T) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.by != (schedule.Attribution{Client: connector}) {
+	// AND THE TOKEN IT CAME FROM, whose revocation pauses what it changed (#1421).
+	if b.by != (schedule.Attribution{Client: connector, Credential: schedule.TokenCredential(strings.Repeat("a", 32))}) {
 		t.Errorf("an MCP change handed the backend %+v; want the token's grant, not its owner's own hand", b.by)
 	}
 }

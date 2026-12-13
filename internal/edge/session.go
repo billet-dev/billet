@@ -1286,7 +1286,7 @@ func (s *Server) revoke(ctx context.Context, row *Session, by string) {
 	// DROPPED BEFORE THE WRITE, which can wait: nothing the session authorised, an
 	// approval waiting to be exchanged included, outlives this call's start.
 	s.drop(row.ID)
-	if _, err := s.opts.Store.End(ctx, row.ID, EndRevoked, by); err != nil {
+	if _, err := s.opts.Store.End(ctx, row.ID, EndAccessLost, by); err != nil {
 		s.opts.Log.Warn("a session could not be ended in the ledger", "session", row.ID, "error", err)
 	}
 	s.ended(row.ID)

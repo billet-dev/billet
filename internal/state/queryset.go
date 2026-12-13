@@ -304,6 +304,12 @@ type ReadOps interface {
 	CountStandingEdgeTokensOf(ctx context.Context, arg ledgerdb.CountStandingEdgeTokensOfParams) (int64, error)
 	CountRetiredEdgeTokensOf(ctx context.Context, tokenID string) (int64, error)
 	EdgeSessionStands(ctx context.Context, arg ledgerdb.EdgeSessionStandsParams) (int64, error)
+	// What a revocation pauses the schedules of, and whether a schedule's writer stands (#1421).
+	ListEdgeSessionIDsOf(ctx context.Context, arg ledgerdb.ListEdgeSessionIDsOfParams) ([]string, error)
+	EdgeCredentialSessionStands(ctx context.Context, arg ledgerdb.EdgeCredentialSessionStandsParams) (int64, error)
+	ListEdgeTokenIDsOfSubject(ctx context.Context, subject string) ([]string, error)
+	ListEdgeTokenIDsOfSubjectID(ctx context.Context, arg ledgerdb.ListEdgeTokenIDsOfSubjectIDParams) ([]string, error)
+	EdgeCredentialTokenStands(ctx context.Context, arg ledgerdb.EdgeCredentialTokenStandsParams) (int64, error)
 	ListEdgeTokens(ctx context.Context, arg ledgerdb.ListEdgeTokensParams) ([]ledgerdb.ListEdgeTokensRow, error)
 	ListEdgeTokensEndedSince(ctx context.Context,
 		arg ledgerdb.ListEdgeTokensEndedSinceParams) ([]ledgerdb.ListEdgeTokensEndedSinceRow, error)
@@ -460,7 +466,7 @@ type ReadOps interface {
 		arg ledgerdb.ListWorkspaceSchedulesOfOwnerParams) ([]ledgerdb.WorkspaceSchedule, error)
 	CountWorkspaceSchedulesOfOwner(ctx context.Context, ownerID int64) (int64, error)
 	ListDueWorkspaceSchedules(ctx context.Context,
-		arg ledgerdb.ListDueWorkspaceSchedulesParams) ([]ledgerdb.WorkspaceSchedule, error)
+		arg ledgerdb.ListDueWorkspaceSchedulesParams) ([]ledgerdb.ListDueWorkspaceSchedulesRow, error)
 	ReadWorkspaceScheduleRun(ctx context.Context, id string) (ledgerdb.WorkspaceScheduleRun, error)
 	ListWorkspaceScheduleRuns(ctx context.Context,
 		arg ledgerdb.ListWorkspaceScheduleRunsParams) ([]ledgerdb.WorkspaceScheduleRun, error)
@@ -470,6 +476,7 @@ type ReadOps interface {
 	ListOpenWorkspaceScheduleSuspensions(ctx context.Context) ([]ledgerdb.WorkspaceScheduleRun, error)
 	CountOpenRunsOfSchedule(ctx context.Context, scheduleID string) (int64, error)
 	CountOpenAdmittedRunsOfOwner(ctx context.Context, ownerID int64) (int64, error)
+	ListRunsNowOfOwner(ctx context.Context, arg ledgerdb.ListRunsNowOfOwnerParams) ([]string, error)
 	ListAdmittedRunStartsOfOwner(ctx context.Context, arg ledgerdb.ListAdmittedRunStartsOfOwnerParams) ([]string,
 		error)
 	CountProvedHomesOfOwner(ctx context.Context, arg ledgerdb.CountProvedHomesOfOwnerParams) (int64, error)
@@ -889,6 +896,12 @@ type WriteOps interface {
 	PruneBrowserKeepAliveRuns(ctx context.Context, before string) error
 	InsertWorkspaceSchedule(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleParams) error
 	SetWorkspaceSchedule(ctx context.Context, arg ledgerdb.SetWorkspaceScheduleParams) (int64, error)
+	PauseWorkspaceSchedulesOfCredential(ctx context.Context,
+		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialParams) ([]string, error)
+	PauseWorkspaceSchedulesOfCredentialKind(ctx context.Context,
+		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialKindParams) ([]string, error)
+	PauseUnreadableWorkspaceSchedule(ctx context.Context, arg ledgerdb.PauseUnreadableWorkspaceScheduleParams) (int64,
+		error)
 	InsertWorkspaceScheduleRun(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleRunParams) error
 	SetWorkspaceScheduleRun(ctx context.Context, arg ledgerdb.SetWorkspaceScheduleRunParams) (int64, error)
 	InsertWorkspaceTask(ctx context.Context, arg ledgerdb.InsertWorkspaceTaskParams) error

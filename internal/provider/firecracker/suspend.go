@@ -449,7 +449,8 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 			return guestcheckout.Report{}, fmt.Errorf("record its barrier asked: %w", err)
 		}
 
-		return guestcheckout.Suspend(stream, req.Generation, req.EndHolders)
+		// WHAT A REFUSAL ENDED, ASKED OF A GUEST THAT SAYS IT (#1685): an older one refuses the request whole.
+		return guestcheckout.Suspend(stream, req.Generation, req.EndHolders, guesthold.SaysEnded(res.Unique.Barrier))
 	}, guestcheckout.SuspendBound)
 	if err != nil {
 		return abort(fmt.Errorf("the guest's barrier was not asked: %w", err))
@@ -468,6 +469,22 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 		// plane asks such a suspension again, once, a little later.
 		if report.State == guestcheckout.Unsettled && report.Why == guestcheckout.WhyAgent {
 			cause = fmt.Errorf("%w: %w", cause, provider.ErrSuspendAgentBusy)
+		}
+
+		// AND WHAT IT ENDED BEFORE IT WAS REFUSED (#1685), carried up as a suspension's ended holders are,
+		// and recorded as theirs are before anything else is done, since they are gone whatever the
+		// suspension became: an undo this process does not finish leaves them for the next ask.
+		if ended := endedOf(report); req.EndHolders && !ended.Empty() {
+			endedNow = &ended
+			res.Suspend.Ended = &ended
+
+			if err := p.writeResources(j, res); err != nil {
+				return abort(errors.Join(cause, fmt.Errorf("record the holders its guest ended: %w", err)))
+			}
+
+			if err := p.writeGenerationEnded(workspace, req.Generation, ended); err != nil {
+				return abort(errors.Join(cause, fmt.Errorf("keep the holders its guest ended: %w", err)))
+			}
 		}
 
 		return abort(cause)

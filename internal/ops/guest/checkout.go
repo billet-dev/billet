@@ -111,9 +111,7 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 	// guest wrote is lost with it.
 	// BY ITS ATTEMPT (#1463): a settle finds no agent where the attempt that runs recorded its
 	// agent's end, and starts it again only by its unit's reload, never over a stop.
-	settle := newAgentSettle(*systemctl, *agentUnit)
-	agent := guestcheckout.SystemdAgent{Systemctl: *systemctl, Unit: *agentUnit, Home: *home, Checkout: *dir,
-		AttemptEnded: settle.attemptEnded, Restart: settle.startAgain, Ending: settle.ending}
+	agent := checkoutAgent(newAgentSettle(*systemctl, *agentUnit), *systemctl, *agentUnit, *home, *dir)
 
 	// A SUSPENSION'S BARRIER (#514): its journal under /run, read again at every request, so a
 	// service that restarted mid-barrier continues where it was and thaws nothing it did not
@@ -171,4 +169,12 @@ func newCheckoutBarrier(home string, owner agentguest.HomeOwner, agentUnit strin
 		AgentHelpers: []string{"system.slice/" + agentSupervisorUnit},
 		SetClock:     setClock,
 	}
+}
+
+// checkoutAgent is the coding agent checkout serve settles, of unit by systemctl, its owner's home
+// at home and its checkout at dir: read and started again by settle, by its attempt (#1463), and
+// naming to settle's note the attempt it ends, as it signals and once its cgroup drained (#1508).
+func checkoutAgent(settle agentSettle, systemctl, unit, home, dir string) guestcheckout.SystemdAgent {
+	return guestcheckout.SystemdAgent{Systemctl: systemctl, Unit: unit, Home: home, Checkout: dir,
+		AttemptEnded: settle.attemptEnded, Restart: settle.startAgain, Ending: settle.ending, Ended: settle.ended}
 }

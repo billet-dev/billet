@@ -15,4 +15,4 @@ type HomeHolders struct {
 func (HomeHolders) List(context.Context, uint64) ([]Holder, error) { return nil, errNotLinux }
 
 // End refuses: only a Linux guest is suspended.
-func (HomeHolders) End(context.Context, uint64, []Holder) error { return errNotLinux }
+func (HomeHolders) End(context.Context, uint64, []Holder) ([]Holder, error) { return nil, errNotLinux }

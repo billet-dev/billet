@@ -42,6 +42,10 @@ var (
 	// read now, because it is not running (#1039): could-not-tell, wrapped in
 	// ErrWorkspaceRefused.
 	ErrRemovalUnread = errors.New("alloc: what the workspace's checkout holds cannot be read now")
+	// ErrWorkspaceMoved is a request fenced on a compute the workspace no longer runs on
+	// (#1426): suspended, recovering from its compute's proved end, or resumed onto another
+	// since its asker read it.
+	ErrWorkspaceMoved = errors.New("alloc: the workspace no longer runs on the compute the request names")
 	// ErrEvidenceRefused means a golden's or a generation's evidence did not come from
 	// what may report it, or does not describe what it claims to.
 	ErrEvidenceRefused = errors.New("alloc: evidence refused")
@@ -734,7 +738,7 @@ func (a *Allocator) ForkWorkspace(ctx context.Context, sourceID, name, branch, b
 // owner or an operator. It is the only thing that may lead to a suspend, a resume or
 // a deletion (ADR-017): idle time never does.
 func (a *Allocator) RequestWorkspace(ctx context.Context, id string, req workspace.Request, by string) error {
-	return a.requestWorkspace(ctx, id, req, by, false, false)
+	return a.requestWorkspace(ctx, id, "", req, by, false, false)
 }
 
 // RequestSuspend records a suspend, asking, when endHolders, that the processes holding its
@@ -742,7 +746,15 @@ func (a *Allocator) RequestWorkspace(ctx context.Context, id string, req workspa
 // host at the wire that carries it, and, while a suspend is outstanding, asked again only the same
 // way, so the generation being written is asked of its node one way alone.
 func (a *Allocator) RequestSuspend(ctx context.Context, id, by string, endHolders bool) error {
-	return a.requestWorkspace(ctx, id, workspace.RequestSuspend, by, false, endHolders)
+	return a.requestWorkspace(ctx, id, "", workspace.RequestSuspend, by, false, endHolders)
+}
+
+// RequestSuspendOn is RequestSuspend fenced on compute (#1426): refused with ErrWorkspaceMoved,
+// in the transaction that records it, unless compute is the workspace's current one, so a
+// request its asker decided on one compute is never applied to a session its owner resumed
+// since. An empty compute fences nothing.
+func (a *Allocator) RequestSuspendOn(ctx context.Context, id, compute, by string, endHolders bool) error {
+	return a.requestWorkspace(ctx, id, compute, workspace.RequestSuspend, by, false, endHolders)
 }
 
 // RequestRemoval records a destroy, guarded when it is its owner's removal without
@@ -753,10 +765,15 @@ func (a *Allocator) RequestSuspend(ctx context.Context, id, by string, endHolder
 // operator's, billet's own) outranks every other request, a guarded removal outstanding
 // among them; a guarded one asked while any removal is outstanding is that one.
 func (a *Allocator) RequestRemoval(ctx context.Context, id, by string, guarded bool) error {
-	return a.requestWorkspace(ctx, id, workspace.RequestDestroy, by, guarded, false)
+	return a.requestWorkspace(ctx, id, "", workspace.RequestDestroy, by, guarded, false)
 }
 
-func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspace.Request, by string,
+// RequestRemovalOn is RequestRemoval fenced on compute, as RequestSuspendOn is (#1426).
+func (a *Allocator) RequestRemovalOn(ctx context.Context, id, compute, by string, guarded bool) error {
+	return a.requestWorkspace(ctx, id, compute, workspace.RequestDestroy, by, guarded, false)
+}
+
+func (a *Allocator) requestWorkspace(ctx context.Context, id, onCompute string, req workspace.Request, by string,
 	guarded, endHolders bool,
 ) error {
 	if req == workspace.RequestNone || !req.Valid() {
@@ -781,6 +798,14 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspa
 		ws, err := readWorkspaceTx(ctx, q, id)
 		if err != nil {
 			return err
+		}
+
+		// FENCED ON THE COMPUTE ITS ASKER DECIDED ON (#1426), read in this transaction, before
+		// anything else: a workspace suspended, recovering or resumed since is no longer on that
+		// one. One removed for good is refused below as it always was, so its asker reads it removed.
+		if onCompute != "" && !ws.State.Terminal() && ws.CurrentCompute != onCompute {
+			return fmt.Errorf("%w: %w: workspace %s runs on %q, not %s", ErrWorkspaceRefused, ErrWorkspaceMoved,
+				ws.ID, ws.CurrentCompute, onCompute)
 		}
 
 		// THE SAME REQUEST AGAIN IS THE SAME ACT while the workspace is carrying it
@@ -1916,7 +1941,7 @@ func (a *Allocator) MarkWorkspaceVMMEnded(ctx context.Context, id string, epoch 
 // (#1688, ADR-017's fallback): carried out by BeginRecover once every VMM it had is proved gone and
 // its generations are discarded on their hosts.
 func (a *Allocator) RequestRecover(ctx context.Context, id, by string) error {
-	return a.requestWorkspace(ctx, id, workspace.RequestRecover, by, false, false)
+	return a.requestWorkspace(ctx, id, "", workspace.RequestRecover, by, false, false)
 }
 
 // RefuseRecover answers a recovery that waiting would not carry out (#1688), recording why, so its

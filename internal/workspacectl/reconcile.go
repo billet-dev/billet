@@ -1021,8 +1021,27 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return err
 	}
 
+	// A RESUME NO HOST WAS HANDED WAITS (#1447), as one the gate holds before its claim does: a
+	// configuration narrowed between its claim and its dispatch would otherwise end it, sending the
+	// workspace to recovery with a generation no host was asked to load, which the configuration
+	// widened again resumes.
+	if refused != nil && ws.State == workspace.StateResuming && cmp.Phase == workspace.PhasePlaced {
+		return c.resumeNarrowed(ctx, ws, cmp, refused)
+	}
+
 	if refused != nil {
 		return c.refuseStart(ctx, ws, cmp, fmt.Errorf("workspace %s cannot be started: %w", ws.ID, refused))
+	}
+
+	// A WAIT ON THE CONFIGURATION THAT PASSED IS FORGOTTEN, never said on: what holds the start next says
+	// its own reason, a not-attempted one's said again.
+	if c.narrowedSaid[cmp.ID] {
+		if err := c.alloc.ForgetStartWaiting(ctx, ws.ID); err != nil {
+			return fmt.Errorf("forget workspace %s's resume waiting on its configuration: %w", ws.ID, err)
+		}
+
+		c.forgetSaid(cmp.ID)
+		delete(c.narrowedSaid, cmp.ID)
 	}
 
 	// A FULL WORKSPACE'S LIST IS EVERY PUBLIC DESTINATION, AND THE HOST'S NETWORKS AND THE
@@ -1465,6 +1484,9 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 			"gives", configuredHome(homesOf(c.cfg)))
 	}
 
+	// olderWire says the refusal is the host's process being older than ResumeWire, never its home.
+	olderWire := false
+
 	if why == nil {
 		target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
 
@@ -1476,12 +1498,50 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 		}
 
 		if target.Wire >= ResumeWire {
+			// A WAIT FOR ITS NODE THAT PASSED IS FORGOTTEN, never said on.
+			if c.waitedResumes[cmp.ID] {
+				if err := c.alloc.ForgetStartWaiting(ctx, ws.ID); err != nil {
+					return true, fmt.Errorf("forget workspace %s's create waiting for its node: %w", ws.ID, err)
+				}
+
+				delete(c.waitedResumes, cmp.ID)
+			}
+
 			return false, nil
 		}
 
 		// THE OWNER IS TOLD WHY, never which host: the host is the log's.
 		why = fmt.Errorf("workspace %s resumes a conversation, and its host speaks wire %d, older than %d, so its "+
 			"agent could not be told to resume it beside a clone of its branch", ws.ID, target.Wire, ResumeWire)
+		olderWire = true
+	}
+
+	// A START THAT WOULD WAIT FOR A NEWER PROCESS ANYWAY WAITS HERE TOO (#1471): one carrying a full level or
+	// a deny list waits for a process at VersionWorkspacePublic (#1320) rather than ending, so a process
+	// older than both floors, the replacement of the one it was placed on, never ends what the newer floor
+	// would hold. No host was handed it, and nothing of it reaches the network.
+	if olderWire && cmp.Phase == workspace.PhasePlaced {
+		carries, err := c.carriesPublic(ctx, ws)
+
+		switch {
+		case err != nil:
+			// COULD NOT TELL, which holds it for the next pass, never ends it.
+			return true, err
+		case carries:
+			if !c.waitedResumes[cmp.ID] {
+				if err := c.alloc.NoteStartWaiting(ctx, ws.ID, cmp.ID, "its host's node is older than a start that "+
+					"resumes a conversation needs; it starts once its node is upgraded again", c.now()); err != nil {
+					return true, fmt.Errorf("record workspace %s's create waiting for its node: %w", ws.ID, err)
+				}
+
+				c.waitedResumes[cmp.ID] = true
+
+				c.log.Warn("a start that resumes a conversation waits for its host's node to be upgraded again",
+					"compute", cmp.ID, "node", cmp.Node, "reason", why)
+			}
+
+			return true, nil
+		}
 	}
 
 	if cmp.Phase == workspace.PhasePlaced {
@@ -1497,6 +1557,22 @@ func (c *Controller) resumeOnlyWhereTold(ctx context.Context, ws workspace.Works
 	}
 
 	return true, nil
+}
+
+// carriesPublic says whether ws's start carries what only a process at VersionWorkspacePublic applies (the
+// operator's deny list, or a full level), so that one older waits for it (#1320), or an error for a network
+// that could not be told, which its caller holds on. A start its network refuses says no: it is ended.
+func (c *Controller) carriesPublic(ctx context.Context, ws workspace.Workspace) (bool, error) {
+	if len(c.denied()) > 0 {
+		return true, nil
+	}
+
+	network, refused, err := c.startNetwork(ctx, ws)
+	if err != nil {
+		return false, err
+	}
+
+	return refused == nil && network.Level.Effective() == config.EgressFull, nil
 }
 
 // resumeWithoutClone ends a resumed create's start that would carry no clone, since GitHub
@@ -1570,6 +1646,33 @@ func (c *Controller) forgetHold(ctx context.Context, ws workspace.Workspace, cmp
 		c.log.Warn("could not clear a held start's note from its workspace", "workspace", ws.ID, "compute", cmp.ID,
 			"error", err)
 	}
+}
+
+// resumeNarrowed holds a claimed resume no host was handed while the configuration refuses its start
+// (#1447), said on its workspace once a compute, in billet's words with the configuration's reason, and
+// in the log; its generation stays claimed and unspent, and the resume is sent once the configuration
+// covers it again.
+func (c *Controller) resumeNarrowed(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute,
+	refused error,
+) error {
+	if c.narrowedSaid[cmp.ID] {
+		return nil
+	}
+
+	words := "its start would be refused by server.workspaces now (" + refused.Error() + "); it resumes, its " +
+		"generation kept and its host's room held for it, once the configuration covers it again, or ends with " +
+		"its removal"
+
+	if err := c.alloc.NoteStartWaiting(ctx, ws.ID, cmp.ID, words, c.now()); err != nil {
+		return fmt.Errorf("record workspace %s's resume waiting on its configuration: %w", ws.ID, err)
+	}
+
+	c.narrowedSaid[cmp.ID] = true
+
+	c.log.Warn("a claimed resume waits: the configuration refuses its start now, and its generation is kept",
+		"workspace", ws.ID, "compute", cmp.ID, "error", refused)
+
+	return nil
 }
 
 // refuseStart ends a start a refusal says must not go ahead, as endStart does, unless its launch

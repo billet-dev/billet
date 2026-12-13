@@ -26,5 +26,11 @@ func holdersOf(report guestcheckout.Report) homeHolders {
 	return h
 }
 
+// endedOf is the holders a guest's barrier said a refused suspend ended (#1685), as holdersOf reads
+// those it named: none where it named none, or named what workspace.Holders would not hold.
+func endedOf(report guestcheckout.Report) homeHolders {
+	return holdersOf(guestcheckout.Report{Holders: report.Ended, HoldersMore: report.EndedMore})
+}
+
 // decodeHomeHolders reads holders as workspace.Holders.Encode wrote them.
 func decodeHomeHolders(s string) (homeHolders, error) { return workspace.DecodeHolders(s) }

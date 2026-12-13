@@ -199,7 +199,8 @@ func TestASearchsLinesSayTheirTextOrWhyNot(t *testing.T) {
 	}
 }
 
-// A LINE THE READER ANSWERED FOR A JOB NOT ASKED FOR IS NEVER ANSWERED, and a line whose job the
+// A READER THAT ANSWERED A JOB NOT ASKED FOR SAID NOTHING TO BELIEVE: neither its lines nor its counts
+// are answered, could-not-tell; and with a reader answering only what it was asked, a line whose job the
 // caller may no longer see when its text is read is left out.
 func TestASearchAnswersOnlyTheJobsItAskedFor(t *testing.T) {
 	t.Parallel()
@@ -213,9 +214,44 @@ func TestASearchAnswersOnlyTheJobsItAskedFor(t *testing.T) {
 		indexed: []api.FoundLine{found(lease(2), 9), found(lease(1), 7), found(lease(3), 1), found(lease(4), 2)},
 		textOf: map[string]map[int64]string{lease(1): {7: "mine"}, lease(2): {9: "secret"}, lease(3): {1: "moved"},
 			lease(4): {2: "outside the window"}}}
+	code, body := gotSearch(t, searchAPI(t, jobs, logs), searchPath+"?q=error")
+	if code != http.StatusServiceUnavailable || strings.Contains(string(body), "secret") ||
+		strings.Contains(string(body), "counts") {
+		t.Errorf("a reader answering jobs not asked for = %d %s; want could-not-tell and nothing of it", code, body)
+	}
+
+	logs.mu.Lock()
+	logs.leak = false
+	logs.mu.Unlock()
 	s := mustSearch(t, searchAPI(t, jobs, logs), searchPath+"?q=error")
 	if len(s.Lines) != 1 || s.Lines[0].Lease != lease(1) || s.Lines[0].Text != "mine" {
 		t.Errorf("answered %+v; want lease 1's line alone", s.Lines)
+	}
+}
+
+// COUNTS THAT ARE NOT THE MATCHES OVER THE WINDOW'S STRETCHES are could-not-tell: too few stretches, a
+// negative count, or counts adding up to other than the matches.
+func TestASearchsCountsThatAreNotItsMatchesAreCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}}
+	for name, counts := range map[string][]int{
+		"too few stretches": {1},
+		"a negative count":  append(append([]int{-1, 2}, make([]int, 21)...), 0),
+		"adding up wrong":   append([]int{5}, make([]int, 23)...),
+		// MORE MATCHES THAN THE SEARCH'S BOUND, the counts adding up to them.
+		"over the bound": append([]int{api.LogSearchMaxMatches + 1}, make([]int, 23)...),
+		// HUGE COUNTS WRAPPING to look like the one match.
+		"wrapping": append([]int{int(^uint(0) >> 1), int(^uint(0) >> 1), 3}, make([]int, 21)...),
+	} {
+		logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, indexed: []api.FoundLine{found(lease(1), 1)},
+			textOf: map[string]map[int64]string{lease(1): {}}, countsOverride: counts}
+		if name == "over the bound" {
+			logs.matchesOverride = api.LogSearchMaxMatches + 1
+		}
+		if code, body := gotSearch(t, searchAPI(t, jobs, logs), searchPath+"?q=error"); code != http.StatusServiceUnavailable {
+			t.Errorf("%s: %d %s; want could-not-tell", name, code, body)
+		}
 	}
 }
 
@@ -427,5 +463,91 @@ func TestASearchWithNoJobTheCallerMaySeeIsEmptyAndWhole(t *testing.T) {
 	}
 	if n := len(logs.searched()); n != 0 {
 		t.Errorf("the index was searched %d times for a caller who may see no job", n)
+	}
+}
+
+// A SEARCH COUNTS ITS MATCHES BY STRETCH (#519): a day in hours, each match in the hour it reached the
+// control plane, one after the window's end in the last, the counts adding up to the matches; a week in
+// six hours; a search of no job the caller may see as every stretch empty, never none.
+func TestASearchCountsItsMatchesByStretch(t *testing.T) {
+	t.Parallel()
+
+	since := now.Add(-24 * time.Hour)
+	at := func(l string, line int64, received time.Time) api.FoundLine {
+		f := found(l, line)
+		f.ReceivedAt = received
+
+		return f
+	}
+	jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}}
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"},
+		indexed: []api.FoundLine{at(lease(1), 1, since.Add(10*time.Minute)), at(lease(1), 2, since.Add(50*time.Minute)),
+			at(lease(1), 3, since.Add(5*time.Hour+time.Second)), at(lease(1), 4, now.Add(time.Minute))},
+		textOf: map[string]map[int64]string{lease(1): {}}}
+	a := searchAPI(t, jobs, logs)
+
+	day := mustSearch(t, a, searchPath+"?q=error")
+	h := day.Histogram
+	if h.BucketMillis != time.Hour.Milliseconds() || len(h.Counts) != 24 {
+		t.Fatalf("a day's histogram = %d stretches of %dms; want 24 hours", len(h.Counts), h.BucketMillis)
+	}
+	sum := 0
+	for _, c := range h.Counts {
+		sum += c
+	}
+	if h.Counts[0] != 2 || h.Counts[5] != 1 || h.Counts[23] != 1 || sum != day.Matches {
+		t.Errorf("counts = %v (sum %d, matches %d); want 2 in the first hour, 1 in the sixth, 1 in the last", h.Counts,
+			sum, day.Matches)
+	}
+	// TO THE NANOSECOND, so a client places a line in the stretch the search counted it in.
+	if day.Since != since.Format(time.RFC3339Nano) {
+		t.Errorf("since = %s; want %s", day.Since, since.Format(time.RFC3339Nano))
+	}
+	if specs := logs.searched(); specs[0].Bucket != time.Hour || !specs[0].Until.Equal(now) {
+		t.Errorf("the reader was asked for stretches of %v until %v; want hours until now", specs[0].Bucket, specs[0].Until)
+	}
+
+	week := mustSearch(t, a, searchPath+"?q=error&window=7d")
+	if week.Histogram.BucketMillis != (6*time.Hour).Milliseconds() || len(week.Histogram.Counts) != 28 {
+		t.Errorf("a week's histogram = %d stretches of %dms; want 28 of six hours", len(week.Histogram.Counts),
+			week.Histogram.BucketMillis)
+	}
+
+	none := mustSearch(t, searchAPI(t, &fakeJobs{}, &fakeLogs{}), searchPath+"?q=error")
+	if len(none.Histogram.Counts) != 24 || none.Histogram.Counts[0] != 0 {
+		t.Errorf("a search of no job = %+v; want 24 empty hours", none.Histogram)
+	}
+}
+
+// A SEARCH SAYS ITS TIMES TO THE NANOSECOND (#519), so a client places a line in the stretch the search
+// counted it in: a window that began 123456789ns past a second says so at both ends, and a line that
+// reached the control plane a nanosecond before its first hour ended is in that hour and says its time
+// to the nanosecond.
+func TestASearchSaysItsTimesToTheNanosecond(t *testing.T) {
+	t.Parallel()
+
+	clock := now.Add(123456789 * time.Nanosecond)
+	since := clock.Add(-24 * time.Hour)
+	hit := found(lease(1), 1)
+	hit.ReceivedAt = since.Add(time.Hour - time.Nanosecond)
+	jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}}
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, indexed: []api.FoundLine{hit},
+		textOf: map[string]map[int64]string{lease(1): {}}}
+	a, err := api.New(jobs, nil, nil, nil, func() time.Time { return clock }, api.WithJobLogs(logs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := mustSearch(t, a, searchPath+"?q=error")
+	if s.Since != since.Format(time.RFC3339Nano) || s.Until != clock.Format(time.RFC3339Nano) ||
+		!strings.HasSuffix(s.Since, ".123456789Z") {
+		t.Errorf("window = %s to %s; want %s to %s", s.Since, s.Until, since.Format(time.RFC3339Nano),
+			clock.Format(time.RFC3339Nano))
+	}
+	if len(s.Lines) != 1 || s.Lines[0].ReceivedAt != hit.ReceivedAt.UTC().Format(time.RFC3339Nano) ||
+		!strings.HasSuffix(s.Lines[0].ReceivedAt, ".123456788Z") {
+		t.Errorf("lines = %+v; want the line received at %s", s.Lines, hit.ReceivedAt.UTC().Format(time.RFC3339Nano))
+	}
+	if s.Histogram.Counts[0] != 1 {
+		t.Errorf("counts = %v; want the line in the first hour", s.Histogram.Counts)
 	}
 }

@@ -241,7 +241,11 @@ type Controller struct {
 	heldDispatched map[string]heldStart
 	// heldRefused is the same for each start sent whose answer was lost and that a refusal now
 	// holds (refuseStart, #1428): its network no longer covered, or its home never to be made.
-	heldRefused    map[string]heldStart
+	heldRefused map[string]heldStart
+	// narrowedSaid is each claimed resume said to wait on a narrowed configuration (#1447), by compute.
+	narrowedSaid map[string]bool
+	// waitedResumes is each placed resumed create said to wait for its node (#1471), by compute.
+	waitedResumes  map[string]bool
 	startHomeRetry map[string]startRetry
 	// homeRevokeSpent is the wall-clock time this pass has spent revoking keys owed their
 	// revocation, and homeRevokeRetry when each that failed is asked again (homes.go).
@@ -340,6 +344,8 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		heldResumes:     map[string]bool{},
 		heldDispatched:  map[string]heldStart{},
 		heldRefused:     map[string]heldStart{},
+		narrowedSaid:    map[string]bool{},
+		waitedResumes:   map[string]bool{},
 		startHomeRetry:  map[string]startRetry{},
 		homeRevokeRetry: map[string]startRetry{},
 		cloneAsked:      map[string]time.Time{}, cloneUnanswered: map[string]int{},
@@ -1358,6 +1364,17 @@ func (c *Requests) Suspend(ctx context.Context, id, by string, endHolders bool) 
 // held, reports the checkout saved.
 func (c *Requests) Remove(ctx context.Context, id, by string, guarded bool) error {
 	return c.alloc.RequestRemoval(ctx, id, by, guarded)
+}
+
+// RemoveOn is Remove fenced on compute (#1426): refused with alloc.ErrWorkspaceMoved unless the
+// workspace still runs on it as the removal is recorded.
+func (c *Requests) RemoveOn(ctx context.Context, id, compute, by string, guarded bool) error {
+	return c.alloc.RequestRemovalOn(ctx, id, compute, by, guarded)
+}
+
+// SuspendOn is a suspend fenced on compute, as RemoveOn is (#1426).
+func (c *Requests) SuspendOn(ctx context.Context, id, compute, by string) error {
+	return c.alloc.RequestSuspendOn(ctx, id, compute, by, false)
 }
 
 // Resume records a resume of a suspended workspace once its owner is proved, by the

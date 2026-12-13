@@ -845,3 +845,61 @@ func TestAnOwnersSchedulesAreHeldToTheirQuotaAndNames(t *testing.T) {
 		t.Errorf("a deleted schedule's name was not free again, nor its quota: %v", err)
 	}
 }
+
+// AN OWNER ASKS A FEW RUNS NOW A MINUTE (#1423), across all their schedules: the ones past the rate
+// are refused naming it and when the earliest leaves the minute, and record nothing, so a client in a
+// loop grows no history; the minute slides, admitting one more as each leaves it.
+func TestRunsAskedNowAreBoundedAMinute(t *testing.T) {
+	t.Parallel()
+
+	a, clock, g, s := scheduled(t)
+	f := homed(t, a, g)
+	ctx := t.Context()
+	start := clock.now()
+
+	other, err := a.CreateSchedule(ctx, scheduleRequest("other"), quotas())
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	// SIX, A SECOND APART, the last of them of the owner's other schedule.
+	for i := range schedule.RunsNowPerMinute {
+		clock.set(start.Add(time.Duration(i+1) * time.Second))
+
+		id := s.ID
+		if i == schedule.RunsNowPerMinute-1 {
+			id = other.ID
+		}
+
+		if _, err := a.RunNow(ctx, id, f); err != nil {
+			t.Fatalf("run now %d: %v", i, err)
+		}
+	}
+
+	before := len(runsOf(t, a, s)) + len(runsOf(t, a, other))
+
+	for _, id := range []string{s.ID, other.ID} {
+		_, err := a.RunNow(ctx, id, f)
+
+		exceeded, ok := errors.AsType[*schedule.Exceeded](err)
+		if !ok || exceeded.Which != schedule.QuotaRunsNow || exceeded.RetryAfter != 55*time.Second ||
+			!strings.Contains(exceeded.Error(), "55s") {
+			t.Fatalf("a run now past the rate answered %v, want the runs-now quota, to try again in 55s", err)
+		}
+	}
+
+	if after := len(runsOf(t, a, s)) + len(runsOf(t, a, other)); after != before {
+		t.Fatalf("a run now refused by the rate recorded %d runs, want none", after-before)
+	}
+
+	// THE MINUTE SLIDES: once the first leaves it, one more, and the next is refused.
+	clock.set(start.Add(time.Minute + 1500*time.Millisecond))
+
+	if _, err := a.RunNow(ctx, s.ID, f); err != nil {
+		t.Fatalf("a run now once the earliest left the minute answered %v, want it recorded", err)
+	}
+
+	if _, err := a.RunNow(ctx, s.ID, f); !errors.As(err, new(*schedule.Exceeded)) {
+		t.Fatalf("a second run now as only one left the minute answered %v, want it refused", err)
+	}
+}
