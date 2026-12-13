@@ -83,6 +83,8 @@ func dialClass(err error) string {
 		return "refused"
 	case errors.Is(err, syscall.EAGAIN):
 		return "busy"
+	case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
+		return "denied"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "timeout"
 	default:

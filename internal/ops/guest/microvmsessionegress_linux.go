@@ -163,6 +163,7 @@ func (m *microvmSession) startForwarder(ctx context.Context, grant microvmegress
 	// ITS LIFE IS THE SESSION'S, which a stop ends, never the stream's that handed its grant.
 	//nolint:gosec // G204: billet's own binary
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), m.bin, "guest", "microvm", "forward")
+	// NOTHING OF THE AGENT'S: the narrowed stage the forwarder execs sets its own (forwarderEnv).
 	cmd.Env = []string{}
 	cmd.ExtraFiles = []*os.File{listener, grantR, readyW}
 	cmd.Stdout, cmd.Stderr = m.engineLog, m.engineLog
