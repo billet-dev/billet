@@ -103,7 +103,7 @@ import (
 )
 
 func TestProbe(t *testing.T) {
-	for _, name := range []string{"VERIFY_HEAVY_LOCK", "VERIFY_HEAVY_WAIT"} {
+	for _, name := range []string{"VERIFY_HEAVY_LOCK", "VERIFY_HEAVY_WAIT", "VERIFY_RACE"} {
 		if value, ok := os.LookupEnv(name); ok {
 			t.Fatalf("fixture: ` + pkg + ` inherited %s=%s", name, value)
 		}
@@ -415,6 +415,108 @@ func TestVerifyTestsTheTimingSensitivePackagesUnderTheirLock(t *testing.T) {
 
 		if got, want := probed(t, log), "b held=false"; got != want {
 			t.Errorf("the probes said %q, want %q\n%s", got, want, out)
+		}
+	})
+
+	// THE RACE DETECTOR TAKES THE CHANGED PACKAGES AGAIN WHERE VERIFY_RACE ASKS (#2068):
+	// every package tested above, the timing-sensitive one included, built with cgo and
+	// -race, last and under the lock where one is named, outside it where none is. Each
+	// package's raced_test.go runs only in a race build, so its line proves the build.
+	raced := func(t *testing.T, dir string) {
+		t.Helper()
+
+		for _, pkg := range []string{"b", "h"} {
+			hookWrite(t, dir, pkg+"/raced_test.go", "//go:build race\n\npackage "+pkg+`
+
+import (
+	"os"
+	"testing"
+)
+
+func TestRaced(t *testing.T) {
+	log, err := os.OpenFile(os.Getenv("HEAVY_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	if _, err := log.WriteString("`+pkg+` raced cgo=" + os.Getenv("CGO_ENABLED") + "\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+`)
+		}
+	}
+
+	t.Run("the race detector takes every changed package again, under the lock", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 0, "$ go test -p 2 ./b\n", "$ flock -o -n -E 75 "+lock+" go test -p 2 ./h\n",
+			"the race detector, on the root module's changed packages: ./b ./h",
+			"$ flock -o -n -E 75 "+lock+" env CGO_ENABLED=1 go test -race -timeout 35m -p 2 ./b ./h\n",
+			"every check that ran passed")
+
+		if got, want := probed(t, log), "b held=false,b held=true,b raced cgo=1,h held=true,h held=true,h raced cgo=1"; got != want {
+			t.Errorf("the probes said %q, want %q (b outside the lock, h under it, then both raced under it)\n%s", got, want, out)
+		}
+	})
+
+	t.Run("a test the race detector fails fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+		hookWrite(t, dir, "b/race_fail_test.go", "//go:build race\n\npackage b\n\nimport \"testing\"\n\n"+
+			"func TestRaceOnly(t *testing.T) { t.Fatal(\"fixture: b failed under the race detector\") }\n")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 1, "fixture: b failed under the race detector",
+			"FAILED: go test -race of the changed packages, under "+lock)
+	})
+
+	t.Run("without a lock named, the race detector runs outside one", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+
+		code, out := runVerify(t, dir, bin, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 0, "$ env CGO_ENABLED=1 go test -race -timeout 35m -p 2 ./b ./h\n",
+			"every check that ran passed")
+
+		if got, want := probed(t, log), "b held=false,b held=false,b raced cgo=1,h held=false,h held=false,h raced cgo=1"; got != want {
+			t.Errorf("the probes said %q, want %q\n%s", got, want, out)
+		}
+	})
+
+	t.Run("without VERIFY_RACE, nothing is raced", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 0, "every check that ran passed")
+
+		if strings.Contains(out, "-race") || strings.Contains(probed(t, log), "raced") {
+			t.Errorf("a run without VERIFY_RACE raced:\n%s", out)
+		}
+	})
+
+	t.Run("a VERIFY_RACE that is neither 1 nor empty fails, and races nothing", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=yes", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 1, "VERIFY_RACE is 1 or empty: yes", "FAILED: VERIFY_RACE (neither 1 nor empty)")
+
+		if strings.Contains(probed(t, log), "raced") {
+			t.Errorf("a VERIFY_RACE of yes raced:\n%s", out)
 		}
 	})
 
