@@ -331,12 +331,14 @@ func TestARestartHeldBackBySettleSaysSo(t *testing.T) {
 }
 
 // A SETTLE NAMES THE ATTEMPT IT ENDS (#1463), and the supervisor reads that name for that attempt
-// alone.
+// alone: by its time until its cgroup drained, then by the attempt recorded once it did (#1508), so
+// a later attempt a refused removal began, stopped by its owner inside the settle's hold, is its own.
 func TestASettleNamesTheAttemptItEnds(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		st := newSettled(t, unitActive)
+		ended := started(t, st.c)
 
 		if err := st.s.ending(); err != nil {
 			t.Fatal(err)
@@ -344,7 +346,7 @@ func TestASettleNamesTheAttemptItEnds(t *testing.T) {
 
 		signalled := time.Now()
 
-		for name, c := range map[string]struct {
+		cases := map[string]struct {
 			at   time.Time
 			came bool
 		}{
@@ -352,16 +354,59 @@ func TestASettleNamesTheAttemptItEnds(t *testing.T) {
 			"within its hold":           {at: signalled.Add(guestcheckout.SettledFor / 2), came: true},
 			"before it signalled":       {at: signalled.Add(-time.Second)},
 			"long after, past its hold": {at: signalled.Add(guestcheckout.SettledFor)},
-		} {
-			if got := bySettle(st.s.note, c.at, st.c.rootOnly); got != c.came {
-				t.Errorf("%s: came of the settle %t, want %t", name, got, c.came)
+		}
+
+		// BEFORE THE CGROUP DRAINED, by its time alone: any attempt's stop in it may be the settle's.
+		for name, c := range cases {
+			for _, attempt := range []string{ended.id, "another"} {
+				if got := bySettle(st.s.note, attempt, c.at, st.c.rootOnly); got != c.came {
+					t.Errorf("%s, %s, its cgroup not drained: came of the settle %t, want %t", name, attempt, got,
+						c.came)
+				}
 			}
 		}
 
-		if bySettle(st.s.note, signalled, func(os.FileInfo) bool { return false }) {
+		if err := st.s.ended(); err != nil {
+			t.Fatal(err)
+		}
+
+		later := started(t, st.c)
+
+		for name, c := range cases {
+			if got := bySettle(st.s.note, ended.id, c.at, st.c.rootOnly); got != c.came {
+				t.Errorf("%s, the attempt it ended: came of the settle %t, want %t", name, got, c.came)
+			}
+
+			if bySettle(st.s.note, later.id, c.at, st.c.rootOnly) {
+				t.Errorf("%s, a later attempt: came of the settle, want its own", name)
+			}
+		}
+
+		if at, ok := settledAt(st.s.note, st.c.rootOnly); !ok || !at.Equal(signalled) {
+			t.Errorf("the note naming its attempt says it signalled at %v (%t), want %v", at, ok, signalled)
+		}
+
+		if bySettle(st.s.note, ended.id, signalled, func(os.FileInfo) bool { return false }) {
 			t.Error("a note not root's alone was read")
 		}
 	})
+}
+
+// A NOTE THAT CANNOT BE READ NAMES NO ATTEMPT (#1508): the drain's name is written only over a note
+// that dates the settle, never over nothing.
+func TestASettlesDrainNamesItsAttemptOnlyOverItsNote(t *testing.T) {
+	t.Parallel()
+
+	st := newSettled(t, unitActive)
+	started(t, st.c)
+
+	if err := st.s.ended(); err == nil {
+		t.Error("a drain with no note named its attempt")
+	}
+
+	if _, err := os.Stat(st.s.note); !os.IsNotExist(err) {
+		t.Errorf("a drain with no note wrote one: %v", err)
+	}
 }
 
 // A SETTLE'S RESTART NEVER UNDOES ITS OWNER'S EXIT, and may name no attempt only where none is

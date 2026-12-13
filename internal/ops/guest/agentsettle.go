@@ -139,29 +139,67 @@ func (s agentSettle) ending() error {
 	return writeRootRecord(s.note, agentSettleEnded{At: time.Now().UTC()})
 }
 
-// agentSettleEnded is when a settle signalled the agent's unit.
+// ended names the attempt recorded once the agent's unit's cgroup drained as the one the settle
+// its note dates ended (#1508): a start that recorded its attempt as the settle signalled is in
+// it, and one a refused removal begins later never is. A note it cannot read is left as it is,
+// naming no attempt.
+func (s agentSettle) ended() error {
+	note, ok := settleNoteOf(s.note, s.rootOnly)
+	if !ok {
+		return errors.New("the settle's note could not be read, so it names no attempt")
+	}
+
+	attempt, err := readAttempt(s.attempt, s.rootOnly)
+	if err != nil {
+		return fmt.Errorf("read the attempt the settle ended: %w", err)
+	}
+
+	return writeRootRecord(s.note, agentSettleEnded{At: note.At, Attempt: attempt})
+}
+
+// agentSettleEnded is when a settle signalled the agent's unit, and the attempt recorded once its
+// cgroup drained, "" until then.
 type agentSettleEnded struct {
-	At time.Time `json:"at"`
+	At      time.Time `json:"at"`
+	Attempt string    `json:"attempt,omitempty"`
+}
+
+// settleNoteOf is the note at note, naming its attempt or not, and false where none is recorded or
+// it cannot be read.
+func settleNoteOf(note string, roots func(iofs.FileInfo) bool) (agentSettleEnded, bool) {
+	var r agentSettleEnded
+
+	if err := readRootRecord(note, roots, map[string]bool{"at": true, "attempt": true}, &r); err != nil {
+		r = agentSettleEnded{}
+		if err := readRootRecord(note, roots, map[string]bool{"at": true}, &r); err != nil {
+			return agentSettleEnded{}, false
+		}
+	}
+
+	if r.At.IsZero() {
+		return agentSettleEnded{}, false
+	}
+
+	return r, true
 }
 
 // settledAt is when a settle last signalled the agent's unit, and false where none is recorded or
 // its record cannot be read.
 func settledAt(note string, roots func(iofs.FileInfo) bool) (time.Time, bool) {
-	var r agentSettleEnded
+	r, ok := settleNoteOf(note, roots)
 
-	if err := readRootRecord(note, roots, map[string]bool{"at": true}, &r); err != nil || r.At.IsZero() {
-		return time.Time{}, false
-	}
-
-	return r.At, true
+	return r.At, ok
 }
 
-// bySettle says something at at came of a settle that signalled the agent's unit, as its note
-// records: at or after its signal, and within the settle's hold.
-func bySettle(note string, at time.Time, roots func(iofs.FileInfo) bool) bool {
-	signalled, ok := settledAt(note, roots)
+// bySettle says attempt's end at at came of a settle that signalled the agent's unit, as its note
+// records: at or after its signal, within the settle's hold, and of the attempt the note names
+// once the cgroup drained (#1508). A note that names none yet, its cgroup not seen to drain, is
+// taken by its time alone, as a stop a settle may have made.
+func bySettle(note, attempt string, at time.Time, roots func(iofs.FileInfo) bool) bool {
+	r, ok := settleNoteOf(note, roots)
 
-	return ok && !at.Before(signalled) && at.Sub(signalled) < guestcheckout.SettledFor
+	return ok && (r.Attempt == "" || r.Attempt == attempt) && !at.Before(r.At) &&
+		at.Sub(r.At) < guestcheckout.SettledFor
 }
 
 // startAgain starts the agent a settle ended again, by its unit's state (#1463):

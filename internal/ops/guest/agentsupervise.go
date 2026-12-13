@@ -697,7 +697,7 @@ func (s *agentSupervisor) settling() bool {
 func (s *agentSupervisor) stoppedBySettle(attempt string) bool {
 	end, err := readAgentExit(s.c.state, attempt)
 
-	return err == nil && bySettle(s.settleNote, end.At, s.c.rootOnly)
+	return err == nil && bySettle(s.settleNote, attempt, end.At, s.c.rootOnly)
 }
 
 // settledDuring says a settle signalled the agent's unit while a reload ran, from asked to
