@@ -237,7 +237,7 @@ func TestAScheduleIsRecordedOnlyAsItsRulesAllow(t *testing.T) {
 	if code != http.StatusCreated || len(f.created) != 1 ||
 		f.created[0].Rule != (schedule.Rule{Interval: 2, Unit: schedule.UnitWeek,
 			Days: schedule.Monday | schedule.Friday, At: 570}) || f.created[0].TimeLimit != time.Hour ||
-		f.created[0].End != schedule.EndDestroy {
+		f.created[0].End != schedule.EndDestroy || f.created[0].MaxSuspended != 0 {
 		t.Fatalf("a good schedule answered %d %s, asked %+v", code, body, f.created)
 	}
 
@@ -251,6 +251,7 @@ func TestAScheduleIsRecordedOnlyAsItsRulesAllow(t *testing.T) {
 		"a name with capitals": strings.Replace(good, `"nightly-2"`, `"Nightly"`, 1),
 		"a ref git refuses":    strings.Replace(good, `"prompt"`, `"ref":"a..b","prompt"`, 1),
 		"an unknown member":    strings.Replace(good, `"prompt"`, `"cron":"* * * * *","prompt"`, 1),
+		"no suspended held":    strings.Replace(good, `"prompt"`, `"max_suspended":-1,"prompt"`, 1),
 	} {
 		if code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", bad); code !=
 			http.StatusBadRequest {
@@ -318,5 +319,36 @@ func TestAnEdgeWithoutSchedulesSaysSo(t *testing.T) {
 	if code, body := send(t, workspacesAPI(t, backend()), person(t, ""), http.MethodGet, "/api/v1/schedules",
 		"/api/v1/schedules", ""); code != http.StatusNotImplemented {
 		t.Errorf("an edge without schedules answered %d %s, want 501", code, body)
+	}
+}
+
+// A SCHEDULE'S CAP OF SUSPENDED WORKSPACES IS ITS OWNER'S TO SET (#1429): given, it reaches the backend
+// as given; absent, it is two; an edit changes it, a cap below one refused.
+func TestASchedulesSuspendedCapIsItsOwnersToSet(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeSchedules()
+	a := schedulesAPI(t, f)
+	g := person(t, "")
+
+	body := `{"name":"nightly-3","repository":"acme/api","prompt":"Fix it.","permission_mode":"acceptEdits",` +
+		`"max_suspended":5,"rule":{"interval":1,"unit":"day","days":["monday"],"at":"09:00"}}`
+
+	if code, out := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", body); code !=
+		http.StatusCreated || len(f.created) != 1 || f.created[0].MaxSuspended != 5 {
+		t.Fatalf("a schedule holding 5 suspended answered %d %s, asked %+v", code, out, f.created)
+	}
+
+	mine := "/api/v1/schedules/" + scheduleID(1)
+
+	if code, out := send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"max_suspended":4}`); code !=
+		http.StatusOK || f.rows[scheduleID(1)].MaxSuspended != 4 {
+		t.Errorf("an edit to 4 answered %d %s, the schedule holding %d", code, out, f.rows[scheduleID(1)].MaxSuspended)
+	}
+
+	if code, out := send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"max_suspended":0}`); code !=
+		http.StatusBadRequest || f.rows[scheduleID(1)].MaxSuspended != 4 {
+		t.Errorf("an edit to 0 answered %d %s, the schedule holding %d; want refused, 4 kept", code, out,
+			f.rows[scheduleID(1)].MaxSuspended)
 	}
 }

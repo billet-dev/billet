@@ -1147,6 +1147,11 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 		removal = schedule.RemovalRequested
 	case ws.RemovalRefusal != "" && definite(ws.RemovalRefusal):
 		removal, detail = schedule.RemovalRefused, string(ws.RemovalRefusal)
+	case ws.State == workspace.StateSuspended && run.Suspension != "":
+		// THE WORKSPACE SUSPENDED ONCE THE RUN'S END STOPPED ITS AGENT IS KEPT FOR ITS OWNER (#1429),
+		// never resumed to be removed, since that would start its agent again; its schedule's cap
+		// counts it, and why an earlier removal could not read its checkout is kept beside it.
+		removal, detail = schedule.RemovalKept, run.RemovalDetail
 	case run.RemovalDetail != "" && c.now().Sub(run.EndedAt) >= unreadFor:
 		// A RETRY OF AN UNREAD REFUSAL PAST ITS HOUR IS NEVER ASKED: the refusal is recorded.
 		removal, detail = schedule.RemovalRefused, run.RemovalDetail

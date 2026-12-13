@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -56,6 +57,9 @@ type ScheduleRequest struct {
 	End                     schedule.EndPolicy
 	KeepHours               int
 	Rule                    schedule.Rule
+	// MaxSuspended is the schedule's cap of suspended workspaces (#1429), DefaultMaxSuspended
+	// where zero.
+	MaxSuspended int
 	// Timezone is the IANA zone the rule's days and time are read in, the deployment's.
 	Timezone  string
 	CreatedBy string
@@ -79,7 +83,8 @@ func (a *Allocator) CreateSchedule(ctx context.Context, req ScheduleRequest, quo
 		OrganisationID: req.OrganisationID, Repository: req.Repository, RepositoryID: req.RepositoryID,
 		Name: req.Name, Ref: req.Ref, GoldenID: req.GoldenID, Prompt: req.Prompt, Agent: req.Agent,
 		PermissionMode: req.PermissionMode, TimeLimit: req.TimeLimit, End: req.End, KeepHours: req.KeepHours,
-		Rule: req.Rule, Anchor: now, Timezone: req.Timezone, CreatedBy: req.CreatedBy, CreatedAt: now,
+		MaxSuspended: cmp.Or(req.MaxSuspended, schedule.DefaultMaxSuspended),
+		Rule:         req.Rule, Anchor: now, Timezone: req.Timezone, CreatedBy: req.CreatedBy, CreatedAt: now,
 		UpdatedAt: now, MadeBy: req.By, ChangedBy: req.By,
 	}
 	s.TimeLimit = storedTimeLimit(s.TimeLimit)
@@ -484,6 +489,23 @@ func (a *Allocator) admitTx(ctx context.Context, q state.WriteOps, s *schedule.S
 	if open > 0 {
 		run.State, run.Outcome, run.Reason, run.EndedAt = schedule.RunEnded, schedule.OutcomeSkipped,
 			schedule.ReasonOverlap, now
+
+		return run, nil
+	}
+
+	// ITS RUNS HOLD ITS CAP OF SUSPENDED WORKSPACES (#1429): nothing more fires, admitted nowhere,
+	// until its owner resumes or removes one. A suspend its runs' ends owe counts as one, carried or
+	// not, so a burst of runs never slips past one in flight, nor past one refused now and asked again.
+	suspended, err := q.CountSuspendedWorkspacesOfSchedule(ctx, ledgerdb.CountSuspendedWorkspacesOfScheduleParams{
+		OwnerID: s.OwnerID, CreatedBy: "schedule:" + s.ID, ScheduleID: s.ID,
+	})
+	if err != nil {
+		return schedule.Run{}, fmt.Errorf("alloc: count schedule %s's suspended workspaces: %w", s.Name, err)
+	}
+
+	if suspended >= int64(s.MaxSuspended) {
+		run.State, run.Outcome, run.Reason, run.EndedAt = schedule.RunEnded, schedule.OutcomeRefused,
+			schedule.ReasonSuspendedHeld, now
 
 		return run, nil
 	}
@@ -1087,6 +1109,10 @@ func checkSchedule(s *schedule.Schedule) error {
 		return fmt.Errorf("a schedule's timezone is an IANA zone: %w", err)
 	}
 
+	if err := schedule.CheckMaxSuspended(s.MaxSuspended, 0); err != nil {
+		return err
+	}
+
 	return schedule.CheckEnd(s.TimeLimit, s.End, s.KeepHours)
 }
 
@@ -1136,7 +1162,7 @@ func insertScheduleTx(ctx context.Context, q state.WriteOps, s *schedule.Schedul
 		RuleKind: string(s.Rule.Kind), RuleAt: int64(s.Rule.At), Anchor: ts(s.Anchor), Timezone: s.Timezone,
 		NextSlot: stampOrEmpty(s.NextSlot), PausedAt: stampOrEmpty(s.PausedAt), CreatedBy: s.CreatedBy,
 		CreatedAt: ts(s.CreatedAt), MadeByClient: s.MadeBy.Client, MadeOwnHand: boolInt(s.MadeBy.OwnHand),
-		MadeByCredential: s.MadeBy.Credential,
+		MadeByCredential: s.MadeBy.Credential, MaxSuspended: int64(s.MaxSuspended),
 	}); err != nil {
 		return fmt.Errorf("alloc: record schedule %s: %w", s.Name, err)
 	}
@@ -1156,6 +1182,7 @@ func setScheduleTx(ctx context.Context, q state.WriteOps, s *schedule.Schedule) 
 		DeletedAt: stampOrEmpty(s.DeletedAt), UpdatedAt: ts(s.UpdatedAt), ChangedByClient: s.ChangedBy.Client,
 		ChangedOwnHand: boolInt(s.ChangedBy.OwnHand), ChangedByCredential: s.ChangedBy.Credential,
 		PausedByRevocation: s.PausedBy, PausedByRevocationAt: stampOrEmpty(s.RevokedAt),
+		MaxSuspended: int64(s.MaxSuspended),
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: write schedule %s: %w", s.Name, err)
@@ -1296,7 +1323,7 @@ func scheduleFrom(r *ledgerdb.WorkspaceSchedule) (schedule.Schedule, error) {
 		OrganisationID: r.OrganisationID, Repository: r.Repository, RepositoryID: r.RepositoryID, Name: r.Name,
 		Ref: r.Ref, GoldenID: r.GoldenID, Prompt: r.Prompt, Agent: schedule.Agent(r.Agent),
 		PermissionMode: schedule.PermissionMode(r.PermissionMode), TimeLimit: time.Duration(r.TimeLimitS) * time.Second,
-		End: schedule.EndPolicy(r.EndPolicy), KeepHours: int(r.KeepHours),
+		End: schedule.EndPolicy(r.EndPolicy), KeepHours: int(r.KeepHours), MaxSuspended: int(r.MaxSuspended),
 		Rule: schedule.Rule{Interval: int(r.RuleInterval), Unit: schedule.Unit(r.RuleUnit),
 			Days: schedule.Days(r.RuleDays), Position: schedule.Position(r.RulePosition),
 			Kind: schedule.DayKind(r.RuleKind), At: int(r.RuleAt)},
