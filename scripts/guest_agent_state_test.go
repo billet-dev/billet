@@ -167,6 +167,20 @@ func runUnitGate(t *testing.T, marker, name, unit string, links []string, others
 			continue
 		}
 
+		// A LINK IN THE IMAGE, link:<path beneath its root>=<target>, as the image holds it.
+		if spec, ok := strings.CutPrefix(link, "link:"); ok {
+			path, target, _ := strings.Cut(spec, "=")
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(mnt, path)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Symlink(target, filepath.Join(mnt, path)); err != nil {
+				t.Fatal(err)
+			}
+
+			continue
+		}
+
 		dir := filepath.Join(system, link)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -238,6 +252,18 @@ func TestTheImageGateRefusesAnAgentStateServiceItCannotVouchFor(t *testing.T) {
 		"an alias": {unit: good, links: []string{"alias:billet-guest-agent-shadow.service"}},
 		"a unit that shadows it": {unit: good, others: map[string]string{
 			"/run/systemd/transient/billet-guest-agent-state.service": "[Service]\nExecStart=/bin/true\n"}},
+		// #1508: A LOAD DIRECTORY LINKED WHERE ONLY THE IMAGE RESOLVES IT, which the host would read as
+		// its own path, and a lib that leads anywhere but usr/lib.
+		"a load directory linked by an absolute path": {unit: good,
+			links: []string{"link:etc/systemd/system.attached=/billet-image-only/attached"},
+			others: map[string]string{
+				"/billet-image-only/attached/billet-guest-agent-state.service.d/user.conf": "[Service]\nUser=runner\n"}},
+		"a load directory's parent linked": {unit: good,
+			links: []string{"link:run=/billet-image-only/run"},
+			others: map[string]string{
+				"/billet-image-only/run/systemd/system/billet-guest-agent-state.service.d/user.conf": "[Service]\n" +
+					"User=runner\n"}},
+		"a lib that leads elsewhere": {unit: good, links: []string{"link:lib=/billet-image-only/lib"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -251,6 +277,13 @@ func TestTheImageGateRefusesAnAgentStateServiceItCannotVouchFor(t *testing.T) {
 
 	if got := runAgentStateGate(t, good, nil); got != "PASS" {
 		t.Errorf("the image gate answers %q for a good unit, want PASS", got)
+	}
+
+	// UBUNTU'S OWN LIB, a link to usr/lib, which is searched itself (#1508).
+	for _, lib := range []string{"usr/lib", "/usr/lib"} {
+		if got := runAgentStateGate(t, good, []string{"link:lib=" + lib}); got != "PASS" {
+			t.Errorf("the image gate answers %q for a good unit beside a lib that leads to %s, want PASS", got, lib)
+		}
 	}
 }
 

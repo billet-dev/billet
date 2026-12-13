@@ -1641,7 +1641,9 @@ guest_agent_unit_says() {
 # (billet-.service.d and on), or of every service (service.d), any link to it, an alias whose own
 # drop-ins would apply to it, and a unit of its name anywhere but /etc/systemd/system, which the
 # gate reads, and which one of a higher priority would shadow. One that is there is printed, and so is a directory
-# that could not be searched; nothing printed is none there.
+# that could not be searched; nothing printed is none there. A directory with a link anywhere on
+# its way beneath $MNT is one that could not be searched (#1508): the host resolves the link by
+# its own root, never the image's, so what it finds there says nothing of the image.
 guest_unit_dropins() {
 	local name=$1 prefix="" dir d i links
 	local -a names=(service.d "$1.d") parts
@@ -1655,8 +1657,13 @@ guest_unit_dropins() {
 		run/systemd/system.attached run/systemd/generator usr/local/lib/systemd/system usr/lib/systemd/system \
 		lib/systemd/system run/systemd/generator.late; do
 		# THE IMAGE'S OWN LIB, never a link it holds to where the host would resolve it: usr/lib,
-		# where such a link leads in the image, is searched itself.
-		if [ "${dir%%/*}" = lib ] && [ -L "$MNT/lib" ]; then
+		# where Ubuntu's link leads in the image, is searched itself. A lib that leads anywhere else
+		# is a link on the way, below.
+		if [ "${dir%%/*}" = lib ] && [ -L "$MNT/lib" ] && guest_lib_is_usr_lib; then
+			continue
+		fi
+		if guest_dir_linked "$dir"; then
+			echo "/$dir (not searched)"
 			continue
 		fi
 		# A DIRECTORY THAT CANNOT BE SEARCHED is no proof that nothing is in it.
@@ -1682,6 +1689,28 @@ guest_unit_dropins() {
 			fi
 		fi
 	done
+}
+
+# guest_lib_is_usr_lib says whether the image's lib is the link Ubuntu makes to its usr/lib.
+guest_lib_is_usr_lib() {
+	local target
+	target=$(readlink "$MNT/lib") || return 1
+	[ "$target" = usr/lib ] || [ "$target" = /usr/lib ]
+}
+
+# guest_dir_linked says whether any component of the image's directory $1, beneath $MNT, is a
+# link.
+guest_dir_linked() {
+	local path=$MNT part
+	local -a parts
+	IFS=/ read -ra parts <<<"$1"
+	for part in "${parts[@]}"; do
+		path+="/$part"
+		if [ -L "$path" ]; then
+			return 0
+		fi
+	done
+	return 1
 }
 # BILLET_GUEST_AGENT_UNIT_READER_END
 
