@@ -133,8 +133,11 @@ type computeTokens struct {
 	// as soon as the node can carry one, never only at the next proof (#1380).
 	setOwed bool
 	// withdrawBlocked says the removal last asked was held only because the compute's node
-	// was below the secrets' wire, so it is tried as soon as the node can carry it (#1380).
+	// was below the secrets' wire, so it is tried as soon as the node can carry it (#1380);
+	// withdrawSaidAt is the node's wire it was said held at, zero where it was not said, so it is
+	// said once per refusal, and again only if the node's wire changes (#1418).
 	withdrawBlocked bool
+	withdrawSaidAt  int
 }
 
 // pendingRevocation is a token GitHub has not confirmed revoked, asked again at
@@ -690,7 +693,7 @@ func (c *Controller) deliverSecretsAlone(ctx context.Context, ws workspace.Works
 // proved is GitHub's word that ws's owner may write: no removal is owed, and the
 // ledger's refusal is cleared.
 func (c *Controller) proved(ctx context.Context, ws workspace.Workspace, st *computeTokens) {
-	st.refused, st.withdrawOwed, st.owedFromLedger = false, false, false
+	st.refused, st.withdrawOwed, st.owedFromLedger, st.withdrawSaidAt = false, false, false, 0
 	st.refusal, st.known = "", true
 	c.recordRefusal(ctx, ws, st.refusal)
 }

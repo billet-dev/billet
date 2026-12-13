@@ -1834,3 +1834,77 @@ func TestARemovalThatKeepsFailingNeverSkipsADueMint(t *testing.T) {
 			"removal, then the mint, both in the first sweep", removalAt, tokenAt, findAt)
 	}
 }
+
+// A REMOVAL A NODE TOO OLD TO CARRY IT HOLDS IS SAID ONCE PER REFUSAL (#1418), not at every pace it
+// is asked again, and again only once the node's wire changes.
+func TestARemovalAnOldNodeHoldsIsSaidOncePerRefusal(t *testing.T) {
+	t.Parallel()
+
+	f := secretsController(t)
+	_ = runningWorkspace(t, f.ctl, f.a)
+
+	var logged bytes.Buffer
+
+	ctl, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment,
+		slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelError})),
+		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(f.access),
+		workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	said := func() int { return strings.Count(logged.String(), "too old to be asked to remove its secrets") }
+
+	f.wire.mu.Lock()
+	f.wire.wires = map[string]int{ctlNode: nodeapi.VersionWorkspaceSecrets - 1}
+	f.wire.mu.Unlock()
+
+	f.access.set(fmt.Errorf("github: proved acme/web: %w", github.ErrNoWriteAccess))
+	f.clock.advance(time.Hour - github.RepositoryTokenRenewal + time.Second)
+	passes(t, ctl, 1)
+
+	if n := said(); n != 1 {
+		t.Fatalf("a removal an old node holds was said %d times, want once:\n%s", n, logged.String())
+	}
+
+	// ITS PACE COMES ROUND SIX TIMES: asked again, never said again.
+	for range 6 {
+		f.clock.advance(11 * time.Minute)
+		passes(t, ctl, 1)
+	}
+
+	if n := said(); n != 1 {
+		t.Errorf("over an hour of its pace the removal was said %d times, want once", n)
+	}
+
+	// THE NODE'S WIRE CHANGES, STILL TOO OLD: said again, once.
+	f.wire.mu.Lock()
+	f.wire.wires = map[string]int{ctlNode: nodeapi.VersionWorkspaceSecrets - 2}
+	f.wire.mu.Unlock()
+
+	for range 3 {
+		f.clock.advance(11 * time.Minute)
+		passes(t, ctl, 1)
+	}
+
+	if n := said(); n != 2 {
+		t.Errorf("once the node's wire changed the removal was said %d times in all, want twice", n)
+	}
+
+	// A NEW REFUSAL: the owner proved again, then refused again, is said again, once.
+	f.access.set(nil)
+	f.clock.advance(time.Hour)
+	passes(t, ctl, 1)
+
+	f.access.set(fmt.Errorf("github: proved acme/web: %w", github.ErrNoWriteAccess))
+
+	for range 3 {
+		f.clock.advance(time.Hour)
+		passes(t, ctl, 1)
+	}
+
+	if n := said(); n != 3 {
+		t.Errorf("after a new refusal the removal was said %d times in all, want three", n)
+	}
+}

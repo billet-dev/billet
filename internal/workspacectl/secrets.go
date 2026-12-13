@@ -219,10 +219,17 @@ func (c *Controller) withdrawSecrets(ctx context.Context, ws workspace.Workspace
 
 	// A NODE BELOW THE SECRETS' WIRE CANNOT BE ASKED TO CLEAR A GUEST, though a set an
 	// earlier billet on it delivered may be held there (a node rolled back past 67): the
-	// removal stays owed, and is said as an error at its pace until the node can carry
-	// it, or the workspace ends.
+	// removal stays owed, asked again at its pace until the node can carry it or the
+	// workspace ends, and said as an error once per refusal, and again only if the node's
+	// wire changes (#1418).
 	if c.secrets != nil && target.Wire < nodeapi.VersionWorkspaceSecrets {
 		st.withdrawAt, st.withdrawBlocked = c.now().Add(withdrawBlockedEvery), true
+
+		if st.withdrawSaidAt == target.Wire {
+			return nil
+		}
+
+		st.withdrawSaidAt = target.Wire
 
 		c.log.Error("a workspace whose owner GitHub refused runs on a node too old to be asked to remove its "+
 			"secrets, which its guest may hold; upgrade the node or stop the workspace", "workspace", ws.ID,
@@ -232,7 +239,7 @@ func (c *Controller) withdrawSecrets(ctx context.Context, ws workspace.Workspace
 		return nil
 	}
 
-	st.withdrawBlocked = false
+	st.withdrawBlocked, st.withdrawSaidAt = false, 0
 
 	d, ready := c.secretsDelivery(ctx, ws, target, st, false)
 
