@@ -1,0 +1,127 @@
+package app
+
+import (
+	"debug/elf"
+	"encoding/binary"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/config"
+)
+
+// elfHeader is the smallest ELF a parser takes: its header alone, of class, type and machine.
+func elfHeader(class elf.Class, typ elf.Type, machine elf.Machine) []byte {
+	le := binary.LittleEndian
+
+	if class == elf.ELFCLASS32 {
+		b := make([]byte, 52)
+		copy(b, []byte{0x7f, 'E', 'L', 'F', byte(class), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)})
+		le.PutUint16(b[16:], uint16(typ))
+		le.PutUint16(b[18:], uint16(machine))
+		le.PutUint32(b[20:], uint32(elf.EV_CURRENT))
+		le.PutUint16(b[40:], 52)
+
+		return b
+	}
+
+	b := make([]byte, 64)
+	copy(b, []byte{0x7f, 'E', 'L', 'F', byte(class), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)})
+	le.PutUint16(b[16:], uint16(typ))
+	le.PutUint16(b[18:], uint16(machine))
+	le.PutUint32(b[20:], uint32(elf.EV_CURRENT))
+	le.PutUint16(b[52:], 64)
+
+	return b
+}
+
+// THE BILLET EVERY GOLDEN'S IMAGE RUNS IS A LINUX/AMD64 EXECUTABLE: an image is x86_64 whatever
+// the node's machine, and nothing installs that billet for a node on another, so anything else is
+// refused by name before a build would run it.
+func TestTheImagesBilletIsProvedLinuxAMD64(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	for name, tc := range map[string]struct {
+		body []byte
+		want string
+	}{
+		"amd64":       {body: elfHeader(elf.ELFCLASS64, elf.ET_EXEC, elf.EM_X86_64)},
+		"amd64 pie":   {body: elfHeader(elf.ELFCLASS64, elf.ET_DYN, elf.EM_X86_64)},
+		"arm64":       {body: elfHeader(elf.ELFCLASS64, elf.ET_EXEC, elf.EM_AARCH64), want: "not linux/amd64"},
+		"386":         {body: elfHeader(elf.ELFCLASS32, elf.ET_EXEC, elf.EM_386), want: "not linux/amd64"},
+		"an object":   {body: elfHeader(elf.ELFCLASS64, elf.ET_REL, elf.EM_X86_64), want: "is no executable"},
+		"not an elf":  {body: []byte("#!/bin/sh\necho billet\n"), want: "is no executable"},
+		"nothing yet": {want: "no such file"},
+	} {
+		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+
+		if tc.body != nil {
+			if err := os.WriteFile(path, tc.body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		err := proveAMD64Billet(path)
+
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v, want it proved", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+// A PROOF THAT MAY NOT ASK AWS PROVES WHAT IS LOCAL AND ASKS NOTHING ELSE: the billet and the
+// gateway are judged, the connector and the builder left unknown, and a gateway that does not
+// answer is a failure, never a pass.
+func TestAProofThatMayNotAskAWSProvesOnlyWhatIsLocal(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	billet := filepath.Join(dir, "billet")
+
+	if err := os.WriteFile(billet, elfHeader(elf.ELFCLASS64, elf.ET_EXEC, elf.EM_X86_64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderLambdaMicroVM, StateDir: dir,
+		LambdaMicroVM: &config.LambdaMicroVMConfig{
+			Region: "us-west-2", EgressConnector: "arn:aws:lambda:us-west-2:111122223333:network-connector:nc-1",
+			Gateway: config.LambdaMicroVMGateway{Address: "10.0.1.5:3128",
+				ControlSocket: filepath.Join(dir, "no-gateway.sock"), Account: me.Username},
+			Build: config.LambdaMicroVMBuild{Billet: billet,
+				BuilderRole: "arn:aws:iam::111122223333:role/billet-image-builder"},
+		}}}
+
+	proof, err := ProveLambdaMicroVMNode(t.Context(), cfg, "d", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	switch {
+	case proof.Asked:
+		t.Error("a proof told to ask AWS nothing says it asked")
+	case proof.Billet != nil:
+		t.Errorf("a linux/amd64 billet: %v", proof.Billet)
+	case proof.Gateway == nil:
+		t.Error("a gateway with no socket was proved")
+	case proof.Connector != nil || proof.Builder != nil || proof.Version != "":
+		t.Errorf("AWS's parts were judged without asking: %+v", proof)
+	case proof.Err() == nil:
+		t.Error("a proof with a gateway that does not answer has no error")
+	}
+
+	if _, err := ProveLambdaMicroVMNode(t.Context(), &config.Config{Node: &config.NodeConfig{}}, "d", false); err == nil {
+		t.Error("a node with no lambda_microvm block was proved")
+	}
+}
