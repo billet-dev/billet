@@ -284,9 +284,9 @@ func (l *devLedger) Goldens(_ context.Context, includeRemoved bool, _ int) ([]wo
 
 	var listed []workspace.Golden
 
-	for _, g := range l.goldens {
-		if includeRemoved || (g.State != workspace.GoldenFailed && g.State != workspace.GoldenRemoved) {
-			listed = append(listed, g)
+	for i := range l.goldens {
+		if g := &l.goldens[i]; includeRemoved || (g.State != workspace.GoldenFailed && g.State != workspace.GoldenRemoved) {
+			listed = append(listed, *g)
 		}
 	}
 
@@ -303,9 +303,9 @@ func (l *devLedger) Golden(_ context.Context, id string) (workspace.Golden, erro
 		l.goldens = l.onPass(l.passes, l.goldens)
 	}
 
-	for _, g := range l.goldens {
-		if g.ID == id {
-			return g, nil
+	for i := range l.goldens {
+		if l.goldens[i].ID == id {
+			return l.goldens[i], nil
 		}
 	}
 
