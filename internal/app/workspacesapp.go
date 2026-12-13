@@ -289,17 +289,17 @@ func (a *WorkspaceAccess) CommitOf(ctx context.Context, repository string, repos
 	return tokens.CommitOf(ctx, repository, repositoryID, ref)
 }
 
-// RunCommitsOf reads how branch of repository relates to start, and the commits it adds, through
-// the workspaces App serving it (#1425).
-func (a *WorkspaceAccess) RunCommitsOf(ctx context.Context, repository string, repositoryID int64, start,
-	branch string,
+// RunCommitsOf reads how head relates to from, both whole commits of repository, and the commits it
+// adds, through the workspaces App serving it (#1425).
+func (a *WorkspaceAccess) RunCommitsOf(ctx context.Context, repository string, repositoryID int64, from,
+	head string,
 ) (github.RunCommits, error) {
 	tokens, err := a.tokensFor(repository)
 	if err != nil {
 		return github.RunCommits{}, err
 	}
 
-	return tokens.RunCommitsOf(ctx, repository, repositoryID, start, branch)
+	return tokens.RunCommitsOf(ctx, repository, repositoryID, from, head)
 }
 
 // OpenPullRequest opens a scheduled run's pull request (#1321) through the workspaces App

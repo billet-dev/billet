@@ -138,7 +138,7 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 		}
 
 		// THE RUN'S OWN, ON GITHUB'S WORD (#1425), before its pull request is recorded or opened.
-		switch own, told := c.runsOwn(ctx, run, s, branch); {
+		switch own, told := c.runsOwn(ctx, run, s, a.Head); {
 		case !told:
 			return undecided
 		case !own:
@@ -167,7 +167,7 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 			return undecided
 		}
 
-		switch own, told := c.runsOwn(ctx, run, s, branch); {
+		switch own, told := c.runsOwn(ctx, run, s, a.Head); {
 		case !told:
 			return undecided
 		case !own:
@@ -178,27 +178,51 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 	}
 }
 
-// runsOwn says whether GitHub proves branch run's own (#1425): it holds the commit the run started
-// from and adds commits to it, every one listed, each authored or committed under the identity the
-// run's guest commits as (its owner's noreply address, #1521) or by its owner's GitHub account, as
-// GitHub maps the email git recorded. told is false where GitHub could not answer.
-func (c *Controller) runsOwn(ctx context.Context, run schedule.Run, s schedule.Schedule, branch string,
+// runsOwn says whether GitHub proves head, the very commit the run's branch was found at, the run's
+// own (#1425): built on the commit the run started from, which it adds to, and every commit it adds
+// that its base does not hold now (its base's head now compared with it, so the base's own commits
+// since the start, cloned or merged in, are never judged) listed, each authored or committed under
+// the identity the run's guest commits as (its owner's noreply address, #1521) or by its owner's
+// GitHub account, as GitHub maps the email git recorded. told is false where GitHub could not
+// answer.
+func (c *Controller) runsOwn(ctx context.Context, run schedule.Run, s schedule.Schedule, head string,
 ) (bool, bool) {
-	compareCtx, cancel := context.WithTimeout(ctx, githubBound)
+	if s.OwnerID <= 0 {
+		return false, true
+	}
+
+	compareCtx, cancel := context.WithTimeout(ctx, 3*githubBound)
 	defer cancel()
 
-	got := c.prs.Compare(compareCtx, s.Repository, s.RepositoryID, run.StartCommit, branch)
+	built := c.prs.Compare(compareCtx, s.Repository, s.RepositoryID, run.StartCommit, head)
 
 	switch {
-	case !got.Told:
+	case !built.Told:
 		return false, false
-	case got.Status != "ahead" || !got.Listed || len(got.Commits) == 0:
+	case built.Status != "ahead":
+		return false, true
+	}
+
+	now := c.prs.StartOf(compareCtx, s.Repository, s.RepositoryID, s.Ref)
+	if !now.Told {
+		return false, false
+	}
+
+	added := built
+	if now.Commit != run.StartCommit {
+		added = c.prs.Compare(compareCtx, s.Repository, s.RepositoryID, now.Commit, head)
+	}
+
+	switch {
+	case !added.Told:
+		return false, false
+	case added.Status != "ahead" && added.Status != "diverged", !added.Listed, len(added.Commits) == 0:
 		return false, true
 	}
 
 	identity := strconv.FormatInt(s.OwnerID, 10) + "+" + s.Owner + "@users.noreply.github.com"
 
-	for _, by := range got.Commits {
+	for _, by := range added.Commits {
 		if !strings.EqualFold(by.AuthorEmail, identity) && !strings.EqualFold(by.CommitterEmail, identity) &&
 			by.AuthorID != s.OwnerID && by.CommitterID != s.OwnerID {
 			return false, true

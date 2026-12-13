@@ -3,6 +3,7 @@ package integration
 import (
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +14,9 @@ import (
 // WHAT A SCHEDULED RUN'S PUBLISH READS OF ITS START AND ITS BRANCH, AGAINST GITHUB ITSELF (#1425).
 // Opt-in, on the workspaces App TestLiveGoldenChanges uses, and a branch the caller made of one
 // commit on the default branch under an identity of its own: it reads which commit the default
-// branch, its name in short and in full and its own object name each name, and compares the branch
-// with the default branch's head (ahead, the commit listed with the emails git recorded), the head
-// with itself (identical), the head with the branch (behind) and a branch that is not there. It
+// branch, its name in short and in full and its own object name each name, and compares the branch's
+// commit with the default branch's head (ahead, the commit listed with the emails git recorded), the head
+// with itself (identical), the head with the branch's commit (behind) and a commit that is not there. It
 // records what GitHub answers, never an email, and asserts what billet decides from it. It writes
 // nothing.
 //
@@ -84,8 +85,14 @@ func TestLiveRunCommits(t *testing.T) {
 		t.Logf("MEASURED %s: a ref that is not there: %v", day, err)
 	}
 
-	// THE BRANCH AGAINST THE START: ahead, by its one commit, under the identity it was made with.
-	ahead, err := w.RunCommitsOf(ctx, repo, ref.ID, head, branch)
+	// THE BRANCH AGAINST THE START, BY ITS COMMIT: ahead, by its one commit, under the identity it was
+	// made with.
+	tip, err := w.CommitOf(ctx, repo, ref.ID, branch)
+	if err != nil {
+		t.Fatalf("CommitOf the branch: %v", err)
+	}
+
+	ahead, err := w.RunCommitsOf(ctx, repo, ref.ID, head, tip)
 	if err != nil {
 		t.Fatalf("RunCommitsOf the branch: %v", err)
 	}
@@ -106,14 +113,14 @@ func TestLiveRunCommits(t *testing.T) {
 			"commit listed under the email given", ahead.Status, ahead.Listed, authored, committed)
 	}
 
-	same, err := w.RunCommitsOf(ctx, repo, ref.ID, head, "main")
+	same, err := w.RunCommitsOf(ctx, repo, ref.ID, head, head)
 	t.Logf("MEASURED %s: the head against itself is %q with %d commits (%v)", day, same.Status, len(same.Commits), err)
 
 	if err != nil || same.Status != "identical" || len(same.Commits) != 0 || !same.Listed {
 		t.Errorf("the head against itself answered %+v (%v), want identical with nothing listed", same, err)
 	}
 
-	behind, err := w.RunCommitsOf(ctx, repo, ref.ID, ahead.Commits[0].SHA, "main")
+	behind, err := w.RunCommitsOf(ctx, repo, ref.ID, tip, head)
 	t.Logf("MEASURED %s: the head against the branch's commit is %q with %d commits (%v)", day, behind.Status,
 		len(behind.Commits), err)
 
@@ -121,9 +128,9 @@ func TestLiveRunCommits(t *testing.T) {
 		t.Errorf("the head against the branch's commit answered %+v (%v), want behind", behind, err)
 	}
 
-	if got, err := w.RunCommitsOf(ctx, repo, ref.ID, head, "no-such-branch-billet"); err == nil {
-		t.Errorf("a comparison with a branch that is not there answered %+v, want an error", got)
+	if got, err := w.RunCommitsOf(ctx, repo, ref.ID, head, strings.Repeat("0", 40)); err == nil {
+		t.Errorf("a comparison with a commit that is not there answered %+v, want an error", got)
 	} else {
-		t.Logf("MEASURED %s: a comparison with a branch that is not there: %v", day, err)
+		t.Logf("MEASURED %s: a comparison with a commit that is not there: %v", day, err)
 	}
 }

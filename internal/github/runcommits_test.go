@@ -143,21 +143,21 @@ func TestARunsBranchIsComparedWithItsStart(t *testing.T) {
 	w, asked, _ := runFake(t, http.StatusOK, "", http.StatusOK,
 		`{"status":"ahead","total_commits":1,"commits":[`+commit+`]}`)
 
-	got, err := w.RunCommitsOf(t.Context(), "acme/widgets", fakeRepoID, runStart, "billet/fix")
+	got, err := w.RunCommitsOf(t.Context(), "acme/widgets", fakeRepoID, runStart, fakeHead)
 	if err != nil || got.Status != "ahead" || !got.Listed || len(got.Commits) != 1 ||
 		got.Commits[0] != (RunCommit{SHA: fakeHead, AuthorEmail: "583231+octocat@users.noreply.github.com",
 			CommitterEmail: "c@example.com", AuthorID: 583231}) {
 		t.Errorf("RunCommitsOf = %+v, %v", got, err)
 	}
 
-	if want := "/repositories/1428039985/compare/" + runStart + "...billet/fix?per_page=100"; len(*asked) != 1 ||
+	if want := "/repositories/1428039985/compare/" + runStart + "..." + fakeHead + "?per_page=100"; len(*asked) != 1 ||
 		(*asked)[0] != want {
 		t.Errorf("GitHub was asked %q, want %q", *asked, want)
 	}
 
 	// MORE COUNTED THAN LISTED is a comparison that cannot say every commit.
 	w, _, _ = runFake(t, http.StatusOK, "", http.StatusOK, `{"status":"ahead","total_commits":2,"commits":[`+commit+`]}`)
-	if got, err := w.RunCommitsOf(t.Context(), "acme/widgets", fakeRepoID, runStart, "billet/fix"); err != nil ||
+	if got, err := w.RunCommitsOf(t.Context(), "acme/widgets", fakeRepoID, runStart, fakeHead); err != nil ||
 		got.Listed {
 		t.Errorf("a comparison listing 1 of 2 reads %+v (%v), want not listed whole", got, err)
 	}
@@ -179,16 +179,19 @@ func TestARunsBranchIsComparedWithItsStart(t *testing.T) {
 	} {
 		w, _, _ := runFake(t, http.StatusOK, "", tc.status, tc.body)
 
-		if got, err := w.RunCommitsOf(t.Context(), "acme/widgets", fakeRepoID, runStart, "billet/fix"); err == nil ||
+		if got, err := w.RunCommitsOf(t.Context(), "acme/widgets", fakeRepoID, runStart, fakeHead); err == nil ||
 			strings.Contains(err.Error(), mintedTok) {
 			t.Errorf("%s: RunCommitsOf = %+v, %v; want an error that quotes nothing", name, got, err)
 		}
 	}
 
-	// A START THAT IS NO WHOLE COMMIT IS NEVER ASKED.
-	w, asked, _ = runFake(t, http.StatusOK, "", http.StatusOK, `{"status":"identical","total_commits":0,"commits":[]}`)
-	if _, err := w.RunCommitsOf(t.Context(), "acme/widgets", fakeRepoID, "main", "billet/fix"); err == nil ||
-		len(*asked) != 0 {
-		t.Errorf("a start of no commit answered %v and asked %q, want refused unasked", err, *asked)
+	// TWO WHOLE COMMITS OR NOTHING IS ASKED: never a name GitHub would resolve again.
+	for _, pair := range [][2]string{{"main", fakeHead}, {runStart, "billet/fix"}, {runStart, "heads/main"}} {
+		w, asked, _ = runFake(t, http.StatusOK, "", http.StatusOK, `{"status":"identical","total_commits":0,"commits":[]}`)
+		if _, err := w.RunCommitsOf(t.Context(), "acme/widgets", fakeRepoID, pair[0], pair[1]); err == nil ||
+			len(*asked) != 0 {
+			t.Errorf("a comparison of %q with %q answered %v and asked %q, want refused unasked", pair[1], pair[0],
+				err, *asked)
+		}
 	}
 }

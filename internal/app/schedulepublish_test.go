@@ -356,14 +356,16 @@ func TestGitHubsWordOnARunsStartAndCommitsIsCarriedWhole(t *testing.T) {
 		t.Errorf("GitHub's start was carried as %+v", got)
 	}
 
-	got := pulls.Compare(t.Context(), "acme/api", 42, start, "billet/fix")
+	head := strings.Repeat("ef", 20)
+
+	got := pulls.Compare(t.Context(), "acme/api", 42, start, head)
 	if !got.Told || got.Status != "ahead" || !got.Listed || len(got.Commits) != 1 ||
 		got.Commits[0] != (schedulectl.CommitBy{AuthorEmail: "a@example.com", CommitterEmail: "c@example.com",
 			AuthorID: 5, CommitterID: 6}) {
 		t.Errorf("GitHub's comparison was carried as %+v", got)
 	}
 
-	if want := []string{`acme/api 42 at "release"`, "acme/api 42 " + start + "...billet/fix"}; !slices.Equal(
+	if want := []string{`acme/api 42 at "release"`, "acme/api 42 " + start + "..." + head}; !slices.Equal(
 		access.reads, want) {
 		t.Errorf("GitHub was asked %q, want %q", access.reads, want)
 	}
@@ -371,11 +373,11 @@ func TestGitHubsWordOnARunsStartAndCommitsIsCarriedWhole(t *testing.T) {
 	failing := schedulePulls{access: &pullsAccess{commit: start, commits: access.commits,
 		err: errors.New("GitHub answered 502")}}
 
-	if got := failing.StartOf(t.Context(), "acme/api", 42, ""); got.Told {
+	if got := failing.StartOf(t.Context(), "acme/api", 42, ""); got.Told || got.Err == nil {
 		t.Errorf("a start GitHub could not answer was carried as %+v, want could-not-tell", got)
 	}
 
-	if got := failing.Compare(t.Context(), "acme/api", 42, start, "billet/fix"); got.Told {
+	if got := failing.Compare(t.Context(), "acme/api", 42, start, head); got.Told {
 		t.Errorf("a comparison GitHub could not answer was carried as %+v, want could-not-tell", got)
 	}
 }

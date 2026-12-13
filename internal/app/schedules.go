@@ -103,7 +103,7 @@ type pullRequestAccess interface {
 	OpenPullRequest(ctx context.Context, req github.WorkspaceRequest, ask github.PullRequestAsk,
 	) (github.OpenedPullRequest, error)
 	CommitOf(ctx context.Context, repository string, repositoryID int64, ref string) (string, error)
-	RunCommitsOf(ctx context.Context, repository string, repositoryID int64, start, branch string,
+	RunCommitsOf(ctx context.Context, repository string, repositoryID int64, from, head string,
 	) (github.RunCommits, error)
 }
 
@@ -115,19 +115,20 @@ func (s schedulePulls) StartOf(ctx context.Context, repository string, repositor
 
 	commit, err := s.access.CommitOf(ctx, repository, repositoryID, ref)
 	if err != nil {
-		return schedulectl.Start{}
+		return schedulectl.Start{Err: err}
 	}
 
 	return schedulectl.Start{Told: true, Commit: commit}
 }
 
-// Compare is GitHub's comparison of branch with start, else could-not-tell (#1425).
-func (s schedulePulls) Compare(ctx context.Context, repository string, repositoryID int64, start, branch string,
+// Compare is GitHub's comparison of head with from, both whole commits, else could-not-tell
+// (#1425).
+func (s schedulePulls) Compare(ctx context.Context, repository string, repositoryID int64, from, head string,
 ) schedulectl.Compared {
 	ctx, cancel := context.WithTimeout(ctx, schedulePullsBound)
 	defer cancel()
 
-	got, err := s.access.RunCommitsOf(ctx, repository, repositoryID, start, branch)
+	got, err := s.access.RunCommitsOf(ctx, repository, repositoryID, from, head)
 	if err != nil {
 		return schedulectl.Compared{}
 	}

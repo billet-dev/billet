@@ -321,15 +321,15 @@ func (p mintedPulls) StartOf(ctx context.Context, repository string, repositoryI
 	return schedulectl.Start{Told: true, Commit: commit}
 }
 
-// Compare compares the run's branch with its start as production does once its token is minted
-// (#1425), with production's own read (github.RunCommitsWith).
-func (p mintedPulls) Compare(ctx context.Context, repository string, repositoryID int64, start, branch string,
+// Compare compares the run's branch's commit with another as production does once its token is
+// minted (#1425), with production's own read (github.RunCommitsWith).
+func (p mintedPulls) Compare(ctx context.Context, repository string, repositoryID int64, from, head string,
 ) schedulectl.Compared {
 	if !strings.EqualFold(repository, p.m.Repository) || repositoryID != p.m.RepositoryID {
 		return schedulectl.Compared{}
 	}
 
-	got, err := github.RunCommitsWith(ctx, githubHTTP, "", p.tokenFor(p.m.ReadToken), start, branch)
+	got, err := github.RunCommitsWith(ctx, githubHTTP, "", p.tokenFor(p.m.ReadToken), from, head)
 	if err != nil {
 		return schedulectl.Compared{}
 	}

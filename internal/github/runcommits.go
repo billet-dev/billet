@@ -12,9 +12,9 @@ import (
 	"github.com/billet-dev/billet/internal/guestclone"
 )
 
-// RunCommits is what GitHub says of a scheduled run's branch against the commit its run started
-// at (#1425): how the two relate, and the commits the branch adds, each by the emails git
-// recorded for its author and its committer.
+// RunCommits is what GitHub says of a scheduled run's branch against a commit it is judged from
+// (#1425): how the two relate, and the commits the branch adds where they meet, each by the emails
+// git recorded for its author and its committer and the accounts GitHub maps them to.
 type RunCommits struct {
 	// Status is GitHub's word for the branch against the start: ahead, identical, behind or
 	// diverged.
@@ -97,13 +97,15 @@ func CommitOfWith(ctx context.Context, client *http.Client, base string, tok Rep
 	return "", unshown(operation, status, header, body)
 }
 
-// RunCommitsOf reads how branch of repository (by its id, which must still name it) relates to
-// start, the commit its run started from, and the commits it adds, through the workspaces App's
+// RunCommitsOf reads how head relates to from in repository (by its id, which must still name it),
+// both whole commits, and the commits head adds to where the two meet, through the workspaces App's
 // installation with a token minted for that one repository that may only read it, revoked
-// whatever GitHub answered (#1425). Anything but GitHub's whole comparison is an error, a 404
-// included, and nothing GitHub wrote is quoted.
-func (w WorkspaceTokens) RunCommitsOf(ctx context.Context, repository string, repositoryID int64, start,
-	branch string,
+// whatever GitHub answered (#1425): a scheduled run's branch, by the very commit it was found at,
+// against the commit its run started from or its base's head now. Never a name GitHub would
+// resolve again, which could have moved since or name another ref. Anything but GitHub's whole
+// comparison is an error, a 404 included, and nothing GitHub wrote is quoted.
+func (w WorkspaceTokens) RunCommitsOf(ctx context.Context, repository string, repositoryID int64, from,
+	head string,
 ) (RunCommits, error) {
 	tok, done, err := w.readToken(ctx, repository, repositoryID)
 	if err != nil {
@@ -112,26 +114,25 @@ func (w WorkspaceTokens) RunCommitsOf(ctx context.Context, repository string, re
 
 	defer done()
 
-	return RunCommitsWith(ctx, w.client, w.base, tok, start, branch)
+	return RunCommitsWith(ctx, w.client, w.base, tok, from, head)
 }
 
 // RunCommitsWith is RunCommitsOf with tok, a token that may read its one repository's contents.
-func RunCommitsWith(ctx context.Context, client *http.Client, base string, tok RepositoryToken, start,
-	branch string,
+func RunCommitsWith(ctx context.Context, client *http.Client, base string, tok RepositoryToken, from,
+	head string,
 ) (RunCommits, error) {
-	const operation = "compare the run's branch with the commit it started from"
+	const operation = "compare the run's branch with the commit it is judged from"
 
-	if tok.RepositoryID <= 0 || !guestclone.IsCanonicalCommit(start) || branch == "" ||
-		strings.ContainsAny(branch, "\x00\n") {
-		return RunCommits{}, fmt.Errorf("%w: a run's branch is compared with its whole start commit", errNoAnswer)
+	if tok.RepositoryID <= 0 || !guestclone.IsCanonicalCommit(from) || !guestclone.IsCanonicalCommit(head) {
+		return RunCommits{}, fmt.Errorf("%w: a run's branch is compared as two whole commits", errNoAnswer)
 	}
 
 	if base == "" {
 		base = apiBase
 	}
 
-	endpoint := fmt.Sprintf("%s/repositories/%d/compare/%s...%s?per_page=%d", base, tok.RepositoryID, start,
-		branchPath(branch), maxRunCommits)
+	endpoint := fmt.Sprintf("%s/repositories/%d/compare/%s...%s?per_page=%d", base, tok.RepositoryID, from, head,
+		maxRunCommits)
 
 	status, header, body, err := exchangeBounded(ctx, client, defaultPolicyBounds.request, http.MethodGet, endpoint,
 		tok.Bearer(), nil, "", nil, maxCompareResponse)

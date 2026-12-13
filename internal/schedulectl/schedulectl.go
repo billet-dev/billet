@@ -105,16 +105,16 @@ type PullRequests interface {
 	// StartOf is the commit ref names in the repository now, the default branch's head where ref
 	// is empty (#1425).
 	StartOf(ctx context.Context, repository string, repositoryID int64, ref string) Start
-	// Compare is GitHub's comparison of branch with start, the commit its run started from
-	// (#1425).
-	Compare(ctx context.Context, repository string, repositoryID int64, start, branch string) Compared
+	// Compare is GitHub's comparison of head with from, both whole commits (#1425).
+	Compare(ctx context.Context, repository string, repositoryID int64, from, head string) Compared
 }
 
-// Start is the commit a schedule's ref names on GitHub as its run starts (#1425): Told false is
-// could-not-tell.
+// Start is the commit a schedule's ref names on GitHub (#1425): Told false is could-not-tell, Err
+// what could not be told, for the log alone.
 type Start struct {
 	Told   bool
 	Commit string
+	Err    error
 }
 
 // Compared is GitHub's comparison of a run's branch with the commit the run started from (#1425):
@@ -583,7 +583,7 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 
 	if !from.Told {
 		c.log.Info("the commit a scheduled run starts from could not be read now; asked again next pass", "run",
-			run.ID)
+			run.ID, "error", from.Err)
 
 		return nil
 	}
