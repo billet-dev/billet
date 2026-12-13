@@ -1,7 +1,6 @@
 package alloc
 
 import (
-	"database/sql"
 	"errors"
 	"slices"
 	"sync"
@@ -292,18 +291,21 @@ func TestASessionsHostsAreForgottenSevenDaysAfterItEnds(t *testing.T) {
 	}
 }
 
-// auditNames says whether app's audit holds a record of kind with detail.
+// auditNames says whether app's audit holds a record of kind with detail, read as the allocator
+// reads it, on whichever ledger the test runs.
 func auditNames(t *testing.T, a *Allocator, app, kind, detail string) bool {
 	t.Helper()
 
-	var n int
-
-	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		return tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM application_events
-			WHERE application_id = ? AND kind = ? AND detail = ?`, app, kind, detail).Scan(&n)
-	}); err != nil {
+	events, err := a.ApplicationEvents(t.Context(), app, 100)
+	if err != nil {
 		t.Fatalf("read the audit: %v", err)
 	}
 
-	return n > 0
+	for _, e := range events {
+		if e.Kind == kind && e.Detail == detail {
+			return true
+		}
+	}
+
+	return false
 }
