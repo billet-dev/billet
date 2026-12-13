@@ -383,6 +383,9 @@ type cdpLedger interface {
 	// record of its open once the edge upgraded its viewer (#1028).
 	AdmitBrowserView(ctx context.Context, applicationID, id, sessionID, computeID string) (browser.Session, error)
 	MarkBrowserViewOpened(ctx context.Context, applicationID, id, sessionID string) error
+	// SessionHostRecordOf says whether a session records its hosts (#1587), which its viewer is
+	// told.
+	SessionHostRecordOf(ctx context.Context, sessionID string) (alloc.SessionHostRecord, bool, error)
 	// The embed origins a session's viewer page may be framed by (#1026).
 	BrowserSessionEmbedOrigins(ctx context.Context, id string) ([]string, error)
 }
@@ -487,7 +490,14 @@ func (e *edgeBrowserCDP) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.
 		return nil, refused
 	}
 
-	return &edge.ViewStream{Stream: o.stream, Life: o.life, Abort: o.abort, End: o.end,
+	// A RECORD THAT CANNOT BE READ IS SAID AS RECORDING (#1587): a disclosure that could not be
+	// told is made, never withheld.
+	_, records, err := e.a.SessionHostRecordOf(ctx, ref.SessionID)
+	if err != nil {
+		records = true
+	}
+
+	return &edge.ViewStream{Stream: o.stream, Life: o.life, Abort: o.abort, End: o.end, RecordsHosts: records,
 		Opened: func(ctx context.Context) error {
 			err := e.a.MarkBrowserViewOpened(ctx, ref.ApplicationID, ref.ViewID, ref.SessionID)
 

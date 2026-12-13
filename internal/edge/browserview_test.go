@@ -10,6 +10,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -27,16 +30,18 @@ var viewToken = webauth.LiveViewTokenPrefix + strings.Repeat("T", mintedTokenCha
 // fakeViews is a view source whose one session is s1, opened by viewToken alone, its
 // stream one end of a pipe whose other end is the engine the test plays.
 type fakeViews struct {
-	mu      sync.Mutex
-	engine  net.Conn
-	life    context.Context
-	stop    context.CancelFunc
-	input   bool
-	asked   int
-	opened  int
-	ended   int
-	aborted int
-	closed  int
+	mu     sync.Mutex
+	engine net.Conn
+	// recordsHosts is what each stream says of its session's recording (#1587).
+	recordsHosts bool
+	life         context.Context
+	stop         context.CancelFunc
+	input        bool
+	asked        int
+	opened       int
+	ended        int
+	aborted      int
+	closed       int
 	// marked counts the opens recorded through the stream's Opened, and markErr is what
 	// each answers.
 	marked  int
@@ -136,9 +141,10 @@ func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Re
 	f.mu.Lock()
 	f.engine = far
 	f.opened++
+	records := f.recordsHosts
 	f.mu.Unlock()
 
-	return &ViewStream{Stream: &viewCloseCounted{Conn: near, f: f}, Life: f.life, End: func() {
+	return &ViewStream{Stream: &viewCloseCounted{Conn: near, f: f}, Life: f.life, RecordsHosts: records, End: func() {
 		f.mu.Lock()
 		f.ended++
 		f.mu.Unlock()
@@ -366,6 +372,8 @@ func TestAViewCarriesItsFramesByItsTokensMode(t *testing.T) {
 		if err != nil {
 			t.Fatalf("input %t: open: %v", input, err)
 		}
+
+		toldOfSession(t, s, false)
 
 		engine := vr.engineEnd(t)
 
@@ -1231,5 +1239,130 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 				t.Fatal("the view was never ended")
 			}
 		})
+	}
+}
+
+// toldOfSession reads the edge's own first frame from a viewer's stream, and holds it to what the
+// session says of its recording (#1587).
+func toldOfSession(t *testing.T, s io.Reader, recordsHosts bool) {
+	t.Helper()
+
+	want := sessionFrame(recordsHosts)
+	got := make([]byte, len(want))
+
+	if _, err := io.ReadFull(s, got); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the viewer's first frame was %q (%v), want %q", got, err, want)
+	}
+}
+
+// A VIEWER IS TOLD FIRST, BY THE EDGE, WHETHER ITS SESSION RECORDS ITS HOSTS (#1587): its first
+// frame is the edge's own, before anything of the engine's, and says what the ledger said.
+func TestAViewerIsToldFirstWhetherItsSessionRecordsItsHosts(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, false)
+
+	vr.views.mu.Lock()
+	vr.views.recordsHosts = true
+	vr.views.mu.Unlock()
+
+	s, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	toldOfSession(t, s, true)
+
+	engine := vr.engineEnd(t)
+	sent := frame('f', "a screencast's frame")
+
+	go func() { _, _ = engine.Write(sent) }() //nolint:errcheck // the viewer's read says
+
+	got := make([]byte, len(sent))
+	if _, err := io.ReadFull(s, got); err != nil || !bytes.Equal(got, sent) {
+		t.Fatalf("after the session frame the viewer read %q (%v), want the engine's", got, err)
+	}
+}
+
+// AN ENGINE NEVER SPEAKS AS THE EDGE (#1587): a frame of the edge's own kind from the engine
+// ends the view, the viewer given none of it, so a guest cannot tell its viewer the session
+// records nothing.
+func TestAnEngineSpeakingAsTheEdgeEndsTheView(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, false)
+
+	vr.views.mu.Lock()
+	vr.views.recordsHosts = true
+	vr.views.mu.Unlock()
+
+	s, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	toldOfSession(t, s, true)
+
+	engine := vr.engineEnd(t)
+
+	go func() {
+		_, _ = engine.Write(sessionFrame(false))           //nolint:errcheck // the viewer's read says
+		_, _ = engine.Write(frame('f', "after the claim")) //nolint:errcheck // the viewer's read says
+	}()
+
+	read := make(chan []byte, 1)
+
+	go func() {
+		b, _ := io.ReadAll(s) //nolint:errcheck // what it read is the assertion; a closed view is EOF or an error
+		read <- b
+	}()
+
+	select {
+	case b := <-read:
+		if len(b) != 0 {
+			t.Errorf("the viewer read %q after the engine spoke as the edge, want nothing", b)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the view never ended")
+	}
+}
+
+// THE EDGE'S KIND IS THE VIEWER'S SESSION KIND, AND NO OTHER (#1587): read from the viewer's own
+// core.js, whose KIND mirrors every kind the engine and a viewer speak, so a kind added to either
+// cannot take the edge's letter unnoticed.
+func TestTheEdgesSessionKindIsTheViewersAndNoOther(t *testing.T) {
+	t.Parallel()
+
+	src, err := os.ReadFile(filepath.Join("..", "..", "sdk", "live-view", "viewer", "core.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := bytes.Index(src, []byte("export const KIND = Object.freeze({"))
+	if start < 0 {
+		t.Fatal("core.js declares no KIND")
+	}
+
+	block := src[start:]
+	block = block[:bytes.Index(block, []byte("});"))]
+
+	kinds := map[string]string{}
+
+	for _, m := range regexp.MustCompile(`(?m)^\s*([a-z]+): "(.)",`).FindAllSubmatch(block, -1) {
+		kinds[string(m[1])] = string(m[2])
+	}
+
+	if kinds["session"] != string(kindSession) {
+		t.Fatalf("core.js's session kind is %q, the edge's %q", kinds["session"], kindSession)
+	}
+
+	if len(kinds) < 12 {
+		t.Fatalf("core.js's KIND reads as %v; want the engine's and a viewer's eleven and the edge's", kinds)
+	}
+
+	for name, k := range kinds {
+		if name != "session" && k == string(kindSession) {
+			t.Errorf("core.js's %s takes the edge's kind %q", name, k)
+		}
 	}
 }
