@@ -300,7 +300,7 @@ func (e *sessionEngines) of(session string) *sessionEngine {
 
 // buildBrowserGolden builds a browser golden and waits until it is published and its
 // host's fingerprint for it is known.
-func buildBrowserGolden(t *testing.T, s *stack) {
+func buildBrowserGolden(t *testing.T, s *stack) workspace.Golden {
 	t.Helper()
 
 	g, err := s.scheduler.Browsers().BuildGolden(t.Context(), workspaceImage, workspaceVCPU, workspaceMemory, "e2e")
@@ -331,6 +331,29 @@ func buildBrowserGolden(t *testing.T, s *stack) {
 	if got.Kind != workspace.GoldenBrowser || got.Scope != workspace.BrowserScope(workspaceImage) {
 		t.Fatalf("the browser golden was published as kind %q scope %q", got.Kind, got.Scope)
 	}
+
+	return got
+}
+
+// awaitBrowserGoldenOn waits for host to be placeable a session of g by what the ledger records
+// of it, never by a timer: the golden shared through its store, and host's own fingerprint of its
+// image, which the workspace controller asks each host for after it registers.
+func awaitBrowserGoldenOn(t *testing.T, s *stack, g workspace.Golden, host string) {
+	t.Helper()
+
+	waitUntil(t, host+" to fingerprint browser golden "+g.ID+", shared", func() bool {
+		got, err := s.alloc.Golden(t.Context(), g.ID)
+		if err != nil {
+			t.Fatalf("read golden: %v", err)
+		}
+
+		known, err := s.alloc.NodeFingerprints(t.Context(), got.FingerprintKey())
+		if err != nil {
+			t.Fatalf("read fingerprints: %v", err)
+		}
+
+		return got.Shared && known[host] == got.Evidence.Fingerprint
+	})
 }
 
 func anApplication(t *testing.T, s *stack) alloc.Application {

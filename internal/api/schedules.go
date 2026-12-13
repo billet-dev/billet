@@ -72,6 +72,36 @@ type Schedules interface {
 	// GoldenTooOld reports whether the golden s's next run would start from is recorded too old
 	// for a scheduled run (#1321); false where it cannot tell, or s names no golden there is.
 	GoldenTooOld(ctx context.Context, s *schedule.Schedule) bool
+	// NoSealingKey reports whether the ledger holds no current sealing key (#1459), with which
+	// every suspend is refused; false where it cannot tell.
+	NoSealingKey(ctx context.Context) bool
+}
+
+// SuspensionNoSealingKey is why a run's suspend is refused where the deployment holds no sealing
+// key (#1459): every suspend is refused until an operator makes one with billet sealing key init.
+const SuspensionNoSealingKey = "no_sealing_key"
+
+// suspensionDetail says why a refused suspend of a run is refused, where the ledger can say it:
+// the deployment's missing sealing key, asked once however many runs need it (#1459).
+type suspensionDetail struct {
+	s      Schedules
+	asked  bool
+	answer string
+}
+
+func (d *suspensionDetail) of(ctx context.Context, r *schedule.Run) string {
+	if r.Suspension != schedule.SuspensionRefused {
+		return ""
+	}
+
+	if !d.asked {
+		d.asked = true
+		if d.s.NoSealingKey(ctx) {
+			d.answer = SuspensionNoSealingKey
+		}
+	}
+
+	return d.answer
 }
 
 // PermissionBypass is the permission mode that lets an unattended agent do anything, which
@@ -390,7 +420,10 @@ func (o *ScheduleOps) RunNowGuarded(ctx context.Context, g *webauth.Grant, id st
 		return RunResponse{}, scheduleRefusal(err)
 	}
 
-	return runResponse(&run), nil
+	out := runResponse(&run)
+	out.SuspensionDetail = (&suspensionDetail{s: o.s}).of(ctx, &run)
+
+	return out, nil
 }
 
 // Runs is one of the caller's schedules' runs, newest first.
@@ -411,10 +444,13 @@ func (o *ScheduleOps) Runs(ctx context.Context, g *webauth.Grant, id string) (Ru
 	}
 
 	out := RunList{Runs: make([]RunResponse, 0, len(runs))}
+	detail := &suspensionDetail{s: o.s}
 
 	for i := range runs {
 		if runs[i].ScheduleID == s.ID {
-			out.Runs = append(out.Runs, runResponse(&runs[i]))
+			r := runResponse(&runs[i])
+			r.SuspensionDetail = detail.of(ctx, &runs[i])
+			out.Runs = append(out.Runs, r)
 		}
 	}
 
@@ -446,7 +482,10 @@ func (o *ScheduleOps) Run(ctx context.Context, g *webauth.Grant, id, runID strin
 		return RunResponse{}, scheduleRefusal(err)
 	}
 
-	return runResponse(&run), nil
+	out := runResponse(&run)
+	out.SuspensionDetail = (&suspensionDetail{s: o.s}).of(ctx, &run)
+
+	return out, nil
 }
 
 // response is s as its owner reads it.
