@@ -109,3 +109,9 @@ SECURITY_APPARMOR
 CEPH_LIB
 CEPH_FS
 CRYPTO_GCM
+
+# nfs 4.1: a workspace on EFS mounts its owner's credential home with the kernel's NFS client, type nfs4 with vers=4.1 over TCP and the server as addr=, through the node's tunnel (internal/agentguest, #513, #1178), with no mount helper and no name looked up. Measured with scripts/config --enable and make olddefconfig on 6.1.155 (#1181, 2026-12-13): NFS_V4_1 comes back from a config without the client only with each of the four enabled, NFS_V4_1 alone or without NETWORK_FILESYSTEMS being dropped again, and the four select SUNRPC, SUNRPC_GSS and LOCKD.
+NETWORK_FILESYSTEMS
+NFS_FS
+NFS_V4
+NFS_V4_1
