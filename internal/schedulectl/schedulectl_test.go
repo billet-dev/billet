@@ -2649,8 +2649,58 @@ func TestAWorkspaceBeingSuspendedCountsAgainstTheCap(t *testing.T) {
 
 	run, err := h.a.RunNow(ctx, h.s.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true,
 		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24}})
-	if err != nil || run.Reason != schedule.ReasonSuspendedHeld {
+	if err != nil || run.Reason != schedule.ReasonSuspendedHeld || run.Admitted {
 		t.Errorf("a run asked now while a workspace is being suspended is %+v (%v), want refused suspended_held", run,
 			err)
+	}
+}
+
+// A WORKSPACE BEING REMOVED NO LONGER COUNTS AGAINST THE CAP (#1429), whatever suspend its run's end
+// owed it: its owner's removal frees the schedule at once.
+func TestAWorkspaceBeingRemovedNoLongerCountsAgainstTheCap(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+	ctx := t.Context()
+
+	s, err := h.a.EditSchedule(ctx, h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.MaxSuspended = 1
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	h.s = s
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	ws := h.endRunning(t, slot, Agent{Read: true, State: "working", At: slot.Add(3 * time.Minute)}, 62*time.Minute)
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Suspension == "" {
+		t.Fatalf("the timed-out run is %+v, want ended, its suspend owed", run)
+	}
+
+	// ITS OWNER REMOVES IT, as the workspace controller begins a removal.
+	if err := h.a.RequestRemoval(ctx, ws.ID, "octocat", false); err != nil {
+		t.Fatalf("RequestRemoval: %v", err)
+	}
+
+	got, err := h.a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.BeginDestroy(ctx, ws.ID, got.Epoch); err != nil {
+		t.Fatalf("BeginDestroy: %v", err)
+	}
+
+	quotas := alloc.Firing{Grace: 15 * time.Minute, Homes: true,
+		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24}}
+
+	if run, err := h.a.RunNow(ctx, h.s.ID, quotas); err != nil || run.Reason == schedule.ReasonSuspendedHeld ||
+		!run.Admitted {
+		t.Errorf("a run asked now once the owed workspace is being removed is %+v (%v), want admitted", run, err)
 	}
 }

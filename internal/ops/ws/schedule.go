@@ -80,7 +80,8 @@ func addScheduleFlags(fs *flag.FlagSet) scheduleFlags {
 		after: fs.String("after", "", "what becomes of a run's workspace: destroy (guarded), keep, or keep:<N>h "+
 			"(then guarded); absent, destroy"),
 		maxSuspended: fs.Int("max-suspended", 0, "how many of its runs' workspaces may be suspended at once before "+
-			"it runs nothing more, within your workspace cap; absent, 2"),
+			"it runs nothing more, 1 or more within your workspace cap; absent, 2 or your workspace cap where that is "+
+			"less"),
 	}
 }
 
@@ -544,7 +545,16 @@ func scheduleNew(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	req := apiwire.ScheduleRequest{Name: *name, Repository: *repository, Ref: *f.ref, Golden: *f.golden,
-		Prompt: prompt, PermissionMode: *f.mode, TimeLimit: *f.timeLimit, Rule: rule, MaxSuspended: *f.maxSuspended}
+		Prompt: prompt, PermissionMode: *f.mode, TimeLimit: *f.timeLimit, Rule: rule}
+
+	// A CAP GIVEN IS 1 OR MORE, as an edit's is; absent, the control plane's default.
+	if given(fs)["max-suspended"] {
+		if *f.maxSuspended < 1 {
+			return fmt.Errorf("--max-suspended is 1 or more, not %d", *f.maxSuspended)
+		}
+
+		req.MaxSuspended = *f.maxSuspended
+	}
 
 	if *f.after != "" {
 		if req.End, req.KeepHours, err = f.end(); err != nil {

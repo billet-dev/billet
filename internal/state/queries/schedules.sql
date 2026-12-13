@@ -160,9 +160,9 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
 -- name: CountSuspendedWorkspacesOfSchedule :one
 -- How many of an owner's workspaces a schedule's runs made are held suspended, which its cap counts
 -- (#1429): suspended or being suspended now, or owed a suspend its run's end recorded and has not
--- carried (due, asked, or refused for good, its agent still stopped by nothing), unless it is being
--- removed or gone. By the owner's index, the schedule by the creator its runs record, its runs by
--- the schedule's index.
+-- carried (due, asked, or refused now and asked again, its agent stopped by nothing meanwhile),
+-- unless it is being removed or gone. By the owner's index, the schedule by the creator its runs
+-- record, its runs by the schedule's index.
 SELECT CAST(COUNT(*) AS BIGINT) FROM workspaces w
  WHERE w.owner_id = @owner_id AND w.created_by = @created_by
    AND (w.state IN ('suspended', 'suspending')
