@@ -1,6 +1,7 @@
 package awssts
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -195,8 +196,19 @@ func TestARolesSourceRedactsItsCredential(t *testing.T) {
 
 	slog.New(slog.NewTextHandler(&logged, nil)).Info("role", "source", role)
 
+	var jsonLogged strings.Builder
+
+	slog.New(slog.NewJSONHandler(&jsonLogged, nil)).Info("role", "source", role)
+
+	marshalled, err := json.Marshal(role)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// EVERY VERB, those a Stringer does not answer among them, which print a struct's fields.
 	for _, rendered := range []string{role.String(), fmt.Sprintf("%v %+v %#v %s %q", role, role, role, role, role),
-		fmt.Sprintf("%v", struct{ R *Role }{role}), logged.String()} {
+		fmt.Sprintf("%d %+d %x %t %T", role, role, role, role, role), fmt.Sprintf("%v", struct{ R *Role }{role}),
+		logged.String(), jsonLogged.String(), string(marshalled)} {
 		if strings.Contains(rendered, assumedSecret) || strings.Contains(rendered, assumedToken) {
 			t.Errorf("the source rendered its credential: %s", rendered)
 		}
