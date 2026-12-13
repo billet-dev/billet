@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -15,6 +19,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeclient"
 	"github.com/billet-dev/billet/internal/provider/docker"
@@ -79,9 +84,9 @@ type DevBrowsersReady struct {
 // application owned by o.Owner's local name with a key printed once, and its browser golden built
 // on the daemon. Every step is the one `billet server` and `billet node` take.
 func ServeDevBrowsers(ctx context.Context, o DevBrowsersOptions) error {
-	if !filepath.IsAbs(o.Dir) || o.Billet == nil || o.Owner == "" || !config.LoopbackAddr(o.Listen) {
+	if !filepath.IsAbs(o.Dir) || o.Billet == nil || o.Owner == "" || !devListen(o.Listen) {
 		return errors.New("app: billet dev browsers needs an absolute directory, a billet, an owner and a " +
-			"loopback address")
+			"loopback address by its IP and a port")
 	}
 
 	if o.Log == nil {
@@ -105,6 +110,11 @@ func ServeDevBrowsers(ctx context.Context, o DevBrowsersOptions) error {
 	}
 	defer unlock()
 
+	// A DIRECTORY IS DEV'S ONLY ONCE IT SAYS SO, so a deployment's own state is never opened here.
+	if err := claimDevDir(o.Dir, dirs.server); err != nil {
+		return err
+	}
+
 	// THE DEPLOYMENT'S IDENTITY BEFORE ITS BACKEND, which labels what it makes with it.
 	deployment, err := state.DeploymentID(dirs.server)
 	if err != nil {
@@ -124,7 +134,7 @@ func ServeDevBrowsers(ctx context.Context, o DevBrowsersOptions) error {
 
 	cfg := devConfig(o, dirs, daemon)
 
-	cp, err := OpenDevControlPlane(ctx, cfg, Host{
+	cp, err := openDevControlPlane(ctx, cfg, Host{
 		ServerAccess:  devAccess,
 		AuthorityLock: devAccess,
 		Ready:         func() error { return nil },
@@ -255,9 +265,16 @@ func readyDev(ctx context.Context, o DevBrowsersOptions, ctl *Controller, schedu
 
 	if key != "" {
 		fmt.Fprintf(o.Out, "Its key, shown once: %s\n", key.Reveal())
+	} else {
+		fmt.Fprintln(o.Out, "Its key was shown when it was made; --new-key mints another and revokes it.")
 	}
 
-	golden, err := devGolden(ctx, a, scheduler, o.Out)
+	billet, err := o.Billet()
+	if err != nil {
+		return ready, fmt.Errorf("app: the billet a browser image carries: %w", err)
+	}
+
+	golden, err := devGolden(ctx, a, scheduler, docker.DevImageRecord(billet), o.Out)
 	if err != nil {
 		return ready, err
 	}
@@ -286,13 +303,17 @@ func devApplication(ctx context.Context, a *alloc.Allocator, o DevBrowsersOption
 		}
 	case err != nil:
 		return alloc.Application{}, "", err
-	case !o.NewKey:
-		return app, "", nil
 	}
 
 	keys, err := a.ApplicationKeys(ctx, app.ID, 1000)
 	if err != nil {
 		return alloc.Application{}, "", err
+	}
+
+	// A KEY STANDS, AND NONE WAS ASKED FOR: the developer has it. One left with none (its first
+	// never written, or every one revoked) is given one.
+	if !o.NewKey && slices.ContainsFunc(keys, func(k alloc.ApplicationKey) bool { return keyStands(&k) }) {
+		return app, "", nil
 	}
 
 	key, err := webauth.NewToken(webauth.ApplicationKeyPrefix)
@@ -306,7 +327,7 @@ func devApplication(ctx context.Context, a *alloc.Allocator, o DevBrowsersOption
 	}
 
 	for i := range keys {
-		if keys[i].RevokedAt.IsZero() {
+		if keyStands(&keys[i]) {
 			if _, err := a.RevokeApplicationKey(ctx, keys[i].ID, alloc.ApplicationKeyRevoked, devBy); err != nil {
 				return alloc.Application{}, "", err
 			}
@@ -316,9 +337,17 @@ func devApplication(ctx context.Context, a *alloc.Allocator, o DevBrowsersOption
 	return app, key, nil
 }
 
-// devGolden is the dev browser golden, published: the newest one published where one stands, else
-// one built now, waited for while it builds.
-func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, out io.Writer) (string, error) {
+// keyStands says k is neither revoked nor expired.
+func keyStands(k *alloc.ApplicationKey) bool {
+	return k.RevokedAt.IsZero() && (k.ExpiresAt.IsZero() || time.Now().Before(k.ExpiresAt))
+}
+
+// devGolden is the dev browser golden, published, whose image was built from record (this billet and
+// this Dockerfile): one published where it stands, else one built now and waited for, so a billet
+// upgraded since a golden was built is never run in its stale image.
+func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, record string, out io.Writer) (string,
+	error,
+) {
 	scope := workspace.BrowserScope(DevGoldenImage)
 
 	var building string
@@ -341,10 +370,10 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, ou
 				continue
 			}
 
-			switch g.State {
-			case workspace.GoldenPublished:
+			switch {
+			case g.State == workspace.GoldenPublished && g.Evidence.Record == record:
 				return g.ID, nil
-			case workspace.GoldenBuilding, workspace.GoldenPublishing:
+			case g.State == workspace.GoldenBuilding || g.State == workspace.GoldenPublishing:
 				building = g.ID
 			}
 		}
@@ -433,6 +462,56 @@ func devConfig(o DevBrowsersOptions, dirs devDirectories, daemon docker.DaemonFa
 		},
 		Release: &config.ReleaseConfig{Automatic: &automatic},
 	}
+}
+
+// devMarker is the file that says a directory is `billet dev browsers`' own.
+const devMarker = "billet-dev-browsers"
+
+// claimDevDir says dir is a dev deployment's: it holds devMarker already, or its server directory is
+// empty and the marker is written now. A server directory holding anything without the marker is
+// some other deployment's state, which dev never opens.
+func claimDevDir(dir, server string) error {
+	switch info, err := os.Lstat(filepath.Join(dir, devMarker)); {
+	case err == nil && info.Mode().IsRegular():
+		return nil
+	case err == nil:
+		return fmt.Errorf("app: %s in %s is not billet dev browsers' marker", devMarker, dir)
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("app: read %s's marker: %w", dir, err)
+	}
+
+	held, err := os.ReadDir(server)
+	if err != nil {
+		return fmt.Errorf("app: read %s: %w", server, err)
+	}
+
+	if len(held) > 0 {
+		return fmt.Errorf("app: %s holds state billet dev browsers did not make; it keeps a directory of its own, "+
+			"so name another with --dir", server)
+	}
+
+	if _, err := (durablefile.Installer{}).InstallNew(dir, devMarker, 0o600, func(w io.Writer) error {
+		_, err := io.WriteString(w, "billet dev browsers keeps this directory (#1031); no deployment's state is here.\n")
+
+		return err
+	}); err != nil {
+		return fmt.Errorf("app: mark %s as billet dev browsers': %w", dir, err)
+	}
+
+	return nil
+}
+
+// devListen says addr is a loopback address by its IP, with a port: what the edge is served on and
+// what its origin names to every viewer.
+func devListen(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+
+	ip, err := netip.ParseAddr(host)
+
+	return err == nil && ip.Unmap().IsLoopback() && port != "" && port != "0"
 }
 
 // devAccess is the dev plane's identity exclusion, which lockDevDir already holds for the whole

@@ -334,17 +334,19 @@ The API answers who acted as a class (`application`, `live_view`, `operator`, `c
 
 ```console
 $ billet dev browsers --accept google-chrome
-Building browser golden 3f2a... on the local Docker daemon; a first build takes a few minutes.
 billet dev browsers serves the API at http://127.0.0.1:8411/api/v1/ for application 9c1e... (dev).
 Its key, shown once: bak_...
+Building browser golden 3f2a... on the local Docker daemon; a first build takes a few minutes.
 Its browser golden 3f2a... is published: sessions can start.
 ```
 
-The key is shown once, when the application is first made; `--new-key` makes another and revokes the rest. Everything it keeps (its ledger, its identity, its contexts) is in one directory, `billet-dev` under `$XDG_STATE_HOME` (else `~/.local/state`), or the one `--dir` names, held by one process at a time. The application is named `dev` and owned by your local name rather than a GitHub account; no other control plane opens a ledger holding one. Sessions, contexts, the live view and events behave as in a deployment, with three differences:
+The key is shown once, when the application is first made, or when it holds none that stands; `--new-key` makes another and revokes the rest. A browser image is rebuilt whenever the billet it carries changes. Everything it keeps (its ledger, its identity, its contexts) is in one directory, `billet-dev` under `$XDG_STATE_HOME` (else `~/.local/state`), or the one `--dir` names, held by one process at a time. The application is named `dev` and owned by your local name rather than a GitHub account; no other control plane opens a ledger holding one. Sessions, contexts, the live view and events behave as in a deployment, with three differences:
 
 - Each session runs in a container started fresh from an image built on your Docker daemon, with Chrome's sandbox on under Docker's default seccomp profile and the one rule Chrome's namespaces need, rather than in a microVM.
 - A session's network is Docker's bridge, so no list of allowed hosts is enforced, and a session naming one is refused.
 - The containers run a Linux billet. On Linux it is the one you ran; on a Mac, name a static Linux build for your daemon's machine with `--billet`.
+
+Its node reaches its control plane over loopback without certificates, as any single-machine deployment's does: on a machine others log in to, anyone who can reach its loopback port could act as its node, so run it where only you do.
 
 ## Removing an application
 

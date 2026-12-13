@@ -27,13 +27,17 @@ var ownerIDFields = []ownerIDField{
 	{"github.com/billet-dev/billet/internal/alloc.ApplicationOwner", "ID", "Type"},
 	{"github.com/billet-dev/billet/internal/api.ApplicationOwner", "ID", "Type"},
 	{"github.com/billet-dev/billet/internal/api.ApplicationView", "OwnerID", "OwnerType"},
+	{"github.com/billet-dev/billet/internal/state/ledgerdb.Application", "OwnerID", "OwnerType"},
 }
 
 // AN APPLICATION OWNER'S ID IS READ WITH ITS TYPE, EVERYWHERE (#1031): a Local owner's id is 1 in its
 // own space, so a function of the binary that reads an owner's id without reading its type could
 // take a developer's Local owner for GitHub's account 1. Every production package that depends on
 // alloc or api is type-checked against its dependencies' export data, so the type checker, not a
-// reading of the syntax, says whose field each selector reads.
+// reading of the syntax, says whose field each selector reads: by the field's own object, so a read
+// through an embedding struct is the owner's too. Each top-level declaration is one unit, a
+// function's body or a package variable's initializer. A tripwire: reading the type beside the id is
+// what it holds, not what is done with it. It reads the files this platform builds.
 func TestAnApplicationOwnersIDIsReadWithItsType(t *testing.T) {
 	if testing.Short() {
 		t.Skip("type-checks every package that depends on alloc")
@@ -123,14 +127,9 @@ func TestAnApplicationOwnersIDIsReadWithItsType(t *testing.T) {
 
 		for _, file := range files {
 			for _, decl := range file.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Body == nil {
-					continue
-				}
-
 				reads := map[string]bool{}
 
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
+				ast.Inspect(decl, func(n ast.Node) bool {
 					sel, ok := n.(*ast.SelectorExpr)
 					if !ok {
 						return true
@@ -141,13 +140,8 @@ func TestAnApplicationOwnersIDIsReadWithItsType(t *testing.T) {
 						return true
 					}
 
-					recv := s.Recv()
-					if ptr, ok := recv.(*types.Pointer); ok {
-						recv = ptr.Elem()
-					}
-
-					if named, ok := recv.(*types.Named); ok && named.Obj().Pkg() != nil {
-						reads[named.Obj().Pkg().Path()+"."+named.Obj().Name()+"."+s.Obj().Name()] = true
+					if field, ok := fieldOwner(s.Obj()); ok {
+						reads[field] = true
 					}
 
 					return true
@@ -161,8 +155,8 @@ func TestAnApplicationOwnersIDIsReadWithItsType(t *testing.T) {
 					read++
 
 					if !reads[f.typ+"."+f.owner] {
-						t.Errorf("%s reads %s.%s without its %s: %s", p.path+"."+fn.Name.Name, f.typ, f.id, f.owner,
-							fset.Position(fn.Pos()))
+						t.Errorf("a declaration of %s reads %s.%s without its %s: %s", p.path, f.typ, f.id, f.owner,
+							fset.Position(decl.Pos()))
 					}
 				}
 			}
@@ -173,6 +167,38 @@ func TestAnApplicationOwnersIDIsReadWithItsType(t *testing.T) {
 	if read < 3 {
 		t.Errorf("found %d functions reading an application owner's id, fewer than the binary has", read)
 	}
+}
+
+// fieldOwner names field as its declaring struct's package path, type name and field name, found
+// by the field's own position in the named types of its package's scope: a read through an
+// embedding struct, or an alias, names the struct that declares the field.
+func fieldOwner(obj types.Object) (string, bool) {
+	field, ok := obj.(*types.Var)
+	if !ok || !field.IsField() || field.Pkg() == nil {
+		return "", false
+	}
+
+	scope := field.Pkg().Scope()
+
+	for _, name := range scope.Names() {
+		tn, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok {
+			continue
+		}
+
+		st, ok := types.Unalias(tn.Type()).Underlying().(*types.Struct)
+		if !ok {
+			continue
+		}
+
+		for i := range st.NumFields() {
+			if st.Field(i) == field {
+				return field.Pkg().Path() + "." + tn.Name() + "." + field.Name(), true
+			}
+		}
+	}
+
+	return "", false
 }
 
 // moduleRoot is the directory of billet's go.mod.

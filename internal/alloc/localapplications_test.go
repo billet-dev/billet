@@ -62,3 +62,17 @@ func TestALocalApplicationIsALocalNamesAndTheLedgerSaysSo(t *testing.T) {
 		t.Errorf("a ledger whose local application was removed says %v, %v", holds, err)
 	}
 }
+
+// A LEDGER THAT CANNOT SAY WHETHER IT HOLDS A LOCAL APPLICATION SAYS SO, never that it holds none.
+func TestALedgerThatCannotSayHoldsLocalApplicationsSaysSo(t *testing.T) {
+	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	a := quarantineFleet(t, &now)
+
+	if err := a.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if holds, err := HoldsLocalApplications(t.Context(), a.db); err == nil || holds {
+		t.Errorf("a closed ledger answered %v, %v; want could-not-tell", holds, err)
+	}
+}

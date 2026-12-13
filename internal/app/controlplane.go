@@ -66,7 +66,7 @@ type ControlPlaneOptions struct {
 	// Steering is what billet's own harnesses change; nil in a deployment.
 	Steering *Steering
 
-	// dev is `billet dev browsers`' own control plane, which only OpenDevControlPlane opens.
+	// dev is `billet dev browsers`' own control plane, which only openDevControlPlane opens.
 	dev bool
 }
 
@@ -135,7 +135,7 @@ type ControlPlane struct {
 	planeJIT   map[string]nodeplane.JITSource
 	serverOpts []server.ControlPlaneOption
 	steering   Steering
-	// dev is `billet dev browsers`' own plane (OpenDevControlPlane): it runs no job and its edge
+	// dev is `billet dev browsers`' own plane (openDevControlPlane): it runs no job and its edge
 	// serves applications' keys alone.
 	dev bool
 
@@ -238,8 +238,10 @@ func OpenControlPlane(
 	// A DEVELOPER'S LEDGER IS ITS OWN COMMAND'S (#1031): one holding an application `billet dev
 	// browsers` made, owned by a local name no GitHub account is, is opened by no other control
 	// plane, and a ledger that cannot say is not opened either. Read as part of the open, under its
-	// access, so what follows its release is the claim.
-	if err == nil && !opts.dev {
+	// access, so what follows its release is the claim. ONLY A SQLITE LEDGER CAN BE ONE, since dev
+	// keeps its own in its directory, and a SQLite open has migrated by now; a PostgreSQL standby or
+	// probe may stand on a schema from before applications, which this would refuse for nothing.
+	if err == nil && !opts.dev && scansAtOpen(cfg) {
 		switch local, lerr := alloc.HoldsLocalApplications(ctx, db); {
 		case lerr != nil:
 			err = fmt.Errorf("whether this ledger is a developer's own: %w", lerr)
@@ -318,11 +320,11 @@ func OpenControlPlane(
 	return cp, nil
 }
 
-// OpenDevControlPlane opens `billet dev browsers`' own control plane (#1031): no GitHub target, no
+// openDevControlPlane opens `billet dev browsers`' own control plane (#1031): no GitHub target, no
 // job (its server waits for its stop with no tier), an edge serving applications' keys alone, and
 // the one plane that opens a ledger holding a Local application. Its steps after the open are
-// every plane's.
-func OpenDevControlPlane(ctx context.Context, cfg *config.Config, host Host) (*ControlPlane, error) {
+// every plane's. Only ServeDevBrowsers calls it.
+func openDevControlPlane(ctx context.Context, cfg *config.Config, host Host) (*ControlPlane, error) {
 	return OpenControlPlane(ctx, cfg, host, nil, ControlPlaneOptions{dev: true})
 }
 

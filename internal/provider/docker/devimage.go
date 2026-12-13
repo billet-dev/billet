@@ -82,12 +82,19 @@ func writeDevContext(dir string, billet []byte) (string, error) {
 		}
 	}
 
+	return DevImageRecord(billet), nil
+}
+
+// DevImageRecord is the digest of the build context a dev browser image is built from with billet:
+// its Dockerfile and billet's digest, which its golden's evidence records, so a golden built from
+// another billet or another Dockerfile is told from this one.
+func DevImageRecord(billet []byte) string {
 	sum := sha256.New()
-	_, _ = sum.Write(dockerfile)
+	_, _ = sum.Write([]byte(devDockerfile()))
 	billetSum := sha256.Sum256(billet)
 	_, _ = sum.Write(billetSum[:])
 
-	return hex.EncodeToString(sum.Sum(nil)), nil
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // linuxExecutableFor refuses billet bytes that are not a static Linux executable for arch, the
