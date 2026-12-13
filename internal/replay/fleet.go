@@ -129,7 +129,7 @@ func ownerOf(target string) string {
 // and the replay would model more room than there is. A tier on every host needs no
 // pin; on one, a pin says it; on some of several, a pin cannot say it, and a replay
 // that pretended would measure another fleet, so it is refused by name.
-func pinByBackend(t jobtrace.Tier, declared []jobtrace.Host, kept []Host) (string, error) {
+func pinByBackend(t *jobtrace.Tier, declared []jobtrace.Host, kept []Host) (string, error) {
 	if t.Node != "" || len(t.Providers) == 0 {
 		return t.Node, nil
 	}
@@ -327,7 +327,8 @@ func FleetFromDocument(doc jobtrace.Fleet) (Fleet, []string, error) {
 
 	var errs []error
 
-	for _, t := range doc.Tiers {
+	for i := range doc.Tiers {
+		t := &doc.Tiers[i]
 		if t.Node != "" && !slices.ContainsFunc(f.Hosts, func(h Host) bool { return h.Name == t.Node }) {
 			errs = append(errs, fmt.Errorf("replay: tier %q is pinned to %q, a remote host the simulated backend "+
 				"cannot model", t.Label, t.Node))
@@ -342,8 +343,14 @@ func FleetFromDocument(doc jobtrace.Fleet) (Fleet, []string, error) {
 			continue
 		}
 
+		// A SITE IS A LIST OF ONE: it confines and ranks a tier as `sites` naming it alone.
+		sites := slices.Clone(t.Sites)
+		if t.Site != "" {
+			sites = []string{t.Site}
+		}
+
 		f.Tiers = append(f.Tiers, TierShape{Label: t.Label, VCPU: t.VCPU, Memory: t.Memory, Node: node,
-			Target: t.Target})
+			Target: t.Target, Sites: sites})
 	}
 
 	if err := errors.Join(errs...); err != nil {

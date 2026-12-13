@@ -1577,7 +1577,8 @@ func (t Tier) AllowsSite(site string) bool {
 
 // SiteRank is where site stands in this tier's site preference (Sites), first being 0,
 // and 0 for a tier that lists none: placement ranks a host by its provider's preference,
-// then by this, then by server.placement.
+// then by this, then by server.placement. A site the tier does not allow is also 0, so a
+// caller asks AllowsSite first, as placement's eligibility does.
 func (t Tier) SiteRank(site string) int {
 	if i := slices.Index(t.Sites, site); i > 0 {
 		return i

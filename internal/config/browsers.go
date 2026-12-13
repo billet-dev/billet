@@ -118,46 +118,6 @@ func checkBrowserSitesWritten(data []byte) error {
 	return nil
 }
 
-// checkTierSitesWritten refuses a tier's sites key written with no list after it (#1541),
-// for the reason checkBrowserSitesWritten gives: yaml.v3 decodes it to the nil slice an
-// absent key decodes to, which places the tier at any site.
-func checkTierSitesWritten(data []byte) error {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil //nolint:nilerr // the strict decode reports a document that does not parse
-	}
-
-	node := &doc
-	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
-		node = node.Content[0]
-	}
-
-	tiers := mappingValue(node, "tiers")
-	if tiers == nil || tiers.Kind != yaml.SequenceNode {
-		return nil
-	}
-
-	for i, tier := range tiers.Content {
-		sites := mappingValue(tier, "sites")
-		if sites == nil {
-			continue
-		}
-
-		if sites.Kind != yaml.SequenceNode {
-			return fmt.Errorf("line %d: tiers[%d].sites must be a list of declared sites; leave the key out to "+
-				"place the tier at any site", sites.Line, i)
-		}
-
-		for j, entry := range sites.Content {
-			if entry.Kind != yaml.ScalarNode || entry.Tag == "!!null" {
-				return fmt.Errorf("line %d: tiers[%d].sites[%d] names no site", entry.Line, i, j)
-			}
-		}
-	}
-
-	return nil
-}
-
 // mappingValue is the value key names in mapping node, nil when node is no mapping or names
 // no such key.
 func mappingValue(node *yaml.Node, key string) *yaml.Node {
