@@ -6,6 +6,7 @@ The failure mode of this system is a job that queues rather than an error. Start
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| `billet check` says `units    FAIL /etc/systemd/system/billet-node.service is -rw-rw-rw-, writable by every account` ([#2023](https://github.com/billet-dev/billet/issues/2023)) | a host-upgrade rollback by a billet from before [#2011](https://github.com/billet-dev/billet/issues/2011) turned a masked unit (a link to `/dev/null`) into an empty root-owned file at 0666, which any local account can write and systemd loads at the next daemon-reload. A writable unit elsewhere, or one not root's, is a `WARN`; an upgrade's own probe reports it without failing | if it was a mask, remove the file and run `systemctl mask` for the unit again; otherwise `chmod o-w` it |
 | `billet status` shows the tier at `0 available` | billet advertises nothing for it; another tier's reservation holds the capacity, or no live node can serve it | reduce a tier, raise the ceiling, or check the node is registered and live |
 | the label matches nothing | `runs-on` must equal a tier's scale-set name exactly: its `runs_on`, or its label when it has none (`billet check` lists both) | fix the label or the tier |
 | the runner group grants no repository | a group with selected visibility and an empty repository list routes nothing and reports nothing; `billet check` refuses it, and a REST `PATCH` that sets visibility without re-sending repository ids clears the list | grant the repository in the group |

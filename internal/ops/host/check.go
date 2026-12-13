@@ -243,6 +243,18 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		reportNeedrestart(ctx, env.Stdout, "/")
 	}
 
+	// A UNIT FILE ANY ACCOUNT CAN WRITE (#2023), which a rollback from before #2011 left of a
+	// masked unit. Fatal on its own, and reported only in an upgrade's probe, whose verdict
+	// is the candidate's: a host carrying one would otherwise roll back every upgrade, the
+	// one that stops a rollback from making them included.
+	var unitFailure error
+
+	if runtime.GOOS == "linux" {
+		if err := checkUnitFiles(env.Stdout, unitFileDirs, adminUnitDir); err != nil && !opts.maintenanceProbe {
+			unitFailure = err
+		}
+	}
+
 	// THE FLAG ALONE, not BILLET_MAINTENANCE: an operator who exported that would
 	// lose a real mismatch, and every billet that reads this lists the flag, which
 	// the Ansible role passes to any that does.
@@ -1008,7 +1020,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// broken App — or with a cache store nothing can reach — is still a failed
 	// check. JOINED rather than ordered, because neither of them is the other's
 	// consequence and an operator with both has both to fix.
-	return report, errors.Join(githubFailure, workspacesFailure, cacheFailure, dockerFailure)
+	return report, errors.Join(unitFailure, githubFailure, workspacesFailure, cacheFailure, dockerFailure)
 }
 
 // checkTierRunnerGroup reaches the verdict the server reaches at startup for a
