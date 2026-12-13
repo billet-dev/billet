@@ -66,7 +66,9 @@ type ControlPlaneOptions struct {
 	// Steering is what billet's own harnesses change; nil in a deployment.
 	Steering *Steering
 
-	// dev is `billet dev browsers`' own control plane, which only openDevControlPlane opens.
+	// dev is `billet dev browsers`' own control plane (#1031), which only ServeDevBrowsers asks for: no
+	// GitHub target, no job (its server waits for its stop with no tier), an edge serving applications'
+	// keys alone, and the one plane that opens a ledger holding a Local application.
 	dev bool
 }
 
@@ -135,7 +137,7 @@ type ControlPlane struct {
 	planeJIT   map[string]nodeplane.JITSource
 	serverOpts []server.ControlPlaneOption
 	steering   Steering
-	// dev is `billet dev browsers`' own plane (openDevControlPlane): it runs no job and its edge
+	// dev is `billet dev browsers`' own plane (ControlPlaneOptions.dev): it runs no job and its edge
 	// serves applications' keys alone.
 	dev bool
 
@@ -318,14 +320,6 @@ func OpenControlPlane(
 	cp.self = cp
 
 	return cp, nil
-}
-
-// openDevControlPlane opens `billet dev browsers`' own control plane (#1031): no GitHub target, no
-// job (its server waits for its stop with no tier), an edge serving applications' keys alone, and
-// the one plane that opens a ledger holding a Local application. Its steps after the open are
-// every plane's. Only ServeDevBrowsers calls it.
-func openDevControlPlane(ctx context.Context, cfg *config.Config, host Host) (*ControlPlane, error) {
-	return OpenControlPlane(ctx, cfg, host, nil, ControlPlaneOptions{dev: true})
 }
 
 // Close closes the ledger. Close the Controller, if one was made, first.

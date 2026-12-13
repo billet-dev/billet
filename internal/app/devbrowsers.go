@@ -79,7 +79,7 @@ type DevBrowsersReady struct {
 }
 
 // ServeDevBrowsers runs `billet dev browsers`' deployment until ctx ends (#1031): its own control
-// plane over a SQLite ledger in o.Dir (OpenDevControlPlane: no GitHub, no job, an edge serving
+// plane over a SQLite ledger in o.Dir (ControlPlaneOptions.dev: no GitHub, no job, an edge serving
 // applications' keys alone), a node in this process on its loopback wire running each browser
 // session in a local Docker container (docker.DevBrowsers), a sealing key for its contexts, an
 // application owned by o.Owner's local name with a key printed once, and its browser golden built
@@ -140,13 +140,13 @@ func ServeDevBrowsers(ctx context.Context, o DevBrowsersOptions) error {
 
 	cfg := devConfig(o, dirs, daemon)
 
-	cp, err := openDevControlPlane(ctx, cfg, Host{
+	cp, err := OpenControlPlane(ctx, cfg, Host{
 		ServerAccess:  devAccess,
 		AuthorityLock: devAccess,
 		Ready:         func() error { return nil },
 		Status:        func(string) error { return nil },
 		Out:           o.Out,
-	})
+	}, nil, ControlPlaneOptions{dev: true})
 	if err != nil {
 		return err
 	}

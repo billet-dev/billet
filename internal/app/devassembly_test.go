@@ -49,9 +49,9 @@ func TestTheDevPlaneServesItsShapes(t *testing.T) {
 	o := DevBrowsersOptions{Dir: dir, Listen: listen, Owner: "developer"}
 	cfg := devConfig(o, dirs, docker.DaemonFacts{CPUs: 4, Memory: 8 * config.GiB, Arch: config.ArchX64})
 
-	cp, err := openDevControlPlane(t.Context(), cfg, devTestHost())
+	cp, err := OpenControlPlane(t.Context(), cfg, devTestHost(), nil, ControlPlaneOptions{dev: true})
 	if err != nil {
-		t.Fatalf("openDevControlPlane: %v", err)
+		t.Fatalf("the dev plane's open: %v", err)
 	}
 
 	t.Cleanup(func() { _ = cp.Close() })

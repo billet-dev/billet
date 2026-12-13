@@ -36,9 +36,9 @@ func TestADevLedgerIsOpenedByTheDevPlaneAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dev, err := openDevControlPlane(t.Context(), cfg, devTestHost())
+	dev, err := OpenControlPlane(t.Context(), cfg, devTestHost(), nil, ControlPlaneOptions{dev: true})
 	if err != nil {
-		t.Fatalf("openDevControlPlane: %v", err)
+		t.Fatalf("the dev plane's open: %v", err)
 	}
 
 	quotas := application.Quotas{Contexts: 1, ConcurrentSessions: 1, SessionsPerMinute: 1}
@@ -62,7 +62,7 @@ func TestADevLedgerIsOpenedByTheDevPlaneAlone(t *testing.T) {
 		t.Fatalf("a control plane over a developer's ledger: %v, want ErrDevLedger", err)
 	}
 
-	again, err := openDevControlPlane(t.Context(), cfg, devTestHost())
+	again, err := OpenControlPlane(t.Context(), cfg, devTestHost(), nil, ControlPlaneOptions{dev: true})
 	if err != nil {
 		t.Fatalf("the dev plane over its own ledger again: %v", err)
 	}
