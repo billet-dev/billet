@@ -1775,7 +1775,9 @@ func TestASuspensionAskedToEndItsHoldersAnswersWhomItEnded(t *testing.T) {
 		t.Fatalf("SuspendWorkspace = %v, %v", teardown, err)
 	}
 
-	want := guestcheckout.RequestSuspend + " " + theNextGeneration + " " + guestcheckout.RequestEndHolders
+	// AND WHAT A REFUSAL ENDED, ASKED OF A FORK AT THIS BILLET'S REVISION (#1685).
+	want := guestcheckout.RequestSuspend + " " + theNextGeneration + " " + guestcheckout.RequestEndHolders + " " +
+		guestcheckout.RequestSaysEnded
 	if asked := guest.asked(); len(asked) != 1 || asked[0] != want {
 		t.Errorf("the guest was asked %q, want %q", asked, want)
 	}
