@@ -195,6 +195,36 @@ func (q *Queries) ListBrowserSessionHosts(ctx context.Context, sessionID string)
 	return items, nil
 }
 
+const listRecordingSessionsOf = `-- name: ListRecordingSessionsOf :many
+SELECT session_id
+  FROM browser_session_host_records
+ WHERE application_id = $1
+`
+
+// The sessions of an application that record their hosts, which its API's sessions say.
+func (q *Queries) ListRecordingSessionsOf(ctx context.Context, applicationID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRecordingSessionsOf, applicationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var session_id string
+		if err := rows.Scan(&session_id); err != nil {
+			return nil, err
+		}
+		items = append(items, session_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markBrowserSessionHostsAsked = `-- name: MarkBrowserSessionHostsAsked :execrows
 UPDATE browser_session_host_records
    SET state = 'asked', read_at = CAST($1 AS TEXT)

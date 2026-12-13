@@ -87,3 +87,9 @@ DELETE FROM browser_session_host_records
         OR (s.ended_at <> '' AND s.ended_at < CAST(@before AS TEXT)))
        AND NOT EXISTS (SELECT 1 FROM browser_session_hosts h WHERE h.session_id = r.session_id)
      LIMIT CAST(@max_rows AS BIGINT));
+
+-- name: ListRecordingSessionsOf :many
+-- The sessions of an application that record their hosts, which its API's sessions say.
+SELECT session_id
+  FROM browser_session_host_records
+ WHERE application_id = @application_id;

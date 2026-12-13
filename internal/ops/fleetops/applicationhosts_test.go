@@ -36,10 +36,26 @@ func recordedSession(t *testing.T, stateDir, cfg, app, session string, hosts []a
 		t.Fatalf("write the record: %v", err)
 	}
 
-	if err := ledgerOf(t, cfg).SettleSessionHosts(t.Context(), session, alloc.SessionHostsRead{Hosts: hosts,
-		NotHostnames: 2}); err != nil {
-		t.Fatalf("SettleSessionHosts: %v", err)
+	withLedger(t, cfg, func(a *alloc.Allocator) {
+		if err := a.SettleSessionHosts(t.Context(), session, alloc.SessionHostsRead{Hosts: hosts,
+			NotHostnames: 2}); err != nil {
+			t.Fatalf("SettleSessionHosts: %v", err)
+		}
+	})
+}
+
+// withLedger runs f over the ledger at cfg, closed before it returns, so the next open of its
+// state directory is not refused.
+func withLedger(t *testing.T, cfg string, f func(a *alloc.Allocator)) {
+	t.Helper()
+
+	a, closeDB, err := ControlPlaneAllocator(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("open the ledger: %v", err)
 	}
+	defer closeDB()
+
+	f(a)
 }
 
 // AN OPERATOR RECORDS AN APPLICATION'S SESSIONS' HOSTS FOR A WHILE, AND READS THEM (#1587): a window
@@ -74,12 +90,21 @@ func TestAnOperatorRecordsAndReadsAnApplicationsSessionsHosts(t *testing.T) {
 		t.Errorf("record-hosts printed %q", out)
 	}
 
-	id := ledgerOfName(t, cfg, "backend")
+	var id string
 
-	if w, ok, err := ledgerOf(t, cfg).HostRecordingOf(t.Context(), id); err != nil || !ok ||
-		w.Until.Before(time.Now().Add(119*time.Minute)) || w.Until.After(time.Now().Add(2*time.Hour)) {
-		t.Errorf("the window is %+v, %t, %v; want two hours from now", w, ok, err)
-	}
+	withLedger(t, cfg, func(a *alloc.Allocator) {
+		ap, err := a.ApplicationNamed(t.Context(), "backend")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		id = ap.ID
+
+		if w, ok, err := a.HostRecordingOf(t.Context(), id); err != nil || !ok ||
+			w.Until.Before(time.Now().Add(119*time.Minute)) || w.Until.After(time.Now().Add(2*time.Hour)) {
+			t.Errorf("the window is %+v, %t, %v; want two hours from now", w, ok, err)
+		}
+	})
 
 	recordedSession(t, stateDir, cfg, id, "s1", []alloc.SessionHost{{Host: "www.example.com", Requests: 4,
 		Answered: true}, {Host: "blocked.example.net", Requests: 1}, {Host: "static.example.com", Requests: 2,

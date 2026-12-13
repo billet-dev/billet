@@ -68,7 +68,17 @@ func (e *edgeBrowsers) Start(ctx context.Context, req api.BrowserStart) (api.Bro
 		return api.BrowserSessionView{}, startRefusal(err)
 	}
 
-	return sessionView(s), nil
+	v := sessionView(s)
+
+	// A RECORD THAT CANNOT BE READ BACK IS NO REFUSAL of a session already recorded, and is said
+	// as recording: a disclosure that could not be told is made, never withheld. The session's
+	// own read says which.
+	var readErr error
+	if _, v.RecordsHosts, readErr = e.a.SessionHostRecordOf(ctx, s.ID); readErr != nil {
+		v.RecordsHosts = true
+	}
+
+	return v, nil
 }
 
 // noGoldenFitsWords says why no golden can run a session, by each reason its goldens gave, in
@@ -244,7 +254,13 @@ func (e *edgeBrowsers) Session(ctx context.Context, id string) (api.BrowserSessi
 		return api.BrowserSessionView{}, err
 	}
 
-	return sessionView(s), nil
+	v := sessionView(s)
+
+	if _, v.RecordsHosts, err = e.a.SessionHostRecordOf(ctx, s.ID); err != nil {
+		return api.BrowserSessionView{}, err
+	}
+
+	return v, nil
 }
 
 func (e *edgeBrowsers) Sessions(ctx context.Context, applicationID string, includeEnded bool, limit int,
@@ -254,9 +270,16 @@ func (e *edgeBrowsers) Sessions(ctx context.Context, applicationID string, inclu
 		return nil, err
 	}
 
+	recording, err := e.a.RecordingSessionsOf(ctx, applicationID)
+	if err != nil {
+		return nil, err
+	}
+
 	out := make([]api.BrowserSessionView, 0, len(list))
 	for i := range list {
-		out = append(out, sessionView(list[i]))
+		v := sessionView(list[i])
+		v.RecordsHosts = recording[list[i].ID]
+		out = append(out, v)
 	}
 
 	return out, nil

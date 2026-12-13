@@ -240,6 +240,29 @@ func (a *Allocator) SessionHostRecordOf(ctx context.Context, sessionID string) (
 	return hostRecordFrom(rows[0]), true, nil
 }
 
+// RecordingSessionsOf are the sessions of an application that record their hosts, as a set.
+func (a *Allocator) RecordingSessionsOf(ctx context.Context, appID string) (map[string]bool, error) {
+	var ids []string
+
+	err := a.db.View(ctx, func(tx querier) error {
+		var err error
+
+		ids, err = state.ReadQueries(tx).ListRecordingSessionsOf(ctx, appID)
+
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("alloc: read application %s's recording sessions: %w", appID, err)
+	}
+
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+
+	return out, nil
+}
+
 // AskSessionHosts marks a session's record asked before its browser is asked (#1587), answering
 // whether this call may ask it: false where it was asked or settled already, so a controller
 // started again never asks a browser twice.
