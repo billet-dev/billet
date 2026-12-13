@@ -4,19 +4,21 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 )
 
-// A LAMBDA-MICROVM NODE'S CHECK SAYS EACH PART, AND FAILS ON ONE UNPROVED: in a maintenance probe it
-// asks AWS nothing and says so, proves its billet, and fails on a gateway that does not answer,
-// since such a node serves no session.
+// A LAMBDA-MICROVM NODE'S CHECK SAYS EACH PART, AND FAILS ON ONE UNPROVED: it fails on a gateway that
+// does not answer, since such a node serves no session; a maintenance probe asks AWS nothing, says
+// each part, and fails on none, so a gateway already down never rolls an upgrade back.
 func TestALambdaMicroVMNodesCheckSaysEachPartAndFailsOnOne(t *testing.T) {
 	t.Parallel()
 
@@ -34,31 +36,29 @@ func TestALambdaMicroVMNodesCheckSaysEachPartAndFailsOnOne(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	me, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
+	account := gatewayAccount(t)
 
 	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderLambdaMicroVM, StateDir: dir,
 		LambdaMicroVM: &config.LambdaMicroVMConfig{
 			Region: "us-west-2", EgressConnector: "arn:aws:lambda:us-west-2:111122223333:network-connector:nc-1",
 			Gateway: config.LambdaMicroVMGateway{Address: "10.0.1.5:3128",
-				ControlSocket: filepath.Join(dir, "no-gateway.sock"), Account: me.Username},
+				ControlSocket: filepath.Join(dir, "no-gateway.sock"), Account: account},
 			Build: config.LambdaMicroVMBuild{Billet: billet,
 				BuilderRole: "arn:aws:iam::111122223333:role/billet-image-builder"},
 		}}}
 
 	var out bytes.Buffer
 
-	err = checkLambdaMicroVM(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, cfg, true)
-	if err == nil || !strings.Contains(err.Error(), "would serve no browser session") {
-		t.Errorf("a gateway that does not answer: %v, want the check failed", err)
+	// A MAINTENANCE PROBE SAYS IT AND PASSES.
+	if err := checkLambdaMicroVM(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, cfg, true); err != nil {
+		t.Errorf("a maintenance probe failed on the gateway: %v", err)
 	}
 
 	for _, want := range []string{
 		"microvm  billet: " + billet + " is linux/amd64",
-		"microvm  gateway: FAILED",
+		"microvm  gateway: FAILED: the gateway does not answer",
 		"skipped during maintenance",
+		"said, not failed, during maintenance",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the check said no %q:\n%s", want, out.String())
@@ -67,5 +67,49 @@ func TestALambdaMicroVMNodesCheckSaysEachPartAndFailsOnOne(t *testing.T) {
 
 	if strings.Contains(out.String(), "connector:") || strings.Contains(out.String(), "builder:") {
 		t.Errorf("a maintenance probe judged AWS's parts:\n%s", out.String())
+	}
+}
+
+// gatewayAccount is an account whose uid is not root's, which a gateway's account must be, so the
+// check reaches the gateway's own answer: the caller's own, or nobody's when it runs as root.
+func gatewayAccount(t *testing.T) string {
+	t.Helper()
+
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if me.Uid != "0" {
+		return me.Username
+	}
+
+	if _, err := user.Lookup("nobody"); err != nil {
+		t.Skipf("run as root on a host with no nobody account: %v", err)
+	}
+
+	return "nobody"
+}
+
+// ONE PART UNPROVED FAILS THE CHECK, BUT NOT A MAINTENANCE PROBE, which says it; every part proved
+// fails neither.
+func TestALambdaMicroVMVerdictFailsOnAnyPartButInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	env := cli.Env{Stdout: &out, Stderr: &out}
+	failed := app.LambdaMicroVMProof{Builder: errors.New("not assumed"), Asked: true}
+
+	if err := lambdaMicroVMVerdict(env, failed, false); err == nil || !strings.Contains(err.Error(), "not assumed") {
+		t.Errorf("a builder not assumed: %v, want the check failed naming it", err)
+	}
+
+	if err := lambdaMicroVMVerdict(env, failed, true); err != nil || !strings.Contains(out.String(), "said, not failed") {
+		t.Errorf("in maintenance: %v, said %q; want it passed and said", err, out.String())
+	}
+
+	if err := lambdaMicroVMVerdict(env, app.LambdaMicroVMProof{Asked: true}, false); err != nil {
+		t.Errorf("every part proved: %v", err)
 	}
 }

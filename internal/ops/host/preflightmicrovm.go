@@ -14,7 +14,9 @@ import (
 // checkLambdaMicroVM is `billet check`'s word on a lambda-microvm node (ADR-057): its golden's
 // billet, its gateway, its egress connector by the provider's own proof, and its image builder,
 // each said, a failure of any failing the check, since a node of them serves no session. A
-// maintenance probe asks AWS nothing and says so.
+// maintenance probe (an upgrade's, or its rollback's validation) asks AWS nothing and fails on
+// nothing of them, saying each: a gateway already down would otherwise roll back every upgrade,
+// the one that would mend it among them.
 func checkLambdaMicroVM(ctx context.Context, env cli.Env, cfg *config.Config, maintenanceProbe bool) error {
 	proof, err := app.ProveLambdaMicroVMNode(ctx, cfg, deploymentid.Preflight, !maintenanceProbe)
 	if err != nil {
@@ -45,9 +47,22 @@ func checkLambdaMicroVM(ctx context.Context, env cli.Env, cfg *config.Config, ma
 		say("builder", proof.Builder, b.Build.BuilderRole+" assumed by this node's credential; nothing created")
 	}
 
-	if err := proof.Err(); err != nil {
+	return lambdaMicroVMVerdict(env, proof, maintenanceProbe)
+}
+
+// lambdaMicroVMVerdict fails the check on any part unproved, unless in a maintenance probe, which
+// says it and passes.
+func lambdaMicroVMVerdict(env cli.Env, proof app.LambdaMicroVMProof, maintenanceProbe bool) error {
+	err := proof.Err()
+
+	switch {
+	case err == nil:
+		return nil
+	case maintenanceProbe:
+		fmt.Fprintf(env.Stdout, "microvm  (said, not failed, during maintenance: this node would serve no browser session)\n")
+
+		return nil
+	default:
 		return fmt.Errorf("node.lambda_microvm: this node would serve no browser session: %w", err)
 	}
-
-	return nil
 }

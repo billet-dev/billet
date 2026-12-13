@@ -37,6 +37,13 @@ func elfHeader(class elf.Class, typ elf.Type, machine elf.Machine) []byte {
 	return b
 }
 
+// withOSABI is header for another ABI.
+func withOSABI(header []byte, abi elf.OSABI) []byte {
+	header[7] = byte(abi)
+
+	return header
+}
+
 // THE BILLET EVERY GOLDEN'S IMAGE RUNS IS A LINUX/AMD64 EXECUTABLE: an image is x86_64 whatever
 // the node's machine, and nothing installs that billet for a node on another, so anything else is
 // refused by name before a build would run it.
@@ -53,6 +60,7 @@ func TestTheImagesBilletIsProvedLinuxAMD64(t *testing.T) {
 		"amd64 pie":   {body: elfHeader(elf.ELFCLASS64, elf.ET_DYN, elf.EM_X86_64)},
 		"arm64":       {body: elfHeader(elf.ELFCLASS64, elf.ET_EXEC, elf.EM_AARCH64), want: "not linux/amd64"},
 		"386":         {body: elfHeader(elf.ELFCLASS32, elf.ET_EXEC, elf.EM_386), want: "not linux/amd64"},
+		"freebsd":     {body: withOSABI(elfHeader(elf.ELFCLASS64, elf.ET_EXEC, elf.EM_X86_64), elf.ELFOSABI_FREEBSD), want: "not linux/amd64"},
 		"an object":   {body: elfHeader(elf.ELFCLASS64, elf.ET_REL, elf.EM_X86_64), want: "is no executable"},
 		"not an elf":  {body: []byte("#!/bin/sh\necho billet\n"), want: "is no executable"},
 		"nothing yet": {want: "no such file"},
@@ -89,16 +97,19 @@ func TestAProofThatMayNotAskAWSProvesOnlyWhatIsLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	me, err := user.Current()
-	if err != nil {
+	account := "nobody"
+
+	if me, err := user.Current(); err != nil {
 		t.Fatal(err)
+	} else if me.Uid != "0" {
+		account = me.Username
 	}
 
 	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderLambdaMicroVM, StateDir: dir,
 		LambdaMicroVM: &config.LambdaMicroVMConfig{
 			Region: "us-west-2", EgressConnector: "arn:aws:lambda:us-west-2:111122223333:network-connector:nc-1",
 			Gateway: config.LambdaMicroVMGateway{Address: "10.0.1.5:3128",
-				ControlSocket: filepath.Join(dir, "no-gateway.sock"), Account: me.Username},
+				ControlSocket: filepath.Join(dir, "no-gateway.sock"), Account: account},
 			Build: config.LambdaMicroVMBuild{Billet: billet,
 				BuilderRole: "arn:aws:iam::111122223333:role/billet-image-builder"},
 		}}}
@@ -113,8 +124,8 @@ func TestAProofThatMayNotAskAWSProvesOnlyWhatIsLocal(t *testing.T) {
 		t.Error("a proof told to ask AWS nothing says it asked")
 	case proof.Billet != nil:
 		t.Errorf("a linux/amd64 billet: %v", proof.Billet)
-	case proof.Gateway == nil:
-		t.Error("a gateway with no socket was proved")
+	case proof.Gateway == nil || !strings.Contains(proof.Gateway.Error(), "the gateway does not answer"):
+		t.Errorf("a gateway with no socket: %v, want it asked and not answering", proof.Gateway)
 	case proof.Connector != nil || proof.Builder != nil || proof.Version != "":
 		t.Errorf("AWS's parts were judged without asking: %+v", proof)
 	case proof.Err() == nil:

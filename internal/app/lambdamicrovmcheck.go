@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"debug/elf"
 	"errors"
@@ -100,21 +99,23 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 
 // proveAMD64Billet proves the billet at path is a linux/amd64 executable: an image is x86_64
 // whatever the node's own machine is, and nothing installs that billet for a node on another.
+// Its headers alone are read, never the whole binary.
 func proveAMD64Billet(path string) error {
-	body, err := regularfile.ReadFile(path, maxImageBillet, regularfile.Options{})
+	file, _, err := regularfile.Open(path, regularfile.Options{})
 	if err != nil {
 		return fmt.Errorf("node.lambda_microvm.build.billet: %w", err)
 	}
 
-	f, err := elf.NewFile(bytes.NewReader(body))
+	defer func() { _ = file.Close() }()
+
+	f, err := elf.NewFile(file)
 	if err != nil {
 		return fmt.Errorf("node.lambda_microvm.build.billet %s is no executable: %w", path, err)
 	}
 
-	defer func() { _ = f.Close() }()
-
 	switch {
-	case f.Class != elf.ELFCLASS64 || f.Machine != elf.EM_X86_64:
+	case f.Class != elf.ELFCLASS64 || f.Machine != elf.EM_X86_64 ||
+		(f.OSABI != elf.ELFOSABI_NONE && f.OSABI != elf.ELFOSABI_LINUX):
 		return fmt.Errorf("node.lambda_microvm.build.billet %s is for %s, not linux/amd64, which every image runs",
 			path, f.Machine)
 	case f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN:
