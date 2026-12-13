@@ -72,12 +72,14 @@ func (c *Controller) readHosts(ctx context.Context, s browser.Session, cmp works
 		return
 	case rec.State != alloc.HostsToRead:
 		return
-	case s.StartedAt.IsZero() || s.Launch == "":
+	case cmp.Phase == workspace.PhasePlaced:
+		// NEVER HANDED TO ITS HOST, so no browser of it ran.
 		c.settleHosts(ctx, s, alloc.SessionHostsRead{Unrecorded: alloc.HostsNeverStarted})
 
 		return
-	case cmp.Phase != workspace.PhaseRunning:
-		// A BROWSER THAT RAN AND NO LONGER CAN BE ASKED is unread, never one that did not run.
+	case s.StartedAt.IsZero() || s.Launch == "" || cmp.Phase != workspace.PhaseRunning:
+		// A BROWSER THAT MAY HAVE RUN AND CANNOT BE ASKED (a start no answer recorded, or a compute
+		// no longer running) is unread: could-not-tell is never that it did not run.
 		c.settleHosts(ctx, s, alloc.SessionHostsRead{Unrecorded: alloc.HostsUnread})
 
 		return

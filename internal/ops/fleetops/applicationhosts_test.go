@@ -73,6 +73,7 @@ func TestAnOperatorRecordsAndReadsAnApplicationsSessionsHosts(t *testing.T) {
 	}{
 		{[]string{"record-hosts", "backend"}, "give --for"},
 		{[]string{"record-hosts", "backend", "--for", "25h"}, "give --for"},
+		{[]string{"record-hosts", "backend", "--for", "500ms"}, "give --for"},
 		{[]string{"record-hosts", "backend", "--for", "1h", "--off"}, "not both"},
 		{[]string{"record-hosts", "nobody", "--for", "1h"}, "nobody"},
 	} {
@@ -134,6 +135,29 @@ func TestAnOperatorRecordsAndReadsAnApplicationsSessionsHosts(t *testing.T) {
 	if err := appsErr(t, cfg, "", "hosts", "backend", "--session", "s2"); err == nil ||
 		!strings.Contains(err.Error(), "no recorded session s2") {
 		t.Errorf("an unknown session answered %v", err)
+	}
+
+	// ANOTHER APPLICATION'S SESSION IS ONE IT DOES NOT HAVE, in the same words: nothing of it is
+	// read out under this application's name.
+	apps(t, cfg, "", "create", "--name", "frontend", "--owner", "acme")
+
+	var other string
+
+	withLedger(t, cfg, func(a *alloc.Allocator) {
+		ap, err := a.ApplicationNamed(t.Context(), "frontend")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		other = ap.ID
+	})
+
+	recordedSession(t, stateDir, cfg, other, "s9", []alloc.SessionHost{{Host: "secret.example.org", Requests: 1,
+		Answered: true}})
+
+	if err := appsErr(t, cfg, "", "hosts", "backend", "--session", "s9"); err == nil ||
+		!strings.Contains(err.Error(), "no recorded session s9") || strings.Contains(err.Error(), "secret") {
+		t.Errorf("another application's session read under backend answered %v", err)
 	}
 
 	if out, _ := apps(t, cfg, "", "record-hosts", "backend", "--off"); !strings.Contains(out, "goes on until it ends") {

@@ -1613,11 +1613,11 @@ type pageStep struct {
 func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info targetInfo, waiting bool) {
 	steps := []pageStep{{"Page.enable", nil}}
 
-	// A RECORDING LAUNCH'S PAGE GIVES ITS NETWORK EVENTS (#1587); a page's network events are
-	// not what Runtime.enable is, and no page can see them.
+	// A RECORDING LAUNCH'S PAGE GIVES ITS NETWORK EVENTS AND ITS CHILDREN (#1587), best-effort and
+	// before anything of the identity, so a page whose recording failed still runs with all of
+	// its identity; a page's network events are not what Runtime.enable is, and no page can see them.
 	if b.rec != nil {
-		steps = append(steps, pageStep{"Network.enable", networkRecording},
-			pageStep{"Target.setAutoAttach", recordedChildren})
+		e.recordTarget(ctx, b, session, true)
 	}
 
 	for _, s := range b.scripts {
@@ -2766,19 +2766,32 @@ var networkRecording = map[string]any{"maxPostDataSize": 0, "maxTotalBufferSize"
 // iframe its own children, and lets it run. One that could not be given them still runs: a record
 // is the guest's word, and a target held paused would break the page that started it.
 func (e *Engine) setupWorker(ctx context.Context, b *browser, session string, iframe, waiting bool) {
+	if b.rec != nil {
+		e.recordTarget(ctx, b, session, iframe)
+	}
+
+	// A FRESH BOUND FOR THE RESUME, whatever the recording's steps took of theirs: a target held
+	// paused holds the page that started it.
+	if waiting {
+		rctx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
+		defer cancel()
+
+		_ = b.cdp.Call(rctx, session, "Runtime.runIfWaitingForDebugger", nil, nil) //nolint:errcheck // a target that cannot be let run is its page's to find out, as Chrome's own
+	}
+}
+
+// recordTarget gives a recording launch's target its Network domain and, for a page or an
+// iframe, its own children, each step best-effort within one bound (#1587): a target that could
+// not be given them runs unrecorded, since a record is the guest's word and decides nothing,
+// and is never closed or held for it.
+func (e *Engine) recordTarget(ctx context.Context, b *browser, session string, children bool) {
 	wctx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
 	defer cancel()
 
-	if b.rec != nil {
-		_ = b.cdp.Call(wctx, session, "Network.enable", networkRecording, nil) //nolint:errcheck // a target not recorded still runs; the record is the guest's word
+	_ = b.cdp.Call(wctx, session, "Network.enable", networkRecording, nil) //nolint:errcheck // a target not recorded still runs; the record is the guest's word
 
-		if iframe {
-			_ = b.cdp.Call(wctx, session, "Target.setAutoAttach", recordedChildren, nil) //nolint:errcheck // an iframe whose children are not recorded still runs
-		}
-	}
-
-	if waiting {
-		_ = b.cdp.Call(wctx, session, "Runtime.runIfWaitingForDebugger", nil, nil) //nolint:errcheck // a worker that cannot be let run is its page's to find out, as Chrome's own
+	if children {
+		_ = b.cdp.Call(wctx, session, "Target.setAutoAttach", recordedChildren, nil) //nolint:errcheck // a target whose children are not recorded still runs
 	}
 }
 

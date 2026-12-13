@@ -216,3 +216,59 @@ func TestAPersistingSessionsHostsAreReadBeforeItsSave(t *testing.T) {
 		t.Errorf("the commands were %v, want the hosts read before the save", order)
 	}
 }
+
+// A RECORDING SESSION NEVER HANDED TO ITS HOST NEVER STARTED, AND ONE THAT MAY HAVE IS UNREAD
+// (#1587): a release before any start settles never_started; one whose start was asked and
+// recorded nothing (a host that did not answer it) settles unread, since its browser may run.
+func TestARecordWhoseBrowserCannotBeAskedSaysWhetherItCouldHaveRun(t *testing.T) {
+	t.Parallel()
+
+	placed := recordingHarness(t, nil)
+
+	s, err := placed.c.Start(t.Context(), StartRequest{ApplicationID: placed.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if err := placed.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	placed.pass(t)
+
+	if rec, _, err := placed.a.SessionHostRecordOf(t.Context(), s.ID); err != nil ||
+		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsNeverStarted {
+		t.Errorf("a session released before its start left record %+v, %v; want never_started", rec, err)
+	}
+
+	asked := recordingHarness(t, nil)
+	asked.wire.answer[nodeapi.CommandBrowserLaunch] = func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		return nodeapi.CommandResult{Error: "no node process took the command: node did not answer"}
+	}
+
+	s, err = asked.c.Start(t.Context(), StartRequest{ApplicationID: asked.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// THE START'S PASS SAYS IT COULD NOT TELL, which is the case under test.
+	if err := asked.passed(t); err == nil {
+		t.Fatal("a start no host answered was taken as started")
+	}
+
+	cmp, err := asked.a.WorkspaceCompute(t.Context(), asked.session(t, s.ID).ComputeID)
+	if err != nil {
+		t.Fatalf("WorkspaceCompute: %v", err)
+	}
+
+	if err := asked.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	_ = asked.passed(t) //nolint:errcheck // the release's own pass may still say its start was not told; the record is the assertion
+
+	if rec, _, err := asked.a.SessionHostRecordOf(t.Context(), s.ID); err != nil ||
+		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsUnread {
+		t.Errorf("a session whose start was asked (compute %s) left record %+v, %v; want unread", cmp.Phase, rec, err)
+	}
+}

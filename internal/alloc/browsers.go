@@ -333,9 +333,11 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		}
 
 		// WHETHER IT RECORDS ITS HOSTS IS DECIDED HERE, ONCE (#1587), from its application's window
-		// as it stands now.
-		if _, err := recordsHostsTx(ctx, q, s.ID, s.ApplicationID, now, wireOf[node]); err != nil {
-			return err
+		// as it stands now; a keep-alive's session is billet's own probe, and records nothing.
+		if s.KeepAliveRun == "" {
+			if _, err := recordsHostsTx(ctx, q, s.ID, s.ApplicationID, now, wireOf[node]); err != nil {
+				return err
+			}
 		}
 
 		// AUDITED WHERE IT IS RECORDED (#1029): its start, and the context's saved version

@@ -1483,7 +1483,7 @@ new Worker("/worker.js");
 
 		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + //nolint:errcheck // the record says
 			"Sec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(sum[:]) + "\r\n\r\n")
-		_ = rw.Flush() //nolint:errcheck // the record says
+		_ = rw.Flush()
 
 		_, _ = io.Copy(io.Discard, conn) //nolint:errcheck // held open until the page goes
 	})
@@ -1564,7 +1564,7 @@ func TestRealChromeRecordsTheHostnamesItsPagesName(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 	}
 
-	t.Logf("MEASURED: the record of a page naming six hosts and an address: %+v", got)
+	t.Logf("MEASURED: the record of a page opened blank and navigated to one naming nine hosts and an address: %+v", got)
 
 	byHost := map[string]RecordedHost{}
 	for _, h := range got.Hosts {
@@ -1575,6 +1575,32 @@ func TestRealChromeRecordsTheHostnamesItsPagesName(t *testing.T) {
 		if h, ok := byHost[host]; !ok || h.Answered != answered || h.Requests < 1 {
 			t.Errorf("%s was recorded %+v (%t); want answered %t", host, h, ok, answered)
 		}
+	}
+
+	// ONCE EACH, so no target was attached twice (a worker by the browser and by its page) and no
+	// request counted twice.
+	for _, host := range []string{"b.localhost", "c.localhost", "i.localhost", "w.localhost"} {
+		if byHost[host].Requests != 1 {
+			t.Errorf("%s was asked %d times by the record, want once", host, byHost[host].Requests)
+		}
+	}
+
+	// THE IFRAME WAS AN OUT-OF-PROCESS ONE THE PAGE ATTACHED, so its own requests were its own
+	// target's, not the page's.
+	b := r.running(t)
+	b.attachMu.Lock()
+
+	iframes := 0
+	for _, info := range b.info {
+		if info.Type == "iframe" {
+			iframes++
+		}
+	}
+
+	b.attachMu.Unlock()
+
+	if iframes == 0 {
+		t.Error("no iframe target was attached: the cross-site frame's requests were never its own")
 	}
 
 	// ONE REQUEST NAMED NO HOSTNAME, the page's to an address: the verification page's own, at an
@@ -1614,6 +1640,17 @@ func TestRealChromeRecordsTheHostnamesItsPagesName(t *testing.T) {
 
 	if !answeredIn(direct, "m.localhost") {
 		t.Errorf("a page created at an address left its own host unrecorded: %+v", direct)
+	}
+
+	// AND NOT WHAT ITS FIRST LOAD FETCHED, as measured and documented: an image every load of the
+	// page asks is no more asked than before it. A Chrome that holds that load makes this fail, and
+	// the operating page's word on it then changes.
+	for _, host := range []string{"b.localhost", "e.localhost"} {
+		if requestsOf(direct, host) != requestsOf(popup, host) {
+			t.Errorf("a page created at an address had its first load's %s recorded (%d after, %d before); "+
+				"Chrome now holds that load, so docs/operating/applications.md's measured gap is out of date",
+				host, requestsOf(direct, host), requestsOf(popup, host))
+		}
 	}
 
 	if _, err := Stop(t.Context(), to("control"), started.Launch, false, io.Discard); err != nil {
@@ -1662,4 +1699,15 @@ func answeredIn(r RecordedHosts, host string) bool {
 	}
 
 	return false
+}
+
+// requestsOf is how many requests r records for host.
+func requestsOf(r RecordedHosts, host string) int {
+	for _, h := range r.Hosts {
+		if h.Host == host {
+			return h.Requests
+		}
+	}
+
+	return 0
 }
