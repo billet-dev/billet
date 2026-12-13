@@ -694,16 +694,16 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 		t.Errorf("ran\n%s\nwant\n%s", strings.Join(g.ran, "\n"), strings.Join(wantRan, "\n"))
 	}
 
-	// THE UNITS RESTARTED TOGETHER GIVEN AS LONG AS THE LONGEST After= CHAIN AMONG THEM: cron's after
-	// journald is no run's, since cron is restarted alone.
+	// THE UNITS RESTARTED TOGETHER GIVEN AS LONG AS EACH ALONE WAS, one after another.
 	for _, batch := range []string{"systemctl restart rsyslog.service systemd-journald.service",
 		"systemctl restart systemd-networkd.service systemd-timesyncd.service"} {
-		if bound := g.bounds[batch]; bound != commandBound {
-			t.Errorf("%q was bounded by %s, want %s", batch, bound, commandBound)
+		if bound := g.bounds[batch]; bound != 2*commandBound {
+			t.Errorf("%q was bounded by %s, want %s", batch, bound, 2*commandBound)
 		}
 	}
 
-	for _, unit := range []string{"cron.service", "dbus.service", "snapd.service", "systemd-journald.service"} {
+	for _, unit := range []string{"cron.service", "dbus.service", "rsyslog.service", "snapd.service",
+		"systemd-journald.service", "systemd-networkd.service", "systemd-timesyncd.service"} {
 		if killed := g.read(t, cgroupRoot+"/system.slice/"+unit+"/cgroup.kill"); killed != "1" {
 			t.Errorf("%s's cgroup.kill holds %q, want it written, every process in it killed", unit, killed)
 		}
@@ -3159,7 +3159,7 @@ func TestTheUnitsRestartedTogetherAreNamedInTheirOwnOrder(t *testing.T) {
 }
 
 // WHAT A UNIT'S ORDER SAYS OF ITS RESTART (#939): one whose KillMode leaves its children restarted
-// alone, by its place in the order, and the longest After= chain among them, which starts in turn.
+// alone, by its place in the order.
 func TestTheOrderSaysWhatIsRestartedAloneAndHowLongAChainIs(t *testing.T) {
 	t.Parallel()
 
@@ -3169,26 +3169,25 @@ func TestTheOrderSaysWhatIsRestartedAloneAndHowLongAChainIs(t *testing.T) {
 	for name, c := range map[string]struct {
 		after, modes, kills, finals []string
 		alone                       []bool
-		chain                       int
 	}{
 		"none waiting, none leaving its children": {after: []string{"", "", "", ""},
-			modes: []string{"control-group", "mixed", "control-group", "mixed"}, alone: []bool{false, false, false, false}, chain: 1},
+			modes: []string{"control-group", "mixed", "control-group", "mixed"}, alone: []bool{false, false, false, false}},
 		"process and none leave their children": {after: []string{"", "", "", ""},
-			modes: []string{"process", "control-group", "none", "mixed"}, alone: []bool{true, false, true, false}, chain: 1},
+			modes: []string{"process", "control-group", "none", "mixed"}, alone: []bool{true, false, true, false}},
 		"a stop sending no SIGKILL leaves them too": {after: []string{"", "", "", ""},
 			modes: []string{"mixed", "control-group", "control-group", "mixed"}, kills: []string{"no", "yes", "no", "yes"},
-			alone: []bool{true, false, true, false}, chain: 1},
+			alone: []bool{true, false, true, false}},
 		"a last signal not SIGKILL leaves them too": {after: []string{"", "", "", ""},
 			modes: []string{"mixed", "control-group", "control-group", "mixed"}, finals: []string{"9", "3", "9", "15"},
-			alone: []bool{false, true, false, true}, chain: 1},
+			alone: []bool{false, true, false, true}},
 		// ORDERED b, c, a, d: a after c after b; the alone marks follow the units to their places.
 		"a chain of three, against the names": {after: []string{"c.service", "", "b.service", ""},
 			modes: []string{"process", "control-group", "control-group", "control-group"},
-			alone: []bool{false, false, true, false}, chain: 3},
+			alone: []bool{false, false, true, false}},
 		"the end of a long chain waiting on its head too": {after: []string{"", "a.service", "b.service", "c.service a.service"},
-			modes: []string{"mixed", "mixed", "mixed", "mixed"}, alone: []bool{false, false, false, false}, chain: 4},
+			modes: []string{"mixed", "mixed", "mixed", "mixed"}, alone: []bool{false, false, false, false}},
 		"two waiting on one": {after: []string{"", "a.service", "a.service", "b.service c.service"},
-			modes: []string{"mixed", "mixed", "mixed", "mixed"}, alone: []bool{false, false, false, false}, chain: 3},
+			modes: []string{"mixed", "mixed", "mixed", "mixed"}, alone: []bool{false, false, false, false}},
 	} {
 		var blocks []string
 		for i, unit := range []string{"a.service", "b.service", "c.service", "d.service"} {
@@ -3216,9 +3215,8 @@ func TestTheOrderSaysWhatIsRestartedAloneAndHowLongAChainIs(t *testing.T) {
 			continue
 		}
 
-		if chain := got.chain([]int{0, 1, 2, 3}); !slices.Equal(got.alone, c.alone) || chain != c.chain || got.cyclic {
-			t.Errorf("%s: alone %v, chain %d, cyclic %t; want alone %v, chain %d, no cycle", name, got.alone,
-				chain, got.cyclic, c.alone, c.chain)
+		if !slices.Equal(got.alone, c.alone) || got.cyclic {
+			t.Errorf("%s: alone %v, cyclic %t; want alone %v, no cycle", name, got.alone, got.cyclic, c.alone)
 		}
 	}
 }
@@ -3291,29 +3289,6 @@ func TestACycleIsBrokenWhereNoWaitLeadsOut(t *testing.T) {
 	}
 }
 
-// A RUN AFTER A UNIT RESTARTED ALONE HAS ITS OWN CHAIN (#939): its units' bound is the longest After=
-// chain among them, not the rank's.
-func TestARunsChainIsItsOwn(t *testing.T) {
-	t.Parallel()
-
-	// a; b after a; c, restarted alone, after b; d after c; e.
-	o := unitOrder{waits: [][]int{nil, {0}, {1}, {2}, nil}}
-
-	for name, c := range map[string]struct {
-		run  []int
-		want int
-	}{
-		"the run before":                        {[]int{0, 1}, 2},
-		"the run after":                         {[]int{3, 4}, 1},
-		"the rank whole":                        {[]int{0, 1, 2, 3, 4}, 4},
-		"one waiting on what is not in its run": {[]int{3}, 1},
-	} {
-		if got := o.chain(c.run); got != c.want {
-			t.Errorf("%s: chain %d, want %d", name, got, c.want)
-		}
-	}
-}
-
 // A UNIT RESTARTED ALONE IS KILLED ONLY AT ITS PLACE (#939): once the run before it is proved running,
 // and before the run after it is killed.
 func TestAUnitRestartedAloneIsKilledOnlyAtItsPlace(t *testing.T) {
@@ -3322,11 +3297,14 @@ func TestAUnitRestartedAloneIsKilledOnlyAtItsPlace(t *testing.T) {
 	g := newGuest(t)
 	killed := func(unit string) bool {
 		raw, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/" + unit + "/cgroup.kill"))
+		if err != nil {
+			t.Errorf("read %s's cgroup.kill: %v", unit, err)
+		}
 
-		return err != nil || string(raw) == "1"
+		return string(raw) == "1"
 	}
 
-	var cronAtRun, networkdAtCron, asked bool
+	var cronAtRun, networkdAtCron, networkdAtProof, asked, cronProved bool
 
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
@@ -3338,6 +3316,11 @@ func TestAUnitRestartedAloneIsKilledOnlyAtItsPlace(t *testing.T) {
 			}
 		case "systemctl restart cron.service":
 			networkdAtCron = killed("systemd-networkd.service")
+		case "systemctl is-active --quiet cron.service":
+			if !cronProved {
+				cronProved = true
+				networkdAtProof = killed("systemd-networkd.service")
+			}
 		}
 
 		return output(ctx, bound, cmd, args...)
@@ -3351,8 +3334,9 @@ func TestAUnitRestartedAloneIsKilledOnlyAtItsPlace(t *testing.T) {
 		t.Errorf("cron was killed before the run before it was proved running (asked %t)", asked)
 	}
 
-	if networkdAtCron {
-		t.Error("networkd, of the run after cron, was killed before cron was restarted")
+	if networkdAtCron || networkdAtProof {
+		t.Errorf("networkd, of the run after cron, was killed before cron was proved (at its restart %t, its proof %t)",
+			networkdAtCron, networkdAtProof)
 	}
 
 	if !killed("cron.service") {
@@ -3386,37 +3370,56 @@ func TestARunIsNamedInItsOwnOrder(t *testing.T) {
 		t.Errorf("no %q: the barrier ran %v", want, g.ran)
 	}
 
-	// ITS CHAIN IS TWO, which start in turn.
 	if bound := g.bounds["systemctl restart systemd-timesyncd.service systemd-networkd.service"]; bound != 2*commandBound {
 		t.Errorf("the run was bounded by %s, want %s", bound, 2*commandBound)
 	}
 }
 
-// A UNIT SYSTEMD GAVE NO CGROUP WHEN ITS RUN WAS READ IS ASKED AGAIN AT ITS KILL (#939): it may have
-// started since, and then its own answer says the cgroup is its.
-func TestAnEmptyCgroupIsAskedAgainAtTheKill(t *testing.T) {
+// A RUN WITH A UNIT SYSTEMD GAVE NO CGROUP IS RESTARTED ONE UNIT AT A TIME (#939): that unit may start
+// at any moment, so no read of it may sit between the run's kills; each is asked again at its own.
+func TestARunWithAnEmptyCgroupIsRestartedOneAtATime(t *testing.T) {
 	t.Parallel()
 
 	g := newGuest(t)
 	asked := 0
 
+	var rsyslogKilledAtReread bool
+
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value rsyslog.service" {
+		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value systemd-journald.service" {
 			asked++
 			if asked == 1 {
 				return "\n", nil
 			}
+
+			raw, _ := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/rsyslog.service/cgroup.kill"))
+			rsyslogKilledAtReread = string(raw) == "1"
 		}
 
 		return output(ctx, bound, cmd, args...)
 	}
 
 	if refusal := g.prove(t); refusal != "" {
-		t.Fatalf("a unit that started between its run's read and its kill: Prove refused %q", refusal)
+		t.Fatalf("a run whose unit had no cgroup when read: Prove refused %q", refusal)
 	}
 
 	if asked < 2 {
-		t.Errorf("rsyslog's cgroup was asked %d times, want again at its kill", asked)
+		t.Errorf("journald's cgroup was asked %d times, want again at its own kill", asked)
+	}
+
+	// RSYSLOG, BEFORE IT IN THE RUN, KILLED, RESTARTED AND PROVED ALONE before journald is asked again.
+	if !rsyslogKilledAtReread {
+		t.Error("journald was asked again before rsyslog, before it, was restarted alone")
+	}
+
+	for _, unit := range []string{"rsyslog.service", "systemd-journald.service"} {
+		if !slices.Contains(g.ran, "systemctl restart "+unit) {
+			t.Errorf("%s was not restarted alone: the barrier ran %v", unit, g.ran)
+		}
+	}
+
+	if slices.Contains(g.ran, "systemctl restart rsyslog.service systemd-journald.service") {
+		t.Error("the run was restarted together")
 	}
 }

@@ -1875,7 +1875,8 @@ func digest(s string) string {
 // THE REST TOGETHER (#939): the units of one rank after the bus and systemd's re-exec are
 // each killed whole, then restarted in one systemctl call, whose jobs systemd runs at once
 // as each unit's own order allows, and each is then proved active on its own; but for one
-// whose KillMode leaves its children, restarted alone at its place (restartTogether). Restarted one
+// whose stop can leave its children (its KillMode, SendSIGKILL or FinalKillSignal), and every
+// one where their After= holds a cycle, restarted alone at its place (restartTogether). Restarted one
 // after another they took about two seconds of the barrier, some seventeen units at 36 to
 // 197 ms each (measured 2026-12-13 on v0.72's guest image, #1986).
 func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack, mark uint64) (warm, error) {
@@ -2798,34 +2799,9 @@ type unitOrder struct {
 	// restart, so it is killed only once everything before it is running again, as the serial loop
 	// killed every unit.
 	alone []bool
-	// waits is, by place in paths, the places of the units it is ordered After=, each before it
-	// where the order holds no cycle.
-	waits [][]int
 	// cyclic says the units' After= holds a cycle: their jobs pending at once could wait for each
 	// other for good, or be refused by systemd, so every one is restarted alone.
 	cyclic bool
-}
-
-// chain is the most units an After= chain among the places of run holds, in order, which start one
-// after another in one call.
-func (o unitOrder) chain(run []int) int {
-	depth := make(map[int]int, len(run))
-	longest := 0
-
-	for _, place := range run {
-		d := 1
-
-		for _, q := range o.waits[place] {
-			if dq, ok := depth[q]; ok {
-				d = max(d, dq+1)
-			}
-		}
-
-		depth[place] = d
-		longest = max(longest, d)
-	}
-
-	return longest
 }
 
 // inOrder answers how paths are restarted: ordered so that each unit follows every unit among them
@@ -2909,7 +2885,6 @@ func (b *Barrier) inOrder(ctx context.Context, paths []string) (unitOrder, error
 
 	order := unitOrder{paths: make([]string, 0, len(paths)), alone: make([]bool, 0, len(paths))}
 	placed := make([]bool, len(paths))
-	place := make([]int, len(paths))
 
 	for len(order.paths) < len(paths) {
 		free := -1
@@ -2927,19 +2902,9 @@ func (b *Barrier) inOrder(ctx context.Context, paths []string) (unitOrder, error
 			order.cyclic = true
 		}
 
-		var before []int
-
-		for _, j := range waits[free] {
-			if placed[j] {
-				before = append(before, place[j])
-			}
-		}
-
 		placed[free] = true
-		place[free] = len(order.paths)
 		order.paths = append(order.paths, paths[free])
 		order.alone = append(order.alone, leaves[free])
-		order.waits = append(order.waits, before)
 	}
 
 	return order, nil
@@ -3022,7 +2987,7 @@ func (b *Barrier) restartTogether(ctx context.Context, paths []string, lap *time
 			paths[i] = order.paths[place]
 		}
 
-		return b.restartRun(ctx, paths, order.chain(run), lap)
+		return b.restartRun(ctx, paths, lap)
 	}
 
 	for place, p := range order.paths {
@@ -3070,10 +3035,11 @@ func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 // restartRun kills each unit of run whole and restarts them in one call, then proves each active.
 // Every cgroup is read before any is killed, then each killed with nothing between, so no unit lies
 // dead while the others' cgroups are asked for: one whose Restart= brought it back first would be
-// restarted by its main process alone. The call is given as long as chain units started one after
-// another were, since an After= chain among them starts in turn; the barrier's own deadline bounds it
-// whole.
-func (b *Barrier) restartRun(ctx context.Context, run []string, chain int, lap *time.Time) error {
+// restarted by its main process alone. A run with a unit systemd named no cgroup, which may start
+// at any moment, is restarted one unit at a time instead, each asked again at its own kill. The call
+// is given as long as its units one after another were, the serial loop's tolerance, since jobs
+// started at once share the guest; the barrier's own deadline bounds it whole.
+func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) error {
 	if len(run) == 0 {
 		return nil
 	}
@@ -3087,18 +3053,21 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, chain int, lap *
 		}
 	}
 
+	if slices.Contains(groups, "") {
+		for _, p := range run {
+			if err := b.restartAlone(ctx, p); err != nil {
+				return err
+			}
+
+			b.part("restart", filepath.Base(p), lap)
+		}
+
+		return nil
+	}
+
 	names := make([]string, 0, len(run))
 
 	for i, p := range run {
-		// A UNIT SYSTEMD GAVE NO CGROUP is asked again at its kill: it may have started since it was
-		// read, and only its own answer then says whose the cgroup found is.
-		if groups[i] == "" {
-			var err error
-			if groups[i], err = b.groupOf(ctx, p); err != nil {
-				return err
-			}
-		}
-
 		if err := b.killFound(p, groups[i]); err != nil {
 			return err
 		}
@@ -3108,7 +3077,7 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, chain int, lap *
 
 	b.part("restart", "batch-kill", lap)
 
-	bound := time.Duration(chain) * commandBound
+	bound := time.Duration(len(names)) * commandBound
 	if _, err := b.output(ctx, bound, "systemctl", append([]string{"restart"}, names...)...); err != nil {
 		return fmt.Errorf("restart %s: %w", strings.Join(names, " "), err)
 	}

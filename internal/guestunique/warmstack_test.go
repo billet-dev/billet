@@ -227,6 +227,13 @@ func newWarmGuest(t *testing.T) *aWarmGuest {
 	g.b.output = func(ctx context.Context, bound time.Duration, name string, args ...string) (string, error) {
 		line := strings.Join(append([]string{name}, args...), " ")
 
+		// EVERY RESTART systemd is asked for, before anything the fake does for it.
+		if name == "systemctl" && args[0] == "restart" {
+			g.wmu.Lock()
+			g.events = append(g.events, line)
+			g.wmu.Unlock()
+		}
+
 		switch {
 		case name == "docker" && args[0] == "inspect":
 			return g.inspect(args[3:]), nil
@@ -239,13 +246,6 @@ func newWarmGuest(t *testing.T) *aWarmGuest {
 			g.restart(t, args[3:])
 
 			return "", nil
-		case name == "systemctl" && args[0] == "restart" && !slices.Contains(args, "containerd.service") &&
-			!slices.Contains(args, "docker.service"):
-			g.wmu.Lock()
-			g.events = append(g.events, line)
-			g.wmu.Unlock()
-
-			return output(ctx, bound, name, args...)
 		case line == "systemctl restart containerd.service":
 			g.wmu.Lock()
 			g.events = append(g.events, "restart containerd")
@@ -415,7 +415,8 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 	// EVERY UNIT OF THE REST BEFORE THE ENGINE'S: the bus, the run before cron, cron alone, the run after.
 	if want := []string{"systemctl restart dbus.service", "systemctl restart rsyslog.service systemd-journald.service",
 		"systemctl restart cron.service", "systemctl restart systemd-networkd.service systemd-timesyncd.service",
-		"restart containerd", "restart docker", "docker restart " + dbID}; !slices.Equal(g.events, want) {
+		"systemctl restart containerd.service", "restart containerd", "systemctl restart docker.service", "restart docker",
+		"docker restart " + dbID}; !slices.Equal(g.events, want) {
 		t.Errorf("the engine came back as %q, want %q", g.events, want)
 	}
 
