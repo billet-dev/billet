@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -132,6 +131,14 @@ func runSessionStandIn() int {
 		}
 	}
 
+	// THE AGENT'S OWN OUTPUT, its tail kept as the agent keeps it.
+	out, err := newAgentOutput(os.Stderr)
+	if err != nil {
+		fmt.Println("stand-in:", err)
+
+		return 2
+	}
+
 	s, err := newMicroVMSession(microvmLayout{
 		Sockets: filepath.Join(a.Root, "sockets"), State: filepath.Join(a.Root, "state"),
 		BrowserDir: filepath.Join(a.Root, "browser"), Policy: filepath.Join(a.Root, "policy"),
@@ -142,12 +149,14 @@ func runSessionStandIn() int {
 		Marker: filepath.Join(a.Root, "run", "browser-path"), Scratch: []string{filepath.Join(a.Root, "scratch")},
 		// FONTS OF ITS OWN, root's: a host's fonts are no guest's to prove.
 		Fonts: []string{filepath.Join(programs, "fonts"), filepath.Join(programs, "no-fonts")},
-	}, a.Bin, testLimits, l, os.Stderr, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	}, a.Bin, testLimits, l, out.engine, out.log)
 	if err != nil {
 		fmt.Println("stand-in:", err)
 
 		return 2
 	}
+
+	s.logs = out.logs
 
 	if a.Validate {
 		return validateStandIn(s, a.Root, cgroups)
@@ -864,6 +873,26 @@ func TestAMicroVMSessionWhoseForwarderCannotServeRefusesItsGrant(t *testing.T) {
 
 	if procs := strings.Fields(readFileOrEmpty(filepath.Join(r.ns, "billet-egress", "cgroup.procs"))); len(procs) != 0 {
 		t.Errorf("the forwarder that could not serve left %v running", procs)
+	}
+
+	// WHY IS THE NODE'S TO READ, on the session's log stream: the agent's own line and the
+	// forwarder's, which it wrote to the pipe the agent drains.
+	ls, err := session.Open(ctx, []byte(microvmbridge.StreamLog))
+	if err != nil {
+		t.Fatalf("the log stream: %v", err)
+	}
+
+	got, err := io.ReadAll(io.LimitReader(ls, microvmbridge.MaxLog+1))
+	_ = ls.Close()
+
+	if err != nil {
+		t.Fatalf("read the log stream: %v", err)
+	}
+
+	for _, want := range []string{"the session's egress grant was refused", "billet guest microvm forward"} {
+		if !bytes.Contains(got, []byte(want)) {
+			t.Errorf("the session's log holds no %q:\n%s", want, got)
+		}
 	}
 
 	r.stop()

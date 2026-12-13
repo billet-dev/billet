@@ -102,6 +102,9 @@ type microvmSession struct {
 	limits guestcgroup.Limits
 	// bridge is the listener the bridge serves on: the port the MicroVM's endpoint reaches.
 	bridge net.Listener
+	// logs, when set, is the tail of the agent's and its engine's output a log stream answers; a
+	// session without one refuses the stream.
+	logs *logTail
 	// engineLog is where the engine writes: a file, so a wait for the engine never waits on what
 	// its children hold of it.
 	engineLog *os.File
@@ -672,26 +675,7 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 // openBridge serves the bridge on its listener, for the session whose secret's SHA-256 is digest:
 // each stream the node opens is joined to the engine's socket of its name.
 func (m *microvmSession) openBridge(digest [32]byte) {
-	sockets := m.layout.Sockets
-	dial := func(ctx context.Context, s microvmbridge.Stream) (io.ReadWriteCloser, error) {
-		// THE AGENT'S OWN STREAM, never the engine's: the node's grant for the forwarder.
-		if s == microvmbridge.StreamEgress {
-			ours, theirs := net.Pipe()
-			go m.acceptGrant(context.WithoutCancel(ctx), ours)
-
-			return theirs, nil
-		}
-
-		for _, known := range engineStreams {
-			if s == known {
-				return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sockets, string(s)))
-			}
-		}
-
-		return nil, fmt.Errorf("billet guest microvm: no engine port %q", s)
-	}
-
-	m.b = microvmbridge.NewBridge(digest, dial, microvmbridge.Options{})
+	m.b = microvmbridge.NewBridge(digest, m.dialStream, microvmbridge.Options{})
 	m.server = m.b.Server("")
 	m.served = make(chan struct{})
 
@@ -702,6 +686,47 @@ func (m *microvmSession) openBridge(digest [32]byte) {
 			m.log.Warn("the bridge stopped serving", "error", err)
 		}
 	}()
+}
+
+// microvmLogWait bounds how long a log stream waits for the node to read it.
+const microvmLogWait = 30 * time.Second
+
+// dialStream joins a stream the node opens: the agent's own two, the egress grant's and the log's,
+// or the engine's socket of its name.
+func (m *microvmSession) dialStream(ctx context.Context, s microvmbridge.Stream) (io.ReadWriteCloser, error) {
+	switch s {
+	case microvmbridge.StreamEgress:
+		// THE NODE'S GRANT FOR THE FORWARDER, never the engine's.
+		ours, theirs := net.Pipe()
+		go m.acceptGrant(context.WithoutCancel(ctx), ours)
+
+		return theirs, nil
+	case microvmbridge.StreamLog:
+		if m.logs == nil {
+			return nil, errors.New("billet guest microvm: no log is kept")
+		}
+
+		// THE TAIL AS IT IS NOW, then the end of the stream, a reader that never reads let go.
+		ours, theirs := net.Pipe()
+		snapshot := m.logs.Snapshot()
+
+		go func() {
+			defer func() { _ = ours.Close() }()
+
+			_ = ours.SetWriteDeadline(time.Now().Add(microvmLogWait)) //nolint:errcheck // a pipe's deadline is always taken
+			_, _ = ours.Write(snapshot)                               //nolint:errcheck // a reader gone takes nothing
+		}()
+
+		return theirs, nil
+	}
+
+	for _, known := range engineStreams {
+		if s == known {
+			return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(m.layout.Sockets, string(s)))
+		}
+	}
+
+	return nil, fmt.Errorf("billet guest microvm: no engine port %q", s)
 }
 
 // Stop ends the session, whatever Start reached: the bridge closed, the engine asked to end and,

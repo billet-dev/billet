@@ -2,6 +2,7 @@ package microvmegress
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -320,12 +322,26 @@ func nilConn(c net.Conn) bool {
 // a closed set: never its text, which may name the gateway's address.
 func dialClass(err error) string {
 	op, isOp := errors.AsType[*net.OpError](err)
+	_, alert := errors.AsType[tls.AlertError](err)
+	_, record := errors.AsType[tls.RecordHeaderError](err)
 
 	switch {
+	case errors.Is(err, ErrGatewayIdentity):
+		return "identity"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "timeout"
-	case isOp && op.Op == "dial":
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "refused"
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
 		return "unreachable"
+	case errors.Is(err, syscall.EPERM), errors.Is(err, syscall.EACCES):
+		return "denied"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		return "reset"
+	case alert, record:
+		return "tls"
+	case isOp && op.Op == "dial":
+		return "dial"
 	default:
 		return "other"
 	}

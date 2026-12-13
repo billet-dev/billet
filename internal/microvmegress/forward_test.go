@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -772,5 +774,34 @@ func TestNoDeadlineOutlivesWhatItBounded(t *testing.T) {
 	// THE BROWSER'S WRITE WAS ITSELF BETWEEN A SET AND ITS CLEAR, never written without its bound.
 	if !slices.Contains(events[3:], "wrote") || !slices.Equal(events[len(events)-3:], []string{"write:set", "wrote", "write:cleared"}) {
 		t.Errorf("the browser's write: %v, want it set, written and cleared", events)
+	}
+}
+
+// A FAILED DIAL IS SAID IN A CLOSED WORD THAT TELLS ITS HOPS APART, never its text, which may
+// name the gateway's address: the one line a MicroVM's log gives the node to read.
+func TestAFailedDialIsSaidInAWordThatTellsWhereItFailed(t *testing.T) {
+	t.Parallel()
+
+	dial := func(err error) error { return &net.OpError{Op: "dial", Net: "tcp", Err: err} }
+
+	for err, want := range map[error]string{
+		fmt.Errorf("handshake: %w", ErrGatewayIdentity):           "identity",
+		dial(context.DeadlineExceeded):                            "timeout",
+		dial(os.ErrDeadlineExceeded):                              "timeout",
+		dial(syscall.ECONNREFUSED):                                "refused",
+		dial(syscall.ENETUNREACH):                                 "unreachable",
+		dial(syscall.EHOSTUNREACH):                                "unreachable",
+		dial(syscall.EPERM):                                       "denied",
+		dial(syscall.EACCES):                                      "denied",
+		&net.OpError{Op: "read", Err: syscall.ECONNRESET}:         "reset",
+		&net.OpError{Op: "write", Err: syscall.EPIPE}:             "reset",
+		&net.OpError{Op: "remote error", Err: tls.AlertError(40)}: "tls",
+		tls.RecordHeaderError{Msg: "not TLS"}:                     "tls",
+		dial(syscall.EADDRNOTAVAIL):                               "dial",
+		errors.New("anything else"):                               "other",
+	} {
+		if got := dialClass(err); got != want {
+			t.Errorf("dialClass(%v) = %q, want %q", err, got, want)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package lambdamicrovm
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -60,6 +61,8 @@ func TestARunNamesOnlyAGoldenOfThisBackend(t *testing.T) {
 // replayed answer the first one; a token in flight answers ErrConflict; another request's
 // parameters under a token answer ErrValidation. Each MicroVM it makes serves a real bridge.
 type fakeLambda struct {
+	// guestLog is what a MicroVM run since it was set answers on its log stream.
+	guestLog []byte
 	// connector, when set, is every read of the connector; versions each version's own read;
 	// latest the version an unqualified read names (3 unless set); connectorErr its refusal.
 	connector    *awsmicrovm.Connector
@@ -215,11 +218,21 @@ func (l *fakeLambda) newVM(in awsmicrovm.RunInput) *fakeVM {
 	copy(digest[:], b)
 
 	vm := &fakeVM{state: awsmicrovm.StatePending, payload: payload, granted: make(chan microvmegress.Grant, 4), runAfter: 1}
+	guestLog := l.guestLog
 	bridge := microvmbridge.NewBridge(digest, func(_ context.Context, s microvmbridge.Stream) (io.ReadWriteCloser, error) {
 		ours, theirs := net.Pipe()
 
 		go func() {
 			defer ours.Close()
+
+			// THE AGENT'S LOG, written whole and ended, as the real one answers it.
+			if s == microvmbridge.StreamLog {
+				if _, err := ours.Write(guestLog); err != nil {
+					return
+				}
+
+				return
+			}
 
 			if s == microvmbridge.StreamEgress {
 				g, err := microvmegress.ReadGrant(ours)
@@ -785,6 +798,47 @@ func TestADialReachesTheEngineOnlyThroughItsSessionsBridge(t *testing.T) {
 
 	if _, err := r.p.DialBrowser(t.Context(), spec.Name, strings.Repeat("c", 32), guestbrowser.ControlPort); err == nil {
 		t.Error("another session's stream was dialled")
+	}
+}
+
+// A SESSION'S GUEST LOG IS READ WHOLE ON ITS OWN BRIDGE, and one longer than its bound refused.
+func TestASessionsGuestLogIsReadWholeAndBounded(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	want := []byte("level=WARN msg=\"the forwarder could not reach the gateway\" why=refused\n")
+	r.l.mu.Lock()
+	r.l.guestLog = want
+	r.l.mu.Unlock()
+
+	spec := browserSpec(t, "billet-ws-log", nil)
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	if got, err := r.p.GuestLog(ctx, spec.Name, spec.Browser.SessionID); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("the guest's log: %q, %v; want %q", got, err, want)
+	}
+
+	if _, err := r.p.GuestLog(ctx, spec.Name, strings.Repeat("c", 32)); err == nil {
+		t.Error("another session's log was read")
+	}
+
+	r.l.mu.Lock()
+	r.l.guestLog = bytes.Repeat([]byte("x"), microvmbridge.MaxLog+1)
+	r.l.mu.Unlock()
+
+	long := browserSpec(t, "billet-ws-log-long", nil)
+	if _, err := r.launch(t, long); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := r.p.GuestLog(ctx, long.Name, long.Browser.SessionID); err == nil || !strings.Contains(err.Error(), "longer than") {
+		t.Errorf("a log past its bound: %d bytes, %v; want it refused", len(got), err)
 	}
 }
 
