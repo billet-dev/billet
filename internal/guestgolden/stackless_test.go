@@ -92,7 +92,15 @@ func TestAWorkspaceOfCommandsAloneStartsItsCommand(t *testing.T) {
 
 			return nil
 		},
-		Run: func(_ context.Context, argv []string, _ string) error { ran = append(ran, argv); return nil },
+		Run: func(_ context.Context, argv []string, _ string, watch bool) (StartUnit, error) {
+			if watch {
+				t.Error("a stackless start was watched; its unit is let go as it ends")
+			}
+
+			ran = append(ran, argv)
+
+			return nil, nil
+		},
 	}
 
 	if got := Start(t.Context(), spec, theCheckout, steps); got.State != StackHealthy {
@@ -110,14 +118,20 @@ func TestAWorkspaceOfCommandsAloneStartsItsCommand(t *testing.T) {
 		t.Errorf("with nothing to start it is %q, having run %d", got.State, len(ran))
 	}
 
-	steps.Run = func(context.Context, []string, string) error { return errors.New("no such file") }
+	steps.Run = func(context.Context, []string, string, bool) (StartUnit, error) {
+		return nil, errors.New("no such file")
+	}
 	if got := Start(t.Context(), spec, theCheckout, steps); got.State != StackFailed {
 		t.Errorf("a start that could not start is %q", got.State)
 	}
 
 	bounded := spec
 	bounded.Start.Timeout = time.Millisecond
-	steps.Run = func(ctx context.Context, _ []string, _ string) error { <-ctx.Done(); return ctx.Err() }
+	steps.Run = func(ctx context.Context, _ []string, _ string, _ bool) (StartUnit, error) {
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
 
 	if got := Start(t.Context(), bounded, theCheckout, steps); got.State != StackTimedOut {
 		t.Errorf("a start past its bound is %q", got.State)

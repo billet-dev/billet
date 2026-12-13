@@ -65,10 +65,12 @@ func aStartedStack(migrateExit int) func() []Container {
 func startSteps(d *startDocker, probe bool, written *[]StackStatus) StartSteps {
 	return StartSteps{
 		Docker: func(goldenspec.Compose, string) StartDocker { return d },
-		Run:    func(context.Context, []string, string) error { return errors.New("no start.argv was declared") },
-		Probe:  func(context.Context, goldenspec.Health) bool { return probe },
-		Write:  func(s StackStatus) error { *written = append(*written, s); return nil },
-		Poll:   time.Millisecond,
+		Run: func(context.Context, []string, string, bool) (StartUnit, error) {
+			return nil, errors.New("no start.argv was declared")
+		},
+		Probe: func(context.Context, goldenspec.Health) bool { return probe },
+		Write: func(s StackStatus) error { *written = append(*written, s); return nil },
+		Poll:  time.Millisecond,
 	}
 }
 
@@ -95,8 +97,9 @@ func TestAWorkspacesStackIsStartedAndSaid(t *testing.T) {
 		t.Errorf("the start brought up %q, want the checkout services alone", d.up)
 	}
 
-	if len(written) != 1 || written[0].State != StackHealthy {
-		t.Errorf("the start wrote %+v, want its status once", written)
+	// STARTING FIRST, THEN ITS END ONCE: a reader tells a start under way from one that never began.
+	if len(written) != 2 || written[0].State != StackStarting || written[1].State != StackHealthy {
+		t.Errorf("the start wrote %+v, want starting, then its status once", written)
 	}
 
 	// EACH CASE'S END IS DECIDED BY ITS LOOKS, NEVER THE CLOCK: a bound no case reaches, and a
@@ -127,8 +130,8 @@ func TestAWorkspacesStackIsStartedAndSaid(t *testing.T) {
 		got := Start(ctx, spec, theCheckout, startSteps(c.docker, c.probe, &written))
 
 		cancel()
-		if got.State != c.state || len(written) != 1 {
-			t.Errorf("%s: %+v written %d times, want %s once", name, got, len(written), c.state)
+		if got.State != c.state || len(written) != 2 || written[0].State != StackStarting || written[1].State != c.state {
+			t.Errorf("%s: %+v written as %+v, want starting, then %s once", name, got, written, c.state)
 		}
 
 		for service, state := range c.names {
