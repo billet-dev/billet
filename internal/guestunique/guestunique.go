@@ -3056,8 +3056,8 @@ func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 // dead while the others' cgroups are asked for: one whose Restart= brought it back first would be
 // restarted by its main process alone. A unit systemd named no cgroup, which may start at any
 // moment, is restarted alone at its place, its cgroup asked again at its own kill, and the run is
-// split there (#939): the units before it together, then it, then the units after it, so its
-// order holds and a bus-activated unit that exited when idle, which a fork commonly holds, does not
+// split there (#939): the units before it together, then it, then the units after it, their
+// cgroups read again first, so its order holds and a bus-activated unit that exited when idle, which a fork commonly holds, does not
 // send every other unit of its run one at a time (measured on v0.73's image, 2026-12-13: every
 // restore fell back so). Each call is given as long as its units one after another were, the serial
 // loop's tolerance, since jobs started at once share the guest; the barrier's own deadline bounds
@@ -3078,27 +3078,26 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 
 	b.part("restart", "batch-read", lap)
 
-	from := 0
-
-	for i, p := range run {
-		if groups[i] != "" {
-			continue
-		}
-
-		if err := b.restartBatch(ctx, run[from:i], groups[from:i], lap); err != nil {
-			return err
-		}
-
-		if err := b.restartAlone(ctx, p); err != nil {
-			return err
-		}
-
-		b.part("restart", filepath.Base(p), lap)
-
-		from = i + 1
+	split := slices.Index(groups, "")
+	if split < 0 {
+		return b.restartBatch(ctx, run, groups, lap)
 	}
 
-	return b.restartBatch(ctx, run[from:], groups[from:], lap)
+	if err := b.restartBatch(ctx, run[:split], groups[:split], lap); err != nil {
+		return err
+	}
+
+	if err := b.restartAlone(ctx, run[split]); err != nil {
+		return err
+	}
+
+	// NAMED AS THE UNIT ITS RUN WAS SPLIT AT, apart from one restarted alone for its kill mode or its
+	// order, so the node's parts say which unit had no cgroup.
+	b.part("restart", "split:"+filepath.Base(run[split]), lap)
+
+	// THE REST READ AGAIN, never killed by a cgroup read before the restarts since: one they moved is
+	// refused as the whole run's reads refuse, and one left with none splits the rest again.
+	return b.restartRun(ctx, run[split+1:], lap)
 }
 
 // restartBatch kills each unit of run whole by the cgroup read for it, with nothing between,
