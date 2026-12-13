@@ -135,6 +135,27 @@ func TestBothHalvesCopyALinkAsALink(t *testing.T) {
 				"file", name, want)
 		}
 	}
+
+	// AND THE RESTORE FINDS A PRESERVED ENTRY BY LSTAT: by Stat, a relative link is followed
+	// from the recovery directory, found missing, and passed over with the candidate's left.
+	restore := methodNamed(file, "RestorePreserved")
+
+	lstat, stat := false, false
+
+	ast.Inspect(restore.Body, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "os" {
+				lstat = lstat || sel.Sel.Name == "Lstat"
+				stat = stat || sel.Sel.Name == "Stat"
+			}
+		}
+
+		return true
+	})
+
+	if !lstat || stat {
+		t.Error("RestorePreserved does not find its preserved entries by os.Lstat alone")
+	}
 }
 
 func requireLinkTo(t *testing.T, path, target string) {
