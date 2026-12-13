@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,7 +43,49 @@ type StackStatus struct {
 	Undeclared []string          `json:"undeclared,omitempty"`
 	// Seconds is how long the start took, from its beginning to what it says.
 	Seconds float64 `json:"seconds"`
+	// Start is what became of start.argv's unit, for a stack that did not come up healthy: the
+	// guest's word.
+	Start *StartOutcome `json:"start,omitempty"`
 }
+
+// StartOutcome is what became of start.argv's unit (#518): systemd's result for it and how its
+// main process ended, empty where it could not be told, whether the start stopped it at its
+// bound, and the last lines it wrote, as its journal holds them, bounded.
+type StartOutcome struct {
+	Result  string   `json:"result,omitempty"`
+	Exit    string   `json:"exit,omitempty"`
+	Stopped bool     `json:"stopped,omitempty"`
+	Output  []string `json:"output,omitempty"`
+}
+
+// The bounds of a start's output in its record: the lines, each line's bytes, and all of them.
+const (
+	maxStartLines    = 20
+	maxStartLineSize = 512
+	maxStartOutput   = 4096
+)
+
+// StartUnit is start.argv's unit as a workspace's start runs it (#518).
+type StartUnit interface {
+	// Ended says whether the unit has ended and how, or answers an error where it could not
+	// tell, which is never that it ended.
+	Ended(ctx context.Context) (UnitEnd, bool, error)
+	// Output is the last lines the unit wrote, as its journal holds them: the guest's word.
+	Output(ctx context.Context) []string
+	// Stop ends the unit, every process of it, and answers an error unless it is proved stopped.
+	Stop(ctx context.Context) error
+	// Release lets go of an ended unit's record, which systemd keeps for a failed one.
+	Release(ctx context.Context)
+}
+
+// UnitEnd is how a unit ended: systemd's result and its main process's exit, each empty where
+// systemd no longer says.
+type UnitEnd struct {
+	Result, Exit string
+}
+
+// stopBound bounds what is asked of a unit once the start's own bound has run out.
+const stopBound = 30 * time.Second
 
 // StartDocker is what a workspace's start asks of its guest's dockerd.
 type StartDocker interface {
@@ -58,8 +101,9 @@ type StartSteps struct {
 	// Docker is the guest's dockerd, as compose names the declared project in checkout.
 	Docker func(compose goldenspec.Compose, checkout string) StartDocker
 	// Run starts the declaration's start.argv in checkout as the workspace's account, and
-	// does not wait for it: what it starts runs on in the workspace.
-	Run func(ctx context.Context, argv []string, checkout string) error
+	// does not wait for it: what it starts runs on in the workspace. With watch its unit is
+	// kept once it ends, for the start to read and release; without, systemd lets it go.
+	Run func(ctx context.Context, argv []string, checkout string, watch bool) (StartUnit, error)
 	// Probe asks one http or tcp check of the guest's loopback once.
 	Probe func(ctx context.Context, h goldenspec.Health) bool
 	// Write writes the status where the guest's word is kept.
@@ -79,6 +123,11 @@ type StartSteps struct {
 // not.
 func Start(ctx context.Context, spec goldenspec.Spec, checkout string, s StartSteps) StackStatus {
 	began := s.clock()
+
+	// STARTING IS SAID FIRST, so a reader tells a start under way from one that never began.
+	if s.Write != nil {
+		_ = s.Write(StackStatus{State: StackStarting}) //nolint:errcheck // what could not be written says nothing; the end is written again
+	}
 
 	status := s.start(ctx, spec, checkout)
 	status.Seconds = s.clock().Sub(began).Seconds()
@@ -109,10 +158,13 @@ func (s StartSteps) start(ctx context.Context, spec goldenspec.Spec, checkout st
 	ctx, cancel := context.WithTimeout(ctx, spec.Start.Timeout)
 	defer cancel()
 
-	var err error
+	var (
+		err  error
+		unit StartUnit
+	)
 
 	if len(spec.Start.Argv) > 0 {
-		err = s.Run(ctx, spec.Start.Argv, checkout)
+		unit, err = s.Run(ctx, spec.Start.Argv, checkout, true)
 	} else if services := spec.CheckoutServices(); len(services) > 0 {
 		err = d.UpServices(ctx, services)
 	}
@@ -144,7 +196,14 @@ func (s StartSteps) start(ctx context.Context, spec goldenspec.Spec, checkout st
 		return seen
 	}
 
+	// THE UNIT THAT RAN START.ARGV (#518), once it is seen to have ended, and how.
+	watch := unitWatch{unit: unit}
+
 	for {
+		// THE UNIT FIRST, THEN THE STACK: a look made after the unit was seen ended says whether
+		// it left the stack up.
+		watch.look(ctx)
+
 		if containers, err := d.Containers(ctx); err == nil {
 			// ONE OBSERVATION decides both the stack's state and each service's: every check is
 			// asked once, so the two never disagree.
@@ -155,18 +214,26 @@ func (s StartSteps) start(ctx context.Context, spec goldenspec.Spec, checkout st
 			if ctx.Err() != nil {
 				last.State = StackTimedOut
 
-				return last
+				return watch.timedOut(ctx, last)
 			}
 
 			last = status
 
 			switch {
 			case status.State != "":
-				return status
+				return watch.settled(ctx, status)
 			case everyHealthy(status):
 				status.State = StackHealthy
 
+				watch.release(ctx)
+
 				return status
+			case watch.ended && !everyCheckoutServiceMade(spec, containers):
+				// A START THAT ENDED, WHATEVER ITS RESULT, WITH A CHECKOUT SERVICE IT NEVER MADE
+				// will never bring it up: said at once, never waited out to the bound.
+				status.State = StackFailed
+
+				return watch.settled(ctx, status)
 			}
 		}
 
@@ -178,10 +245,144 @@ func (s StartSteps) start(ctx context.Context, spec goldenspec.Spec, checkout st
 
 			last.State = StackTimedOut
 
-			return last
+			return watch.timedOut(ctx, last)
 		case <-pause.C:
 		}
 	}
+}
+
+// everyCheckoutServiceMade says every checkout service has a container of the project, in any
+// state: one it judges is the health check's to say.
+func everyCheckoutServiceMade(spec goldenspec.Spec, containers []Container) bool {
+	for _, name := range spec.CheckoutServices() {
+		if !slices.ContainsFunc(containers, func(c Container) bool {
+			return c.Project == spec.Compose.Project && c.Service == name && !c.OneOff
+		}) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// unitWatch is start.argv's unit as the start watches it: none for a start of compose's.
+type unitWatch struct {
+	unit  StartUnit
+	ended bool
+	end   UnitEnd
+}
+
+// look asks the unit, until it is seen to have ended, whether it has. Could-not-tell is asked
+// again at the next look, never taken for an end.
+func (w *unitWatch) look(ctx context.Context) {
+	if w.unit == nil || w.ended {
+		return
+	}
+
+	if end, ended, err := w.unit.Ended(ctx); err == nil && ended {
+		w.ended, w.end = true, end
+	}
+}
+
+// settled is status with what became of the unit, once it ended; a unit still running is left
+// running, what it started being the workspace's.
+func (w *unitWatch) settled(ctx context.Context, status StackStatus) StackStatus {
+	if w.unit == nil || !w.ended {
+		return status
+	}
+
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBound)
+	defer cancel()
+
+	status.Start = &StartOutcome{Result: w.end.Result, Exit: w.end.Exit, Output: BoundOutput(w.unit.Output(after))}
+	w.unit.Release(after)
+
+	return status
+}
+
+// timedOut is a stack its bound ran out on: a unit still running is stopped (start.argv's start
+// is the bound's to end, and what it ran with it), then said with the rest.
+func (w *unitWatch) timedOut(ctx context.Context, status StackStatus) StackStatus {
+	if w.unit == nil {
+		return status
+	}
+
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBound)
+	defer cancel()
+
+	stopped := false
+
+	if !w.ended {
+		stopped = w.unit.Stop(after) == nil
+		w.look(after)
+	}
+
+	status = w.settledOrRunning(after, status)
+	if status.Start != nil {
+		status.Start.Stopped = stopped
+	}
+
+	return status
+}
+
+// settledOrRunning is settled for a unit that ended, and for one still running, what it wrote.
+func (w *unitWatch) settledOrRunning(ctx context.Context, status StackStatus) StackStatus {
+	if w.ended {
+		return w.settled(ctx, status)
+	}
+
+	status.Start = &StartOutcome{Output: BoundOutput(w.unit.Output(ctx))}
+
+	return status
+}
+
+// release lets go of an ended unit's record, once nothing of it is said.
+func (w *unitWatch) release(ctx context.Context) {
+	if w.unit == nil || !w.ended {
+		return
+	}
+
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBound)
+	defer cancel()
+
+	w.unit.Release(after)
+}
+
+// BoundOutput is lines as a start's record keeps them: the last maxStartLines, each valid UTF-8
+// with no control character but a tab, each at most maxStartLineSize bytes, and the last of them
+// within maxStartOutput bytes together.
+func BoundOutput(lines []string) []string {
+	if len(lines) > maxStartLines {
+		lines = lines[len(lines)-maxStartLines:]
+	}
+
+	out := make([]string, 0, len(lines))
+	total := 0
+
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.Map(func(r rune) rune {
+			if r == '\t' || (r >= 0x20 && r != 0x7f && (r < 0x80 || r >= 0xa0)) {
+				return r
+			}
+
+			return '\uFFFD'
+		}, strings.ToValidUTF8(lines[i], "\uFFFD"))
+
+		if len(line) > maxStartLineSize {
+			line = strings.ToValidUTF8(line[:maxStartLineSize], "")
+		}
+
+		if total+len(line) > maxStartOutput {
+			break
+		}
+
+		total += len(line)
+		out = append(out, line)
+	}
+
+	slices.Reverse(out)
+
+	return out
 }
 
 // startCommands starts a stackless declaration's start.argv, within start.timeout: healthy
@@ -198,7 +399,7 @@ func (s StartSteps) startCommands(ctx context.Context, spec goldenspec.Spec, che
 	ctx, cancel := context.WithTimeout(ctx, spec.Start.Timeout)
 	defer cancel()
 
-	if err := s.Run(ctx, spec.Start.Argv, checkout); err != nil {
+	if _, err := s.Run(ctx, spec.Start.Argv, checkout, false); err != nil {
 		if ctx.Err() != nil {
 			return StackStatus{State: StackTimedOut}
 		}
