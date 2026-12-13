@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // What the edge's rows are kept for and how often their retention runs: a
@@ -24,6 +26,7 @@ type edgeRows interface {
 	ForgetApplicationEventsBefore(ctx context.Context, before time.Time) (int64, error)
 	ForgetWebhookDeliveriesBefore(ctx context.Context, before time.Time) (int64, error)
 	ForgetAuditBefore(ctx context.Context, before time.Time) (int64, error)
+	ForgetSessionHostsBefore(ctx context.Context, before time.Time) (int64, error)
 }
 
 // retainEdgeRows forgets, when it starts and every hour after until ctx ends,
@@ -69,6 +72,8 @@ func forgetEdgeRows(ctx context.Context, rows edgeRows, now time.Time, auditKept
 		{"application keys", edgeRowsKept, rows.ForgetApplicationKeysBefore},
 		{"application events", applicationEvents, rows.ForgetApplicationEventsBefore},
 		{"settled webhook deliveries", applicationEvents, rows.ForgetWebhookDeliveriesBefore},
+		// A SESSION'S RECORDED HOSTS, a week after it ended (#1587): what a person browsed.
+		{"browser sessions' recorded hosts", alloc.SessionHostsKept, rows.ForgetSessionHostsBefore},
 	} {
 		// NOTHING IS FORGOTTEN OF A KIND KEPT FOR NO TIME: applications' audit with no
 		// applications block, whose audit_retention is no longer written.
