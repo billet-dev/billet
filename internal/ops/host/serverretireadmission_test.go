@@ -1076,3 +1076,19 @@ func TestRetirementRefusesCompletionOfBackupStartedAfterFactSnapshot(t *testing.
 		t.Fatalf("backup completion refusal came after controller shutdown: completed=%v phase=%s operations=%v", completed, next.Phase, f.manager.operations)
 	}
 }
+
+// A RETAINED NODE'S SERVICES ARE KNOWN FOR EVERY KIND A CONFIGURATION ADMITS: a lambda-microvm
+// node, admitted since its sessions were measured end to end (#1031), needs no bridge of this
+// host's, where an unknown kind holds a retirement as could-not-tell for good.
+func TestARetainedLambdaMicroVMNodeNeedsNoBridge(t *testing.T) {
+	t.Parallel()
+
+	units, paths, err := retireRequiredServices(&config.Config{Node: &config.NodeConfig{Provider: config.ProviderLambdaMicroVM}})
+	if err != nil || len(units) != 0 || len(paths) != 0 {
+		t.Errorf("a lambda-microvm node: %v, %v, %v; want no services", units, paths, err)
+	}
+
+	if _, _, err := retireRequiredServices(&config.Config{Node: &config.NodeConfig{Provider: "unheard-of"}}); err == nil {
+		t.Error("an unknown kind was answered, so the case above proves nothing")
+	}
+}
