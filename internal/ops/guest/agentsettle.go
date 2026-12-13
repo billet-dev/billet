@@ -141,8 +141,9 @@ func (s agentSettle) ending() error {
 
 // ended names the attempt recorded once the agent's unit's cgroup drained as the one the settle
 // its note dates ended (#1508): a start that recorded its attempt as the settle signalled is in
-// it, and one a refused removal begins later never is. A note it cannot read is left as it is,
-// naming no attempt.
+// it, and one a refused removal begins later never is. None recorded then names noAttempt, since
+// the settle stopped no attempt; a note or an attempt it cannot read leaves the note as it is,
+// naming none, read by its time alone.
 func (s agentSettle) ended() error {
 	note, ok := settleNoteOf(s.note, s.rootOnly)
 	if !ok {
@@ -150,12 +151,20 @@ func (s agentSettle) ended() error {
 	}
 
 	attempt, err := readAttempt(s.attempt, s.rootOnly)
-	if err != nil {
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		attempt = noAttempt
+	case err != nil:
 		return fmt.Errorf("read the attempt the settle ended: %w", err)
 	}
 
 	return writeRootRecord(s.note, agentSettleEnded{At: note.At, Attempt: attempt})
 }
+
+// noAttempt is a note's word that no attempt was recorded once its cgroup drained: never an
+// attempt's identity, so it is no attempt's.
+const noAttempt = "-"
 
 // agentSettleEnded is when a settle signalled the agent's unit, and the attempt recorded once its
 // cgroup drained, "" until then.
@@ -164,14 +173,19 @@ type agentSettleEnded struct {
 	Attempt string    `json:"attempt,omitempty"`
 }
 
-// settleNoteOf is the note at note, naming its attempt or not, and false where none is recorded or
-// it cannot be read.
+// settleNoteOf is the note at note, naming its attempt or not, read once, and false where none is
+// recorded or it cannot be read.
 func settleNoteOf(note string, roots func(iofs.FileInfo) bool) (agentSettleEnded, bool) {
+	raw, err := readRootBytes(note, roots)
+	if err != nil {
+		return agentSettleEnded{}, false
+	}
+
 	var r agentSettleEnded
 
-	if err := readRootRecord(note, roots, map[string]bool{"at": true, "attempt": true}, &r); err != nil {
+	if !decodeExact(raw, map[string]bool{"at": true, "attempt": true}, &r) {
 		r = agentSettleEnded{}
-		if err := readRootRecord(note, roots, map[string]bool{"at": true}, &r); err != nil {
+		if !decodeExact(raw, map[string]bool{"at": true}, &r) {
 			return agentSettleEnded{}, false
 		}
 	}

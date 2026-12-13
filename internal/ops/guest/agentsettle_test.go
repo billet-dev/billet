@@ -339,12 +339,19 @@ func TestASettleNamesTheAttemptItEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := newSettled(t, unitActive)
 		ended := started(t, st.c)
+		before := ended.id
 
 		if err := st.s.ending(); err != nil {
 			t.Fatal(err)
 		}
 
 		signalled := time.Now()
+
+		// THE DRAIN COMES LATER, and a start that recorded its attempt as the settle signalled is the
+		// attempt it ended: the note keeps its signal's time and names what was recorded once it drained.
+		time.Sleep(time.Second)
+
+		ended = started(t, st.c)
 
 		cases := map[string]struct {
 			at   time.Time
@@ -386,6 +393,10 @@ func TestASettleNamesTheAttemptItEnds(t *testing.T) {
 			t.Errorf("the note naming its attempt says it signalled at %v (%t), want %v", at, ok, signalled)
 		}
 
+		if bySettle(st.s.note, before, signalled, st.c.rootOnly) {
+			t.Error("the attempt recorded before the settle signalled, replaced as it drained, came of the settle")
+		}
+
 		if bySettle(st.s.note, ended.id, signalled, func(os.FileInfo) bool { return false }) {
 			t.Error("a note not root's alone was read")
 		}
@@ -406,6 +417,34 @@ func TestASettlesDrainNamesItsAttemptOnlyOverItsNote(t *testing.T) {
 
 	if _, err := os.Stat(st.s.note); !os.IsNotExist(err) {
 		t.Errorf("a drain with no note wrote one: %v", err)
+	}
+}
+
+// A SETTLE THAT DRAINED WITH NO ATTEMPT RECORDED STOPPED NONE (#1508): its note names that, so the
+// first attempt a refused removal begins is its own, however soon its owner stops it.
+func TestASettleThatDrainedWithNoAttemptRecordedStoppedNone(t *testing.T) {
+	t.Parallel()
+
+	st := newSettled(t, unitActive)
+
+	if err := st.s.ending(); err != nil {
+		t.Fatal(err)
+	}
+
+	signalled, _ := settledAt(st.s.note, st.c.rootOnly)
+
+	if err := st.s.ended(); err != nil {
+		t.Fatal(err)
+	}
+
+	first := started(t, st.c)
+
+	if bySettle(st.s.note, first.id, signalled, st.c.rootOnly) {
+		t.Error("the first attempt begun after a settle that stopped none came of the settle")
+	}
+
+	if at, ok := settledAt(st.s.note, st.c.rootOnly); !ok || !at.Equal(signalled) {
+		t.Errorf("the note says it signalled at %v (%t), want %v", at, ok, signalled)
 	}
 }
 
