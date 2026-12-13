@@ -1968,10 +1968,22 @@ func removedPastTheLostStart(t *testing.T, f secretsFixture, sets int) {
 		t.Fatal("the lost start carried no set")
 	}
 
+	judged := 0
+
 	for _, set := range f.wire.setsSent(nodeapi.CommandWorkspaceDeliver)[sets:] {
-		if set != nil && set.Epoch <= lost {
-			t.Errorf("the successor's removal was numbered under epoch %d, want one past the lost start's %d",
-				set.Epoch, lost)
+		if set == nil {
+			continue
 		}
+
+		judged++
+
+		if set.Epoch <= lost || set.Epoch <= f.epoch {
+			t.Errorf("the successor's removal was numbered under epoch %d, want one past the lost start's %d and "+
+				"its predecessor's claim's %d", set.Epoch, lost, f.epoch)
+		}
+	}
+
+	if judged == 0 {
+		t.Fatal("the successor delivered no set whose epoch could be judged")
 	}
 }

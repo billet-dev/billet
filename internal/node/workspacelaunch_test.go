@@ -1170,8 +1170,8 @@ func TestAFirstResumeSaysWhatBecameOfItsTokenAndSet(t *testing.T) {
 			t.Errorf("the resume was handed token %+v, want the delivered one for acme/web", got.RepositoryToken)
 		}
 
-		if got.Secrets == nil || len(got.Secrets.Entries) != 2 {
-			t.Errorf("the resume was handed set %+v, want the delivered set of two", got.Secrets)
+		if got.Secrets == nil || len(got.Secrets.Entries) != 2 || got.Secrets.Epoch != 5 || got.Secrets.Sequence != 2 {
+			t.Errorf("the resume was handed set %+v, want the delivered set of two, numbered 5.2", got.Secrets)
 		}
 	}
 }
