@@ -125,7 +125,7 @@ func (c *Computes) recordHome(ctx context.Context, id string, cmp workspace.Comp
 			"its last writes is could-not-tell", "workspace", id, "compute", cmp.ID, "node", cmp.Node, "reason", why)
 	}
 
-	return c.ledger.SetHomeUnsettled(ctx, id, why)
+	return c.ledger.SetStopHomeUnsettled(ctx, id, why)
 }
 
 // homeOwed is whether workspace id keeps its conversation in its owner's home, by its own
@@ -156,7 +156,7 @@ func (c *Computes) endedUnsettled(ctx context.Context, cmp workspace.Compute) er
 		}
 	}
 
-	return c.ledger.SetHomeUnsettled(ctx, cmp.WorkspaceID, nodeapi.HomeUnanswered)
+	return c.ledger.SetStopHomeUnsettled(ctx, cmp.WorkspaceID, nodeapi.HomeUnanswered)
 }
 
 // homeUnanswered records workspace id's home pending before a stop of cmp that names it is

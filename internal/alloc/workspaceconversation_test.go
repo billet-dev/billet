@@ -252,8 +252,8 @@ func setState(t *testing.T, a *Allocator, id string, s workspace.State) {
 
 // AN OWNER'S NEW CONVERSATION KEEPS THE ONE ITS WORKSPACE HELD RESUMABLE (#1526): recorded in its
 // place only while the workspace holds the one it was asked over and runs on the compute its start is
-// asked of; the one it held is then a past one, found as its newest holder's with the home and the
-// branch of then, and HELD BY IT STILL WHILE IT IS OPEN, its guest may yet run it, so a create
+// asked of; the one it held is then a past one, found as its newest holder's with the home of then and
+// no branch, and HELD BY IT STILL WHILE IT IS OPEN, its guest may yet run it, so a create
 // resumes it only once the workspace is removed; and a put-back makes it the workspace's own again,
 // its past row gone.
 func TestAnOwnersNewConversationKeepsTheOneHeldResumable(t *testing.T) {
@@ -307,7 +307,7 @@ func TestAnOwnersNewConversationKeepsTheOneHeldResumable(t *testing.T) {
 		t.Fatalf("BeginConversation: %v", err)
 	}
 
-	// THE BRANCH OF THEN, whatever its guest claims since.
+	// NO BRANCH OF ITS OWN, whatever its guest claims since.
 	if err := a.SetCheckoutBranch(ctx, holder.ID, "fix/new"); err != nil {
 		t.Fatal(err)
 	}
@@ -321,9 +321,9 @@ func TestAnOwnersNewConversationKeepsTheOneHeldResumable(t *testing.T) {
 	latest, kept, err := a.ConversationHolders(ctx, holder.OwnerID, held)
 	if err != nil || latest == nil || kept == nil || latest.ID != holder.ID || kept.ID != holder.ID ||
 		!latest.HoldsConversation() || latest.Conversation != held || kept.ConversationHome != "efs" ||
-		latest.CheckoutBranch != "fix/held" {
+		latest.CheckoutBranch != "" {
 		t.Fatalf("the held conversation's holders are %+v and %+v (%v); want %s, holding it while open, kept on "+
-			"efs on fix/held", latest, kept, err, holder.ID)
+			"efs, with no branch", latest, kept, err, holder.ID)
 	}
 
 	// THE NEW ONE, the workspace's own, which it holds.
@@ -425,12 +425,27 @@ func TestANewConversationPutBackRestoresTheOneHeld(t *testing.T) {
 		t.Fatalf("a put-back of a conversation no longer recorded answered %v, want ErrConversationMoved", err)
 	}
 
-	// A STOP THAT LEFT ITS HOME UNSETTLED MARKS ITS PAST CONVERSATION, and a later clean one keeps it.
-	if err := a.SetHomeUnsettled(ctx, holder.ID, "unanswered"); err != nil {
+	// THE PLACEHOLDER A STOP IS ASKED UNDER MARKS NO PAST CONVERSATION, its clean answer settling it.
+	if err := a.SetHomeUnsettled(ctx, holder.ID, "pending"); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := a.SetHomeUnsettled(ctx, holder.ID, ""); err != nil {
+	if err := a.SetStopHomeUnsettled(ctx, holder.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if latest, _, err := a.ConversationHolders(ctx, holder.OwnerID, held); err != nil || latest == nil ||
+		latest.HomeUnsettled != "" {
+		t.Fatalf("after a stop asked and answered settled the past holder is %+v (%v), want its home settled",
+			latest, err)
+	}
+
+	// A STOP THAT LEFT ITS HOME UNSETTLED MARKS ITS PAST CONVERSATION, and a later clean one keeps it.
+	if err := a.SetStopHomeUnsettled(ctx, holder.ID, "unanswered"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.SetStopHomeUnsettled(ctx, holder.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -313,5 +314,36 @@ func TestAnOwnersNewConversationIsRecordedOnceItsStartIsCarriedOut(t *testing.T)
 	if err := readRootRecord(ow.o.conversation, ow.c.rootOnly, conversationMembers, &got); err != nil ||
 		got.Conversation != another {
 		t.Errorf("a carried-out start recorded %+v (%v), want %s", got, err, another)
+	}
+}
+
+// A NEW CONVERSATION THE ACCEPTED START COULD NOT RECORD IS STILL CARRIED OUT (#1526): its ticket names
+// it, for the unit's start to begin and record again, rather than the start ending on the old one.
+func TestAnUnrecordedNewConversationIsStillCarriedInItsTicket(t *testing.T) {
+	t.Parallel()
+
+	ow := newOwned(t)
+	working(t, ow, "Stop")
+
+	// A RECORD NO WRITE CAN PUT IN PLACE: its parent is a file.
+	parent := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(parent, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ow.o.conversation = filepath.Join(parent, "agent-conversation")
+
+	a := ow.o.Admit(t.Context(), guestcheckout.StartAsk{Restart: true, Conversation: another})
+	if a.Start == nil {
+		t.Fatalf("admitted %+v, want a start", a)
+	}
+
+	if err := a.Start(t.Context()); err != nil {
+		t.Logf("the start: %v", err)
+	}
+
+	r, err := readRestart(ow.o.settle.ticket, ow.c.rootOnly)
+	if err != nil || !r.Owner || r.Conversation != another {
+		t.Fatalf("its ticket is %+v (%v), want an owner's start naming %s, carried out all the same", r, err, another)
 	}
 }

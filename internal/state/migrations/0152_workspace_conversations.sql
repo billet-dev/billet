@@ -7,12 +7,13 @@
 -- resumable by a create (`billet ws new --resume`, #1037), which finds a conversation's newest
 -- holder through workspaces.conversation and, from this migration, through this table: the
 -- workspace that held it until its owner began another, the home it was kept in then
--- (conversation_home, empty where never proved, as the workspace's own column is) and the branch
--- its guest last said its checkout was on then (checkout_branch, the guest's claim), whether it
+-- (conversation_home, empty where never proved, as the workspace's own column is), whether it
 -- was a resumed one (conversation_resumed, which a put-back restores), and whether its home was
 -- left unsettled then or by any stop of the workspace's since (home_unsettled, #1316), which a
--- later clean stop never erases. A recovery that begins a conversation of its own (#1688) keeps
--- nothing here, as before.
+-- later clean stop never erases. NO BRANCH: what the workspace's row holds is its guest's last
+-- claim, read when it was asked, of no particular conversation, so a create resuming one of these
+-- names its ref. A recovery that begins a conversation of its own (#1688) keeps nothing here, as
+-- before.
 -- ended_at is when it stopped being the workspace's, which orders it against every other holder.
 --
 -- HELD STILL WHILE ITS WORKSPACE IS OPEN: its guest may yet run it (a start the guest never carried
@@ -33,7 +34,6 @@ CREATE TABLE workspace_conversations (
     owner_id INTEGER NOT NULL CHECK (owner_id > 0),
     conversation TEXT NOT NULL CHECK (length(conversation) = 36),
     conversation_home TEXT NOT NULL,
-    checkout_branch TEXT NOT NULL,
     home_unsettled TEXT NOT NULL,
     conversation_resumed INTEGER NOT NULL CHECK (conversation_resumed IN (0, 1)),
     ended_at TEXT NOT NULL,

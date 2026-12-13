@@ -1635,7 +1635,7 @@ func (q *Queries) ReadOpenLostWorkspaceStore(ctx context.Context, storeID string
 }
 
 const readPastHolderOfConversation = `-- name: ReadPastHolderOfConversation :many
-SELECT workspace_id, conversation_home, checkout_branch, home_unsettled, ended_at FROM workspace_conversations
+SELECT workspace_id, conversation_home, home_unsettled, ended_at FROM workspace_conversations
  WHERE owner_id = $1 AND owner_id > 0 AND conversation = $2
    AND (CAST($3 AS BIGINT) = 0 OR conversation_home <> '')
  ORDER BY ended_at DESC, workspace_id
@@ -1651,7 +1651,6 @@ type ReadPastHolderOfConversationParams struct {
 type ReadPastHolderOfConversationRow struct {
 	WorkspaceID      string
 	ConversationHome string
-	CheckoutBranch   string
 	HomeUnsettled    string
 	EndedAt          string
 }
@@ -1670,7 +1669,6 @@ func (q *Queries) ReadPastHolderOfConversation(ctx context.Context, arg ReadPast
 		if err := rows.Scan(
 			&i.WorkspaceID,
 			&i.ConversationHome,
-			&i.CheckoutBranch,
 			&i.HomeUnsettled,
 			&i.EndedAt,
 		); err != nil {
@@ -1955,10 +1953,10 @@ func (q *Queries) RecordNodeWorkspaceCapability(ctx context.Context, arg RecordN
 }
 
 const recordPastWorkspaceConversation = `-- name: RecordPastWorkspaceConversation :exec
-INSERT INTO workspace_conversations (workspace_id, owner_id, conversation, conversation_home, checkout_branch,
-    home_unsettled, conversation_resumed, ended_at)
+INSERT INTO workspace_conversations (workspace_id, owner_id, conversation, conversation_home, home_unsettled,
+    conversation_resumed, ended_at)
 VALUES ($1, $2, $3, $4, $5, $6,
-    $7, $8)
+    $7)
 `
 
 type RecordPastWorkspaceConversationParams struct {
@@ -1966,21 +1964,19 @@ type RecordPastWorkspaceConversationParams struct {
 	OwnerID             int64
 	Conversation        string
 	ConversationHome    string
-	CheckoutBranch      string
 	HomeUnsettled       string
 	ConversationResumed int64
 	EndedAt             string
 }
 
 // The conversation a workspace held before its owner began another (#1526, migration 152), with the
-// home it was kept in and the branch its guest last claimed, then.
+// home it was kept in, then.
 func (q *Queries) RecordPastWorkspaceConversation(ctx context.Context, arg RecordPastWorkspaceConversationParams) error {
 	_, err := q.db.ExecContext(ctx, recordPastWorkspaceConversation,
 		arg.WorkspaceID,
 		arg.OwnerID,
 		arg.Conversation,
 		arg.ConversationHome,
-		arg.CheckoutBranch,
 		arg.HomeUnsettled,
 		arg.ConversationResumed,
 		arg.EndedAt,

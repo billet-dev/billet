@@ -3335,8 +3335,8 @@ func conversationFreeTx(ctx context.Context, q state.ReadOps, owner int64, conve
 // nil when there is none (#1037); another person's are never among them. A workspace that
 // held the conversation until its owner began another (#1526) is among them, the newer by
 // when its holding ended against a holder's create: answered as holding it, its guest may yet
-// run it, for as long as it is open (HoldsConversation), and with the home and the branch its
-// row recorded when it ended.
+// run it, for as long as it is open (HoldsConversation), with the home its row recorded when it
+// ended and no branch, so a create resuming it names its ref.
 func (a *Allocator) ConversationHolders(ctx context.Context, owner int64, conversation string) (
 	*workspace.Workspace, *workspace.Workspace, error,
 ) {
@@ -3379,7 +3379,8 @@ func (a *Allocator) ConversationHolders(ctx context.Context, owner int64, conver
 				}
 
 				ws.Conversation, ws.ConversationResumed = conversation, false
-				ws.ConversationHome, ws.CheckoutBranch = past[0].ConversationHome, past[0].CheckoutBranch
+				// NO BRANCH OF ITS OWN: the row's is its guest's last claim, of no particular conversation.
+				ws.ConversationHome, ws.CheckoutBranch = past[0].ConversationHome, ""
 
 				// THE STRICTER OF ITS HOME THEN AND NOW: a home left unsettled when it ended stays so.
 				if ws.HomeUnsettled == "" {
@@ -3408,8 +3409,8 @@ var ErrConversationMoved = errors.New("the workspace's conversation, or the comp
 var ErrNoConversation = errors.New("the workspace records no conversation of its own")
 
 // BeginConversation records conversation as workspace id's in place of from, the one it held, in
-// one transaction that keeps from among its past conversations (#1526), with the home it was kept in
-// and the branch its guest last claimed: only while the workspace still holds from, is running, and
+// one transaction that keeps from among its past conversations (#1526), with the home it was kept in:
+// only while the workspace still holds from, is running, and
 // runs on compute, the compute its owner's start is asked of. A new conversation is never a resumed
 // one. It moves no epoch.
 func (a *Allocator) BeginConversation(ctx context.Context, id, from, conversation, compute string) error {
@@ -3452,8 +3453,7 @@ func (a *Allocator) BeginConversation(ctx context.Context, id, from, conversatio
 
 		if err := q.RecordPastWorkspaceConversation(ctx, ledgerdb.RecordPastWorkspaceConversationParams{
 			WorkspaceID: id, OwnerID: ws.OwnerID, Conversation: from, ConversationHome: ws.ConversationHome,
-			CheckoutBranch: ws.CheckoutBranch, HomeUnsettled: ws.HomeUnsettled, ConversationResumed: resumed,
-			EndedAt: ts(a.now()),
+			HomeUnsettled: ws.HomeUnsettled, ConversationResumed: resumed, EndedAt: ts(a.now()),
 		}); err != nil {
 			return fmt.Errorf("alloc: keep workspace %s's conversation it held: %w", id, err)
 		}
@@ -3541,6 +3541,19 @@ func (a *Allocator) SetCheckoutBranch(ctx context.Context, id, branch string) er
 // owner's home, or empty when it did (#1316): what its node answered, which the caller held
 // to the node's closed set. An observation: it moves no epoch.
 func (a *Allocator) SetHomeUnsettled(ctx context.Context, id, why string) error {
+	return a.setHomeUnsettled(ctx, id, why, false)
+}
+
+// SetStopHomeUnsettled is SetHomeUnsettled of what a stop of the workspace's VMM proved, its node's
+// answer or its VMM's own end, never a placeholder written before the stop is asked: where it left
+// the home unsettled, every conversation the workspace held before its owner began another is marked
+// too (#1526), since that VMM may yet have written one, and a later clean stop never erases it.
+func (a *Allocator) SetStopHomeUnsettled(ctx context.Context, id, why string) error {
+	return a.setHomeUnsettled(ctx, id, why, why != "")
+}
+
+// setHomeUnsettled writes why for workspace id, and for its past conversations where past.
+func (a *Allocator) setHomeUnsettled(ctx context.Context, id, why string, past bool) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
@@ -3550,8 +3563,7 @@ func (a *Allocator) SetHomeUnsettled(ctx context.Context, id, why string) error 
 			return fmt.Errorf("alloc: record workspace %s's home unsettled: %w", id, err)
 		}
 
-		// AND ITS PAST CONVERSATIONS (#1526): the VMM that left it unsettled may yet have written one.
-		if why != "" {
+		if past {
 			if _, err := q.SetPastConversationsHomeUnsettled(ctx, ledgerdb.SetPastConversationsHomeUnsettledParams{
 				WorkspaceID: id, HomeUnsettled: why,
 			}); err != nil {

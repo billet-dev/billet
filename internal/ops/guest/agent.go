@@ -688,17 +688,19 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 		"where an owner's start names each attempt it begins, root's, for the supervisor")
 	fs.StringVar(&c.finished, "finished", defaultAgentFinished,
 		"where a scheduled run's finish is latched before its agent is started again, root's")
-	fs.StringVar(&c.conversationFile, "conversation-file", defaultAgentConversation,
-		"where an owner's new conversation is recorded, root's, which a start goes on with in place of its request's")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 
 	if !filepath.IsAbs(c.attempt) || !filepath.IsAbs(c.promptFile) || !filepath.IsAbs(c.lineage) ||
-		!filepath.IsAbs(c.finished) || !filepath.IsAbs(c.conversationFile) {
-		return errors.New("--attempt, --prompt-file, --lineage, --finished and --conversation-file are absolute paths")
+		!filepath.IsAbs(c.finished) {
+		return errors.New("--attempt, --prompt-file, --lineage and --finished are absolute paths")
 	}
+
+	// ONE PLACE FOR AN OWNER'S NEW CONVERSATION (#1526), the one the checkout service records and the
+	// supervisor reads: never a flag of the start's alone.
+	c.conversationFile = defaultAgentConversation
 
 	// THIS BINARY, which reads a scheduled run's prompt for the agent's command (#1321).
 	exe, err := os.Executable()
@@ -809,6 +811,15 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 
 		if ok {
 			c, ticket = owned, taken
+		}
+	}
+
+	// AN OWNER'S NEW CONVERSATION IS RECORDED AGAIN BY THE START THAT TAKES ITS TICKET UP (#1526), the
+	// accepted start having recorded it first: one that start could not record is still every later
+	// start's.
+	if ticket.Owner && ticket.Conversation != "" {
+		if err := writeRootRecord(c.conversationFile, agentConversation{Conversation: ticket.Conversation}); err != nil {
+			return fmt.Errorf("record the agent's new conversation: %w", err)
 		}
 	}
 

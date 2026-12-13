@@ -520,13 +520,11 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 	return guestcheckout.Admission{Request: request, Start: func(ctx context.Context) error {
 		// AN OWNER'S NEW CONVERSATION IS RECORDED FIRST (#1526), once its answer reached its asker, so
 		// every later start goes on with it whatever becomes of this one; a start whose answer never
-		// did records nothing, as its control plane keeps nothing.
+		// did records nothing, as its control plane keeps nothing. ONE THAT FAILS IS SAID AND THE START
+		// GOES ON: its ticket names the conversation, which the unit's start records again as it takes
+		// the ticket up.
 		if err := o.recordConversation(ask.Conversation); err != nil {
-			if rerr := o.recordOutcome(request, guestagentstate.StartNotStarted); rerr != nil {
-				o.say(fmt.Sprintf("an owner's start not carried out was not recorded so: %v", rerr))
-			}
-
-			return err
+			o.say(fmt.Sprintf("the owner's new conversation was not recorded before its start: %v", err))
 		}
 
 		// A SESSION ENDED ONLY WHERE ONE WAS UP: one already down has no end to wait for.
