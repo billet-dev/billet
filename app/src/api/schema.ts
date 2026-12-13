@@ -1603,6 +1603,12 @@ export interface components {
             session_id?: string;
             slot: string;
         };
+        /** @description LogHistogram is a search's matches counted by stretch: BucketMillis each, the first from the window's start, the last holding any line that reached the control plane after its end; Counts add up to Matches. */
+        "api.LogHistogram": {
+            /** Format: int64 */
+            bucket_ms: number;
+            counts: number[];
+        };
         /** @description LogRange is an inclusive range of a job's line numbers. */
         "api.LogRange": {
             /** Format: int64 */
@@ -1613,6 +1619,8 @@ export interface components {
         /** @description LogSearch is what a search of the logs of the jobs the caller may see found: the lines that matched, newest first, each with the text its node gave back or why there is none. Every count is over the jobs the caller may see and nothing else. */
         "api.LogSearch": {
             at_least: boolean;
+            /** @description Histogram is the matches counted, stretch by stretch of the window, by when each line reached the control plane: an hour of a day, six hours of a week. Where the search stopped counting (AtLeast) or is partial, any stretch may hold more than it says: the search reads the index in its own order, which is not when the lines arrived, and a job left out may have written in any. */
+            histogram: components["schemas"]["api.LogHistogram"];
             lines: components["schemas"]["api.LogSearchLine"][] | null;
             /**
              * Format: int64
