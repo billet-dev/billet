@@ -111,22 +111,22 @@ func TestAPersonsOwnershipIsAskedOfEveryOrganisationServedWhole(t *testing.T) {
 			t.Errorf("asked with %q, want the person's own token", tok)
 		}
 	}
-	if !got.Asked || got.Known || !slices.Equal(got.Of, []string{"acme"}) {
-		t.Errorf("ownership = %+v; want acme owned, asked, and could-not-tell for initech", got)
+	if !got.Asked || got.Known || !slices.Equal(got.Of, []string{"acme"}) || !slices.Equal(got.Unknown, []string{"initech"}) {
+		t.Errorf("ownership = %+v; want acme owned, asked, and could-not-tell for initech alone", got)
 	}
 
 	whole := &fakeOrgRoles{roles: map[string]github.OrgRole{"acme": github.OrgNotMember, "globex": github.OrgAdmin,
 		"initech": github.OrgMember}}
 	if got := orgAdminFor(t, orgAdminServer(t, whole, nil), person, 1001); !got.Asked || !got.Known ||
-		!slices.Equal(got.Of, []string{"globex"}) {
-		t.Errorf("every answer came: %+v; want globex owned, known", got)
+		!slices.Equal(got.Of, []string{"globex"}) || len(got.Unknown) != 0 {
+		t.Errorf("every answer came: %+v; want globex owned, known, nothing unknown", got)
 	}
 
 	// A ROLE THAT IS NO ANSWER, without an error, is could-not-tell, never not an owner.
 	silent := &fakeOrgRoles{roles: map[string]github.OrgRole{"acme": github.OrgRoleUnknown, "globex": github.OrgMember,
 		"initech": github.OrgMember}}
 	if got := orgAdminFor(t, orgAdminServer(t, silent, nil), person, 1001); !got.Asked || got.Known ||
-		len(got.Of) != 0 {
+		len(got.Of) != 0 || !slices.Equal(got.Unknown, []string{"acme"}) {
 		t.Errorf("an unknown role: %+v; want could-not-tell", got)
 	}
 

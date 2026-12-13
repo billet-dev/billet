@@ -130,7 +130,7 @@ describe("the search of jobs' logs", () => {
     expect(matchWords({ matches: 0, at_least: false, matches_inexact: false })).toBe("0 lines");
     expect(matchWords({ matches: 10000, at_least: true, matches_inexact: false })).toBe("10,000+ lines");
     expect(matchWords({ matches: 3, at_least: false, matches_inexact: true })).toBe(
-      "3 lines, counting some you cannot see",
+      "3 lines, count may be inexact",
     );
     expect(unreadWords("not_held")).toBe("text not read: its node no longer keeps this job's log");
     expect(unreadWords("not_in_time")).toBe("text not read in time");

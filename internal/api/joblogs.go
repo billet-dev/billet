@@ -319,6 +319,8 @@ func (a *API) jobLog(w http.ResponseWriter, r *http.Request, g *webauth.Grant, l
 	}
 	defer release()
 
+	// ADMITTED AFRESH ONCE IT HAS A PLACE: the grant and the job's row may each have moved while it waited.
+	one = a.admitOneJob(g)
 	chunks, cut, err := a.logs.logs.Chunks(r.Context(), lease, one.Admit)
 	if err != nil {
 		a.logRefusalOf(w, one, err)
@@ -425,6 +427,8 @@ func (a *API) jobLogLines(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 	ctx, cancel := context.WithTimeout(r.Context(), logLinesReadWait)
 	defer cancel()
 
+	// ADMITTED AFRESH ONCE IT HAS A PLACE: the grant and the job's row may each have moved while it waited.
+	one = a.admitOneJob(g)
 	out, err := a.logs.logs.Lines(ctx, lease, one.Admit, first, last)
 	if err != nil {
 		a.logRefusalOf(w, one, err)

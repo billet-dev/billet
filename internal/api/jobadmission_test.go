@@ -474,9 +474,9 @@ func TestAReadARevocationCancelledIsAJobThatDoesNotExist(t *testing.T) {
 func TestWhetherAJobMayBeSeenCouldNotTellIsNotANo(t *testing.T) {
 	t.Parallel()
 
-	acme, globex, proved := lease(211), lease(212), lease(213)
+	acme, globex, proved, initech := lease(211), lease(212), lease(213), lease(214)
 	jobs := &fakeJobs{records: map[string]jobrecord.Record{}}
-	for l, repo := range map[string]string{acme: "acme/x", globex: "globex/tool"} {
+	for l, repo := range map[string]string{acme: "acme/x", globex: "globex/tool", initech: "initech/app"} {
 		rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: l, Tier: "small", Repo: repo}})
 		rec.Admission = unproved(repo)
 		jobs.records[l] = rec
@@ -500,8 +500,12 @@ func TestWhetherAJobMayBeSeenCouldNotTellIsNotANo(t *testing.T) {
 		return g
 	}
 
-	unsure := grant(testScope(nil, []string{"acme/x", "globex/tool"}),
+	unsure := grant(testScope(nil, []string{"acme/x", "globex/tool", "initech/app"}),
 		webauth.OrgAdmin{Of: []string{"acme"}, Asked: true, Known: false, Unknown: []string{"globex"}})
+	// INITECH ANSWERED, A MEMBER: its job is refused beside globex's that could not be told.
+	if code, body := get(t, a, unsure, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+initech); code != http.StatusNotFound {
+		t.Errorf("initech's job, initech answered and not owned, another answer missing = %d %s; want 404", code, body)
+	}
 	if code, body := get(t, a, unsure, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+acme); code != http.StatusOK {
 		t.Errorf("acme's job to acme's owner, another answer missing = %d %s; want 200", code, body)
 	}
@@ -522,5 +526,30 @@ func TestWhetherAJobMayBeSeenCouldNotTellIsNotANo(t *testing.T) {
 	other := grant(testScope(nil, []string{"acme/other"}), webauth.OrgAdmin{})
 	if code, body := get(t, a, other, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+proved); code != http.StatusNotFound {
 		t.Errorf("a proved job of another repository = %d %s; want 404", code, body)
+	}
+}
+
+// AN ENDED GRANT'S JOB IS ONE THAT DOES NOT EXIST, WHATEVER IT COULD NOT TELL (#519): a proved job of a name
+// the grant holds without ids, its grant ended while the job was read, answers 404, not 503.
+func TestAnEndedGrantsJobIsOneThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+
+	rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: lease(215), Tier: "small", Repo: "acme/api"}})
+	rec.Admission = provedJob("acme/api")
+	jobs := &fakeJobs{records: map[string]jobrecord.Record{lease(215): rec}}
+	a, err := api.New(jobs, nil, nil, nil, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "octocat", SessionID: lease(995)}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+	t.Cleanup(g.End)
+
+	if code, body := get(t, a, g, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+lease(215)); code != http.StatusServiceUnavailable {
+		t.Fatalf("a name held without ids, its grant holding = %d %s; want 503", code, body)
+	}
+	jobs.onRecordRead = g.End
+	if code, body := get(t, a, g, "/api/v1/jobs/{lease}", "/api/v1/jobs/"+lease(215)); code != http.StatusNotFound {
+		t.Errorf("the same, its grant ended while the job was read = %d %s; want 404", code, body)
 	}
 }

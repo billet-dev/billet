@@ -34,12 +34,15 @@ func (a *API) admitJobs(g *webauth.Grant) func(alloc.JobRepository) bool {
 type oneJob struct {
 	admit, unknown func(alloc.JobRepository) bool
 	couldNotTell   atomic.Bool
+	// holds says the grant still holds when a refusal is written: an ended grant's job is one that does
+	// not exist, whatever it could not tell.
+	holds func() bool
 }
 
 func (a *API) admitOneJob(g *webauth.Grant) *oneJob {
 	scope, unsure := g.Scope(), a.unprovedUnsure(g)
 
-	return &oneJob{admit: a.admitJobs(g), unknown: func(j alloc.JobRepository) bool {
+	return &oneJob{admit: a.admitJobs(g), holds: func() bool { return g.HoldsAt(a.now()) }, unknown: func(j alloc.JobRepository) bool {
 		if j.IDs != (alloc.RepositoryIDs{}) {
 			return scope.Unresolved(j.Name)
 		}
@@ -63,7 +66,7 @@ func (o *oneJob) Admit(j alloc.JobRepository) bool {
 // refuseJob answers a job oneJob refused: could-not-tell where a refusal was, else one that does not
 // exist.
 func refuseJob(w http.ResponseWriter, o *oneJob) {
-	if o.couldNotTell.Load() {
+	if o.couldNotTell.Load() && o.holds() {
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable,
 			"whether you may see the job could not be told; try again")
 

@@ -108,8 +108,10 @@ type LogSearch struct {
 	// start.
 	Matches int  `json:"matches"`
 	AtLeast bool `json:"at_least"`
-	// MatchesInexact says Matches may count lines of a job found, once its lines were read, to be
-	// one the caller may no longer see (#519): those lines are left out, and the count is no exact one.
+	// MatchesInexact says Matches may be no exact count of what the caller may see (#519): it may count
+	// lines of a job found, once its lines were read, to be one the caller may no longer see, whose lines
+	// are left out, or of a job admitted by its recorded name alone, which may since have been proved
+	// another repository's.
 	MatchesInexact bool            `json:"matches_inexact"`
 	Partial        bool            `json:"partial"`
 	Lines          []LogSearchLine `json:"lines"`

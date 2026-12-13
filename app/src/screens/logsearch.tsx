@@ -130,13 +130,13 @@ function Results({ asked, api, ask, now }: { asked: Search; api: Api; ask: Ask; 
   }
 }
 
-// matchWords is how many lines matched, as the API counted them; a count that may include lines of a
-// job the person can no longer see says so, never shown as an exact one.
+// matchWords is how many lines matched, as the API counted them; a count the API says may be inexact
+// says so, never shown as an exact one.
 export function matchWords(s: Pick<LogSearch, "matches" | "at_least" | "matches_inexact">): string {
   const n = `${grouped(s.matches)}${s.at_least ? "+" : ""}`;
   const words = s.matches === 1 && !s.at_least ? "1 line" : `${n} lines`;
 
-  return s.matches_inexact ? `${words}, counting some you cannot see` : words;
+  return s.matches_inexact ? `${words}, count may be inexact` : words;
 }
 
 // unreadWords is why a line's text is not shown, in the API's closed set.
