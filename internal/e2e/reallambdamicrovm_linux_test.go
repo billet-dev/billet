@@ -163,6 +163,32 @@ func TestRealLambdaMicroVMRunsASessionHeldToItsHosts(t *testing.T) {
 		t.Fatal("the lambda-microvm provider hosts no browser")
 	}
 
+	// THE GUEST'S OWN ACCOUNT OF ITS SESSION, read while it still runs, whatever ends the test: a
+	// MicroVM's run writes nothing else a node can read.
+	dumped := false
+	dump := func() {
+		if dumped {
+			return
+		}
+
+		dumped = true
+
+		lp, ok := s.provider.(*lambdamicrovm.Provider)
+		if !ok {
+			t.Log("the provider is no lambda-microvm provider, so no guest log is read")
+
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Minute)
+		defer cancel()
+
+		got, err := lp.GuestLog(ctx, provider.InstanceName(sess.ComputeID), sess.ID)
+		t.Logf("the session's guest log (%v):\n%s", err, got)
+	}
+
+	defer dump()
+
 	stream, err := host.DialBrowser(t.Context(), provider.InstanceName(sess.ComputeID), sess.ID, guestbrowser.CDPPort)
 	if err != nil {
 		t.Fatalf("DialBrowser CDP: %v", err)
@@ -200,6 +226,8 @@ func TestRealLambdaMicroVMRunsASessionHeldToItsHosts(t *testing.T) {
 		"https://www.iana.org/") {
 		t.Errorf("the session navigated to an unlisted host and came to %q", got)
 	}
+
+	dump()
 
 	_ = conn.Close()
 
