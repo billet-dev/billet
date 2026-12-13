@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -298,6 +299,14 @@ func TestTheEdgeSaysAMissingSealingKeyOnTheLedgersWord(t *testing.T) {
 
 	if !e.NoSealingKey(ctx) {
 		t.Error("a ledger with no sealing key was not said to hold none")
+	}
+
+	// A READ THAT FAILS IS COULD-NOT-TELL, never a key said missing.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+
+	if e.NoSealingKey(gone) {
+		t.Error("a read that failed said the ledger holds no sealing key")
 	}
 
 	sealable(t, a)
