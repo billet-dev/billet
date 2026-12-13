@@ -423,6 +423,7 @@ type ReadOps interface {
 	ReadApplication(ctx context.Context, applicationID string) (ledgerdb.Application, error)
 	ReadStandingApplicationNamed(ctx context.Context, name string) (ledgerdb.Application, error)
 	ListApplications(ctx context.Context, arg ledgerdb.ListApplicationsParams) ([]ledgerdb.Application, error)
+	CountApplicationsOwnedAs(ctx context.Context, ownerType string) (int64, error)
 	// The embed origins of a browser session's standing application (migration 116, #1026).
 	ReadBrowserSessionEmbedOrigins(ctx context.Context, sessionID string) ([]string, error)
 	CountStandingApplicationKeys(ctx context.Context, arg ledgerdb.CountStandingApplicationKeysParams) (int64, error)

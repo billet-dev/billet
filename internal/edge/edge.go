@@ -274,6 +274,10 @@ type Options struct {
 	// Applications, when set, accepts applications' keys on the API (#1025); nil
 	// answers one as a bearer token nobody vouches for.
 	Applications *ApplicationOptions
+	// ApplicationsOnly is an edge no person signs in to, whose one credential is an
+	// application's key: `billet dev browsers`' (#1031), which internal/app sets for that
+	// command alone. It takes Applications, and no GitHub, issuer, token or preview.
+	ApplicationsOnly bool
 	// Now is the clock; Log where the edge says what it did.
 	Now func() time.Time
 	Log *slog.Logger
@@ -381,7 +385,11 @@ func New(base context.Context, o Options) (*Server, error) {
 		return nil, errors.New("edge: an origin, a session store, an API, a clock and a log are required")
 	case o.Lifetime <= 0 || o.Recheck <= 0:
 		return nil, errors.New("edge: a session lifetime and a recheck are required")
-	case o.GitHub == nil && len(o.Issuers) == 0:
+	case o.ApplicationsOnly && (o.Applications == nil || o.GitHub != nil || len(o.Issuers) > 0 || o.Tokens != nil ||
+		o.Previews != nil):
+		return nil, errors.New("edge: an edge for applications alone takes their keys and nothing a person " +
+			"signs in with")
+	case !o.ApplicationsOnly && o.GitHub == nil && len(o.Issuers) == 0:
 		return nil, errors.New("edge: nothing to sign anybody in with")
 	case o.Previews != nil && (o.Previews.Domain == "" || o.Previews.Parse == nil || o.Previews.Origin == nil ||
 		o.Previews.Source == nil):

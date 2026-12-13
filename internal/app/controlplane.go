@@ -65,7 +65,15 @@ type ControlPlaneOptions struct {
 	Probe bool
 	// Steering is what billet's own harnesses change; nil in a deployment.
 	Steering *Steering
+
+	// dev is `billet dev browsers`' own control plane, which only OpenDevControlPlane opens.
+	dev bool
 }
+
+// ErrDevLedger is a ledger holding an application `billet dev browsers` made, owned by a local name
+// no GitHub account is, which no other control plane opens (#1031).
+var ErrDevLedger = errors.New("app: this ledger holds an application a developer's `billet dev browsers` " +
+	"made, owned by a local name rather than a GitHub account, and only that command opens it")
 
 // Steering is what the end-to-end suite and the replay harness change about a
 // control plane they assemble the way the CLI does, and nothing a config can
@@ -127,6 +135,9 @@ type ControlPlane struct {
 	planeJIT   map[string]nodeplane.JITSource
 	serverOpts []server.ControlPlaneOption
 	steering   Steering
+	// dev is `billet dev browsers`' own plane (OpenDevControlPlane): it runs no job and its edge
+	// serves applications' keys alone.
+	dev bool
 
 	// staleRunnerGoldens carries what nodes report of the runner goldens launches named from the
 	// plane to the loop that builds them (#939).
@@ -252,6 +263,19 @@ func OpenControlPlane(
 		return nil, errors.Join(fmt.Errorf("capacity allocator: %w", err), db.UnclaimedMove(), db.Close())
 	}
 
+	// A DEVELOPER'S LEDGER IS ITS OWN COMMAND'S (#1031): one holding an application `billet dev
+	// browsers` made, owned by a local name no GitHub account is, is opened by no other control
+	// plane, and a ledger that cannot say is not opened either.
+	if !opts.dev {
+		switch local, err := allocator.HoldsLocalApplications(ctx); {
+		case err != nil:
+			return nil, errors.Join(fmt.Errorf("app: whether this ledger is a developer's own: %w", err),
+				db.UnclaimedMove(), db.Close())
+		case local:
+			return nil, errors.Join(ErrDevLedger, db.UnclaimedMove(), db.Close())
+		}
+	}
+
 	// Everything billet.yaml says about the control plane, assembled in one place
 	// inside the server package so the config-to-listener chain is testable
 	// without spanning two packages. What Run adds is about how the process was
@@ -287,10 +311,19 @@ func OpenControlPlane(
 		planeJIT:   planeJIT,
 		serverOpts: serverOpts,
 		steering:   steering,
+		dev:        opts.dev,
 	}
 	cp.self = cp
 
 	return cp, nil
+}
+
+// OpenDevControlPlane opens `billet dev browsers`' own control plane (#1031): no GitHub target, no
+// job (its server waits for its stop with no tier), an edge serving applications' keys alone, and
+// the one plane that opens a ledger holding a Local application. Its steps after the open are
+// every plane's.
+func OpenDevControlPlane(ctx context.Context, cfg *config.Config, host Host) (*ControlPlane, error) {
+	return OpenControlPlane(ctx, cfg, host, nil, ControlPlaneOptions{dev: true})
 }
 
 // Close closes the ledger. Close the Controller, if one was made, first.
@@ -891,6 +924,11 @@ func (c *Controller) Schedule(
 		server.WithStagedCredentialSweeper(
 			NewControllerCredentialSweep(cp.allocator, cp.db, awscreds.Default(), slog.Default())),
 	)
+
+	// A DEVELOPER'S PLANE RUNS NO JOB (#1031): with no tier it waits for its stop.
+	if cp.dev {
+		serverOpts = append(serverOpts, server.WithoutJobs())
+	}
 
 	serverOpts = append(serverOpts, cp.steering.Server...)
 
