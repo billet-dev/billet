@@ -1,8 +1,11 @@
 package guesthold
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -133,5 +136,43 @@ func TestARefusalIsReadStrictly(t *testing.T) {
 		if !partName.MatchString(c) || slices.Contains(RefusalChecks[i+1:], c) {
 			t.Errorf("the check %q is not one word of its own", c)
 		}
+	}
+}
+
+// A REFUSED FORK ANSWERS NO BUILD'S CLAIM (#2065): once its barrier ran it is no golden being built,
+// and its claim is never asked of its guest.
+func TestARefusedForkAnswersNoClaim(t *testing.T) {
+	t.Parallel()
+
+	claimed := false
+	fork := refusingFork(RefusalCheck{Step: "restart", Check: "kill"})
+	fork.Unfit = nil
+	fork.Claim = func() (string, string) {
+		claimed = true
+
+		return strings.Repeat("a", 40), "sha256:" + strings.Repeat("b", 64)
+	}
+
+	fork.prove(time.Now(), time.Now())
+
+	node, _ := answer(t, fork)
+
+	r := bufio.NewReader(node)
+	if first, err := ReadLine(r); err != nil || first != Held {
+		t.Fatalf("the refused fork greeted %q, %v; want %q", first, err, Held)
+	}
+
+	if _, err := io.WriteString(node, Claim+"\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := ReadLine(r); err != nil || got != Unclaimed {
+		t.Errorf("the refused fork answered a claim %q, %v; want %q", got, err, Unclaimed)
+	}
+
+	_ = node.Close()
+
+	if claimed {
+		t.Error("a refused fork's guest was asked its build's claim")
 	}
 }

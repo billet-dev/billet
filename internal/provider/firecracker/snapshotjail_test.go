@@ -989,7 +989,11 @@ func TestARefusedForkSaysWhichCheckRefusedIt(t *testing.T) {
 		"a fork that answers it": {says: guesthold.RefusalRevision, answer: said, askedIt: true,
 			want: map[string]string{"guest_step": "restart", "guest_check": "inactive",
 				"guest_unit": "systemd-hostnamed.service"}},
-		"a fork older than the question": {says: guesthold.RefusalRevision - 1, answer: said},
+		// THE REVISIONS DEPLOYED, BY NUMBER: 17's guests never knew the question, and 18's always do.
+		"a fork older than the question": {says: 17, answer: said},
+		"a fork at the question": {says: 18, answer: said, askedIt: true,
+			want: map[string]string{"guest_step": "restart", "guest_check": "inactive",
+				"guest_unit": "systemd-hostnamed.service"}},
 		"a fork newer than the question": {says: guesthold.RefusalRevision + 1, answer: said, askedIt: true,
 			want: map[string]string{"guest_step": "restart", "guest_check": "inactive",
 				"guest_unit": "systemd-hostnamed.service"}},
@@ -1089,6 +1093,31 @@ func TestARefusedForkIsAskedOnlyWithTimeToSpare(t *testing.T) {
 
 		if got, ask := refusalBudget(ctx, now); got != c.want || ask != c.ask {
 			t.Errorf("%s: a budget of %s, asked %t; want %s, %t", name, got, ask, c.want, c.ask)
+		}
+	}
+}
+
+// A FORK WHOSE CLOCK THIS NODE REJECTED IS NEVER ASKED WHY (#2065): its guest proved itself, and no
+// barrier of its own refused it, so no check of the guest's is asked or said.
+func TestAForkWhoseClockTheNodeRejectedIsNotAskedWhy(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	publish(t, h, "gold-1", 0o444)
+
+	h.hold.mu.Lock()
+	h.hold.clockOff = time.Hour
+	h.hold.says, h.hold.refusal = guesthold.RefusalRevision, guesthold.Refusal+" sweep clock"
+	h.hold.mu.Unlock()
+
+	_, _, err := h.restoreWith(t, "gold-1")
+	if !errors.Is(err, guesthold.ErrNotUnique) || guesthold.SaidByGuest(err) {
+		t.Fatalf("Restore of a fork whose clock is an hour out = %v, want a refusal this node judged", err)
+	}
+
+	for _, event := range h.hold.events() {
+		if event == "revision "+theInstance || event == "refusal "+theInstance {
+			t.Errorf("a fork this node refused itself was asked %q: %v", event, h.hold.events())
 		}
 	}
 }

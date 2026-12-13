@@ -3873,6 +3873,23 @@ func TestARefusedForkRecordsWhereItWasRefused(t *testing.T) {
 				return output(ctx, bound, cmd, args...)
 			}
 		}, guesthold.RefusalCheck{Step: "restart", Check: "cgroup", Unit: "cron.service"}},
+		// A NEWCOMER WHOSE START CANNOT BE TOLD, by its name.
+		"a newcomer whose start cannot be told": {func(t *testing.T, g *aGuest) {
+			t.Helper()
+
+			g.appear = []string{"system.slice/apt-daily.service"}
+			g.cgroup(t, "system.slice/apt-daily.service")
+
+			output := g.b.output
+			g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+				if strings.Join(append([]string{cmd}, args...), " ") ==
+					"systemctl show --property=InactiveExitTimestampMonotonic --value apt-daily.service" {
+					return "", errors.New("no bus")
+				}
+
+				return output(ctx, bound, cmd, args...)
+			}
+		}, guesthold.RefusalCheck{Step: "sweep", Check: "newcomer", Unit: "apt-daily.service"}},
 		// A CGROUP NO UNIT NAMES is said with no unit: only a unit's name reaches the node.
 		"an unknown cgroup no unit names": {func(t *testing.T, g *aGuest) {
 			t.Helper()

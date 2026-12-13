@@ -2769,8 +2769,9 @@ func (b *Barrier) sweep(ctx context.Context, mark, settled uint64, restarted []s
 			case unit != "" && slices.Contains(restarted, unit):
 				golden = append(golden, s)
 			default:
-				return fmt.Errorf("a process started before the bus and systemd were the fork's runs in %s, "+
-					"which the barrier did not start again", s.group)
+				return checked("golden-process", unitNameOf(unitOf(s.group)),
+					fmt.Errorf("a process started before the bus and systemd were the fork's runs in %s, "+
+						"which the barrier did not start again", s.group))
 			}
 		}
 
@@ -2780,8 +2781,9 @@ func (b *Barrier) sweep(ctx context.Context, mark, settled uint64, restarted []s
 
 		// BOUNDED BY WHAT PASSED, not only by what was slept.
 		if waited >= sweepWait || b.since(begun) >= sweepWait {
-			return fmt.Errorf("%d processes the golden started are still running after they were killed, in %s",
-				len(golden), golden[0].group)
+			return checked("golden-process", unitNameOf(unitOf(golden[0].group)),
+				fmt.Errorf("%d processes the golden started are still running after they were killed, in %s",
+					len(golden), golden[0].group))
 		}
 
 		for _, s := range golden {
@@ -2845,7 +2847,7 @@ func (b *Barrier) newcomers(ctx context.Context, names []string, settled uint64)
 		// service of the golden's, forked before that service was started again, among
 		// them, which its start says nothing about.
 		if strings.HasSuffix(p, ".scope") {
-			return fmt.Errorf("a scope, %s, came while the barrier ran", p)
+			return checked("newcomer", unitNameOf(p), fmt.Errorf("a scope, %s, came while the barrier ran", p))
 		}
 
 		name := filepath.Base(p)
@@ -2860,14 +2862,15 @@ func (b *Barrier) newcomers(ctx context.Context, names []string, settled uint64)
 		shown, err := b.output(ctx, commandBound, "systemctl", "show", "--property=InactiveExitTimestampMonotonic",
 			"--value", name)
 		if err != nil {
-			return fmt.Errorf("ask when %s was started: %w", name, err)
+			return checked("newcomer", name, fmt.Errorf("ask when %s was started: %w", name, err))
 		}
 
 		// MICROSECONDS SINCE BOOT, beside the mark's ticks: from the tick after the mark's,
 		// since the mark says only which tick the bus and systemd became the fork's in.
 		started, err := strconv.ParseUint(strings.TrimSpace(shown), 10, 64)
 		if err != nil || started == 0 || started < (settled+1)*uint64(tick/time.Microsecond) {
-			return fmt.Errorf("%s was started before the bus and systemd were the fork's, or when cannot be told", name)
+			return checked("newcomer", name,
+				fmt.Errorf("%s was started before the bus and systemd were the fork's, or when cannot be told", name))
 		}
 
 		came = append(came, p)

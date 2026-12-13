@@ -95,7 +95,7 @@ func (p *Provider) proveUnique(ctx context.Context, instance string) (guesthold.
 	if err != nil {
 		// WHICH CHECK REFUSED IT, asked while it is still held, before the unwind, and deciding
 		// nothing: the refusal is final whatever it says (#2065).
-		if errors.Is(err, guesthold.ErrNotUnique) {
+		if errors.Is(err, guesthold.ErrNotUnique) && guesthold.SaidByGuest(err) {
 			p.barrierRefusal(ctx, instance)
 		}
 

@@ -366,6 +366,27 @@ var (
 type RefusalError struct {
 	err    error
 	Reason string
+	// judged says this node refused on what the guest answered (its revision, its clock), where the
+	// guest itself proved: no barrier of the guest's refused it (#2065).
+	judged bool
+}
+
+// SaidByGuest reports whether err is a refusal the guest's own line said, not one this node judged
+// on what the guest answered (#2065): only that guest's barrier has a check to be asked of.
+func SaidByGuest(err error) bool {
+	var r *RefusalError
+
+	return errors.As(err, &r) && !r.judged
+}
+
+// judgedRefusal is a refusal this node judged, for reason, on what the guest answered.
+func judgedRefusal(err error, reason string) error {
+	r, ok := refusalOf(err, reason).(*RefusalError)
+	if ok {
+		r.judged = true
+	}
+
+	return r
 }
 
 func (e *RefusalError) Error() string { return fmt.Sprintf("%s (%s)", e.err, e.Reason) }
@@ -812,7 +833,7 @@ func ProveUniqueRevision(stream io.ReadWriter, now func() time.Time) (Identity, 
 		// revision cannot be read is not a proof, and is asked again.
 		digests, revision, named := strings.Cut(rest, " barrier ")
 		if !named {
-			return Identity{}, 0, refusalOf(ErrNotUnique, RefusedUnsupported)
+			return Identity{}, 0, judgedRefusal(ErrNotUnique, RefusedUnsupported)
 		}
 
 		n, err := strconv.Atoi(revision)
@@ -821,7 +842,7 @@ func ProveUniqueRevision(stream io.ReadWriter, now func() time.Time) (Identity, 
 		}
 
 		if n < MinBarrierRevision {
-			return Identity{}, 0, refusalOf(ErrNotUnique, RefusedUnsupported)
+			return Identity{}, 0, judgedRefusal(ErrNotUnique, RefusedUnsupported)
 		}
 
 		id, err := ParseIdentity(digests)
@@ -966,7 +987,7 @@ func judgeClock(r *bufio.Reader, stream io.Writer, now func() time.Time) error {
 	}
 
 	if guest.Before(asked.Add(-ClockTolerance)) || guest.After(answered.Add(ClockTolerance)) {
-		return refusalOf(ErrNotUnique, RefusedClock)
+		return judgedRefusal(ErrNotUnique, RefusedClock)
 	}
 
 	return nil
@@ -1247,7 +1268,7 @@ func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
 		// proved: a fork's application is its golden's, judged at the golden's capture.
 		answer := Unclaimed
 
-		if fork.Claim != nil && !fork.proven() {
+		if fork.Claim != nil && !fork.ran() {
 			if commit, digest := fork.Claim(); isCommit(commit) && isFileDigest(digest) {
 				answer = Claimed + " " + commit + " " + digest + " " + Starts
 			}
