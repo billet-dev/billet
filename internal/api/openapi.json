@@ -4143,7 +4143,7 @@
             "type": "string"
           },
           "removal": {
-            "description": "Removal is what became of its workspace's removal (requested, removed, refused or unread), RemovalDetail why one was refused, and RemoveAfter when a kept one is due.",
+            "description": "Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due.",
             "type": "string"
           },
           "removal_detail": {
@@ -4264,6 +4264,17 @@
               }
             ]
           },
+          "max_suspended": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "paused": {
             "anyOf": [
               {
@@ -4360,6 +4371,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "max_suspended": {
+            "description": "MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429), within the caller's workspace cap; absent, 2.",
+            "format": "int64",
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -4438,6 +4454,11 @@
               }
             ],
             "description": "MadeBy and ChangedBy are billet's record of the grants that made the schedule and last changed it (#1656), shown labelled as billet's record."
+          },
+          "max_suspended": {
+            "description": "MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429): a run past it is refused suspended_held.",
+            "format": "int64",
+            "type": "integer"
           },
           "name": {
             "type": "string"
