@@ -48,8 +48,8 @@ type besideTail struct {
 }
 
 func (b besideTail) Write(p []byte) (int, error) {
-	_, _ = b.tail.Write(p)
-	_, _ = b.w.Write(p) //nolint:errcheck // see Beside
+	_, _ = b.tail.Write(p) //nolint:errcheck // it never fails
+	_, _ = b.w.Write(p)    //nolint:errcheck // see Beside
 
 	return len(p), nil
 }

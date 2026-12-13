@@ -322,8 +322,9 @@ func nilConn(c net.Conn) bool {
 // a closed set: never its text, which may name the gateway's address.
 func dialClass(err error) string {
 	op, isOp := errors.AsType[*net.OpError](err)
-	_, alert := errors.AsType[tls.AlertError](err)
-	_, record := errors.AsType[tls.RecordHeaderError](err)
+	// WHETHER THE CHAIN HOLDS ONE, never what it says.
+	_, alert := errors.AsType[tls.AlertError](err)         //nolint:errcheck // see above
+	_, record := errors.AsType[tls.RecordHeaderError](err) //nolint:errcheck // see above
 
 	switch {
 	case errors.Is(err, ErrGatewayIdentity):

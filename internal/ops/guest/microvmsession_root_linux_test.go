@@ -889,7 +889,7 @@ func TestAMicroVMSessionWhoseForwarderCannotServeRefusesItsGrant(t *testing.T) {
 		t.Fatalf("read the log stream: %v", err)
 	}
 
-	for _, want := range []string{"the session's egress grant was refused", "billet guest microvm forward"} {
+	for _, want := range []string{"the session's egress grant was refused", "the " + microvmForwarderUser + " account"} {
 		if !bytes.Contains(got, []byte(want)) {
 			t.Errorf("the session's log holds no %q:\n%s", want, got)
 		}
