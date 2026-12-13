@@ -243,6 +243,19 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		reportNeedrestart(ctx, env.Stdout, "/")
 	}
 
+	// A UNIT FILE ANY ACCOUNT CAN WRITE (#2023), which a rollback from before #2011 left of a
+	// masked unit. Fatal on its own, and reported only in maintenance: an upgrade's probe
+	// (the flag) and a rollback's validation (BILLET_MAINTENANCE, which the Ansible recovery
+	// sets for whichever billet it runs) judge the candidate and the snapshot, and a host
+	// carrying one would otherwise never finish an upgrade or a rollback, the upgrade that
+	// stops a rollback from making them included. Softening a verdict authorises no write.
+	var unitFailure error
+
+	if runtime.GOOS == "linux" {
+		unitFailure = checkUnitFiles(env.Stdout, unitFileDirs, adminUnitDir,
+			opts.maintenanceProbe || env.Getenv("BILLET_MAINTENANCE") == "1")
+	}
+
 	// THE FLAG ALONE, not BILLET_MAINTENANCE: an operator who exported that would
 	// lose a real mismatch, and every billet that reads this lists the flag, which
 	// the Ansible role passes to any that does.
@@ -1008,7 +1021,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// broken App — or with a cache store nothing can reach — is still a failed
 	// check. JOINED rather than ordered, because neither of them is the other's
 	// consequence and an operator with both has both to fix.
-	return report, errors.Join(githubFailure, workspacesFailure, cacheFailure, dockerFailure)
+	return report, errors.Join(unitFailure, githubFailure, workspacesFailure, cacheFailure, dockerFailure)
 }
 
 // checkTierRunnerGroup reaches the verdict the server reaches at startup for a
