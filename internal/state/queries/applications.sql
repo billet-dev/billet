@@ -42,6 +42,13 @@ SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, ma
  ORDER BY CASE WHEN removed_at = '' THEN 0 ELSE 1 END, created_at DESC, application_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 
+-- name: CountApplicationsOwnedAs :one
+-- How many applications, standing or removed, an owner of a type owns: a ledger holding a Local
+-- one is a developer's own `billet dev browsers`' (#1031), which no other control plane opens.
+SELECT CAST(COUNT(*) AS BIGINT) AS applications
+  FROM applications
+ WHERE owner_type = @owner_type;
+
 -- name: SetApplicationQuotas :execrows
 -- Sets a standing application's quotas; a removed one keeps what it had.
 UPDATE applications

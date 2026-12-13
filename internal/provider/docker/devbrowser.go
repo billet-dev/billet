@@ -283,6 +283,39 @@ func buildInstance(name string, b buildState) *provider.Instance {
 	return &provider.Instance{ID: name, Name: name, Running: !b.failed, Ended: b.failed}
 }
 
+// DaemonFacts are what the daemon runs its containers on: what a dev node offers.
+type DaemonFacts struct {
+	CPUs   int
+	Memory config.ByteSize
+	Arch   config.Arch
+}
+
+// Daemon reads the daemon's CPUs, memory and machine, which may be fewer than this host's (a Mac's
+// Docker runs a VM of its own), so a dev node offers what its containers can have.
+func (d *DevBrowsers) Daemon(ctx context.Context) (DaemonFacts, error) {
+	cpus, err := d.DaemonCPUs(ctx)
+	if err != nil {
+		return DaemonFacts{}, err
+	}
+
+	out, err := d.run(ctx, "info", "--format", "{{.MemTotal}}")
+	if err != nil {
+		return DaemonFacts{}, fmt.Errorf("docker: ask the daemon its memory: %w", err)
+	}
+
+	memory, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil || memory < 1 {
+		return DaemonFacts{}, fmt.Errorf("docker: the daemon answered %q bytes of memory", strings.TrimSpace(out))
+	}
+
+	arch, err := d.daemonArch(ctx)
+	if err != nil {
+		return DaemonFacts{}, err
+	}
+
+	return DaemonFacts{CPUs: cpus, Memory: config.ByteSize(memory), Arch: arch}, nil
+}
+
 // DaemonCPUs is how many CPUs the daemon runs its containers on, which may be fewer than this
 // host's (a Mac's Docker runs a VM of its own).
 func (d *DevBrowsers) DaemonCPUs(ctx context.Context) (int, error) {
