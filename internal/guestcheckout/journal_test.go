@@ -302,7 +302,7 @@ func TestTheTypedCallsReachTheBarrier(t *testing.T) {
 		return got
 	}
 
-	got := exchange(func(c io.ReadWriter) (Report, error) { return Suspend(c, attemptA, true) })
+	got := exchange(func(c io.ReadWriter) (Report, error) { return Suspend(c, attemptA, true, false) })
 	if got.State != Suspended || len(got.Holders) != 1 || got.Holders[0].PID != 9 ||
 		!strings.Contains(g.agent.acts(), "end-holders") {
 		t.Fatalf("Suspend with end-holders = %+v, did %s", got, g.agent.acts())
@@ -324,7 +324,7 @@ func TestTheTypedCallsReachTheBarrier(t *testing.T) {
 		t.Fatalf("Unsuspend of an attempt a wake released = %+v", got)
 	}
 
-	if _, err := Suspend(nil, "not-an-attempt", false); err == nil {
+	if _, err := Suspend(nil, "not-an-attempt", false, false); err == nil {
 		t.Error("Suspend wrote an attempt the guest would not read")
 	}
 }
