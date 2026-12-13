@@ -3319,7 +3319,10 @@ func conversationFreeTx(ctx context.Context, q state.ReadOps, owner int64, conve
 
 // ConversationHolders is the newest of owner's workspaces that were started on
 // conversation, and the newest that proved it kept the conversation in their home, each
-// nil when there is none (#1037); another person's are never among them.
+// nil when there is none (#1037); another person's are never among them. A workspace that
+// held the conversation until its owner began another (#1526) is among them, the newer by
+// when its holding ended against a holder's create: answered with no conversation, since it
+// holds this one no more, and with the home and the branch its row recorded when it ended.
 func (a *Allocator) ConversationHolders(ctx context.Context, owner int64, conversation string) (
 	*workspace.Workspace, *workspace.Workspace, error,
 ) {
@@ -3343,7 +3346,26 @@ func (a *Allocator) ConversationHolders(ctx context.Context, owner int64, conver
 				return fmt.Errorf("alloc: read the workspaces of conversation %s: %w", conversation, err)
 			}
 
-			if len(rows) > 0 {
+			past, err := q.ReadPastHolderOfConversation(ctx, ledgerdb.ReadPastHolderOfConversationParams{
+				OwnerID: owner, Conversation: conversation, KeptOnly: read.keptOnly,
+			})
+			if err != nil {
+				return fmt.Errorf("alloc: read the past holders of conversation %s: %w", conversation, err)
+			}
+
+			// THE NEWER OF THE TWO: a holder by when it was created, a past one by when its holding
+			// ended, which no later create of a holder can precede.
+			switch {
+			case len(past) > 0 && (len(rows) == 0 || past[0].EndedAt > rows[0].CreatedAt):
+				ws, err := readWorkspaceTx(ctx, q, past[0].WorkspaceID)
+				if err != nil {
+					return err
+				}
+
+				ws.Conversation, ws.ConversationResumed = "", false
+				ws.ConversationHome, ws.CheckoutBranch = past[0].ConversationHome, past[0].CheckoutBranch
+				*read.into = &ws
+			case len(rows) > 0:
 				ws := workspaceFrom(rows[0])
 				*read.into = &ws
 			}
@@ -3353,6 +3375,98 @@ func (a *Allocator) ConversationHolders(ctx context.Context, owner int64, conver
 	})
 
 	return newest, kept, err
+}
+
+// ErrConversationMoved is a new conversation that was not recorded (#1526): the workspace no
+// longer holds the conversation its start was asked over, or no longer runs on the compute it was
+// asked of. Asked again, it is judged afresh.
+var ErrConversationMoved = errors.New("the workspace's conversation, or the compute it runs on, changed")
+
+// ErrNoConversation is a workspace that records no conversation of its own, a row from before
+// billet chose one (#1037): nothing it held could be kept beside a new one, so none is begun.
+var ErrNoConversation = errors.New("the workspace records no conversation of its own")
+
+// BeginConversation records conversation as workspace id's in place of from, the one it held, in
+// one transaction that keeps from among its past conversations (#1526), with the home it was kept in
+// and the branch its guest last claimed: only while the workspace still holds from, is running, and
+// runs on compute, the compute its owner's start is asked of. A new conversation is never a resumed
+// one. It moves no epoch.
+func (a *Allocator) BeginConversation(ctx context.Context, id, from, conversation, compute string) error {
+	if err := workspace.CheckConversation(conversation); err != nil {
+		return fmt.Errorf("alloc: %w", err)
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		ws, err := readWorkspaceTx(ctx, state.ReadQueries(tx), id)
+		if err != nil {
+			return err
+		}
+
+		switch {
+		case ws.Conversation == "":
+			return fmt.Errorf("alloc: workspace %s: %w", id, ErrNoConversation)
+		case ws.OwnerID <= 0:
+			return fmt.Errorf("alloc: workspace %s names its owner by no GitHub id: %w", id, ErrNoConversation)
+		case ws.Conversation != from || ws.Conversation == conversation:
+			return fmt.Errorf("alloc: workspace %s: %w", id, ErrConversationMoved)
+		}
+
+		n, err := q.SwitchWorkspaceConversation(ctx, ledgerdb.SwitchWorkspaceConversationParams{
+			ID: id, FromConversation: from, ToConversation: conversation, Compute: compute,
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: begin workspace %s's new conversation: %w", id, err)
+		}
+
+		if n == 0 {
+			return fmt.Errorf("alloc: workspace %s: %w", id, ErrConversationMoved)
+		}
+
+		if err := q.RecordPastWorkspaceConversation(ctx, ledgerdb.RecordPastWorkspaceConversationParams{
+			WorkspaceID: id, OwnerID: ws.OwnerID, Conversation: from, ConversationHome: ws.ConversationHome,
+			CheckoutBranch: ws.CheckoutBranch, EndedAt: ts(a.now()),
+		}); err != nil {
+			return fmt.Errorf("alloc: keep workspace %s's conversation it held: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
+// PutBackConversation puts back the conversation workspace id held before conversation (#1526),
+// as it held it (resumed says it was a resumed one), only while the workspace still records
+// conversation: its owner's start was refused before it reached the guest, or by the guest, so the
+// agent never began it. The one it held is no longer among its past ones. It moves no epoch.
+func (a *Allocator) PutBackConversation(ctx context.Context, id, conversation, held string, resumed bool) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		var was int64
+		if resumed {
+			was = 1
+		}
+
+		n, err := q.RestoreWorkspaceConversation(ctx, ledgerdb.RestoreWorkspaceConversationParams{
+			ID: id, FromConversation: conversation, ToConversation: held, ConversationResumed: was,
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: put back workspace %s's conversation: %w", id, err)
+		}
+
+		if n == 0 {
+			return fmt.Errorf("alloc: workspace %s: %w", id, ErrConversationMoved)
+		}
+
+		if _, err := q.ForgetPastWorkspaceConversation(ctx, ledgerdb.ForgetPastWorkspaceConversationParams{
+			WorkspaceID: id, Conversation: held,
+		}); err != nil {
+			return fmt.Errorf("alloc: put back workspace %s's conversation: %w", id, err)
+		}
+
+		return nil
+	})
 }
 
 // SetConversationHome records that a launch or fork of a workspace its node accepted
