@@ -1058,6 +1058,11 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 		return nil, errors.New("billet: the simulated backend exists for billet's own test " +
 			"harness and is never constructed by the CLI")
 
+	case config.ProviderDevDocker:
+		// UNREACHABLE THROUGH config.Load, WHICH REFUSES THE KIND: `billet dev browsers` builds
+		// its node's backend itself, and no configured node runs a developer's containers.
+		return nil, errors.New("billet: the dev-docker backend is built by `billet dev browsers` alone")
+
 	default:
 		return nil, fmt.Errorf("billet: unknown provider %q", cfg.Node.Provider)
 	}

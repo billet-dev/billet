@@ -635,3 +635,27 @@ test("a field nobody is typing into is made anew for a text area, in its place",
   assert.equal(wrap.children[0], view.field, "the new field is where the old one was, before what follows it");
   assert.equal(field.parentNode, null);
 });
+
+test("the edge's first frame says whether the session records the sites it loads, and only the first", () => {
+  const { view, events } = connected();
+  view.onMessage(message(KIND.session, { records_hosts: true }));
+  assert.deepEqual(events.filter((e) => e.type === "session"), [{ type: "session", records_hosts: true }]);
+  assert.equal(view.recordingNote.hidden, false, "the notice shows");
+
+  // ONE LATER IS NOT THE EDGE'S: it changes nothing, and is told nobody.
+  view.onMessage(message(KIND.input, { held: false }));
+  view.onMessage(message(KIND.session, { records_hosts: false }));
+  assert.equal(events.filter((e) => e.type === "session").length, 1);
+  assert.equal(view.recordingNote.hidden, false, "the notice still shows");
+
+  const other = connected();
+  other.view.onMessage(message(KIND.session, { records_hosts: "yes" }));
+  assert.deepEqual(other.events.filter((e) => e.type === "session"), [{ type: "session", records_hosts: false }]);
+  assert.equal(other.view.recordingNote.hidden, true, "a session that does not record shows no notice");
+});
+
+test("the edge's session kind is none the engine or a viewer speaks", () => {
+  const kinds = Object.values(KIND);
+  assert.equal(new Set(kinds).size, kinds.length, "every kind is one letter of its own");
+  assert.equal(KIND.session, "n");
+});

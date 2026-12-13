@@ -57,6 +57,13 @@ type ApplicationEvent struct {
 	Uses          int64
 }
 
+type ApplicationHostRecording struct {
+	ApplicationID string
+	Until         string
+	SetBy         string
+	SetAt         string
+}
+
 type ApplicationWebhook struct {
 	ApplicationID     string
 	Version           int64
@@ -190,6 +197,24 @@ type BrowserSession struct {
 	FromVersion    string
 	KeepAliveRun   string
 	AllowedHosts   string
+}
+
+type BrowserSessionHost struct {
+	SessionID string
+	Host      string
+	Requests  int64
+	Answered  int64
+}
+
+type BrowserSessionHostRecord struct {
+	SessionID     string
+	ApplicationID string
+	State         string
+	Reason        string
+	NotHostnames  int64
+	Dropped       int64
+	CreatedAt     string
+	ReadAt        string
 }
 
 type CacheBlock struct {

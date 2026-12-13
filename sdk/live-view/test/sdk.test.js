@@ -271,13 +271,14 @@ test("the token goes once to the frame's own origin, and only when the frame say
   assert.deepEqual(JSON.parse(JSON.stringify(posted)),
     [{ msg: { type: "billet.live-view.open", token: TOKEN }, origin: "port" }]);
 
+  deliver({ source: frameWindow, origin: "https://edge.example", data: { type: "billet.live-view.session", records_hosts: true } });
   deliver({ source: frameWindow, origin: "https://edge.example", data: { type: "billet.live-view.input", held: true } });
   deliver({ source: frameWindow, origin: "https://edge.example",
     data: { type: "billet.live-view.ended", why: "revoked", code: 4401, extra: "x" } });
   deliver({ source: frameWindow, origin: "https://edge.example", data: { type: "billet.live-view.other" } });
   deliver({ source: frameWindow, origin: "https://edge.example", data: "a string" });
-  assert.deepEqual(JSON.parse(JSON.stringify(events)), [{ type: "input", held: true },
-    { type: "ended", why: "revoked", code: 4401 }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(events)), [{ type: "session", recordsHosts: true },
+    { type: "input", held: true }, { type: "ended", why: "revoked", code: 4401 }]);
 });
 
 test("a destroyed view takes its frame and its listener, and gives its token to nobody", () => {
@@ -348,6 +349,10 @@ test("the React Native wrapper shows the viewer page and nothing else, and reads
   assert.ok(!isViewer(`${VIEWER}?next=1`, VIEWER));
 
   assert.deepEqual(parseEvent(JSON.stringify({ type: "billet.live-view.ready" })), { type: "ready" });
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "billet.live-view.session", records_hosts: true })),
+    { type: "session", recordsHosts: true });
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "billet.live-view.session", records_hosts: 1 })),
+    { type: "session", recordsHosts: false });
   assert.deepEqual(parseEvent(JSON.stringify({ type: "billet.live-view.input", held: "yes" })),
     { type: "input", held: false });
   assert.deepEqual(parseEvent(JSON.stringify({ type: "billet.live-view.ended", why: "session-ended", code: 4409 })),

@@ -46,6 +46,26 @@ type fakeBrowsers struct {
 	probedOf []string
 	probed   ProbeAnswer
 	probeErr error
+	// records are whether each start asked to record its hosts (#1587); recorded is what a
+	// hosts request is answered, and hostsErr its refusal.
+	records  []bool
+	recorded RecordedHosts
+	hostsErr error
+}
+
+func (f *fakeBrowsers) Hosts(_ context.Context, launch string) (RecordedHosts, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.hostsErr != nil {
+		return RecordedHosts{}, f.hostsErr
+	}
+
+	if launch != testLaunch {
+		return RecordedHosts{}, ErrNotRunning
+	}
+
+	return f.recorded, nil
 }
 
 func (f *fakeBrowsers) Probe(_ context.Context, launch string, p Probe) (ProbeAnswer, error) {
@@ -62,12 +82,13 @@ func (f *fakeBrowsers) Probe(_ context.Context, launch string, p Probe) (ProbeAn
 	return f.probed, nil
 }
 
-func (f *fakeBrowsers) Start(_ context.Context, id Identity, learn bool, hosts []string, pack io.Reader,
+func (f *fakeBrowsers) Start(_ context.Context, id Identity, learn bool, hosts []string, record bool, pack io.Reader,
 ) (Started, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.hosts = hosts
+	f.records = append(f.records, record)
 
 	if f.startErr != nil {
 		return Started{}, f.startErr
@@ -453,8 +474,13 @@ func TestTheGuestRefusesARequestItDoesNotKnow(t *testing.T) {
 		"a stop with an identity":   {`{"op":"stop","launch":"` + testLaunch + `","identity":{}}`, ErrRequestInvalid},
 		"a stop naming no launch":   {`{"op":"stop","save":true}`, ErrRequestInvalid},
 		"a status naming a launch":  {`{"op":"status","launch":"` + testLaunch + `"}`, ErrRequestInvalid},
-		"a negative pack":           {`{"op":"start","identity":` + ident + `,"profile":-1}`, ErrRequestInvalid},
-		"a pack past the bound":     {`{"op":"start","identity":` + ident + `,"profile":999999999999}`, ErrPackTooLarge},
+		// A RECORDING IS A START'S ALONE (#1587): a status, a stop and a probe asking one are refused.
+		"a status that records": {`{"op":"status","record_hosts":true}`, ErrRequestInvalid},
+		"a stop that records":   {`{"op":"stop","launch":"` + testLaunch + `","record_hosts":true}`, ErrRequestInvalid},
+		"a probe that records": {`{"op":"probe","launch":"` + testLaunch + `","url":"https://example.com/",` +
+			`"signed_in":"#a","signed_out":"#b","within":10000,"record_hosts":true}`, ErrRequestInvalid},
+		"a negative pack":       {`{"op":"start","identity":` + ident + `,"profile":-1}`, ErrRequestInvalid},
+		"a pack past the bound": {`{"op":"start","identity":` + ident + `,"profile":999999999999}`, ErrPackTooLarge},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

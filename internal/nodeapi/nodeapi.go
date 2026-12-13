@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 120
+	Version = 121
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1546,6 +1546,18 @@ const (
 	// start only on a node at it, and words an older one as a node to upgrade. MinVersion does not
 	// move.
 	VersionAgentConversation = 120
+
+	// VersionBrowserRecordHosts is the version from which a node records the hostnames a
+	// browser session's requests name (#1587): BrowserStart.RecordHosts asks a start to record
+	// them, its answer says when the session's engine was too old to
+	// (BrowserStarted.HostsUnrecorded), and CommandBrowserHosts reads the record into
+	// WorkspaceResult.Hosts, the guest's word.
+	//
+	// REFUSED: the plane places a recording session only on a node at it
+	// (alloc.RecordHostsWireVersion, held equal) and sends the hosts command to no node below
+	// it; an older node decodes a start leniently and would record nothing in silence.
+	// MinVersion does not move.
+	VersionBrowserRecordHosts = 121
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

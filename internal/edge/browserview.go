@@ -77,6 +77,30 @@ type ViewStream struct {
 	// not be recorded is ended (#1028), for ErrViewEnded or ErrViewMoved as its token's
 	// end or its session's stop, and otherwise as a relay lost. Nil records nothing.
 	Opened func(context.Context) error
+	// RecordsHosts says the session records the hostnames its requests name (#1587), which the
+	// edge tells the viewer in its first frame, so the person in the session is told by billet.
+	RecordsHosts bool
+}
+
+// kindSession is the one frame the edge itself sends a viewer, first, once its view is open
+// (#1587): {"records_hosts": bool}. No engine sends it, and it is held apart from every kind the
+// engine and a viewer speak (guestbrowser's live.go, the viewer's core.js); a viewer that does
+// not know it drops it.
+const kindSession byte = 'n'
+
+// sessionFrame is the edge's session frame, in the engine's encoding: its kind, its payload's
+// length as four big-endian bytes, and its JSON.
+func sessionFrame(recordsHosts bool) []byte {
+	payload := []byte(`{"records_hosts":false}`)
+	if recordsHosts {
+		payload = []byte(`{"records_hosts":true}`)
+	}
+
+	out := make([]byte, 5, 5+len(payload))
+	out[0] = kindSession
+	binary.BigEndian.PutUint32(out[1:], uint32(len(payload)))
+
+	return append(out, payload...)
 }
 
 // The refusals of a view's open record: its token, its key or its application ended
@@ -368,6 +392,21 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// THE SESSION'S OWN WORD FIRST, from the ledger and never the engine (#1587): a view that
+	// could not be told it is ended as a relay lost, so it connects again rather than showing a
+	// recording session as one that does not say.
+	tellCtx, told := context.WithTimeout(r.Context(), viewWriteWait)
+	err = conn.WriteMessage(tellCtx, sessionFrame(st.RecordsHosts))
+
+	told()
+
+	if err != nil {
+		st.Abort()
+		conn.Close(websocket.CloseRelayLost, "the live view could not be told of its session; connect again")
+
+		return
+	}
+
 	s.relayView(r.Context(), conn, g, st, ref.Input)
 }
 
@@ -457,6 +496,14 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 				if !errors.Is(err, io.EOF) {
 					broke.Store(true)
 				}
+
+				return
+			}
+
+			// THE EDGE'S OWN KIND FROM THE ENGINE ends the view (#1587): only the edge says what its
+			// session records, and an engine saying it is a guest speaking as billet.
+			if first[0] == kindSession {
+				broke.Store(true)
 
 				return
 			}

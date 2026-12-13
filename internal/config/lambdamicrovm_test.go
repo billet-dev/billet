@@ -130,7 +130,8 @@ func TestNoTierOrNodePolicyNamesALambdaMicroVM(t *testing.T) {
 }
 
 // WHAT EACH KIND ANSWERS: a lambda-microvm runs no job, buys no shape, runs nothing on its
-// host, and holds workspace computes; the backends that buy shapes are still ec2 and codebuild
+// host, and holds workspace computes; a dev-docker runs no job and holds workspace computes on its
+// host; the backends that buy shapes are still ec2 and codebuild
 // alone, which the cost queries list (TestTheRemoteProviderListMatchesTheQueries).
 func TestEachProviderKindsAnswers(t *testing.T) {
 	t.Parallel()
@@ -145,6 +146,7 @@ func TestEachProviderKindsAnswers(t *testing.T) {
 		ProviderEC2:           {jobs: true, shapes: true},
 		ProviderCodeBuild:     {jobs: true, shapes: true},
 		ProviderLambdaMicroVM: {workspaces: true},
+		ProviderDevDocker:     {onHost: true, workspaces: true},
 	}
 
 	if len(want) != len(allProviders) {

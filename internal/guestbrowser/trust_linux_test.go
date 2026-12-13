@@ -228,7 +228,7 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 	id.Fonts = digest
 
 	// THE POSITIVE CONTROL: a Firecracker guest's engine refuses that Chrome.
-	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
+	if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrChromeAbsent) {
 		t.Fatalf("a Firecracker guest's engine: %v, want ErrChromeAbsent", err)
 	}
 
@@ -236,7 +236,7 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 	// written, which a proved one writes before it finds its account cannot read it here.
 	e.cfg.Launches = t.TempDir()
 
-	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+	if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrInternal) {
 		t.Errorf("unproved, Start = %v, want ErrInternal", err)
 	}
 
@@ -256,7 +256,7 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 	for _, other := range []ids{{nobody + 1, ngroup}, {nobody, ngroup + 1}} {
 		e.browser = other
 
-		if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+		if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrInternal) {
 			t.Errorf("proved for %v, Start = %v, want ErrInternal", other, err)
 		}
 
@@ -267,7 +267,7 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 
 	e.browser = ids{nobody, ngroup}
 
-	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+	if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrInternal) {
 		t.Errorf("proved, with a policy its account cannot read, Start = %v, want ErrInternal", err)
 	}
 
@@ -285,7 +285,7 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 		}
 	}
 
-	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+	if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrInternal) {
 		t.Errorf("with no policy directory, Start = %v, want ErrInternal", err)
 	}
 
@@ -297,7 +297,7 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 	xvfb := e.cfg.Xvfb
 	e.cfg.Xvfb = filepath.Join(open, "no-xvfb")
 
-	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrStartFailed) {
+	if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrStartFailed) {
 		t.Errorf("with no Xvfb, Start = %v, want ErrStartFailed", err)
 	}
 
@@ -312,7 +312,7 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 	for _, c := range []string{filepath.Join(open, "missing"), plain} {
 		e.cfg.Chrome = c
 
-		if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
+		if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrChromeAbsent) {
 			t.Errorf("with %s, Start = %v, want ErrChromeAbsent", filepath.Base(c), err)
 		}
 	}
@@ -331,7 +331,7 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 	for _, c := range []string{filepath.Join(locked, "chrome"), "chrome"} {
 		e.cfg.Chrome = c
 
-		if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+		if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrInternal) {
 			t.Errorf("with %s, Start = %v, want ErrInternal", c, err)
 		}
 

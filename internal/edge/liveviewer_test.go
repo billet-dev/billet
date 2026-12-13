@@ -672,6 +672,8 @@ func TestTheBudgetHoldsFramesBackWithinItsCap(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
+	toldOfSession(t, s, false)
+
 	engine := vr.engineEnd(t)
 	sent := frame('f', strings.Repeat("j", 100))
 
@@ -768,6 +770,8 @@ func TestAViewsEndEndsItsBudgetsWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
+
+	toldOfSession(t, s, false)
 
 	engine := vr.engineEnd(t)
 	sent := frame('f', strings.Repeat("j", 100))
