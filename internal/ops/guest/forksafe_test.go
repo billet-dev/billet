@@ -177,8 +177,9 @@ var (
 
 // EVERY HOLD OF THE MARKER OF THIS PACKAGE'S IS THE SEAM'S: a reference to a guestcheckout
 // function that takes the marker's lock anywhere else would be called with forks under way in
-// its tests. checkout serve's guestcheckout.SystemdAgent takes it within guestcheckout, which no
-// test of this package runs.
+// its tests. checkout serve's guestcheckout.SystemdAgent takes it within guestcheckout, which
+// TestTheCheckoutsAgentNamesWhatItEnds runs on a marker of its own that nothing else locks, so a
+// child's copy of its descriptor holds nobody back.
 func TestEveryHoldOfTheMarkerIsTheSeams(t *testing.T) {
 	t.Parallel()
 
