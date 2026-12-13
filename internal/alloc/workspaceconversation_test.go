@@ -253,8 +253,9 @@ func setState(t *testing.T, a *Allocator, id string, s workspace.State) {
 // AN OWNER'S NEW CONVERSATION KEEPS THE ONE ITS WORKSPACE HELD RESUMABLE (#1526): recorded in its
 // place only while the workspace holds the one it was asked over and runs on the compute its start is
 // asked of; the one it held is then a past one, found as its newest holder's with the home and the
-// branch of then, held by no open workspace, so a create may resume it while the workspace runs on;
-// and a put-back makes it the workspace's own again, its past row gone.
+// branch of then, and HELD BY IT STILL WHILE IT IS OPEN, its guest may yet run it, so a create
+// resumes it only once the workspace is removed; and a put-back makes it the workspace's own again,
+// its past row gone.
 func TestAnOwnersNewConversationKeepsTheOneHeldResumable(t *testing.T) {
 	ctx := t.Context()
 
@@ -303,9 +304,10 @@ func TestAnOwnersNewConversationKeepsTheOneHeldResumable(t *testing.T) {
 	// THE ONE IT HELD, ITS NEWEST HOLDER'S, held by it no more, with the home and branch of then.
 	latest, kept, err := a.ConversationHolders(ctx, holder.OwnerID, held)
 	if err != nil || latest == nil || kept == nil || latest.ID != holder.ID || kept.ID != holder.ID ||
-		latest.HoldsConversation() || kept.ConversationHome != "efs" || latest.CheckoutBranch != "fix/held" {
-		t.Fatalf("the held conversation's holders are %+v and %+v (%v); want %s, holding it no more, kept on efs "+
-			"on fix/held", latest, kept, err, holder.ID)
+		!latest.HoldsConversation() || latest.Conversation != held || kept.ConversationHome != "efs" ||
+		latest.CheckoutBranch != "fix/held" {
+		t.Fatalf("the held conversation's holders are %+v and %+v (%v); want %s, holding it while open, kept on "+
+			"efs on fix/held", latest, kept, err, holder.ID)
 	}
 
 	// THE NEW ONE, the workspace's own, which it holds.
@@ -314,14 +316,28 @@ func TestAnOwnersNewConversationKeepsTheOneHeldResumable(t *testing.T) {
 		t.Fatalf("the new conversation's holder is %+v (%v), want %s holding it", latest, err, holder.ID)
 	}
 
-	// A CREATE MAY RESUME THE ONE IT HELD WHILE IT RUNS ON: nothing open holds it.
-	resumed, _, err := a.CreateWorkspace(ctx, CreateRequest{
-		Owner: "octocat", Organisation: "acme", OwnerID: holder.OwnerID, OrganisationID: 9919, RepositoryID: 7777,
-		Repository: "acme/test", Name: "resumed", GoldenID: g.ID, CreatedBy: "test",
-		Conversation: held, ConversationResumed: true, ResumeHome: "efs",
-	})
+	resume := func(name string) (workspace.Workspace, error) {
+		ws, _, err := a.CreateWorkspace(ctx, CreateRequest{
+			Owner: "octocat", Organisation: "acme", OwnerID: holder.OwnerID, OrganisationID: 9919,
+			RepositoryID: 7777, Repository: "acme/test", Name: name, GoldenID: g.ID, CreatedBy: "test",
+			Conversation: held, ConversationResumed: true, ResumeHome: "efs",
+		})
+
+		return ws, err
+	}
+
+	// NOT WHILE THE WORKSPACE THAT HELD IT IS OPEN: its guest may yet run it.
+	if _, err := resume("early"); !errors.Is(err, ErrConversationHeld) {
+		t.Fatalf("a resume of the conversation an open workspace held before beginning another answered %v, "+
+			"want ErrConversationHeld", err)
+	}
+
+	// ONCE IT IS REMOVED, every compute of it proved gone.
+	setState(t, a, holder.ID, workspace.StateDestroyed)
+
+	resumed, err := resume("resumed")
 	if err != nil {
-		t.Fatalf("a resume of the conversation its workspace held before its owner began another: %v", err)
+		t.Fatalf("a resume of the conversation a removed workspace held before its owner began another: %v", err)
 	}
 
 	// THE CREATE IS NOW ITS NEWEST HOLDER, being the newer.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -300,12 +301,21 @@ func (e *edgeWorkspaces) StartAgent(ctx context.Context, ws workspace.Workspace,
 // startOnNewConversation asks ws's guest for its owner's start of its agent on a new conversation
 // (#1526): never while a scheduled run of its holds it, nor where that cannot be read. THE NEW ONE IS
 // RECORDED BEFORE THE GUEST IS ASKED, in place of the one ws holds, which is kept among its past ones
-// and stays resumable; and PUT BACK WHERE THE START IS REFUSED FOR SURE, before it reached the guest
-// or by the guest, so the workspace never records a conversation its agent never began. An ask whose
-// answer was lost may have been accepted, and keeps the new one, as its agent's state will show.
+// and stays resumable; and KEPT ONLY WHERE THE GUEST SAID IT ACCEPTED THE START, put back on anything
+// else, an answer lost among it: a workspace recording the old one as past while its agent may still
+// be on it would let a create resume it beside that agent, two agents on one transcript, where one
+// whose agent began the new one unrecorded leaves only that new one for its owner to resume by hand.
 func (e *edgeWorkspaces) startOnNewConversation(ctx context.Context, ws workspace.Workspace, restart bool) (string,
 	error,
 ) {
+	// ONE NEW CONVERSATION OF A WORKSPACE AT A TIME, its record, its ask and its put-back together: two
+	// at once would each put back over the other's (the edge is served by the controller alone).
+	unlock, ok := e.beginning(ws.ID)
+	if !ok {
+		return "", refuseAgentStarting
+	}
+	defer unlock()
+
 	if err := e.heldByScheduleSaying(ctx, ws, refuseConversationScheduled); err != nil {
 		return "", err
 	}
@@ -329,8 +339,8 @@ func (e *edgeWorkspaces) startOnNewConversation(ctx context.Context, ws workspac
 	}
 
 	request, err := e.agentStart(ctx, ws, restart, conversation)
-	if err == nil || !refusedForSure(err) {
-		return request, err
+	if err == nil {
+		return request, nil
 	}
 
 	// NOT IN ITS ASK'S CONTEXT, which a person's closed connection ends: a put-back left undone leaves
@@ -346,16 +356,21 @@ func (e *edgeWorkspaces) startOnNewConversation(ctx context.Context, ws workspac
 	return "", err
 }
 
+// beginning takes workspace id's one new conversation at a time, answering false where one is under
+// way.
+func (e *edgeWorkspaces) beginning(id string) (func(), bool) {
+	mu, _ := e.fresh.LoadOrStore(id, &sync.Mutex{})
+
+	lock, ok := mu.(*sync.Mutex)
+	if !ok || !lock.TryLock() {
+		return nil, false
+	}
+
+	return lock.Unlock, true
+}
+
 // putBackWait bounds the put-back of a new conversation whose start was refused.
 const putBackWait = 10 * time.Second
-
-// refusedForSure says err is a start refused before it reached the guest, or by the guest: anything
-// but an ask whose answer was lost, which may have been accepted.
-func refusedForSure(err error) bool {
-	refused, ok := errors.AsType[*api.Refusal](err)
-
-	return ok && refused != refuseAgentUnreached
-}
 
 // logger is e's log, slog's default where none was given.
 func (e *edgeWorkspaces) logger() *slog.Logger {

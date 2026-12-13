@@ -684,6 +684,12 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 			ErrChannelTooOld, open.Kind, minOpenWire(open))
 	}
 
+	// A NEW CONVERSATION ONLY ON AN OWNER'S START (#1526), the one kind whose wire says a node writes it:
+	// on any other kind an older node would ignore it.
+	if open.Conversation != "" && !agentStartStream(open.Kind) {
+		return nil, fmt.Errorf("nodeplane: a %s stream names no new conversation", open.Kind)
+	}
+
 	payload, err := json.Marshal(open)
 	if err != nil {
 		return nil, fmt.Errorf("nodeplane: encode a stream's open: %w", err)

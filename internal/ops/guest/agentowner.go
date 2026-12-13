@@ -376,8 +376,8 @@ type agentOwner struct {
 	serve agentServeConfig
 	// request is the agent's start's request, marker a settle's, record the last owner's start,
 	// lineage what began the attempt recorded now, and task where an owner's task leaves its prompt
-	// (#1623).
-	request, marker, record, lineage, task string
+	// (#1623); conversation is where an owner's new conversation is recorded (#1526).
+	request, marker, record, lineage, task, conversation string
 	// finished is where a scheduled run's finish is latched (#1464), which an owner's task on its
 	// workspace latches (#1623).
 	finished string
@@ -406,7 +406,8 @@ func newAgentOwner(systemctl, unit string, log io.Writer) agentOwner {
 			attempt: defaultAgentAttempt, supervision: defaultAgentSupervision, isCgroup2: isCgroup2,
 			readEvents: readCgroupEvents, rootOnly: rootOnly},
 		request: defaultAgentRequest, marker: guestcheckout.SettledMarker, record: defaultAgentOwnerStart,
-		lineage: defaultAgentLineage, task: ownerTaskFile, finished: defaultAgentFinished, startUnit: u.start,
+		lineage: defaultAgentLineage, task: ownerTaskFile, conversation: defaultAgentConversation,
+		finished: defaultAgentFinished, startUnit: u.start,
 		unitJob: u.job, now: time.Now, log: log}
 }
 
@@ -516,6 +517,19 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 		return refuse(guestcheckout.WhyAgent)
 	}
 
+	// AN OWNER'S NEW CONVERSATION IS THE GUEST'S ONCE ITS START IS ACCEPTED (#1526): recorded before
+	// the answer says so, which is all the control plane keeps it on, so every later start goes on
+	// with it whatever becomes of this one; and given back to what it replaced where the answer never
+	// reached its asker, whose control plane puts its own back.
+	restore, err := o.recordConversation(ask.Conversation)
+	if err != nil {
+		if rerr := o.recordOutcome(request, guestagentstate.StartNotStarted); rerr != nil {
+			o.say(fmt.Sprintf("an owner's start refused was not recorded so: %v", rerr))
+		}
+
+		return refuse(guestcheckout.WhyAgent)
+	}
+
 	return guestcheckout.Admission{Request: request, Start: func(ctx context.Context) error {
 		// A SESSION ENDED ONLY WHERE ONE WAS UP: one already down has no end to wait for.
 		return o.carry(ctx, request, attempt, state, restart && answer.Session == guestagentstate.SessionUp, ask.Task,
@@ -525,7 +539,50 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 		if err := o.recordOutcome(request, guestagentstate.StartNotStarted); err != nil {
 			o.say(fmt.Sprintf("an owner's start abandoned was not recorded so: %v", err))
 		}
+
+		if err := restore(); err != nil {
+			o.say(fmt.Sprintf("the new conversation of an owner's start abandoned was not given back: %v", err))
+		}
 	}}
+}
+
+// recordConversation records conversation as the one every later start goes on with (#1526), where
+// it names one, and answers how to give back what it replaced: the record before it, or none. A
+// record there that cannot be read is replaced by nothing, and refuses.
+func (o agentOwner) recordConversation(conversation string) (func() error, error) {
+	if conversation == "" {
+		return func() error { return nil }, nil
+	}
+
+	var before agentConversation
+
+	err := readRootRecord(o.conversation, o.settle.rootOnly, conversationMembers, &before)
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		before = agentConversation{}
+	case err != nil:
+		return nil, fmt.Errorf("read the agent's new conversation: %w", err)
+	}
+
+	if err := writeRootRecord(o.conversation, agentConversation{Conversation: conversation}); err != nil {
+		return nil, fmt.Errorf("record the agent's new conversation: %w", err)
+	}
+
+	// GIVEN BACK ONLY WHILE IT STILL NAMES THIS ONE: a later start's own is never undone.
+	return func() error {
+		var now agentConversation
+		if err := readRootRecord(o.conversation, o.settle.rootOnly, conversationMembers, &now); err != nil ||
+			now.Conversation != conversation {
+			return err
+		}
+
+		if before.Conversation == "" {
+			return os.Remove(o.conversation)
+		}
+
+		return writeRootRecord(o.conversation, before)
+	}, nil
 }
 
 // carry carries an admitted start out: its ticket, then the unit's reload where it was active or

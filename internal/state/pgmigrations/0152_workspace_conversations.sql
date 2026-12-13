@@ -8,11 +8,13 @@
 -- holder through workspaces.conversation and, from this migration, through this table: the
 -- workspace that held it until its owner began another, the home it was kept in then
 -- (conversation_home, empty where never proved, as the workspace's own column is) and the branch
--- its guest last said its checkout was on then (checkout_branch, the guest's claim). ended_at is
--- when it stopped being the workspace's, which orders it against every other holder.
+-- its guest last said its checkout was on then (checkout_branch, the guest's claim), and whether
+-- its home was left unsettled then (home_unsettled, #1316), which a later clean stop never erases.
+-- ended_at is when it stopped being the workspace's, which orders it against every other holder.
 --
--- A WORKSPACE THAT BEGAN ANOTHER HOLDS IT NO MORE: its agent runs on the new conversation, so the
--- one here is held by no open workspace, and a create may resume it while this workspace runs.
+-- HELD STILL WHILE ITS WORKSPACE IS OPEN: its guest may yet run it (a start the guest never carried
+-- out, a session not yet ended), so a create resumes it only once that workspace is removed, as it
+-- resumes any conversation once the workspace that held it is (migration 109's rule).
 --
 -- BOUND TO ITS WORKSPACE'S ROW: a row here is kept for as long as the workspace's row is, and goes
 -- with it. A workspace's row is never removed today, so neither is its row here; anything that
@@ -29,6 +31,7 @@ CREATE TABLE workspace_conversations (
     conversation text NOT NULL CHECK (length(conversation) = 36),
     conversation_home text NOT NULL,
     checkout_branch text NOT NULL,
+    home_unsettled text NOT NULL,
     ended_at text NOT NULL,
     PRIMARY KEY (workspace_id, conversation)
 );

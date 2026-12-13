@@ -3300,7 +3300,8 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 }
 
 // conversationFreeTx refuses a conversation one of owner's workspaces may still have an
-// agent on: any but a destroyed or a failed one, whose computes are all proved gone.
+// agent on: any but a destroyed or a failed one, whose computes are all proved gone, that
+// holds it now, or held it before its owner began another (#1526), whose guest may yet run it.
 func conversationFreeTx(ctx context.Context, q state.ReadOps, owner int64, conversation string) error {
 	rows, err := q.ListOpenWorkspacesOfConversation(ctx, ledgerdb.ListOpenWorkspacesOfConversationParams{
 		OwnerID: owner, Conversation: conversation,
@@ -3314,6 +3315,18 @@ func conversationFreeTx(ctx context.Context, q state.ReadOps, owner int64, conve
 			ErrConversationHeld, rows[0].Name, rows[0].ID, rows[0].State)
 	}
 
+	past, err := q.ListOpenPastHoldersOfConversation(ctx, ledgerdb.ListOpenPastHoldersOfConversationParams{
+		OwnerID: owner, Conversation: conversation,
+	})
+	if err != nil {
+		return fmt.Errorf("alloc: read the open past holders of conversation %s: %w", conversation, err)
+	}
+
+	if len(past) > 0 {
+		return fmt.Errorf("%w: %w: workspace %s (%s), which held it before it began another, is %s; remove it "+
+			"first", ErrWorkspaceRefused, ErrConversationHeld, past[0].Name, past[0].ID, past[0].State)
+	}
+
 	return nil
 }
 
@@ -3321,8 +3334,9 @@ func conversationFreeTx(ctx context.Context, q state.ReadOps, owner int64, conve
 // conversation, and the newest that proved it kept the conversation in their home, each
 // nil when there is none (#1037); another person's are never among them. A workspace that
 // held the conversation until its owner began another (#1526) is among them, the newer by
-// when its holding ended against a holder's create: answered with no conversation, since it
-// holds this one no more, and with the home and the branch its row recorded when it ended.
+// when its holding ended against a holder's create: answered as holding it, its guest may yet
+// run it, for as long as it is open (HoldsConversation), and with the home and the branch its
+// row recorded when it ended.
 func (a *Allocator) ConversationHolders(ctx context.Context, owner int64, conversation string) (
 	*workspace.Workspace, *workspace.Workspace, error,
 ) {
@@ -3332,7 +3346,9 @@ func (a *Allocator) ConversationHolders(ctx context.Context, owner int64, conver
 
 	var newest, kept *workspace.Workspace
 
-	err := a.db.View(ctx, func(tx querier) error {
+	// ONE SNAPSHOT FOR EVERY READ: a put-back between a holder's read and a past one's would otherwise
+	// answer a conversation held throughout as nobody's.
+	err := a.db.ViewSnapshot(ctx, func(tx querier) error {
 		q := state.ReadQueries(tx)
 
 		for _, read := range []struct {
@@ -3362,8 +3378,13 @@ func (a *Allocator) ConversationHolders(ctx context.Context, owner int64, conver
 					return err
 				}
 
-				ws.Conversation, ws.ConversationResumed = "", false
+				ws.Conversation, ws.ConversationResumed = conversation, false
 				ws.ConversationHome, ws.CheckoutBranch = past[0].ConversationHome, past[0].CheckoutBranch
+
+				// THE STRICTER OF ITS HOME THEN AND NOW: a home left unsettled when it ended stays so.
+				if ws.HomeUnsettled == "" {
+					ws.HomeUnsettled = past[0].HomeUnsettled
+				}
 				*read.into = &ws
 			case len(rows) > 0:
 				ws := workspaceFrom(rows[0])
@@ -3426,7 +3447,7 @@ func (a *Allocator) BeginConversation(ctx context.Context, id, from, conversatio
 
 		if err := q.RecordPastWorkspaceConversation(ctx, ledgerdb.RecordPastWorkspaceConversationParams{
 			WorkspaceID: id, OwnerID: ws.OwnerID, Conversation: from, ConversationHome: ws.ConversationHome,
-			CheckoutBranch: ws.CheckoutBranch, EndedAt: ts(a.now()),
+			CheckoutBranch: ws.CheckoutBranch, HomeUnsettled: ws.HomeUnsettled, EndedAt: ts(a.now()),
 		}); err != nil {
 			return fmt.Errorf("alloc: keep workspace %s's conversation it held: %w", id, err)
 		}

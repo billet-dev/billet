@@ -720,6 +720,35 @@ func TestAnAgentStartNamingAConversationGoesOnlyToAProcessThatWritesIt(t *testin
 	}
 }
 
+// A NEW CONVERSATION IS NAMED ON AN OWNER'S START ALONE (#1526): on any other kind an older node would
+// ignore it, so the plane refuses the open before anything is sent, whatever the node's wire.
+func TestANewConversationIsNamedOnAnOwnersStartAlone(t *testing.T) {
+	t.Parallel()
+
+	p := aPlaneWithNode()
+	p.nodes["n1"].wireVersion = nodeapi.VersionAgentConversation
+	p.publishRegistration(p.nodes["n1"])
+
+	c, node := dialled(t, "incarnation-1")
+	p.channels.install(t.Context(), interactive, c, p.registrationOf("n1"))
+
+	for _, kind := range []nodeapi.StreamKind{nodeapi.StreamWorkspaceAgentTask, nodeapi.StreamWorkspaceAgent,
+		nodeapi.StreamWorkspaceCheckout} {
+		open := nodeapi.StreamOpen{Kind: kind, Compute: "compute-1", Conversation: "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"}
+		if kind == nodeapi.StreamWorkspaceAgentTask {
+			open.Task = &nodeapi.AgentTask{Prompt: "Fix it.", Mode: "auto"}
+		}
+
+		if _, err := p.OpenNodeStream(t.Context(), "n1", open); err == nil {
+			t.Errorf("a %s stream naming a new conversation was opened", kind)
+		}
+	}
+
+	if n := node.opens.Load(); n != 0 {
+		t.Errorf("%d opens were sent, want none", n)
+	}
+}
+
 // AN OWNER'S TASK IS ASKED ONLY OF A PROCESS THAT TAKES IT (VersionAgentTask, #1623): one below it,
 // whose mux would end its whole channel on an open past 4 KiB, is refused before anything is
 // opened, so the plane says the node is too old; one at it is sent ONE open carrying a task past

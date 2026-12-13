@@ -160,17 +160,25 @@ UPDATE workspaces SET conversation = @to_conversation, conversation_resumed = @c
 -- The conversation a workspace held before its owner began another (#1526, migration 152), with the
 -- home it was kept in and the branch its guest last claimed, then.
 INSERT INTO workspace_conversations (workspace_id, owner_id, conversation, conversation_home, checkout_branch,
-    ended_at)
-VALUES (@workspace_id, @owner_id, @conversation, @conversation_home, @checkout_branch, @ended_at);
+    home_unsettled, ended_at)
+VALUES (@workspace_id, @owner_id, @conversation, @conversation_home, @checkout_branch, @home_unsettled, @ended_at);
 
 -- name: ForgetPastWorkspaceConversation :execrows
 -- A past conversation the workspace holds again: its new one was put back (#1526).
 DELETE FROM workspace_conversations WHERE workspace_id = @workspace_id AND conversation = @conversation;
 
+-- name: ListOpenPastHoldersOfConversation :many
+-- One person's open workspaces that held a conversation before beginning another (#1526): each may
+-- still have an agent on it, its guest yet to begin the new one, so the conversation is held by it
+-- as by a workspace that holds it now.
+SELECT w.id, w.name, w.state FROM workspace_conversations c JOIN workspaces w ON w.id = c.workspace_id
+ WHERE c.owner_id = @owner_id AND c.conversation = @conversation
+   AND w.state NOT IN ('destroyed', 'failed');
+
 -- name: ReadPastHolderOfConversation :many
 -- The newest of one person's workspaces that held a conversation before beginning another (#1526),
 -- by GitHub's id for them, or, with kept_only, the newest whose home was proved to keep it then.
-SELECT workspace_id, conversation_home, checkout_branch, ended_at FROM workspace_conversations
+SELECT workspace_id, conversation_home, checkout_branch, home_unsettled, ended_at FROM workspace_conversations
  WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation
    AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
  ORDER BY ended_at DESC, workspace_id

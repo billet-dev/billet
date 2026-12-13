@@ -15,6 +15,7 @@ import (
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 	"github.com/billet-dev/billet/internal/mcp"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -385,11 +386,11 @@ func TestAnOwnersActOnItsAgentIsRecordedAsItsUse(t *testing.T) {
 	}
 }
 
-// AN OWNER'S NEW CONVERSATION IS RECORDED BEFORE ITS GUEST IS ASKED, AND PUT BACK ONLY WHERE THE
-// START WAS REFUSED FOR SURE (#1526): the guest is asked the very conversation the workspace records
-// by then; a start accepted keeps it, and so does one whose answer was lost, which may have been
-// accepted; one refused before it reached the guest, or by the guest, puts back the one it held; and
-// one asked over a conversation the workspace no longer holds records nothing and asks nothing.
+// AN OWNER'S NEW CONVERSATION IS RECORDED BEFORE ITS GUEST IS ASKED, AND KEPT ONLY WHERE THE GUEST
+// ACCEPTED THE START (#1526): the guest is asked the very conversation the workspace records by then;
+// a start accepted keeps it; anything else puts back the one it held, an answer lost among it, since
+// the agent may still be on the one it held; and one asked over a conversation the workspace no longer
+// holds records nothing and asks nothing.
 func TestAnOwnersNewConversationIsRecordedBeforeItsAskAndPutBackOnARefusal(t *testing.T) {
 	t.Parallel()
 
@@ -398,8 +399,8 @@ func TestAnOwnersNewConversationIsRecordedBeforeItsAskAndPutBackOnARefusal(t *te
 		keeps  bool
 	}{
 		"accepted":                   {keeps: true},
-		"its answer lost":            {answer: refuseAgentUnreached, keeps: true},
-		"anything else":              {answer: errors.New("the relay broke"), keeps: true},
+		"its answer lost":            {answer: refuseAgentUnreached},
+		"anything else":              {answer: errors.New("the relay broke")},
 		"refused, running":           {answer: refuseAgentRunning},
 		"refused, its node too old":  {answer: refuseConversationNodeTooOld},
 		"refused, its guest too old": {answer: refuseConversationGuestTooOld},
@@ -483,5 +484,29 @@ func TestAnOwnersNewConversationIsRecordedBeforeItsAskAndPutBackOnARefusal(t *te
 
 	if got, err := a.Workspace(t.Context(), ws.ID); err != nil || got.Conversation != ws.Conversation {
 		t.Errorf("the workspace records %q (%v), want %q untouched", got.Conversation, err, ws.Conversation)
+	}
+}
+
+// EVERY CONVERSATION THE PLANE CHOOSES IS ONE THE GUEST'S START TAKES (#1526): workspace's grammar and
+// guestcheckout's, each its own, held to one another here, so no id the ledger records is refused on
+// its way to the guest.
+func TestEveryNewConversationIsOneTheGuestsStartTakes(t *testing.T) {
+	t.Parallel()
+
+	for range 200 {
+		id, err := workspace.NewConversation()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if workspace.CheckConversation(id) != nil {
+			t.Fatalf("the plane chose %q, which its own grammar refuses", id)
+		}
+
+		for _, restart := range []bool{false, true} {
+			if _, err := guestcheckout.StartRequest(restart, id); err != nil {
+				t.Fatalf("the guest's start refuses %q the plane chose: %v", id, err)
+			}
+		}
 	}
 }

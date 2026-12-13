@@ -672,6 +672,49 @@ func (q *Queries) ListNodeFingerprintsFor(ctx context.Context, image string) ([]
 	return items, nil
 }
 
+const listOpenPastHoldersOfConversation = `-- name: ListOpenPastHoldersOfConversation :many
+SELECT w.id, w.name, w.state FROM workspace_conversations c JOIN workspaces w ON w.id = c.workspace_id
+ WHERE c.owner_id = $1 AND c.conversation = $2
+   AND w.state NOT IN ('destroyed', 'failed')
+`
+
+type ListOpenPastHoldersOfConversationParams struct {
+	OwnerID      int64
+	Conversation string
+}
+
+type ListOpenPastHoldersOfConversationRow struct {
+	ID    string
+	Name  string
+	State string
+}
+
+// One person's open workspaces that held a conversation before beginning another (#1526): each may
+// still have an agent on it, its guest yet to begin the new one, so the conversation is held by it
+// as by a workspace that holds it now.
+func (q *Queries) ListOpenPastHoldersOfConversation(ctx context.Context, arg ListOpenPastHoldersOfConversationParams) ([]ListOpenPastHoldersOfConversationRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenPastHoldersOfConversation, arg.OwnerID, arg.Conversation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenPastHoldersOfConversationRow
+	for rows.Next() {
+		var i ListOpenPastHoldersOfConversationRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenWorkspaceComputeIDsOn = `-- name: ListOpenWorkspaceComputeIDsOn :many
 SELECT id, kind, phase FROM workspace_computes
  WHERE node = $1 AND phase NOT IN ('gone', 'refused')
@@ -1592,7 +1635,7 @@ func (q *Queries) ReadOpenLostWorkspaceStore(ctx context.Context, storeID string
 }
 
 const readPastHolderOfConversation = `-- name: ReadPastHolderOfConversation :many
-SELECT workspace_id, conversation_home, checkout_branch, ended_at FROM workspace_conversations
+SELECT workspace_id, conversation_home, checkout_branch, home_unsettled, ended_at FROM workspace_conversations
  WHERE owner_id = $1 AND owner_id > 0 AND conversation = $2
    AND (CAST($3 AS BIGINT) = 0 OR conversation_home <> '')
  ORDER BY ended_at DESC, workspace_id
@@ -1609,6 +1652,7 @@ type ReadPastHolderOfConversationRow struct {
 	WorkspaceID      string
 	ConversationHome string
 	CheckoutBranch   string
+	HomeUnsettled    string
 	EndedAt          string
 }
 
@@ -1627,6 +1671,7 @@ func (q *Queries) ReadPastHolderOfConversation(ctx context.Context, arg ReadPast
 			&i.WorkspaceID,
 			&i.ConversationHome,
 			&i.CheckoutBranch,
+			&i.HomeUnsettled,
 			&i.EndedAt,
 		); err != nil {
 			return nil, err
@@ -1877,8 +1922,8 @@ func (q *Queries) RecordNodeWorkspaceCapability(ctx context.Context, arg RecordN
 
 const recordPastWorkspaceConversation = `-- name: RecordPastWorkspaceConversation :exec
 INSERT INTO workspace_conversations (workspace_id, owner_id, conversation, conversation_home, checkout_branch,
-    ended_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+    home_unsettled, ended_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 `
 
 type RecordPastWorkspaceConversationParams struct {
@@ -1887,6 +1932,7 @@ type RecordPastWorkspaceConversationParams struct {
 	Conversation     string
 	ConversationHome string
 	CheckoutBranch   string
+	HomeUnsettled    string
 	EndedAt          string
 }
 
@@ -1899,6 +1945,7 @@ func (q *Queries) RecordPastWorkspaceConversation(ctx context.Context, arg Recor
 		arg.Conversation,
 		arg.ConversationHome,
 		arg.CheckoutBranch,
+		arg.HomeUnsettled,
 		arg.EndedAt,
 	)
 	return err

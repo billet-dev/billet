@@ -352,6 +352,7 @@ type ReadOps interface {
 	ListWorkspacesOfOwner(ctx context.Context, arg ledgerdb.ListWorkspacesOfOwnerParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListWorkspacesOfConversationParams) ([]ledgerdb.Workspace, error)
 	ReadPastHolderOfConversation(ctx context.Context, arg ledgerdb.ReadPastHolderOfConversationParams) ([]ledgerdb.ReadPastHolderOfConversationRow, error)
+	ListOpenPastHoldersOfConversation(ctx context.Context, arg ledgerdb.ListOpenPastHoldersOfConversationParams) ([]ledgerdb.ListOpenPastHoldersOfConversationRow, error)
 	ListOpenWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListOpenWorkspacesOfConversationParams) ([]ledgerdb.ListOpenWorkspacesOfConversationRow, error)
 	ReadGolden(ctx context.Context, id string) (ledgerdb.Golden, error)
 	GetGoldenBuildOutput(ctx context.Context, goldenID string) ([]ledgerdb.GetGoldenBuildOutputRow, error)

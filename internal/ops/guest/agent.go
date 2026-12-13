@@ -812,14 +812,6 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 		}
 	}
 
-	// AN OWNER'S NEW CONVERSATION IS RECORDED ONCE ITS TICKET IS THIS START'S TO ACT ON (#1526),
-	// before it is begun, so every later start goes on with it, whatever becomes of this one.
-	if ticket.Owner && ticket.Conversation != "" {
-		if err := writeRootRecord(c.conversationFile, agentConversation{Conversation: ticket.Conversation}); err != nil {
-			return fmt.Errorf("record the agent's new conversation: %w", err)
-		}
-	}
-
 	// NOT WHILE ITS HOME IS SETTLED FOR A STOP (#1316): a start queued at boot that runs after
 	// the settle answered would start the writer again before the VMM is stopped. Past its
 	// deadline, no stop is under way for that settle, and the agent starts: a refused removal
