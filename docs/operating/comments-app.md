@@ -4,7 +4,7 @@ billet can write one comment on a pull request saying how that pull request's ow
 
 **What GitHub's grant reads.** `pull_requests: write` is wider than a comment: it also reads every pull request on the repositories the App is installed on, each changed file's patch included (measured on [#1733](https://github.com/billet-dev/billet/issues/1733)). billet reads none of it. The command says so before the browser opens.
 
-**The installation is the opt-in.** billet comments only on the repositories the App is installed on, which the organisation's owner chooses on GitHub's installation page. Choosing "All repositories" opts in every repository, including ones created later. Nothing is written until `server.pull_request_comments.enabled` is set.
+**The installation is the opt-in.** billet comments only on the repositories the App is installed on, which the organisation's owner chooses on GitHub's installation page. Choosing "All repositories" opts in every repository, including ones created later. Nothing is written until the deployment turns comments on with `server.pull_request_comments.enabled: true`, which config refuses while no target names a comments App.
 
 ## Creating it
 
@@ -49,4 +49,4 @@ A mismatch fails the check. GitHub not answering is reported as UNVERIFIED and d
 ## What is not here yet
 
 - The key is kept only in a file under the file identity backend: `comments_app` is refused under `server.identity.backend: aws-ssm` and under `server.token_broker`, and `billet local backup` does not archive it (it says so) ([#991](https://github.com/billet-dev/billet/issues/991)).
-- The comments themselves, and the `server.pull_request_comments` switch, come with the loop that writes them.
+- The comments themselves come with the loop that writes them: the switch is read by nothing yet.

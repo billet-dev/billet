@@ -181,3 +181,26 @@ func TestACommentsKeyMayNotBeTheRunnerKeyByAnotherPath(t *testing.T) {
 		t.Errorf("a comments key naming the runner key by another path: %v", err)
 	}
 }
+
+// COMMENTS ARE THE DEPLOYMENT'S TO TURN ON, and only with an App to write them with.
+func TestPullRequestCommentsNeedACommentsApp(t *testing.T) {
+	t.Parallel()
+
+	on := "  pull_request_comments:\n    enabled: true\n"
+
+	_, err := loadServer(t, serverWith("  state_dir: "+t.TempDir()+"\n"+on))
+	if err == nil || !strings.Contains(err.Error(), "no target names a comments_app") {
+		t.Errorf("comments on with no comments App: %v", err)
+	}
+
+	cfg, err := loadServer(t, strings.Replace(serverWith("  state_dir: "+t.TempDir()+"\n"+on), "server:\n",
+		"  comments_app:\n    app_id: 999\n    installation_id: 1000\n    private_key_path: /etc/billet/c.pem\nserver:\n", 1))
+	if err != nil || !cfg.CommentsEnabled() {
+		t.Errorf("comments on with a comments App: %v, enabled %v", err, cfg != nil && cfg.CommentsEnabled())
+	}
+
+	off, err := loadServer(t, serverWith("  state_dir: "+t.TempDir()+"\n  pull_request_comments:\n    enabled: false\n"))
+	if err != nil || off.CommentsEnabled() {
+		t.Errorf("comments off: %v, enabled %v", err, off != nil && off.CommentsEnabled())
+	}
+}

@@ -25,6 +25,35 @@ type CommentsAppConfig struct {
 	PrivateKeyPath string `yaml:"private_key_path"`
 }
 
+// PullRequestCommentsConfig is `server.pull_request_comments`: whether billet comments on pull
+// requests at all. The repositories it comments on are its comments Apps' installations', which their
+// organisations' owners choose on GitHub; this is the deployment's own switch over all of them.
+type PullRequestCommentsConfig struct {
+	Enabled bool `yaml:"enabled"`
+}
+
+// CommentsEnabled reports whether the deployment comments on pull requests.
+func (c *Config) CommentsEnabled() bool {
+	return c.Server != nil && c.Server.PullRequestComments != nil && c.Server.PullRequestComments.Enabled
+}
+
+// validatePullRequestComments refuses comments turned on with no App to write them with, which would
+// comment on nothing and say nothing of why.
+func (c *Config) validatePullRequestComments() []error {
+	if !c.CommentsEnabled() {
+		return nil
+	}
+
+	for _, t := range c.GitHubTargets() {
+		if _, ok := c.CommentsAppOf(t.Name); ok {
+			return nil
+		}
+	}
+
+	return []error{fmt.Errorf("server.pull_request_comments.enabled is true and no target names a comments_app " +
+		"to write them with; run `billet github-app create --comments`")}
+}
+
 // CommentsAppOf is the comments App of the target named name: a copy, so a reader cannot reach back into the
 // parsed config, and false when the target names none or there is no such target. Not a field of GitHubTarget,
 // which every reader copies whole.

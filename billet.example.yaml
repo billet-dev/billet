@@ -240,6 +240,14 @@ server:
   #
   # flight_recorder: false
 
+  # Comment on a pull request with how its own jobs ran on billet, through each
+  # target's comments_app, on the repositories that App is installed on and no
+  # others. Off unless enabled, and refused with no comments_app to write with.
+  # See docs/operating/comments-app.md.
+  #
+  # pull_request_comments:
+  #   enabled: false
+
   # Tell a webhook or a Slack channel about a job: one that failed or was
   # cancelled, ran or waited past a duration, or was disrupted by billet itself.
   # A destination's address is a credential, so this names where to read it (an
