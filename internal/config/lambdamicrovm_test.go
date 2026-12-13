@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// lambdaMicroVMNode is a lambda-microvm node, complete: refused only as not yet available.
+// lambdaMicroVMNode is a lambda-microvm node, complete.
 const lambdaMicroVMNode = `node:
   name: aws-mvm-1
   server_addr: 127.0.0.1:7717
@@ -49,27 +49,23 @@ func lambdaMicroVMConfig(t *testing.T, old, replacement string) string {
 	return patched
 }
 
-// A LAMBDA-MICROVM NODE IS REFUSED AS NOT YET AVAILABLE, and for nothing else when its block
-// is whole: the one refusal is what keeps a node that would serve nothing from a deployment
-// until its sessions can run (#1031).
-func TestALambdaMicroVMNodeIsRefusedOnlyAsNotYetAvailable(t *testing.T) {
+// A WHOLE LAMBDA-MICROVM NODE LOADS, its sessions measured end to end against AWS (#1031,
+// 2026-12-13): a node of it serves an application's browser sessions, and its section alone is
+// held to its block's rules, never refused for its kind.
+func TestAWholeLambdaMicroVMNodeLoads(t *testing.T) {
 	t.Parallel()
 
-	_, err := Load(writeConfig(t, lambdaMicroVMConfig(t, "", "")))
-	if err == nil {
-		t.Fatal("a lambda-microvm node loaded")
+	c, err := Load(writeConfig(t, lambdaMicroVMConfig(t, "", "")))
+	if err != nil {
+		t.Fatalf("a whole lambda-microvm node: %v", err)
 	}
 
-	lines := strings.Split(strings.TrimSpace(err.Error()), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], `node.provider: provider "lambda-microvm" is not yet available`) {
-		t.Errorf("a whole lambda-microvm node was refused with %q, want only its unavailability", err)
+	if c.Node == nil || c.Node.Provider != ProviderLambdaMicroVM || c.Node.LambdaMicroVM == nil {
+		t.Fatalf("the node loaded as %+v", c.Node)
 	}
 
-	var c Config
-	c.Node = &NodeConfig{Provider: ProviderLambdaMicroVM}
-
-	if err := c.ValidateNodeSection(); err == nil || !strings.Contains(err.Error(), "is not yet available") {
-		t.Errorf("the node section alone answered %v, want its unavailability", err)
+	if err := c.ValidateNodeSection(); err != nil {
+		t.Errorf("the node section alone: %v", err)
 	}
 }
 
@@ -105,7 +101,7 @@ func TestALambdaMicroVMNodesBlockIsHeldToItsRules(t *testing.T) {
 	}
 }
 
-// NO TIER NAMES IT, and no node policy does while it is not yet available.
+// NO TIER NAMES IT, since it runs no job, and a node policy may.
 func TestNoTierOrNodePolicyNamesALambdaMicroVM(t *testing.T) {
 	t.Parallel()
 
@@ -122,10 +118,14 @@ func TestNoTierOrNodePolicyNamesALambdaMicroVM(t *testing.T) {
 	}
 
 	c := Config{Nodes: []NodePolicy{{Name: "aws-mvm-1", Provider: ProviderLambdaMicroVM}}}
-	if errs := c.validateNoTestOnlyBackend(); !slices.ContainsFunc(errs, func(err error) bool {
-		return strings.Contains(err.Error(), `nodes[0]: provider "lambda-microvm" is not yet available`)
-	}) {
+	if errs := append(c.validateNoTestOnlyBackend(), c.validateNodes()...); len(errs) != 0 {
 		t.Errorf("a node policy naming lambda-microvm answered %v", errs)
+	}
+
+	// THE TEST-ONLY BACKEND IS STILL REFUSED THERE, so the judgement above is not one that refuses nothing.
+	sim := Config{Nodes: []NodePolicy{{Name: "sim-1", Provider: ProviderSimulated}}}
+	if errs := sim.validateNoTestOnlyBackend(); len(errs) == 0 {
+		t.Error("a node policy naming the simulated backend was admitted")
 	}
 }
 

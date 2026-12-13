@@ -81,6 +81,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 - **A client token names its MicroVM for good, and a replayed answer is the first one's.**
 - **A new MicroVM is listed and read at once, and TERMINATED comes in under two seconds.**
 - **A session is registered at the gateway only once its fork is proved and its forwarder holds its grant.**
+- **The agent's own state is root's alone under parents any account may search, and a session's start proves the engine's way to its forwarder.**
 - **A session's guest says what became of it only on its log stream, and only to a reader that asked.**
 - **The gateway's registrations are held by the node, since the gateway keeps them in memory.**
 - **One bridge connection of a class a session.**
