@@ -267,7 +267,7 @@ type devLedger struct {
 	goldens []workspace.Golden
 	prints  map[string]string
 	retired []string
-	// passes counts the listings, and onPass changes the goldens at a listing.
+	// passes counts the reads, listings and by id alike, and onPass changes the goldens at each.
 	passes int
 	onPass func(pass int, goldens []workspace.Golden) []workspace.Golden
 }
@@ -337,7 +337,7 @@ func (l *devLedger) RetireGolden(_ context.Context, id string) error {
 // devBrowserGolden is a browser golden of the dev scope.
 func devBrowserGolden(id string, state workspace.GoldenState, store, disk string) workspace.Golden {
 	return workspace.Golden{ID: id, Kind: workspace.GoldenBrowser, Scope: workspace.BrowserScope(DevGoldenImage),
-		State: state, StoreID: store, Shared: true, Image: DevGoldenImage,
+		State: state, StoreID: store, Shared: true, Image: DevGoldenImage, Snapshot: id,
 		Evidence: workspace.GoldenEvidence{Disk: disk, Record: "record", Fingerprint: "dev-docker/amd64"}}
 }
 
@@ -398,7 +398,7 @@ func TestTheDevGoldensWaitEndsOnWhatItCanProve(t *testing.T) {
 		{"fails", func(g *workspace.Golden) { g.State, g.Detail = workspace.GoldenFailed, "no network" }, "",
 			"asked failed: no network"},
 		{"is retired by another", func(g *workspace.Golden) { g.State = workspace.GoldenRetired }, "",
-			"was retired by another"},
+			"was retired outside it"},
 		{"is published from another billet", func(g *workspace.Golden) {
 			g.State, g.Evidence.Record = workspace.GoldenPublished, "other"
 		}, "dev-docker/amd64", "another billet"},
@@ -408,7 +408,7 @@ func TestTheDevGoldensWaitEndsOnWhatItCanProve(t *testing.T) {
 		{"is published with its image gone", func(g *workspace.Golden) {
 			g.State, g.Evidence.Disk = workspace.GoldenPublished, "sha256:pruned"
 		}, "dev-docker/amd64", "image no longer on the Docker daemon"},
-		{"is never taken", func(g *workspace.Golden) { g.State = workspace.GoldenPublished }, "", "did not take"},
+		{"is never taken", func(g *workspace.Golden) { g.State = workspace.GoldenPublished }, "", "not shared and taken"},
 		{"is taken", func(g *workspace.Golden) { g.State = workspace.GoldenPublished }, "dev-docker/amd64", ""},
 	} {
 		t.Run("the build it asked for "+c.name, func(t *testing.T) {
@@ -457,7 +457,7 @@ func TestTheDevGoldensWaitEndsOnWhatItCanProve(t *testing.T) {
 
 		if err == nil || !strings.Contains(err.Error(), "stop here") || builds != 1 ||
 			strings.Count(out, "Waiting for the node to take browser golden") != 2 ||
-			strings.Count(out, "did not take") != 2 || strings.Count(out, "another Docker daemon") != 1 {
+			strings.Count(out, "not shared and taken") != 2 || strings.Count(out, "another Docker daemon") != 1 {
 			t.Errorf("earlier goldens never taken: %v after %d builds; want each given up once and one build\n%s",
 				err, builds, out)
 		}

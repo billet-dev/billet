@@ -482,8 +482,8 @@ type devGoldenRun struct {
 // read by its id every pass (a listing leaves a failed golden out), and anything but its being
 // taken ends the wait: its failure, its retirement or removal by another, its publication from
 // another billet, another daemon's or with its image gone, or its node not taking it in its bound.
-// A golden an earlier start published is built anew in place of, where it is another daemon's,
-// its image is gone, or its node does not take it in its bound, each its own.
+// A golden an earlier start published is given up, and one built in its place, where it is another
+// daemon's, its image is gone, or its node does not take it within its own bound.
 func (r devGoldenRun) golden(ctx context.Context) (string, error) {
 	scope := workspace.BrowserScope(DevGoldenImage)
 
@@ -502,7 +502,12 @@ func (r devGoldenRun) golden(ctx context.Context) (string, error) {
 	late := func(g workspace.Golden) bool {
 		by, seen := placeBy[g.ID]
 		if !seen {
+			// NOT BEFORE THE NODE COULD HAVE TAKEN IT: an earlier start's, seen as this one begins,
+			// waits for the node in this process to register too.
 			by = time.Now().Add(r.nodeWithin)
+			if by.Before(nodeBy) {
+				by = nodeBy
+			}
 			placeBy[g.ID] = by
 
 			fmt.Fprintf(r.out, "Waiting for the node to take browser golden %s.\n", g.ID)
@@ -513,6 +518,11 @@ func (r devGoldenRun) golden(ctx context.Context) (string, error) {
 
 	for {
 		if time.Now().After(builtBy) {
+			if _, published := placeBy[requested]; requested != "" && published {
+				return "", fmt.Errorf("app: the dev browser golden %s was published, and its node had not taken it "+
+					"within %s", requested, r.buildWithin)
+			}
+
 			return "", fmt.Errorf("app: no dev browser golden was published within %s", r.buildWithin)
 		}
 
@@ -563,8 +573,8 @@ func (r devGoldenRun) golden(ctx context.Context) (string, error) {
 				if late(*g) {
 					superseded[g.ID] = true
 
-					fmt.Fprintf(r.out, "The node did not take browser golden %s within %s; giving it up.\n", g.ID,
-						r.nodeWithin)
+					fmt.Fprintf(r.out, "Browser golden %s was not shared and taken by the node within %s; giving it up.\n",
+						g.ID, r.nodeWithin)
 
 					continue
 				}
@@ -625,8 +635,10 @@ func (r devGoldenRun) own(ctx context.Context, id string, late func(workspace.Go
 	case workspace.GoldenFailed:
 		return "", true, fmt.Errorf("app: the dev browser golden %s failed: %s", g.ID, g.Detail)
 	case workspace.GoldenPublished:
+	case workspace.GoldenRetired:
+		return "", true, fmt.Errorf("app: the dev browser golden %s this start asked for was retired outside it", g.ID)
 	default:
-		return "", true, fmt.Errorf("app: the dev browser golden %s this start asked for was %s by another", g.ID,
+		return "", true, fmt.Errorf("app: the dev browser golden %s this start asked for is %s, outside it", g.ID,
 			g.State)
 	}
 
@@ -653,8 +665,8 @@ func (r devGoldenRun) own(ctx context.Context, id string, late func(workspace.Go
 	}
 
 	if late(g) {
-		return "", true, fmt.Errorf("app: the node did not take the dev browser golden %s this start built within %s",
-			g.ID, r.nodeWithin)
+		return "", true, fmt.Errorf("app: the dev browser golden %s this start built was not shared and taken by the "+
+			"node within %s", g.ID, r.nodeWithin)
 	}
 
 	return "", false, nil
