@@ -1305,7 +1305,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// suspended workspace's resume restores the agent it ran, and is told nothing of it.
 	if target.Wire >= nodeapi.VersionHomes && ws.Conversation != "" && ws.Name != "" &&
 		kind != nodeapi.CommandWorkspaceResume {
-		body.AgentConversation, body.AgentResume = ws.Conversation, c.resumesConversation(ws)
+		body.AgentConversation, body.AgentResume = ws.Conversation, launchResumes(ws)
 	}
 
 	// A CREATE'S CLONE (#1150), asked only of a process that carries one and only beside a
@@ -1330,7 +1330,9 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		body.Clone.Setup = true
 	}
 
-	// A RESUMED CREATE GOES ONLY TO A PROCESS AT ResumeWire, and a full or denied start only to
+	// A START GOING ON WITH A KEPT CONVERSATION (a resumed create, or a recovery of one its home
+	// kept, which its launch asks begun under its id) GOES ONLY TO A PROCESS AT ResumeWire, which
+	// mounts the home it is kept in; and a full or denied start only to
 	// one at VersionWorkspacePublic, read again at its dispatch: one that registered older since
 	// the checks above takes nothing.
 	minWire := 0
@@ -2296,12 +2298,24 @@ func (c *Controller) forgetRetry(id string) {
 	c.retryMu.Unlock()
 }
 
-// resumesConversation says whether ws's start resumes its agent's conversation rather than
-// beginning it: one its create resumed, and a recovery's (#1688) of the one its owner's home kept,
-// which its recovery recorded as its to resume (recoveryResumes).
+// resumesConversation says whether ws's start goes on with a conversation kept before it, and
+// so goes only to a process at ResumeWire: one its create resumed, and a recovery's (#1688) of the
+// one its owner's home kept, which its recovery recorded as its to resume (recoveryResumes). Its
+// launch asks a resume only of the first (launchResumes).
 func (c *Controller) resumesConversation(ws workspace.Workspace) bool {
 	return ws.ConversationResumed || ws.Recovering() && ws.ConversationHome != "" &&
 		ws.ConversationHome == configuredHome(homesOf(c.cfg))
+}
+
+// launchResumes says whether ws's launch asks its guest to resume its conversation rather than
+// begin it: only one its owner named at its create (#1037). A recovery's of a conversation billet
+// began is asked as a begin under its id (#2055), since Claude Code keeps a conversation only once
+// it was sent a prompt: a guest's begin of one it keeps ends at once with status 1 and leaves it as
+// it was, and the guest resumes it then (startAndWatch, every guest since #1253; Claude Code
+// 2.1.331, measured 2026-12-04), so neither a kept conversation nor one never kept fails its start.
+// One its owner named stays a resume, which never begins an empty conversation under their id.
+func launchResumes(ws workspace.Workspace) bool {
+	return ws.ConversationResumed
 }
 
 // recoveryResumes says whether a recovery of ws resumes the conversation its home kept: only one
