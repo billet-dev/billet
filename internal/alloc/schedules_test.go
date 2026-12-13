@@ -845,3 +845,40 @@ func TestAnOwnersSchedulesAreHeldToTheirQuotaAndNames(t *testing.T) {
 		t.Errorf("a deleted schedule's name was not free again, nor its quota: %v", err)
 	}
 }
+
+// AN OWNER ASKS A FEW RUNS NOW A MINUTE (#1423): the ones past the rate are refused naming it and
+// record nothing, so a client in a loop grows no history; the minute passed, one more is asked.
+func TestRunsAskedNowAreBoundedAMinute(t *testing.T) {
+	t.Parallel()
+
+	a, clock, g, s := scheduled(t)
+	f := homed(t, a, g)
+	ctx := t.Context()
+
+	for i := range schedule.RunsNowPerMinute {
+		clock.set(clock.now().Add(time.Second))
+
+		if _, err := a.RunNow(ctx, s.ID, f); err != nil {
+			t.Fatalf("run now %d: %v", i, err)
+		}
+	}
+
+	before := len(runsOf(t, a, s))
+
+	_, err := a.RunNow(ctx, s.ID, f)
+
+	exceeded, ok := errors.AsType[*schedule.Exceeded](err)
+	if !ok || exceeded.Which != schedule.QuotaRunsNow || exceeded.RetryAfter <= 0 {
+		t.Fatalf("a run now past the rate answered %v, want the runs-now quota with when to try again", err)
+	}
+
+	if after := len(runsOf(t, a, s)); after != before {
+		t.Fatalf("a run now refused by the rate recorded %d runs, want none", after-before)
+	}
+
+	clock.set(clock.now().Add(time.Minute))
+
+	if _, err := a.RunNow(ctx, s.ID, f); err != nil {
+		t.Fatalf("a run now once the minute passed answered %v, want it recorded", err)
+	}
+}

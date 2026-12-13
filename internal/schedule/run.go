@@ -360,7 +360,33 @@ const (
 	QuotaSchedules      = "schedules"
 	QuotaConcurrentRuns = "concurrent_runs"
 	QuotaRunsPerDay     = "runs_per_day"
+	// QuotaRunsNow is the runs an owner may ask now in a minute (#1423), refused calls recording
+	// nothing, so a client in a loop grows no history.
+	QuotaRunsNow = "runs_now"
 )
+
+// RunsNowPerMinute is how many runs an owner may ask now in a minute, recorded ones of every
+// outcome (#1423).
+const RunsNowPerMinute = 6
+
+// AdmitRunNow is the rule a run asked now is admitted by: asked, when each of the owner's runs
+// asked now in the minute up to now was recorded. Nil admits; an *Exceeded refuses, saying when
+// the earliest leaves the minute.
+func AdmitRunNow(asked []time.Time, now time.Time) error {
+	if len(asked) < RunsNowPerMinute {
+		return nil
+	}
+
+	sorted := slices.Clone(asked)
+	slices.SortFunc(sorted, func(a, b time.Time) int { return a.Compare(b) })
+
+	retry := sorted[len(sorted)-RunsNowPerMinute].Add(time.Minute).Sub(now)
+	if retry < time.Second {
+		retry = time.Second
+	}
+
+	return &Exceeded{Which: QuotaRunsNow, Limit: RunsNowPerMinute, RetryAfter: retry}
+}
 
 // Exceeded is a request an owner's quota refused: which quota, its limit, and for a rate
 // how long until it would be admitted. The API answers it with 429 naming Which.
@@ -379,6 +405,9 @@ func (e *Exceeded) Error() string {
 		return "you have " + strconv.Itoa(e.Limit) + " scheduled runs open at once, your quota"
 	case QuotaRunsPerDay:
 		return "your schedules started " + strconv.Itoa(e.Limit) + " runs in the last day, your quota"
+	case QuotaRunsNow:
+		return "you asked " + strconv.Itoa(e.Limit) + " runs now in the last minute, as many as a minute takes; " +
+			"try again shortly"
 	}
 
 	return "your " + e.Which + " quota refused the request"
