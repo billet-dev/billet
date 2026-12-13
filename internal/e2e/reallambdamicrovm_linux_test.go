@@ -32,7 +32,7 @@ import (
 // realMicroVMEnv is the deployment a real lambda-microvm test runs against, each from the
 // environment; the test skips unless every one is set.
 type realMicroVMEnv struct {
-	region, connector, gateway, socket, account, bucket, role, base, billet string
+	region, connector, gateway, socket, account, bucket, role, builder, base, billet string
 }
 
 func requireRealMicroVM(t *testing.T) realMicroVMEnv {
@@ -42,14 +42,17 @@ func requireRealMicroVM(t *testing.T) realMicroVMEnv {
 		region: os.Getenv("BILLET_TEST_MICROVM_REGION"), connector: os.Getenv("BILLET_TEST_MICROVM_CONNECTOR"),
 		gateway: os.Getenv("BILLET_TEST_MICROVM_GATEWAY"), socket: os.Getenv("BILLET_TEST_MICROVM_GATEWAY_SOCKET"),
 		account: os.Getenv("BILLET_TEST_MICROVM_GATEWAY_ACCOUNT"), bucket: os.Getenv("BILLET_TEST_MICROVM_BUCKET"),
-		role: os.Getenv("BILLET_TEST_MICROVM_BUILD_ROLE"), base: os.Getenv("BILLET_TEST_MICROVM_BASE_IMAGE"),
+		role: os.Getenv("BILLET_TEST_MICROVM_BUILD_ROLE"), builder: os.Getenv("BILLET_TEST_MICROVM_BUILDER_ROLE"),
+		base:   os.Getenv("BILLET_TEST_MICROVM_BASE_IMAGE"),
 		billet: os.Getenv("BILLET_TEST_MICROVM_BILLET"),
 	}
 
-	for _, v := range []string{e.region, e.connector, e.gateway, e.socket, e.account, e.bucket, e.role, e.base, e.billet} {
+	for _, v := range []string{e.region, e.connector, e.gateway, e.socket, e.account, e.bucket, e.role, e.builder,
+		e.base, e.billet} {
 		if v == "" {
 			t.Skip("set BILLET_TEST_MICROVM_REGION, _CONNECTOR, _GATEWAY (the gateway's address and port), " +
 				"_GATEWAY_SOCKET and _GATEWAY_ACCOUNT (a running `billet gateway serve`'s), _BUCKET, _BUILD_ROLE, " +
+				"_BUILDER_ROLE (the role the node assumes to create an image), " +
 				"_BASE_IMAGE and _BILLET (a linux/amd64 billet), with credentials that hold `billet init iam`'s grant; " +
 				"it builds a Lambda MicroVM image and runs MicroVMs, which costs money")
 		}
@@ -84,7 +87,8 @@ func TestRealLambdaMicroVMRunsASessionHeldToItsHosts(t *testing.T) {
 					Region: env.region, EgressConnector: env.connector,
 					Gateway: config.LambdaMicroVMGateway{Address: env.gateway, ControlSocket: env.socket,
 						Account: env.account},
-					Build: config.LambdaMicroVMBuild{BaseImage: env.base, Role: env.role, Bucket: env.bucket,
+					Build: config.LambdaMicroVMBuild{BaseImage: env.base, Role: env.role, BuilderRole: env.builder,
+						Bucket: env.bucket,
 						Billet: env.billet},
 				},
 			},
