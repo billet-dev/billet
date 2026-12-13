@@ -60,14 +60,24 @@ func dialSocket(ctx context.Context, env cli.Env, args []string, dir string, lin
 		return fmt.Errorf("billet guest browser dial: the engine's %s is no Unix socket", name)
 	}
 
-	defer func() { _ = conn.Close() }()
-
 	// THE ENGINE'S SIDE, copied out until it ends.
 	out := make(chan error, 1)
 
 	go func() {
 		_, err := io.Copy(env.Stdout, conn)
 		out <- err
+	}()
+
+	// NOTHING IS WRITTEN TO THE CALLER ONCE THE DIAL HAS RETURNED: the connection is closed, which
+	// ends the engine's copy, and that copy is waited for, unless it was already.
+	outEnded := false
+
+	defer func() {
+		_ = conn.Close()
+
+		if !outEnded {
+			<-out
+		}
 	}()
 
 	// THE CALLER'S SIDE, copied in until it ends: then the engine is told no more comes.
@@ -80,6 +90,8 @@ func dialSocket(ctx context.Context, env cli.Env, args []string, dir string, lin
 
 	select {
 	case err := <-out:
+		outEnded = true
+
 		return copied(err)
 	case <-ctx.Done():
 		return nil
@@ -93,7 +105,7 @@ func dialSocket(ctx context.Context, env cli.Env, args []string, dir string, lin
 
 		select {
 		case e := <-out:
-			ended = copied(e)
+			outEnded, ended = true, copied(e)
 		case <-t.C:
 		case <-ctx.Done():
 		}
