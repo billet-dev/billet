@@ -380,6 +380,15 @@ func (c *Controller) fireEach(ctx context.Context, due []alloc.DueSchedule) []sc
 	for i := range due {
 		for {
 			run, fired, err := c.alloc.FireSlot(ctx, due[i].ID, c.firing())
+			if errors.Is(err, alloc.ErrScheduleUnreadable) {
+				// PAUSED FOR GOOD by its firing, its row no longer read: said here, since no run of it
+				// can be recorded.
+				c.log.Error("a schedule whose record no longer reads was paused; an operator removes or repairs "+
+					"it", "schedule", due[i].ID, "error", err)
+
+				break
+			}
+
 			if err != nil {
 				c.log.Warn("a schedule's slot was not fired; the next pass asks again", "schedule", due[i].ID,
 					"error", err)

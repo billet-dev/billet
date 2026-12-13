@@ -1,6 +1,7 @@
 package app
 
 import (
+	"database/sql"
 	"testing"
 	"time"
 
@@ -67,6 +68,32 @@ func TestAnEditedRuleIsReadInTheDeploymentsTimezoneNow(t *testing.T) {
 	})
 	if err != nil || moved.Timezone != "Europe/London" {
 		t.Errorf("an edit of the rule recorded the zone %q (%v), want the deployment's now", moved.Timezone, err)
+	}
+
+	// A ZONE THAT NO LONGER LOADS (#1424), which billet paused the schedule for: its owner's save of
+	// anything takes the deployment's zone, so it resumes.
+	if err := db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspace_schedules SET timezone = 'Nowhere/Nothing' WHERE id = $1`,
+			s.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	unloaded, err := a.Schedule(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resaved, err := e.Edit(ctx, s.ID, unloaded.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.Prompt = "Fix the flaky test again."
+
+		return nil
+	})
+	if err != nil || resaved.Timezone != "Europe/London" {
+		t.Errorf("a save of a schedule whose zone no longer loads recorded %q (%v), want the deployment's",
+			resaved.Timezone, err)
 	}
 }
 

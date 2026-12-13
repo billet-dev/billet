@@ -841,7 +841,7 @@ func (q *Queries) ListWorkspaceSchedulesOfOwner(ctx context.Context, arg ListWor
 const pauseUnreadableWorkspaceSchedule = `-- name: PauseUnreadableWorkspaceSchedule :execrows
 UPDATE workspace_schedules
    SET paused_at = $1, updated_at = $1, epoch = epoch + 1
- WHERE id = $2 AND paused_at = ''
+ WHERE id = $2 AND paused_at = '' AND deleted_at = ''
 `
 
 type PauseUnreadableWorkspaceScheduleParams struct {

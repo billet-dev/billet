@@ -102,7 +102,38 @@ func TestAScheduleThatWouldFailEveryFiringIsPaused(t *testing.T) {
 		t.Fatalf("firing a paused schedule again answered %t, %v, want nothing", fired, err)
 	}
 
-	if runs := runsOf(t, a, zoned); len(runs) != 1 {
-		t.Fatalf("the paused schedule has %d runs, want its one refused slot", len(runs))
+	if runs := runsOf(t, a, zoned); len(runs) != 1 || runs[0].Outcome != schedule.OutcomeRefused ||
+		runs[0].Reason != schedule.ReasonScheduleUnreadable {
+		t.Fatalf("the paused schedule has runs %+v, want its one slot recorded refused as unreadable", runs)
+	}
+}
+
+// A MISSED STRETCH ASKS ITS NEXT SLOT TOO (#1424): a schedule whose zone gives none, reached past its
+// grace, has that slot refused and is paused, never recorded missed and left due.
+func TestAMissedScheduleThatGivesNoSlotIsPaused(t *testing.T) {
+	t.Parallel()
+
+	a, clock, g, s := scheduled(t)
+	f := homed(t, a, g)
+	ctx := t.Context()
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspace_schedules SET timezone = 'Nowhere/Nothing' WHERE id = $1`, s.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	clock.set(time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC))
+
+	run, fired, err := a.FireSlot(ctx, s.ID, f)
+	if err != nil || !fired || run.Outcome != schedule.OutcomeRefused || run.Reason != schedule.ReasonScheduleUnreadable {
+		t.Fatalf("firing a missed slot whose zone gives no next one answered %+v, %t, %v; want it refused as "+
+			"unreadable", run, fired, err)
+	}
+
+	if got, err := a.Schedule(ctx, s.ID); err != nil || !got.Paused() {
+		t.Fatalf("the schedule is %+v (%v), want it paused", got, err)
 	}
 }

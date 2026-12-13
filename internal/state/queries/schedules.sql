@@ -58,7 +58,7 @@ SELECT id, next_slot
 -- (#1424): its firing would fail every time, so it fires nothing more until its owner saves it.
 UPDATE workspace_schedules
    SET paused_at = @paused_at, updated_at = @paused_at, epoch = epoch + 1
- WHERE id = @id AND paused_at = '';
+ WHERE id = @id AND paused_at = '' AND deleted_at = '';
 
 -- name: SetWorkspaceSchedule :execrows
 -- Write a schedule's mutable facts, fenced on its epoch: the grant that last changed it as the
