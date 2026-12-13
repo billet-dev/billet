@@ -175,10 +175,8 @@ func TestAStartHeldAtTheSettlesMarkerIsAnAgentStarting(t *testing.T) {
 	}
 
 	// THE MARKER'S LOCK HELD, as a settle holds it, so the start waits at it with its own lock taken.
-	syscall.ForkLock.RLock()
+	// Nothing forks meanwhile: the test is not parallel, and the start forks nothing before its hold.
 	lock, err := os.OpenFile(marker+".lock", os.O_CREATE|os.O_RDWR|syscall.O_CLOEXEC, 0o600)
-	syscall.ForkLock.RUnlock()
-
 	if err != nil {
 		t.Fatal(err)
 	}
