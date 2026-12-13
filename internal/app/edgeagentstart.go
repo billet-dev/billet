@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/guestcheckout"
 	"github.com/billet-dev/billet/internal/nodeapi"
@@ -68,6 +70,24 @@ var (
 		Message: "this workspace's guest predates a task for its agent; its golden is rebuilt with a newer image"}
 	refuseTaskNodeTooOld = &api.Refusal{Status: http.StatusNotImplemented, Code: api.CodeNotOffered,
 		Message: "this workspace's node's billet does not give an agent a task; an operator upgrades the node"}
+	// A new conversation's own (#1526).
+	refuseConversationGuestTooOld = &api.Refusal{Status: http.StatusNotImplemented, Code: api.CodeNotOffered,
+		Message: "this workspace's guest predates a new conversation for its agent; its golden is rebuilt with a " +
+			"newer image"}
+	refuseConversationNodeTooOld = &api.Refusal{Status: http.StatusNotImplemented, Code: api.CodeNotOffered,
+		Message: "this workspace's node's billet does not begin a new conversation for an agent; an operator " +
+			"upgrades the node"}
+	refuseConversationScheduled = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
+		Message: "a scheduled run still holds this workspace, and its agent is on the run's conversation; begin a " +
+			"new conversation once the run has ended"}
+	refuseConversationMoved = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
+		Message: "the workspace's conversation, or the VM it runs on, changed while its new conversation was " +
+			"recorded; try again"}
+	refuseConversationNone = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
+		Message: "this workspace records no conversation of its own, from before billet chose one, so none is begun " +
+			"beside it; create a workspace instead"}
+	refuseConversationUnrecorded = &api.Refusal{Status: http.StatusServiceUnavailable, Code: api.CodeUnavailable,
+		Message: "this workspace's new conversation could not be recorded; nothing was started, try again"}
 	// refuseAgentUnreached is an ask whose answer was lost, by the node or the guest: the start may
 	// have been accepted and carried out, and a second ask, a restart above all, is the person's
 	// once the agent's state shows none since.
@@ -93,15 +113,22 @@ var (
 var agentStartOwnerRefusals = ownerRefusals{noProof: refuseAgentNoProof, unrecorded: refuseAgentUnrecorded,
 	ownerNotProved: refuseAgentOwnerNotProved}
 
-// start asks ws's guest for its owner's start of its agent, a restart when restart, and answers
-// the identity it accepted the start under, or a *api.Refusal.
-func (s *agentStarter) start(ctx context.Context, ws workspace.Workspace, restart bool) (string, error) {
+// start asks ws's guest for its owner's start of its agent, a restart when restart, on the new
+// conversation conversation names where it names one (#1526), and answers the identity it accepted
+// the start under, or a *api.Refusal.
+func (s *agentStarter) start(ctx context.Context, ws workspace.Workspace, restart bool, conversation string,
+) (string, error) {
 	kind := nodeapi.StreamWorkspaceAgentStart
 	if restart {
 		kind = nodeapi.StreamWorkspaceAgentRestart
 	}
 
-	return s.ask(ctx, ws, nodeapi.StreamOpen{Kind: kind}, startWords)
+	words := startWords
+	if conversation != "" {
+		words = conversationWords
+	}
+
+	return s.ask(ctx, ws, nodeapi.StreamOpen{Kind: kind, Conversation: conversation}, words)
 }
 
 // task asks ws's guest for its owner's task for its agent (#1623), and answers the identity it
@@ -117,8 +144,10 @@ type agentWords struct {
 }
 
 var (
-	startWords = agentWords{guestTooOld: refuseAgentGuestTooOld, nodeTooOld: refuseAgentNodeTooOld}
-	taskWords  = agentWords{guestTooOld: refuseTaskGuestTooOld, nodeTooOld: refuseTaskNodeTooOld}
+	startWords        = agentWords{guestTooOld: refuseAgentGuestTooOld, nodeTooOld: refuseAgentNodeTooOld}
+	taskWords         = agentWords{guestTooOld: refuseTaskGuestTooOld, nodeTooOld: refuseTaskNodeTooOld}
+	conversationWords = agentWords{guestTooOld: refuseConversationGuestTooOld,
+		nodeTooOld: refuseConversationNodeTooOld}
 )
 
 // ask opens open on ws's current compute's node and reads its guest's one answer.
@@ -215,6 +244,8 @@ func agentStartStreamRefusal(err error, words agentWords) *api.Refusal {
 		return refuseAgentNoService
 	case errors.Is(err, nodeplane.ErrStreamNotRunning):
 		return refuseAgentNotYetRunning
+	case errors.Is(err, nodeplane.ErrStreamGoldenTooOld):
+		return words.guestTooOld
 	default:
 		return refuseAgentUnreached
 	}
@@ -246,17 +277,93 @@ func (e *edgeWorkspaces) proveAgentStart(ctx context.Context, prover ownerProver
 	return refused
 }
 
-// StartAgent asks ws's guest for its owner's start of its agent, its owner proved already.
-func (e *edgeWorkspaces) StartAgent(ctx context.Context, ws workspace.Workspace, restart bool) (string, error) {
+// StartAgent asks ws's guest for its owner's start of its agent, its owner proved already, on a new
+// conversation where fresh (#1526).
+func (e *edgeWorkspaces) StartAgent(ctx context.Context, ws workspace.Workspace, restart, fresh bool) (string,
+	error,
+) {
 	if e.agentStart == nil {
 		return "", refuseAgentNoWire
+	}
+
+	if fresh {
+		return e.startOnNewConversation(ctx, ws, restart)
 	}
 
 	if err := e.recordUse(ctx, ws); err != nil {
 		return "", err
 	}
 
-	return e.agentStart(ctx, ws, restart)
+	return e.agentStart(ctx, ws, restart, "")
+}
+
+// startOnNewConversation asks ws's guest for its owner's start of its agent on a new conversation
+// (#1526): never while a scheduled run of its holds it, nor where that cannot be read. THE NEW ONE IS
+// RECORDED BEFORE THE GUEST IS ASKED, in place of the one ws holds, which is kept among its past ones
+// and stays resumable; and PUT BACK WHERE THE START IS REFUSED FOR SURE, before it reached the guest
+// or by the guest, so the workspace never records a conversation its agent never began. An ask whose
+// answer was lost may have been accepted, and keeps the new one, as its agent's state will show.
+func (e *edgeWorkspaces) startOnNewConversation(ctx context.Context, ws workspace.Workspace, restart bool) (string,
+	error,
+) {
+	if err := e.heldByScheduleSaying(ctx, ws, refuseConversationScheduled); err != nil {
+		return "", err
+	}
+
+	if err := e.recordUse(ctx, ws); err != nil {
+		return "", err
+	}
+
+	conversation, err := workspace.NewConversation()
+	if err != nil {
+		return "", refuseConversationUnrecorded
+	}
+
+	switch err := e.a.BeginConversation(ctx, ws.ID, ws.Conversation, conversation, ws.CurrentCompute); {
+	case errors.Is(err, alloc.ErrConversationMoved):
+		return "", refuseConversationMoved
+	case errors.Is(err, alloc.ErrNoConversation):
+		return "", refuseConversationNone
+	case err != nil:
+		return "", refuseConversationUnrecorded
+	}
+
+	request, err := e.agentStart(ctx, ws, restart, conversation)
+	if err == nil || !refusedForSure(err) {
+		return request, err
+	}
+
+	// NOT IN ITS ASK'S CONTEXT, which a person's closed connection ends: a put-back left undone leaves
+	// the workspace naming a conversation its agent never began.
+	putBack, cancel := context.WithTimeout(context.WithoutCancel(ctx), putBackWait)
+	defer cancel()
+
+	if perr := e.a.PutBackConversation(putBack, ws.ID, conversation, ws.Conversation, ws.ConversationResumed); perr != nil {
+		e.logger().Warn("a new conversation whose start was refused was not put back; the workspace names it, and "+
+			"its agent begins it at its next start", "workspace", ws.ID, "conversation", conversation, "error", perr)
+	}
+
+	return "", err
+}
+
+// putBackWait bounds the put-back of a new conversation whose start was refused.
+const putBackWait = 10 * time.Second
+
+// refusedForSure says err is a start refused before it reached the guest, or by the guest: anything
+// but an ask whose answer was lost, which may have been accepted.
+func refusedForSure(err error) bool {
+	refused, ok := errors.AsType[*api.Refusal](err)
+
+	return ok && refused != refuseAgentUnreached
+}
+
+// logger is e's log, slog's default where none was given.
+func (e *edgeWorkspaces) logger() *slog.Logger {
+	if e.log == nil {
+		return slog.Default()
+	}
+
+	return e.log
 }
 
 // refuseUseUnrecorded is an owner's act on a workspace whose use could not be recorded.

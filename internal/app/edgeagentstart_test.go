@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -91,7 +92,7 @@ func TestAnOwnersStartIsAskedOfItsGuestThroughItsNode(t *testing.T) {
 					forget: func(compute string) { forgot = append(forgot, compute) }}
 
 				begun := time.Now()
-				got, err := s.start(t.Context(), tc.ws, tc.restart)
+				got, err := s.start(t.Context(), tc.ws, tc.restart, "")
 
 				// A GUEST THAT NEVER ANSWERS IS LET GO AT THE ASK'S OWN BOUND, past the guest's own.
 				if took := time.Since(begun); took != tc.took {
@@ -183,7 +184,7 @@ func TestAnOwnersStartProvesTheOwnerFirst(t *testing.T) {
 
 			e := &edgeWorkspaces{a: a}
 			if !tc.noWire {
-				e.agentStart = func(context.Context, workspace.Workspace, bool) (string, error) { return "r", nil }
+				e.agentStart = func(context.Context, workspace.Workspace, bool, string) (string, error) { return "r", nil }
 			}
 
 			err := e.proveAgentStart(t.Context(), prover, ws, tc.shared)
@@ -206,7 +207,7 @@ func TestAnOwnersStartProvesTheOwnerFirst(t *testing.T) {
 			}
 
 			// AND ITS START ASKS THE GUEST, or says there is no wire.
-			got, err := e.StartAgent(t.Context(), ws, false)
+			got, err := e.StartAgent(t.Context(), ws, false, false)
 			if tc.noWire && !errors.Is(err, refuseAgentNoWire) || !tc.noWire && (err != nil || got != "r") {
 				t.Errorf("the start answered %q, %v", got, err)
 			}
@@ -355,7 +356,7 @@ func TestAnOwnersActOnItsAgentIsRecordedAsItsUse(t *testing.T) {
 	var seen []string
 
 	e := &edgeWorkspaces{a: a, now: func() time.Time { return at },
-		agentStart: func(context.Context, workspace.Workspace, bool) (string, error) {
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
 			seen = append(seen, usedWhenAsked())
 
 			return "r", nil
@@ -368,7 +369,7 @@ func TestAnOwnersActOnItsAgentIsRecordedAsItsUse(t *testing.T) {
 		},
 	}
 
-	if _, err := e.StartAgent(t.Context(), ws, false); err != nil {
+	if _, err := e.StartAgent(t.Context(), ws, false, false); err != nil {
 		t.Fatalf("StartAgent: %v", err)
 	}
 
@@ -381,5 +382,106 @@ func TestAnOwnersActOnItsAgentIsRecordedAsItsUse(t *testing.T) {
 	if len(seen) != 2 || seen[0] == before || seen[1] == seen[0] {
 		t.Errorf("the workspace was used at %q when its guest was asked, after %q, want a new use before each",
 			seen, before)
+	}
+}
+
+// AN OWNER'S NEW CONVERSATION IS RECORDED BEFORE ITS GUEST IS ASKED, AND PUT BACK ONLY WHERE THE
+// START WAS REFUSED FOR SURE (#1526): the guest is asked the very conversation the workspace records
+// by then; a start accepted keeps it, and so does one whose answer was lost, which may have been
+// accepted; one refused before it reached the guest, or by the guest, puts back the one it held; and
+// one asked over a conversation the workspace no longer holds records nothing and asks nothing.
+func TestAnOwnersNewConversationIsRecordedBeforeItsAskAndPutBackOnARefusal(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		answer error
+		keeps  bool
+	}{
+		"accepted":                   {keeps: true},
+		"its answer lost":            {answer: refuseAgentUnreached, keeps: true},
+		"anything else":              {answer: errors.New("the relay broke"), keeps: true},
+		"refused, running":           {answer: refuseAgentRunning},
+		"refused, its node too old":  {answer: refuseConversationNodeTooOld},
+		"refused, its guest too old": {answer: refuseConversationGuestTooOld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctl, a, _ := controllerOver(t)
+			ws := runningWorkspace(t, ctl, a)
+			held := ws.Conversation
+
+			var asked, recordedWhenAsked string
+
+			e := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
+				agentStart: func(_ context.Context, _ workspace.Workspace, restart bool, conversation string) (string,
+					error,
+				) {
+					if !restart {
+						t.Error("the start was not asked as a restart")
+					}
+
+					got, err := a.Workspace(t.Context(), ws.ID)
+					if err != nil {
+						t.Errorf("read the workspace: %v", err)
+					}
+
+					asked, recordedWhenAsked = conversation, got.Conversation
+
+					if c.answer != nil {
+						return "", c.answer
+					}
+
+					return "r", nil
+				},
+			}
+
+			_, err := e.StartAgent(t.Context(), ws, true, true)
+			if !errors.Is(err, c.answer) {
+				t.Fatalf("StartAgent answered %v, want %v", err, c.answer)
+			}
+
+			if workspace.CheckConversation(asked) != nil || asked == held || recordedWhenAsked != asked {
+				t.Fatalf("the guest was asked %q while the workspace recorded %q; want a new one, recorded first",
+					asked, recordedWhenAsked)
+			}
+
+			got, err := a.Workspace(t.Context(), ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := held
+			if c.keeps {
+				want = asked
+			}
+
+			if got.Conversation != want {
+				t.Errorf("the workspace records %q afterwards, want %q", got.Conversation, want)
+			}
+		})
+	}
+
+	// ASKED OVER A CONVERSATION IT NO LONGER HOLDS: nothing recorded, the guest asked nothing.
+	ctl, a, _ := controllerOver(t)
+	ws := runningWorkspace(t, ctl, a)
+
+	stale := ws
+	stale.Conversation = "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"
+
+	e := &edgeWorkspaces{a: a, now: time.Now,
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
+			t.Error("the guest was asked over a conversation the workspace no longer holds")
+
+			return "r", nil
+		},
+	}
+
+	if _, err := e.StartAgent(t.Context(), stale, true, true); !errors.Is(err, refuseConversationMoved) {
+		t.Errorf("a stale start answered %v, want refuseConversationMoved", err)
+	}
+
+	if got, err := a.Workspace(t.Context(), ws.ID); err != nil || got.Conversation != ws.Conversation {
+		t.Errorf("the workspace records %q (%v), want %q untouched", got.Conversation, err, ws.Conversation)
 	}
 }

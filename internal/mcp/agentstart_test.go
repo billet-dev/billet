@@ -32,13 +32,14 @@ func (s *startingBackend) ProveAgentStart(context.Context, workspace.Workspace, 
 	return nil
 }
 
-func (s *startingBackend) StartAgent(_ context.Context, ws workspace.Workspace, restart bool) (string, error) {
+func (s *startingBackend) StartAgent(_ context.Context, ws workspace.Workspace, restart, fresh bool) (string, error) {
 	time.Sleep(s.slow)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.asked = append(s.asked, ws.ID+map[bool]string{true: " restart", false: ""}[restart])
+	s.asked = append(s.asked, ws.ID+map[bool]string{true: " restart", false: ""}[restart]+
+		map[bool]string{true: " new", false: ""}[fresh])
 
 	return aStart, nil
 }
