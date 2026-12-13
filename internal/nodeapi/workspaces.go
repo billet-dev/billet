@@ -101,6 +101,11 @@ const (
 	// of its own and reads which selector matches. It changes nothing but that page, which
 	// it closes, and never stops the browser.
 	CommandBrowserProbe CommandKind = "browser_probe"
+	// CommandBrowserHosts asks a running browser session's engine for the hostnames its
+	// requests named, for a session started recording them (VersionBrowserRecordHosts,
+	// #1587): it changes nothing, and WorkspaceResult.Hosts carries the engine's record, the
+	// guest's word.
+	CommandBrowserHosts CommandKind = "browser_hosts"
 )
 
 // IsWorkspaceCommand reports whether a kind is one of the workspace or golden
@@ -112,7 +117,8 @@ func IsWorkspaceCommand(k CommandKind) bool {
 		CommandGoldenBuild, CommandGoldenCapture, CommandGoldenShare, CommandGoldenFetch,
 		CommandGoldenRemove, CommandGoldenDisks, CommandGoldenReclaim, CommandNodeFingerprint,
 		CommandWorkspaceFind, CommandWorkspaceDeliver, CommandBrowserLaunch, CommandBrowserSave,
-		CommandWorkspaceDestroySaved, CommandWorkspaceClone, CommandHomesProbe, CommandGoldenHeld, CommandBrowserProbe:
+		CommandWorkspaceDestroySaved, CommandWorkspaceClone, CommandHomesProbe, CommandGoldenHeld, CommandBrowserProbe,
+		CommandBrowserHosts:
 		return true
 	default:
 		return false
@@ -458,6 +464,10 @@ type BrowserStart struct {
 	// Probe is a signed-in probe (CommandBrowserProbe, from VersionBrowserProbe, #1032), of
 	// the launch Launch names; only a probe carries it.
 	Probe *BrowserProbe `json:"probe,omitempty"`
+	// RecordHosts asks a start to record the hostnames the session's requests name (#1587,
+	// VersionBrowserRecordHosts); only a start carries it. An engine too old to record is
+	// started without it, and the start's answer says so (BrowserStarted.HostsUnrecorded).
+	RecordHosts bool `json:"record_hosts,omitempty"`
 }
 
 // BrowserProbe is a signed-in probe on the wire (#1032): the page the engine opens, the
@@ -528,6 +538,9 @@ type BrowserStarted struct {
 	// answers what this asking took, which is not the session's start.
 	RestoreMillis int64 `json:"restore_ms,omitempty"`
 	StartMillis   int64 `json:"start_ms,omitempty"`
+	// HostsUnrecorded is a start asked to record its hostnames whose engine could not
+	// (HostsUnrecordedEngineTooOld, #1587), started without; empty otherwise.
+	HostsUnrecorded string `json:"hosts_unrecorded,omitempty"`
 }
 
 // WorkspaceDeliveries are a command's deliveries. A named list so a list logged whole
@@ -1318,6 +1331,9 @@ type WorkspaceResult struct {
 	// Probed is a browser session's signed-in probe (CommandBrowserProbe), from
 	// VersionBrowserProbe (#1032).
 	Probed *BrowserProbed `json:"probed,omitempty"`
+	// Hosts is a browser session's record of the hostnames its requests named
+	// (CommandBrowserHosts, #1587), the guest's word.
+	Hosts *BrowserHosts `json:"hosts,omitempty"`
 	// ProfileAbsent, from VersionBrowserContexts, is a browser start whose profile the
 	// node holds no verified pack of: nothing was asked of the backend, and the plane
 	// pushes the profile again.
@@ -1907,4 +1923,68 @@ type WorkspaceHolder struct {
 	User    string `json:"user"`
 	Command string `json:"command"`
 	Path    string `json:"path"`
+}
+
+// Why a recording session's engine answered no record (#1587), a closed set this version
+// fixes, which a later reason widens only at a later version.
+const (
+	// HostsUnrecordedEngineTooOld is a session whose golden's engine cannot record: started
+	// without recording, never refused for it.
+	HostsUnrecordedEngineTooOld = "engine_too_old"
+	// HostsUnrecordedNotRecording is a session whose running engine says its launch records
+	// nothing (an engine started again without recording).
+	HostsUnrecordedNotRecording = "not_recording"
+)
+
+// MaxBrowserHosts is the most hosts a session's record names (guestbrowser.MaxRecordedHosts,
+// held equal by the version test); past it the engine counts them as dropped.
+const MaxBrowserHosts = 256
+
+// maxBrowserHostName is the longest name a record holds: a DNS name's 253 bytes.
+const maxBrowserHostName = 253
+
+// ValidBrowserHosts says whether h is a record the plane may read (#1587): within the
+// engine's bound, each host named once with a count of at least one request and no more than
+// a name's length, counters never negative, and an unrecorded answer one of the closed reasons
+// with no host. It holds a host to its length alone; what the ledger keeps is held to the
+// allowed-host grammar there.
+func ValidBrowserHosts(h BrowserHosts) bool {
+	switch {
+	case h.NotHostnames < 0 || h.Dropped < 0 || len(h.Hosts) > MaxBrowserHosts:
+		return false
+	case h.Unrecorded != "":
+		return (h.Unrecorded == HostsUnrecordedEngineTooOld || h.Unrecorded == HostsUnrecordedNotRecording) &&
+			len(h.Hosts) == 0 && h.NotHostnames == 0 && h.Dropped == 0
+	}
+
+	seen := make(map[string]bool, len(h.Hosts))
+
+	for _, host := range h.Hosts {
+		if host.Host == "" || len(host.Host) > maxBrowserHostName || host.Requests < 1 || seen[host.Host] {
+			return false
+		}
+
+		seen[host.Host] = true
+	}
+
+	return true
+}
+
+// BrowserHosts is a browser session's record of the hostnames its requests named (#1587),
+// as its engine kept them (guestbrowser.RecordedHosts): each host once, sorted, with how many
+// requests named it and whether any was answered; how many requests named no hostname; and
+// how many hosts were past the engine's bound. Unrecorded is a session whose engine records
+// none, from a closed set, with no hosts. The guest's word, which decides nothing.
+type BrowserHosts struct {
+	Hosts        []BrowserHost `json:"hosts"`
+	NotHostnames int           `json:"not_hostnames,omitempty"`
+	Dropped      int           `json:"dropped,omitempty"`
+	Unrecorded   string        `json:"unrecorded,omitempty"`
+}
+
+// BrowserHost is one host a browser session's requests named.
+type BrowserHost struct {
+	Host     string `json:"host"`
+	Requests int    `json:"requests"`
+	Answered bool   `json:"answered,omitempty"`
 }

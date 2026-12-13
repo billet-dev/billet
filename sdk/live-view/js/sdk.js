@@ -230,6 +230,11 @@
         emit({ type: "input", held: d.held === true });
         return;
       }
+      // WHETHER THE SESSION RECORDS THE HOSTNAMES IT LOADS, as billet's edge said (#1587).
+      if (type === "session") {
+        emit({ type: "session", recordsHosts: d.records_hosts === true });
+        return;
+      }
       if (type !== "ended") {
         return;
       }

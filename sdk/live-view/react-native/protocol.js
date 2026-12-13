@@ -57,7 +57,7 @@ export function openScript(token, viewerUrl) {
 }
 
 // parseEvent is one of the page's messages as an event: {type, ...} without the
-// prefix, or null for anything else. The page sends ready, connected, input and ended.
+// prefix, or null for anything else. The page sends ready, connected, session, input and ended.
 export function parseEvent(data) {
   let d;
   try {
@@ -75,6 +75,8 @@ export function parseEvent(data) {
       return { type };
     case "input":
       return { type, held: d.held === true };
+    case "session":
+      return { type, recordsHosts: d.records_hosts === true };
     case "ended":
       return d.departed === true
         ? { type, why: typeof d.why === "string" ? d.why : "lost", code: typeof d.code === "number" ? d.code : 0,

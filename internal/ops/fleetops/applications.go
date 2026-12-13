@@ -43,7 +43,8 @@ const applicationsUsage = "usage: billet applications list [--json] | create --n
 	"[--contexts N] [--concurrent-sessions N] [--sessions-per-minute N] | show <application> [--json] | " +
 	"quota <application> [--contexts N] [--concurrent-sessions N] [--sessions-per-minute N] | " +
 	"embed <application> (--origin <https origin> ... | --none) | " +
-	"allowed-hosts <application> (--host <host> ... | --none) | " +
+	"allowed-hosts <application> (--host <host> ... | --none) | record-hosts <application> (--for <duration> | --off) | " +
+	"hosts <application> [--session <id>] [--json] | " +
 	"remove <application> | keys create <application> --scopes <scopes> [--label <text>] [--expires-in <duration>] " +
 	"[--json] | keys list <application> [--json] | keys revoke <key id or prefix> | keys revoke --stdin | " +
 	"webhook set <application> (--url-file PATH | --url-stdin) | webhook show <application> [--json] | " +
@@ -88,6 +89,10 @@ func runApplications(ctx context.Context, env cli.Env, args []string, resolve ow
 		return cmdApplicationsEmbed(ctx, env, args[1:])
 	case "allowed-hosts":
 		return cmdApplicationsAllowedHosts(ctx, env, args[1:])
+	case "record-hosts":
+		return cmdApplicationsRecordHosts(ctx, env, args[1:])
+	case "hosts":
+		return cmdApplicationsHosts(ctx, env, args[1:])
 	case "remove":
 		return cmdApplicationsRemove(ctx, env, args[1:])
 	case "keys":
@@ -98,8 +103,8 @@ func runApplications(ctx context.Context, env cli.Env, args []string, resolve ow
 		return cmdApplicationsAudit(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown applications command %q; try list, create, show, quota, embed, allowed-hosts, remove, "+
-		"keys, webhook or audit", args[0])
+	return fmt.Errorf("unknown applications command %q; try list, create, show, quota, embed, allowed-hosts, "+
+		"record-hosts, hosts, remove, keys, webhook or audit", args[0])
 }
 
 // operatorBy is who an operator's write names.

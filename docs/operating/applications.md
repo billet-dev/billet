@@ -97,6 +97,20 @@ An application's operator may name the only hosts its sessions reach ([#1031](ht
 
 **A worked example.** The reference deployment's case is a person's Amazon order history. Loading Amazon's sign-in and order-history pages up to the sign-in form (measured 2026-12-06 from Chrome's own network log, with no account) named six Amazon hosts, each an exact name and none rotating: `www.amazon.com`, `fls-na.amazon.com`, `unagi.amazon.com`, `unagi-na.amazon.com`, `m.media-amazon.com` and `images-na.ssl-images-amazon.com`. Amazon's home page adds `s.amazon-adsystem.com`, `www.imdb.com` and some forty advertising and cookie-matching hosts, none needed for the page to work, which a list leaves out. What a signed-in visit adds (the password step, a second factor, the order-history page and its images) was not measured, since it needs a real account; [#1587](https://github.com/billet-dev/billet/issues/1587) is the operator's way to record it from a session. The only rotating names seen (`rr2---sn-nx5e6nl7.gvt1.com` and the like) were Chrome's own component updater, which billet's engine turns off.
 
+### Recording the hosts a session loads
+
+A list of allowed hosts names every host a flow loads, which an operator has to know before listing it ([#1587](https://github.com/billet-dev/billet/issues/1587)). To learn them, turn recording on for an application for a while, run the flow once in one of its sessions, and read what it loaded:
+
+```bash
+billet applications record-hosts <application> --for 2h      # sessions started within the next two hours record
+billet applications hosts <application>                       # each recorded session's hosts, newest first
+billet applications record-hosts <application> --off
+```
+
+Only an operator turns it on, for at most 24 hours at a time; no key can. Whether a session records is decided once, when it is made: one made while the window is open records, says so through the API (`records_hosts: true`) and to the person watching it: the edge's first frame to every viewer, which no guest can send, says whether the session records, the viewer shows "This session records the sites it loads", and the SDK tells its page (`session`, `recordsHosts`), and goes on recording until it ends, even after `--off` or the window's end, which hold only sessions made after them. Its browser's engine keeps the host each request of its pages and workers named, and nothing else of it: no path, query, port, fragment, header, cookie or body, and nothing a page wrote. A request naming an address, a single label or anything else the [allowed hosts](#allowed-hosts) grammar does not take is counted (`N requests named no hostname`), never kept; at most 256 hosts are kept, and any past them are counted. A host is said answered when any request to it had an HTTP response, an error status among them (a site's 403 or 500 is an answer), so one no request to which reached a server that answered (a name that did not resolve, a connection refused or reset, a request the session's own allowed hosts or the gateway refused before a server could answer it) shows as never answered, and is left out of the suggested list. A plain `http://` request the gateway refuses is answered by the gateway's own 403, and so shows as answered, where an `https://` one it refuses does not; and a response a service worker or the cache serves is an answer too, though nothing reached the host. Read "answered" as what the browser saw, and check a host before you list it. Its pages' cross-site frames, their workers and the page's dedicated, shared and service workers are recorded as its pages are, a WebSocket by its host, and a popup a page opens is a page of its own. Chrome's own background traffic belongs to no page and is never recorded. A page a CDP client creates directly at an address (`Target.createTarget` with its `url`) records its own host but not what its first load fetched, since Chrome does not hold that load for the record (measured 2026-12-13); open it blank and then navigate it, as Playwright and Puppeteer do, and everything it loads is recorded.
+
+The record is read from the session's browser once, before its release stops it, within ten seconds; a read that fails never holds the release, and the record says it could not be read. A session recording nothing says why: its node is older than recording (node wire 121), its browser golden's engine is (rebuild the golden), or its browser never started. A recording session is never held off a host for any of these. What is recorded is the guest's word and decides nothing: `hosts` prints each session's hosts with a ready `billet applications allowed-hosts` line of every answered host, which you edit and run yourself (with more than the 64 a list holds, it says so instead). A record is kept 7 days after its session ends, then removed with its hosts, since it records what a person browsed; removing the application closes its window, and its records follow the same week. Each window opened, moved or closed is one of the application's events.
+
 ### Driving a session over CDP
 
 `cdp_url` is `wss://<edge>/api/v1/browser/sessions/<id>/cdp`. Connect to it as a WebSocket over HTTP/1.1, with the key as `Authorization: Bearer bak_…`, and speak the Chrome DevTools Protocol to the browser:
@@ -153,9 +167,11 @@ and so may the application, with a key carrying `browser:embed`: `PUT /api/v1/ap
     viewerUrl: session.viewer_url,
     token: session.token,
     onEvent: (e) => {
-      // e.type is "connected", "input" (e.held: this viewer holds input) or "ended"
-      // (e.why: revoked, session-ended, engine-lost, restarting, closed, ended, lost,
-      // unavailable, refused or no-picture; e.code: the WebSocket's close code, or 0).
+      // e.type is "connected", "session" (e.recordsHosts: the session records the
+      // hostnames it loads, as billet's edge said), "input" (e.held: this viewer holds
+      // input) or "ended" (e.why: revoked, session-ended, engine-lost, restarting, closed,
+      // ended, lost, unavailable, refused or no-picture; e.code: the WebSocket's close
+      // code, or 0).
     },
   });
   // view.destroy() removes the frame, and gives no ending: the page asked for it.

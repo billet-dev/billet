@@ -86,14 +86,16 @@ const (
 	CodePackTooLarge     Code = "pack_too_large"
 	CodeRequestInvalid   Code = "request_invalid"
 	CodeInternal         Code = "internal"
-	CodeUnknown          Code = "unknown"
+	// CodeNotRecording is a hosts request of a launch that records none (#1587).
+	CodeNotRecording Code = "not_recording"
+	CodeUnknown      Code = "unknown"
 )
 
 // codes is the vocabulary a guest's answer is held to; CodeUnknown is the node's own.
 var codes = []Code{
 	CodeNotUnique, CodeIdentityInvalid, CodeIdentityMismatch, CodeChromeAbsent, CodeStartFailed,
 	CodeBusy, CodeNotRunning, CodeUncleanExit, CodePackInvalid, CodePackTooLarge, CodeRequestInvalid,
-	CodeInternal,
+	CodeInternal, CodeNotRecording,
 }
 
 // known reports whether c is in the vocabulary a guest may answer with.
@@ -136,6 +138,7 @@ var (
 	ErrPackTooLarge     = &Error{Code: CodePackTooLarge}
 	ErrRequestInvalid   = &Error{Code: CodeRequestInvalid}
 	ErrInternal         = &Error{Code: CodeInternal}
+	ErrNotRecording     = &Error{Code: CodeNotRecording}
 	ErrUnknown          = &Error{Code: CodeUnknown}
 )
 

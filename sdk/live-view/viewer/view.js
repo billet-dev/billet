@@ -101,6 +101,9 @@ export class LiveView {
     this.keyboard = root.querySelector("#keyboard");
     this.mirrorWrap = root.querySelector("#mirror");
     this.endedBox = root.querySelector("#ended");
+    this.recordingNote = root.querySelector("#recording");
+    // framed says a frame was read: the edge's session frame is taken only as the first.
+    this.framed = false;
     this.meta = null;
     this.held = false;
     this.mirror = new Mirror();
@@ -219,7 +222,21 @@ export class LiveView {
     if (!frame) {
       return;
     }
+    const first = !this.framed;
+    this.framed = true;
     switch (frame.kind) {
+      case KIND.session: {
+        // THE EDGE'S OWN WORD, ITS FIRST FRAME ALONE (#1587): whether this session records the
+        // hostnames its pages load. Any later one is not the edge's, and changes nothing.
+        if (!first) {
+          break;
+        }
+        const v = frame.payload.length <= MAX_FOCUS ? readJSON(frame.payload) : null;
+        const records = !!(v && v.records_hosts === true);
+        this.recordingNote.hidden = !records;
+        this.emit("session", { records_hosts: records });
+        break;
+      }
       case KIND.frame: {
         const screen = decodeScreen(frame.payload);
         if (screen) {

@@ -70,6 +70,17 @@ body {
   text-overflow: ellipsis;
 }
 
+/* The edge's word that this session records the hostnames it loads (#1587). */
+#recording {
+  white-space: nowrap;
+  font-size: 0.85em;
+  opacity: 0.85;
+}
+
+#recording[hidden] {
+  display: none;
+}
+
 #pages, #keyboard {
   display: none;
   max-width: 45%;

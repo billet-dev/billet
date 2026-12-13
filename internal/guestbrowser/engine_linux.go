@@ -156,14 +156,18 @@ type browser struct {
 	// cg is the launch's leaf of the delegated subtree, in a MicroVM: every process of the
 	// launch starts into it, and it is removed only once nothing of it runs. Nil elsewhere,
 	// and once removed.
-	cg      *guestcgroup.Launch
-	cdp     *cdpConn
-	hub     *hub
-	port    int
-	path    string
-	scripts []string
-	cancel  context.CancelFunc
-	exited  chan struct{}
+	cg *guestcgroup.Launch
+	// rec is a recording launch's hosts (#1587), nil for one that records none; recording
+	// arms it once the start has verified its identity.
+	rec       *hostRecorder
+	recording atomic.Bool
+	cdp       *cdpConn
+	hub       *hub
+	port      int
+	path      string
+	scripts   []string
+	cancel    context.CancelFunc
+	exited    chan struct{}
 	// closedClean is whether Chrome closed cleanly when it was stopped, and saveAsked
 	// whether that stop asked for its profile, both kept for a stop asked again of a
 	// launch whose cleanup could not be proved.
@@ -454,7 +458,8 @@ func (e *Engine) Status() Report {
 
 // Start launches from id, restoring pack first when it is not nil; with learn, the
 // guest fields are read from the verification page rather than held to id's.
-func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []string, pack io.Reader) (Started, error) {
+func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []string, record bool, pack io.Reader,
+) (Started, error) {
 	if !e.op.TryLock() {
 		return Started{}, ErrBusy
 	}
@@ -499,6 +504,13 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		return Started{}, err
 	}
 
+	// A RECORDING LAUNCH (#1587) holds its recorder from its start, and records only once its
+	// start has verified its identity (armed below), so nothing of the engine's own pages is
+	// ever kept.
+	if record {
+		b.rec = newHostRecorder()
+	}
+
 	if err := e.prepare(ctx, b, pack); err != nil {
 		return Started{}, err
 	}
@@ -521,6 +533,10 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		e.removeDir(ctx, b)
 
 		return Started{}, err
+	}
+
+	if b.rec != nil {
+		b.recording.Store(true)
 	}
 
 	e.mu.Lock()
@@ -890,8 +906,16 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 		return Started{}, ErrStartFailed
 	}
 
+	// A RECORDING LAUNCH ATTACHES WORKERS TOO (#1587), whose requests a page's fetch from one
+	// names; they are given the Network domain and let run, nothing of a page's.
+	filter := []map[string]any{{"type": "page"}}
+	if b.rec != nil {
+		filter = append(filter, map[string]any{"type": "worker"}, map[string]any{"type": "shared_worker"},
+			map[string]any{"type": "service_worker"})
+	}
+
 	if err := b.cdp.Call(vctx, "", "Target.setAutoAttach", map[string]any{"autoAttach": true,
-		"waitForDebuggerOnStart": true, "flatten": true, "filter": []map[string]any{{"type": "page"}}}, nil); err != nil {
+		"waitForDebuggerOnStart": true, "flatten": true, "filter": filter}, nil); err != nil {
 		return Started{}, ErrStartFailed
 	}
 
@@ -1433,7 +1457,17 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 				continue
 			}
 
+			if recordedChild(p.TargetInfo.Type) {
+				b.loops.Go(func() { e.setupWorker(ctx, b, p.SessionID, p.TargetInfo.Type == "iframe", p.Waiting) })
+
+				continue
+			}
+
 			b.loops.Go(func() { e.setupPage(ctx, b, p.SessionID, p.TargetInfo, p.Waiting) })
+		case "Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFailed",
+			"Network.loadingFinished", "Network.webSocketCreated", "Network.webSocketHandshakeResponseReceived",
+			"Network.webSocketClosed":
+			b.recordNetwork(ev)
 		case "Target.detachedFromTarget":
 			var p struct {
 				SessionID string `json:"sessionId"`
@@ -1511,6 +1545,12 @@ func (b *browser) watchCommits() {
 			return
 		}
 
+		if strings.HasPrefix(ev.Method, "Network.") {
+			ev.Armed = b.recording.Load()
+
+			return
+		}
+
 		if ev.Method != "Page.frameNavigated" || ev.Session == "" {
 			return
 		}
@@ -1572,6 +1612,13 @@ type pageStep struct {
 // let run with less than the identity, and is never shown to a viewer.
 func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info targetInfo, waiting bool) {
 	steps := []pageStep{{"Page.enable", nil}}
+
+	// A RECORDING LAUNCH'S PAGE GIVES ITS NETWORK EVENTS AND ITS CHILDREN (#1587), best-effort and
+	// before anything of the identity, so a page whose recording failed still runs with all of
+	// its identity; a page's network events are not what Runtime.enable is, and no page can see them.
+	if b.rec != nil {
+		e.recordTarget(ctx, b, session, true)
+	}
 
 	for _, s := range b.scripts {
 		steps = append(steps, pageStep{"Page.addScriptToEvaluateOnNewDocument",
@@ -2691,6 +2738,119 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 
 	return ServeOn(ctx, NewEngine(cfg), ls)
+}
+
+// recordedChild says a target type is one a recording launch attaches beside its pages (#1587): a
+// worker, which the browser attaches when it is shared or a service worker's and a page attaches
+// when it is a page's own, and an out-of-process iframe, which its page or its parent iframe
+// attaches. Their requests are no page's, and only their own Network domain says them.
+func recordedChild(t string) bool {
+	return t == "worker" || t == "shared_worker" || t == "service_worker" || t == "iframe"
+}
+
+// recordedChildren is the auto-attach a recording launch's page or iframe asks of its own
+// session (#1587): its iframes and its dedicated workers, each held until it is given its
+// Network domain.
+var recordedChildren = map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+	"filter": []map[string]any{{"type": "iframe"}, {"type": "worker"}}}
+
+// networkRecording is the Network domain a recording launch's target is given (#1587): asking for
+// no request body in an event (maxPostDataSize 0; the engine reads only a request's URL, and
+// whether Chrome then leaves a form's body out is not measured), and the smallest buffers Chrome
+// keeps responses in, since the engine reads no response. Chrome takes these (measured 2026-12-13:
+// every page given them was recorded).
+var networkRecording = map[string]any{"maxPostDataSize": 0, "maxTotalBufferSize": 1,
+	"maxResourceBufferSize": 1}
+
+// setupWorker gives an attached worker or iframe of a recording launch its network events, and an
+// iframe its own children, and lets it run. One that could not be given them still runs: a record
+// is the guest's word, and a target held paused would break the page that started it.
+func (e *Engine) setupWorker(ctx context.Context, b *browser, session string, iframe, waiting bool) {
+	if b.rec != nil {
+		e.recordTarget(ctx, b, session, iframe)
+	}
+
+	// A FRESH BOUND FOR THE RESUME, whatever the recording's steps took of theirs: a target held
+	// paused holds the page that started it.
+	if waiting {
+		rctx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
+		defer cancel()
+
+		_ = b.cdp.Call(rctx, session, "Runtime.runIfWaitingForDebugger", nil, nil) //nolint:errcheck // a target that cannot be let run is its page's to find out, as Chrome's own
+	}
+}
+
+// recordTarget gives a recording launch's target its Network domain and, for a page or an
+// iframe, its own children, each step best-effort within one bound (#1587): a target that could
+// not be given them runs unrecorded, since a record is the guest's word and decides nothing,
+// and is never closed or held for it.
+func (e *Engine) recordTarget(ctx context.Context, b *browser, session string, children bool) {
+	wctx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
+	defer cancel()
+
+	_ = b.cdp.Call(wctx, session, "Network.enable", networkRecording, nil) //nolint:errcheck // a target not recorded still runs; the record is the guest's word
+
+	if children {
+		_ = b.cdp.Call(wctx, session, "Target.setAutoAttach", recordedChildren, nil) //nolint:errcheck // a target whose children are not recorded still runs
+	}
+}
+
+// recordNetwork puts one network event to a recording launch's record (#1587): a request's
+// URL, of which only the host is kept; a redirect, which answered the request's earlier
+// host; a response; and the request's end. A request id is unique within its target's
+// session, so it is keyed by both.
+func (b *browser) recordNetwork(ev cdpEvent) {
+	// ARMED WHEN IT WAS READ, not when it is handled (#1587).
+	if b.rec == nil || !ev.Armed {
+		return
+	}
+
+	var p struct {
+		RequestID string `json:"requestId"`
+		Request   struct {
+			URL string `json:"url"`
+		} `json:"request"`
+		Redirect json.RawMessage `json:"redirectResponse"`
+		// URL is a WebSocket's, which webSocketCreated names alone.
+		URL string `json:"url"`
+	}
+
+	if json.Unmarshal(ev.Params, &p) != nil || p.RequestID == "" {
+		return
+	}
+
+	id := ev.Session + "/" + p.RequestID
+
+	switch ev.Method {
+	case "Network.requestWillBeSent":
+		if len(p.Redirect) != 0 && string(p.Redirect) != "null" {
+			b.rec.answered(id)
+		}
+
+		b.rec.request(id, p.Request.URL)
+	case "Network.webSocketCreated":
+		b.rec.request(id, p.URL)
+	case "Network.responseReceived", "Network.webSocketHandshakeResponseReceived":
+		b.rec.answered(id)
+	default:
+		b.rec.finished(id)
+	}
+}
+
+// Hosts is what launch's requests named so far, for a recording launch (#1587).
+func (e *Engine) Hosts(_ context.Context, launch string) (RecordedHosts, error) {
+	e.mu.Lock()
+	b := e.cur
+	e.mu.Unlock()
+
+	switch {
+	case b == nil || b.launch != launch:
+		return RecordedHosts{}, ErrNotRunning
+	case b.rec == nil:
+		return RecordedHosts{}, ErrNotRecording
+	}
+
+	return b.rec.snapshot(), nil
 }
 
 // The refusals of a fresh container's engine, each before anything listens.

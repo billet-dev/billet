@@ -9,6 +9,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -211,7 +212,7 @@ func (r *realEngine) learned(t *testing.T, id Identity) Identity {
 		<-r.observed
 	}
 
-	_, err = r.Start(t.Context(), id, false, nil, nil)
+	_, err = r.Start(t.Context(), id, false, nil, false, nil)
 	if e, ok := errors.AsType[*Error](err); !ok || e.Code != CodeIdentityMismatch || e.Field != "cpus" {
 		select {
 		case o := <-r.observed:
@@ -526,7 +527,7 @@ func TestRealChromeAppliesTheIdentityAPageReads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			id := r.learned(t, base)
 
-			started, err := r.Start(t.Context(), id, false, nil, nil)
+			started, err := r.Start(t.Context(), id, false, nil, false, nil)
 			if err != nil {
 				r.logMu.Lock()
 				header := r.lastHeader
@@ -1003,7 +1004,7 @@ func TestRealChromePacksASignInAndRestoresIt(t *testing.T) {
 
 	id := r.learned(t, desktopIdentity())
 
-	started, err := r.Start(t.Context(), id, false, nil, nil)
+	started, err := r.Start(t.Context(), id, false, nil, false, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1097,7 +1098,7 @@ func restoreAndCheck(t *testing.T, r *realEngine, base Identity, pack []byte) {
 
 	id := r.learned(t, base)
 
-	if _, err := r.Start(t.Context(), id, false, nil, bytes.NewReader(pack)); err != nil {
+	if _, err := r.Start(t.Context(), id, false, nil, false, bytes.NewReader(pack)); err != nil {
 		t.Fatalf("Start from the pack: %v", err)
 	}
 
@@ -1136,7 +1137,7 @@ func TestRealChromeAStaleStopTouchesNoNewerLaunch(t *testing.T) {
 
 	id := r.learned(t, desktopIdentity())
 
-	first, err := r.Start(t.Context(), id, false, nil, nil)
+	first, err := r.Start(t.Context(), id, false, nil, false, nil)
 	if err != nil {
 		t.Fatalf("the first Start: %v", err)
 	}
@@ -1149,7 +1150,7 @@ func TestRealChromeAStaleStopTouchesNoNewerLaunch(t *testing.T) {
 
 	_ = saved.Body.Close()
 
-	second, err := r.Start(t.Context(), id, false, nil, nil)
+	second, err := r.Start(t.Context(), id, false, nil, false, nil)
 	if err != nil {
 		t.Fatalf("the second Start: %v", err)
 	}
@@ -1364,7 +1365,7 @@ func TestRealChromeProbesASignIn(t *testing.T) {
 	r := newRealEngine(t)
 	startSite(t)
 
-	started, err := r.Start(t.Context(), r.learned(t, desktopIdentity()), false, nil, nil)
+	started, err := r.Start(t.Context(), r.learned(t, desktopIdentity()), false, nil, false, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1425,4 +1426,288 @@ func TestRealChromeProbesASignIn(t *testing.T) {
 	if strings.Contains(logged, "Alice's account") || strings.Contains(logged, "#account") {
 		t.Errorf("the engine's log quotes the page or the probe:\n%s", logged)
 	}
+}
+
+// hostsAddr is the recording test's site, apart from the shared test site: it is reached by
+// names under .localhost, which Chrome answers itself as loopback, so the container needs no
+// resolver of its own.
+const hostsAddr = "127.0.0.1:18091"
+
+// startHostsSite serves a page that names several hosts: an image on another, an image through
+// a redirect to a third, a dedicated worker that fetches a fourth, a request to an address, an
+// image on a host nothing answers, a cross-site iframe (an out-of-process frame of its own) that
+// loads an image from a fifth, and a WebSocket to a sixth.
+func startHostsSite(t *testing.T) {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	port := strings.TrimPrefix(hostsAddr, "127.0.0.1:")
+
+	mux.HandleFunc("/hosts", func(w http.ResponseWriter, _ *http.Request) {
+		writeBody(w, `<!doctype html><title>hosts</title><body>
+<img src="http://b.localhost:`+port+`/img">
+<img src="http://e.localhost:`+port+`/redirect">
+<img src="http://d.localhost:1/none">
+<iframe src="http://h.localhost:`+port+`/frame"></iframe>
+<script>
+new WebSocket("ws://w.localhost:`+port+`/ws");
+fetch("http://127.0.0.1:`+port+`/address", {mode: "no-cors"}).catch(() => {});
+new Worker("/worker.js");
+</script></body>`)
+	})
+	mux.HandleFunc("/img", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/gif")
+		_, _ = w.Write([]byte("GIF89a")) //nolint:errcheck // a client that went away
+	})
+	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://f.localhost:"+port+"/img", http.StatusFound)
+	})
+	mux.HandleFunc("/worker.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		writeBody(w, `fetch("http://c.localhost:`+port+`/img", {mode: "no-cors"}).catch(() => {});`)
+	})
+	mux.HandleFunc("/address", func(w http.ResponseWriter, _ *http.Request) { writeBody(w, "ok") })
+	mux.HandleFunc("/frame", func(w http.ResponseWriter, _ *http.Request) {
+		writeBody(w, `<!doctype html><title>frame</title><img src="http://i.localhost:`+port+`/img">`)
+	})
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		// A WEBSOCKET'S HANDSHAKE, answered and then held open: what Chrome says of a WebSocket is
+		// its creation and its handshake's answer.
+		sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + //nolint:errcheck // the record says
+			"Sec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(sum[:]) + "\r\n\r\n")
+		_ = rw.Flush()
+
+		_, _ = io.Copy(io.Discard, conn) //nolint:errcheck // held open until the page goes
+	})
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", hostsAddr)
+	if err != nil {
+		t.Fatalf("the hosts site's address: %v", err)
+	}
+
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+
+	go func() {
+		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("the hosts site: %v", err)
+		}
+	}()
+
+	t.Cleanup(func() { _ = srv.Close() })
+}
+
+// A RECORDING LAUNCH KEEPS THE HOSTNAMES ITS PAGES, FRAMES AND WORKERS NAME, AND NOTHING ELSE
+// (#1587): of a page opened blank and then navigated, as Playwright and Puppeteer open one, the
+// page's own host, an image's, both hosts of a redirect, a dedicated worker's fetch, a cross-site
+// iframe's own and what it loads, and a WebSocket's, each answered; a host nothing answers, asked
+// and never answered; a request to an address counted, never kept; and nothing of the engine's
+// own verification, which ran before the record was armed. A popup the page opens on a person's
+// gesture is recorded whole too. A page CDP creates directly at an address records its own host,
+// and not what its first load fetched: Chrome does not hold that load for its Network domain
+// (measured 2026-12-13, Chrome on billet-testenv, a page whose attach said it waited), which the
+// operator's page says. A launch started without recording answers that it records nothing.
+func TestRealChromeRecordsTheHostnamesItsPagesName(t *testing.T) {
+	r := newRealEngine(t)
+	addrs := serveReal(t, r)
+	_ = startSite(t)
+	startHostsSite(t)
+
+	id := r.learned(t, desktopIdentity())
+
+	to := func(name string) net.Conn { return dial(t, addrs[name]) }
+
+	started, err := StartHeld(t.Context(), to("control"), id, false, nil, true, nil, 0)
+	if err != nil {
+		t.Fatalf("a recording start: %v", err)
+	}
+
+	port := strings.TrimPrefix(hostsAddr, "127.0.0.1:")
+	page := r.page(t, "about:blank")
+	r.call(t, page, "Page.navigate", map[string]any{"url": "http://a.localhost:" + port + "/hosts"})
+
+	want := map[string]bool{"a.localhost": true, "b.localhost": true, "c.localhost": true, "e.localhost": true,
+		"f.localhost": true, "d.localhost": false, "h.localhost": true, "i.localhost": true, "w.localhost": true}
+
+	var got RecordedHosts
+
+	deadline := time.Now().Add(30 * time.Second)
+
+	for time.Now().Before(deadline) {
+		if got, err = HostsOn(t.Context(), to("control"), started.Launch); err != nil {
+			t.Fatalf("HostsOn: %v", err)
+		}
+
+		seen := map[string]bool{}
+		for _, h := range got.Hosts {
+			seen[h.Host] = h.Answered
+		}
+
+		done := got.NotHostnames > 0
+		for host, answered := range want {
+			if a, ok := seen[host]; !ok || a != answered {
+				done = false
+			}
+		}
+
+		if done {
+			break
+		}
+
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	t.Logf("MEASURED: the record of a page opened blank and navigated to one naming nine hosts and an address: %+v", got)
+
+	byHost := map[string]RecordedHost{}
+	for _, h := range got.Hosts {
+		byHost[h.Host] = h
+	}
+
+	for host, answered := range want {
+		if h, ok := byHost[host]; !ok || h.Answered != answered || h.Requests < 1 {
+			t.Errorf("%s was recorded %+v (%t); want answered %t", host, h, ok, answered)
+		}
+	}
+
+	// ONCE EACH, so no target was attached twice (a worker by the browser and by its page) and no
+	// request counted twice.
+	for _, host := range []string{"b.localhost", "c.localhost", "i.localhost", "w.localhost"} {
+		if byHost[host].Requests != 1 {
+			t.Errorf("%s was asked %d times by the record, want once", host, byHost[host].Requests)
+		}
+	}
+
+	// THE IFRAME WAS AN OUT-OF-PROCESS ONE THE PAGE ATTACHED, so its own requests were its own
+	// target's, not the page's.
+	b := r.running(t)
+	b.attachMu.Lock()
+
+	iframes := 0
+	for _, info := range b.info {
+		if info.Type == "iframe" {
+			iframes++
+		}
+	}
+
+	b.attachMu.Unlock()
+
+	if iframes == 0 {
+		t.Error("no iframe target was attached: the cross-site frame's requests were never its own")
+	}
+
+	// ONE REQUEST NAMED NO HOSTNAME, the page's to an address: the verification page's own, at an
+	// address, ran before the record was armed and is never counted.
+	if got.NotHostnames != 1 {
+		t.Errorf("%d requests were counted as naming no hostname, want the page's one to an address: %+v",
+			got.NotHostnames, got)
+	}
+
+	for _, h := range got.Hosts {
+		if _, ok := want[h.Host]; !ok {
+			t.Errorf("the record holds %q, which the page never named", h.Host)
+		}
+	}
+
+	if err := checkRecorded(got); err != nil {
+		t.Errorf("the record is not one the plane would read: %v", err)
+	}
+
+	// A POPUP ON A PERSON'S GESTURE, whole: its own host, and its page's second request to an
+	// address.
+	r.call(t, page, "Runtime.evaluate", map[string]any{"userGesture": true,
+		"expression": `window.open("http://k.localhost:` + port + `/hosts") ? 1 : 0`})
+
+	popup := waitForRecord(t, func() (RecordedHosts, error) { return HostsOn(t.Context(), to("control"), started.Launch) },
+		func(r RecordedHosts) bool { return answeredIn(r, "k.localhost") && r.NotHostnames == 2 })
+	if !answeredIn(popup, "k.localhost") || popup.NotHostnames != 2 {
+		t.Errorf("a popup on a gesture left the record %+v; want k.localhost answered and a second address", popup)
+	}
+
+	// A PAGE CREATED AT AN ADDRESS records its own host, as measured.
+	_ = r.page(t, "http://m.localhost:"+port+"/hosts")
+
+	direct := waitForRecord(t, func() (RecordedHosts, error) { return HostsOn(t.Context(), to("control"), started.Launch) },
+		func(r RecordedHosts) bool { return answeredIn(r, "m.localhost") })
+	t.Logf("MEASURED: after a page created at m.localhost's address: %+v", direct)
+
+	if !answeredIn(direct, "m.localhost") {
+		t.Errorf("a page created at an address left its own host unrecorded: %+v", direct)
+	}
+
+	// AND NOT WHAT ITS FIRST LOAD FETCHED, as measured and documented: an image every load of the
+	// page asks is no more asked than before it. A Chrome that holds that load makes this fail, and
+	// the operating page's word on it then changes.
+	for _, host := range []string{"b.localhost", "e.localhost"} {
+		if requestsOf(direct, host) != requestsOf(popup, host) {
+			t.Errorf("a page created at an address had its first load's %s recorded (%d after, %d before); "+
+				"Chrome now holds that load, so docs/operating/applications.md's measured gap is out of date",
+				host, requestsOf(direct, host), requestsOf(popup, host))
+		}
+	}
+
+	if _, err := Stop(t.Context(), to("control"), started.Launch, false, io.Discard); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	plain, err := Start(t.Context(), to("control"), id, nil, 0)
+	if err != nil {
+		t.Fatalf("a start without recording: %v", err)
+	}
+
+	if _, err := HostsOn(t.Context(), to("control"), plain.Launch); !errors.Is(err, ErrNotRecording) {
+		t.Errorf("a launch that records nothing answered %v, want ErrNotRecording", err)
+	}
+}
+
+// waitForRecord asks for a record until done says it is complete, for at most 30 seconds, and
+// answers the last.
+func waitForRecord(t *testing.T, ask func() (RecordedHosts, error), done func(RecordedHosts) bool) RecordedHosts {
+	t.Helper()
+
+	var got RecordedHosts
+
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+		var err error
+		if got, err = ask(); err != nil {
+			t.Fatalf("HostsOn: %v", err)
+		}
+
+		if done(got) {
+			break
+		}
+
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	return got
+}
+
+// answeredIn says r records host answered.
+func answeredIn(r RecordedHosts, host string) bool {
+	for _, h := range r.Hosts {
+		if h.Host == host {
+			return h.Answered
+		}
+	}
+
+	return false
+}
+
+// requestsOf is how many requests r records for host.
+func requestsOf(r RecordedHosts, host string) int {
+	for _, h := range r.Hosts {
+		if h.Host == host {
+			return h.Requests
+		}
+	}
+
+	return 0
 }
