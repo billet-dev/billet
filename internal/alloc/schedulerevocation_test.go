@@ -308,6 +308,13 @@ func TestARevokedCredentialPausesTheSchedulesItMadeOrChanged(t *testing.T) {
 		t.Errorf("the schedule made through an issuer's token was paused by %q", got)
 	}
 
+	// A CHANGE BY A CREDENTIAL THAT HAS ENDED is refused, of a schedule no revocation paused.
+	if _, err := edit(byIssuer, schedule.Attribution{Client: "session", OwnHand: true,
+		Credential: schedule.SessionCredential(signedOut)},
+		func(s *schedule.Schedule) { s.Prompt = "Fix it later." }); !errors.Is(err, ErrScheduleRefused) {
+		t.Errorf("a change by a session that ended answered %v, want it refused", err)
+	}
+
 	// A RUN ASKED NOW BY A CREDENTIAL THAT HAS ENDED is refused, of a schedule no revocation paused.
 	if _, err := a.RunNow(ctx, byIssuer.ID, Firing{Grace: 15 * time.Minute, Quotas: room, Homes: true,
 		By: schedule.Attribution{Client: "session", OwnHand: true, Credential: schedule.SessionCredential(signedOut)}}); !errors.Is(err,
