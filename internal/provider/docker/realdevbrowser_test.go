@@ -219,6 +219,23 @@ func TestARealDevBrowserSessionRunsAndEnds(t *testing.T) {
 		t.Errorf("stop the browser: %v", err)
 	}
 
+	// THE REAL CONTAINER IS THIS DEPLOYMENT'S, UNDER THE PROFILE, and holds its golden from a reclaim.
+	described, err := d.run(ctx, "container", "inspect", "--format",
+		"{{index .Config.Labels \""+devOwnerLabel+"\"}} {{index .Config.Labels \""+ownerLabel+"\"}}|{{json .HostConfig.SecurityOpt}}|{{.HostConfig.Init}}", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := owner + " |"; !strings.HasPrefix(described, want) || !strings.Contains(described, "seccomp=") ||
+		!strings.HasSuffix(strings.TrimSpace(described), "|true") {
+		t.Errorf("the session's container is described %q, want this deployment's own label alone, its seccomp "+
+			"profile and an init", described)
+	}
+
+	if err := d.ReclaimGolden(ctx, builder); !errors.Is(err, provider.ErrGoldenInUse) {
+		t.Errorf("reclaiming a golden a session runs from: %v, want ErrGoldenInUse", err)
+	}
+
 	if teardown, err := d.Destroy(ctx, inst.ID); err != nil || teardown != provider.TeardownStopped {
 		t.Fatalf("destroy the session: %v, %v", teardown, err)
 	}

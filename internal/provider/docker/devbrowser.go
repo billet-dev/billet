@@ -70,6 +70,7 @@ const (
 	devSessionLabel = "sh.billet.dev-browser.session"
 	devImageLabel   = "sh.billet.dev-browser.image"
 	devBuilderLabel = "sh.billet.dev-browser.builder"
+	devRecordLabel  = "sh.billet.dev-browser.record"
 	devImageRepo    = "billet-dev-browser"
 )
 
@@ -129,6 +130,12 @@ func NewDevBrowsers(o DevBrowsersOptions) (*DevBrowsers, error) {
 	profile, err := devBrowserProfile()
 	if err != nil {
 		return nil, err
+	}
+
+	// WHAT AN EARLIER PROCESS'S BUILDS LEFT GOES: each context holds a whole billet, and no build of
+	// it runs on, since the dev directory is one process's at a time.
+	if err := os.RemoveAll(filepath.Join(o.Dir, "builds")); err != nil {
+		return nil, fmt.Errorf("docker: clear the dev browser's earlier builds: %w", err)
 	}
 
 	if err := os.MkdirAll(filepath.Join(o.Dir, "builds"), 0o700); err != nil {
@@ -204,13 +211,11 @@ func (d *DevBrowsers) Launch(ctx context.Context, spec provider.Spec) (*provider
 		return nil, ErrChromeNotAccepted
 	}
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	if _, ok := d.pending[spec.Name]; ok {
-		return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
+	if b := d.built(spec.Name); b.known {
+		return buildInstance(spec.Name, b), nil
 	}
 
+	// NOTHING SLOW UNDER THE LOCK, which every List and Find of the node's sweep takes.
 	arch, err := d.daemonArch(ctx)
 	if err != nil {
 		return nil, err
@@ -240,20 +245,57 @@ func (d *DevBrowsers) Launch(ctx context.Context, spec provider.Spec) (*provider
 	// THE BUILD IS THE BACKEND'S, NOT THE COMMAND'S: it ends on its own, or on Destroy.
 	bctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	b := &devBuild{cancel: cancel, done: make(chan struct{}), record: record}
+
+	d.mu.Lock()
+
+	if _, raced := d.pending[spec.Name]; raced {
+		d.mu.Unlock()
+		cancel()
+
+		_ = os.RemoveAll(dir)
+
+		return buildInstance(spec.Name, d.built(spec.Name)), nil
+	}
+
 	d.pending[spec.Name] = b
+	d.mu.Unlock()
 
 	go func() {
 		defer close(b.done)
 		defer func() { _ = os.RemoveAll(dir) }()
 
 		_, b.err = d.run(bctx, "build", "--quiet", "--pull=false", "--tag", imageTag(builder),
-			"--label", devImageLabel+"="+d.owner, "--label", devBuilderLabel+"="+builder, dir)
+			"--label", devImageLabel+"="+d.owner, "--label", devBuilderLabel+"="+builder,
+			"--label", devRecordLabel+"="+record, dir)
 		if b.err != nil {
 			d.log.Warn("a dev browser image's build failed", "builder", builder, "error", b.err)
 		}
 	}()
 
-	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
+	return buildInstance(spec.Name, buildState{known: true, record: record}), nil
+}
+
+// buildInstance is a build's instance: running while it builds and once it is built, as a builder
+// held at its hold is, until Destroy; ended only once it failed. A built golden's builder is never
+// one that ended by itself, which the plane would fail its golden for.
+func buildInstance(name string, b buildState) *provider.Instance {
+	return &provider.Instance{ID: name, Name: name, Running: !b.failed, Ended: b.failed}
+}
+
+// DaemonCPUs is how many CPUs the daemon runs its containers on, which may be fewer than this
+// host's (a Mac's Docker runs a VM of its own).
+func (d *DevBrowsers) DaemonCPUs(ctx context.Context) (int, error) {
+	out, err := d.run(ctx, "info", "--format", "{{.NCPU}}")
+	if err != nil {
+		return 0, fmt.Errorf("docker: ask the daemon its CPUs: %w", err)
+	}
+
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("docker: the daemon answered %q CPUs", strings.TrimSpace(out))
+	}
+
+	return n, nil
 }
 
 // daemonArch is the machine the daemon runs its containers on.
@@ -297,19 +339,42 @@ func (d *DevBrowsers) built(name string) buildState {
 	}
 }
 
-// imageID is the id of the image ref names, ok false where the daemon says it holds none; any
-// other failure is could-not-tell.
-func (d *DevBrowsers) imageID(ctx context.Context, ref string) (string, bool, error) {
-	out, err := d.run(ctx, "image", "inspect", "--format", "{{.Id}}", ref)
+// devImage is a browser image as the daemon describes it.
+type devImage struct {
+	id     string
+	owner  string
+	record string
+}
+
+// image reads the image ref names, found false where the daemon says it holds none; any other
+// failure is could-not-tell.
+func (d *DevBrowsers) image(ctx context.Context, ref string) (devImage, bool, error) {
+	out, err := d.run(ctx, "image", "inspect", "--format",
+		"{{.Id}}\t{{index .Config.Labels \""+devImageLabel+"\"}}\t{{index .Config.Labels \""+devRecordLabel+"\"}}", ref)
 
 	switch {
-	case err == nil:
-		return strings.TrimSpace(out), true, nil
-	case imageMissing(err):
-		return "", false, nil
-	default:
-		return "", false, fmt.Errorf("docker: read image %s: %w", ref, err)
+	case err != nil && imageMissing(err):
+		return devImage{}, false, nil
+	case err != nil:
+		return devImage{}, false, fmt.Errorf("docker: read image %s: %w", ref, err)
 	}
+
+	f := strings.Split(strings.TrimSpace(out), "\t")
+	if len(f) != 3 || f[0] == "" {
+		return devImage{}, false, fmt.Errorf("docker: cannot read image %s's description", ref)
+	}
+
+	return devImage{id: f[0], owner: f[1], record: f[2]}, true, nil
+}
+
+// ours is the image ref names, this deployment's: an image another made, or none, is absent to it.
+func (d *DevBrowsers) ours(ctx context.Context, ref string) (devImage, bool, error) {
+	img, found, err := d.image(ctx, ref)
+	if err != nil || !found || img.owner != d.owner {
+		return devImage{}, false, err
+	}
+
+	return img, true, nil
 }
 
 // GoldenHold answers where name's build is: not yet while it builds, held once its image is
@@ -329,7 +394,7 @@ func (d *DevBrowsers) GoldenHold(ctx context.Context, name string) (provider.Gol
 		return provider.GoldenHold{}, fmt.Errorf("docker: %q is no instance billet named", name)
 	}
 
-	_, found, err := d.imageID(ctx, imageTag(builder))
+	_, found, err := d.ours(ctx, imageTag(builder))
 
 	switch {
 	case err != nil:
@@ -366,12 +431,12 @@ func (d *DevBrowsers) Capture(ctx context.Context, name, _ string, scope string)
 		return provider.SnapshotEvidence{}, fmt.Errorf("docker: %s's image is not built", name)
 	}
 
-	id, found, err := d.imageID(ctx, imageTag(builder))
+	img, found, err := d.ours(ctx, imageTag(builder))
 
 	switch {
 	case err != nil:
 		return provider.SnapshotEvidence{}, err
-	case !found:
+	case !found || img.record == "":
 		return provider.SnapshotEvidence{}, fmt.Errorf("docker: %s's image is not on the daemon", name)
 	}
 
@@ -380,16 +445,12 @@ func (d *DevBrowsers) Capture(ctx context.Context, name, _ string, scope string)
 		return provider.SnapshotEvidence{}, err
 	}
 
-	record := id
-	if b.known {
-		record = b.record
-	}
-
-	state := sha256.Sum256([]byte(id))
+	// THE RECORD THE IMAGE CARRIES, so a capture asked again after a restart answers the same.
+	state := sha256.Sum256([]byte(img.id))
 
 	return provider.SnapshotEvidence{
-		Deployment: d.owner, Builder: builder, Scope: scope, Disk: id, Fingerprint: fingerprint,
-		Record: record, State: hex.EncodeToString(state[:]), Memory: devMemoryDigest,
+		Deployment: d.owner, Builder: builder, Scope: scope, Disk: img.id, Fingerprint: fingerprint,
+		Record: img.record, State: hex.EncodeToString(state[:]), Memory: devMemoryDigest,
 	}, nil
 }
 
@@ -437,7 +498,7 @@ func (d *DevBrowsers) ShareGolden(ctx context.Context, _ string, want provider.S
 // FetchGolden proves the golden's image is on the daemon by its id: ErrGoldenAbsent where it is
 // not, which no fetch could change.
 func (d *DevBrowsers) FetchGolden(ctx context.Context, _ string, want provider.SnapshotEvidence) error {
-	_, found, err := d.imageID(ctx, want.Disk)
+	_, found, err := d.ours(ctx, want.Disk)
 
 	switch {
 	case err != nil:
@@ -489,7 +550,7 @@ func (d *DevBrowsers) ReclaimGolden(ctx context.Context, builder string) error {
 		return fmt.Errorf("%w: %s still builds", provider.ErrGoldenInUse, name)
 	}
 
-	id, found, err := d.imageID(ctx, imageTag(builder))
+	img, found, err := d.ours(ctx, imageTag(builder))
 
 	switch {
 	case err != nil:
@@ -498,7 +559,7 @@ func (d *DevBrowsers) ReclaimGolden(ctx context.Context, builder string) error {
 		return nil
 	}
 
-	held, err := d.list(ctx, "ancestor="+id)
+	held, err := d.list(ctx, "ancestor="+img.id)
 	if err != nil {
 		return err
 	}
@@ -528,7 +589,7 @@ func (d *DevBrowsers) Find(ctx context.Context, name string) (*provider.Instance
 	}
 
 	if b := d.built(name); b.known {
-		return &provider.Instance{ID: name, Name: name, Running: !b.ended, Ended: b.ended}, true, nil
+		return buildInstance(name, b), true, nil
 	}
 
 	return nil, false, nil
@@ -543,13 +604,17 @@ func (d *DevBrowsers) List(ctx context.Context) ([]*provider.Instance, error) {
 	}
 
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	names := make([]string, 0, len(d.pending))
 
-	for name, b := range d.pending {
-		select {
-		case <-b.done:
-		default:
-			listed = append(listed, &provider.Instance{ID: name, Name: name, Running: true})
+	for name := range d.pending {
+		names = append(names, name)
+	}
+	d.mu.Unlock()
+
+	// A BUILD IS LISTED UNTIL DESTROY FORGETS IT, unless it failed: a built one is a held builder.
+	for _, name := range names {
+		if b := d.built(name); b.known && !b.failed {
+			listed = append(listed, buildInstance(name, b))
 		}
 	}
 
@@ -647,8 +712,21 @@ func (d *DevBrowsers) LaunchBrowser(
 		}
 	}
 
-	if _, found, err := d.imageID(ctx, want.Disk); err != nil || !found {
-		return nil, errors.Join(err, fmt.Errorf("docker: %w: image %s", provider.ErrGoldenAbsent, short(want.Disk)))
+	// COULD-NOT-TELL IS NEVER ABSENT: only the daemon's word that it holds no image of ours is.
+	switch _, found, err := d.ours(ctx, want.Disk); {
+	case err != nil:
+		return nil, err
+	case !found:
+		return nil, fmt.Errorf("docker: %w: image %s", provider.ErrGoldenAbsent, short(want.Disk))
+	}
+
+	cpus, err := d.DaemonCPUs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if spec.VCPU > cpus {
+		return nil, fmt.Errorf("docker: %s asks %d CPUs and the daemon runs %d", spec.Name, spec.VCPU, cpus)
 	}
 
 	args := []string{"run", "--detach", "--init", "--name", spec.Name,
@@ -658,7 +736,8 @@ func (d *DevBrowsers) LaunchBrowser(
 
 	// ITS CPUS PINNED, NEVER A QUOTA: Chrome reads hardwareConcurrency from the CPUs it may run on,
 	// which --cpus leaves at the host's and --cpuset-cpus does not (2026-12-13), and a context's
-	// pinned identity holds a session to its count.
+	// pinned identity holds a session to its count. Every session takes the daemon's first CPUs,
+	// sharing them: a developer's sessions are few, and what they read is their count.
 	if spec.VCPU > 0 {
 		args = append(args, "--cpuset-cpus", "0-"+strconv.Itoa(spec.VCPU-1))
 	}
@@ -682,7 +761,12 @@ func (d *DevBrowsers) ready(ctx context.Context, name, session, id string) (*pro
 
 	for {
 		conn, err := d.dial(wait, name, session, guestbrowser.ControlPort)
-		if err == nil {
+
+		switch {
+		case errors.Is(err, provider.ErrNotWorkspace) || errors.Is(err, provider.ErrWorkspaceNotRunning):
+			// A CONTAINER GONE OR ENDED will not answer, however long it is waited for.
+			return nil, err
+		case err == nil:
 			_, err = guestbrowser.Status(wait, conn)
 			_ = conn.Close()
 
@@ -747,7 +831,12 @@ var devSockets = map[int]string{
 // through `docker exec` of `billet guest browser dial`. What it answers carries the engine's bytes,
 // which nothing here reads.
 func (d *DevBrowsers) DialBrowser(ctx context.Context, instance, session string, port int) (io.ReadWriteCloser, error) {
-	return d.dial(ctx, instance, session, port)
+	conn, err := d.dial(ctx, instance, session, port)
+	if err != nil {
+		return nil, err
+	}
+
+	return conn, nil
 }
 
 // dial is DialBrowser, answering the connection as the net.Conn it is.

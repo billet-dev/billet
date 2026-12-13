@@ -175,3 +175,49 @@ func TestADialReachesOnlyTheEnginesSockets(t *testing.T) {
 		t.Errorf("a dial of an engine that is not there: %v, want it said", err)
 	}
 }
+
+// A DIAL LINGERS FOR WHAT THE ENGINE STILL SAYS once its caller has ended: an engine that answers a
+// moment after the caller's last word is heard.
+func TestADialLingersForTheEnginesLastWord(t *testing.T) {
+	t.Parallel()
+
+	dir := engineAt(t, func(c net.Conn) {
+		if _, err := io.ReadAll(c); err != nil {
+			return
+		}
+
+		time.Sleep(200 * time.Millisecond)
+
+		if _, err := c.Write([]byte("late")); err != nil {
+			return
+		}
+	})
+
+	out, err := dialWith(t, dir, strings.NewReader("hi"), time.Minute)
+	if err != nil || out != "late" {
+		t.Errorf("dial = %q, %v; want the engine's late answer", out, err)
+	}
+}
+
+// AN ENGINE THAT STOPS READING AND REFUSES STILL GETS ITS REFUSAL TO THE CALLER, though the caller's
+// side fails as it does: the refusal is the answer.
+func TestADialCarriesTheEnginesRefusalPastAFailedCaller(t *testing.T) {
+	t.Parallel()
+
+	dir := engineAt(t, func(c net.Conn) {
+		buf := make([]byte, 16)
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return
+		}
+
+		if _, err := c.Write([]byte("refused")); err != nil {
+			return
+		}
+	})
+
+	// FAR MORE THAN A SOCKET'S BUFFER, so the caller's copy is still writing when the engine ends.
+	out, err := dialWith(t, dir, bytes.NewReader(make([]byte, 64<<20)), time.Minute)
+	if out != "refused" || err != nil && !strings.Contains(err.Error(), "the caller's side") {
+		t.Errorf("dial = %q, %v; want the engine's refusal, and at most the caller's side's failure", out, err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
@@ -83,27 +84,33 @@ func dialSocket(ctx context.Context, env cli.Env, args []string, dir string, lin
 	case <-ctx.Done():
 		return nil
 	case err := <-in:
-		if err != nil {
-			return fmt.Errorf("billet guest browser dial: the caller's side: %w", err)
+		// THE ENGINE'S LAST WORD STILL REACHES THE CALLER, even when the caller's side failed
+		// because the engine stopped reading it: a refusal it sends mid-transfer is the answer.
+		t := time.NewTimer(linger)
+		defer t.Stop()
+
+		var ended error
+
+		select {
+		case e := <-out:
+			ended = copied(e)
+		case <-t.C:
+		case <-ctx.Done():
 		}
-	}
 
-	t := time.NewTimer(linger)
-	defer t.Stop()
+		if err != nil {
+			return errors.Join(fmt.Errorf("billet guest browser dial: the caller's side: %w", err), ended)
+		}
 
-	select {
-	case err := <-out:
-		return copied(err)
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return nil
+		return ended
 	}
 }
 
-// copied is how the engine's side ended: its end, or its connection closed, is no failure.
+// copied is how the engine's side ended: its end, its connection closed, or its reset is no
+// failure. A Unix socket's reset is its peer closing with what was sent it unread, which is how an
+// engine that refuses mid-transfer ends.
 func copied(err error) error {
-	if err == nil || errors.Is(err, net.ErrClosed) {
+	if err == nil || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) {
 		return nil
 	}
 

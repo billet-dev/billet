@@ -19,13 +19,16 @@ import (
 // google-chrome-stable for amd64 and arm64 alike (159.0.8154.58 for both, read 2026-12-13); and the
 // engine's account, at the ids a MicroVM's image gives it.
 const (
-	devImageBase      = "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
-	devImageBillet    = "/usr/libexec/billet/billet"
-	devChromeKey      = "https://dl.google.com/linux/linux_signing_key.pub"
-	devChromeRepo     = "https://dl.google.com/linux/chrome/deb/"
-	devBrowserAccount = "billet-browser"
-	devBrowserUID     = 65532
-	devBrowserGID     = 65531
+	devImageBase   = "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
+	devImageBillet = "/usr/libexec/billet/billet"
+	devChromeKey   = "https://dl.google.com/linux/linux_signing_key.pub"
+	// devChromeKeyFingerprint is the primary key of Google's Linux packages, read 2026-12-13: a
+	// key file whose primary is any other is refused before anything it signs is trusted.
+	devChromeKeyFingerprint = "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796"
+	devChromeRepo           = "https://dl.google.com/linux/chrome/deb/"
+	devBrowserAccount       = "billet-browser"
+	devBrowserUID           = 65532
+	devBrowserGID           = 65531
 )
 
 // ErrChromeNotAccepted is a build asked without google-chrome accepted: billet builds no image
@@ -38,16 +41,19 @@ func devDockerfile() string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "FROM %s\n", devImageBase)
+	b.WriteString("SHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]\n")
 	b.WriteString("# Xvfb, fonts, and Chrome from Google's repository (the accepted google-chrome component); the\n")
 	b.WriteString("# repository and the daily job Chrome's package adds are removed, since the image updates nothing.\n")
 	fmt.Fprintf(&b, "RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg "+
 		"xvfb fonts-liberation fonts-dejavu-core >/dev/null \\\n"+
-		" && curl -fsSL %s | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \\\n"+
+		" && curl -fsSL %s -o /tmp/google-chrome.pub \\\n"+
+		" && test \"$(gpg --show-keys --with-colons /tmp/google-chrome.pub | awk -F: '/^fpr/ {print $10; exit}')\" = %s \\\n"+
+		" && gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg /tmp/google-chrome.pub && rm /tmp/google-chrome.pub \\\n"+
 		" && echo \"deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/google-chrome.gpg] %s stable main\" "+
 		"> /etc/apt/sources.list.d/google-chrome.list \\\n"+
 		" && apt-get update -qq && apt-get install -y -qq --no-install-recommends google-chrome-stable >/dev/null \\\n"+
 		" && rm -f /etc/apt/sources.list.d/google-chrome.list /etc/cron.daily/google-chrome \\\n"+
-		" && rm -rf /var/lib/apt/lists/*\n", devChromeKey, devChromeRepo)
+		" && rm -rf /var/lib/apt/lists/*\n", devChromeKey, devChromeKeyFingerprint, devChromeRepo)
 	fmt.Fprintf(&b, "RUN groupadd --system --gid %d %s && useradd --system --no-log-init --uid %d --gid %d "+
 		"--no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin %s\n",
 		devBrowserGID, devBrowserAccount, devBrowserUID, devBrowserGID, devBrowserAccount)

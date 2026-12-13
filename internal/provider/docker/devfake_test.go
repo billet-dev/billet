@@ -1,0 +1,406 @@
+package docker
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/provider"
+)
+
+// fakeDaemon is a docker CLI a test answers through files in its directory: each call's argv is
+// recorded in a file of its own, since calls run at once (a build beside a listing), `build`
+// waits for a release and exits with the code written there, and each other subcommand prints
+// what its file holds, or fails as its error file says.
+type fakeDaemon struct {
+	dir    string
+	script string
+}
+
+func newFakeDaemon(t *testing.T) *fakeDaemon {
+	t.Helper()
+
+	dir := t.TempDir()
+	f := &fakeDaemon{dir: dir, script: filepath.Join(dir, "docker")}
+
+	body := `#!/bin/sh
+D=` + dir + `
+mkdir -p "$D/calls"
+printf '%s\n' "$@" > "$(mktemp "$D/calls/call.XXXXXX")"
+answer() { if [ -f "$D/$1.err" ]; then cat "$D/$1.err" >&2; exit 1; fi; [ -f "$D/$1" ] && cat "$D/$1"; exit 0; }
+case "$1" in
+version) answer version ;;
+info) case "$*" in *NCPU*) answer ncpu ;; *) answer daemon ;; esac ;;
+build) while [ ! -f "$D/release" ]; do sleep 0.02; done; exit "$(cat "$D/release")" ;;
+image) case "$2" in inspect) answer image ;; *) exit 0 ;; esac ;;
+container) answer container ;;
+ps) answer ps ;;
+run) echo 0123456789abcdef0123456789abcdef ;;
+exec) exit 0 ;;
+esac
+exit 0
+`
+	if err := forkSafeWriteFile(f.script, []byte(body), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	f.set(t, "version", "amd64\n")
+	f.set(t, "ncpu", "4\n")
+	f.set(t, "container.err", "Error: No such container: billet-x\n")
+
+	return f
+}
+
+// set writes what the fake answers name with.
+func (f *fakeDaemon) set(t *testing.T, name, body string) {
+	t.Helper()
+
+	if err := os.WriteFile(filepath.Join(f.dir, name), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// clear stops the fake answering name with what it was set to.
+func (f *fakeDaemon) clear(t *testing.T, name string) {
+	t.Helper()
+
+	if err := os.Remove(filepath.Join(f.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+// calls is every call's argv, one call a slice, in no order.
+func (f *fakeDaemon) calls(t *testing.T) [][]string {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(f.dir, "calls", "call.*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out [][]string
+
+	for _, file := range files {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if call := strings.TrimSpace(string(b)); call != "" {
+			out = append(out, strings.Split(call, "\n"))
+		}
+	}
+
+	return out
+}
+
+// called is the calls whose subcommand is sub.
+func (f *fakeDaemon) called(t *testing.T, sub string) [][]string {
+	t.Helper()
+
+	var out [][]string
+
+	for _, c := range f.calls(t) {
+		if c[0] == sub {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+// devBrowsersOn is a dev browser backend on the fake daemon f, with Chrome accepted.
+func devBrowsersOn(t *testing.T, f *fakeDaemon) *DevBrowsers {
+	t.Helper()
+
+	billet := linuxBillet(t, "linux", "amd64")
+
+	d, err := NewDevBrowsers(DevBrowsersOptions{Owner: "dev-deployment", Dir: t.TempDir(), ChromeAccepted: true,
+		Billet: func() ([]byte, error) { return billet, nil }, Docker: f.script})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return d
+}
+
+// waitFor waits for cond, failing the test past a bound.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+
+	for deadline := time.Now().Add(30 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not happen", what)
+		}
+	}
+}
+
+// A DEV GOLDEN'S BUILDER RUNS UNTIL IT IS DESTROYED, BUILT OR NOT, AND ENDS ONLY BY FAILING: a built
+// image is a held builder, never one that ended by itself, which the plane fails its golden for.
+// Find, List and GoldenHold say each state, the image's own record is captured, and a destroy
+// forgets the builder.
+func TestADevGoldensBuilderRunsUntilItIsDestroyed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+
+	f := newFakeDaemon(t)
+	d := devBrowsersOn(t, f)
+	ctx := t.Context()
+	builder := strings.Repeat("a", 32)
+	name := provider.InstanceName(builder)
+	build := provider.Spec{Name: name, Workload: provider.WorkloadGoldenBuild, Trust: provider.TrustTrusted}
+
+	if inst, err := d.Launch(ctx, build); err != nil || !inst.Running || inst.Ended {
+		t.Fatalf("Launch = %+v, %v; want a running builder", inst, err)
+	}
+
+	state := func() (found, running, ended, listed bool, hold string) {
+		t.Helper()
+
+		inst, found, err := d.Find(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		all, err := d.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, i := range all {
+			listed = listed || i.Name == name
+		}
+
+		h, err := d.GoldenHold(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if inst == nil {
+			return found, false, false, listed, h.State
+		}
+
+		return found, inst.Running, inst.Ended, listed, h.State
+	}
+
+	if found, running, ended, listed, hold := state(); !found || !running || ended || !listed || hold != provider.HoldNotYet {
+		t.Errorf("building: found %v running %v ended %v listed %v hold %s", found, running, ended, listed, hold)
+	}
+
+	// BUILT: its image there, its labels this deployment's and its record.
+	f.set(t, "image", "sha256:"+strings.Repeat("1", 64)+"\tdev-deployment\trecord-digest\n")
+	f.set(t, "release", "0")
+
+	waitFor(t, "the build's end", func() bool { b := d.built(name); return b.ended })
+
+	if found, running, ended, listed, hold := state(); !found || !running || ended || !listed || hold != provider.HoldHeld {
+		t.Errorf("built: found %v running %v ended %v listed %v hold %s, want a held builder", found, running, ended,
+			listed, hold)
+	}
+
+	if again, err := d.Launch(ctx, build); err != nil || !again.Running || again.Ended {
+		t.Errorf("a built builder's launch asked again: %+v, %v", again, err)
+	}
+
+	f.set(t, "ps", "")
+
+	ev, err := d.Capture(ctx, name, "", "browsers")
+	if err != nil || ev.Record != "record-digest" || ev.Disk != "sha256:"+strings.Repeat("1", 64) || ev.Missing() != "" {
+		t.Errorf("Capture = %+v, %v; want the image's own record", ev, err)
+	}
+
+	build1 := f.called(t, "build")
+	if len(build1) != 1 || !containsAll(build1[0], "--label", devImageLabel+"=dev-deployment",
+		devBuilderLabel+"="+builder, devRecordLabel+"=") || containsPrefix(build1[0], ownerLabel) {
+		t.Errorf("the build was asked %v, want this deployment's image labels and never a container owner's", build1)
+	}
+
+	if teardown, err := d.Destroy(ctx, name); err != nil || teardown != provider.TeardownStopped {
+		t.Fatalf("destroy the builder: %v, %v", teardown, err)
+	}
+
+	if _, found, err := d.Find(ctx, name); err != nil || found {
+		t.Errorf("a destroyed builder: found %v, %v", found, err)
+	}
+}
+
+// A FAILED BUILD'S BUILDER HAS ENDED: unfit, found ended, and no longer listed.
+func TestAFailedDevBuildHasEnded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+
+	f := newFakeDaemon(t)
+	d := devBrowsersOn(t, f)
+	ctx := t.Context()
+	name := provider.InstanceName(strings.Repeat("b", 32))
+
+	if _, err := d.Launch(ctx, provider.Spec{Name: name, Workload: provider.WorkloadGoldenBuild,
+		Trust: provider.TrustTrusted}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.set(t, "release", "1")
+	waitFor(t, "the build's end", func() bool { b := d.built(name); return b.ended })
+
+	inst, found, err := d.Find(ctx, name)
+	if err != nil || !found || inst.Running || !inst.Ended {
+		t.Errorf("a failed build: %+v found %v, %v; want ended", inst, found, err)
+	}
+
+	all, err := d.List(ctx)
+	if err != nil || len(all) != 0 {
+		t.Errorf("a failed build is listed: %v, %v", all, err)
+	}
+
+	if h, err := d.GoldenHold(ctx, name); err != nil || h.State != provider.HoldUnfit {
+		t.Errorf("a failed build's hold: %+v, %v; want unfit", h, err)
+	}
+}
+
+// A DAEMON THAT CANNOT SAY IS NEVER A GOLDEN ABSENT: a hold, a capture and a session's launch whose
+// image could not be read answer could-not-tell, and only the daemon's "no such image", or an image
+// another deployment made, is absent.
+func TestADevDaemonThatCannotSayIsNeverAGoldenAbsent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+
+	f := newFakeDaemon(t)
+	d := devBrowsersOn(t, f)
+	ctx := t.Context()
+	name := provider.InstanceName(strings.Repeat("c", 32))
+	want := provider.SnapshotEvidence{Disk: "sha256:" + strings.Repeat("2", 64)}
+
+	f.set(t, "image.err", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+
+	if _, err := d.GoldenHold(ctx, name); err == nil {
+		t.Error("a hold the daemon could not answer was answered")
+	}
+
+	if _, err := d.LaunchBrowser(ctx, devSessionSpec(t, nil), "", want); err == nil || errors.Is(err, provider.ErrGoldenAbsent) {
+		t.Errorf("a session whose image could not be read: %v, want could-not-tell, never absent", err)
+	}
+
+	f.set(t, "image.err", "Error: No such image: "+want.Disk+"\n")
+
+	if _, err := d.LaunchBrowser(ctx, devSessionSpec(t, nil), "", want); !errors.Is(err, provider.ErrGoldenAbsent) {
+		t.Errorf("a session whose image the daemon holds none of: %v, want ErrGoldenAbsent", err)
+	}
+
+	if h, err := d.GoldenHold(ctx, name); err != nil || h.State != provider.HoldUnfit {
+		t.Errorf("a builder whose image the daemon holds none of: %+v, %v; want unfit", h, err)
+	}
+
+	f.clear(t, "image.err")
+	f.set(t, "image", want.Disk+"\tanother-deployment\trecord\n")
+
+	if err := d.FetchGolden(ctx, "", want); !errors.Is(err, provider.ErrGoldenAbsent) {
+		t.Errorf("another deployment's image: %v, want ErrGoldenAbsent", err)
+	}
+}
+
+// A DEV SESSION'S CONTAINER IS THIS DEPLOYMENT'S BY ITS OWN LABEL, under the seccomp profile, its
+// CPUs pinned, started with an init, from the golden's image by id; its listing asks by that label
+// alone; a session asking more CPUs than the daemon runs is refused before anything is started.
+func TestADevSessionsContainerIsLabelledAndPinned(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+
+	f := newFakeDaemon(t)
+	d := devBrowsersOn(t, f)
+	ctx := t.Context()
+	want := provider.SnapshotEvidence{Disk: "sha256:" + strings.Repeat("3", 64)}
+
+	f.set(t, "image", want.Disk+"\tdev-deployment\trecord\n")
+
+	spec := devSessionSpec(t, nil)
+	spec.VCPU = 8
+
+	if _, err := d.LaunchBrowser(ctx, spec, "", want); err == nil || !strings.Contains(err.Error(), "the daemon runs 4") {
+		t.Errorf("a session asking 8 CPUs of a daemon with 4: %v, want refused", err)
+	}
+
+	if runs := f.called(t, "run"); len(runs) != 0 {
+		t.Fatalf("a refused session started a container: %v", runs)
+	}
+
+	spec.VCPU = 2
+
+	// THE CONTAINER IS NEVER SEEN AGAIN, so the launch ends at once, as one gone, never waiting out
+	// its engine's bound.
+	began := time.Now()
+
+	if _, err := d.LaunchBrowser(ctx, spec, "", want); !errors.Is(err, provider.ErrNotWorkspace) {
+		t.Errorf("a session whose container is gone at once: %v, want ErrNotWorkspace", err)
+	}
+
+	if took := time.Since(began); took > devReadyWithin/2 {
+		t.Errorf("a session whose container is gone took %s to say so, waiting on its engine", took)
+	}
+
+	runs := f.called(t, "run")
+	if len(runs) != 1 {
+		t.Fatalf("runs: %v", runs)
+	}
+
+	run := runs[0]
+	if !containsAll(run, "--init", "--cpuset-cpus", "0-1", devOwnerLabel+"=dev-deployment",
+		devSessionLabel+"="+spec.Browser.SessionID, "seccomp="+d.profile) || run[len(run)-1] != want.Disk ||
+		containsPrefix(run, ownerLabel+"=") {
+		t.Errorf("the container was run as %v", run)
+	}
+
+	if _, err := d.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	ps := f.called(t, "ps")
+	if len(ps) == 0 {
+		t.Fatal("nothing was listed")
+	}
+
+	for _, call := range ps {
+		if !containsAll(call, "label="+devOwnerLabel+"=dev-deployment") || containsPrefix(call, "label="+ownerLabel) {
+			t.Errorf("a listing asked %v, want this deployment's dev label alone", call)
+		}
+	}
+}
+
+// containsAll says whether args hold every one of want: exactly, or, for a want ending in "=",
+// as an argument beginning with it.
+func containsAll(args []string, want ...string) bool {
+	for _, w := range want {
+		found := false
+
+		for _, a := range args {
+			if a == w || strings.HasSuffix(w, "=") && strings.HasPrefix(a, w) {
+				found = true
+
+				break
+			}
+		}
+
+		if !found {
+			return false
+		}
+	}
+
+	return true
+}
+
+// containsPrefix says whether an argument begins with prefix.
+func containsPrefix(args []string, prefix string) bool {
+	for _, a := range args {
+		if strings.HasPrefix(a, prefix) {
+			return true
+		}
+	}
+
+	return false
+}

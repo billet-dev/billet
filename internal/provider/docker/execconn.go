@@ -83,12 +83,14 @@ func (c *execConn) reap() {
 func (c *execConn) LocalAddr() net.Addr  { return execAddr{} }
 func (c *execConn) RemoteAddr() net.Addr { return execAddr{} }
 
+// SetDeadline sets both halves', the input's once closed by CloseWrite asking nothing.
 func (c *execConn) SetDeadline(t time.Time) error {
-	if err := c.in.SetWriteDeadline(t); err != nil {
-		return err
+	in := c.in.SetWriteDeadline(t)
+	if errors.Is(in, os.ErrClosed) {
+		in = nil
 	}
 
-	return c.out.SetReadDeadline(t)
+	return errors.Join(in, c.out.SetReadDeadline(t))
 }
 
 func (c *execConn) SetReadDeadline(t time.Time) error  { return c.out.SetReadDeadline(t) }
