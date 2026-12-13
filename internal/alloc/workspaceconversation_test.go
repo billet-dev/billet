@@ -364,16 +364,22 @@ func TestAnOwnersNewConversationKeepsTheOneHeldResumable(t *testing.T) {
 }
 
 // A NEW CONVERSATION PUT BACK (#1526) IS THE WORKSPACE'S ONE NO MORE: the one it held is its own
-// again, as it held it, and no longer among its past ones; put back only while the workspace still
-// records the new one.
+// again, as its past row kept it (a resumed one stays resumed), and no longer among its past ones, so
+// it may be switched from again; put back only while the workspace still records the new one and
+// runs on the compute its start was asked of. And a stop that left its home unsettled marks its past
+// conversations, which a later clean stop never erases.
 func TestANewConversationPutBackRestoresTheOneHeld(t *testing.T) {
 	ctx := t.Context()
 
 	a, epoch := newWorkspaceAllocator(t)
 	g := publishedGolden(t, a, epoch)
 
-	holder, _ := runningWorkspace(t, a, g, "holder")
-	held := holder.Conversation
+	first, _ := runningWorkspace(t, a, g, "first")
+	held := first.Conversation
+
+	setState(t, a, first.ID, workspace.StateDestroyed)
+
+	holder := resumedRunning(t, a, g, first, "holder")
 
 	begun, err := workspace.NewConversation()
 	if err != nil {
@@ -384,8 +390,13 @@ func TestANewConversationPutBackRestoresTheOneHeld(t *testing.T) {
 		t.Fatalf("BeginConversation: %v", err)
 	}
 
-	// AS IT HELD IT: a resumed one stays resumed.
-	if err := a.PutBackConversation(ctx, holder.ID, begun, held, true); err != nil {
+	// NOT FROM ANOTHER COMPUTE: a replacement that took the new one up keeps it.
+	if err := a.PutBackConversation(ctx, holder.ID, begun, held, "another-compute"); !errors.Is(err,
+		ErrConversationMoved) {
+		t.Fatalf("a put-back from another compute answered %v, want ErrConversationMoved", err)
+	}
+
+	if err := a.PutBackConversation(ctx, holder.ID, begun, held, holder.CurrentCompute); err != nil {
 		t.Fatalf("PutBackConversation: %v", err)
 	}
 
@@ -394,10 +405,14 @@ func TestANewConversationPutBackRestoresTheOneHeld(t *testing.T) {
 			got.ConversationResumed, held)
 	}
 
-	// THE ONE IT HELD IS ITS OWN, NOT A PAST ONE: its newest holder holds it.
-	if latest, _, err := a.ConversationHolders(ctx, holder.OwnerID, held); err != nil || latest == nil ||
-		latest.ID != holder.ID || !latest.HoldsConversation() {
-		t.Fatalf("the held conversation's holder is %+v (%v), want %s holding it again", latest, err, holder.ID)
+	// THE ONE IT HELD IS ITS OWN, NOT A PAST ONE: switched from again.
+	again, err := workspace.NewConversation()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.BeginConversation(ctx, holder.ID, held, again, holder.CurrentCompute); err != nil {
+		t.Fatalf("a switch from the conversation put back: %v", err)
 	}
 
 	// THE PUT-BACK'S NEW ONE IS NOBODY'S.
@@ -405,9 +420,55 @@ func TestANewConversationPutBackRestoresTheOneHeld(t *testing.T) {
 		t.Fatalf("the put-back conversation's holder is %+v (%v), want none", latest, err)
 	}
 
-	if err := a.PutBackConversation(ctx, holder.ID, begun, held, false); !errors.Is(err, ErrConversationMoved) {
-		t.Fatalf("a second put-back answered %v, want ErrConversationMoved", err)
+	if err := a.PutBackConversation(ctx, holder.ID, begun, held, holder.CurrentCompute); !errors.Is(err,
+		ErrConversationMoved) {
+		t.Fatalf("a put-back of a conversation no longer recorded answered %v, want ErrConversationMoved", err)
 	}
+
+	// A STOP THAT LEFT ITS HOME UNSETTLED MARKS ITS PAST CONVERSATION, and a later clean one keeps it.
+	if err := a.SetHomeUnsettled(ctx, holder.ID, "unanswered"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.SetHomeUnsettled(ctx, holder.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if latest, _, err := a.ConversationHolders(ctx, holder.OwnerID, held); err != nil || latest == nil ||
+		latest.HomeUnsettled != "unanswered" {
+		t.Fatalf("the past conversation's holder is %+v (%v), want its home unsettled since", latest, err)
+	}
+}
+
+// resumedRunning is a running workspace of name resuming the conversation of from, removed.
+func resumedRunning(t *testing.T, a *Allocator, g workspace.Golden, from workspace.Workspace, name string) workspace.Workspace {
+	t.Helper()
+
+	ctx := t.Context()
+
+	ws, c, err := a.CreateWorkspace(ctx, CreateRequest{
+		Owner: "octocat", Organisation: "acme", OwnerID: from.OwnerID, OrganisationID: 9919, RepositoryID: 7777,
+		Repository: "acme/test", Name: name, GoldenID: g.ID, CreatedBy: "test",
+		Conversation: from.Conversation, ConversationResumed: true, ResumeHome: "efs",
+	})
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+
+	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.MarkComputeRunning(ctx, c.ID, launching); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishStart(ctx, ws.ID, wsOf(t, a, ws.ID).Epoch, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	return wsOf(t, a, ws.ID)
 }
 
 // THE NEWEST HOLDER OF A CONVERSATION IS BY TIME, A PAST ONE AMONG THEM (#1526): a workspace that held
@@ -429,29 +490,7 @@ func TestTheNewestHolderOfAConversationIsByTime(t *testing.T) {
 
 	setState(t, a, first.ID, workspace.StateDestroyed)
 
-	second, c, err := a.CreateWorkspace(ctx, CreateRequest{
-		Owner: "octocat", Organisation: "acme", OwnerID: first.OwnerID, OrganisationID: 9919, RepositoryID: 7777,
-		Repository: "acme/test", Name: "second", GoldenID: g.ID, CreatedBy: "test",
-		Conversation: held, ConversationResumed: true, ResumeHome: "efs",
-	})
-	if err != nil {
-		t.Fatalf("resume: %v", err)
-	}
-
-	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := a.MarkComputeRunning(ctx, c.ID, launching); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := a.FinishStart(ctx, second.ID, wsOf(t, a, second.ID).Epoch, c.ID); err != nil {
-		t.Fatal(err)
-	}
-
-	second = wsOf(t, a, second.ID)
+	second := resumedRunning(t, a, g, first, "second")
 
 	begun, err := workspace.NewConversation()
 	if err != nil {

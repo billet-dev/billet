@@ -1687,6 +1687,40 @@ func (q *Queries) ReadPastHolderOfConversation(ctx context.Context, arg ReadPast
 	return items, nil
 }
 
+const readPastWorkspaceConversation = `-- name: ReadPastWorkspaceConversation :many
+SELECT conversation_resumed FROM workspace_conversations
+ WHERE workspace_id = $1 AND conversation = $2
+`
+
+type ReadPastWorkspaceConversationParams struct {
+	WorkspaceID  string
+	Conversation string
+}
+
+// One conversation a workspace held before its owner began another (#1526), as its row kept it.
+func (q *Queries) ReadPastWorkspaceConversation(ctx context.Context, arg ReadPastWorkspaceConversationParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, readPastWorkspaceConversation, arg.WorkspaceID, arg.Conversation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var conversation_resumed int64
+		if err := rows.Scan(&conversation_resumed); err != nil {
+			return nil, err
+		}
+		items = append(items, conversation_resumed)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const readWorkspace = `-- name: ReadWorkspace :one
 SELECT id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
        epoch, current_compute, request, requested_by, requested_at, forked_from, fork_view,
@@ -1922,18 +1956,20 @@ func (q *Queries) RecordNodeWorkspaceCapability(ctx context.Context, arg RecordN
 
 const recordPastWorkspaceConversation = `-- name: RecordPastWorkspaceConversation :exec
 INSERT INTO workspace_conversations (workspace_id, owner_id, conversation, conversation_home, checkout_branch,
-    home_unsettled, ended_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+    home_unsettled, conversation_resumed, ended_at)
+VALUES ($1, $2, $3, $4, $5, $6,
+    $7, $8)
 `
 
 type RecordPastWorkspaceConversationParams struct {
-	WorkspaceID      string
-	OwnerID          int64
-	Conversation     string
-	ConversationHome string
-	CheckoutBranch   string
-	HomeUnsettled    string
-	EndedAt          string
+	WorkspaceID         string
+	OwnerID             int64
+	Conversation        string
+	ConversationHome    string
+	CheckoutBranch      string
+	HomeUnsettled       string
+	ConversationResumed int64
+	EndedAt             string
 }
 
 // The conversation a workspace held before its owner began another (#1526, migration 152), with the
@@ -1946,6 +1982,7 @@ func (q *Queries) RecordPastWorkspaceConversation(ctx context.Context, arg Recor
 		arg.ConversationHome,
 		arg.CheckoutBranch,
 		arg.HomeUnsettled,
+		arg.ConversationResumed,
 		arg.EndedAt,
 	)
 	return err
@@ -2071,7 +2108,7 @@ func (q *Queries) RequestWorkspace(ctx context.Context, arg RequestWorkspacePara
 
 const restoreWorkspaceConversation = `-- name: RestoreWorkspaceConversation :execrows
 UPDATE workspaces SET conversation = $1, conversation_resumed = $2
- WHERE id = $3 AND conversation = $4
+ WHERE id = $3 AND conversation = $4 AND current_compute = $5
 `
 
 type RestoreWorkspaceConversationParams struct {
@@ -2079,18 +2116,42 @@ type RestoreWorkspaceConversationParams struct {
 	ConversationResumed int64
 	ID                  string
 	FromConversation    string
+	Compute             string
 }
 
-// A new conversation put back (#1526): its start was refused before it reached the guest, or by
-// the guest, so the workspace holds again the conversation it held, as it held it, only while it
-// still records the new one. It moves no epoch.
+// A new conversation put back (#1526): the guest did not say it began it, so the workspace holds
+// again the conversation it held, as its past row kept it (a resumed one or not), only while it
+// still records the new one and runs on the compute its start was asked of: a replacement that
+// took the new one up keeps it. It moves no epoch.
 func (q *Queries) RestoreWorkspaceConversation(ctx context.Context, arg RestoreWorkspaceConversationParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, restoreWorkspaceConversation,
 		arg.ToConversation,
 		arg.ConversationResumed,
 		arg.ID,
 		arg.FromConversation,
+		arg.Compute,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setPastConversationsHomeUnsettled = `-- name: SetPastConversationsHomeUnsettled :execrows
+UPDATE workspace_conversations SET home_unsettled = $1
+ WHERE workspace_id = $2 AND home_unsettled = ''
+`
+
+type SetPastConversationsHomeUnsettledParams struct {
+	HomeUnsettled string
+	WorkspaceID   string
+}
+
+// A stop of a workspace's VMM that did not settle its owner's home marks every conversation the
+// workspace held before its owner began another (#1526): that VMM may yet have written one, and a
+// later clean stop never erases it.
+func (q *Queries) SetPastConversationsHomeUnsettled(ctx context.Context, arg SetPastConversationsHomeUnsettledParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setPastConversationsHomeUnsettled, arg.HomeUnsettled, arg.WorkspaceID)
 	if err != nil {
 		return 0, err
 	}

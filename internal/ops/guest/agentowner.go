@@ -517,20 +517,18 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 		return refuse(guestcheckout.WhyAgent)
 	}
 
-	// AN OWNER'S NEW CONVERSATION IS THE GUEST'S ONCE ITS START IS ACCEPTED (#1526): recorded before
-	// the answer says so, which is all the control plane keeps it on, so every later start goes on
-	// with it whatever becomes of this one; and given back to what it replaced where the answer never
-	// reached its asker, whose control plane puts its own back.
-	restore, err := o.recordConversation(ask.Conversation)
-	if err != nil {
-		if rerr := o.recordOutcome(request, guestagentstate.StartNotStarted); rerr != nil {
-			o.say(fmt.Sprintf("an owner's start refused was not recorded so: %v", rerr))
+	return guestcheckout.Admission{Request: request, Start: func(ctx context.Context) error {
+		// AN OWNER'S NEW CONVERSATION IS RECORDED FIRST (#1526), once its answer reached its asker, so
+		// every later start goes on with it whatever becomes of this one; a start whose answer never
+		// did records nothing, as its control plane keeps nothing.
+		if err := o.recordConversation(ask.Conversation); err != nil {
+			if rerr := o.recordOutcome(request, guestagentstate.StartNotStarted); rerr != nil {
+				o.say(fmt.Sprintf("an owner's start not carried out was not recorded so: %v", rerr))
+			}
+
+			return err
 		}
 
-		return refuse(guestcheckout.WhyAgent)
-	}
-
-	return guestcheckout.Admission{Request: request, Start: func(ctx context.Context) error {
 		// A SESSION ENDED ONLY WHERE ONE WAS UP: one already down has no end to wait for.
 		return o.carry(ctx, request, attempt, state, restart && answer.Session == guestagentstate.SessionUp, ask.Task,
 			ask.Conversation)
@@ -539,50 +537,21 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 		if err := o.recordOutcome(request, guestagentstate.StartNotStarted); err != nil {
 			o.say(fmt.Sprintf("an owner's start abandoned was not recorded so: %v", err))
 		}
-
-		if err := restore(); err != nil {
-			o.say(fmt.Sprintf("the new conversation of an owner's start abandoned was not given back: %v", err))
-		}
 	}}
 }
 
 // recordConversation records conversation as the one every later start goes on with (#1526), where
-// it names one, and answers how to give back what it replaced: the record before it, or none. A
-// record there that cannot be read is replaced by nothing, and refuses.
-func (o agentOwner) recordConversation(conversation string) (func() error, error) {
+// it names one.
+func (o agentOwner) recordConversation(conversation string) error {
 	if conversation == "" {
-		return func() error { return nil }, nil
-	}
-
-	var before agentConversation
-
-	err := readRootRecord(o.conversation, o.settle.rootOnly, conversationMembers, &before)
-
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		before = agentConversation{}
-	case err != nil:
-		return nil, fmt.Errorf("read the agent's new conversation: %w", err)
+		return nil
 	}
 
 	if err := writeRootRecord(o.conversation, agentConversation{Conversation: conversation}); err != nil {
-		return nil, fmt.Errorf("record the agent's new conversation: %w", err)
+		return fmt.Errorf("record the agent's new conversation: %w", err)
 	}
 
-	// GIVEN BACK ONLY WHILE IT STILL NAMES THIS ONE: a later start's own is never undone.
-	return func() error {
-		var now agentConversation
-		if err := readRootRecord(o.conversation, o.settle.rootOnly, conversationMembers, &now); err != nil ||
-			now.Conversation != conversation {
-			return err
-		}
-
-		if before.Conversation == "" {
-			return os.Remove(o.conversation)
-		}
-
-		return writeRootRecord(o.conversation, before)
-	}, nil
+	return nil
 }
 
 // carry carries an admitted start out: its ticket, then the unit's reload where it was active or

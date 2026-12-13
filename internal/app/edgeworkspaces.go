@@ -43,8 +43,9 @@ type edgeWorkspaces struct {
 	// log says what a person's act left that the person is not told: a new conversation whose
 	// put-back failed (#1526). nil is slog's default.
 	log *slog.Logger
-	// fresh holds each workspace's one new conversation under way (#1526), by its id.
-	fresh sync.Map
+	// fresh is each workspace's one new conversation under way (#1526), by its id, under freshMu.
+	freshMu sync.Mutex
+	fresh   map[string]bool
 	// setup reads what became of a running workspace's repository's setup, as its guest
 	// reports it (#1588); nil is a control plane that serves no node wire to ask through.
 	setup func(ctx context.Context, ws workspace.Workspace) api.SetupState

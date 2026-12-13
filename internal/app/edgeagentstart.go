@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -348,25 +347,37 @@ func (e *edgeWorkspaces) startOnNewConversation(ctx context.Context, ws workspac
 	putBack, cancel := context.WithTimeout(context.WithoutCancel(ctx), putBackWait)
 	defer cancel()
 
-	if perr := e.a.PutBackConversation(putBack, ws.ID, conversation, ws.Conversation, ws.ConversationResumed); perr != nil {
-		e.logger().Warn("a new conversation whose start was refused was not put back; the workspace names it, and "+
-			"its agent begins it at its next start", "workspace", ws.ID, "conversation", conversation, "error", perr)
+	if perr := e.a.PutBackConversation(putBack, ws.ID, conversation, ws.Conversation, ws.CurrentCompute); perr != nil {
+		e.logger().Warn("a new conversation whose start was not accepted was not put back: the workspace names a "+
+			"conversation its agent may never have begun, and holds the one it held until it is removed; a new "+
+			"conversation or the workspace's removal clears it", "workspace", ws.ID, "conversation", conversation,
+			"error", perr)
 	}
 
 	return "", err
 }
 
 // beginning takes workspace id's one new conversation at a time, answering false where one is under
-// way.
+// way; what it holds is forgotten once given back.
 func (e *edgeWorkspaces) beginning(id string) (func(), bool) {
-	mu, _ := e.fresh.LoadOrStore(id, &sync.Mutex{})
+	e.freshMu.Lock()
+	defer e.freshMu.Unlock()
 
-	lock, ok := mu.(*sync.Mutex)
-	if !ok || !lock.TryLock() {
+	if e.fresh[id] {
 		return nil, false
 	}
 
-	return lock.Unlock, true
+	if e.fresh == nil {
+		e.fresh = map[string]bool{}
+	}
+
+	e.fresh[id] = true
+
+	return func() {
+		e.freshMu.Lock()
+		delete(e.fresh, id)
+		e.freshMu.Unlock()
+	}, true
 }
 
 // putBackWait bounds the put-back of a new conversation whose start was refused.

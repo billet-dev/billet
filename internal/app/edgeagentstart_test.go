@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -526,7 +527,7 @@ func TestEveryNewConversationIsOneTheGuestsStartTakes(t *testing.T) {
 // A NEW CONVERSATION IS NEVER BEGUN UNDER A SCHEDULED RUN, ONE AT A TIME, AND ITS PUT-BACK OUTLIVES ITS
 // ASK (#1526): a run's workspace is refused before anything is recorded or asked; a second while one
 // is under way is refused as a start under way; and a start refused after its asker went still puts
-// back the one it held, as it held it, a resumed one among them.
+// back the one it held, as it held it.
 func TestANewConversationWaitsForARunOneAtATimeAndPutsBackPastItsAsk(t *testing.T) {
 	t.Parallel()
 
@@ -556,9 +557,11 @@ func TestANewConversationWaitsForARunOneAtATimeAndPutsBackPastItsAsk(t *testing.
 	ws := runningWorkspace(t, ctl, a)
 	waiting, release := make(chan struct{}), make(chan struct{})
 
+	var began sync.Once
+
 	one := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
 		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
-			close(waiting)
+			began.Do(func() { close(waiting) })
 			<-release
 
 			return "r", nil
@@ -591,8 +594,15 @@ func TestANewConversationWaitsForARunOneAtATimeAndPutsBackPastItsAsk(t *testing.
 		t.Fatal(err)
 	}
 
-	resumed := again
-	resumed.ConversationResumed = true
+	// THE LOCK GIVEN BACK: the same workspace's next new conversation is not refused as under way.
+	if _, err := one.StartAgent(t.Context(), again, true, true); errors.Is(err, refuseAgentStarting) {
+		t.Fatalf("a new conversation after one ended was refused as under way: %v", err)
+	}
+
+	again, err = a.Workspace(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	refusing := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
@@ -603,13 +613,13 @@ func TestANewConversationWaitsForARunOneAtATimeAndPutsBackPastItsAsk(t *testing.
 		},
 	}
 
-	if _, err := refusing.StartAgent(ctx, resumed, true, true); !errors.Is(err, refuseAgentRunning) {
+	if _, err := refusing.StartAgent(ctx, again, true, true); !errors.Is(err, refuseAgentRunning) {
 		t.Fatalf("a refused new conversation answered %v", err)
 	}
 
 	if got, err := a.Workspace(t.Context(), ws.ID); err != nil || got.Conversation != again.Conversation ||
-		!got.ConversationResumed {
-		t.Errorf("after a refusal past its ask the workspace records %q (resumed %t, %v), want %q as resumed",
+		got.ConversationResumed != again.ConversationResumed {
+		t.Errorf("after a refusal past its ask the workspace records %q (resumed %t, %v), want %q as it was",
 			got.Conversation, got.ConversationResumed, err, again.Conversation)
 	}
 }

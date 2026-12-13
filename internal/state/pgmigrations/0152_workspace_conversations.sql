@@ -1,6 +1,6 @@
 -- migration 152: workspace_conversations
 --
--- EVERY CONVERSATION A WORKSPACE HELD BEFORE THE ONE IT HOLDS NOW (#1526). Its owner may start
+-- EVERY CONVERSATION A WORKSPACE HELD BEFORE ITS OWNER BEGAN ANOTHER (#1526). Its owner may start
 -- its coding agent on a new conversation: the control plane chooses its id, a lower-case UUID,
 -- and records it as the workspace's conversation in place of the one it held. The one it held is
 -- not deleted (its transcript is in the owner's home, which billet never reads) and stays
@@ -8,8 +8,11 @@
 -- holder through workspaces.conversation and, from this migration, through this table: the
 -- workspace that held it until its owner began another, the home it was kept in then
 -- (conversation_home, empty where never proved, as the workspace's own column is) and the branch
--- its guest last said its checkout was on then (checkout_branch, the guest's claim), and whether
--- its home was left unsettled then (home_unsettled, #1316), which a later clean stop never erases.
+-- its guest last said its checkout was on then (checkout_branch, the guest's claim), whether it
+-- was a resumed one (conversation_resumed, which a put-back restores), and whether its home was
+-- left unsettled then or by any stop of the workspace's since (home_unsettled, #1316), which a
+-- later clean stop never erases. A recovery that begins a conversation of its own (#1688) keeps
+-- nothing here, as before.
 -- ended_at is when it stopped being the workspace's, which orders it against every other holder.
 --
 -- HELD STILL WHILE ITS WORKSPACE IS OPEN: its guest may yet run it (a start the guest never carried
@@ -32,6 +35,7 @@ CREATE TABLE workspace_conversations (
     conversation_home text NOT NULL,
     checkout_branch text NOT NULL,
     home_unsettled text NOT NULL,
+    conversation_resumed bigint NOT NULL CHECK (conversation_resumed IN (0, 1)),
     ended_at text NOT NULL,
     PRIMARY KEY (workspace_id, conversation)
 );

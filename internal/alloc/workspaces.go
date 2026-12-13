@@ -3445,9 +3445,15 @@ func (a *Allocator) BeginConversation(ctx context.Context, id, from, conversatio
 			return fmt.Errorf("alloc: workspace %s: %w", id, ErrConversationMoved)
 		}
 
+		var resumed int64
+		if ws.ConversationResumed {
+			resumed = 1
+		}
+
 		if err := q.RecordPastWorkspaceConversation(ctx, ledgerdb.RecordPastWorkspaceConversationParams{
 			WorkspaceID: id, OwnerID: ws.OwnerID, Conversation: from, ConversationHome: ws.ConversationHome,
-			CheckoutBranch: ws.CheckoutBranch, HomeUnsettled: ws.HomeUnsettled, EndedAt: ts(a.now()),
+			CheckoutBranch: ws.CheckoutBranch, HomeUnsettled: ws.HomeUnsettled, ConversationResumed: resumed,
+			EndedAt: ts(a.now()),
 		}); err != nil {
 			return fmt.Errorf("alloc: keep workspace %s's conversation it held: %w", id, err)
 		}
@@ -3457,20 +3463,27 @@ func (a *Allocator) BeginConversation(ctx context.Context, id, from, conversatio
 }
 
 // PutBackConversation puts back the conversation workspace id held before conversation (#1526),
-// as it held it (resumed says it was a resumed one), only while the workspace still records
-// conversation: its owner's start was refused before it reached the guest, or by the guest, so the
-// agent never began it. The one it held is no longer among its past ones. It moves no epoch.
-func (a *Allocator) PutBackConversation(ctx context.Context, id, conversation, held string, resumed bool) error {
+// as its past row kept it, only while the workspace still records conversation and runs on compute,
+// the one its start was asked of: the guest did not say it began it. A replacement compute that
+// took the new one up keeps it. The one it held is no longer among its past ones. It moves no epoch.
+func (a *Allocator) PutBackConversation(ctx context.Context, id, conversation, held, compute string) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
-		var was int64
-		if resumed {
-			was = 1
+		// AS ITS PAST ROW KEPT IT: none there is nothing this put-back may restore.
+		past, err := state.ReadQueries(tx).ReadPastWorkspaceConversation(ctx,
+			ledgerdb.ReadPastWorkspaceConversationParams{WorkspaceID: id, Conversation: held})
+		if err != nil {
+			return fmt.Errorf("alloc: read workspace %s's conversation it held: %w", id, err)
+		}
+
+		if len(past) != 1 {
+			return fmt.Errorf("alloc: workspace %s: %w", id, ErrConversationMoved)
 		}
 
 		n, err := q.RestoreWorkspaceConversation(ctx, ledgerdb.RestoreWorkspaceConversationParams{
-			ID: id, FromConversation: conversation, ToConversation: held, ConversationResumed: was,
+			ID: id, FromConversation: conversation, ToConversation: held, ConversationResumed: past[0],
+			Compute: compute,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: put back workspace %s's conversation: %w", id, err)
@@ -3529,10 +3542,21 @@ func (a *Allocator) SetCheckoutBranch(ctx context.Context, id, branch string) er
 // to the node's closed set. An observation: it moves no epoch.
 func (a *Allocator) SetHomeUnsettled(ctx context.Context, id, why string) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := state.WriteQueries(tx).SetWorkspaceHomeUnsettled(ctx, ledgerdb.SetWorkspaceHomeUnsettledParams{
+		q := state.WriteQueries(tx)
+
+		if _, err := q.SetWorkspaceHomeUnsettled(ctx, ledgerdb.SetWorkspaceHomeUnsettledParams{
 			ID: id, HomeUnsettled: why,
 		}); err != nil {
 			return fmt.Errorf("alloc: record workspace %s's home unsettled: %w", id, err)
+		}
+
+		// AND ITS PAST CONVERSATIONS (#1526): the VMM that left it unsettled may yet have written one.
+		if why != "" {
+			if _, err := q.SetPastConversationsHomeUnsettled(ctx, ledgerdb.SetPastConversationsHomeUnsettledParams{
+				WorkspaceID: id, HomeUnsettled: why,
+			}); err != nil {
+				return fmt.Errorf("alloc: record workspace %s's past conversations' home unsettled: %w", id, err)
+			}
 		}
 
 		return nil

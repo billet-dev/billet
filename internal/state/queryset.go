@@ -352,6 +352,7 @@ type ReadOps interface {
 	ListWorkspacesOfOwner(ctx context.Context, arg ledgerdb.ListWorkspacesOfOwnerParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListWorkspacesOfConversationParams) ([]ledgerdb.Workspace, error)
 	ReadPastHolderOfConversation(ctx context.Context, arg ledgerdb.ReadPastHolderOfConversationParams) ([]ledgerdb.ReadPastHolderOfConversationRow, error)
+	ReadPastWorkspaceConversation(ctx context.Context, arg ledgerdb.ReadPastWorkspaceConversationParams) ([]int64, error)
 	ListOpenPastHoldersOfConversation(ctx context.Context, arg ledgerdb.ListOpenPastHoldersOfConversationParams) ([]ledgerdb.ListOpenPastHoldersOfConversationRow, error)
 	ListOpenWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListOpenWorkspacesOfConversationParams) ([]ledgerdb.ListOpenWorkspacesOfConversationRow, error)
 	ReadGolden(ctx context.Context, id string) (ledgerdb.Golden, error)
@@ -801,6 +802,7 @@ type WriteOps interface {
 	RestoreWorkspaceConversation(ctx context.Context, arg ledgerdb.RestoreWorkspaceConversationParams) (int64, error)
 	RecordPastWorkspaceConversation(ctx context.Context, arg ledgerdb.RecordPastWorkspaceConversationParams) error
 	ForgetPastWorkspaceConversation(ctx context.Context, arg ledgerdb.ForgetPastWorkspaceConversationParams) (int64, error)
+	SetPastConversationsHomeUnsettled(ctx context.Context, arg ledgerdb.SetPastConversationsHomeUnsettledParams) (int64, error)
 	RequestWorkspace(ctx context.Context, arg ledgerdb.RequestWorkspaceParams) (int64, error)
 	SetGoldenState(ctx context.Context, arg ledgerdb.SetGoldenStateParams) (int64, error)
 	InsertGoldenBuildOutput(ctx context.Context, arg ledgerdb.InsertGoldenBuildOutputParams) error

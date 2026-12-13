@@ -273,63 +273,45 @@ func TestAnOwnersNewConversationIsCarriedInItsTicket(t *testing.T) {
 	}
 }
 
-// AN ABANDONED START GIVES BACK THE CONVERSATION IT RECORDED (#1526), its answer never having reached
-// its asker, whose control plane puts its own back: to the one recorded before it, or none; but never
-// over a later start's own.
-func TestAnAbandonedNewConversationIsGivenBack(t *testing.T) {
+// AN OWNER'S NEW CONVERSATION IS RECORDED ONLY ONCE ITS START IS CARRIED OUT (#1526), its answer
+// having reached its asker: nothing at its admission, nothing where it is abandoned, and the new one,
+// for every later start, as the carried-out start's first act.
+func TestAnOwnersNewConversationIsRecordedOnceItsStartIsCarriedOut(t *testing.T) {
 	t.Parallel()
 
-	for name, before := range map[string]string{"none before": "", "one before": conversation} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			ow := newOwned(t)
-			working(t, ow, "Stop")
-
-			if before != "" {
-				if err := writeRootRecord(ow.o.conversation, agentConversation{Conversation: before}); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			a := ow.o.Admit(t.Context(), guestcheckout.StartAsk{Restart: true, Conversation: another})
-			if a.Abandon == nil {
-				t.Fatalf("admitted %+v, want a start", a)
-			}
-
-			a.Abandon()
-
-			var got agentConversation
-
-			err := readRootRecord(ow.o.conversation, ow.c.rootOnly, conversationMembers, &got)
-
-			switch {
-			case before == "" && !errors.Is(err, os.ErrNotExist):
-				t.Errorf("an abandoned start left %+v (%v), want none", got, err)
-			case before != "" && (err != nil || got.Conversation != before):
-				t.Errorf("an abandoned start left %+v (%v), want %s back", got, err, before)
-			}
-		})
-	}
-
-	// A LATER START'S OWN STANDS.
 	ow := newOwned(t)
 	working(t, ow, "Stop")
 
 	a := ow.o.Admit(t.Context(), guestcheckout.StartAsk{Restart: true, Conversation: another})
-	if a.Abandon == nil {
+	if a.Abandon == nil || a.Start == nil {
 		t.Fatalf("admitted %+v, want a start", a)
 	}
 
-	if err := writeRootRecord(ow.o.conversation, agentConversation{Conversation: conversation}); err != nil {
-		t.Fatal(err)
+	if _, err := os.Lstat(ow.o.conversation); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("its admission recorded the new conversation (%v), want nothing yet", err)
 	}
 
 	a.Abandon()
 
+	if _, err := os.Lstat(ow.o.conversation); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an abandoned start recorded the new conversation (%v)", err)
+	}
+
+	ow = newOwned(t)
+	working(t, ow, "Stop")
+
+	a = ow.o.Admit(t.Context(), guestcheckout.StartAsk{Restart: true, Conversation: another})
+	if a.Start == nil {
+		t.Fatalf("admitted %+v, want a start", a)
+	}
+
+	if err := a.Start(t.Context()); err != nil {
+		t.Logf("the start: %v", err)
+	}
+
 	var got agentConversation
 	if err := readRootRecord(ow.o.conversation, ow.c.rootOnly, conversationMembers, &got); err != nil ||
-		got.Conversation != conversation {
-		t.Errorf("an abandoned start undid a later one's: %+v (%v)", got, err)
+		got.Conversation != another {
+		t.Errorf("a carried-out start recorded %+v (%v), want %s", got, err, another)
 	}
 }
