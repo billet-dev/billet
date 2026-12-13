@@ -3053,6 +3053,8 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 		}
 	}
 
+	b.part("restart", "batch-read", lap)
+
 	if slices.Contains(groups, "") {
 		for _, p := range run {
 			if err := b.restartAlone(ctx, p); err != nil {

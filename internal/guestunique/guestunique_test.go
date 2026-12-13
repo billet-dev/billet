@@ -2972,9 +2972,9 @@ func TestABarrierTimesTheBarriersParts(t *testing.T) {
 
 	// THE BUS AND SYSTEMD'S RE-EXEC BY THEIR OWN NAMES, an ended unit by its own, then the units restarted
 	// together by their kills, their restart and their proofs, then what came.
-	if want := []string{"dbus.service", "systemd-reexec", "snapd.service", "batch-order", "batch-kill",
-		"batch-restart", "batch-prove", "cron.service", "batch-kill", "batch-restart", "batch-prove", "what-came",
-		"own-files"}; !slices.Equal(restart, want) {
+	if want := []string{"dbus.service", "systemd-reexec", "snapd.service", "batch-order", "batch-read", "batch-kill",
+		"batch-restart", "batch-prove", "cron.service", "batch-read", "batch-kill", "batch-restart", "batch-prove",
+		"what-came", "own-files"}; !slices.Equal(restart, want) {
 		t.Errorf("restart's parts were %v, want %v", restart, want)
 	}
 
@@ -3383,11 +3383,14 @@ func TestARunWithAnEmptyCgroupIsRestartedOneAtATime(t *testing.T) {
 	g := newGuest(t)
 	asked := 0
 
-	var rsyslogKilledAtReread bool
+	var rsyslogProved, rsyslogKilledAtReread, rsyslogProvedAtReread bool
 
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value systemd-journald.service" {
+		switch strings.Join(append([]string{cmd}, args...), " ") {
+		case "systemctl is-active --quiet rsyslog.service":
+			rsyslogProved = true
+		case "systemctl show --property=ControlGroup --value systemd-journald.service":
 			asked++
 			if asked == 1 {
 				return "\n", nil
@@ -3395,6 +3398,7 @@ func TestARunWithAnEmptyCgroupIsRestartedOneAtATime(t *testing.T) {
 
 			raw, _ := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/rsyslog.service/cgroup.kill"))
 			rsyslogKilledAtReread = string(raw) == "1"
+			rsyslogProvedAtReread = rsyslogProved && slices.Contains(g.ran, "systemctl restart rsyslog.service")
 		}
 
 		return output(ctx, bound, cmd, args...)
@@ -3409,8 +3413,9 @@ func TestARunWithAnEmptyCgroupIsRestartedOneAtATime(t *testing.T) {
 	}
 
 	// RSYSLOG, BEFORE IT IN THE RUN, KILLED, RESTARTED AND PROVED ALONE before journald is asked again.
-	if !rsyslogKilledAtReread {
-		t.Error("journald was asked again before rsyslog, before it, was restarted alone")
+	if !rsyslogKilledAtReread || !rsyslogProvedAtReread {
+		t.Errorf("journald was asked again before rsyslog, before it, was killed (%t), restarted alone and proved (%t)",
+			rsyslogKilledAtReread, rsyslogProvedAtReread)
 	}
 
 	for _, unit := range []string{"rsyslog.service", "systemd-journald.service"} {
@@ -3421,5 +3426,74 @@ func TestARunWithAnEmptyCgroupIsRestartedOneAtATime(t *testing.T) {
 
 	if slices.Contains(g.ran, "systemctl restart rsyslog.service systemd-journald.service") {
 		t.Error("the run was restarted together")
+	}
+}
+
+// A RUN RESTARTED ONE UNIT AT A TIME REFUSES ON ITS UNITS' FAILURES (#939): a restart or a proof that
+// fails there refuses the fork, as one in a run restarted together does.
+func TestARunRestartedOneAtATimeRefusesOnAFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, failing := range []string{"systemctl restart rsyslog.service", "systemctl is-active --quiet rsyslog.service"} {
+		g := newGuest(t)
+		asked := 0
+
+		output := g.b.output
+		g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+			line := strings.Join(append([]string{cmd}, args...), " ")
+			if line == "systemctl show --property=ControlGroup --value systemd-journald.service" {
+				asked++
+				if asked == 1 {
+					return "\n", nil
+				}
+			}
+
+			if line == failing {
+				return "", errors.New("failed")
+			}
+
+			return output(ctx, bound, cmd, args...)
+		}
+
+		if refusal := g.prove(t); refusal != guesthold.RefusedServices {
+			t.Errorf("%s failing in a run restarted one at a time: Prove = %q, want %q", failing, refusal,
+				guesthold.RefusedServices)
+		}
+
+		if slices.Contains(g.ran, "systemctl list-jobs --no-legend --no-pager") {
+			t.Errorf("%s failing: the barrier went on past the restart", failing)
+		}
+
+		if _, err := os.Stat(g.b.path(MarkerPath)); err == nil {
+			t.Errorf("%s failing: the fork was marked unique", failing)
+		}
+	}
+}
+
+// A RUN OF EVERY UNIT IS GIVEN AS LONG AS ALL OF THEM ONE AFTER ANOTHER (#939): cron's KillMode as a
+// control group's, the rank is one run of five.
+func TestARunIsGivenAsLongAsItsUnitsAlone(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		answer, err := output(ctx, bound, cmd, args...)
+		if len(args) > 3 && args[0] == "show" && args[3] == "--property=KillMode" {
+			answer = strings.Replace(answer, "KillMode=process", "KillMode=control-group", 1)
+		}
+
+		return answer, err
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	run := "systemctl restart rsyslog.service systemd-journald.service cron.service systemd-networkd.service " +
+		"systemd-timesyncd.service"
+	if bound, ok := g.bounds[run]; !ok || bound != 5*commandBound {
+		t.Errorf("the run of five was bounded by %s (asked %t), want %s", bound, ok, 5*commandBound)
 	}
 }
