@@ -1907,7 +1907,7 @@ func TestAFreshContainersEngineListensOnItsSocketsInItsDirectory(t *testing.T) {
 	// A SOCKET THAT CANNOT BE MADE (its path past a Unix socket's bound) releases the lock too.
 	long := filepath.Join(filepath.Dir(dir), strings.Repeat("l", 120))
 
-	if _, err := freshListeners(t.Context(), long, owner); err == nil || errors.Is(err, ErrFreshHeld) {
+	if _, err := freshListeners(t.Context(), long, owner); err == nil || !strings.Contains(err.Error(), "listen on") {
 		t.Fatalf("a socket past its path's bound: %v, want its listen refused", err)
 	}
 

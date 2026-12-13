@@ -2697,8 +2697,9 @@ func Serve(ctx context.Context, cfg Config) error {
 var (
 	// ErrFreshMicroVM is a fresh start asked of a MicroVM's engine.
 	ErrFreshMicroVM = errors.New("guestbrowser: a fresh container's engine is no MicroVM's")
-	// ErrFreshVM is a fresh start asked in a guest with vsock, which is a VM's and may be a fork's.
-	ErrFreshVM = errors.New("guestbrowser: a guest with vsock is a VM's, never a fresh container")
+	// ErrFreshVM is a fresh start asked in a guest whose /dev has vsock, which is a VM's and may be
+	// a fork's.
+	ErrFreshVM = errors.New("guestbrowser: a guest whose /dev has vsock is a VM's, never a fresh container")
 	// ErrFreshSockets is a directory for the sockets that is not one the engine makes and
 	// trusts: not absolute and clean, under a directory another account may write, or holding
 	// something other than a socket under a socket's name.
@@ -2717,7 +2718,7 @@ const (
 // ServeFresh serves the engine of a container started fresh from its image, for local development:
 // never a fork of a snapshot, so nothing it holds was any other guest's and ADR-042's proof that a
 // fork was made unique has nothing to prove. Its four ports are Unix sockets in FreshSocketDir,
-// which it makes root's alone; a container has no vsock, and a guest with vsock is refused, since
+// which it makes root's alone; a container has no vsock, and a guest whose /dev has vsock is refused, since
 // it is a VM's and may be a fork's. Its node reaches the sockets through the container.
 func ServeFresh(ctx context.Context, cfg Config) error {
 	return serveFresh(ctx, cfg, freshPlace{dir: FreshSocketDir, vsock: vsockDevice}, ServeOn)
@@ -2773,7 +2774,7 @@ type freshSockets struct {
 func (f freshSockets) unlock() { _ = f.lock.Close() }
 
 // freshListeners makes a fresh container's four sockets in dir, an absolute, clean directory under
-// directories no other account could replace (a sticky one aside), which it makes owner's alone;
+// directories no other account could replace, which it makes owner's alone;
 // under a lock no other engine holds; each socket made afresh, a stale one cleared and anything
 // else under its name refused.
 func freshListeners(ctx context.Context, dir string, owner uint32) (freshSockets, error) {

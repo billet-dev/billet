@@ -42,6 +42,22 @@ func TestAFreshContainersEngineIsStartedWhole(t *testing.T) {
 		t.Fatalf("--fresh-boot served %+v, want one fresh engine on the image's paths", served)
 	}
 
+	// ITS LOG IS THE COMMAND'S STANDARD ERROR.
+	var said bytes.Buffer
+
+	env := cli.Env{Stdin: strings.NewReader(""), Stdout: &said, Stderr: &said, Getenv: func(string) string { return "" }}
+	if err := browser(t.Context(), env, []string{"serve", "--fresh-boot"}); err != nil {
+		t.Fatal(err)
+	}
+
+	served[len(served)-1].Log.Info("the engine's word")
+
+	if !strings.Contains(said.String(), "the engine's word") {
+		t.Errorf("the engine's log went elsewhere than the command's standard error: %q", said.String())
+	}
+
+	served = served[:1]
+
 	for _, flag := range [][]string{
 		{"--microvm"}, {"--narrowed"}, {"--launches", "/sys/fs/cgroup/x"}, {"--browser-dir", "/var/lib/x"},
 		{"--devtools-port", "1"}, {"--egress-port", "1"}, {"--egress-socket", "/run/x"}, {"--microvm=false"},
