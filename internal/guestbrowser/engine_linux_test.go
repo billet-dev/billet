@@ -1642,3 +1642,70 @@ func TestAProofIsReadToItsBoundAndNoFurther(t *testing.T) {
 		t.Errorf("a proof one byte past its bound is taken %t (%v), want it not taken", taken, err)
 	}
 }
+
+// A FRESH CONTAINER'S ENGINE HAS NO FORK TO PROVE: started fresh from its image, its start goes past
+// the barrier with no marker, to its next check, where a fork's engine is refused.
+func TestAFreshContainersEngineHasNoForkToProve(t *testing.T) {
+	e, _, _ := testEngine(t)
+	e.cfg.FreshBoot = true
+
+	_, err := e.Start(t.Context(), validIdentity(), false, nil, &countingPack{})
+	if err == nil || errors.Is(err, ErrNotUnique) {
+		t.Fatalf("Start = %v, want it past the barrier and refused at its next check", err)
+	}
+
+	fork, _, _ := testEngine(t)
+
+	if _, err := fork.Start(t.Context(), validIdentity(), false, nil, &countingPack{}); !errors.Is(err, ErrNotUnique) {
+		t.Fatalf("a fork's engine with no marker: %v, want ErrNotUnique", err)
+	}
+}
+
+// A FRESH CONTAINER'S ENGINE LISTENS ON ITS FOUR SOCKETS IN ITS DIRECTORY, each made afresh and
+// its owner's alone; a directory that is not absolute and clean, or a MicroVM's engine, is refused
+// before anything listens.
+func TestAFreshContainersEngineListensOnItsSocketsInItsDirectory(t *testing.T) {
+	// A SHORT PATH, within a Unix socket's bound.
+	dir, err := os.MkdirTemp("", "gbf") //nolint:usetesting // a Unix socket's path bound
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	// WHAT AN EARLIER ENGINE LEFT is made afresh, never refused.
+	if err := os.WriteFile(filepath.Join(dir, FreshCDPSocket), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := freshListeners(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("freshListeners: %v", err)
+	}
+
+	t.Cleanup(func() { closeListeners(&ls) })
+
+	for name, l := range map[string]net.Listener{FreshControlSocket: ls.Control, FreshCDPSocket: ls.CDP,
+		FreshViewSocket: ls.View, FreshInputSocket: ls.Input} {
+		path := filepath.Join(dir, name)
+
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode().Type() != os.ModeSocket || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v, %v; want a socket of its owner's alone", name, info, err)
+		}
+
+		if l == nil || l.Addr().String() != path {
+			t.Errorf("%s: listener %v, want one on %s", name, l, path)
+		}
+	}
+
+	for _, bad := range []string{"relative", dir + "/./x", ""} {
+		if _, err := freshListeners(t.Context(), bad); err == nil {
+			t.Errorf("%q was listened in", bad)
+		}
+	}
+
+	if err := ServeFresh(t.Context(), Config{Launches: "/sys/fs/cgroup/x"}, dir); err == nil {
+		t.Error("a MicroVM's engine was served fresh")
+	}
+}

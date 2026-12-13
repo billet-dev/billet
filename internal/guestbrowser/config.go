@@ -38,6 +38,11 @@ type Config struct {
 	// is removed. The engine must be a child subreaper (ServeOn makes it one), or no launch
 	// starts. Empty is a Firecracker guest's engine, which none of this changes.
 	Launches string
+	// FreshBoot says the engine runs in a container started fresh from its image (`billet dev
+	// browsers`), never a fork of a snapshot: nothing it holds was any other guest's, so ADR-042's
+	// proof that a fork was made unique has nothing to prove and is not asked. Only ServeFresh sets
+	// it, which only that container's entrypoint reaches; a fork's engine never does.
+	FreshBoot bool
 	// BrowserDir is the browser account's own directory in a MicroVM, which its agent made the
 	// account's alone (0700): every launch's profile, home and display cookie are made there, by
 	// the helper, since the engine can neither enter it nor give a file away to the account. It

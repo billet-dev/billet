@@ -15,6 +15,12 @@ func Serve(context.Context, Config) error {
 	return fmt.Errorf("billet guest browser runs inside a Linux guest, and this is %s", runtime.GOOS)
 }
 
+// ServeFresh refuses: a fresh container's engine runs inside a Linux container, and this is not
+// Linux.
+func ServeFresh(context.Context, Config, string) error {
+	return fmt.Errorf("billet guest browser runs inside a Linux container, and this is %s", runtime.GOOS)
+}
+
 // extendedAccess reads no access list off Linux, where the engine never serves: the
 // policy check's mode bits alone are what its tests there exercise.
 func extendedAccess(*os.File) (bool, error) { return false, nil }

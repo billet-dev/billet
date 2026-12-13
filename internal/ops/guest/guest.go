@@ -661,7 +661,7 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if len(args) == 0 || args[0] != "serve" {
-		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR] [--microvm ...]\n" +
+		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR] [--microvm ... | --fresh-boot --sockets DIR]\n" +
 			"       billet guest browser harden [--chrome PATH]\n" +
 			"       billet guest browser helper DIR OP NAME")
 	}
@@ -677,6 +677,9 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	devtoolsPort := fs.Int("devtools-port", defaultMicroVMDevToolsPort, "with --microvm, Chrome's fixed DevTools port")
 	egressPort := fs.Int("egress-port", defaultMicroVMEgressPort, "with --microvm, the relay's port Chrome's proxy names")
 	egressSocket := fs.String("egress-socket", defaultMicroVMEgressSocket, "with --microvm, the agent's forwarder's socket")
+	freshBoot := fs.Bool("fresh-boot", false, "serve a container started fresh from its image (billet dev browsers), "+
+		"no fork's engine, on Unix sockets in --sockets")
+	sockets := fs.String("sockets", "", "with --fresh-boot, the directory the engine's sockets are made in")
 
 	if err := cli.Parse(fs, args[1:]); err != nil {
 		return err
@@ -684,6 +687,18 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 
 	if *chrome == "" || *xvfb == "" || *state == "" {
 		return errors.New("--chrome, --xvfb and --state each name something")
+	}
+
+	if *freshBoot || *sockets != "" {
+		if !*freshBoot || *sockets == "" || *microvm || *narrowed {
+			return errors.New("--fresh-boot and --sockets go together, and with no --microvm")
+		}
+
+		ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+
+		return guestbrowser.ServeFresh(ctx, guestbrowser.Config{Chrome: *chrome, Xvfb: *xvfb, User: defaultBrowserUser,
+			State: *state, Log: slog.New(slog.NewTextHandler(env.Stderr, nil))}, *sockets)
 	}
 
 	if *microvm || *narrowed {

@@ -47,6 +47,14 @@ const (
 	InputPort   = 5156
 )
 
+// The sockets a fresh container's engine (ServeFresh) listens on in its directory, one a port.
+const (
+	FreshControlSocket = "control"
+	FreshCDPSocket     = "cdp"
+	FreshViewSocket    = "view"
+	FreshInputSocket   = "input"
+)
+
 // HardenedMarker is the file `billet guest browser harden` writes, root's and regular, once
 // it has taken Chrome's whole path (#1022), and removes before it begins: the engine runs
 // no Chrome without it, so a walk that stopped part-way, which may have taken the program

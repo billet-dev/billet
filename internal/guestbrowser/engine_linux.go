@@ -476,6 +476,9 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 	// MicroVM the barrier is the agent's proof of a fork, which it makes before it starts the
 	// engine at all (guestmicrovm); a marker of root's could not be told from another's there.
 	switch {
+	case e.cfg.FreshBoot && e.cfg.Launches == "":
+		// A CONTAINER STARTED FRESH FROM ITS IMAGE (ServeFresh) shares no snapshot with any other
+		// guest: there is no fork to prove unique.
 	case e.cfg.Launches == "":
 		if err := proveUnique(e.marker, e.markerOwner); err != nil {
 			return Started{}, err
@@ -2683,4 +2686,73 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 
 	return ServeOn(ctx, NewEngine(cfg), ls)
+}
+
+// ServeFresh serves the engine of a container started fresh from its image (`billet dev browsers`,
+// cfg.FreshBoot): its four ports as Unix sockets in dir, which the host mounts into the container
+// and its node dials, since a container has no vsock.
+func ServeFresh(ctx context.Context, cfg Config, dir string) error {
+	if cfg.Launches != "" {
+		return errors.New("guestbrowser: a fresh container's engine is no MicroVM's")
+	}
+
+	ls, err := freshListeners(ctx, dir)
+	if err != nil {
+		return err
+	}
+
+	cfg.FreshBoot = true
+
+	return ServeOn(ctx, NewEngine(cfg), ls)
+}
+
+// freshListeners makes a fresh container's four sockets in dir, an absolute, clean directory, each
+// made afresh and its owner's alone.
+func freshListeners(ctx context.Context, dir string) (Listeners, error) {
+	var ls Listeners
+
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return ls, fmt.Errorf("guestbrowser: %q is no absolute, clean directory for the engine's sockets", dir)
+	}
+
+	sockets := []struct {
+		name string
+		into *net.Listener
+	}{{FreshControlSocket, &ls.Control}, {FreshCDPSocket, &ls.CDP}, {FreshViewSocket, &ls.View}, {FreshInputSocket, &ls.Input}}
+
+	for _, s := range sockets {
+		path := filepath.Join(dir, s.name)
+
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			closeListeners(&ls)
+
+			return Listeners{}, fmt.Errorf("guestbrowser: clear %s: %w", path, err)
+		}
+
+		l, err := (&net.ListenConfig{}).Listen(ctx, "unix", path)
+		if err != nil {
+			closeListeners(&ls)
+
+			return Listeners{}, fmt.Errorf("guestbrowser: listen on %s: %w", path, err)
+		}
+
+		*s.into = l
+
+		if err := os.Chmod(path, 0o600); err != nil {
+			closeListeners(&ls)
+
+			return Listeners{}, fmt.Errorf("guestbrowser: hold %s to its owner: %w", path, err)
+		}
+	}
+
+	return ls, nil
+}
+
+// closeListeners closes whichever of ls were made.
+func closeListeners(ls *Listeners) {
+	for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+		if l != nil {
+			_ = l.Close()
+		}
+	}
 }
