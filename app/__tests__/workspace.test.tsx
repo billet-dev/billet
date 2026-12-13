@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 
 import { Refusal } from "../src/api/client";
 import { notes, since, WorkspaceView, type WorkspaceActions } from "../src/screens/workspace";
+import type { Workspace } from "../src/workspaces/words";
 import { aWorkspace } from "./fixtures";
 
 function actions(): WorkspaceActions & { [k: string]: jest.Mock } {
@@ -128,8 +129,10 @@ describe("a workspace's screen", () => {
   it("says what its start waits for, its node's closing it and its last suspend's refusal, each under its own label with when it began", async () => {
     const waitAt = "2026-12-13T09:30:00Z";
     const closedAt = "2026-12-13T11:45:00Z";
-    const wait = "its host's node is older than a start that carries its conversation";
-    const closed = "closed by its node: its node could not read what its network rules should be";
+    // THE CONTROLLER'S OWN WORDS (internal/workspacectl's startWaitingWords, internal/workspace's
+    // EgressRecordUnread), as the API answers them.
+    const wait = "its host has not taken it, which happens while the host has no room for its scratch or takes no work; it is asked again, less often, and never given up";
+    const closed = "closed by its node: its node could not read what its network rules should be; it reaches nothing until its node can serve its rules again, and is not ended for it";
     const refused = "its host no longer suspends a workspace; ask again once it does";
 
     // A RESUMING WORKSPACE WAITS; a running one may be closed and refused a suspend: never both at once.
@@ -142,6 +145,11 @@ describe("a workspace's screen", () => {
       ["Network", `${closed} (since ${new Date(closedAt).toLocaleString()})`],
       ["Last suspend", refused],
     ]);
+
+    await view(aWorkspace({ state: "resuming", start_waiting: wait, start_waiting_since: waitAt }));
+    expect(screen.getByText("Waiting to start")).toBeTruthy();
+    expect(screen.getByText(`${wait} (since ${new Date(waitAt).toLocaleString()})`)).toBeTruthy();
+    await screen.unmount();
 
     await view(aWorkspace({ state: "running", egress_closed: closed, egress_closed_since: closedAt, suspend_refusal: refused }));
     expect(screen.getByText("Network")).toBeTruthy();
@@ -233,5 +241,37 @@ describe("a workspace's screen", () => {
 
     expect(screen.queryByText("Fix the flaky test.")).toBeNull();
     expect(button("Confirm the task")).toBeNull();
+  });
+});
+
+describe("a waiting task's controls", () => {
+  it("carry nothing armed for one task to the next a read shows", async () => {
+    const task = (id: string) => ({
+      id,
+      prompt: `do ${id}`,
+      asked_by: "client",
+      asked_at: "2026-12-13T09:30:00Z",
+      permission_mode: "default",
+      state: "waiting",
+    });
+    const a = actions();
+    const ws = aWorkspace({ state: "running", waiting_task: task("t-1") as Workspace["waiting_task"] });
+    const { rerender } = await render(<WorkspaceView ws={ws} busy="" refusal={null} offerDiscard={false} startOutcome="" actions={a} />);
+    await fireEvent.press(screen.getByRole("button", { name: "Discard the task" }));
+    expect(screen.getByRole("button", { name: "Press again to discard" })).toBeTruthy();
+
+    await rerender(
+      <WorkspaceView
+        ws={{ ...ws, waiting_task: task("t-2") as Workspace["waiting_task"] }}
+        busy=""
+        refusal={null}
+        offerDiscard={false}
+        startOutcome=""
+        actions={a}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Press again to discard" })).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "Discard the task" }));
+    expect(a.onDiscardTask).not.toHaveBeenCalled();
   });
 });

@@ -2,7 +2,7 @@
 // pull requests, and what its person may ask of it. Which asks are offered follows the role
 // the API answered (an owner's, a collaborator's, a viewer's); whether one is allowed is still
 // the API's to decide, and a refusal is shown in its words.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { defaultMode, modesSaid, permissionModes } from "../agent/modes";
 import type { Refusal } from "../api/client";
@@ -81,6 +81,7 @@ export function notes(ws: Workspace): [string, string][] {
 
 export function WorkspaceView({
   ws,
+  stale,
   busy,
   refusal,
   offerDiscard,
@@ -88,6 +89,8 @@ export function WorkspaceView({
   actions,
 }: {
   ws: Workspace;
+  // stale is why it could not be read again, where its last read failed: what is shown is the read before.
+  stale?: Refusal;
   busy: string;
   refusal: Refusal | null;
   offerDiscard: boolean;
@@ -102,6 +105,9 @@ export function WorkspaceView({
   const [taskMode, setTaskMode] = useState<string>(defaultMode);
   const [interrupt, setInterrupt] = useState(false);
   const [confirmInterrupt, setConfirmInterrupt] = useState(false);
+  // AN INTERRUPT CHOSEN FOR ONE TASK is never carried to the next.
+  const waitingID = ws.waiting_task?.id ?? "";
+  useEffect(() => setConfirmInterrupt(false), [waitingID]);
 
   const owner = ws.role === "owner";
   const waiting = owner ? ws.waiting_task : undefined;
@@ -141,6 +147,9 @@ export function WorkspaceView({
             : ""}
         </Body>
       ) : null}
+      {stale ? (
+        <Body muted>{`It could not be read again just now (${stale.message}); what is shown may be out of date, and it is read again shortly.`}</Body>
+      ) : null}
       {notes(ws).map(([label, words]) => (
         <Field key={label} label={label}>
           {words}
@@ -165,7 +174,8 @@ export function WorkspaceView({
                   : "Confirmed before the workspace's first launch, its agent begins with it, and goes on with it " +
                     "after a crash."}
               </Body>
-              <Row>
+              {/* KEYED BY THE TASK, so nothing armed for one task carries over to the next a read shows. */}
+              <Row key={waiting.id}>
                 {ws.state === "running" ? (
                   <Button
                     title="Interrupt what it is doing"

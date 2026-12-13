@@ -126,22 +126,55 @@ describe("a workspace's screen with its asks", () => {
     expect(open).toHaveBeenCalledWith("fffffffffffffffffffffffffffffff1");
   });
 
-  it("reads a running workspace again with nothing asked, so its node's closing it and restoring it are said", async () => {
+  it("reads a running workspace again every thirty seconds with nothing asked, so its node's closing it and restoring it are said", async () => {
     jest.useFakeTimers();
     const cp = aControlPlane();
     cp.set({ state: "running", request: "", egress_closed: "", egress_closed_since: "" });
     await mount(cp);
+    const reads = () => cp.asked.filter((a) => a.method === "GET").length;
+    const mounted = reads();
     expect(screen.queryByText("Network")).toBeNull();
 
-    const closed = "closed by its node: its node could not read what its network rules should be";
+    const closed = "closed by its node: its node could not read what its network rules should be; it reaches nothing until its node can serve its rules again, and is not ended for it";
     cp.set({ egress_closed: closed, egress_closed_since: "2026-12-13T09:30:00Z" });
-    await act(async () => jest.advanceTimersByTime(runningEvery));
+    // NOT A READ BEFORE THIRTY SECONDS, and one at them.
+    await act(async () => jest.advanceTimersByTime(runningEvery - 1));
+    expect(reads()).toBe(mounted);
+    await act(async () => jest.advanceTimersByTime(1));
+    expect(reads()).toBe(mounted + 1);
     expect(screen.getByText("Network")).toBeTruthy();
-    expect(screen.getByText(new RegExp(`^${closed} \\(since `))).toBeTruthy();
 
     cp.set({ egress_closed: "", egress_closed_since: "" });
     await act(async () => jest.advanceTimersByTime(runningEvery));
     expect(screen.queryByText("Network")).toBeNull();
+  });
+
+  it("keeps the page when a timed read fails, saying it may be out of date, and shows it no longer on a 404", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+
+    cp.stage(`GET ${path}`, 503, { error: { code: "unavailable", message: "the workspace could not be read" } });
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(screen.getByText("fix-login")).toBeTruthy();
+    expect(screen.getByText(/could not be read again just now/)).toBeTruthy();
+
+    cp.stage(`GET ${path}`, 404, { error: { code: "not_found", message: "no workspace you may see has that id" } });
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(screen.queryByText("fix-login")).toBeNull();
+    expect(screen.getByText(/no workspace you may see has that id/)).toBeTruthy();
+  });
+
+  it("asks nothing on its own while another screen covers it", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await render(<WorkspaceScreen id={aWorkspace().id} api={cp.api} ask={(call) => answer(call)} open={jest.fn()} active={false} />);
+    await screen.findByText("fix-login");
+    const reads = cp.asked.length;
+    await act(async () => jest.advanceTimersByTime(runningEvery * 3));
+    expect(cp.asked.length).toBe(reads);
   });
 
   it("follows its own agent start until its guest says, and says a later start replaced it", async () => {
