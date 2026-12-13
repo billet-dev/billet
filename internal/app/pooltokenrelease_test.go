@@ -59,6 +59,11 @@ func TestTheControllersPoolTokensNameItsBuild(t *testing.T) {
 		t.Fatalf("a plane of another release spent the controller's token: %v", err)
 	}
 
+	// THE REFUSAL HELD THE ORDER, so a person releases it before this build's host asks.
+	if err := cp.allocator.ReleasePoolJoin(ctx, "pa"); err != nil {
+		t.Fatalf("a person releases the hold: %v", err)
+	}
+
 	operator, err := NewAllocator(cfg, cp.db)
 	if err != nil {
 		t.Fatal(err)

@@ -300,8 +300,8 @@ func (h *handler) poolRefusal(w http.ResponseWriter, node, fingerprint string, e
 		writeErr(w, http.StatusConflict, nodeapi.CodeRefused, poolOrderClosed)
 	case errors.Is(err, alloc.ErrPoolTokenRelease):
 		// A TOKEN OF ANOTHER RELEASE NEVER BECOMES SPENDABLE (#1591), so the host is refused
-		// rather than asked again: its order is held for a person once its tokens lapse. Both
-		// releases are in the log, and nothing is quoted to the host.
+		// rather than asked again: the ledger held its order for a person as it refused, naming
+		// both releases. Both are in the log too, and nothing is quoted to the host.
 		h.log.Warn("a pool host's enrollment was refused: its token was minted under another release",
 			"node", node, "fingerprint", fingerprint, "error", err)
 		writeErr(w, http.StatusConflict, nodeapi.CodeRefused, poolTokenRelease)

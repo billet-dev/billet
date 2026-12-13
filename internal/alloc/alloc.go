@@ -313,7 +313,6 @@ func WithAllowedHostsRequired(require bool) Option {
 	return func(a *Allocator) { a.requireAllowedHosts = require }
 }
 
-// WithClock replaces the clock. Test-only in practice.
 // WithRelease names the build of the billet this allocator runs in (version.Build), which
 // a pool order's join token is minted under and must be spent under (#1591): a host boots
 // held to its plane's release (#1558), and a token minted under another one is a plane
@@ -323,6 +322,7 @@ func WithRelease(release string) Option {
 	return func(a *Allocator) { a.release = release }
 }
 
+// WithClock replaces the clock. Test-only in practice.
 func WithClock(now func() time.Time) Option {
 	return func(a *Allocator) { a.now = now }
 }

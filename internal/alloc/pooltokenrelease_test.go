@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,13 +26,28 @@ func planeAt(t *testing.T, a *Allocator, release string, now *time.Time) *Alloca
 	return other
 }
 
+// requireHeldForRelease holds order pa to a hold for a person naming both releases, which
+// the pool does not count as a host on its way.
+func requireHeldForRelease(t *testing.T, a *Allocator, minted, plane string) {
+	t.Helper()
+
+	o, err := a.ReadPoolOrder(t.Context(), "pa")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(o.JoinHold, minted) || !strings.Contains(o.JoinHold, plane) {
+		t.Fatalf("order pa's hold = %q, want one naming %q and %q", o.JoinHold, minted, plane)
+	}
+}
+
 // requireReleaseRefusal holds err to the refusal of a token minted under minted by a plane
 // at plane.
 func requireReleaseRefusal(t *testing.T, err error, minted, plane string) {
 	t.Helper()
 
-	var refusal *PoolTokenReleaseError
-	if !errors.As(err, &refusal) || !errors.Is(err, ErrPoolTokenRelease) {
+	refusal, ok := errors.AsType[*PoolTokenReleaseError](err)
+	if !ok || !errors.Is(err, ErrPoolTokenRelease) {
 		t.Fatalf("enrollment = %v, want ErrPoolTokenRelease", err)
 	}
 
@@ -44,8 +60,9 @@ func requireReleaseRefusal(t *testing.T, err error, minted, plane string) {
 // its boot held it to the release that minted its token (#1558), so a token of another
 // release is a plane that changed release while the host prepared. On both paths a pool
 // host enrolls by (its request under the token, and its source's admission) the token is
-// refused naming both releases, nothing is spent, and the release that minted it still
-// enrolls the host.
+// refused naming both releases, nothing is spent, and the order is held for a person at
+// once, naming both, so the pool orders another rather than wait out the token; once a
+// person releases the hold, the release that minted the token still enrolls the host.
 func TestAPoolTokenIsSpentOnlyUnderTheReleaseThatMintedIt(t *testing.T) {
 	t.Parallel()
 
@@ -76,6 +93,12 @@ func TestAPoolTokenIsSpentOnlyUnderTheReleaseThatMintedIt(t *testing.T) {
 				t.Fatalf("uses left after the refusal = %v, want the token unspent", left)
 			}
 
+			requireHeldForRelease(t, minted, testRelease, "v0.0.0-older")
+
+			if err := minted.ReleasePoolJoin(t.Context(), "pa"); err != nil {
+				t.Fatalf("a person releases the hold: %v", err)
+			}
+
 			if err := enroll(minted); err != nil {
 				t.Fatalf("the release that minted the token: %v", err)
 			}
@@ -102,6 +125,35 @@ func TestAPoolTokenMintedBeforeItsReleaseWasRecordedIsRefused(t *testing.T) {
 
 	_, err := a.RequestEnrollmentWithToken(t.Context(), PoolNodeName("pa"), "SHA256:k", "csr", tok)
 	requireReleaseRefusal(t, err, "", testRelease)
+	requireHeldForRelease(t, a, "before tokens recorded", testRelease)
+}
+
+// A REQUEST RECORDED PENDING UNDER ONE RELEASE IS NOT APPROVED UNDER ANOTHER (#1591): a host
+// whose first ask its source could not yet vouch for spent its token and waits pending, and
+// a plane whose release changed meanwhile would otherwise approve it on the source's later
+// word without spending anything, so without the spend's check.
+func TestAPendingPoolRequestIsNotApprovedUnderAnotherRelease(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	minted := poolAllocator(t, &now)
+	tok := placedOrder(t, minted, "pa")
+
+	e, err := minted.RequestEnrollmentWithToken(t.Context(), PoolNodeName("pa"), "SHA256:k", "csr", tok)
+	if err != nil || e.State != EnrollPending {
+		t.Fatalf("the host's first ask = %+v, %v, want pending", e, err)
+	}
+
+	rolledBack := planeAt(t, minted, "v0.0.0-older", &now)
+
+	_, err = rolledBack.AdmitPoolEnrollment(t.Context(), admission(t, rolledBack, "pa", "SHA256:k", tok, "01"))
+	requireReleaseRefusal(t, err, testRelease, "v0.0.0-older")
+	requireHeldForRelease(t, minted, testRelease, "v0.0.0-older")
+
+	e, found, err := minted.LookupEnrollment(t.Context(), PoolNodeName("pa"))
+	if err != nil || !found || e.State != EnrollPending {
+		t.Fatalf("the request after the refusal = %+v, %t, %v, want still pending", e, found, err)
+	}
 }
 
 // AN ALLOCATOR NOT TOLD ITS RELEASE MINTS AND SPENDS NO POOL TOKEN (#1591): its zero value
