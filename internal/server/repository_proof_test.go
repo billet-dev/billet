@@ -28,6 +28,8 @@ type runRecordReader struct {
 	repository string
 	err        error
 	failRuns   []int64
+	// pulls is what each record lists of its run's pull requests.
+	pulls alloc.RunPullRequests
 }
 
 func (r *runRecordReader) RunIdentity(_ context.Context, owner, repository string, runID int64) (RunIdentity, error) {
@@ -45,7 +47,7 @@ func (r *runRecordReader) RunIdentity(_ context.Context, owner, repository strin
 		return RunIdentity{}, errors.New("asked under the wrong repository")
 	}
 
-	return RunIdentity{ID: runID, Repository: r.repository, RepositoryID: 1428, OwnerID: 3456}, nil
+	return RunIdentity{ID: runID, Repository: r.repository, RepositoryID: 1428, OwnerID: 3456, PullRequests: r.pulls}, nil
 }
 
 func (r *runRecordReader) asked() []int64 {
@@ -119,6 +121,37 @@ func TestAJobsRepositoryIsProvedFromItsRunsRecord(t *testing.T) {
 	s.proveRepositoriesOnce(t.Context(), targets, sweep, now.Add(repositoryProofEvery))
 	if got := reader.asked(); len(got) != 1 {
 		t.Errorf("a pass with every job proved read runs %v again", got[1:])
+	}
+}
+
+// THE SWEEP RECORDS A RUN'S PULL REQUESTS WITH ITS PROOF (#519), from the same read: its jobs are then their
+// pull request's own, by the ids the read proved.
+func TestTheSweepRecordsARunsPullRequestsWithItsProof(t *testing.T) {
+	t.Parallel()
+
+	p, runnerA, runnerB := startedInRun600(t)
+	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api",
+		pulls: alloc.RunPullRequests{Read: true, List: []alloc.RunPullRequest{{Number: 7, BaseRepositoryID: 1428}}}}
+	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil)
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+
+	s.proveRepositoriesOnce(t.Context(), targets, newRepositoryProofSweep(), time.Now())
+	if got := reader.asked(); len(got) != 1 {
+		t.Fatalf("the pass read runs %v; want run 600 once", got)
+	}
+
+	since := time.Now().Add(-time.Hour)
+	prs, err := p.a.PullRequestsWithJobs(t.Context(), since, 10)
+	if err != nil || len(prs) != 1 || prs[0] != (alloc.PullRequestRef{RepositoryID: 1428, Number: 7}) {
+		t.Fatalf("pull requests = %+v, %v; want acme/api's 7", prs, err)
+	}
+	jobs, err := p.a.PullRequestJobs(t.Context(), prs[0], since)
+	got := map[string]bool{}
+	for _, j := range jobs {
+		got[j.LeaseID] = true
+	}
+	if err != nil || len(got) != 2 || !got[runnerA.LeaseID] || !got[runnerB.LeaseID] {
+		t.Errorf("7's jobs = %v, %v; want both jobs of run 600", got, err)
 	}
 }
 

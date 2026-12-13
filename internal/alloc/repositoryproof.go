@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/state"
@@ -73,18 +74,27 @@ func (a *Allocator) JobsAwaitingRepositoryProof(ctx context.Context, since, unti
 // read by its id under that name, gave them, and says how many jobs it bound
 // (RecordRepositoryProof). Ids that are not positive are never recorded: zero is
 // unrecorded, and a reader is never admitted by it.
+//
+// AND THE RUN'S PULL REQUESTS, as the same record listed them (#519), in the same transaction: a
+// list read is recorded with its read, so a run read listing none has a read and no pull request;
+// a list not read records nothing of the run's pull requests, which a reader takes as not read,
+// never as none. A list that is not one billet records is not recorded, and proves the ids all
+// the same.
 func (a *Allocator) RecordRepositoryProof(ctx context.Context, repository string, runID, repositoryID,
-	ownerID int64,
+	ownerID int64, pulls RunPullRequests,
 ) (int64, error) {
 	if repository == "" || runID <= 0 || repositoryID <= 0 || ownerID <= 0 {
 		return 0, fmt.Errorf("alloc: a repository's proof needs its name, its run and both ids, not %q, run %d, "+
 			"repository %d, owner %d", repository, runID, repositoryID, ownerID)
 	}
 
+	packed, rows, listed := pulls.pack()
+
 	var bound int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := state.WriteQueries(tx).RecordRepositoryProof(ctx, ledgerdb.RecordRepositoryProofParams{
+		q := state.WriteQueries(tx)
+		n, err := q.RecordRepositoryProof(ctx, ledgerdb.RecordRepositoryProofParams{
 			RepositoryID: repositoryID, OwnerID: ownerID, RunID: runID, Repo: repository,
 		})
 		if err != nil {
@@ -92,10 +102,63 @@ func (a *Allocator) RecordRepositoryProof(ctx context.Context, repository string
 		}
 		bound = n
 
+		if !listed {
+			return nil
+		}
+		if err := q.RecordRunPullRequestRead(ctx, ledgerdb.RecordRunPullRequestReadParams{
+			RepositoryID: repositoryID, RunID: runID, ReadAt: a.now().UTC().Format(time.RFC3339Nano),
+		}); err != nil {
+			return fmt.Errorf("alloc: record run %d's pull requests read: %w", runID, err)
+		}
+		if rows == 0 {
+			return nil
+		}
+		if err := q.RecordRunPullRequests(ctx, ledgerdb.RecordRunPullRequestsParams{
+			RepositoryID: repositoryID, RunID: runID, Packed: packed, RowCount: int64(rows),
+		}); err != nil {
+			return fmt.Errorf("alloc: record run %d's pull requests: %w", runID, err)
+		}
+
 		return nil
 	})
 
 	return bound, err
+}
+
+// RunPullRequests is what a run's record listed of its pull requests (#519), and whether that
+// list was read at all. The zero value is a list not read.
+type RunPullRequests struct {
+	Read bool
+	List []RunPullRequest
+}
+
+// RunPullRequest is one pull request a run's record listed: GitHub's number for it and its base
+// repository's id.
+type RunPullRequest struct {
+	Number           int64
+	BaseRepositoryID int64
+}
+
+// maxRunPullRequests is the most of a run's pull requests one statement records.
+const maxRunPullRequests = 64
+
+// pack is the list as RecordRunPullRequests takes it, fixed-width records of each number and
+// base repository id, 19 zero-padded digits each; and whether it is one to record: read, at most
+// maxRunPullRequests, each positive.
+func (p RunPullRequests) pack() (string, int, bool) {
+	if !p.Read || len(p.List) > maxRunPullRequests {
+		return "", 0, false
+	}
+
+	var b strings.Builder
+	for _, pr := range p.List {
+		if pr.Number <= 0 || pr.BaseRepositoryID <= 0 {
+			return "", 0, false
+		}
+		fmt.Fprintf(&b, "%019d%019d", pr.Number, pr.BaseRepositoryID)
+	}
+
+	return b.String(), len(p.List), true
 }
 
 // ProvedRepository is GitHub's ids for the job's repository and its owner, and true,

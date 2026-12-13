@@ -159,6 +159,54 @@ type RunIdentity struct {
 	Repository   string
 	RepositoryID int64
 	OwnerID      int64
+	// PullRequests is the pull requests the same record lists the run as belonging to, each by
+	// its number and its base repository's id (#519), and PullRequestsRead whether that list was
+	// read at all. A list absent, malformed, naming one without a positive number and base
+	// repository id, or longer than maxRunPullRequests is NOT READ, never "none": it leaves the
+	// run's ids proved and says nothing of its pull requests. Read, an empty list is none.
+	PullRequests     []RunPullRequestRef
+	PullRequestsRead bool
+}
+
+// RunPullRequestRef is a pull request a run's record lists, by GitHub's number and its base
+// repository's id.
+type RunPullRequestRef struct {
+	Number           int64
+	BaseRepositoryID int64
+}
+
+// maxRunPullRequests is the most pull requests a run's list is read for; a longer list is not
+// read.
+const maxRunPullRequests = 64
+
+// runPullRequestsOf reads a run's record's pull_requests, and says whether it read them.
+func runPullRequestsOf(raw json.RawMessage) ([]RunPullRequestRef, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+
+	var list []struct {
+		Number *int64 `json:"number"`
+		Base   *struct {
+			Repo *struct {
+				ID *int64 `json:"id"`
+			} `json:"repo"`
+		} `json:"base"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil || list == nil || len(list) > maxRunPullRequests {
+		return nil, false
+	}
+
+	out := make([]RunPullRequestRef, 0, len(list))
+	for _, pr := range list {
+		if pr.Number == nil || *pr.Number <= 0 || pr.Base == nil || pr.Base.Repo == nil || pr.Base.Repo.ID == nil ||
+			*pr.Base.Repo.ID <= 0 {
+			return nil, false
+		}
+		out = append(out, RunPullRequestRef{Number: *pr.Number, BaseRepositoryID: *pr.Base.Repo.ID})
+	}
+
+	return out, true
 }
 
 // RunIdentity reads whose a run is, asked by its id under a repository's name, and
@@ -188,6 +236,8 @@ func (c *runnerGroupPolicyClient) RunIdentity(
 				ID *int64 `json:"id"`
 			} `json:"owner"`
 		} `json:"repository"`
+		// RAW, so a list that is not what billet reads fails nothing of the run's ids.
+		PullRequests json.RawMessage `json:"pull_requests"`
 	}
 	// THE TOKEN IS MINTED AS EVERY READ'S IS; only the identity's own request follows no redirect.
 	token, err := c.installationToken(ctx)
@@ -211,8 +261,10 @@ func (c *runnerGroupPolicyClient) RunIdentity(
 		return RunIdentity{}, fmt.Errorf("github: asked for workflow run %d and was answered with %d", runID, *body.ID)
 	}
 
+	pulls, read := runPullRequestsOf(body.PullRequests)
+
 	return RunIdentity{ID: *body.ID, Repository: *body.Repository.FullName, RepositoryID: *body.Repository.ID,
-		OwnerID: *body.Repository.Owner.ID}, nil
+		OwnerID: *body.Repository.Owner.ID, PullRequests: pulls, PullRequestsRead: read}, nil
 }
 
 // DefaultBranch reads a repository's current default branch.
