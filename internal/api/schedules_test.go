@@ -403,7 +403,7 @@ func TestARefusedSuspendNamesAMissingSealingKey(t *testing.T) {
 		code, body := send(t, a, g, http.MethodGet, "/api/v1/schedules/{id}/runs", mine+"/runs", "")
 
 		var list apiwire.RunList
-		if code != http.StatusOK || json.Unmarshal([]byte(body), &list) != nil {
+		if code != http.StatusOK || json.Unmarshal(body, &list) != nil {
 			t.Fatalf("missing %t: the runs answered %d %s", missing, code, body)
 		}
 
@@ -439,7 +439,7 @@ func TestARefusedSuspendNamesAMissingSealingKey(t *testing.T) {
 			mine+"/runs/"+refused(1).ID, "")
 
 		var one apiwire.RunResponse
-		if code != http.StatusOK || json.Unmarshal([]byte(body), &one) != nil || one.SuspensionDetail != want {
+		if code != http.StatusOK || json.Unmarshal(body, &one) != nil || one.SuspensionDetail != want {
 			t.Errorf("missing %t: one run answered %d %s, want its detail %q", missing, code, body, want)
 		}
 	}
