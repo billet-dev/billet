@@ -991,6 +991,8 @@ func TestARefusedForkSaysWhichCheckRefusedIt(t *testing.T) {
 		"a fork older than the question":        {says: guesthold.RefusalRevision - 1, answer: said},
 		"a fork that does not say its revision": {answer: said},
 		"a fork that hangs up on the question":  {says: guesthold.RefusalRevision, askedIt: true},
+		// NOTHING NAMED, as a fork this node judged itself answers: never logged as the guest's word.
+		"a fork that names no check": {says: guesthold.RefusalRevision, askedIt: true, answer: guesthold.Refusal},
 		"a fork that answers outside the set": {says: guesthold.RefusalRevision, askedIt: true,
 			answer: guesthold.Refusal + " restart whatever"},
 	} {

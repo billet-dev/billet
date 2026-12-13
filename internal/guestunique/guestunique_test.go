@@ -3860,6 +3860,27 @@ func TestARefusedForkRecordsWhereItWasRefused(t *testing.T) {
 
 			g.b.setClock = func(time.Time) error { return errors.New("EPERM") }
 		}, guesthold.RefusalCheck{Step: "sweep", Check: "clock"}},
+		// THE INNERMOST CHECK, its unit with it: a kill that failed on a cgroup systemd places elsewhere.
+		"a wrong cgroup at a kill": {func(t *testing.T, g *aGuest) {
+			t.Helper()
+
+			output := g.b.output
+			g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+				if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value cron.service" {
+					return "/other.slice/cron.service\n", nil
+				}
+
+				return output(ctx, bound, cmd, args...)
+			}
+		}, guesthold.RefusalCheck{Step: "restart", Check: "cgroup", Unit: "cron.service"}},
+		// A CGROUP NO UNIT NAMES is said with no unit: only a unit's name reaches the node.
+		"an unknown cgroup no unit names": {func(t *testing.T, g *aGuest) {
+			t.Helper()
+
+			g.b.running = func(context.Context) ([]string, error) {
+				return append(slices.Clone(goldenUnits), "system.slice/workers"), nil
+			}
+		}, guesthold.RefusalCheck{Step: "judge", Check: "unknown-unit"}},
 		"an unknown unit": {func(t *testing.T, g *aGuest) {
 			t.Helper()
 
@@ -3918,9 +3939,10 @@ func TestEveryRefusalOfProvesIsRecorded(t *testing.T) {
 				return true
 			}
 
-			sel, ok := ret.Results[1].(*ast.SelectorExpr)
-			if ok && strings.HasPrefix(sel.Sel.Name, "Refused") {
-				t.Errorf("%s: Prove answers %s without recording where", fset.Position(ret.Pos()), sel.Sel.Name)
+			// ONLY A PASS ANSWERS ITS OWN WORD, the empty one: any other, a refusal word or a variable that
+			// may hold one, is answered through refuse, whose call is a return of one result.
+			if lit, ok := ret.Results[1].(*ast.BasicLit); !ok || lit.Value != `""` {
+				t.Errorf("%s: Prove answers a refusal without recording where", fset.Position(ret.Pos()))
 			}
 
 			return true

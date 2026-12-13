@@ -346,7 +346,9 @@ func (p *Provider) barrierParts(ctx context.Context, instance string, revision i
 // asked first, and the check only of a guest at RefusalRevision or later: an older guest's hold
 // ends the connection on the revision's question or never answers the check's. One that cannot
 // be asked, or answers nothing readable, is said and nothing else. Both asks together within
-// twice stepsBound.
+// twice stepsBound, on the caller's context: a refusal's unwind and cold fallback wait that long at
+// most, a cost paid only by a refused fork, and by one of a golden older than the question only
+// for the one revision ask.
 func (p *Provider) barrierRefusal(ctx context.Context, instance string) {
 	ctx, cancel := context.WithTimeout(ctx, 2*stepsBound)
 	defer cancel()
@@ -390,6 +392,14 @@ func (p *Provider) barrierRefusal(ctx context.Context, instance string) {
 	})
 	if err != nil {
 		p.log.Info("a refused fork did not say which check refused it", "instance", instance, "error", err)
+
+		return
+	}
+
+	// NOTHING NAMED IS NOTHING SAID: a fork that answers no check, as one this node judged itself
+	// (its clock) answers, is never logged as the guest's word of where.
+	if why.Check == "" {
+		p.log.Info("a refused fork said nothing of which check refused it", "instance", instance)
 
 		return
 	}

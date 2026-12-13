@@ -36,6 +36,8 @@ var RefusalChecks = []string{
 	"clock", "golden-process", "newcomer", "inactive-after-sweep",
 	// reprove and finish.
 	"identity-changed", "device-key-made", "socket-listened", "warm-final", "bound", "marker", "socket-reopen",
+	// after the barrier passed: the receiver of the workspace's secrets that did not start.
+	"secrets-receiver",
 }
 
 // RefusalCheck is where a fork's barrier refused it, as its guest said: a step of StepNames, a check

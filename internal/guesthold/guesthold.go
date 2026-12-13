@@ -1085,7 +1085,7 @@ func nodeTime(s string) (time.Time, bool) {
 // golden at all, and the barrier that makes a fork of it unique, run the first time a
 // node asks and answered the same every time after.
 type Fork struct {
-	// Unfit, asked on every connection until the fork has proved itself, says why this
+	// Unfit, asked on every connection until the fork's barrier has run, says why this
 	// guest cannot be a golden, one of the closed set, or nothing: an unfit guest
 	// answers "unfit" rather than "held", and is never captured or released. Asked each
 	// time, so what runs when a node asks is what is judged. Nil is a guest with nothing

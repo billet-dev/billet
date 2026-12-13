@@ -295,7 +295,7 @@ func (b *Barrier) judge(ctx context.Context) ([]string, *warmStack, string, gues
 		b.logger.Warn("the guest runs services the barrier does not know", "services", unknown)
 
 		return nil, nil, guesthold.RefusedServices, guesthold.RefusalCheck{Check: "unknown-unit",
-			Unit: filepath.Base(unknown[0])}
+			Unit: unitNameOf(unknown[0])}
 	}
 
 	// AN EMPTY VIEW IS NOT AN EMPTY GUEST: a hierarchy that does not show systemd and the
@@ -313,7 +313,7 @@ func (b *Barrier) judge(ctx context.Context) ([]string, *warmStack, string, gues
 			b.logger.Warn("a warm service of the golden's is not running", "service", c.service)
 
 			return nil, nil, guesthold.RefusedServices, guesthold.RefusalCheck{Check: "warm-service-down",
-				Unit: filepath.Base(c.scope)}
+				Unit: unitNameOf(c.scope)}
 		}
 	}
 
@@ -523,7 +523,9 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 		b.logger.Warn("what starts a service on demand did not come back", "error",
 			errors.Join(err, os.Remove(b.path(MarkerPath))))
 
-		return b.refuse(guesthold.RefusedServices, "socket-reopen", "")
+		check, unit := checkOf(err, "socket-reopen")
+
+		return b.refuse(guesthold.RefusedServices, check, unit)
 	}
 
 	// A MARKER WRITTEN PAST THE BOUND is taken back: the node has stopped waiting.
@@ -593,6 +595,16 @@ func (b *Barrier) refuse(word, check, unit string) (guesthold.Identity, string) 
 	b.why = guesthold.RefusalCheck{Step: step, Check: check, Unit: unit}
 
 	return guesthold.Identity{}, word
+}
+
+// unitNameOf is the name of the unit p's cgroup is, or none for a cgroup no unit names (#2065): only
+// a unit's name is ever said to the node, never a cgroup a process made.
+func unitNameOf(p string) string {
+	if base := filepath.Base(p); isUnit(base) {
+		return base
+	}
+
+	return ""
 }
 
 // checkError is an error a check of the barrier failed with (#2065): which check, of
@@ -2092,7 +2104,7 @@ func (b *Barrier) endWhatCame(ctx context.Context, judged []string) error {
 		}
 
 		if round == cameRounds {
-			return checked("came", filepath.Base(came[0]), fmt.Errorf("units still came after %d rounds of ending them",
+			return checked("came", unitNameOf(came[0]), fmt.Errorf("units still came after %d rounds of ending them",
 				cameRounds))
 		}
 
@@ -2129,7 +2141,7 @@ func (b *Barrier) cameSince(ctx context.Context, judged []string) ([]string, err
 		// podman-auto-update, in 1 of 48 forks). Never a scope or a cgroup no unit names,
 		// which nothing ends whole.
 		if !cameService(p) {
-			return nil, checked("came-unendable", filepath.Base(p),
+			return nil, checked("came-unendable", unitNameOf(p),
 				fmt.Errorf("%s came while the services started again, and is no service the barrier can end", p))
 		}
 
@@ -2161,7 +2173,7 @@ func (b *Barrier) drainJobs(ctx context.Context) error {
 		// NOTHING AT ALL WHEN THERE ARE NONE: "No jobs running." is the legend's.
 		jobs, err := b.output(ctx, commandBound, "systemctl", "list-jobs", "--no-legend", "--no-pager")
 		if err != nil {
-			return fmt.Errorf("list systemd's jobs: %w", err)
+			return checked("jobs", "", fmt.Errorf("list systemd's jobs: %w", err))
 		}
 
 		if strings.TrimSpace(jobs) == "" {
@@ -2439,11 +2451,11 @@ func (b *Barrier) stillQuiet(ctx context.Context) error {
 	for _, socket := range onDemandSockets {
 		state, err := b.output(ctx, commandBound, "systemctl", "show", "--property=ActiveState", "--value", socket)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", socket, err)
+			return checked("socket-listened", socket, fmt.Errorf("read %s: %w", socket, err))
 		}
 
 		if strings.TrimSpace(state) != "inactive" {
-			return fmt.Errorf("%s is %s", socket, strings.TrimSpace(state))
+			return checked("socket-listened", socket, fmt.Errorf("%s is %s", socket, strings.TrimSpace(state)))
 		}
 	}
 
@@ -2455,7 +2467,7 @@ func (b *Barrier) reopen(ctx context.Context, sockets []string) error {
 	for _, socket := range sockets {
 		for _, step := range [][]string{{"start", socket}, {"is-active", "--quiet", socket}} {
 			if err := b.run(ctx, "systemctl", step...); err != nil {
-				return fmt.Errorf("open %s again: %w", socket, err)
+				return checked("socket-reopen", socket, fmt.Errorf("open %s again: %w", socket, err))
 			}
 		}
 	}
@@ -2865,7 +2877,7 @@ func (b *Barrier) stillActive(ctx context.Context, paths []string) error {
 		// EACH ITS OWN: `systemctl is-active` succeeds when any one it is given is.
 		if name := filepath.Base(p); p != agentPath && p != systemdScope && !ended[name] {
 			if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
-				return fmt.Errorf("%s: %w", name, err)
+				return checked("inactive-after-sweep", name, fmt.Errorf("%s: %w", name, err))
 			}
 		}
 	}
