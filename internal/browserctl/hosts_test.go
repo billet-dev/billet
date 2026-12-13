@@ -184,3 +184,35 @@ func TestASessionThatCannotRecordRunsUnrecordedAndSaysWhy(t *testing.T) {
 		t.Errorf("a session on an older host was asked its hosts %d times", n)
 	}
 }
+
+// A PERSISTING SESSION'S HOSTS ARE READ BEFORE ITS SAVE (#1587), since the save stops its
+// browser: a read after it could only be unread.
+func TestAPersistingSessionsHostsAreReadBeforeItsSave(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	if err := h.a.SetHostRecording(t.Context(), h.app.ID, h.clock().Add(time.Hour), "operator ops"); err != nil {
+		t.Fatalf("SetHostRecording: %v", err)
+	}
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+
+	order := kindsAsked(h.harness)
+	read, save := slices.Index(order, nodeapi.CommandBrowserHosts), slices.Index(order, nodeapi.CommandBrowserSave)
+
+	if read < 0 || save < 0 || save < read {
+		t.Errorf("the commands were %v, want the hosts read before the save", order)
+	}
+}

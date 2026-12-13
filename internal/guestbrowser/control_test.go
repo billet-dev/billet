@@ -474,8 +474,13 @@ func TestTheGuestRefusesARequestItDoesNotKnow(t *testing.T) {
 		"a stop with an identity":   {`{"op":"stop","launch":"` + testLaunch + `","identity":{}}`, ErrRequestInvalid},
 		"a stop naming no launch":   {`{"op":"stop","save":true}`, ErrRequestInvalid},
 		"a status naming a launch":  {`{"op":"status","launch":"` + testLaunch + `"}`, ErrRequestInvalid},
-		"a negative pack":           {`{"op":"start","identity":` + ident + `,"profile":-1}`, ErrRequestInvalid},
-		"a pack past the bound":     {`{"op":"start","identity":` + ident + `,"profile":999999999999}`, ErrPackTooLarge},
+		// A RECORDING IS A START'S ALONE (#1587): a status, a stop and a probe asking one are refused.
+		"a status that records": {`{"op":"status","record_hosts":true}`, ErrRequestInvalid},
+		"a stop that records":   {`{"op":"stop","launch":"` + testLaunch + `","record_hosts":true}`, ErrRequestInvalid},
+		"a probe that records": {`{"op":"probe","launch":"` + testLaunch + `","url":"https://example.com/",` +
+			`"signed_in":"#a","signed_out":"#b","within":1000,"record_hosts":true}`, ErrRequestInvalid},
+		"a negative pack":       {`{"op":"start","identity":` + ident + `,"profile":-1}`, ErrRequestInvalid},
+		"a pack past the bound": {`{"op":"start","identity":` + ident + `,"profile":999999999999}`, ErrPackTooLarge},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

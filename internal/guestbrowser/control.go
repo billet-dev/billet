@@ -384,7 +384,7 @@ func extend(conn net.Conn, d time.Duration, log *slog.Logger) {
 
 func answerStatus(req controlRequest, b Browsers) controlReply {
 	if len(req.Identity) != 0 || req.Profile != 0 || req.Save || req.Launch != "" || req.Learn || req.probing() ||
-		req.Hosts != nil {
+		req.Hosts != nil || req.RecordHosts {
 		return refused(ErrRequestInvalid)
 	}
 
@@ -469,7 +469,7 @@ func answerStop(ctx context.Context, conn net.Conn, req controlRequest, b Browse
 	log *slog.Logger,
 ) (controlReply, *Saved) {
 	if len(req.Identity) != 0 || req.Profile != 0 || req.Learn || req.probing() || req.Hosts != nil ||
-		!launchShape.MatchString(req.Launch) {
+		req.RecordHosts || !launchShape.MatchString(req.Launch) {
 		return refused(ErrRequestInvalid), nil
 	}
 
@@ -499,7 +499,7 @@ func answerProbe(ctx context.Context, conn net.Conn, req controlRequest, b Brows
 		Within: time.Duration(req.Within) * time.Millisecond}
 
 	if len(req.Identity) != 0 || req.Profile != 0 || req.Save || req.Learn || req.Hosts != nil ||
-		!launchShape.MatchString(req.Launch) ||
+		req.RecordHosts || !launchShape.MatchString(req.Launch) ||
 		CheckProbe(p) != nil {
 		return refused(ErrRequestInvalid)
 	}

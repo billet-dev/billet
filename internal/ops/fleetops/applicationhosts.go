@@ -36,7 +36,7 @@ func cmdApplicationsRecordHosts(ctx context.Context, env cli.Env, args []string)
 	switch {
 	case *off && *within != 0:
 		return errors.New("billet applications record-hosts: give --for or --off, not both")
-	case !*off && (*within <= 0 || *within > alloc.MaxHostRecording):
+	case !*off && (*within < time.Second || *within > alloc.MaxHostRecording):
 		return fmt.Errorf("billet applications record-hosts: give --for, a duration from 1s to %s, or --off",
 			alloc.MaxHostRecording)
 	}
@@ -127,17 +127,24 @@ func cmdApplicationsHosts(ctx context.Context, env cli.Env, args []string) error
 		return err
 	}
 
-	recs, err := a.SessionHostRecordsOf(ctx, ap.ID, hostsListed)
-	if err != nil {
-		return err
-	}
+	var recs []alloc.SessionHostRecord
 
 	if *session != "" {
-		recs = slices.DeleteFunc(recs, func(r alloc.SessionHostRecord) bool { return r.SessionID != *session })
-		if len(recs) == 0 {
+		// ONE SESSION IS READ BY ITSELF, whatever its age among the application's records, and only
+		// as the application's.
+		rec, ok, err := a.SessionHostRecordWithHosts(ctx, *session)
+		if err != nil {
+			return err
+		}
+
+		if !ok || rec.ApplicationID != ap.ID {
 			return fmt.Errorf("billet applications hosts: application %s has no recorded session %s",
 				strconv.Quote(ap.Name), *session)
 		}
+
+		recs = []alloc.SessionHostRecord{rec}
+	} else if recs, err = a.SessionHostRecordsOf(ctx, ap.ID, hostsListed); err != nil {
+		return err
 	}
 
 	if *asJSON {

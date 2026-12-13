@@ -1457,15 +1457,16 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 				continue
 			}
 
-			if workerTarget(p.TargetInfo.Type) {
-				b.loops.Go(func() { e.setupWorker(ctx, b, p.SessionID, p.Waiting) })
+			if recordedChild(p.TargetInfo.Type) {
+				b.loops.Go(func() { e.setupWorker(ctx, b, p.SessionID, p.TargetInfo.Type == "iframe", p.Waiting) })
 
 				continue
 			}
 
 			b.loops.Go(func() { e.setupPage(ctx, b, p.SessionID, p.TargetInfo, p.Waiting) })
 		case "Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFailed",
-			"Network.loadingFinished":
+			"Network.loadingFinished", "Network.webSocketCreated", "Network.webSocketHandshakeResponseReceived",
+			"Network.webSocketClosed":
 			b.recordNetwork(ev)
 		case "Target.detachedFromTarget":
 			var p struct {
@@ -1544,6 +1545,12 @@ func (b *browser) watchCommits() {
 			return
 		}
 
+		if strings.HasPrefix(ev.Method, "Network.") {
+			ev.Armed = b.recording.Load()
+
+			return
+		}
+
 		if ev.Method != "Page.frameNavigated" || ev.Session == "" {
 			return
 		}
@@ -1609,7 +1616,8 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 	// A RECORDING LAUNCH'S PAGE GIVES ITS NETWORK EVENTS (#1587); a page's network events are
 	// not what Runtime.enable is, and no page can see them.
 	if b.rec != nil {
-		steps = append(steps, pageStep{"Network.enable", nil})
+		steps = append(steps, pageStep{"Network.enable", networkRecording},
+			pageStep{"Target.setAutoAttach", recordedChildren})
 	}
 
 	for _, s := range b.scripts {
@@ -2732,20 +2740,39 @@ func Serve(ctx context.Context, cfg Config) error {
 	return ServeOn(ctx, NewEngine(cfg), ls)
 }
 
-// workerTarget says a target type is a worker's, which a recording launch attaches (#1587).
-func workerTarget(t string) bool {
-	return t == "worker" || t == "shared_worker" || t == "service_worker"
+// recordedChild says a target type is one a recording launch attaches beside its pages (#1587): a
+// worker, which the browser attaches when it is shared or a service worker's and a page attaches
+// when it is a page's own, and an out-of-process iframe, which its page or its parent iframe
+// attaches. Their requests are no page's, and only their own Network domain says them.
+func recordedChild(t string) bool {
+	return t == "worker" || t == "shared_worker" || t == "service_worker" || t == "iframe"
 }
 
-// setupWorker gives an attached worker of a recording launch its network events and lets
-// it run. A worker that could not be given them still runs: a record is the guest's word,
-// and a worker held paused would break the page that started it.
-func (e *Engine) setupWorker(ctx context.Context, b *browser, session string, waiting bool) {
+// recordedChildren is the auto-attach a recording launch's page or iframe asks of its own
+// session (#1587): its iframes and its dedicated workers, each held until it is given its
+// Network domain.
+var recordedChildren = map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+	"filter": []map[string]any{{"type": "iframe"}, {"type": "worker"}}}
+
+// networkRecording is the Network domain a recording launch's target is given (#1587): no request
+// body in an event (maxPostDataSize 0, so nothing a person types in a form reaches the engine), and
+// the smallest buffers Chrome keeps responses in, since the engine reads no response.
+var networkRecording = map[string]any{"maxPostDataSize": 0, "maxTotalBufferSize": 1,
+	"maxResourceBufferSize": 1}
+
+// setupWorker gives an attached worker or iframe of a recording launch its network events, and an
+// iframe its own children, and lets it run. One that could not be given them still runs: a record
+// is the guest's word, and a target held paused would break the page that started it.
+func (e *Engine) setupWorker(ctx context.Context, b *browser, session string, iframe, waiting bool) {
 	wctx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
 	defer cancel()
 
 	if b.rec != nil {
-		_ = b.cdp.Call(wctx, session, "Network.enable", nil, nil) //nolint:errcheck // a worker not recorded still runs; the record is the guest's word
+		_ = b.cdp.Call(wctx, session, "Network.enable", networkRecording, nil) //nolint:errcheck // a target not recorded still runs; the record is the guest's word
+
+		if iframe {
+			_ = b.cdp.Call(wctx, session, "Target.setAutoAttach", recordedChildren, nil) //nolint:errcheck // an iframe whose children are not recorded still runs
+		}
 	}
 
 	if waiting {
@@ -2758,7 +2785,8 @@ func (e *Engine) setupWorker(ctx context.Context, b *browser, session string, wa
 // host; a response; and the request's end. A request id is unique within its target's
 // session, so it is keyed by both.
 func (b *browser) recordNetwork(ev cdpEvent) {
-	if b.rec == nil || !b.recording.Load() {
+	// ARMED WHEN IT WAS READ, not when it is handled (#1587).
+	if b.rec == nil || !ev.Armed {
 		return
 	}
 
@@ -2768,6 +2796,8 @@ func (b *browser) recordNetwork(ev cdpEvent) {
 			URL string `json:"url"`
 		} `json:"request"`
 		Redirect json.RawMessage `json:"redirectResponse"`
+		// URL is a WebSocket's, which webSocketCreated names alone.
+		URL string `json:"url"`
 	}
 
 	if json.Unmarshal(ev.Params, &p) != nil || p.RequestID == "" {
@@ -2783,7 +2813,9 @@ func (b *browser) recordNetwork(ev cdpEvent) {
 		}
 
 		b.rec.request(id, p.Request.URL)
-	case "Network.responseReceived":
+	case "Network.webSocketCreated":
+		b.rec.request(id, p.URL)
+	case "Network.responseReceived", "Network.webSocketHandshakeResponseReceived":
 		b.rec.answered(id)
 	default:
 		b.rec.finished(id)

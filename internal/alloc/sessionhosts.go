@@ -240,6 +240,43 @@ func (a *Allocator) SessionHostRecordOf(ctx context.Context, sessionID string) (
 	return hostRecordFrom(rows[0]), true, nil
 }
 
+// SessionHostRecordWithHosts is a session's record with its hosts, false for a session that does
+// not record.
+func (a *Allocator) SessionHostRecordWithHosts(ctx context.Context, sessionID string,
+) (SessionHostRecord, bool, error) {
+	var (
+		rec SessionHostRecord
+		ok  bool
+	)
+
+	err := a.db.View(ctx, func(tx querier) error {
+		q := state.ReadQueries(tx)
+
+		rows, err := q.ReadBrowserSessionHostRecord(ctx, sessionID)
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+
+		rec, ok = hostRecordFrom(rows[0]), true
+
+		hosts, err := q.ListBrowserSessionHosts(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+
+		for _, h := range hosts {
+			rec.Hosts = append(rec.Hosts, SessionHost{Host: h.Host, Requests: int(h.Requests), Answered: h.Answered == 1})
+		}
+
+		return nil
+	})
+	if err != nil {
+		return SessionHostRecord{}, false, fmt.Errorf("alloc: read session %s's host record: %w", sessionID, err)
+	}
+
+	return rec, ok, nil
+}
+
 // RecordingSessionsOf are the sessions of an application that record their hosts, as a set.
 func (a *Allocator) RecordingSessionsOf(ctx context.Context, appID string) (map[string]bool, error) {
 	var ids []string
