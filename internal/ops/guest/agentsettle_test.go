@@ -311,7 +311,7 @@ func TestTheCheckoutsServiceSettlesByTheAttempt(t *testing.T) {
 
 	settle := newAgentSettle("/usr/bin/systemctl", defaultAgentUnit)
 	if settle.attempt != defaultAgentAttempt || settle.state != defaultAgentState ||
-		settle.ticket != defaultAgentRestart {
+		settle.ticket != defaultAgentRestart || settle.note != defaultAgentSettleEnded {
 		t.Errorf("the settle reads %+v, want the start's own attempt, state and restart", settle)
 	}
 }

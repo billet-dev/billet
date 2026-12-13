@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
+	"sync"
 	"testing"
 	"time"
 
@@ -135,20 +135,35 @@ func TestARestartASettleHoldsBackAnswersItsAsker(t *testing.T) {
 // A START HELD AT THE SETTLE'S MARKER IS AN AGENT STARTING TO A SETTLE (#1463, #1508): the start's
 // own lock is held from before it reads the marker until it answers, so a settle that reads the
 // agent's attempt meanwhile takes it for an agent starting, never for one whose end its attempt
-// recorded, and reads it ended once the start let go. Run as the guest's boot start runs, held at
-// the marker's lock. Not parallel: it names the start's marker and who may write what it reads.
+// recorded, and reads it ended once the start let go. Run as the guest's boot start runs, stopped as
+// it enters its hold. Not parallel: it names the start's marker, its hold, its owner's paths and who
+// may write what it reads.
 func TestAStartHeldAtTheSettlesMarkerIsAnAgentStarting(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "agent-settled")
-
-	// THE START'S OWN HOLD, as the guest runs it: the tests' holdStart holds the fork lock for
-	// writing as it waits (forksafe_test.go), which the probe takes for reading, so the probe would
-	// wait behind the start it asks about. Not parallel, so no other test forks meanwhile.
-	before, roots, hold := settledMarker, startRoots, holdStart
-	settledMarker, startRoots, holdStart = marker, func(os.FileInfo) bool { return true }, guestcheckout.HoldStart
-
-	t.Cleanup(func() { settledMarker, startRoots, holdStart = before, roots, hold })
-
 	run := t.TempDir()
+	marker := filepath.Join(run, "agent-settled")
+	entered, release := make(chan struct{}), make(chan struct{})
+
+	var once sync.Once
+
+	let := func() { once.Do(func() { close(release) }) }
+
+	// ITS HOLD STOPPED AS IT ENTERS, and then the guest's own: the tests' holdStart holds the fork lock
+	// for writing, which the probe takes for reading, so the probe would wait behind the start it asks
+	// about. Not parallel, so no other test forks meanwhile.
+	before, roots, hold, ticket, record := settledMarker, startRoots, holdStart, ownerTicket, ownerStartRecord
+	settledMarker, startRoots = marker, func(os.FileInfo) bool { return true }
+	ownerTicket, ownerStartRecord = filepath.Join(run, "agent-restart"), filepath.Join(run, "agent-owner-start")
+	holdStart = func(path string, now func() time.Time, owe bool) (time.Time, bool, error) {
+		close(entered)
+		<-release
+
+		return guestcheckout.HoldStart(path, now, owe)
+	}
+
+	t.Cleanup(func() {
+		settledMarker, startRoots, holdStart, ownerTicket, ownerStartRecord = before, roots, hold, ticket, record
+	})
+
 	c := agentServeConfig{attempt: filepath.Join(run, "agent-attempt"), state: filepath.Join(run, "agent"),
 		rootOnly: startRoots}
 
@@ -174,60 +189,39 @@ func TestAStartHeldAtTheSettlesMarkerIsAnAgentStarting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// THE MARKER'S LOCK HELD, as a settle holds it, so the start waits at it with its own lock taken.
-	// Nothing forks meanwhile: the test is not parallel, and the start forks nothing before its hold.
-	lock, err := os.OpenFile(marker+".lock", os.O_CREATE|os.O_RDWR|syscall.O_CLOEXEC, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-
-	done := make(chan error, 1)
+	ctx, checkout, claude := t.Context(), t.TempDir(), installedAgent(t)
+	done, finished := make(chan error, 1), make(chan struct{})
 
 	go func() {
+		defer close(finished)
+
 		env := cli.Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Stdin: strings.NewReader("")}
-		done <- agentStart(t.Context(), env, []string{"--checkout", t.TempDir(), "--name", "feature-x",
-			"--claude", installedAgent(t), "--user", "nobody-billet-test", "--attempt", c.attempt,
-			"--state", c.state})
+		done <- agentStart(ctx, env, []string{"--checkout", checkout, "--name", "feature-x", "--claude", claude,
+			"--user", "nobody-billet-test", "--attempt", c.attempt, "--state", c.state})
 	}()
 
-	// UNDER WAY AS IT WAITS: asked until the start took its lock, within the marker lock's own bound.
-	waited := time.Now()
-	for {
-		starting, err := agentStarting(c.attempt)
-		if err != nil {
-			t.Fatal(err)
-		}
+	// JOINED BEFORE ITS GLOBALS ARE PUT BACK, whatever ends the test: cleanups run last first.
+	t.Cleanup(func() {
+		let()
+		<-finished
+	})
 
-		if starting {
-			break
-		}
-
-		select {
-		case err := <-done:
-			t.Fatalf("the start answered %v before it was seen waiting at the settle's marker", err)
-		default:
-		}
-
-		if time.Since(waited) > time.Second {
-			t.Fatal("the start never took its lock as it waited at the settle's marker")
-		}
-
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("the start answered %v before it entered its hold", err)
+	case <-time.After(time.Minute):
+		t.Fatal("the start never entered its hold")
 	}
 
+	starting, serr := agentStarting(c.attempt)
 	ended, err := settle.attemptEnded(t.Context())
 
-	if cerr := lock.Close(); cerr != nil {
-		t.Fatal(cerr)
-	}
+	let()
 
-	if err != nil || ended {
-		t.Errorf("as the start waited at the marker the settle read its attempt ended %t (%v), want an agent "+
-			"starting", ended, err)
+	if serr != nil || !starting || err != nil || ended {
+		t.Errorf("as the start entered its hold its lock was held %t (%v) and the settle read its attempt ended "+
+			"%t (%v), want held and an agent starting", starting, serr, ended, err)
 	}
 
 	if err := <-done; err != nil {
