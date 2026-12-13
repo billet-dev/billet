@@ -3703,3 +3703,122 @@ func TestANewcomerSystemdNamesNoCgroupRefuses(t *testing.T) {
 		t.Errorf("a unit that came with no cgroup of systemd's: Prove = %q, want %q", refusal, guesthold.RefusedServices)
 	}
 }
+
+// batchedCron is a guest whose cron leaves no children (its KillMode control-group), so it is one of
+// the run of five it sits in the middle of, and whose cron systemd names no cgroup at its run's first
+// read; after is called once cron is restarted, with the guest.
+func batchedCron(t *testing.T, after func(cmd string, args []string) (string, bool)) (*aGuest, *int) {
+	t.Helper()
+
+	g := newGuest(t)
+	asked := 0
+	restarted, before := false, false
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		line := strings.Join(append([]string{cmd}, args...), " ")
+
+		switch {
+		case line == "systemctl restart rsyslog.service systemd-journald.service":
+			before = true
+		case line == "systemctl show --property=ControlGroup --value cron.service":
+			// NO CGROUP UNTIL THE UNITS BEFORE IT ARE RESTARTED: its own kill's read comes after them.
+			asked++
+			if !before {
+				return "\n", nil
+			}
+		case line == "systemctl restart cron.service":
+			restarted = true
+		case restarted && after != nil:
+			if answer, ok := after(cmd, args); ok {
+				return answer, nil
+			}
+		}
+
+		answer, err := output(ctx, bound, cmd, args...)
+		if len(args) > 3 && args[0] == "show" && args[3] == "--property=KillMode" {
+			cron := strings.Index(answer, "Id=cron.service\n")
+			if cron < 0 {
+				return answer, errors.New("no cron in the order's answer")
+			}
+
+			answer = answer[:cron] + strings.Replace(answer[cron:], "KillMode=process\n", "KillMode=control-group\n", 1)
+		}
+
+		return answer, err
+	}
+
+	return g, &asked
+}
+
+// A UNIT SYSTEMD NAMES NO CGROUP SPLITS ITS RUN, NEVER UNDOES IT (#939): restarted alone at its place,
+// its cgroup asked again at its own kill and its part named for the split, the units before it
+// restarted together, and the units after it read again and restarted together. Measured on v0.73's
+// image (2026-12-13): every restore's run held one, and the whole run went one unit at a time.
+func TestAUnitWithNoCgroupSplitsItsRunAtItsPlace(t *testing.T) {
+	t.Parallel()
+
+	g, asked := batchedCron(t, nil)
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	var restarts []string
+
+	for _, line := range g.ran {
+		if strings.HasPrefix(line, "systemctl restart ") && !strings.Contains(line, "dbus.service") {
+			restarts = append(restarts, strings.TrimPrefix(line, "systemctl restart "))
+		}
+	}
+
+	if want := []string{"rsyslog.service systemd-journald.service", "cron.service",
+		"systemd-networkd.service systemd-timesyncd.service"}; !slices.Equal(restarts, want) {
+		t.Errorf("the run was restarted as %q, want %q", restarts, want)
+	}
+
+	if *asked != 2 {
+		t.Errorf("cron's cgroup was asked %d times, want twice: with its run, and again at its own kill", *asked)
+	}
+
+	var restart []string
+
+	for _, p := range g.b.Parts() {
+		if p.Step == "restart" {
+			restart = append(restart, p.Name)
+		}
+	}
+
+	if want := []string{"dbus.service", "systemd-reexec", "snapd.service", "batch-order", "batch-read", "batch-kill",
+		"batch-restart", "batch-prove", "split:cron.service", "batch-read", "batch-kill", "batch-restart",
+		"batch-prove", "what-came", "own-files"}; !slices.Equal(restart, want) {
+		t.Errorf("restart's parts were %v, want %v", restart, want)
+	}
+}
+
+// THE UNITS AFTER A SPLIT ARE READ AGAIN BEFORE ANY IS KILLED (#939): one the restarts since moved to
+// another cgroup refuses the fork, and nothing of the rest is killed by the cgroup read before them,
+// the unit before it in the rest among them, so the rest is read whole before any of it is killed.
+func TestTheUnitsAfterASplitAreReadAgain(t *testing.T) {
+	t.Parallel()
+
+	g, _ := batchedCron(t, func(cmd string, args []string) (string, bool) {
+		if strings.Join(append([]string{cmd}, args...), " ") ==
+			"systemctl show --property=ControlGroup --value systemd-timesyncd.service" {
+			return "/other.slice/systemd-timesyncd.service\n", true
+		}
+
+		return "", false
+	})
+
+	if refusal := g.prove(t); refusal != guesthold.RefusedServices {
+		t.Errorf("a unit moved after its run's split: Prove = %q, want %q", refusal, guesthold.RefusedServices)
+	}
+
+	for _, unit := range []string{"systemd-networkd.service", "systemd-timesyncd.service"} {
+		if raw, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/" + unit + "/cgroup.kill")); err != nil ||
+			string(raw) == "1" {
+			t.Errorf("%s was killed (%q, %v) though the rest of its run's reads refused", unit, raw, err)
+		}
+	}
+}
