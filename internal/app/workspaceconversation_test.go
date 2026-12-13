@@ -14,6 +14,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
@@ -123,6 +124,36 @@ func conversationControllerOf(t *testing.T, access *renamedAccess) (*workspacect
 ) {
 	t.Helper()
 
+	ctl, a, wire, cfg, _ := conversationControllerWith(t, access)
+
+	return ctl, a, wire, cfg
+}
+
+// conversationControllerDelivering is conversationController delivering secrets fakeSets opens,
+// under a controller claim of its own, so its sets are numbered and a held start's removal is
+// sent where a test can see it (#1420).
+func conversationControllerDelivering(t *testing.T, access *renamedAccess) (*workspacectl.Controller,
+	*alloc.Allocator, *scriptedWire,
+) {
+	t.Helper()
+
+	ctl, a, wire, _, db := conversationControllerWith(t, access,
+		workspacectl.WithSecrets(&fakeSets{entries: twoSecrets()}))
+
+	if _, err := db.ClaimController(t.Context(), "test", ctlDeployment); err != nil {
+		t.Fatalf("claim the controller: %v", err)
+	}
+
+	return ctl, a, wire
+}
+
+// conversationControllerWith is conversationControllerOf with opts beside its own, and the
+// controller's handle on its ledger.
+func conversationControllerWith(t *testing.T, access *renamedAccess, opts ...workspacectl.Option) (
+	*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *config.WorkspacesConfig, *state.DB,
+) {
+	t.Helper()
+
 	clock := &tokenClock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 
 	access.mu.Lock()
@@ -134,8 +165,8 @@ func conversationControllerOf(t *testing.T, access *renamedAccess) (*workspacect
 		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: fakeEFSRegion,
 			FileSystemID: fakeEFSFileSystem}}}
 
-	ctl, a, wire, _, _ := controllerOnLedger(t, cfg, workspacectl.WithClock(clock.now),
-		workspacectl.WithHomes(&fakeHomes{clock: clock}), workspacectl.WithWriteAccess(access))
+	ctl, a, wire, db, _ := controllerOnLedger(t, cfg, append([]workspacectl.Option{workspacectl.WithClock(clock.now),
+		workspacectl.WithHomes(&fakeHomes{clock: clock}), workspacectl.WithWriteAccess(access)}, opts...)...)
 
 	registerAt(t, a, wire, nodeapi.Version)
 
@@ -144,7 +175,7 @@ func conversationControllerOf(t *testing.T, access *renamedAccess) (*workspacect
 	wire.homes = []string{config.HomesEFS}
 	wire.mu.Unlock()
 
-	return ctl, a, wire, cfg
+	return ctl, a, wire, cfg, db
 }
 
 // registerAt registers the scripted node again in the ledger at version, which placement
@@ -646,7 +677,7 @@ func TestAPlacedResumeWaitsForItsHostsProcess(t *testing.T) {
 // became, a VMM executing held launching (its guest may have cloned its checkout and started
 // its agent, or be held short of its checkout, which a VMM executing does not tell apart) and
 // one not there stopped; at a process older than that, the hold comes first and nothing is
-// stopped.
+// stopped. Its set is removed on the refusal in every case, by deliver (#1420).
 func TestATakenResumeRefusedATokenIsSettledByItsHost(t *testing.T) {
 	t.Parallel()
 
@@ -675,7 +706,7 @@ func TestATakenResumeRefusedATokenIsSettledByItsHost(t *testing.T) {
 			t.Parallel()
 
 			access := &renamedAccess{}
-			ctl, a, wire := conversationController(t, access)
+			ctl, a, wire := conversationControllerDelivering(t, access)
 			ctx := t.Context()
 
 			first := createdWorkspace(t, ctl, a, "first")
@@ -713,8 +744,21 @@ func TestATakenResumeRefusedATokenIsSettledByItsHost(t *testing.T) {
 			stops := wire.count(nodeapi.CommandWorkspaceDestroy)
 			finds := wire.count(nodeapi.CommandWorkspaceFind)
 			launches := wire.count(nodeapi.CommandWorkspaceLaunch)
+			sets := len(wire.setsSent(nodeapi.CommandWorkspaceDeliver))
+
+			// ITS LOST START CARRIED ITS SET, which its guest may hold.
+			if sent := wire.setsSent(nodeapi.CommandWorkspaceLaunch); len(sent) == 0 || sent[len(sent)-1] == nil ||
+				len(sent[len(sent)-1].Entries) == 0 {
+				t.Fatalf("the taken resume's start carried %v, want its set", sent)
+			}
 
 			passes(t, ctl, 1)
+
+			// ITS SET IS REMOVED ON THE REFUSAL, held or stopped, in every case (#1380, #1420): its guest may
+			// hold the set its lost start carried, and every node here is at the secrets' wire.
+			if n := emptySetsSince(t, wire, sets); n == 0 {
+				t.Errorf("the taken resume's owner was refused, and its guest sent no removal of the set its start carried")
+			}
 
 			// SETTLED BY ITS HOST only at the receiver's wire, where its start would be sent: its
 			// host was asked, so the refusal decided something; below it nothing is asked.
