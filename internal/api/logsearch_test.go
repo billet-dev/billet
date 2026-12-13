@@ -239,11 +239,16 @@ func TestASearchsCountsThatAreNotItsMatchesAreCouldNotTell(t *testing.T) {
 		"too few stretches": {1},
 		"a negative count":  append(append([]int{-1, 2}, make([]int, 21)...), 0),
 		"adding up wrong":   append([]int{5}, make([]int, 23)...),
+		// MORE MATCHES THAN THE SEARCH'S BOUND, the counts adding up to them.
+		"over the bound": append([]int{api.LogSearchMaxMatches + 1}, make([]int, 23)...),
 		// HUGE COUNTS WRAPPING to look like the one match.
 		"wrapping": append([]int{int(^uint(0) >> 1), int(^uint(0) >> 1), 3}, make([]int, 21)...),
 	} {
 		logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, indexed: []api.FoundLine{found(lease(1), 1)},
 			textOf: map[string]map[int64]string{lease(1): {}}, countsOverride: counts}
+		if name == "over the bound" {
+			logs.matchesOverride = api.LogSearchMaxMatches + 1
+		}
 		if code, body := gotSearch(t, searchAPI(t, jobs, logs), searchPath+"?q=error"); code != http.StatusServiceUnavailable {
 			t.Errorf("%s: %d %s; want could-not-tell", name, code, body)
 		}

@@ -52,9 +52,11 @@ type fakeLogs struct {
 	// query; askedAt is the lines LinesAt was asked, by lease.
 	leak     bool
 	queryErr error
-	// countsOverride, where set, is the counts Search answers in place of its own.
-	countsOverride []int
-	askedAt        map[string][]int64
+	// countsOverride and matchesOverride, where set, are the counts and the matches Search answers
+	// in place of its own.
+	countsOverride  []int
+	matchesOverride int
+	askedAt         map[string][]int64
 }
 
 func (f *fakeLogs) CheckQuery(string) error { return f.queryErr }
@@ -115,6 +117,9 @@ func (f *fakeLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.LogS
 	}
 	if f.countsOverride != nil {
 		found.Counts = f.countsOverride
+	}
+	if f.matchesOverride != 0 {
+		found.Matches = f.matchesOverride
 	}
 
 	return found, nil

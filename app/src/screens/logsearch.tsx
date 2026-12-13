@@ -65,7 +65,11 @@ function MatchHistogram({ found }: { found: LogSearch }) {
           <Hint about="a cut histogram">This search stopped counting at its bound or is partial, so any stretch may hold more matches than it shows: the search reads lines in its own order, not as they arrived, and a job it left out may have written in any.</Hint>
         ) : null}
       </View>
-      <View role="img" aria-label={`Matches over the window: ${busiestWords(h, found.since, found.window)}`} style={styles.plot}>
+      <View
+        role="img"
+        aria-label={`Matches over the window: ${busiestWords(h, found.since, found.window)}. The last stretch also holds lines that arrived after the window ended.`}
+        style={styles.plot}
+      >
         <svg width="100%" height={hh} viewBox={`0 0 ${hw} ${hh}`} preserveAspectRatio="none" aria-hidden>
           {counts.map((c, i) => {
             if (c <= 0) {

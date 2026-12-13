@@ -168,7 +168,11 @@ describe("the matches over time", () => {
     expect(parts().has("stretch-4")).toBe(false);
     // THE BUSIEST STRETCH BY ITS START, the window's fourth hour.
     const fourth = new Date(new Date("2026-12-07T12:00:00Z").getTime() + 3 * 3_600_000).toISOString();
-    expect(screen.getByLabelText(`Matches over the window: most matches ${stretchWords(fourth, 3_600_000, "24h")}: 4`)).toBeTruthy();
+    expect(
+      screen.getByLabelText(
+        `Matches over the window: most matches ${stretchWords(fourth, 3_600_000, "24h")}: 4. The last stretch also holds lines that arrived after the window ended.`,
+      ),
+    ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "About a cut histogram" })).toBeNull();
   });
 
