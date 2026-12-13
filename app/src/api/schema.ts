@@ -2250,6 +2250,7 @@ export interface components {
             end?: string | null;
             golden?: string | null;
             keep_hours?: number | null;
+            max_suspended?: number | null;
             paused?: boolean | null;
             permission_mode?: string | null;
             prompt?: string | null;
@@ -2268,6 +2269,11 @@ export interface components {
             golden?: string;
             /** Format: int64 */
             keep_hours?: number;
+            /**
+             * Format: int64
+             * @description MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429), within the caller's workspace cap; absent, 2.
+             */
+            max_suspended?: number;
             name: string;
             permission_mode?: string;
             prompt: string;
@@ -2295,6 +2301,11 @@ export interface components {
             keep_hours?: number;
             /** @description MadeBy and ChangedBy are billet's record of the grants that made the schedule and last changed it (#1656), shown labelled as billet's record. */
             made_by: components["schemas"]["apiwire.ScheduleAttribution"];
+            /**
+             * Format: int64
+             * @description MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429): a run past it is refused suspended_held.
+             */
+            max_suspended?: number;
             name: string;
             /** @description NextRunAt is the next slot, RFC 3339 in UTC, empty when paused; NextRunIn says how far it is in the editor's words, "in 14 hours". */
             next_run_at?: string;

@@ -67,7 +67,7 @@ type ScheduleResponse struct {
 	Rule           ScheduleRule `json:"rule"`
 	// MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires
 	// nothing more (#1429): a run past it is refused suspended_held.
-	MaxSuspended int `json:"max_suspended"`
+	MaxSuspended int `json:"max_suspended,omitempty"`
 	// Description is the rule as the editor's row reads.
 	Description string `json:"description"`
 	// Timezone is the zone the rule is read in, the deployment's.
