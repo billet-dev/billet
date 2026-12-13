@@ -167,14 +167,20 @@ export function Shell({
   );
 }
 
-// unresolvedShown is how many names the banner lists before counting the rest, so a grant of many never
-// pushes the screen out of reach.
+// unresolvedShown is how many names the banner lists before counting the rest, and unresolvedLength how
+// long each may be before it is cut, so a grant of many names, or of long ones, never pushes the screen
+// out of reach.
 const unresolvedShown = 3;
+const unresolvedLength = 40;
+
+function cut(name: string): string {
+  return name.length > unresolvedLength ? `${name.slice(0, unresolvedLength - 1)}…` : name;
+}
 
 // unresolvedWords says which of the names a person may see GitHub has not resolved to its ids, and
 // that lists and figures may leave out jobs of them until it does (#1996).
 export function unresolvedWords(names: string[]): string {
-  const shown = names.slice(0, unresolvedShown);
+  const shown = names.slice(0, unresolvedShown).map(cut);
   const more = names.length - shown.length;
   const parts = more > 0 ? [...shown, `${more} more`] : shown;
   const listed = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
@@ -235,7 +241,11 @@ export function Frame({
       <View key="main" style={styles.main}>
         {/* A LIVE REGION MOUNTED FROM THE FIRST RENDER, so a screen reader hears the words it is given. */}
         <View testID="unresolved" role="status" style={unresolved.length > 0 ? styles.unresolved : undefined}>
-          {unresolved.length > 0 ? <Text style={styles.unresolvedText}>{unresolvedWords(unresolved)}</Text> : null}
+          {unresolved.length > 0 ? (
+            <Text numberOfLines={3} style={styles.unresolvedText}>
+              {unresolvedWords(unresolved)}
+            </Text>
+          ) : null}
         </View>
         {children}
       </View>

@@ -299,25 +299,31 @@ describe("the frame", () => {
 
   it("says which names GitHub has not resolved while there are any, and nothing when there are none", async () => {
     const { rerender } = await render(
-      <Frame path="/jobs" wide unresolved={["globex", "initech/app"]}>
-        <Held />
-      </Frame>,
-    );
-    expect(
-      screen.getByText("GitHub has not resolved globex and initech/app, so job lists and figures may be incomplete until it does."),
-    ).toBeTruthy();
-    // THE LIVE REGION IS THERE before and after its words, a status, so a screen reader hears them.
-    expect(screen.getByTestId("unresolved").props.role).toBe("status");
-    await rerender(
       <Frame path="/jobs" wide unresolved={[]}>
         <Held />
       </Frame>,
     );
+    // THE LIVE REGION IS THERE BEFORE ITS WORDS, a status, and the same one once they come, so a screen
+    // reader hears them.
+    const region = screen.getByTestId("unresolved");
+    expect(region.props.role).toBe("status");
     expect(screen.queryByText(/GitHub has not resolved/)).toBeNull();
-    expect(screen.getByTestId("unresolved").props.role).toBe("status");
+    await rerender(
+      <Frame path="/jobs" wide unresolved={["globex", "initech/app"]}>
+        <Held />
+      </Frame>,
+    );
+    expect(screen.getByTestId("unresolved")).toBe(region);
+    expect(
+      screen.getByText("GitHub has not resolved globex and initech/app, so job lists and figures may be incomplete until it does."),
+    ).toBeTruthy();
     expect(unresolvedWords(["acme"])).toBe("GitHub has not resolved acme, so job lists and figures may be incomplete until it does.");
     expect(unresolvedWords(["a", "b", "c"])).toContain("resolved a, b and c, so");
     expect(unresolvedWords(["a", "b", "c", "d", "e"])).toContain("resolved a, b, c and 2 more, so");
+    // A LONG NAME IS CUT, so the sentence and its count stay in sight.
+    const long = `acme/${"x".repeat(200)}`;
+    expect(unresolvedWords([long, "b", "c", "d"])).toContain("…, b, c and 1 more");
+    expect(unresolvedWords([long])).toContain(`resolved ${long.slice(0, 39)}…, so`);
   });
 
   it("closes the narrow menu on any move, not only its own links", async () => {

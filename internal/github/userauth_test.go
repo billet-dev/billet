@@ -530,8 +530,10 @@ func TestARepositoryListedWithoutItsIDsIsCouldNotTell(t *testing.T) {
 	} {
 		g := newSignInGitHub(t)
 		g.listJSON = body
-		if got, err := g.auth().VisibleRepositories(t.Context(), UserToken{Access: "ghu_person"}); err == nil {
-			t.Errorf("%s: %v; want could-not-tell", name, got)
+		// COULD-NOT-TELL, never an answer that ends the session or refuses the person.
+		if got, err := g.auth().VisibleRepositories(t.Context(), UserToken{Access: "ghu_person"}); !errors.Is(err,
+			errNoAnswer) || got != nil {
+			t.Errorf("%s: %v, %v; want could-not-tell and nothing read", name, got, err)
 		}
 	}
 

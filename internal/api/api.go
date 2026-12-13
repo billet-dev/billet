@@ -695,8 +695,8 @@ type ScopeResponse struct {
 	// Unresolved is those of them GitHub has given no id for (#1996): an identity provider's names
 	// whose lookup has not been answered within the time an answer is believed. Lists and figures may
 	// leave out jobs of them until GitHub answers (another binding, an owner granted whole, may still
-	// admit some), and one job of them answers that it could not be told. Never null; empty for a
-	// sign-in with GitHub, whose every name comes with its id.
+	// admit some), and a job of them no other binding admits answers that it could not be told. Never
+	// null; empty for a sign-in with GitHub, whose every name comes with its id.
 	Unresolved []string `json:"unresolved" nullable:"false"`
 }
 
