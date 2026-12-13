@@ -2,7 +2,7 @@
 // pull requests, and what its person may ask of it. Which asks are offered follows the role
 // the API answered (an owner's, a collaborator's, a viewer's); whether one is allowed is still
 // the API's to decide, and a refusal is shown in its words.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { defaultMode, modesSaid, permissionModes } from "../agent/modes";
 import type { Refusal } from "../api/client";
@@ -104,10 +104,8 @@ export function WorkspaceView({
   const [task, setTask] = useState("");
   const [taskMode, setTaskMode] = useState<string>(defaultMode);
   const [interrupt, setInterrupt] = useState(false);
-  const [confirmInterrupt, setConfirmInterrupt] = useState(false);
-  // AN INTERRUPT CHOSEN FOR ONE TASK is never carried to the next.
-  const waitingID = ws.waiting_task?.id ?? "";
-  useEffect(() => setConfirmInterrupt(false), [waitingID]);
+  // THE TASK AN INTERRUPT WAS CHOSEN FOR, so a choice made for one task is never sent with the next.
+  const [interruptFor, setInterruptFor] = useState("");
 
   const owner = ws.role === "owner";
   const waiting = owner ? ws.waiting_task : undefined;
@@ -179,9 +177,9 @@ export function WorkspaceView({
                 {ws.state === "running" ? (
                   <Button
                     title="Interrupt what it is doing"
-                    pressed={confirmInterrupt}
+                    pressed={interruptFor === waiting.id}
                     disabled={busy !== ""}
-                    onPress={() => setConfirmInterrupt(!confirmInterrupt)}
+                    onPress={() => setInterruptFor(interruptFor === waiting.id ? "" : waiting.id)}
                   />
                 ) : null}
                 <Button
@@ -189,8 +187,8 @@ export function WorkspaceView({
                   kind="primary"
                   disabled={busy !== ""}
                   onPress={() => {
-                    actions.onConfirmTask(waiting.id, confirmInterrupt);
-                    setConfirmInterrupt(false);
+                    actions.onConfirmTask(waiting.id, interruptFor === waiting.id);
+                    setInterruptFor("");
                   }}
                 />
                 <ConfirmButton

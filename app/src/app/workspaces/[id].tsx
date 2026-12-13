@@ -7,8 +7,9 @@ import { WorkspaceScreen } from "../../screens/workspacescreen";
 export default function Workspace() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  // FOCUSED while it is the screen shown: one a fork's screen covers asks nothing on its own.
-  const [focused, setFocused] = useState(true);
+  // FOCUSED while it is the screen shown, and not until it is: one a fork's screen covers, or that mounts
+  // covered, asks nothing on its own.
+  const [focused, setFocused] = useState(false);
   useFocusEffect(
     useCallback(() => {
       setFocused(true);

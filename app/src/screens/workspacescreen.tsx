@@ -26,6 +26,9 @@ function asRefusal(err: unknown): Refusal {
   return err instanceof Refusal ? err : new Refusal(0, "failed", "The request could not be made.");
 }
 
+// lostStatus is a read's answer that its reader may no longer see the workspace: shown no longer.
+const lostStatus = [401, 403, 404];
+
 // runningEvery is how often a running workspace's page is read again with nothing asked.
 export const runningEvery = 30_000;
 
@@ -68,8 +71,16 @@ export function WorkspaceScreen({
       following.current--;
     });
   }, [reload]);
+  // AN ACTION IN FLIGHT, set as it is sent and cleared as it is answered, never a render later.
   const busyNow = useRef("");
-  busyNow.current = busy;
+  // gone is a read that said its reader may no longer see the workspace (401, 403, 404): what was shown
+  // is shown no longer, and nothing is read again on its own until the person asks.
+  const [gone, setGone] = useState<Refusal | null>(null);
+  useEffect(() => {
+    if (ws.state === "ok" && ws.stale && lostStatus.includes(ws.stale.status)) {
+      setGone(ws.stale);
+    }
+  }, [ws]);
   // A TIMED READ IS IN THE BACKGROUND: its refusal keeps what is shown, said stale, never takes the page
   // from a person half way through a draft; and none starts while an action or its read is in flight.
   const timed = useCallback(
@@ -81,7 +92,7 @@ export function WorkspaceScreen({
   // its network, or its agent change, with nothing asked; never while another screen covers it.
   const running = ws.state === "ok" && ws.value.state === "running";
   usePoll(
-    active && ws.state === "ok" && (moving(ws.value) || start !== null || running),
+    active && gone === null && ws.state === "ok" && (moving(ws.value) || start !== null || running),
     timed,
     start ? 3000 : ws.state === "ok" && moving(ws.value) ? 5000 : runningEvery,
   );
@@ -125,11 +136,20 @@ export function WorkspaceScreen({
       </Screen>
     );
   }
-  // A WORKSPACE ITS READER MAY NO LONGER SEE is shown no longer, whichever read said so.
-  if (ws.stale?.status === 404) {
+  // A WORKSPACE ITS READER MAY NO LONGER SEE is shown no longer, whatever any later read says, until the
+  // person asks again.
+  const lost = gone ?? (ws.stale && lostStatus.includes(ws.stale.status) ? ws.stale : null);
+  if (lost) {
     return (
       <Screen>
-        <Refused refusal={ws.stale} retry={reload} />
+        <Refused
+          refusal={lost}
+          retry={() => {
+            setGone(null);
+
+            return reload();
+          }}
+        />
       </Screen>
     );
   }
@@ -139,11 +159,13 @@ export function WorkspaceScreen({
   // run asks one thing of the workspace, showing what it is doing meanwhile and its refusal
   // after; an answer that comes once the screen is gone does nothing.
   function run<T>(label: string, call: () => Promise<T>, after: (v: T) => void, refused?: (r: Refusal) => void) {
+    busyNow.current = label;
     setBusy(label);
     setRefusal(null);
     setOfferDiscard(false);
     call().then(
       (v) => {
+        busyNow.current = "";
         if (!mounted.current) {
           return;
         }
@@ -151,6 +173,7 @@ export function WorkspaceScreen({
         after(v);
       },
       (err: unknown) => {
+        busyNow.current = "";
         if (!mounted.current) {
           return;
         }

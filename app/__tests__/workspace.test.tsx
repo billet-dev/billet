@@ -274,4 +274,32 @@ describe("a waiting task's controls", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Discard the task" }));
     expect(a.onDiscardTask).not.toHaveBeenCalled();
   });
+
+  it("send an interrupt chosen for one task with that task alone", async () => {
+    const task = (id: string) => ({
+      id,
+      prompt: `do ${id}`,
+      asked_by: "client",
+      asked_at: "2026-12-13T09:30:00Z",
+      permission_mode: "default",
+      state: "waiting",
+    });
+    const a = actions();
+    const ws = aWorkspace({ state: "running", waiting_task: task("t-1") as Workspace["waiting_task"] });
+    const { rerender } = await render(<WorkspaceView ws={ws} busy="" refusal={null} offerDiscard={false} startOutcome="" actions={a} />);
+    await fireEvent.press(screen.getByRole("button", { name: "Interrupt what it is doing" }));
+
+    await rerender(
+      <WorkspaceView
+        ws={{ ...ws, waiting_task: task("t-2") as Workspace["waiting_task"] }}
+        busy=""
+        refusal={null}
+        offerDiscard={false}
+        startOutcome=""
+        actions={a}
+      />,
+    );
+    await fireEvent.press(screen.getByRole("button", { name: "Confirm the task" }));
+    expect(a.onConfirmTask).toHaveBeenCalledWith("t-2", false);
+  });
 });

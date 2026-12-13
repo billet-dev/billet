@@ -10,11 +10,18 @@ function aControlPlane() {
   const asked: { method: string; path: string; body: string }[] = [];
   let ws: Workspace = aWorkspace();
   const staged = new Map<string, { status: number; body: unknown }>();
+  // held is a request kept unanswered until the test lets it go.
+  const held = new Map<string, Promise<void>>();
 
   const fetchImpl = (async (req: Request) => {
     const url = new URL(req.url);
     const key = `${req.method} ${url.pathname}${url.search}`;
     asked.push({ method: req.method, path: url.pathname + url.search, body: req.method === "GET" ? "" : await req.text() });
+    const gate = held.get(key);
+    if (gate) {
+      held.delete(key);
+      await gate;
+    }
     const answerOf = staged.get(key);
     if (answerOf) {
       return new Response(JSON.stringify(answerOf.body), {
@@ -32,6 +39,12 @@ function aControlPlane() {
   return {
     asked,
     stage: (key: string, status: number, body: unknown) => staged.set(key, { status, body }),
+    hold: (key: string) => {
+      let release = () => {};
+      held.set(key, new Promise<void>((r) => (release = r)));
+
+      return () => release();
+    },
     set: (next: Partial<Workspace>) => {
       ws = { ...ws, ...next };
     },
@@ -138,7 +151,7 @@ describe("a workspace's screen with its asks", () => {
     const closed = "closed by its node: its node could not read what its network rules should be; it reaches nothing until its node can serve its rules again, and is not ended for it";
     cp.set({ egress_closed: closed, egress_closed_since: "2026-12-13T09:30:00Z" });
     // NOT A READ BEFORE THIRTY SECONDS, and one at them.
-    await act(async () => jest.advanceTimersByTime(runningEvery - 1));
+    await act(async () => jest.advanceTimersByTime(29_999));
     expect(reads()).toBe(mounted);
     await act(async () => jest.advanceTimersByTime(1));
     expect(reads()).toBe(mounted + 1);
@@ -164,6 +177,51 @@ describe("a workspace's screen with its asks", () => {
     await act(async () => jest.advanceTimersByTime(runningEvery));
     expect(screen.queryByText("fix-login")).toBeNull();
     expect(screen.getByText(/no workspace you may see has that id/)).toBeTruthy();
+
+    // GONE STAYS GONE: no read on its own after it, so a later failure never shows the old workspace again.
+    const after = cp.asked.length;
+    cp.stage(`GET ${path}`, 503, { error: { code: "unavailable", message: "the workspace could not be read" } });
+    await act(async () => jest.advanceTimersByTime(runningEvery * 2));
+    expect(cp.asked.length).toBe(after);
+    expect(screen.queryByText("fix-login")).toBeNull();
+  });
+
+  it("shows a workspace no longer once a timed read says its reader may not see it (403)", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+    cp.stage(`GET ${path}`, 403, { error: { code: "forbidden", message: "you may no longer see it" } });
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(screen.queryByText("fix-login")).toBeNull();
+    expect(screen.getByText(/you may no longer see it/)).toBeTruthy();
+  });
+
+  it("starts no timed read while an action, or the read after it, is in flight", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+    const reads = () => cp.asked.filter((x) => x.method === "GET").length;
+
+    // THE SUSPEND HELD across a timed read's deadline: no read starts.
+    const sent = cp.hold(`POST ${path}/suspend`);
+    await press("Suspend");
+    const before = reads();
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(reads()).toBe(before);
+
+    // ITS OWN READ HELD across the next deadline: still only that one read.
+    const followed = cp.hold(`GET ${path}`);
+    await act(async () => {
+      sent();
+    });
+    expect(reads()).toBe(before + 1);
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(reads()).toBe(before + 1);
+    await act(async () => {
+      followed();
+    });
   });
 
   it("asks nothing on its own while another screen covers it", async () => {
