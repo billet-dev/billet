@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -59,17 +60,24 @@ type DevBrowsers struct {
 	gate    SessionGate
 	network string
 	proxy   string
+
+	// holds is whether this host's interface of a name holds an address: hostHolds, or a test's.
+	holds func(name string, addr netip.Addr) bool
 }
 
 // SessionGate is the dev deployment's gateway, every session's one way out (#1031): a session's
 // container's address admitted with its rule before its engine answers, refused (never overwritten)
 // while another container holds the address, and forgotten before the container leaves the network.
 type SessionGate interface {
-	// Admit names addr, container's on the dev network, session's, with hosts its list of allowed
-	// hosts, or nil for every public host.
-	Admit(container string, addr netip.Addr, session string, hosts []string) error
-	// Forget forgets what container was admitted as, ending what its session holds; a container it
-	// never admitted, nothing.
+	// Admit names addr, the dev network's address of container (its whole id) named name,
+	// session's, with hosts its list of allowed hosts, or nil for every public host: refused while
+	// another container holds addr or name, or container was admitted as another.
+	Admit(name, container string, addr netip.Addr, session string, hosts []string) error
+	// Admitted is the container (its whole id) admitted under name, if one is.
+	Admitted(name string) (string, bool)
+	// Forget forgets what container was admitted as, ending what its session holds: its whole id,
+	// or a prefix of it (the short id `docker ps` prints) naming one admitted container alone; any
+	// other, nothing.
 	Forget(container string)
 }
 
@@ -102,7 +110,8 @@ func (d *DevBrowsers) SessionNetwork(ctx context.Context) (string, netip.Addr, n
 
 	read := func() (string, bool, error) {
 		out, err := d.run(ctx, "network", "inspect", "--format",
-			"{{index .Labels \""+devNetworkLabel+"\"}}\t{{.Internal}}\t{{range .IPAM.Config}}{{.Gateway}} {{.Subnet}}{{end}}", name)
+			"{{index .Labels \""+devNetworkLabel+"\"}}\t{{.Internal}}\t{{range .IPAM.Config}}{{.Gateway}} {{.Subnet}}{{end}}"+
+				"\t{{.Id}}\t{{index .Options \""+devBridgeNameOption+"\"}}\t{{index .Options \""+devICCOption+"\"}}", name)
 
 		switch {
 		case err != nil && strings.Contains(strings.ToLower(err.Error()), "not found"):
@@ -120,7 +129,9 @@ func (d *DevBrowsers) SessionNetwork(ctx context.Context) (string, netip.Addr, n
 	}
 
 	if !found {
-		if _, err := d.run(ctx, "network", "create", "--internal", "--label", devNetworkLabel+"="+d.owner, name); err != nil {
+		// NO SESSION REACHES ANOTHER: inter-container traffic off, the host's side of it untouched.
+		if _, err := d.run(ctx, "network", "create", "--internal", "--label", devNetworkLabel+"="+d.owner,
+			"--opt", devICCOption+"=false", name); err != nil {
 			return "", netip.Addr{}, netip.Prefix{}, fmt.Errorf("docker: make network %s: %w", name, err)
 		}
 
@@ -130,9 +141,9 @@ func (d *DevBrowsers) SessionNetwork(ctx context.Context) (string, netip.Addr, n
 	}
 
 	f := strings.Split(desc, "\t")
-	if len(f) != 3 || f[0] != d.owner || f[1] != "true" {
+	if len(f) != 6 || f[0] != d.owner || f[1] != "true" || f[5] != "false" {
 		return "", netip.Addr{}, netip.Prefix{}, fmt.Errorf("docker: network %s is not this dev deployment's own, "+
-			"with no way out", name)
+			"with no way out and no traffic between its containers", name)
 	}
 
 	ipam := strings.Fields(f[2])
@@ -150,7 +161,55 @@ func (d *DevBrowsers) SessionNetwork(ctx context.Context) (string, netip.Addr, n
 		return "", netip.Addr{}, netip.Prefix{}, fmt.Errorf("docker: network %s's prefix %q", name, ipam[1])
 	}
 
+	// THE ADDRESS IS THE NETWORK'S OWN BRIDGE'S ON THIS HOST, never merely one this host holds: a
+	// daemon elsewhere (a remote context, a VM's) has its network there, while a bridge here may
+	// hold the same address for another network.
+	bridge := f[4]
+	if bridge == "" && len(f[3]) >= 12 {
+		bridge = "br-" + f[3][:12]
+	}
+
+	if !d.holds(bridge, gw) {
+		return "", netip.Addr{}, netip.Prefix{}, fmt.Errorf("docker: network %s's bridge %q on this host does not "+
+			"hold its address %s", name, bridge, gw)
+	}
+
 	return name, gw, prefix, nil
+}
+
+// devBridgeNameOption and devICCOption are the bridge driver's options for its interface's name and
+// for traffic between its containers.
+const (
+	devBridgeNameOption = "com.docker.network.bridge.name"
+	devICCOption        = "com.docker.network.bridge.enable_icc"
+)
+
+// hostHolds is whether this host's interface named name holds addr; what cannot be read holds
+// nothing.
+func hostHolds(name string, addr netip.Addr) bool {
+	if name == "" {
+		return false
+	}
+
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return false
+	}
+
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return false
+	}
+
+	for _, a := range addrs {
+		if ipnet, ok := a.(*net.IPNet); ok {
+			if held, ok := netip.AddrFromSlice(ipnet.IP); ok && held.Unmap() == addr.Unmap() {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // devBuild is a golden build this process started: its image's build, which ends once, and how,
@@ -248,7 +307,7 @@ func NewDevBrowsers(o DevBrowsersOptions) (*DevBrowsers, error) {
 	}
 
 	d := &DevBrowsers{log: o.Log, docker: o.Docker, owner: o.Owner, billet: o.Billet, chrome: o.ChromeAccepted,
-		profile: path, builds: filepath.Join(o.Dir, "builds"), pending: map[string]*devBuild{}}
+		profile: path, builds: filepath.Join(o.Dir, "builds"), pending: map[string]*devBuild{}, holds: hostHolds}
 
 	if d.docker == "" {
 		d.docker = "docker"
@@ -723,6 +782,13 @@ func (d *DevBrowsers) Find(ctx context.Context, name string) (*provider.Instance
 		}
 	}
 
+	// GONE ON THE DAEMON'S WORD, which a node then asks no destroy of: what its gate held goes.
+	if gate, _, _ := d.gated(); gate != nil {
+		if err := d.forgetGone(ctx, gate, name); err != nil {
+			return nil, false, err
+		}
+	}
+
 	if b := d.built(name); b.known {
 		return buildInstance(name, b), true, nil
 	}
@@ -788,10 +854,20 @@ func (d *DevBrowsers) Destroy(ctx context.Context, id string) (provider.Teardown
 	}
 
 	// A SESSION'S ADDRESS IS FORGOTTEN BEFORE ITS CONTAINER LEAVES THE NETWORK, so no other session
-	// given it after is ever taken for this one; and the container goes only once it is. By its id,
-	// whether or not the daemon still holds it, so a container gone some other way frees its address.
+	// given it after is ever taken for this one; and the container goes only once it is. By its
+	// whole id where the daemon holds it (a node destroys by the short id `docker ps` prints), else
+	// by the id it was asked, which the gate matches as a prefix.
 	if gate, _, _ := d.gated(); gate != nil {
-		gate.Forget(id)
+		c, found, err := d.container(ctx, id)
+
+		switch {
+		case err != nil && !errors.Is(err, provider.ErrNotWorkspace):
+			return provider.TeardownRequested, err
+		case found:
+			gate.Forget(c.id)
+		default:
+			gate.Forget(id)
+		}
 	}
 
 	return d.cli().Destroy(ctx, id)
@@ -849,16 +925,25 @@ func (d *DevBrowsers) LaunchBrowser(
 		return nil, err
 	}
 
+	if !found {
+		if err := d.forgetGone(ctx, gate, spec.Name); err != nil {
+			return nil, err
+		}
+	}
+
 	switch {
 	case found && c.session != session:
 		return nil, fmt.Errorf("docker: %w: %s runs another session", provider.ErrNotWorkspace, spec.Name)
-	case found && c.running && (gate == nil || c.addr.IsValid()):
-		// ITS ADDRESS ADMITTED AGAIN, as this process's gateway may have restarted with it.
-		if err := d.admit(gate, c, session, hosts); err != nil {
-			return nil, err
+	case found && c.running && (gate == nil || c.gated()):
+		// ITS ADDRESS ADMITTED AGAIN, as this process's gateway may have restarted with it; one the
+		// gate refuses (its address changed in a restart) is started afresh below.
+		if err := d.admit(gate, spec.Name, c, session, hosts); err == nil {
+			return d.ready(ctx, spec.Name, session, c.id)
 		}
 
-		return d.ready(ctx, spec.Name, session, c.id)
+		if _, err := d.Destroy(ctx, c.id); err != nil {
+			return nil, err
+		}
 	case found:
 		// NEVER ANSWERED, ENDED, OR OFF THE GATE'S NETWORK: a fresh container holds nothing of
 		// anyone's, so it is ended and started afresh.
@@ -884,7 +969,8 @@ func (d *DevBrowsers) LaunchBrowser(
 		return nil, fmt.Errorf("docker: %s asks %d CPUs and the daemon runs %d", spec.Name, spec.VCPU, cpus)
 	}
 
-	args := []string{"run", "--detach", "--init", "--name", spec.Name,
+	// NO RAW SOCKET: a container's root forges no other address, which a gated session is known by.
+	args := []string{"run", "--detach", "--init", "--name", spec.Name, "--cap-drop", "NET_RAW",
 		"--label", devOwnerLabel + "=" + d.owner, "--label", devSessionLabel + "=" + session,
 		"--security-opt", "seccomp=" + d.profile, "--pids-limit", strconv.Itoa(devPidsLimit),
 		"--shm-size", strconv.FormatInt(devSHM, 10)}
@@ -922,12 +1008,12 @@ func (d *DevBrowsers) LaunchBrowser(
 		case err != nil:
 			return nil, err
 		case !found:
-			return nil, fmt.Errorf("docker: %w: %s", provider.ErrNotWorkspace, spec.Name)
+			return nil, fmt.Errorf("docker: %s was gone once it was started", spec.Name)
 		}
 
 		// ADMITTED BEFORE ITS ENGINE ANSWERS, or the container goes: its address held by another
 		// session is could-not-tell, never overwritten.
-		if err := d.admit(gate, started, session, hosts); err != nil {
+		if err := d.admit(gate, spec.Name, started, session, hosts); err != nil {
 			_, derr := d.Destroy(context.WithoutCancel(ctx), id)
 
 			return nil, errors.Join(err, derr)
@@ -940,17 +1026,18 @@ func (d *DevBrowsers) LaunchBrowser(
 	return d.ready(ctx, spec.Name, session, id)
 }
 
-// admit names c's address on the gate's network session's, with hosts; with no gate, nothing.
-func (d *DevBrowsers) admit(gate SessionGate, c devContainer, session string, hosts []string) error {
+// admit names c, named name, at its address on the gate's network session's, with hosts; with no
+// gate, nothing.
+func (d *DevBrowsers) admit(gate SessionGate, name string, c devContainer, session string, hosts []string) error {
 	if gate == nil {
 		return nil
 	}
 
-	if !c.addr.IsValid() {
-		return fmt.Errorf("docker: session %s's container has no address on the dev network", session)
+	if !c.gated() {
+		return fmt.Errorf("docker: session %s's container is not on the dev network alone", session)
 	}
 
-	if err := gate.Admit(c.id, c.addr, session, hosts); err != nil {
+	if err := gate.Admit(name, c.id, c.addr, session, hosts); err != nil {
 		return fmt.Errorf("docker: admit session %s at the gateway: %w", session, err)
 	}
 
@@ -993,10 +1080,41 @@ func (d *DevBrowsers) ready(ctx context.Context, name, session, id string) (*pro
 // devContainer is a session's container as the daemon describes it, addr its address on the dev
 // network, the zero address where it is on none.
 type devContainer struct {
-	id      string
-	session string
-	running bool
-	addr    netip.Addr
+	id       string
+	session  string
+	running  bool
+	addr     netip.Addr
+	networks int
+}
+
+// gated is whether c is on the dev network and on no other, which would be a way around the gateway.
+func (c devContainer) gated() bool { return c.addr.IsValid() && c.networks == 1 }
+
+// forgetGone forgets what the gate holds under name only once the daemon says the container it
+// admitted there is gone: a container removed some other way frees its address. Could-not-tell
+// forgets nothing.
+func (d *DevBrowsers) forgetGone(ctx context.Context, gate SessionGate, name string) error {
+	if gate == nil {
+		return nil
+	}
+
+	admitted, ok := gate.Admitted(name)
+	if !ok {
+		return nil
+	}
+
+	_, err := d.run(ctx, "container", "inspect", "--format", "{{.Id}}", admitted)
+
+	switch {
+	case err != nil && isAlreadyGone(err):
+		gate.Forget(admitted)
+
+		return nil
+	case err != nil:
+		return fmt.Errorf("docker: read %s's last container: %w", name, err)
+	}
+
+	return nil
 }
 
 // container reads name's container, found false where the daemon holds none of this deployment's
@@ -1006,7 +1124,8 @@ func (d *DevBrowsers) container(ctx context.Context, name string) (devContainer,
 
 	out, err := d.run(ctx, "container", "inspect", "--format",
 		"{{.Id}}\t{{index .Config.Labels \""+devOwnerLabel+"\"}}\t{{index .Config.Labels \""+devSessionLabel+
-			"\"}}\t{{.State.Running}}\t{{with index .NetworkSettings.Networks \""+network+"\"}}{{.IPAddress}}{{end}}", name)
+			"\"}}\t{{.State.Running}}\t{{with index .NetworkSettings.Networks \""+network+"\"}}{{.IPAddress}}{{end}}"+
+			"\t{{len .NetworkSettings.Networks}}", name)
 
 	switch {
 	case err != nil && isAlreadyGone(err):
@@ -1016,15 +1135,20 @@ func (d *DevBrowsers) container(ctx context.Context, name string) (devContainer,
 	}
 
 	f := strings.Split(strings.TrimRight(out, "\n"), "\t")
-	if len(f) != 5 || f[0] == "" {
+	if len(f) != 6 || f[0] == "" {
 		return devContainer{}, false, fmt.Errorf("docker: cannot read %s's description", name)
+	}
+
+	networks, err := strconv.Atoi(f[5])
+	if err != nil {
+		return devContainer{}, false, fmt.Errorf("docker: cannot read %s's networks", name)
 	}
 
 	if f[1] != d.owner {
 		return devContainer{}, false, fmt.Errorf("docker: %w: %s is not this deployment's", provider.ErrNotWorkspace, name)
 	}
 
-	c := devContainer{id: f[0], session: f[2], running: f[3] == "true"}
+	c := devContainer{id: f[0], session: f[2], running: f[3] == "true", networks: networks}
 
 	if f[4] != "" {
 		addr, err := netip.ParseAddr(f[4])

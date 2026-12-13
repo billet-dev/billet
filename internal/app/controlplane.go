@@ -70,6 +70,9 @@ type ControlPlaneOptions struct {
 	// GitHub target, no job (its server waits for its stop with no tier), an edge serving applications'
 	// keys alone, and the one plane that opens a ledger holding a Local application.
 	dev bool
+	// devUngated is a dev plane whose node's gateway could not be served, so it places no session
+	// naming a list of allowed hosts there.
+	devUngated bool
 }
 
 // ErrDevLedger is a ledger holding an application `billet dev browsers` made, owned by a local name
@@ -275,7 +278,7 @@ func OpenControlPlane(
 			alloc.WithPlacement(cfg.Server.Placement), alloc.WithMemoryReadings(memory),
 			// THE RELEASE ITS POOL HOSTS ARE HELD TO (#1558), which their tokens record (#1591).
 			alloc.WithRelease(version.Build()),
-		}, append(placementPolicies(cfg), steering.Allocator...)...)...)
+		}, append(append(placementPolicies(cfg), devPlacement(opts)...), steering.Allocator...)...)...)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("capacity allocator: %w", err), db.UnclaimedMove(), db.Close())
 	}
@@ -1211,3 +1214,13 @@ func nodeRunner(plane, steered dispatch.Runner) dispatch.Runner {
 
 // ListenerTimings is where this controller's listeners report how long their loops take.
 func (c *Controller) ListenerTimings() *server.ListenerTimings { return c.cp.listenerTimings }
+
+// devPlacement is what a dev plane's allocator is told of its node: none, unless its gateway could
+// not be served.
+func devPlacement(opts ControlPlaneOptions) []alloc.Option {
+	if opts.dev && opts.devUngated {
+		return []alloc.Option{alloc.WithHostsUnenforced(config.ProviderDevDocker)}
+	}
+
+	return nil
+}

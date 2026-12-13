@@ -712,6 +712,11 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 			State: *state, Proxy: *proxy, Log: slog.New(slog.NewTextHandler(env.Stderr, nil))})
 	}
 
+	// A FORK'S OR A MICROVM'S ENGINE IS GIVEN NO PROXY: its way out is its host's.
+	if *proxy != "" {
+		return fmt.Errorf("%w: --proxy is a fresh engine's alone", errFreshFlags)
+	}
+
 	if *microvm || *narrowed {
 		if !*microvm || *launches == "" {
 			return errors.New("--narrowed and --launches go with --microvm, which names --launches")

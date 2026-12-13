@@ -57,6 +57,11 @@ type Config struct {
 	// Log is where the gateway says what it refused, by the refusal's kind alone: never a name or
 	// an address a session asked for.
 	Log *slog.Logger
+	// Held is whether this host holds an address now, asked of every address a session would reach:
+	// what it holds is refused, as Deny's is. A deployment's gateway leaves it nil, its unit
+	// denying it the host's own addresses (ProveRefusals); `billet dev browsers`' runs in the
+	// developer's own process, whose addresses change under it (#1031).
+	Held func(netip.Addr) bool
 }
 
 // Gateway serves sessions' connections.
@@ -82,7 +87,9 @@ func New(cfg Config) (*Gateway, error) {
 	deny := unmapped(cfg.Deny)
 
 	g := &Gateway{cfg: cfg, slots: make(chan struct{}, maxConns), idle: tunnelIdle, head: headWait, exchange: exchangeWait}
-	g.reachable = func(a netip.Addr) bool { return admitted(a, deny) }
+	g.reachable = func(a netip.Addr) bool {
+		return admitted(a, deny) && (cfg.Held == nil || !cfg.Held(a.Unmap()))
+	}
 	g.dial = func(ctx context.Context, address string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: dialWait}).DialContext(ctx, "tcp", address)
 	}

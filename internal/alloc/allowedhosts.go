@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -259,6 +260,11 @@ func enforcesHosts(provider config.ProviderKind) bool {
 	return provider.RunsOnHost() || provider == config.ProviderLambdaMicroVM
 }
 
+// enforces is enforcesHosts, less the kinds this allocator was told enforce none.
+func (a *Allocator) enforces(provider config.ProviderKind) bool {
+	return enforcesHosts(provider) && !slices.Contains(a.hostsUnenforced, provider)
+}
+
 // lambdaMicroVMStopMargin is what a session on a Lambda MicroVM keeps of its MicroVM's life
 // past its lifetime, start and save: the controller's pass that asks its release once its
 // deadline has passed, and the stop of its MicroVM, which its save does not count.
@@ -297,7 +303,7 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (boo
 	}
 
 	for _, n := range nodes {
-		if c, ok := caps[n.name]; ok && c.browsers && n.wire >= BrowserHostsWireVersion && enforcesHosts(n.provider) &&
+		if c, ok := caps[n.name]; ok && c.browsers && n.wire >= BrowserHostsWireVersion && a.enforces(n.provider) &&
 			a.browserSiteOffered(n.site) {
 			return true, nil
 		}

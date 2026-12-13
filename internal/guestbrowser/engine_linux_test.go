@@ -1974,7 +1974,7 @@ func TestAFreshContainersChromeReachesOutThroughItsGateway(t *testing.T) {
 		var got []string
 
 		for _, a := range e.launchArgs(&browser{id: validIdentity(), profile: t.TempDir()}, Addition{}) {
-			if strings.HasPrefix(a, "--proxy-server=") {
+			if strings.HasPrefix(a, "--proxy-server=") || strings.HasPrefix(a, "--force-webrtc-ip-handling-policy=") {
 				got = append(got, a)
 			}
 		}
@@ -1983,7 +1983,8 @@ func TestAFreshContainersChromeReachesOutThroughItsGateway(t *testing.T) {
 	}
 
 	fresh := newFreshEngine(Config{Proxy: "http://172.18.0.1:8412"})
-	if got := proxied(fresh); len(got) != 1 || got[0] != "--proxy-server=http://172.18.0.1:8412" {
+	if got := proxied(fresh); len(got) != 2 || got[0] != "--proxy-server=http://172.18.0.1:8412" ||
+		got[1] != "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" {
 		t.Errorf("a fresh engine with a proxy starts Chrome with %v", got)
 	}
 

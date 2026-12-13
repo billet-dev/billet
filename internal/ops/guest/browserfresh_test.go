@@ -70,6 +70,10 @@ func TestAFreshContainersEngineIsStartedWhole(t *testing.T) {
 		}
 	}
 
+	if err := run("serve", "--proxy", "http://172.18.0.1:8412"); !errors.Is(err, errFreshFlags) {
+		t.Errorf("--proxy without --fresh-boot: %v, want refused", err)
+	}
+
 	served = served[:1]
 
 	for _, flag := range [][]string{

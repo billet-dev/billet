@@ -240,9 +240,9 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
 				could := couldOn(func(node string) bool { return matching[node] }, n, c)
-				enforcing = enforcing || (could && enforcesHosts(n.provider) && n.wire >= BrowserHostsWireVersion)
+				enforcing = enforcing || (could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion)
 
-				if !could || !a.guestAdmits(c) || n.wire < minWire || (hosts != nil && !enforcesHosts(n.provider)) {
+				if !could || !a.guestAdmits(c) || n.wire < minWire || (hosts != nil && !a.enforces(n.provider)) {
 					return false
 				}
 

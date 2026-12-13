@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -144,7 +146,8 @@ func TestAConnectionIsItsSourcesSessionsJudgedAsAny(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := heldBR.ReadByte(); !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && !isReset(err) {
+	if _, err := heldBR.ReadByte(); errors.Is(err, os.ErrDeadlineExceeded) ||
+		(!errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && !errors.Is(err, syscall.ECONNRESET)) {
 		t.Errorf("a forgotten session's tunnel read %v, want it ended", err)
 	}
 
@@ -154,9 +157,37 @@ func TestAConnectionIsItsSourcesSessionsJudgedAsAny(t *testing.T) {
 	}
 }
 
-// isReset is a connection its peer reset.
-func isReset(err error) bool {
-	var op *net.OpError
+// WHAT THE HOST HOLDS IS NO DESTINATION (#1031): an address Held answers is refused, a public one
+// otherwise admitted, and with no Held every public one is.
+func TestWhatTheHostHoldsIsNoDestination(t *testing.T) {
+	t.Parallel()
 
-	return errors.As(err, &op)
+	held := netip.MustParseAddr("9.9.9.10")
+
+	g, err := New(Config{Registry: NewRegistry(), Resolver: names{}, Log: slog.New(slog.DiscardHandler),
+		Held: func(a netip.Addr) bool { return a == held }})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if g.reachable(held) {
+		t.Error("an address the host holds is reachable")
+	}
+
+	if g.reachable(netip.MustParseAddr("::ffff:9.9.9.10")) {
+		t.Error("an address the host holds, mapped, is reachable")
+	}
+
+	if !g.reachable(netip.MustParseAddr("9.9.9.9")) {
+		t.Error("a public address the host does not hold is refused")
+	}
+
+	open, err := New(Config{Registry: NewRegistry(), Resolver: names{}, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !open.reachable(held) {
+		t.Error("with no Held, a public address is refused")
+	}
 }

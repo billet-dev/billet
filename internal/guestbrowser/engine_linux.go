@@ -1015,7 +1015,8 @@ func (e *Engine) launchArgs(b *browser, add Addition) []string {
 	// A FRESH CONTAINER'S ONE WAY OUT is its deployment's gateway, where it names one: its container's
 	// network reaches nothing else (#1031).
 	if e.freshBoot && e.cfg.Launches == "" && e.cfg.Proxy != "" {
-		args = append(args, "--proxy-server="+e.cfg.Proxy)
+		// WEBRTC'S UDP NEVER GOES AROUND IT: Chrome sends none it cannot proxy.
+		args = append(args, "--proxy-server="+e.cfg.Proxy, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
 	}
 
 	args = append(args, add.Args...)

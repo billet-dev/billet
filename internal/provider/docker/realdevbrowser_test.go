@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -296,12 +297,17 @@ type testGate struct {
 	sources *browsergateway.Sources
 
 	mu       sync.Mutex
-	admitted map[string]netip.Addr
-	sessions map[string]string
+	admitted map[string]testAdmission
 	forgot   []string
 }
 
-func (g *testGate) Admit(container string, addr netip.Addr, session string, hosts []string) error {
+// testAdmission is what a container, by its whole id, was admitted as.
+type testAdmission struct {
+	name, session string
+	addr          netip.Addr
+}
+
+func (g *testGate) Admit(name, container string, addr netip.Addr, session string, hosts []string) error {
 	d := browsergateway.Digest(sha256.Sum256([]byte(session)))
 
 	if err := g.sources.Bind(addr, d); err != nil {
@@ -309,23 +315,50 @@ func (g *testGate) Admit(container string, addr netip.Addr, session string, host
 	}
 
 	g.mu.Lock()
-	g.admitted[container], g.sessions[container] = addr, session
+	g.admitted[container] = testAdmission{name: name, session: session, addr: addr}
 	g.mu.Unlock()
 
 	return g.reg.Register("test", d, browsergateway.Rule{Hosts: hosts})
 }
 
+func (g *testGate) Admitted(name string) (string, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	for container, was := range g.admitted {
+		if was.name == name {
+			return container, true
+		}
+	}
+
+	return "", false
+}
+
+// Forget forgets the one container whose whole id begins with container.
 func (g *testGate) Forget(container string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	addr, session := g.admitted[container], g.sessions[container]
-	d := browsergateway.Digest(sha256.Sum256([]byte(session)))
+	var matched []string
 
-	g.sources.Unbind(addr, d)
+	for id := range g.admitted {
+		if container != "" && strings.HasPrefix(id, container) {
+			matched = append(matched, id)
+		}
+	}
+
+	if len(matched) != 1 {
+		return
+	}
+
+	was := g.admitted[matched[0]]
+	d := browsergateway.Digest(sha256.Sum256([]byte(was.session)))
+
+	g.sources.Unbind(was.addr, d)
 	g.reg.Forget("test", d)
+	delete(g.admitted, matched[0])
 
-	g.forgot = append(g.forgot, container+" "+session)
+	g.forgot = append(g.forgot, matched[0]+" "+was.session)
 }
 
 // A GATED DEV SESSION REACHES ONLY ITS LISTED HOSTS, THROUGH ITS GATEWAY (#1031): on the dev network,
@@ -359,7 +392,7 @@ func realDevGatedSession(t *testing.T, d *DevBrowsers, ev provider.SnapshotEvide
 	}
 
 	gate := &testGate{reg: browsergateway.NewRegistry(), sources: browsergateway.NewSources(),
-		admitted: map[string]netip.Addr{}, sessions: map[string]string{}}
+		admitted: map[string]testAdmission{}}
 
 	g, err := browsergateway.New(browsergateway.Config{Registry: gate.reg, Resolver: net.DefaultResolver,
 		Deny: []netip.Prefix{prefix}, Log: slog.New(slog.DiscardHandler)})
@@ -382,7 +415,11 @@ func realDevGatedSession(t *testing.T, d *DevBrowsers, ev provider.SnapshotEvide
 	compute, session := randomID(t), randomID(t)
 	name := provider.InstanceName(compute)
 
-	t.Cleanup(func() { _, _ = d.run(context.WithoutCancel(ctx), "rm", "--force", name) })
+	t.Cleanup(func() {
+		if _, err := d.run(context.WithoutCancel(ctx), "rm", "--force", name); err != nil && !isAlreadyGone(err) {
+			t.Errorf("the gated session's container was left: %v", err)
+		}
+	})
 
 	spec := devSessionSpec(t, []string{"example.com"})
 	spec.Name, spec.Browser.SessionID, spec.Workspace.WorkspaceID = name, session, session
@@ -433,7 +470,15 @@ func realDevGatedSession(t *testing.T, d *DevBrowsers, ev provider.SnapshotEvide
 
 	_ = cdpConn.Close()
 
-	// AROUND THE GATEWAY, NOTHING: no address answers its container, and no name resolves in it.
+	// THE POSITIVE CONTROL: the same probe reaches its gateway, so the refusals below are the network's.
+	gatewayPort := strconv.Itoa(int(netip.MustParseAddrPort(l.Addr().String()).Port()))
+	if out, err := d.run(ctx, "exec", inst.ID, "timeout", "10", "bash", "-c",
+		"exec 3<>/dev/tcp/"+host.String()+"/"+gatewayPort); err != nil {
+		t.Fatalf("the gated session's container could not reach its gateway: %v: %s", err, out)
+	}
+
+	// AROUND THE GATEWAY, NOTHING: no address answers its container, no name resolves in it, and
+	// another session's container is not reached (no traffic between its containers).
 	for _, probe := range []string{
 		"exec 3<>/dev/tcp/9.9.9.9/443",
 		"exec 3<>/dev/tcp/1.1.1.1/53",
@@ -445,16 +490,30 @@ func realDevGatedSession(t *testing.T, d *DevBrowsers, ev provider.SnapshotEvide
 		}
 	}
 
-	if teardown, err := d.Destroy(ctx, inst.ID); err != nil || teardown != provider.TeardownStopped {
-		t.Fatalf("destroy the gated session: %v, %v", teardown, err)
+	// NO RAW SOCKET, which would forge another session's address.
+	if caps, err := d.run(ctx, "container", "inspect", "--format", "{{json .HostConfig.CapDrop}}", inst.ID); err != nil ||
+		!strings.Contains(caps, "NET_RAW") {
+		t.Errorf("the gated session's container drops %s (%v), want NET_RAW among them", caps, err)
+	}
+
+	// DESTROYED AS A NODE DESTROYS IT: by the id its Find answers, the short one `docker ps` prints.
+	found, ok, err := d.Find(ctx, name)
+	if err != nil || !ok {
+		t.Fatalf("Find the gated session: %v, %v", ok, err)
+	}
+
+	if teardown, err := d.Destroy(ctx, found.ID); err != nil || teardown != provider.TeardownStopped {
+		t.Fatalf("destroy the gated session by %s: %v, %v", found.ID, teardown, err)
 	}
 
 	gate.mu.Lock()
 	forgot := slices.Clone(gate.forgot)
+	left := len(gate.admitted)
 	gate.mu.Unlock()
 
-	if len(forgot) != 1 || !strings.HasSuffix(forgot[0], " "+session) {
-		t.Errorf("the gated session's destroy forgot %v, want its address", forgot)
+	if len(forgot) != 1 || !strings.HasSuffix(forgot[0], " "+session) || left != 0 {
+		t.Errorf("the gated session's destroy by %s forgot %v and left %d admitted, want its address forgotten",
+			found.ID, forgot, left)
 	}
 
 	d.UseGate("", "", nil)
