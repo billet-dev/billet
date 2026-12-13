@@ -1426,3 +1426,151 @@ func TestRealChromeProbesASignIn(t *testing.T) {
 		t.Errorf("the engine's log quotes the page or the probe:\n%s", logged)
 	}
 }
+
+// hostsAddr is the recording test's site, apart from the shared test site: it is reached by
+// names under .localhost, which Chrome answers itself as loopback, so the container needs no
+// resolver of its own.
+const hostsAddr = "127.0.0.1:18091"
+
+// startHostsSite serves a page that names several hosts: an image on another, an image through
+// a redirect to a third, a worker that fetches a fourth, a request to an address, and an image
+// on a host nothing answers.
+func startHostsSite(t *testing.T) {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	port := strings.TrimPrefix(hostsAddr, "127.0.0.1:")
+
+	mux.HandleFunc("/hosts", func(w http.ResponseWriter, _ *http.Request) {
+		writeBody(w, `<!doctype html><title>hosts</title><body>
+<img src="http://b.localhost:`+port+`/img">
+<img src="http://e.localhost:`+port+`/redirect">
+<img src="http://d.localhost:1/none">
+<script>
+fetch("http://127.0.0.1:`+port+`/address", {mode: "no-cors"}).catch(() => {});
+new Worker("/worker.js");
+</script></body>`)
+	})
+	mux.HandleFunc("/img", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/gif")
+		_, _ = w.Write([]byte("GIF89a")) //nolint:errcheck // a client that went away
+	})
+	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://f.localhost:"+port+"/img", http.StatusFound)
+	})
+	mux.HandleFunc("/worker.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		writeBody(w, `fetch("http://c.localhost:`+port+`/img", {mode: "no-cors"}).catch(() => {});`)
+	})
+	mux.HandleFunc("/address", func(w http.ResponseWriter, _ *http.Request) { writeBody(w, "ok") })
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", hostsAddr)
+	if err != nil {
+		t.Fatalf("the hosts site's address: %v", err)
+	}
+
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+
+	go func() {
+		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("the hosts site: %v", err)
+		}
+	}()
+
+	t.Cleanup(func() { _ = srv.Close() })
+}
+
+// A RECORDING LAUNCH KEEPS THE HOSTNAMES ITS PAGES AND WORKERS NAME, AND NOTHING ELSE (#1587):
+// the page's own host, an image's, both hosts of a redirect, a worker's fetch, each answered;
+// a host nothing answers, asked and never answered; a request to an address counted, never
+// kept; and nothing of the engine's own verification, which ran before the record was armed. A
+// launch started without recording answers that it records nothing.
+func TestRealChromeRecordsTheHostnamesItsPagesName(t *testing.T) {
+	r := newRealEngine(t)
+	addrs := serveReal(t, r)
+	_ = startSite(t)
+	startHostsSite(t)
+
+	id := r.learned(t, desktopIdentity())
+
+	to := func(name string) net.Conn { return dial(t, addrs[name]) }
+
+	started, err := StartHeld(t.Context(), to("control"), id, false, nil, true, nil, 0)
+	if err != nil {
+		t.Fatalf("a recording start: %v", err)
+	}
+
+	port := strings.TrimPrefix(hostsAddr, "127.0.0.1:")
+	_ = r.page(t, "http://a.localhost:"+port+"/hosts")
+
+	want := map[string]bool{"a.localhost": true, "b.localhost": true, "c.localhost": true, "e.localhost": true,
+		"f.localhost": true, "d.localhost": false}
+
+	var got RecordedHosts
+
+	deadline := time.Now().Add(30 * time.Second)
+
+	for time.Now().Before(deadline) {
+		if got, err = HostsOn(t.Context(), to("control"), started.Launch); err != nil {
+			t.Fatalf("HostsOn: %v", err)
+		}
+
+		seen := map[string]bool{}
+		for _, h := range got.Hosts {
+			seen[h.Host] = h.Answered
+		}
+
+		done := got.NotHostnames > 0
+		for host, answered := range want {
+			if a, ok := seen[host]; !ok || a != answered {
+				done = false
+			}
+		}
+
+		if done {
+			break
+		}
+
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	t.Logf("MEASURED: the record of a page naming six hosts and an address: %+v", got)
+
+	byHost := map[string]RecordedHost{}
+	for _, h := range got.Hosts {
+		byHost[h.Host] = h
+	}
+
+	for host, answered := range want {
+		if h, ok := byHost[host]; !ok || h.Answered != answered || h.Requests < 1 {
+			t.Errorf("%s was recorded %+v (%t); want answered %t", host, h, ok, answered)
+		}
+	}
+
+	if got.NotHostnames < 1 {
+		t.Errorf("the request to an address was not counted: %+v", got)
+	}
+
+	for _, h := range got.Hosts {
+		if _, ok := want[h.Host]; !ok {
+			t.Errorf("the record holds %q, which the page never named", h.Host)
+		}
+	}
+
+	if err := checkRecorded(got); err != nil {
+		t.Errorf("the record is not one the plane would read: %v", err)
+	}
+
+	if _, err := Stop(t.Context(), to("control"), started.Launch, false, io.Discard); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	plain, err := Start(t.Context(), to("control"), id, nil, 0)
+	if err != nil {
+		t.Fatalf("a start without recording: %v", err)
+	}
+
+	if _, err := HostsOn(t.Context(), to("control"), plain.Launch); !errors.Is(err, ErrNotRecording) {
+		t.Errorf("a launch that records nothing answered %v, want ErrNotRecording", err)
+	}
+}
