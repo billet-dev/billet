@@ -60,8 +60,10 @@ type scriptedWire struct {
 	// suspendSilent answers every suspend not done, as a node whose undo could not be proved does.
 	badSuspend    bool
 	suspendSilent bool
-	// suspendLost loses every suspend's answer, as a delivery that timed out does.
-	suspendLost bool
+	// suspendLost loses every suspend's answer, as a delivery that timed out does, and
+	// suspendNotStopped answers every suspend captured but its VMM not proved stopped.
+	suspendLost       bool
+	suspendNotStopped bool
 	// echoKey answers every suspend stopped, its evidence's record the key it was sent.
 	echoKey bool
 	// shareFails and fetchFails answer every share and every fetch with a failure.
@@ -342,7 +344,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			return nodeapi.CommandResult{Error: "the capture was undone", Workspace: res.Workspace}, incarnation, nil
 		}
 
-		res.Workspace.Stopped = true
+		res.Workspace.Stopped = !w.suspendNotStopped
 		if body.Home != nil {
 			res.Workspace.HomeSettled, res.Workspace.HomeUnsettled = !w.homeSilent && w.homeUnsettled == "", w.homeUnsettled
 		}

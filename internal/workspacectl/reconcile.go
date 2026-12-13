@@ -718,8 +718,6 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 			next.UTC().Format(time.RFC3339), res.Error)
 	}
 
-	delete(c.suspendPaces, ws.ID)
-
 	ev := *res.Workspace.Generation
 
 	if gen.State == workspace.GenerationWriting {
@@ -751,9 +749,15 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		}
 	}
 
+	// A CAPTURE WHOSE STOP WAS NOT PROVED is asked again at the same pace: its node's stop may go on
+	// failing, and would be asked every pass.
 	if !res.Workspace.Stopped {
+		c.paceSuspend(ws.ID, gen.ID)
+
 		return nil
 	}
+
+	delete(c.suspendPaces, ws.ID)
 
 	if err := c.recordHome(ctx, ws.ID, cmp, home, target.Wire, res.Workspace); err != nil {
 		return err

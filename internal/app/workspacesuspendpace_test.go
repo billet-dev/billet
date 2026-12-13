@@ -16,18 +16,18 @@ import (
 func TestASuspendItsNodeDoesNotAnswerIsAskedAtAPace(t *testing.T) {
 	t.Parallel()
 
-	for _, lost := range []bool{false, true} {
-		t.Run(map[bool]string{false: "answered not done", true: "its answer lost"}[lost], func(t *testing.T) {
+	for _, mode := range []string{"answered not done", "its answer lost", "captured, its stop not proved"} {
+		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 
-			suspendPaced(t, lost)
+			suspendPaced(t, mode)
 		})
 	}
 }
 
-// suspendPaced is TestASuspendItsNodeDoesNotAnswerIsAskedAtAPace with its node answering a suspend
-// not done or, where lost, losing its answer.
-func suspendPaced(t *testing.T, lost bool) {
+// suspendPaced is TestASuspendItsNodeDoesNotAnswerIsAskedAtAPace with its node answering a suspend as
+// mode says.
+func suspendPaced(t *testing.T, mode string) {
 	t.Helper()
 
 	clock := &tokenClock{t: time.Date(2026, 12, 13, 20, 30, 0, 0, time.UTC)}
@@ -40,7 +40,9 @@ func suspendPaced(t *testing.T, lost bool) {
 	sealable(t, a)
 
 	wire.mu.Lock()
-	wire.suspendSilent, wire.suspendLost = !lost, lost
+	wire.suspendSilent = mode == "answered not done"
+	wire.suspendLost = mode == "its answer lost"
+	wire.suspendNotStopped = mode == "captured, its stop not proved"
 	wire.mu.Unlock()
 
 	if err := ctl.Request(t.Context(), ws.ID, workspace.RequestSuspend, "test"); err != nil {
@@ -75,7 +77,7 @@ func suspendPaced(t *testing.T, lost bool) {
 
 	// ITS NODE ANSWERS: the next ask at its pace carries it out.
 	wire.mu.Lock()
-	wire.suspendSilent, wire.suspendLost = false, false
+	wire.suspendSilent, wire.suspendLost, wire.suspendNotStopped = false, false, false
 	wire.mu.Unlock()
 
 	clock.advance(25 * time.Second)

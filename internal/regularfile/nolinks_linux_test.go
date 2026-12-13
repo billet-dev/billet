@@ -3,9 +3,10 @@
 package regularfile
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -21,28 +22,44 @@ func TestOpenDirBeneathRootFollowsNoLinkWithOrWithoutOpenat2(t *testing.T) {
 		t.Skip("makes entries in the root")
 	}
 
-	name := filepath.Base(t.TempDir())
-	dir, link, file := "/"+name+"-dir", "/"+name+"-link", "/"+name+"-file"
+	// NAMES OF ITS OWN, made exclusively and each cleaned up the moment it is made: nothing in the
+	// root is ever written over or removed but what this test made.
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	base := "/billet-nolinks-test-" + hex.EncodeToString(raw[:])
+	dir, link, file := base+"-dir", base+"-link", base+"-file"
 
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = os.Remove(dir); _ = os.Remove(link); _ = os.Remove(file) })
+	t.Cleanup(func() { _ = os.Remove(dir) })
 
 	if err := os.Mkdir(dir+"/sub", 0o700); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Cleanup(func() { _ = os.Remove(dir + "/sub") })
+
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Remove(link) })
+
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Remove(file) })
+
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	real := openat2
 
@@ -88,6 +105,66 @@ func TestOpenDirBeneathRootFollowsNoLinkWithOrWithoutOpenat2(t *testing.T) {
 			if !errors.Is(err, want) && (want != nil || err != nil) {
 				t.Errorf("%s: OpenDirBeneathRoot(%q) = %v, want %v", mode, path, err, want)
 			}
+		}
+	}
+}
+
+// THE ONE-COMPONENT OPEN THE FALLBACK MAKES, unprivileged, from a directory of the test's own (#2071):
+// a directory is opened and is that directory, by its device and inode; the directory itself by "."; a
+// link refused ELOOP and a file ENOTDIR, each judged by its own descriptor.
+func TestOneComponentIsOpenedAsThatDirectoryFollowingNoLink(t *testing.T) {
+	t.Parallel()
+
+	top := t.TempDir()
+
+	if err := os.Mkdir(top+"/dir", 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(top+"/dir", top+"/link"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(top+"/file", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := unix.Open(top, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = unix.Close(root) })
+
+	same := func(fd int, path string) bool {
+		var got, want unix.Stat_t
+
+		return unix.Fstat(fd, &got) == nil && unix.Stat(path, &want) == nil && got.Dev == want.Dev && got.Ino == want.Ino
+	}
+
+	for rel, path := range map[string]string{"dir": top + "/dir", ".": top} {
+		fd, err := openOneBeneath(root, rel)
+		if err != nil {
+			t.Fatalf("openOneBeneath(%q) = %v, want it opened", rel, err)
+		}
+
+		if !same(fd, path) {
+			t.Errorf("openOneBeneath(%q) opened another directory than %s", rel, path)
+		}
+
+		if err := unix.Close(fd); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for rel, want := range map[string]error{"link": unix.ELOOP, "file": unix.ENOTDIR, "absent": unix.ENOENT} {
+		fd, err := openOneBeneath(root, rel)
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+
+		if !errors.Is(err, want) {
+			t.Errorf("openOneBeneath(%q) = %v, want %v", rel, err, want)
 		}
 	}
 }
