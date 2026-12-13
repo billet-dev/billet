@@ -239,7 +239,7 @@ func newWarmGuest(t *testing.T) *aWarmGuest {
 			g.restart(t, args[3:])
 
 			return "", nil
-		case restarts(name, args, "cron.service"):
+		case restarts(name, args, "rsyslog.service"):
 			g.wmu.Lock()
 			g.events = append(g.events, "restart together "+strings.Join(args[1:], " "))
 			g.wmu.Unlock()
@@ -411,8 +411,7 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 	}
 
 	// THE UNITS RESTARTED TOGETHER FIRST, then the engine's, whose rank is after theirs (#939).
-	together := "restart together rsyslog.service systemd-journald.service cron.service systemd-networkd.service " +
-		"systemd-timesyncd.service"
+	together := "restart together rsyslog.service systemd-journald.service"
 	if want := []string{together, "restart containerd", "restart docker", "docker restart " + dbID}; !slices.Equal(g.events, want) {
 		t.Errorf("the engine came back as %q, want %q", g.events, want)
 	}
@@ -1071,5 +1070,15 @@ func TestAPlainGoldensContainerdIsKilledWhole(t *testing.T) {
 	if kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + containerdService + "/cgroup.kill")); err != nil ||
 		string(kill) != "1" {
 		t.Errorf("a plain golden's containerd was not killed whole (%q, %v)", kill, err)
+	}
+
+	// RESTARTED ALONE, ITS KILLMODE LEAVING ITS CHILDREN, then proved, before what came is looked for.
+	restart := slices.Index(g.ran, "systemctl restart containerd.service")
+	proved := slices.Index(g.ran, "systemctl is-active --quiet containerd.service")
+	looked := slices.Index(g.ran, "systemctl list-jobs --no-legend --no-pager")
+
+	if restart < 0 || proved < restart || looked < proved {
+		t.Errorf("a plain golden's containerd restarted at %d, proved at %d, what came looked for at %d", restart,
+			proved, looked)
 	}
 }
