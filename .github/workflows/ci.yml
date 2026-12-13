@@ -1342,6 +1342,10 @@ jobs:
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh node-only-rollback
 
+      - name: Prove a sealing key no controller holds fails the converge
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh sealing-holders
+
       # The node drains before it restarts and the drain has no bound, so the
       # role hands the restart to systemd and polls for a new main process.
       # This drives that task file against a scripted systemctl.
