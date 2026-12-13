@@ -990,6 +990,24 @@ func (q *Queries) PauseWorkspaceSchedulesOfCredentialKind(ctx context.Context, a
 	return items, nil
 }
 
+const readScheduleRunStateOfCompute = `-- name: ReadScheduleRunStateOfCompute :one
+SELECT state FROM workspace_schedule_runs WHERE schedule_id = $1 AND compute_id = $2
+`
+
+type ReadScheduleRunStateOfComputeParams struct {
+	ScheduleID string
+	ComputeID  string
+}
+
+// The state of schedule_id's run whose workspace's compute is compute_id (#1431), read by the
+// schedule's index.
+func (q *Queries) ReadScheduleRunStateOfCompute(ctx context.Context, arg ReadScheduleRunStateOfComputeParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, readScheduleRunStateOfCompute, arg.ScheduleID, arg.ComputeID)
+	var state string
+	err := row.Scan(&state)
+	return state, err
+}
+
 const readWorkspaceSchedule = `-- name: ReadWorkspaceSchedule :one
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,

@@ -1107,11 +1107,42 @@ func (a *Allocator) MarkComputeLaunching(ctx context.Context, id string, epoch i
 // for anything, which proves nothing began: the compute goes back to placed, still
 // charged, to be started again. A resume's generation stays claimed for it.
 func (a *Allocator) MarkComputeUnattempted(ctx context.Context, id string, epoch int64) error {
-	_, err := a.moveCompute(ctx, id, epoch, workspace.PhasePlaced, func(c *workspace.Compute) {
-		c.HolderIncarnation, c.LaunchedAt = "", ""
-	})
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
 
-	return err
+		c, err := readComputeTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		if c.Epoch != epoch {
+			return fmt.Errorf("%w: compute %s is at epoch %d, not %d", ErrFenced, id, c.Epoch, epoch)
+		}
+
+		if c.Phase == workspace.PhasePlaced {
+			return nil
+		}
+
+		if !computeMayMove(c.Phase, workspace.PhasePlaced) {
+			return fmt.Errorf("%w: compute %s: %s -> %s", ErrBadTransition, id, c.Phase, workspace.PhasePlaced)
+		}
+
+		c.Phase, c.HolderIncarnation, c.LaunchedAt = workspace.PhasePlaced, "", ""
+
+		if _, err := setComputeTx(ctx, q, c); err != nil {
+			return err
+		}
+
+		// A SCHEDULED RUN THAT ENDED WHILE THIS START WAS UNDER WAY (#1431) left it to its host, which
+		// did not attempt it: placed again, nothing of its owner's ran on it, and nothing will ask it
+		// again, so it is released here as one never sent.
+		ended, err := runEndedOfComputeTx(ctx, q, c)
+		if err != nil || !ended {
+			return err
+		}
+
+		return a.refuseUnsentTx(ctx, q, c.ID, c.WorkspaceID)
+	})
 }
 
 // MarkComputeRunning records that the compute's host said it runs.
@@ -2295,7 +2326,23 @@ func (a *Allocator) RefuseRemoval(ctx context.Context, id string, epoch int64, w
 			return fmt.Errorf("alloc: record why the removal of %s was refused: %w", ws.ID, err)
 		}
 
-		return nil
+		// A SCHEDULED RUN'S COMPUTE NEVER SENT, LEFT TO THIS REMOVAL (#1431), whose run has ended, is
+		// released now that it is answered: nothing would ask it again but a start with no run.
+		if ws.CurrentCompute == "" {
+			return nil
+		}
+
+		c, err := readComputeTx(ctx, q, ws.CurrentCompute)
+		if err != nil {
+			return err
+		}
+
+		ended, err := runEndedOfComputeTx(ctx, q, c)
+		if err != nil || !ended {
+			return err
+		}
+
+		return a.refuseUnsentTx(ctx, q, c.ID, ws.ID)
 	})
 }
 
