@@ -44,7 +44,10 @@ version) answer version ;;
 info) case "$*" in *NCPU*) answer ncpu ;; *) answer daemon ;; esac ;;
 build) while [ ! -f "$D/release" ]; do sleep 0.02; done; exit "$(cat "$D/release")" ;;
 image) case "$2" in inspect) answer image ;; *) exit 0 ;; esac ;;
-container) if [ -f "$D/ran" ] && [ -f "$D/container.after" ]; then cat "$D/container.after"; exit 0; fi; answer container ;;
+container) for last; do :; done
+  if [ -f "$D/container@$last.err" ]; then cat "$D/container@$last.err" >&2; exit 1; fi
+  if [ -f "$D/container@$last" ]; then cat "$D/container@$last"; exit 0; fi
+  if [ -f "$D/ran" ] && [ -f "$D/container.after" ]; then cat "$D/container.after"; exit 0; fi; answer container ;;
 ps) answer ps ;;
 run) : > "$D/ran"; echo 0123456789abcdef0123456789abcdef ;;
 exec) exit 0 ;;
@@ -506,8 +509,10 @@ type recordingGate struct {
 	asked  []string
 	refuse error
 	ran    func(verb string) int
-	// held is the one container it admitted under a name, which a forget lets go.
-	held map[string]string
+	// held is the one container it admitted under a name, which a forget lets go; holders the
+	// container a test says holds an address.
+	held    map[string]string
+	holders map[netip.Addr]string
 }
 
 func (g *recordingGate) Admit(name, container string, addr netip.Addr, session string, hosts []string) error {
@@ -522,6 +527,15 @@ func (g *recordingGate) Admit(name, container string, addr netip.Addr, session s
 	}
 
 	return g.refuse
+}
+
+func (g *recordingGate) Holder(addr netip.Addr) (string, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	container, ok := g.holders[addr]
+
+	return container, ok
 }
 
 func (g *recordingGate) Admitted(name string) (string, bool) {
@@ -539,6 +553,13 @@ func (g *recordingGate) Forget(container string) {
 
 	g.asked = append(g.asked, fmt.Sprintf("forget %s with %d rms", container, g.ran("rm")))
 	g.held = nil
+
+	for addr, holder := range g.holders {
+		if holder == container {
+			delete(g.holders, addr)
+			g.refuse = nil
+		}
+	}
 }
 
 func (g *recordingGate) got() []string {
@@ -635,7 +656,7 @@ func TestAGatedSessionsOneWayOutIsTheGateway(t *testing.T) {
 		t.Errorf("a session whose address another holds: %v, want the gate's refusal", err)
 	}
 
-	if rms := f.called(t, "rm"); len(rms) != 1 || !containsAll(rms[0], "0123456789abcdef0123456789abcdef") {
+	if rms := f.called(t, "rm"); len(rms) != 1 || !containsAll(rms[0], "0123456789abcdef") {
 		t.Errorf("a refused session's container was left: removals %v", rms)
 	}
 }
@@ -700,4 +721,162 @@ func TestAGatedSessionsAddressIsForgottenHoweverItGoes(t *testing.T) {
 	if asked := gate.got(); len(asked) != 0 {
 		t.Errorf("a Find that could not tell asked the gate %v, want nothing", asked)
 	}
+}
+
+// WHAT A GATE HOLDS FOR A CONTAINER STILL RUNNING IS KEPT, AND ONE GONE OR STOPPED IS LET GO (#1031):
+// a Find that finds no container under a name keeps what the gate holds there while the container
+// it admitted still runs; a launch whose address the gate holds for another container that has
+// stopped lets that one go and is admitted; and one whose holder still runs is refused, and its own
+// container ended.
+func TestADevGateLetsGoOnlyOfAContainerThatLeftItsNetwork(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+
+	f := newFakeDaemon(t)
+	d := devBrowsersOn(t, f)
+	ctx := t.Context()
+	name := "billet-cccccccccccccccccccccccccccccccc"
+	other := "ffffffffffff" + strings.Repeat("0", 52)
+	gate := &recordingGate{ran: func(verb string) int { return len(f.called(t, verb)) },
+		held: map[string]string{name: other}}
+
+	d.UseGate("billet-dev-browser-dev-deployment", "http://172.18.0.1:8412", gate)
+
+	// STILL RUNNING: the name's container is not listed, but the one the gate holds there runs.
+	f.set(t, "ps", "")
+	f.set(t, "container@"+other, other+"\tdev-deployment\tsession-x\ttrue\t172.18.0.9\t1\n")
+
+	if _, found, err := d.Find(ctx, name); err != nil || found {
+		t.Fatalf("Find: %v, %v", found, err)
+	}
+
+	if asked := gate.got(); len(asked) != 0 {
+		t.Errorf("a Find whose gate's container still runs asked the gate %v, want nothing", asked)
+	}
+
+	// STOPPED, AT THE ADDRESS A NEW CONTAINER WAS GIVEN: let go, and the new one admitted.
+	want := provider.SnapshotEvidence{Disk: "sha256:" + strings.Repeat("4", 64)}
+	f.set(t, "image", want.Disk+"\tdev-deployment\trecord\n")
+
+	spec := devSessionSpec(t, nil)
+	spec.VCPU = 2
+
+	gate.mu.Lock()
+	gate.held = nil
+	gate.holders = map[netip.Addr]string{netip.MustParseAddr("172.18.0.5"): other}
+	gate.refuse = errors.New("held")
+	gate.mu.Unlock()
+
+	f.set(t, "container@"+other, other+"\tdev-deployment\tsession-x\tfalse\t\t1\n")
+	f.set(t, "container.after", "0123456789abcdef\tdev-deployment\t"+spec.Browser.SessionID+"\ttrue\t172.18.0.5\t1\n")
+
+	lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	_, _ = d.LaunchBrowser(lctx, spec, "", want) //nolint:errcheck // its engine never answers here; the gate's asks are the test's
+
+	asked := gate.got()
+	if len(asked) != 3 || !strings.HasPrefix(asked[1], "forget "+other+" ") || !strings.HasPrefix(asked[2], "admit 172.18.0.5 ") {
+		t.Errorf("a launch at a stopped container's address asked the gate %v, want it let go and the launch admitted", asked)
+	}
+
+	// STILL RUNNING THERE: refused, nothing let go, and the new container ended.
+	gate.mu.Lock()
+	gate.asked = nil
+	gate.holders = map[netip.Addr]string{netip.MustParseAddr("172.18.0.5"): other}
+	gate.refuse = errors.New("held")
+	gate.mu.Unlock()
+
+	f.set(t, "container@"+other, other+"\tdev-deployment\tsession-x\ttrue\t172.18.0.5\t1\n")
+	f.clear(t, "ran")
+	f.clear(t, "calls")
+
+	if _, err := d.LaunchBrowser(ctx, spec, "", want); err == nil || !strings.Contains(err.Error(), "held") {
+		t.Errorf("a launch at a running container's address: %v, want refused", err)
+	}
+
+	for _, ask := range gate.got() {
+		if strings.HasPrefix(ask, "forget "+other) {
+			t.Errorf("a running holder was let go: %v", gate.got())
+		}
+	}
+
+	if rms := f.called(t, "rm"); len(rms) != 1 {
+		t.Errorf("a refused launch's container was removed %d times, want once", len(rms))
+	}
+}
+
+// A DEV CONTAINER NOT WHERE IT SHOULD BE IS STARTED AFRESH, AND ANOTHER DEPLOYMENT'S IS NEVER REMOVED
+// (#1031): a running container on a second network beside the dev one, or, with no gate, one on the
+// dev network, is ended and started afresh; and a destroy of a container another deployment's
+// labels name removes nothing.
+func TestADevContainerNotWhereItShouldBeIsStartedAfresh(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+
+	for _, c := range []struct {
+		name  string
+		gated bool
+		desc  string
+	}{
+		{"on a second network", true, "\ttrue\t172.18.0.5\t2\n"},
+		{"on the dev network with no gate", false, "\ttrue\t172.18.0.5\t1\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeDaemon(t)
+			d := devBrowsersOn(t, f)
+			ctx := t.Context()
+			want := provider.SnapshotEvidence{Disk: "sha256:" + strings.Repeat("4", 64)}
+
+			if c.gated {
+				d.UseGate("billet-dev-browser-dev-deployment", "http://172.18.0.1:8412",
+					&recordingGate{ran: func(verb string) int { return len(f.called(t, verb)) }})
+			}
+
+			f.set(t, "image", want.Disk+"\tdev-deployment\trecord\n")
+
+			spec := devSessionSpec(t, nil)
+			spec.VCPU = 2
+
+			f.clear(t, "container.err")
+			f.set(t, "container", "0123456789abcdef\tdev-deployment\t"+spec.Browser.SessionID+c.desc)
+
+			// THE FRESH ONE, ONCE RUN, WHERE IT SHOULD BE.
+			fresh := "\ttrue\t\t1\n"
+			if c.gated {
+				fresh = "\ttrue\t172.18.0.6\t1\n"
+			}
+
+			f.set(t, "container.after", "0123456789abcdef\tdev-deployment\t"+spec.Browser.SessionID+fresh)
+
+			lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+
+			_, _ = d.LaunchBrowser(lctx, spec, "", want) //nolint:errcheck // its engine never answers here
+
+			if rms, runs := f.called(t, "rm"), f.called(t, "run"); len(rms) != 1 || len(runs) != 1 {
+				t.Errorf("a running container %s was removed %d times and a fresh one run %d times, want once each",
+					c.name, len(rms), len(runs))
+			}
+		})
+	}
+
+	t.Run("another deployment's", func(t *testing.T) {
+		f := newFakeDaemon(t)
+		d := devBrowsersOn(t, f)
+
+		f.clear(t, "container.err")
+		f.set(t, "container", "0123456789abcdef\tanother-deployment\tsession\ttrue\t\t1\n")
+
+		if teardown, err := d.Destroy(t.Context(), "0123456789ab"); !errors.Is(err, provider.ErrNotWorkspace) ||
+			teardown != provider.TeardownRequested {
+			t.Errorf("destroying another deployment's container answered %v, %v; want refused", teardown, err)
+		}
+
+		if rms := f.called(t, "rm"); len(rms) != 0 {
+			t.Errorf("another deployment's container was removed: %v", rms)
+		}
+	})
 }

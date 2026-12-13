@@ -70,9 +70,9 @@ type ControlPlaneOptions struct {
 	// GitHub target, no job (its server waits for its stop with no tier), an edge serving applications'
 	// keys alone, and the one plane that opens a ledger holding a Local application.
 	dev bool
-	// devUngated is a dev plane whose node's gateway could not be served, so it places no session
-	// naming a list of allowed hosts there.
-	devUngated bool
+	// devGated is a dev plane whose node's gateway is served, which alone places a session naming a
+	// list of allowed hosts there: false, the zero value, places none.
+	devGated bool
 }
 
 // ErrDevLedger is a ledger holding an application `billet dev browsers` made, owned by a local name
@@ -1215,10 +1215,10 @@ func nodeRunner(plane, steered dispatch.Runner) dispatch.Runner {
 // ListenerTimings is where this controller's listeners report how long their loops take.
 func (c *Controller) ListenerTimings() *server.ListenerTimings { return c.cp.listenerTimings }
 
-// devPlacement is what a dev plane's allocator is told of its node: none, unless its gateway could
-// not be served.
+// devPlacement is what a dev plane's allocator is told of its node: that it enforces no list, unless
+// its gateway is served.
 func devPlacement(opts ControlPlaneOptions) []alloc.Option {
-	if opts.dev && opts.devUngated {
+	if opts.dev && !opts.devGated {
 		return []alloc.Option{alloc.WithHostsUnenforced(config.ProviderDevDocker)}
 	}
 

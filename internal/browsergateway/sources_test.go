@@ -147,7 +147,7 @@ func TestAConnectionIsItsSourcesSessionsJudgedAsAny(t *testing.T) {
 	}
 
 	if _, err := heldBR.ReadByte(); errors.Is(err, os.ErrDeadlineExceeded) ||
-		(!errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && !errors.Is(err, syscall.ECONNRESET)) {
+		(!errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET)) {
 		t.Errorf("a forgotten session's tunnel read %v, want it ended", err)
 	}
 

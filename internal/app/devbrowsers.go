@@ -159,16 +159,13 @@ func ServeDevBrowsers(ctx context.Context, o DevBrowsersOptions) error {
 		Ready:         func() error { return nil },
 		Status:        func(string) error { return nil },
 		Out:           o.Out,
-	}, nil, ControlPlaneOptions{dev: true, devUngated: gatewayErr != nil})
+	}, nil, ControlPlaneOptions{dev: true, devGated: gatewayErr == nil})
 	if err != nil {
-		if gatewayListener != nil {
-			err = errors.Join(err, gatewayListener.Close())
-		}
-
-		return err
+		return errors.Join(err, closeGateway(gatewayListener))
 	}
 
-	err = serveDev(ctx, o, cp, dirs, backend, daemon, gateway, gatewayListener)
+	err = errors.Join(serveDev(ctx, o, cp, dirs, backend, daemon, gateway, gatewayListener),
+		closeGateway(gatewayListener))
 
 	return closeDev(err, cp)
 }
@@ -313,6 +310,17 @@ func readyDev(ctx context.Context, o DevBrowsersOptions, ctl *Controller, schedu
 	return ready, nil
 }
 
+// devGoldenPlaceable is whether a session can be placed from g on the dev node: g is shared, and
+// the node's fingerprint for it is the one it was built with.
+func devGoldenPlaceable(ctx context.Context, a *alloc.Allocator, g workspace.Golden) (bool, error) {
+	known, err := a.NodeFingerprints(ctx, g.FingerprintKey())
+	if err != nil {
+		return false, err
+	}
+
+	return g.Shared && known[devNodeName] == g.Evidence.Fingerprint, nil
+}
+
 // devApplication is the dev application, made owned by o.Owner's local name where none stands, and
 // the key minted for it this start: a new application's first, or every start asked for one, each
 // other standing key then revoked. Empty where the application keeps its own.
@@ -404,7 +412,18 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, re
 
 			switch {
 			case g.State == workspace.GoldenPublished && g.Evidence.Record == record:
-				return g.ID, retireOtherDevGoldens(ctx, a, goldens, g.ID, out)
+				// SESSIONS CAN START ONCE IT IS PLACEABLE, never at its publication alone: shared, and
+				// fingerprinted by the node, which its next report says.
+				placeable, err := devGoldenPlaceable(ctx, a, *g)
+				if err != nil {
+					return "", err
+				}
+
+				if placeable {
+					return g.ID, retireOtherDevGoldens(ctx, a, goldens, g.ID, out)
+				}
+
+				building = g.ID
 			case g.State == workspace.GoldenBuilding || g.State == workspace.GoldenPublishing:
 				building = g.ID
 			}
@@ -605,20 +624,37 @@ const devGatewayPort = 8412
 // devResolvers are the public resolvers the dev gateway resolves every name by.
 var devResolvers = []netip.AddrPort{netip.MustParseAddrPort("1.1.1.1:53"), netip.MustParseAddrPort("8.8.8.8:53")}
 
-// hostHolds is whether any of this host's interfaces holds a now: read at every ask, since a host's
-// addresses (an IPv6 privacy address, a VPN's) change under a running process; what cannot be read
-// is held, refusing it.
-func hostHolds(a netip.Addr) bool {
+// hostNear is whether a is on one of this host's own networks, the host itself among them: inside
+// the prefix of an address one of its interfaces holds now (its LAN's other machines, a public
+// IPv6 /64 or an office's public IPv4 among them). Read at every ask, since a host's addresses (an
+// IPv6 privacy address, a VPN's) change under a running process; what cannot be read is near,
+// refusing it.
+func hostNear(a netip.Addr) bool {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return true
 	}
 
+	a = a.Unmap()
+
 	for _, held := range addrs {
-		if ipnet, ok := held.(*net.IPNet); ok {
-			if h, ok := netip.AddrFromSlice(ipnet.IP); ok && h.Unmap() == a.Unmap() {
-				return true
-			}
+		ipnet, ok := held.(*net.IPNet)
+		if !ok {
+			continue
+		}
+
+		h, ok := netip.AddrFromSlice(ipnet.IP)
+		if !ok {
+			continue
+		}
+
+		ones, _ := ipnet.Mask.Size()
+		if h.Unmap() == a {
+			return true
+		}
+
+		if p, err := h.Unmap().Prefix(ones); err == nil && h.Unmap().Is4() == a.Is4() && p.Contains(a) {
+			return true
 		}
 	}
 
@@ -666,10 +702,10 @@ func devGateway(ctx context.Context, backend *docker.DevBrowsers, o DevBrowsersO
 		admitted: map[string]devAdmission{}}
 
 	// AS A DEPLOYMENT'S GATEWAY JUDGES: the dev network itself is no destination beside every address
-	// that is not public, nor is any this host holds when it is asked, and names are resolved by
-	// public resolvers alone, never the developer's own (a VPN's, /etc/hosts).
+	// that is not public, nor is any on this host's own networks when it is asked, and names are
+	// resolved by public resolvers alone, never the developer's own (a VPN's, /etc/hosts).
 	if g.gateway, err = browsergateway.New(browsergateway.Config{Registry: g.reg,
-		Resolver: gatewayResolver(devResolvers), Deny: []netip.Prefix{prefix}, Held: hostHolds,
+		Resolver: gatewayResolver(devResolvers), Deny: []netip.Prefix{prefix}, Held: hostNear,
 		Log: o.Log}); err != nil {
 		return nil, nil, errors.Join(err, l.Close())
 	}
@@ -684,21 +720,36 @@ func (g *devGate) serve(ctx context.Context, l net.Listener) error {
 	return g.gateway.ServeSources(ctx, l, g.sources)
 }
 
-// devSessionDigest is how the dev gateway knows a session: never a credential, since none is sent.
-func devSessionDigest(session string) browsergateway.Digest {
-	return sha256.Sum256([]byte("billet-dev-session:" + session))
+// closeGateway closes the dev gateway's listener, whatever path the process took: one its serve
+// already closed is no failure.
+func closeGateway(l net.Listener) error {
+	if l == nil {
+		return nil
+	}
+
+	if err := l.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		return err
+	}
+
+	return nil
+}
+
+// devSessionDigest is how the dev gateway knows a session's container: never a credential, since
+// none is sent, and one a container, so two containers of a session are never one registration.
+func devSessionDigest(session, container string) browsergateway.Digest {
+	return sha256.Sum256([]byte("billet-dev-session:" + session + "/" + container))
 }
 
 // Admit names addr, container's (named name), session's at the gateway with hosts (nil for every
 // public host): refused, never overwritten, while another session holds addr, another container
 // was admitted under name, or container was admitted as another.
 func (g *devGate) Admit(name, container string, addr netip.Addr, session string, hosts []string) error {
-	d := devSessionDigest(session)
+	d := devSessionDigest(session, container)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if was, ok := g.admitted[container]; ok && (was.addr != addr || was.digest != d || was.name != name) {
+	if was, ok := g.admitted[container]; ok && (was.addr != addr.Unmap() || was.digest != d || was.name != name) {
 		return fmt.Errorf("%w: container %s was admitted as another", browsergateway.ErrSourceHeld, container)
 	}
 
@@ -711,6 +762,7 @@ func (g *devGate) Admit(name, container string, addr netip.Addr, session string,
 	}
 
 	if err := g.reg.Register(devGateRegistrant, d, browsergateway.Rule{Hosts: hosts}); err != nil {
+		// WHAT THIS CALL BOUND, AND NOTHING ELSE: a container admitted before keeps its address.
 		if _, ok := g.admitted[container]; !ok {
 			g.sources.Unbind(addr, d)
 		}
@@ -718,9 +770,23 @@ func (g *devGate) Admit(name, container string, addr netip.Addr, session string,
 		return err
 	}
 
-	g.admitted[container] = devAdmission{name: name, addr: addr, digest: d}
+	g.admitted[container] = devAdmission{name: name, addr: addr.Unmap(), digest: d}
 
 	return nil
+}
+
+// Holder is the container admitted at addr, if one is.
+func (g *devGate) Holder(addr netip.Addr) (string, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	for container, was := range g.admitted {
+		if was.addr == addr.Unmap() {
+			return container, true
+		}
+	}
+
+	return "", false
 }
 
 // Admitted is the container admitted under name, if one is.

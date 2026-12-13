@@ -1,4 +1,4 @@
-package docker
+package app
 
 import (
 	"bufio"
@@ -16,7 +16,7 @@ import (
 )
 
 // THE SMALLEST CDP CLIENT, as the Firecracker backend's real tests drive a session's browser with
-// (realbrowser_linux_test.go there), for the dev backend's real lock-down test.
+// (realbrowser_linux_test.go there), for the dev gateway's real lock-down test.
 
 // realPage is a page in a session's browser, over its CDP.
 type realPage struct {
