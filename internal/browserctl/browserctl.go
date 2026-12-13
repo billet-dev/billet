@@ -925,6 +925,10 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		// A PERSISTING SESSION SAVES FIRST (#1023), within its bound: only a settled save,
 		// READY or failed, lets its compute stop, and its bound keeps a save that never
 		// settles from holding the compute's capacity.
+		// A RECORDING SESSION'S HOSTS ARE READ FIRST (#1587), since its save stops its browser:
+		// once, bounded, and never holding its release.
+		c.readHosts(ctx, s, cmp)
+
 		if done, err := c.saved(ctx, s, cmp); err != nil || !done {
 			return err
 		}
@@ -1078,13 +1082,25 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 		return err
 	}
 
-	res, started, err := c.computes.StartAt(ctx, cmp, nodeapi.CommandBrowserLaunch, c.launchBody(s, g, profile),
-		launchWireOf(s))
+	record := c.recordsNow(ctx, s, cmp)
+
+	res, started, err := c.computes.StartAt(ctx, cmp, nodeapi.CommandBrowserLaunch, c.launchBody(s, g, profile, record),
+		recordingWire(launchWireOf(s), record))
 	if err != nil || !started {
 		return err
 	}
 
 	return c.markStarted(ctx, s, res)
+}
+
+// recordingWire is the wire a start is held to: a recording one's only by a process that records
+// (VersionBrowserRecordHosts, #1587).
+func recordingWire(wire int, record bool) int {
+	if record {
+		return max(wire, nodeapi.VersionBrowserRecordHosts)
+	}
+
+	return wire
 }
 
 // startRecordTries bounds the records of a start a session moving under it refuses.
@@ -1094,11 +1110,12 @@ const startRecordTries = 4
 // the READY version it started from; but for the deny list, which is the configuration's
 // now. A start asked again after the list changed ends its fork, never recorded running,
 // and restores it under the list configured now (#1469).
-func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *nodeapi.BrowserProfile,
+func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *nodeapi.BrowserProfile, record bool,
 ) nodeapi.WorkspaceCommand {
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
-		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile},
+		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile,
+			RecordHosts: record},
 		Network: sessionNetwork(s, c.deny),
 	}
 }
@@ -1136,14 +1153,16 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 		return err
 	}
 
-	body := c.launchBody(s, g, profile)
+	record := c.recordsNow(ctx, s, cmp)
+
+	body := c.launchBody(s, g, profile, record)
 	body.Compute, body.Provider = cmp.ID, cmp.Provider
 
 	// THE PROCESS THAT RUNS THE HOST NOW IS ASKED, whichever took the start: a node
 	// answers a start it took with its first answer, and one a replaced process took by
 	// what its engine runs (#1022).
 	res, _, err := c.computes.Ask(ctx, cmp.Node, nodeapi.CommandBrowserLaunch, body,
-		nodeplane.WorkspaceDispatch{Provider: cmp.Provider, MinWire: launchWireOf(s)})
+		nodeplane.WorkspaceDispatch{Provider: cmp.Provider, MinWire: recordingWire(launchWireOf(s), record)})
 	if err != nil || !res.OK {
 		return workspacectl.ResultErr(res, err)
 	}
@@ -1174,6 +1193,10 @@ func (c *Controller) markStarted(ctx context.Context, s browser.Session, res *no
 		}
 
 		err = c.alloc.MarkBrowserStarted(ctx, s.ID, current.Epoch, started)
+		if err == nil {
+			c.noteUnrecordedStart(ctx, s, b)
+		}
+
 		if !errors.Is(err, alloc.ErrFenced) {
 			return err
 		}

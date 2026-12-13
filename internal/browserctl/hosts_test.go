@@ -1,0 +1,186 @@
+package browserctl
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/nodeapi"
+)
+
+// recordingHarness is a harness whose application's window is open for an hour, its node answering
+// a hosts read with answer.
+func recordingHarness(t *testing.T, answer func(nodeapi.WorkspaceCommand) nodeapi.CommandResult) *harness {
+	t.Helper()
+
+	h := newHarness(t)
+	h.wire.answer[nodeapi.CommandBrowserHosts] = answer
+
+	if err := h.a.SetHostRecording(t.Context(), h.app.ID, h.clock().Add(time.Hour), "operator ops"); err != nil {
+		t.Fatalf("SetHostRecording: %v", err)
+	}
+
+	return h
+}
+
+// startedAndReleased starts a session of h's application, releases it, and runs each step.
+func startedAndReleased(t *testing.T, h *harness) browser.Session {
+	t.Helper()
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+	h.pass(t)
+
+	return s
+}
+
+// kindsAsked is every command h's node was asked, in order.
+func kindsAsked(h *harness) []nodeapi.CommandKind {
+	h.wire.mu.Lock()
+	defer h.wire.mu.Unlock()
+
+	return slices.Clone(h.wire.asked)
+}
+
+// A RECORDING SESSION STARTS RECORDING, AND ITS RELEASE READS ITS HOSTS ONCE, BEFORE ITS STOP
+// (#1587): the start carries the ask and is held to a process that records; the read is asked of
+// the launch the session started, at that wire, before the destroy; what it answered is the
+// record; and nothing asks again.
+func TestARecordingSessionsHostsAreReadOnceBeforeItsStop(t *testing.T) {
+	t.Parallel()
+
+	h := recordingHarness(t, func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Hosts: &nodeapi.BrowserHosts{
+			Hosts: []nodeapi.BrowserHost{{Host: "www.example.com", Requests: 2, Answered: true}}, NotHostnames: 1}}}
+	})
+
+	s := startedAndReleased(t, h)
+
+	if launch, fence, _ := h.wire.lastOf(nodeapi.CommandBrowserLaunch); !launch.Browser.RecordHosts ||
+		fence.MinWire < nodeapi.VersionBrowserRecordHosts {
+		t.Errorf("the start carried record %t at wire %d, want recording at %d", launch.Browser.RecordHosts,
+			fence.MinWire, nodeapi.VersionBrowserRecordHosts)
+	}
+
+	read, fence, asked := h.wire.lastOf(nodeapi.CommandBrowserHosts)
+	if !asked || read.Browser == nil || read.Browser.Session != s.ID || read.Browser.Launch != "launch-1" ||
+		fence.MinWire != nodeapi.VersionBrowserRecordHosts {
+		t.Fatalf("the read asked %+v at wire %d, want the session's launch at %d", read.Browser, fence.MinWire,
+			nodeapi.VersionBrowserRecordHosts)
+	}
+
+	order := kindsAsked(h)
+	if i, j := slices.Index(order, nodeapi.CommandBrowserHosts), slices.Index(order, nodeapi.CommandWorkspaceDestroy); i < 0 ||
+		j < i {
+		t.Errorf("the commands were %v, want the read before the destroy", order)
+	}
+
+	recs, err := h.a.SessionHostRecordsOf(t.Context(), h.app.ID, 10)
+	if err != nil || len(recs) != 1 || recs[0].State != alloc.HostsRecorded || recs[0].NotHostnames != 1 ||
+		!slices.Equal(recs[0].Hosts, []alloc.SessionHost{{Host: "www.example.com", Requests: 2, Answered: true}}) {
+		t.Fatalf("the record is %+v, %v", recs, err)
+	}
+
+	h.pass(t)
+
+	if n := h.wire.count(nodeapi.CommandBrowserHosts); n != 1 {
+		t.Errorf("the hosts were asked %d times, want once", n)
+	}
+
+	if got := h.session(t, s.ID); got.State != browser.StateReleased {
+		t.Errorf("the session reads %s, want released", got.State)
+	}
+}
+
+// A READ THAT FAILS NEVER HOLDS THE RELEASE (#1587): its record says unread, and the session is
+// stopped all the same; so is an answer that is not a record.
+func TestAHostsReadThatFailsNeverHoldsTheRelease(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]func(nodeapi.WorkspaceCommand) nodeapi.CommandResult{
+		"refused": func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+			return nodeapi.CommandResult{Error: "read the hosts of session: the browser is not running"}
+		},
+		"not a record": func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+			return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Hosts: &nodeapi.BrowserHosts{
+				Hosts: []nodeapi.BrowserHost{{Host: "a.example.com", Requests: 0}}}}}
+		},
+		"silent": func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+			return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := recordingHarness(t, answer)
+			s := startedAndReleased(t, h)
+
+			if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok ||
+				rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsUnread {
+				t.Errorf("the record is %+v, %t, %v; want unrecorded, unread", rec, ok, err)
+			}
+
+			if got := h.session(t, s.ID); got.State != browser.StateReleased ||
+				h.wire.count(nodeapi.CommandWorkspaceDestroy) == 0 {
+				t.Errorf("the session reads %s after %v, want released", got.State, kindsAsked(h))
+			}
+		})
+	}
+}
+
+// A SESSION WHOSE ENGINE OR HOST CANNOT RECORD RUNS UNRECORDED AND SAYS WHY (#1587): an engine
+// that answers its start too old is recorded so, and a host whose process is older than the
+// recording's wire is started without asking, recorded as the node's age; neither is asked its
+// hosts at its release.
+func TestASessionThatCannotRecordRunsUnrecordedAndSaysWhy(t *testing.T) {
+	t.Parallel()
+
+	engine := recordingHarness(t, nil)
+	engine.wire.answer[nodeapi.CommandBrowserLaunch] = func(b nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		res := aStartedBrowser(b)
+		res.Workspace.Browser.HostsUnrecorded = nodeapi.HostsUnrecordedEngineTooOld
+
+		return res
+	}
+
+	s := startedAndReleased(t, engine)
+
+	if rec, _, err := engine.a.SessionHostRecordOf(t.Context(), s.ID); err != nil ||
+		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsEngineTooOld {
+		t.Errorf("an engine too old left record %+v, %v; want unrecorded, %s", rec, err, alloc.HostsEngineTooOld)
+	}
+
+	if n := engine.wire.count(nodeapi.CommandBrowserHosts); n != 0 {
+		t.Errorf("a session its engine records nothing of was asked its hosts %d times", n)
+	}
+
+	node := recordingHarness(t, nil)
+	node.wire.wire = nodeapi.VersionBrowserRecordHosts - 1
+
+	s = startedAndReleased(t, node)
+
+	if launch, _, asked := node.wire.lastOf(nodeapi.CommandBrowserLaunch); !asked || launch.Browser.RecordHosts {
+		t.Errorf("a start on an older host carried record %t, want none", launch.Browser.RecordHosts)
+	}
+
+	if rec, _, err := node.a.SessionHostRecordOf(t.Context(), s.ID); err != nil ||
+		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsNodeTooOld {
+		t.Errorf("an older host left record %+v, %v; want unrecorded, %s", rec, err, alloc.HostsNodeTooOld)
+	}
+
+	if n := node.wire.count(nodeapi.CommandBrowserHosts); n != 0 {
+		t.Errorf("a session on an older host was asked its hosts %d times", n)
+	}
+}
