@@ -424,6 +424,12 @@ func (a *Allocator) RunNow(ctx context.Context, id string, f Firing) (schedule.R
 			return err
 		}
 
+		// A FEW A MINUTE (#1423), refused before anything is recorded, so a client in a loop grows no
+		// history.
+		if err := runsNowAdmittedTx(ctx, q, s.OwnerID, a.now()); err != nil {
+			return err
+		}
+
 		if f.Guard != nil {
 			if err := f.Guard(s); err != nil {
 				return err
@@ -440,6 +446,27 @@ func (a *Allocator) RunNow(ctx context.Context, id string, f Firing) (schedule.R
 	})
 
 	return run, err
+}
+
+// runsNowAdmittedTx refuses a run asked now past the owner's rate (#1423), with a *schedule.Exceeded.
+func runsNowAdmittedTx(ctx context.Context, q state.ReadOps, ownerID int64, now time.Time) error {
+	rows, err := q.ListRunsNowOfOwner(ctx, ledgerdb.ListRunsNowOfOwnerParams{OwnerID: ownerID,
+		Since: ts(now.Add(-time.Minute))})
+	if err != nil {
+		return fmt.Errorf("alloc: read the runs asked now in the minute: %w", err)
+	}
+
+	asked := make([]time.Time, 0, len(rows))
+	for _, r := range rows {
+		t, err := time.Parse(timestampFormat, r)
+		if err != nil {
+			return fmt.Errorf("alloc: a run's record %q: %w", r, err)
+		}
+
+		asked = append(asked, t)
+	}
+
+	return schedule.AdmitRunNow(asked, now)
 }
 
 // admitTx is a run of s for slot, judged: skipped while s has a run open, refused by its

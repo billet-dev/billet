@@ -678,6 +678,41 @@ func (q *Queries) ListOpenWorkspaceScheduleSuspensions(ctx context.Context) ([]W
 	return items, nil
 }
 
+const listRunsNowOfOwner = `-- name: ListRunsNowOfOwner :many
+SELECT created_at FROM workspace_schedule_runs
+ WHERE owner_id = $1 AND manual = 1 AND created_at > $2
+`
+
+type ListRunsNowOfOwnerParams struct {
+	OwnerID int64
+	Since   string
+}
+
+// When each of an owner's runs asked now since a time was recorded, of every outcome, which the
+// minute's rate counts (#1423).
+func (q *Queries) ListRunsNowOfOwner(ctx context.Context, arg ListRunsNowOfOwnerParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRunsNowOfOwner, arg.OwnerID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var created_at string
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaceScheduleRuns = `-- name: ListWorkspaceScheduleRuns :many
 SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason, epoch,
        time_limit_s, end_policy, keep_hours, start_by, workspace_id, compute_id, workspace_name,

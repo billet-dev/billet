@@ -567,7 +567,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Fire one of the caller's schedules now; the run is recorded whatever its quotas say */
+        /** Fire one of the caller's schedules now; the run is recorded whatever its quotas say, at most six a minute, a call past them refused and recorded nowhere */
         post: operations["runScheduleNow"];
         delete?: never;
         options?: never;
@@ -6492,7 +6492,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Fire one of the caller's schedules now; the run is recorded whatever its quotas say */
+            /** @description Fire one of the caller's schedules now; the run is recorded whatever its quotas say, at most six a minute, a call past them refused and recorded nowhere */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -6530,6 +6530,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
