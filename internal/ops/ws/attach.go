@@ -37,8 +37,8 @@ const (
 	relayCeiling = 30 * time.Second
 )
 
-// errNotOffered is a control plane whose edge serves no attach yet.
-var errNotOffered = errors.New("this control plane does not offer attach yet (#511)")
+// errNotOffered is a control plane whose edge predates attach: it knows no route to it.
+var errNotOffered = errors.New("this control plane's edge predates attach (#511), so it offers no terminal")
 
 func attach(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet ws attach", env.Stdout)
@@ -219,10 +219,11 @@ func (c *client) refusedUpgrade(resp *http.Response, err error, sent http.Header
 	}
 	refused := refusalFrom(resp.StatusCode, raw, sent)
 
-	// NOT OFFERED: the edge's own answer, or an edge from before attach, which knows
-	// the workspace (it was just read) and no route to attach to it.
-	if e, ok := errors.AsType[*apiError](refused); ok &&
-		(e.code == "not_offered" || (e.status == http.StatusNotFound && e.message == apiwire.NoSuchRoute)) {
+	// AN EDGE FROM BEFORE ATTACH knows the workspace (it was just read) and no route to attach
+	// to it. Any other refusal, not_offered among them, is said in the edge's own words, which
+	// name why: no node wire, no proof of an owner, or a guest that serves no terminal yet.
+	if e, ok := errors.AsType[*apiError](refused); ok && e.status == http.StatusNotFound &&
+		e.message == apiwire.NoSuchRoute {
 		return errNotOffered
 	}
 
