@@ -36,6 +36,10 @@ const (
 	// its long poll or its own timers: it delivers nothing, and the run loop's
 	// pass after it lets every tier with work waiting reconcile at that instant.
 	eventWake
+	// eventHostJoin is a fixed host whose Joined is part way through the replay starting
+	// its node; before a pool step at the same instant, so the step sees it. Its seq is
+	// the host's index in the fleet.
+	eventHostJoin
 	// eventPoolReady is a host the pool ordered becoming a node, at its order's time
 	// and its lead time; before a tick at the same instant, so the step sees it.
 	eventPoolReady
