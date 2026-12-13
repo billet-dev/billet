@@ -28,7 +28,7 @@ Who is let in, when a terminal opens (an answer is kept for a minute) and every 
 - never for a fork's pull request, and never for an App's account;
 - holding a key listed at `github.com/<login>.keys`.
 
-Anything that cannot be told refuses, and the gateway's log says why. A terminal only: no command, no file transfer, no port forwarding.
+Anything that cannot be told refuses, and the gateway's log says why. A job is attached to only once the control plane has proved, from GitHub's record of its run, which repository it ran in (#519): the sweep that proves it runs every minute, so for up to about a minute after a job starts the gateway, and the app's terminal, answer that they cannot tell yet; try again. A terminal only: no command, no file transfer, no port forwarding.
 
 ### Setting it up
 
