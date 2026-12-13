@@ -249,6 +249,30 @@ func TestARunProvesItsForkThenStartsTheSession(t *testing.T) {
 	}
 }
 
+// THE FORK'S STATE IS ROOT'S ALONE, UNDER PARENTS ANY ACCOUNT MAY SEARCH: the engine reaches its
+// forwarder's socket through the same parents, which a directory made with its own mode closed.
+func TestTheForksStateIsRootsUnderParentsAnyAccountMaySearch(t *testing.T) {
+	t.Parallel()
+
+	parent := filepath.Join(t.TempDir(), "run", "billet")
+	dir := filepath.Join(parent, "agent")
+
+	if err := MakeStateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	for path, want := range map[string]os.FileMode{parent: 0o755, filepath.Dir(parent): 0o755, dir: 0o700} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: %v, %v; want %v", path, info.Mode().Perm(), err, want)
+		}
+	}
+
+	// MADE AGAIN, as a run after a validation does, it is the same.
+	if err := MakeStateDir(dir); err != nil {
+		t.Errorf("made again: %v", err)
+	}
+}
+
 // /RUN ACTS ONCE: the same run asked again is answered as it was, never started again; another
 // digest, a run with none, or any run after one that carried none, is refused, and none proves
 // again from the look.

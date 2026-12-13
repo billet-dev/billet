@@ -275,3 +275,65 @@ func TestAGrantAskedAgainIsAnsweredAsItWas(t *testing.T) {
 		t.Errorf("a grant again where none serves: %v, want errGrantAgain", err)
 	}
 }
+
+// THE ENGINE'S WAY TO ITS FORWARDER IS PROVED SEARCHABLE AS THE KERNEL READS A MODE: the owner's
+// bits for its owner, the group's for its group, the others' for anyone else; one directory on the
+// way closed to the account is refused by name.
+func TestTheEnginesWayToItsForwarderIsProvedSearchable(t *testing.T) {
+	t.Parallel()
+
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	top := t.TempDir()
+	dir := filepath.Join(top, "billet", "egress")
+
+	// THE TEST'S OWN DIRECTORIES OPEN TO ANY ACCOUNT, the testing package making them its owner's
+	// alone, so the parent below is all that is judged.
+	for _, d := range []string{filepath.Dir(top), top} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := proveSearchable(dir, uid, gid); err != nil {
+		t.Fatalf("a way open to its owner: %v", err)
+	}
+
+	parent := filepath.Join(top, "billet")
+
+	for _, tc := range []struct {
+		mode     os.FileMode
+		uid, gid uint32
+		want     bool
+	}{
+		{0o700, uid, gid, true},
+		{0o600, uid, gid, false},
+		// THE OWNER'S BITS ALONE FOR ITS OWNER, whatever the others' say.
+		{0o011, uid, gid, false},
+		{0o710, uid + 1, gid, true},
+		{0o700, uid + 1, gid, false},
+		{0o701, uid + 1, gid + 1, true},
+		{0o770, uid + 1, gid + 1, false},
+	} {
+		if err := os.Chmod(parent, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+
+		// A PARENT ABOVE dir is what is judged here: dir itself and the ones above it stay open.
+		err := proveSearchable(dir, tc.uid, tc.gid)
+		if got := err == nil; got != tc.want {
+			t.Errorf("a parent %v, the account %d:%d: %v, want searchable %v", tc.mode, tc.uid, tc.gid, err, tc.want)
+		}
+
+		if err != nil && !strings.Contains(err.Error(), parent) {
+			t.Errorf("the refusal names no directory: %v", err)
+		}
+	}
+
+	if err := os.Chmod(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}

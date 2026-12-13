@@ -187,6 +187,23 @@ func (a *Agent) Handler() http.Handler {
 
 // marker is the file that says a session runs on this fork, which nothing at the capture
 // holds.
+// MakeStateDir makes the agent's own state directory, root's alone (0700), under parents any
+// account may search (0755): the session's engine reaches its forwarder's socket through those
+// parents (/run/billet), and a parent MkdirAll made with the directory's own mode refused it every
+// dial (measured in a MicroVM, 2026-12-13: the relay's dial denied, its session's every page
+// ERR_CONNECTION_RESET, nothing reaching the gateway).
+func MakeStateDir(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return err
+	}
+
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+
+	return os.Chmod(dir, 0o700)
+}
+
 func (a *Agent) marker() string { return filepath.Join(a.dir, "session") }
 
 // ready is /ready: the capture comes after it. Only the agent runs; nothing of a session
@@ -425,7 +442,7 @@ func (a *Agent) prove(ctx context.Context, look Look, payload RunPayload) (Start
 	id := sha256.Sum256(append([]byte("billet microvm machine id\x00"), started.Key[:]...))
 	started.MachineID = hex.EncodeToString(id[:16])
 
-	if err := os.MkdirAll(a.dir, 0o700); err != nil {
+	if err := MakeStateDir(a.dir); err != nil {
 		return Started{}, fmt.Errorf("make the fork's state: %w", err)
 	}
 

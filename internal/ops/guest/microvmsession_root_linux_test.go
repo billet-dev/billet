@@ -140,10 +140,20 @@ func runSessionStandIn() int {
 		return 2
 	}
 
+	// THE RUN'S STATE FIRST, AS THE AGENT'S /run MAKES IT, beside the egress directory under the
+	// same parent, as /run/billet holds both in a MicroVM: whatever it makes of that parent, the
+	// engine still reaches its forwarder through it. Short names, since the socket's whole path is
+	// held to a Unix socket's 108 bytes.
+	if err := guestmicrovm.MakeStateDir(filepath.Join(a.Root, "b", "agent")); err != nil {
+		fmt.Println("stand-in: the agent's state:", err)
+
+		return 2
+	}
+
 	s, err := newMicroVMSession(microvmLayout{
 		Sockets: filepath.Join(a.Root, "sockets"), State: filepath.Join(a.Root, "state"),
 		BrowserDir: filepath.Join(a.Root, "browser"), Policy: filepath.Join(a.Root, "policy"),
-		Egress: filepath.Join(a.Root, "egress"), MachineID: filepath.Join(a.Root, "machine-id"),
+		Egress: filepath.Join(a.Root, "b", "e"), MachineID: filepath.Join(a.Root, "machine-id"),
 		DmesgRestrict: filepath.Join(a.Root, "dmesg_restrict"), CgroupMount: cgroups, AgentLeaf: "billet-agent",
 		Subtree: "billet-browser", ForwarderLeaf: "billet-egress",
 		Chrome: filepath.Join(programs, "chrome", "chrome"), Xvfb: filepath.Join(programs, "Xvfb"),
