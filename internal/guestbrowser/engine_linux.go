@@ -2754,9 +2754,11 @@ func recordedChild(t string) bool {
 var recordedChildren = map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
 	"filter": []map[string]any{{"type": "iframe"}, {"type": "worker"}}}
 
-// networkRecording is the Network domain a recording launch's target is given (#1587): no request
-// body in an event (maxPostDataSize 0, so nothing a person types in a form reaches the engine), and
-// the smallest buffers Chrome keeps responses in, since the engine reads no response.
+// networkRecording is the Network domain a recording launch's target is given (#1587): asking for
+// no request body in an event (maxPostDataSize 0; the engine reads only a request's URL, and
+// whether Chrome then leaves a form's body out is not measured), and the smallest buffers Chrome
+// keeps responses in, since the engine reads no response. Chrome takes these (measured 2026-12-13:
+// every page given them was recorded).
 var networkRecording = map[string]any{"maxPostDataSize": 0, "maxTotalBufferSize": 1,
 	"maxResourceBufferSize": 1}
 
