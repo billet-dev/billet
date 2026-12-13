@@ -41,6 +41,7 @@ b=$(git merge-base "$VERIFY_BASE" HEAD) || { echo "verify: no merge base with HE
 cache=none
 [ -d "${GOLANGCI_LINT_CACHE-}" ] && cache=private && printf '%s\n' "$GOLANGCI_LINT_CACHE" > "$STEPS.cache"
 [ -z "${HEAVY_RECORD-}" ] || printf 'heavy=%s wait=%s\n' "${VERIFY_HEAVY_LOCK-}" "${VERIFY_HEAVY_WAIT-}" > "$HEAVY_RECORD"
+[ -z "${RACE_RECORD-}" ] || printf 'race=%s\n' "${VERIFY_RACE-}" > "$RACE_RECORD"
 {
 	printf 'verify base=%s held=%s inherited=%s%s cache=%s changed=' "$VERIFY_BASE" "$held" "${PREMERGE_LOCKED-}" \
 		"${PREMERGE_MARK-}" "$cache"
@@ -55,7 +56,8 @@ cache=none
 // as its pin says (FAKE_SQLC_PIN in its place) and records a diff.
 func premergeTools() map[string]string {
 	return map[string]string{
-		"bin/go": premergeStand("go"),
+		"bin/go":     premergeGo,
+		"bin/docker": premergeDocker,
 		"bin/golangci-lint": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"golangci-lint has version " +
 			"${FAKE_GOLANGCI_PIN:-${GOLANGCI_VERSION#v}} built with go\"; exit 0; }\n" + premergeStand("golangci-lint"),
 		"bin/sqlc": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"${FAKE_SQLC_PIN:-$SQLC_VERSION}\"; exit 0; }\n" +
@@ -70,6 +72,31 @@ func premergeTools() map[string]string {
 			"exec /usr/bin/find \"$@\"\n",
 	}
 }
+
+// premergeGo is the go stand-in: premergeStand's record, with the ledger's DSN and
+// BILLET_TEST_LEDGER before the arguments where a DSN is set, and a failure of such a
+// run of the package FAIL_LEDGER names.
+const premergeGo = `#!/bin/sh
+{ printf %s go; [ -z "${BILLET_TEST_POSTGRES_DSN-}" ] || printf ' dsn=%s ledger=%s' "$BILLET_TEST_POSTGRES_DSN" "${BILLET_TEST_LEDGER-}"; ` +
+	recordArgv + `; } >> "$STEPS"
+[ "${FAIL-}" != go ] || exit 1
+if [ -n "${BILLET_TEST_POSTGRES_DSN-}" ] && [ -n "${FAIL_LEDGER-}" ]; then
+	case " $* " in *" $FAIL_LEDGER "*) exit 1 ;; esac
+fi
+exit 0
+`
+
+// premergeDocker is the docker stand-in: it records its arguments, starts nothing, says
+// the server is ready, and names port 54329 for it; a run fails where
+// FAKE_DOCKER_RUN_FAIL is set.
+const premergeDocker = `#!/bin/sh
+{ printf %s docker; ` + recordArgv + `; } >> "$STEPS"
+case "$1" in
+run) [ -z "${FAKE_DOCKER_RUN_FAIL-}" ] || exit 1; echo 0123abcd ;;
+port) echo 127.0.0.1:54329 ;;
+esac
+exit 0
+`
 
 // premergeDF is df -Pk -- GOCACHE: the nth of FAKE_FREE_GIB's words on its nth read,
 // the last for every read after (plenty when unset), on a device whose name holds a

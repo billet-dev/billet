@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -245,6 +246,9 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 		barrier.Settle(ctx)
 	}
 
+	// WHERE A PROOF REFUSED AFTER ITS BARRIER PASSED (#2065), which the barrier did not record.
+	var afterBarrier atomic.Value
+
 	fork := &guesthold.Fork{
 		// HOW LONG EACH STEP OF THE BARRIER TOOK, answered once the fork proved itself (#1910).
 		Steps: func() []guesthold.StepTime {
@@ -261,6 +265,19 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 			}
 
 			return barrier.Parts()
+		},
+		// AND WHERE IT REFUSED, answered once it refused (#2065): the barrier's, or the proof's own
+		// once the barrier passed.
+		Why: func() guesthold.RefusalCheck {
+			if barrier == nil {
+				return guesthold.RefusalCheck{}
+			}
+
+			if why, ok := afterBarrier.Load().(guesthold.RefusalCheck); ok {
+				return why
+			}
+
+			return barrier.Why()
 		},
 		Unfit: func() string {
 			if barrier == nil {
@@ -295,6 +312,8 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 				if rerr := os.Remove(guestunique.MarkerPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 					log.Warn("could not remove the mark that this fork is unique", "error", rerr)
 				}
+
+				afterBarrier.Store(guesthold.RefusalCheck{Step: "finish", Check: "secrets-receiver"})
 
 				return guesthold.Identity{}, guesthold.RefusedServices
 			}
