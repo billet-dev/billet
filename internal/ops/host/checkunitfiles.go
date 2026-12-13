@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 )
 
 // unitFileDirs are where systemd loads billet's units and drop-ins from, the
@@ -31,16 +30,16 @@ var errWritableUnit = errors.New("a billet unit file is writable by every accoun
 type unitFileFinding struct {
 	name, file, resolved string
 	mode                 fs.FileMode
-	rootOwned            bool
 	admin                bool
 	dir                  bool
 	empty                bool
 }
 
 // checkUnitFiles reports every billet unit file and drop-in, and every directory holding
-// one, that any local account can write (#2023), and fails on one that is root's and under
-// /etc/systemd/system: what a rollback from before #2011 left of a masked unit, an empty
-// file at 0666 systemd loads at the next daemon-reload. A unit masked by a link to
+// one, that any local account can write (#2023), and fails on one under
+// /etc/systemd/system, whoever owns it and wherever a link there leads: what a rollback
+// from before #2011 left of a masked unit is an empty file at 0666 systemd loads at the
+// next daemon-reload, and one any account owns or reaches through a link is as open. A unit masked by a link to
 // /dev/null is a device, never a finding. A directory or a file it could not read is said
 // as could-not-tell, never as nothing found. In maintenance (an upgrade's probe, or a
 // rollback's validation) nothing fails: their verdict is the candidate's, and a host
@@ -52,7 +51,7 @@ func checkUnitFiles(out io.Writer, dirs []string, admin string, maintenance bool
 }
 
 // reportUnitFindings says each finding and each path that could not be read, and fails on
-// a finding that is root's and in the administrator's directory, outside maintenance.
+// a finding in the administrator's directory, outside maintenance.
 func reportUnitFindings(out io.Writer, findings []unitFileFinding, unread []string, maintenance bool) error {
 	for _, u := range unread {
 		fmt.Fprintf(out, "units    WARN could not read %s, so whether a billet unit there is writable by every "+
@@ -69,7 +68,7 @@ func reportUnitFindings(out io.Writer, findings []unitFileFinding, unread []stri
 
 		level := "WARN"
 
-		if f.rootOwned && f.admin {
+		if f.admin {
 			if maintenance {
 				level = "FAIL (not fatal in maintenance)"
 			} else {
@@ -82,7 +81,7 @@ func reportUnitFindings(out io.Writer, findings []unitFileFinding, unread []stri
 		case f.dir:
 			fmt.Fprintf(out, "units    %s %s is a directory at %s, so every account can add a unit or drop-in "+
 				"systemd loads: read what is in it, then `chmod o-w %s`\n", level, where, f.mode.Perm(), f.file)
-		case f.empty:
+		case f.empty && f.admin:
 			fmt.Fprintf(out, "units    %s %s is an empty file at %s, writable by every account, which is what a "+
 				"rollback from before #2011 left of a masked unit: remove it and run `systemctl mask` for it again\n",
 				level, where, f.mode.Perm())
@@ -108,7 +107,7 @@ func writableUnitFiles(dirs []string, adminDir string) ([]unitFileFinding, []str
 	var (
 		findings []unitFileFinding
 		unread   []string
-		seen     = map[string]bool{}
+		seen     = map[string]int{}
 	)
 
 	consider := func(name string, admin bool) {
@@ -117,10 +116,16 @@ func writableUnitFiles(dirs []string, adminDir string) ([]unitFileFinding, []str
 		switch {
 		case err != nil:
 			unread = append(unread, fmt.Sprintf("%s: %v", name, err))
-		case found && !seen[f.resolved]:
-			seen[f.resolved] = true
-
+		case !found:
+		case seen[f.resolved] > 0:
+			// SAID ONCE, AND AS STRICTLY AS ITS STRICTEST NAME: one file reached through a
+			// control directory and through /etc/systemd/system is the latter's.
+			if admin {
+				findings[seen[f.resolved]-1].admin = true
+			}
+		default:
 			findings = append(findings, f)
+			seen[f.resolved] = len(findings)
 		}
 	}
 
@@ -163,12 +168,15 @@ func writableUnitFiles(dirs []string, adminDir string) ([]unitFileFinding, []str
 				consider(name, admin)
 
 				continue
-			case !strings.HasSuffix(e.Name(), ".d"):
-				continue
 			}
 
-			// A DROP-IN DIRECTORY (billet-node.service.d): its own mode, and its files.
+			// A BILLET DIRECTORY (billet-node.service.d, billet-x.target.wants): its own mode,
+			// and a drop-in directory's files.
 			consider(name, admin)
+
+			if !strings.HasSuffix(e.Name(), ".d") {
+				continue
+			}
 
 			dropins, err := os.ReadDir(name)
 			if err != nil {
@@ -198,9 +206,9 @@ func writableUnitFiles(dirs []string, adminDir string) ([]unitFileFinding, []str
 // writableUnitFile is name's finding, found false when what systemd reads there is
 // neither a regular file nor a directory every account can write: a link is judged by
 // what it resolves to, so a mask (a link to /dev/null, a device) is none, and a link that
-// resolves to nothing is none either, since systemd loads nothing from it. A directory
-// with its sticky bit set is none: an account may add a file there, never replace another's,
-// and adding one is what the bit is for.
+// resolves to nothing is none either, since systemd loads nothing from it. A sticky
+// directory is a finding like any other: every account may still add a unit or a drop-in
+// there, which systemd loads as root.
 func writableUnitFile(name string, admin bool) (unitFileFinding, bool, error) {
 	info, err := os.Stat(name)
 
@@ -212,8 +220,6 @@ func writableUnitFile(name string, admin bool) (unitFileFinding, bool, error) {
 	case info.Mode().Perm()&0o002 == 0:
 		return unitFileFinding{}, false, nil
 	case !info.Mode().IsRegular() && !info.IsDir():
-		return unitFileFinding{}, false, nil
-	case info.IsDir() && info.Mode()&fs.ModeSticky != 0:
 		return unitFileFinding{}, false, nil
 	}
 
@@ -228,13 +234,8 @@ func writableUnitFile(name string, admin bool) (unitFileFinding, bool, error) {
 		file = resolved
 	}
 
-	rootOwned := false
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		rootOwned = st.Uid == 0
-	}
-
 	return unitFileFinding{
-		name: name, file: file, resolved: resolved, mode: info.Mode(), rootOwned: rootOwned, admin: admin,
+		name: name, file: file, resolved: resolved, mode: info.Mode(), admin: admin,
 		dir: info.IsDir(), empty: info.Mode().IsRegular() && info.Size() == 0,
 	}, true, nil
 }

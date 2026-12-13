@@ -39,7 +39,7 @@ func writeUnit(t *testing.T, path string, mode os.FileMode) {
 // directory, a unit, a drop-in, and a link resolving to one, each with its mode; one in
 // a vendor directory too. A unit at 0644, a mask (a link to /dev/null), another package's
 // unit and a dangling link are not. Run as an account other than root, every file here
-// is the test's own, so each is a warning and nothing fails.
+// is the test's own.
 func TestAUnitFileAnyAccountCanWriteIsNamed(t *testing.T) {
 	dir := t.TempDir()
 	admin := filepath.Join(dir, "etc")
@@ -83,62 +83,32 @@ func TestAUnitFileAnyAccountCanWriteIsNamed(t *testing.T) {
 			t.Errorf("%s: admin = %t", f.name, f.admin)
 		}
 	}
-
-	if os.Geteuid() != 0 {
-		var out bytes.Buffer
-		if err := checkUnitFiles(&out, []string{admin, vendor}, admin, false); err != nil {
-			t.Fatalf("files the test's own account owns failed the check: %v", err)
-		}
-
-		if n := strings.Count(out.String(), "units    WARN"); n != len(want) {
-			t.Fatalf("the check said %d warnings, want %d:\n%s", n, len(want), out.String())
-		}
-	}
 }
 
-// ONE THAT IS ROOT'S AND UNDER /etc/systemd/system FAILS THE CHECK, naming it; anything else
-// writable by every account is a warning (#2023). The ownership is the finding's, so the
-// rule is held without a root test.
-func TestARootOwnedWritableUnitInTheAdministratorsDirectoryFails(t *testing.T) {
+// ANYTHING UNDER /etc/systemd/system THAT EVERY ACCOUNT CAN WRITE FAILS THE CHECK, naming it,
+// whoever owns it; one in another unit directory is a warning (#2023). Run as the test's
+// own account, so an owner other than root is what fails here.
+func TestAWritableUnitInTheAdministratorsDirectoryFails(t *testing.T) {
 	dir := t.TempDir()
 	admin := filepath.Join(dir, "etc")
+	vendor := filepath.Join(dir, "lib")
 
 	writeUnit(t, filepath.Join(admin, "billet-node.service"), 0o666)
+	writeUnit(t, filepath.Join(vendor, "billet-upgrade.service"), 0o666)
 
-	findings, _ := writableUnitFiles([]string{admin}, admin)
-	if len(findings) != 1 {
-		t.Fatalf("findings = %+v, want the one unit", findings)
+	var out bytes.Buffer
+
+	err := checkUnitFiles(&out, []string{admin, vendor}, admin, false)
+	if !errors.Is(err, errWritableUnit) || !strings.Contains(err.Error(), "billet-node.service") ||
+		strings.Contains(err.Error(), "billet-upgrade.service") {
+		t.Fatalf("err = %v, want the administrator's unit alone", err)
 	}
 
-	for _, c := range []struct {
-		rootOwned, admin, fails bool
-	}{
-		{rootOwned: true, admin: true, fails: true},
-		{rootOwned: true, admin: false},
-		{rootOwned: false, admin: true},
-	} {
-		f := findings[0]
-		f.rootOwned, f.admin = c.rootOwned, c.admin
-
-		var out bytes.Buffer
-
-		err := reportUnitFindings(&out, []unitFileFinding{f}, nil, false)
-		if c.fails != (err != nil) || (err != nil && !errors.Is(err, errWritableUnit)) {
-			t.Fatalf("root-owned %t, admin %t: err = %v, want failing %t", c.rootOwned, c.admin, err, c.fails)
-		}
-
-		if c.fails && !strings.Contains(err.Error(), "billet-node.service") {
-			t.Fatalf("the failure names nothing: %v", err)
-		}
-
-		level := "units    WARN"
-		if c.fails {
-			level = "units    FAIL"
-		}
-
-		if !strings.Contains(out.String(), level) || !strings.Contains(out.String(), "-rw-rw-rw-") {
-			t.Fatalf("root-owned %t, admin %t said:\n%s", c.rootOwned, c.admin, out.String())
-		}
+	said := out.String()
+	if !strings.Contains(said, "units    FAIL "+filepath.Join(admin, "billet-node.service")) ||
+		!strings.Contains(said, "units    WARN "+filepath.Join(vendor, "billet-upgrade.service")) ||
+		!strings.Contains(said, "-rw-rw-rw-") {
+		t.Fatalf("the check said:\n%s", said)
 	}
 }
 
@@ -173,11 +143,11 @@ func TestAnUnreadableUnitDirectoryIsSaid(t *testing.T) {
 	}
 }
 
-// BILLET CHECK RUNS IT, AND ITS FAILURE IS THE CHECK'S OUTSIDE AN UPGRADE'S PROBE (#2023): a
+// BILLET CHECK RUNS IT, AND ITS FAILURE IS THE CHECK'S OUTSIDE MAINTENANCE (#2023): a
 // structural test, since a check of the host's own /etc/systemd/system cannot be staged.
-// runCheck calls checkUnitFiles on unitFileDirs and adminUnitDir, keeps its error only
-// when opts.maintenanceProbe is false, and joins it into what it returns.
-func TestBilletCheckFailsOnAWritableUnitOutsideTheProbe(t *testing.T) {
+// runCheck calls checkUnitFiles on unitFileDirs and adminUnitDir, in maintenance when the
+// probe flag or BILLET_MAINTENANCE says so, and joins its error into what it returns.
+func TestBilletCheckFailsOnAWritableUnitOutsideMaintenance(t *testing.T) {
 	src, err := os.ReadFile("check.go")
 	if err != nil {
 		t.Fatal(err)
@@ -206,10 +176,10 @@ func TestBilletCheckFailsOnAWritableUnitOutsideTheProbe(t *testing.T) {
 	}
 }
 
-// A DIRECTORY EVERY ACCOUNT CAN WRITE IS A FINDING WHERE IT HOLDS A BILLET UNIT, a drop-in
-// directory reached through a link is scanned, and a file reached twice through a linked
-// vendor directory (/lib on a merged-usr host) is said once (#2023). A sticky directory is
-// not: adding a file is what its bit is for.
+// A DIRECTORY EVERY ACCOUNT CAN WRITE IS A FINDING WHERE IT HOLDS A BILLET UNIT, sticky or
+// not, and so is a billet directory of the administrator's, a drop-in directory reached
+// through a link is scanned, and a file reached twice through a linked vendor directory
+// (/lib on a merged-usr host) is said once, and as strictly as its strictest name (#2023).
 func TestADirectoryAnyAccountCanWriteIsNamedOnce(t *testing.T) {
 	dir := t.TempDir()
 	admin := filepath.Join(dir, "etc")
@@ -221,6 +191,11 @@ func TestADirectoryAnyAccountCanWriteIsNamedOnce(t *testing.T) {
 	writeUnit(t, filepath.Join(dir, "dropins", "override.conf"), 0o666)
 	writeUnit(t, filepath.Join(vendor, "billet-upgrade.service"), 0o666)
 	writeUnit(t, filepath.Join(sticky, "billet-server.service"), 0o644)
+	writeUnit(t, filepath.Join(admin, "billet-x.target.wants", "keep"), 0o644)
+
+	if err := os.Chmod(filepath.Join(admin, "billet-x.target.wants"), 0o777); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := os.Symlink(filepath.Join(dir, "dropins"), filepath.Join(admin, "billet-node.service.d")); err != nil {
 		t.Fatal(err)
@@ -246,7 +221,8 @@ func TestADirectoryAnyAccountCanWriteIsNamedOnce(t *testing.T) {
 		got = append(got, strings.TrimPrefix(f.name, dir+"/"))
 	}
 
-	want := []string{"etc", "etc/billet-node.service.d/override.conf", "usr-lib/billet-upgrade.service"}
+	want := []string{"etc", "etc/billet-node.service.d/override.conf", "etc/billet-x.target.wants", "run",
+		"usr-lib/billet-upgrade.service"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("findings = %v, want %v", got, want)
 	}
@@ -288,7 +264,7 @@ func TestAnUnreadableDropInDirectoryIsSaid(t *testing.T) {
 // probe and a rollback's validation judge the candidate and the snapshot.
 func TestAWritableUnitFailsNothingInMaintenance(t *testing.T) {
 	f := unitFileFinding{name: "/etc/systemd/system/billet-node.service", file: "/etc/systemd/system/billet-node.service",
-		mode: 0o666, rootOwned: true, admin: true, empty: true}
+		mode: 0o666, admin: true, empty: true}
 
 	var out bytes.Buffer
 	if err := reportUnitFindings(&out, []unitFileFinding{f}, nil, true); err != nil {
@@ -298,5 +274,46 @@ func TestAWritableUnitFailsNothingInMaintenance(t *testing.T) {
 	if !strings.Contains(out.String(), "FAIL (not fatal in maintenance)") ||
 		!strings.Contains(out.String(), "systemctl mask") {
 		t.Fatalf("maintenance said:\n%s", out.String())
+	}
+}
+
+// A FILE REACHED THROUGH A CONTROL DIRECTORY AND THROUGH /etc/systemd/system IS THE
+// LATTER'S, whichever is read first (#2023); a drop-in directory of the administrator's that
+// every account can write is a finding of its own; and a name that is a link is labelled
+// with what it links to.
+func TestAFileReachedTwiceKeepsItsStrictestVerdict(t *testing.T) {
+	dir := t.TempDir()
+	control := filepath.Join(dir, "control")
+	admin := filepath.Join(dir, "etc")
+
+	writeUnit(t, filepath.Join(admin, "billet-node.service"), 0o666)
+	writeUnit(t, filepath.Join(admin, "billet-server.service.d", "override.conf"), 0o644)
+
+	if err := os.Chmod(filepath.Join(admin, "billet-server.service.d"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(control, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(admin, "billet-node.service"), filepath.Join(control, "billet-node.service")); err != nil {
+		t.Fatal(err)
+	}
+
+	findings, _ := writableUnitFiles([]string{control, admin}, admin)
+
+	var got []string
+	for _, f := range findings {
+		got = append(got, strings.TrimPrefix(f.name, dir+"/"))
+	}
+
+	want := []string{"control/billet-node.service", "etc/billet-server.service.d"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("findings = %v, want %v", got, want)
+	}
+
+	if !findings[0].admin || findings[0].file == findings[0].name {
+		t.Fatalf("the twice-reached unit = %+v, want the administrator's, labelled with its link", findings[0])
 	}
 }
