@@ -36,8 +36,9 @@ func TestAFreshContainersEngineIsStartedWhole(t *testing.T) {
 		t.Fatalf("--fresh-boot: %v", err)
 	}
 
-	if len(served) != 1 || served[0].Chrome != defaultBrowserChrome || served[0].User != defaultBrowserUser ||
-		served[0].State != defaultBrowserState || served[0].Launches != "" {
+	if len(served) != 1 || served[0].Chrome != defaultBrowserChrome || served[0].Xvfb != defaultBrowserXvfb ||
+		served[0].User != defaultBrowserUser || served[0].State != defaultBrowserState || served[0].Launches != "" ||
+		served[0].Log == nil {
 		t.Fatalf("--fresh-boot served %+v, want one fresh engine on the image's paths", served)
 	}
 

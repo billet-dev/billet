@@ -2737,7 +2737,8 @@ func serveFresh(ctx context.Context, cfg Config, place freshPlace, serve func(co
 		return ErrFreshMicroVM
 	}
 
-	// NO VSOCK, OR NO FRESH START: a guest that cannot show it has none is refused.
+	// NO VSOCK IN ITS /DEV, OR NO FRESH START: a guest that cannot show it has none is refused. A
+	// fork's own unit never asks for one: the image gate holds it to the engine without the flag.
 	switch _, err := os.Lstat(place.vsock); {
 	case err == nil:
 		return ErrFreshVM
@@ -2772,9 +2773,9 @@ type freshSockets struct {
 func (f freshSockets) unlock() { _ = f.lock.Close() }
 
 // freshListeners makes a fresh container's four sockets in dir, an absolute, clean directory under
-// a directory no other account may write, or any above it, which it makes owner's alone; under a
-// lock no other engine holds; each socket made afresh, a stale one cleared and anything else under
-// its name refused.
+// directories no other account could replace (a sticky one aside), which it makes owner's alone;
+// under a lock no other engine holds; each socket made afresh, a stale one cleared and anything
+// else under its name refused.
 func freshListeners(ctx context.Context, dir string, owner uint32) (freshSockets, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
 		return freshSockets{}, fmt.Errorf("%w: %q is not an absolute, clean directory", ErrFreshSockets, dir)

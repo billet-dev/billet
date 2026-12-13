@@ -1689,13 +1689,13 @@ func TestAFreshContainersEngineHasNoForkToProve(t *testing.T) {
 	}
 }
 
-// shortDir is a directory whose sockets' paths are within a Unix socket's bound. It is under the
-// system's temporary directory, which these tests need every directory to whose root or the test's
-// account owns and no other account may write (a sticky one aside), as the engine trusts its own.
+// shortDir is a directory whose sockets' paths are within a Unix socket's bound. It is under /tmp,
+// never $TMPDIR, since these tests need every directory to it root's or the test's account's and
+// no other account's to write (a sticky one aside), as the engine trusts its own.
 func shortDir(t *testing.T) string {
 	t.Helper()
 
-	dir, err := os.MkdirTemp("", "gbf") //nolint:usetesting // a Unix socket's path bound
+	dir, err := os.MkdirTemp("/tmp", "gbf") //nolint:usetesting // a Unix socket's path bound, under /tmp's own modes
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1776,7 +1776,19 @@ func TestAFreshContainersEngineIsServedFresh(t *testing.T) {
 		t.Errorf("a guest with vsock: %v, want ErrFreshVM", err)
 	}
 
-	for _, p := range []freshPlace{microvm, vm} {
+	// COULD NOT TELL whether it has vsock: refused, and said as that.
+	unread := freshAt(shortDir(t))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(unread.dir), "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unread.vsock = filepath.Join(filepath.Dir(unread.dir), "file", "vsock")
+
+	if err := refused(Config{}, unread); err == nil || errors.Is(err, ErrFreshVM) {
+		t.Errorf("a guest that cannot say whether it has vsock: %v, want a refusal that says so", err)
+	}
+
+	for _, p := range []freshPlace{microvm, vm, unread} {
 		if _, err := os.Lstat(p.dir); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("a refusal made %s: %v", p.dir, err)
 		}
@@ -1891,6 +1903,24 @@ func TestAFreshContainersEngineListensOnItsSocketsInItsDirectory(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(filepath.Dir(dir), "elsewhere")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the lock's link made what it leads to: %v", err)
 	}
+
+	// A SOCKET THAT CANNOT BE MADE (its path past a Unix socket's bound) releases the lock too.
+	long := filepath.Join(filepath.Dir(dir), strings.Repeat("l", 120))
+
+	if _, err := freshListeners(t.Context(), long, owner); err == nil || errors.Is(err, ErrFreshHeld) {
+		t.Fatalf("a socket past its path's bound: %v, want its listen refused", err)
+	}
+
+	held, err := os.OpenFile(filepath.Join(long, freshLock), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = held.Close() }()
+
+	if err := unix.Flock(int(held.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Errorf("the lock after a refused listen: %v, want it released", err)
+	}
 }
 
 // A DIRECTORY THE ENGINE CANNOT TRUST holds nothing it makes: one not absolute and clean, one under
@@ -1922,5 +1952,14 @@ func TestAFreshContainersEngineRefusesADirectoryItCannotTrust(t *testing.T) {
 		if _, err := os.Lstat(made); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("a refusal made %s: %v", made, err)
 		}
+	}
+
+	// A DIRECTORY THAT COULD NOT BE READ is said as that, never as one the engine distrusts.
+	if err := os.WriteFile(filepath.Join(base, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := trustedFresh(filepath.Join(base, "file", "x"), owner); err == nil || errors.Is(err, ErrFreshSockets) {
+		t.Errorf("an unreadable directory: %v, want it said as unread", err)
 	}
 }
