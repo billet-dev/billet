@@ -166,6 +166,11 @@ SELECT CAST(COUNT(*) AS BIGINT) FROM workspace_schedule_runs
 SELECT CAST(COUNT(*) AS BIGINT) FROM workspace_schedule_runs
  WHERE owner_id = @owner_id AND admitted = 1 AND state <> 'ended';
 
+-- name: ReadScheduleRunStateOfCompute :one
+-- The state of schedule_id's run whose workspace's compute is compute_id (#1431), read by the
+-- schedule's index.
+SELECT state FROM workspace_schedule_runs WHERE schedule_id = @schedule_id AND compute_id = @compute_id;
+
 -- name: ListRunsNowOfOwner :many
 -- When each of an owner's runs asked now since a time was recorded, of every outcome, which the
 -- minute's rate counts (#1423).
