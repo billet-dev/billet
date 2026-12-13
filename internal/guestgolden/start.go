@@ -61,8 +61,11 @@ type StartOutcome struct {
 	Exit    string `json:"exit,omitempty"`
 	Stopped bool   `json:"stopped,omitempty"`
 	// StopUnproved is a stop the start asked of a unit that could not then be proved stopped.
-	StopUnproved bool     `json:"stop_unproved,omitempty"`
-	Output       []string `json:"output,omitempty"`
+	StopUnproved bool `json:"stop_unproved,omitempty"`
+	// Running is a unit the start left running at its bound: one that made a checkout service,
+	// which may be the workspace's application.
+	Running bool     `json:"running,omitempty"`
+	Output  []string `json:"output,omitempty"`
 }
 
 // The bounds of a start's output in its record: the lines, each line's bytes, and all of them.
@@ -228,6 +231,7 @@ func (s StartSteps) start(ctx context.Context, spec goldenspec.Spec, checkout st
 			}
 
 			last = status
+			watch.made = anyCheckoutServiceMade(spec, containers)
 
 			switch {
 			case status.State != "":
@@ -286,6 +290,22 @@ type unitWatch struct {
 	unit  StartUnit
 	ended bool
 	end   UnitEnd
+	// made says the last look within the bound saw a container of some declared checkout
+	// service: a start that made one is never stopped at the bound.
+	made bool
+}
+
+// anyCheckoutServiceMade says some declared checkout service has a container of the project.
+func anyCheckoutServiceMade(spec goldenspec.Spec, containers []Container) bool {
+	for _, name := range spec.CheckoutServices() {
+		if slices.ContainsFunc(containers, func(c Container) bool {
+			return c.Project == spec.Compose.Project && c.Service == name
+		}) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // look asks the unit, until it is seen to have ended, whether it has. Could-not-tell is asked
@@ -316,8 +336,10 @@ func (w *unitWatch) settled(ctx context.Context, status StackStatus) StackStatus
 	return status
 }
 
-// timedOut is a stack its bound ran out on: a unit still running is stopped (start.argv's start
-// is the bound's to end, and what it ran with it), then said with the rest.
+// timedOut is a stack its bound ran out on. A unit still running that made no declared checkout
+// service is stuck before doing anything (a prompt, a lock) and is stopped; one that made some may
+// be the workspace's application (`npm run dev`, an attached `docker compose up`, which stops its
+// own containers on its stop) and is left running, said running with what it wrote so far.
 func (w *unitWatch) timedOut(ctx context.Context, status StackStatus) StackStatus {
 	if w.unit == nil {
 		return status
@@ -328,6 +350,12 @@ func (w *unitWatch) timedOut(ctx context.Context, status StackStatus) StackStatu
 
 	// A UNIT THAT ENDED BY ITSELF SINCE THE LAST LOOK is said as it ended, never as stopped.
 	w.look(after)
+
+	if !w.ended && w.made {
+		status.Start = &StartOutcome{Running: true, Output: BoundOutput(w.unit.Output(after))}
+
+		return status
+	}
 
 	stopped, unproved := false, false
 

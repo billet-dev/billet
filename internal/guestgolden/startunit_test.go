@@ -240,23 +240,30 @@ func TestAStartStillRunningAtItsBoundIsStopped(t *testing.T) {
 func TestAStopAtTheBoundIsSaidAsItWas(t *testing.T) {
 	t.Parallel()
 
+	// A START THAT MADE NO CHECKOUT SERVICE IS STOPPED AT THE BOUND.
+	dbAlone := func() []Container {
+		return []Container{{ID: id(1), Project: "app", Service: "db", State: "running", Health: "healthy"}}
+	}
+
 	for name, c := range map[string]struct {
 		unit            *fakeUnit
+		containers      func() []Container
 		stopped, unprov bool
 		stops, released int
 		result          string
 	}{
-		"unproved": {unit: &fakeUnit{stopErr: errors.New("still active")}, unprov: true, stops: 1},
+		"unproved": {unit: &fakeUnit{stopErr: errors.New("still active")}, containers: dbAlone, unprov: true,
+			stops: 1},
 		// ITS END FIRST SEEN BY THE LOOK BEFORE THE STOP: the loop's three looks and the fourth, which
 		// the bound cancels, all saw it running.
 		"ended by itself": {unit: &fakeUnit{endAt: 5, end: UnitEnd{Result: "exit-code", Exit: "status 2"}},
-			released: 1, result: "exit-code"},
+			containers: aStartedStack(0), released: 1, result: "exit-code"},
 	} {
 		var written []StackStatus
 
 		ctx, cancel := context.WithCancel(t.Context())
 
-		d := &startDocker{containers: aStartedStack(0), lookFor: 3, cancel: cancel}
+		d := &startDocker{containers: c.containers, lookFor: 3, cancel: cancel}
 
 		got := Start(ctx, argvSpec(t), theCheckout, argvSteps(d, func() bool { return false }, c.unit, &written))
 
@@ -415,5 +422,34 @@ func migrateLater() func() []Container {
 		}
 
 		return []Container{{ID: id(1), Project: "app", Service: "db", State: "running", Health: "healthy"}, migrate}
+	}
+}
+
+// A START STILL RUNNING AT ITS BOUND THAT MADE A CHECKOUT SERVICE IS LEFT RUNNING (#518): it may be
+// the workspace's application (a dev server slow to pass its check, an attached compose up that
+// would stop its own containers on a stop), so the stack is timed out with what it wrote so far and
+// said running, never stopped or released.
+func TestAStartThatMadeItsServicesIsLeftRunningAtItsBound(t *testing.T) {
+	t.Parallel()
+
+	var written []StackStatus
+
+	unit := &fakeUnit{output: []string{"api: compiling"}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	d := &startDocker{containers: aStartedStack(0), lookFor: 3, cancel: cancel}
+
+	got := Start(ctx, argvSpec(t), theCheckout, argvSteps(d, func() bool { return false }, unit, &written))
+
+	if got.State != StackTimedOut || got.Start == nil || !got.Start.Running || got.Start.Stopped ||
+		got.Start.StopUnproved || !slices.Equal(got.Start.Output, unit.output) {
+		t.Errorf("a start that made its services, still running at its bound, is %+v (start %+v); want timed out, "+
+			"running, with its output", got, got.Start)
+	}
+
+	if unit.stops != 0 || unit.released != 0 {
+		t.Errorf("the unit was stopped %d times and released %d, want neither", unit.stops, unit.released)
 	}
 }
