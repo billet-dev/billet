@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -757,6 +758,31 @@ func TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole(t *testing.T
 		}
 	case <-time.After(10 * time.Second):
 		t.Error("the gateway was named no credential")
+	}
+
+	// THE LOG THE NODE MAY READ HOLDS NO CREDENTIAL, once the grant was handed, the forwarder
+	// served and a connection was carried: neither its bytes nor any encoding the grant uses.
+	ls, err := session.Open(ctx, []byte(microvmbridge.StreamLog))
+	if err != nil {
+		t.Fatalf("the log stream: %v", err)
+	}
+
+	logged, err := io.ReadAll(io.LimitReader(ls, microvmbridge.MaxLog+1))
+	_ = ls.Close()
+
+	switch {
+	case err != nil:
+		t.Errorf("read the log stream: %v", err)
+	case len(logged) == 0:
+		t.Error("the session's log is empty")
+	}
+
+	raw := cred.Reveal()
+	for _, secret := range [][]byte{raw, []byte(base64.RawURLEncoding.EncodeToString(raw)),
+		[]byte(base64.StdEncoding.EncodeToString(raw)), []byte(hex.EncodeToString(raw)), grant} {
+		if bytes.Contains(logged, secret) {
+			t.Errorf("the session's log holds its credential:\n%s", logged)
+		}
 	}
 
 	// ANOTHER SECRET IS REFUSED.

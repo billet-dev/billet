@@ -323,7 +323,6 @@ func nilConn(c net.Conn) bool {
 func dialClass(err error) string {
 	op, isOp := errors.AsType[*net.OpError](err)
 	// WHETHER THE CHAIN HOLDS ONE, never what it says.
-	_, alert := errors.AsType[tls.AlertError](err)         //nolint:errcheck // see above
 	_, record := errors.AsType[tls.RecordHeaderError](err) //nolint:errcheck // see above
 
 	switch {
@@ -339,8 +338,12 @@ func dialClass(err error) string {
 		return "denied"
 	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
 		return "reset"
-	case alert, record:
+	// AN ALERT EITHER END SENT, as crypto/tls says one over TCP (an OpError whose Op names it,
+	// never a tls.AlertError, which only QUIC's path wraps), or a peer that does not speak TLS.
+	case isOp && (op.Op == "remote error" || op.Op == "local error"), record:
 		return "tls"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
 	case isOp && op.Op == "dial":
 		return "dial"
 	default:

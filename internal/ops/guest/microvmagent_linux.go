@@ -76,8 +76,8 @@ type agentOutput struct {
 	engine *os.File
 }
 
-// newAgentOutput makes the agent's output, its pipe drained for the agent's life whatever stderr
-// does, so nothing that writes to it ever blocks on it.
+// newAgentOutput makes the agent's output, its pipe drained for the agent's life, its copy never
+// stopped by a stderr that cannot be written.
 func newAgentOutput(stderr io.Writer) (agentOutput, error) {
 	logs := newLogTail(agentLogTail)
 	both := logs.Beside(stderr)

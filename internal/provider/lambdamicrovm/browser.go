@@ -456,6 +456,10 @@ func (p *Provider) GuestLog(ctx context.Context, instance, session string) ([]by
 	conn := newStreamConn(stream)
 	defer func() { _ = conn.Close() }()
 
+	// ctx ENDS THE READ, whether or not it has a deadline.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetReadDeadline(deadline); err != nil {
 			return nil, fmt.Errorf("lambdamicrovm: %s's log: %w", instance, err)

@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -688,8 +689,13 @@ func (m *microvmSession) openBridge(digest [32]byte) {
 	}()
 }
 
-// microvmLogWait bounds how long a log stream waits for the node to read it.
-const microvmLogWait = 30 * time.Second
+// logStream is a log stream's far end: what it was opened on, read once; anything the node
+// writes is taken and dropped.
+type logStream struct{ *bytes.Reader }
+
+func (logStream) Write(p []byte) (int, error) { return len(p), nil }
+
+func (logStream) Close() error { return nil }
 
 // dialStream joins a stream the node opens: the agent's own two, the egress grant's and the log's,
 // or the engine's socket of its name.
@@ -706,18 +712,10 @@ func (m *microvmSession) dialStream(ctx context.Context, s microvmbridge.Stream)
 			return nil, errors.New("billet guest microvm: no log is kept")
 		}
 
-		// THE TAIL AS IT IS NOW, then the end of the stream, a reader that never reads let go.
-		ours, theirs := net.Pipe()
-		snapshot := m.logs.Snapshot()
-
-		go func() {
-			defer func() { _ = ours.Close() }()
-
-			_ = ours.SetWriteDeadline(time.Now().Add(microvmLogWait)) //nolint:errcheck // a pipe's deadline is always taken
-			_, _ = ours.Write(snapshot)                               //nolint:errcheck // a reader gone takes nothing
-		}()
-
-		return theirs, nil
+		// THE TAIL AS IT IS NOW, read whole, then the end of the stream: never a timer's cut, which
+		// the node would read as a whole log short of its newest lines. The bridge and the
+		// session bound a reader that never reads.
+		return logStream{bytes.NewReader(m.logs.Snapshot())}, nil
 	}
 
 	for _, known := range engineStreams {
