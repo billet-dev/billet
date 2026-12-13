@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1249,6 +1250,15 @@ func TestARevocationEndsOnlyItsOwnClientsGrant(t *testing.T) {
 
 	if rec := r.form("/oauth/revoke", url.Values{"token": {tok.Access}, "client_id": {client}}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("the client's own revocation: %d", rec.Code)
+	}
+
+	// A SIGN-OUT, NEVER A REVOCATION, which would pause the schedules the token made (#1421).
+	r.tokens.mu.Lock()
+	ends := slices.Clone(r.tokens.ends)
+	r.tokens.mu.Unlock()
+
+	if len(ends) == 0 || ends[len(ends)-1] != EndTokenClientRevoked {
+		t.Errorf("the client's own revocation ended its token %v, want %q", ends, EndTokenClientRevoked)
 	}
 	if rec := r.do(http.MethodPost, "/mcp", bearer(tok.Access)); rec.Code != http.StatusUnauthorized {
 		t.Errorf("a revoked token: %d", rec.Code)

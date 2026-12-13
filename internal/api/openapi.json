@@ -1943,7 +1943,17 @@
             "description": "Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out.",
             "type": "boolean"
           },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/api.TrendSeries"
+            },
+            "type": "array"
+          },
           "since": {
+            "type": "string"
+          },
+          "split": {
+            "description": "Split is what the jobs are split by, tier or workflow, empty where no split was asked; Series is the split's busiest groups by jobs, at most eight, each over the same buckets as Buckets, busiest first, then the rest of the jobs as one series with Rest set, where there are more groups. Empty where no split was asked; every job of Total is in exactly one series.",
             "type": "string"
           },
           "total": {
@@ -1966,7 +1976,9 @@
           "bucket_ms",
           "buckets",
           "partial",
+          "series",
           "since",
+          "split",
           "total",
           "until",
           "window"
@@ -2131,6 +2143,28 @@
         ],
         "type": "object"
       },
+      "api.LogHistogram": {
+        "additionalProperties": false,
+        "description": "LogHistogram is a search's matches counted by stretch: BucketMillis each, the first from the window's start, the last holding any line that reached the control plane after its end; Counts add up to Matches.",
+        "properties": {
+          "bucket_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "counts": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bucket_ms",
+          "counts"
+        ],
+        "type": "object"
+      },
       "api.LogRange": {
         "additionalProperties": false,
         "description": "LogRange is an inclusive range of a job's line numbers.",
@@ -2156,6 +2190,14 @@
         "properties": {
           "at_least": {
             "type": "boolean"
+          },
+          "histogram": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/api.LogHistogram"
+              }
+            ],
+            "description": "Histogram is the matches counted, stretch by stretch of the window, by when each line reached the control plane: an hour of a day, six hours of a week. Where the search stopped counting (AtLeast) or is partial, any stretch may hold more than it says: the search reads the index in its own order, which is not when the lines arrived, and a job left out may have written in any."
           },
           "lines": {
             "items": {
@@ -2194,6 +2236,7 @@
         },
         "required": [
           "at_least",
+          "histogram",
           "lines",
           "matches",
           "matches_inexact",
@@ -3349,6 +3392,37 @@
         ],
         "type": "object"
       },
+      "api.TrendSeries": {
+        "additionalProperties": false,
+        "description": "TrendSeries is one group of a split: its name (a tier, or a workflow as owner/name/path), or the rest of the jobs, and its jobs over the window and bucket by bucket.",
+        "properties": {
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/api.TrendBucket"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "group": {
+            "type": "string"
+          },
+          "rest": {
+            "type": "boolean"
+          },
+          "total": {
+            "$ref": "#/components/schemas/api.TrendBucket"
+          }
+        },
+        "required": [
+          "buckets",
+          "group",
+          "rest",
+          "total"
+        ],
+        "type": "object"
+      },
       "api.UsagePoint": {
         "additionalProperties": false,
         "description": "UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone.",
@@ -4397,6 +4471,10 @@
             "type": "string"
           },
           "repository": {
+            "type": "string"
+          },
+          "revocation_note": {
+            "description": "RevocationNote is said beside a schedule billet paused when the session or token that made or last changed it was revoked (#1421), naming that credential: it runs nothing until its owner resumes it by their own hand.",
             "type": "string"
           },
           "rule": {
@@ -10190,9 +10268,18 @@
             }
           },
           {
-            "description": "before: the same figures over the window just before this one, where they compare",
+            "description": "before, and nothing else, taken for the statistics' sake and changing nothing: the trends compare no window",
             "in": "query",
             "name": "compare",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "tier or workflow, nothing else: the busiest eight groups of the jobs by it, each a series of the same buckets, and the rest of the jobs as one more",
+            "in": "query",
+            "name": "split",
             "required": false,
             "schema": {
               "type": "string"
@@ -10208,7 +10295,7 @@
                 }
               }
             },
-            "description": "How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90"
+            "description": "How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked"
           },
           "400": {
             "content": {
@@ -10261,7 +10348,7 @@
             "description": "who the caller is, what they may see, or what they asked for could not be read just now"
           }
         },
-        "summary": "How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90"
+        "summary": "How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked"
       }
     },
     "/api/v1/jobs/{lease}": {

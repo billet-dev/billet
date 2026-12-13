@@ -200,6 +200,8 @@ type fakeHome struct {
 	expected                                                         []bool
 	// onEnd runs as holders are ended: a test starts a unit there, as systemd would.
 	onEnd func()
+	// signal is which of the holders asked an end signals, all of them where nil (#1685).
+	signal func(holders []Holder) []Holder
 	// leftElsewhere is what Unmounted answers with nothing at the target: a mount of a home's
 	// kind in another namespace, or one it could not read.
 	leftElsewhere error
@@ -235,7 +237,7 @@ func (h *fakeHome) Holders(_ context.Context, mount uint64) ([]Holder, error) {
 	return h.holders, h.holdersErr
 }
 
-func (h *fakeHome) EndHolders(_ context.Context, mount uint64, holders []Holder) error {
+func (h *fakeHome) EndHolders(_ context.Context, mount uint64, holders []Holder) ([]Holder, error) {
 	h.log.note("end-holders")
 
 	if mount != homeMountID {
@@ -256,7 +258,12 @@ func (h *fakeHome) EndHolders(_ context.Context, mount uint64, holders []Holder)
 
 	h.holders = h.afterEnd
 
-	return h.endErr
+	signalled := holders
+	if h.signal != nil {
+		signalled = h.signal(holders)
+	}
+
+	return signalled, h.endErr
 }
 
 func (h *fakeHome) Unmount(_ context.Context, mount uint64) error {
@@ -810,7 +817,7 @@ func TestAHolderIsNamedOrEndedAndRecorded(t *testing.T) {
 
 	// ONE THAT COULD NOT END THEM IS REFUSED FOR THEM, and releases what it did.
 	g3 := newBarrierGuest(t)
-	g3.home.holders, g3.home.endErr = many[:1], errors.New("still there")
+	g3.home.holders, g3.home.afterEnd, g3.home.endErr = many[:1], many[:1], errors.New("still there")
 
 	if got := g3.ask(suspendReq(attemptA, true)); got.Why != WhyHolders || len(got.Holders) != 1 ||
 		!strings.HasSuffix(g3.agent.acts(), releaseActs) {
@@ -1777,7 +1784,7 @@ func TestAFreezeHeldKeepsTheBarrierBusy(t *testing.T) {
 	other, _ := serve(t, t.Context(), g.srv)
 	defer func() { _ = other.Close() }()
 
-	if got, err := Suspend(other, attemptA, false); err != nil || !reflect.DeepEqual(got, unsettled(WhyBusy)) {
+	if got, err := Suspend(other, attemptA, false, false); err != nil || !reflect.DeepEqual(got, unsettled(WhyBusy)) {
 		t.Errorf("a suspend while a freeze held = %+v, %v", got, err)
 	}
 
@@ -1933,5 +1940,140 @@ func TestAnOwnersStartIsRefusedWhileTheBarrierHoldsTheGuest(t *testing.T) {
 		if admitted != 0 {
 			t.Errorf("a %s while the barrier holds the guest was asked of the starter %d times", request, admitted)
 		}
+	}
+}
+
+// A SUSPEND REFUSED PARTWAY THROUGH ENDING ITS HOLDERS SAYS WHAT IT ENDED, TO A NODE THAT ASKED (#1685):
+// the holders listed again are those it was refused for, and those it recorded and are listed no more are
+// those it ended, never one still running; asked without RequestSaysEnded it says only the refusal, as an
+// older reader takes it.
+func TestARefusedSuspendSaysWhatItEndedWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	held := []Holder{{PID: 101, User: "runner", Command: "vim", Path: "/var/lib/billet/home/.claude"},
+		{PID: 102, User: "runner", Command: "less", Path: "/var/lib/billet/home/notes"}}
+
+	ask := func(t *testing.T, saysEnded bool) Report {
+		t.Helper()
+
+		g := newBarrierGuest(t)
+		g.home.holders, g.home.afterEnd, g.home.endErr = held, held[1:], errors.New("one would not end")
+
+		return g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true, saysEnded: saysEnded})
+	}
+
+	got := ask(t, true)
+	if got.State != Unsettled || got.Why != WhyHolders || !reflect.DeepEqual(got.Ended, held[:1]) ||
+		!reflect.DeepEqual(got.Holders, held[1:]) {
+		t.Fatalf("a refused suspend asked what it ended = %+v, want the one still there refused for and the "+
+			"other ended", got)
+	}
+
+	// NOTHING SIGNALLED, the end refused before any for a kept cgroup's holder, while another let go of the
+	// home by itself: none is said ended, never the one that only stopped holding it.
+	g := newBarrierGuest(t)
+	g.home.holders, g.home.afterEnd, g.home.endErr = held, held[1:], errors.New("a kept cgroup's")
+	g.home.signal = func([]Holder) []Holder { return nil }
+
+	if got := g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true,
+		saysEnded: true}); len(got.Ended) != 0 || !reflect.DeepEqual(got.Holders, held[1:]) {
+		t.Errorf("a suspend whose end signalled none said %+v, want the one still there refused for and none ended",
+			got)
+	}
+
+	// ENDED WHOLE, THEN REFUSED FOR ANOTHER REASON: those it ended are said beside it.
+	g = newBarrierGuest(t)
+	g.home.holders = held
+	g.agent.syncErr = errors.New("the disk is full")
+
+	if got := g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true,
+		saysEnded: true}); got.Why != WhySync || !reflect.DeepEqual(got.Ended, held) {
+		t.Errorf("a suspend that ended its holders and then could not sync said %+v, want them said ended", got)
+	}
+
+	if _, err := Encode(got); err != nil {
+		t.Errorf("a refusal naming what it ended does not encode: %v", err)
+	}
+
+	if got := ask(t, false); len(got.Ended) != 0 || got.EndedMore != 0 {
+		t.Errorf("a refused suspend not asked what it ended said %+v", got)
+	}
+
+	// THE SAME REFUSAL ANSWERED AGAIN says what it ended only to a request that asks it.
+	again := newBarrierGuest(t)
+	again.home.holders, again.home.afterEnd, again.home.endErr = held, held[1:], errors.New("one would not end")
+
+	first := again.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true, saysEnded: true})
+
+	replayed := again.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true})
+	if len(first.Ended) == 0 || len(replayed.Ended) != 0 || replayed.EndedMore != 0 ||
+		!reflect.DeepEqual(replayed.Holders, first.Holders) {
+		t.Errorf("the refusal answered again without the ask said %+v (first %+v), want its holders alone", replayed,
+			first)
+	}
+}
+
+// A SUSPEND'S REQUEST TAKES RequestSaysEnded ONLY AFTER RequestEndHolders (#1685), and nothing past it.
+func TestSaysEndedFollowsEndHoldersAlone(t *testing.T) {
+	t.Parallel()
+
+	for line, ok := range map[string]bool{
+		RequestSuspend + " " + attemptA + " " + RequestEndHolders + " " + RequestSaysEnded:        true,
+		RequestSuspend + " " + attemptA + " " + RequestSaysEnded:                                  false,
+		RequestSuspend + " " + attemptA + " " + RequestSaysEnded + " " + RequestEndHolders:        false,
+		RequestSuspend + " " + attemptA + " " + RequestEndHolders + " " + RequestSaysEnded + " x": false,
+	} {
+		req, parsed := parseBarrierRequest(line)
+		if parsed != ok || (ok && (!req.endHolders || !req.saysEnded)) {
+			t.Errorf("%q parsed %t (%+v), want %t", line, parsed, req, ok)
+		}
+	}
+}
+
+// WHAT A REFUSAL ENDED IS READ ONLY BESIDE A REFUSAL, bounded as its holders are (#1685).
+func TestEndedHoldersAreReadOnlyBesideARefusal(t *testing.T) {
+	t.Parallel()
+
+	one := []Holder{{PID: 101, User: "runner", Command: "vim", Path: "/var/lib/billet/home/.claude"}}
+
+	for name, c := range map[string]struct {
+		r  Report
+		ok bool
+	}{
+		"beside a holders refusal":   {Report{State: Unsettled, Why: WhyHolders, Ended: one}, true},
+		"beside a suspended answer":  {Report{State: Suspended, Ended: one}, false},
+		"beside another refusal":     {Report{State: Unsettled, Why: WhySync, Ended: one}, true},
+		"counted beyond fewer named": {Report{State: Unsettled, Why: WhyHolders, Ended: one, EndedMore: 1}, false},
+		"a count below zero":         {Report{State: Unsettled, Why: WhyHolders, EndedMore: -1}, false},
+		"a holder that is not one":   {Report{State: Unsettled, Why: WhyHolders, Ended: []Holder{{}}}, false},
+	} {
+		if err := c.r.Check(); (err == nil) != c.ok {
+			t.Errorf("%s: check = %v, want ok %t", name, err, c.ok)
+		}
+	}
+}
+
+// HOLDERS RECORDED BUT NEVER PROVED ENDED ARE NEVER SAID ENDED (#1685): a service started again after the
+// record and before their end returned, refused next, says none ended, since they may still run.
+func TestHoldersRecordedButNotProvedAreNeverSaidEnded(t *testing.T) {
+	t.Parallel()
+
+	recorded := []Holder{{PID: 101, User: "runner", Command: "vim", Path: "/var/lib/billet/home/.claude"}}
+
+	g := newBarrierGuest(t)
+	g.apps.targets = threeCgroups[:1]
+	g.apps.frozen[agentCgroup] = true
+	g.home.mounted = true
+	g.home.holders, g.home.holdersErr = recorded, errors.New("the mount table could not be read")
+
+	g.journal.set(t, Journal{Attempt: attemptA, Phase: PhaseFrozen, Frozen: []Cgroup{threeCgroups[0]},
+		AgentEnded: true, HomeKnown: true, HadHome: true, HomeMount: homeMountID, AgentOwedKnown: true,
+		AgentOwed: true, Ended: recorded})
+
+	g.restart()
+
+	got := g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true, saysEnded: true})
+	if got.State != Unsettled || len(got.Ended) != 0 || got.EndedMore != 0 {
+		t.Fatalf("a refusal with holders recorded and never proved ended said %+v, want none ended", got)
 	}
 }

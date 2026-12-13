@@ -14,11 +14,81 @@ import { agoWords, grouped, plainText } from "../jobs/words";
 import { Chips, colors, Hint, Loading, Refused, Screen, Title, ToolbarField } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { radius, space, type } from "../ui/theme";
+import { bucketWords, stretchWords } from "./overview";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
 export type LogSearch = components["schemas"]["api.LogSearch"];
 export type LogSearchLine = components["schemas"]["api.LogSearchLine"];
+type Histogram = components["schemas"]["api.LogHistogram"];
+
+// The histogram's drawing size; it is drawn to the page's width.
+const hw = 720;
+const hh = 48;
+
+// busiestWords says the stretch the most matches reached the control plane in, for a screen reader.
+export function busiestWords(h: Histogram, since: string, window: string): string {
+  const counts = h.counts ?? [];
+  let at = -1;
+  counts.forEach((c, i) => {
+    if (c > 0 && (at < 0 || c > counts[at]!)) {
+      at = i;
+    }
+  });
+  if (at < 0) {
+    return "no match in any stretch";
+  }
+  const start = new Date(new Date(since).getTime() + at * h.bucket_ms).toISOString();
+  // THE LAST STRETCH HOLDS ANY LINE THAT ARRIVED AFTER THE WINDOW'S END too.
+  const later = at === counts.length - 1 ? " and after" : "";
+
+  return `most matches ${stretchWords(start, h.bucket_ms, window)}${later}: ${grouped(counts[at]!)}`;
+}
+
+// MatchHistogram is when the matches reached the control plane, stretch by stretch of the window.
+function MatchHistogram({ found }: { found: LogSearch }) {
+  const h = found.histogram;
+  const counts = h.counts ?? [];
+  const n = counts.length;
+  if (n === 0 || found.matches === 0) {
+    return null;
+  }
+  const step = hw / n;
+  const top = Math.max(1, ...counts);
+  const cut = found.at_least || found.partial;
+
+  return (
+    <View style={styles.histogram}>
+      <View style={styles.histogramHead}>
+        <Text style={styles.summaryText}>{`when they reached billet, in stretches of ${h.bucket_ms >= 6 * 3_600_000 ? "6 hours" : "an hour"} · top ${grouped(top)}`}</Text>
+        {cut ? (
+          <Hint about="a cut histogram">This search stopped counting at its bound or is partial, so any stretch may hold more matches than it shows: the search reads lines in its own order, not as they arrived, and a job it left out may have written in any.</Hint>
+        ) : null}
+      </View>
+      <View
+        role="img"
+        aria-label={`Matches over the window: ${busiestWords(h, found.since, found.window)}. The last stretch also holds lines that arrived after the window ended.`}
+        style={styles.plot}
+      >
+        <svg width="100%" height={hh} viewBox={`0 0 ${hw} ${hh}`} preserveAspectRatio="none" aria-hidden>
+          {counts.map((c, i) => {
+            if (c <= 0) {
+              return null;
+            }
+            // A STRETCH THAT MATCHED IS SEEN, however few beside the busiest.
+            const bh = Math.max(1, (c / top) * (hh - 4));
+
+            return <rect key={i} data-part={`stretch-${i}`} x={i * step + step * 0.15} y={hh - bh} width={step * 0.7} height={bh} style={{ fill: colors.accent }} />;
+          })}
+        </svg>
+      </View>
+      <View style={styles.axis}>
+        <Text style={styles.axisText}>{bucketWords(found.since, found.window)}</Text>
+        <Text style={styles.axisText}>{`${bucketWords(found.until, found.window)}; the last bar holds later lines too`}</Text>
+      </View>
+    </View>
+  );
+}
 
 const windowChoices = [
   { value: "24h", title: "24h" },
@@ -171,6 +241,7 @@ function Found({ found, now }: { found: LogSearch; now: Date }) {
         ) : null}
         <Hint about="what these lines are">{found.notice}</Hint>
       </View>
+      <MatchHistogram found={found} />
       {lines.length === 0 ? <Text style={styles.empty}>No line of a job you may see matched.</Text> : null}
       {lines.length > 0 ? (
         <View style={styles.list}>
@@ -215,6 +286,12 @@ const styles = StyleSheet.create({
   summary: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.s, zIndex: 1 },
   summaryText: { fontSize: type.small, color: colors.text2, fontFamily: type.mono },
   partial: { fontSize: type.small, fontWeight: "600", color: colors.warn },
+  histogram: { gap: space.xs },
+  histogramHead: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.s, zIndex: 1 },
+  plot: { borderWidth: 1, borderColor: colors.line, borderRadius: radius, overflow: "hidden", backgroundColor: colors.raise },
+  axis: { flexDirection: "row", justifyContent: "space-between" },
+  axisText: { fontSize: type.small, color: colors.muted },
+
   said: { fontSize: type.body, color: colors.warn },
   empty: { fontSize: type.small, color: colors.muted },
   list: { borderWidth: 1, borderColor: colors.line, borderRadius: radius, backgroundColor: colors.raise },

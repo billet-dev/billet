@@ -1092,7 +1092,7 @@ func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {
 	case r.PostForm.Get("client_id") == t.ClientID:
 		// A REVOCATION THE LEDGER DID NOT TAKE IS NOT ONE: the client is told to try
 		// again rather than that its token is gone.
-		if err := s.endToken(r.Context(), t.ID, t.ExpiresAt, EndTokenRevoked, "client "+t.ClientName); err != nil {
+		if err := s.endToken(r.Context(), t.ID, t.ExpiresAt, EndTokenClientRevoked, "client "+t.ClientName); err != nil {
 			s.opts.Log.Warn("a token could not be revoked", "token", t.ID, "error", err)
 			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "try again")
 

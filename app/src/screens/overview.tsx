@@ -273,9 +273,16 @@ function timeOf(b: Bucket, kind: "wait" | "run", p: 50 | 90): number | null {
 // linePath is a bucket figure's line across the chart, each bucket a flat step, broken where a
 // bucket has none.
 export function linePath(values: (number | null)[], top: number): string {
+  return linePathIn(values, top, w, h);
+}
+
+// linePathIn is linePath in a chart of width by height.
+export function linePathIn(values: (number | null)[], top: number, width: number, height: number): string {
   if (top <= 0 || values.length === 0) {
     return "";
   }
+  const w = width;
+  const h = height;
   const step = w / values.length;
   let d = "";
   let drawing = false;

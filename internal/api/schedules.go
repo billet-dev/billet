@@ -57,9 +57,11 @@ type Schedules interface {
 	// Edit changes the schedule, recording by as the grant that last changed it (#1656).
 	Edit(ctx context.Context, id string, epoch int64, by schedule.Attribution,
 		edit func(*schedule.Schedule) error) (schedule.Schedule, error)
-	// RunNow fires the schedule now, refused by guard, when set, as the schedule stands in
-	// the firing's own transaction.
-	RunNow(ctx context.Context, id string, guard func(schedule.Schedule) error) (schedule.Run, error)
+	// RunNow fires the schedule now for the grant by, which the backend holds to the credential it
+	// names (#1421), refused by guard, when set, as the schedule stands in the firing's own
+	// transaction.
+	RunNow(ctx context.Context, id string, by schedule.Attribution, guard func(schedule.Schedule) error) (
+		schedule.Run, error)
 	Runs(ctx context.Context, scheduleID string, limit int) ([]schedule.Run, error)
 	Run(ctx context.Context, id string) (schedule.Run, error)
 	// Timezone is the zone every schedule is read in, the deployment's.
@@ -380,7 +382,7 @@ func (o *ScheduleOps) RunNowGuarded(ctx context.Context, g *webauth.Grant, id st
 		}
 	}
 
-	run, err := o.s.RunNow(ctx, s.ID, check)
+	run, err := o.s.RunNow(ctx, s.ID, attributionOf(g), check)
 	if err != nil {
 		return RunResponse{}, scheduleRefusal(err)
 	}
@@ -465,6 +467,11 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 		out.Confirmation = AwaitingConfirmation(s.Name)
 	}
 
+	// PAUSED BY A REVOCATION, said with the credential revoked, until its owner resumes it (#1421).
+	if s.PausedBy != "" && s.Paused() && !s.Deleted() {
+		out.RevocationNote = RevokedNote(s.Name, s.PausedBy)
+	}
+
 	// A GOLDEN RECORDED TOO OLD FOR A SCHEDULED RUN, said before its next run ends so (#1321).
 	if !s.Deleted() && o.s.GoldenTooOld(ctx, s) {
 		out.GoldenNote = schedule.GoldenTooOldNote
@@ -482,8 +489,19 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 }
 
 // attributionOf is g as a schedule records the grant that made or changed it (#1656).
+// Its credential is the session or token billet keeps a row of, whose revocation pauses the schedule
+// (#1421); an issuer's or a proxy's token names none.
 func attributionOf(g *webauth.Grant) schedule.Attribution {
-	return schedule.Attribution{Client: g.Client(), OwnHand: g.OwnHand()}
+	a := schedule.Attribution{Client: g.Client(), OwnHand: g.OwnHand()}
+
+	switch {
+	case g.Principal.TokenID != "":
+		a.Credential = schedule.TokenCredential(g.Principal.TokenID)
+	case g.Principal.SessionID != "":
+		a.Credential = schedule.SessionCredential(g.Principal.SessionID)
+	}
+
+	return a
 }
 
 // wireAttribution is billet's record a as the owner reads it, act ("made" or "changed") naming
@@ -884,6 +902,14 @@ func (a *API) listScheduleRuns(w http.ResponseWriter, r *http.Request, g *webaut
 func (a *API) getScheduleRun(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	run, err := a.schedules.Run(r.Context(), g, r.PathValue("id"), r.PathValue("run"))
 	a.scheduleAnswer(w, http.StatusOK, run, err)
+}
+
+// RevokedNote is what a schedule paused by credential's revocation says (#1421): which credential, and
+// that only its owner's own hand resumes it.
+func RevokedNote(name, credential string) string {
+	return "billet paused this schedule when the " + strings.Replace(credential, ":", " ", 1) + " that made or " +
+		"last changed it was revoked or its refresh token presented again: nothing runs until you resume it yourself, signed in again since, in " +
+		"billet's app or with `billet ws schedule resume " + name + "`, never through MCP or another client."
 }
 
 // AwaitingConfirmation is what a paused schedule in auto or acceptEdits says: it runs nothing
