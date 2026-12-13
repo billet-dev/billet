@@ -1270,13 +1270,14 @@ func (a *Allocator) ApplicationEvents(ctx context.Context, applicationID string,
 	return out, err
 }
 
-// HoldsLocalApplications says whether the ledger holds an application a developer's `billet dev
-// browsers` made, standing or removed, which only that command's control plane opens (#1031). A
-// failed read is could-not-tell, its error.
-func (a *Allocator) HoldsLocalApplications(ctx context.Context) (bool, error) {
+// HoldsLocalApplications says whether db holds an application a developer's `billet dev browsers`
+// made, standing or removed, which only that command's control plane opens (#1031). It reads the
+// ledger as it was opened, before any allocator is built over it. A failed read is could-not-tell,
+// its error.
+func HoldsLocalApplications(ctx context.Context, db *state.DB) (bool, error) {
 	var n int64
 
-	err := a.db.View(ctx, func(q querier) error {
+	err := db.View(ctx, func(q querier) error {
 		var err error
 
 		n, err = state.ReadQueries(q).CountApplicationsOwnedAs(ctx, LocalOwnerType)

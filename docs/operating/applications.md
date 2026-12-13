@@ -328,6 +328,24 @@ $ curl -s -H "Authorization: Bearer $BILLET_KEY" "https://billet.example.com/api
 
 The API answers who acted as a class (`application`, `live_view`, `operator`, `controller`, `other`), never an operator's account on the host or a record's detail, and a key's use's method and status. Either reads up to two minutes ago and no later, the default end of a range: the last minutes' counts are still being written, and a range that ends earlier is whole. A page holds 100 records, or `limit` up to 500, and says the range it read; `next` is the cursor of the next page of the same range, asked with the same `since` (it carries the end), and is refused after the control plane restarts, when the range is begun again. The CLI prints every record of the range; with `--limit` it prints at most that many and fails if the range holds more.
 
+## Developing offline
+
+`billet dev browsers` runs an application's browser sessions on your own machine, behind the same API a deployment serves, so an application's code is written and tested against billet without a deployment, a GitHub App or anything else to set up (#1031). It needs Docker, and it installs Google's Chrome into its browser image, so it asks you to accept Chrome's license by naming it:
+
+```console
+$ billet dev browsers --accept google-chrome
+Building browser golden 3f2a... on the local Docker daemon; a first build takes a few minutes.
+billet dev browsers serves the API at http://127.0.0.1:8411/api/v1/ for application 9c1e... (dev).
+Its key, shown once: bak_...
+Its browser golden 3f2a... is published: sessions can start.
+```
+
+The key is shown once, when the application is first made; `--new-key` makes another and revokes the rest. Everything it keeps (its ledger, its identity, its contexts) is in one directory, `billet-dev` under `$XDG_STATE_HOME` (else `~/.local/state`), or the one `--dir` names, held by one process at a time. The application is named `dev` and owned by your local name rather than a GitHub account; no other control plane opens a ledger holding one. Sessions, contexts, the live view and events behave as in a deployment, with three differences:
+
+- Each session runs in a container started fresh from an image built on your Docker daemon, with Chrome's sandbox on under Docker's default seccomp profile and the one rule Chrome's namespaces need, rather than in a microVM.
+- A session's network is Docker's bridge, so no list of allowed hosts is enforced, and a session naming one is refused.
+- The containers run a Linux billet. On Linux it is the one you ran; on a Mac, name a static Linux build for your daemon's machine with `--billet`.
+
 ## Removing an application
 
 ```console

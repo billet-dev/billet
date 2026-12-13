@@ -33,6 +33,9 @@ const (
 	devBy              = "billet dev browsers"
 	devSessionVCPU     = 2
 	devSessionMemory   = 2 * config.GiB
+	// devNodeWithin bounds the wait for the node in this process to register before a golden can
+	// be built on it.
+	devNodeWithin = 2 * time.Minute
 )
 
 // DevBrowsersOptions are what `billet dev browsers` runs from.
@@ -320,6 +323,9 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, ou
 
 	var building string
 
+	// THE NODE REGISTERS BESIDE THIS: until it has, no host builds a golden.
+	nodeBy := time.Now().Add(devNodeWithin)
+
 	for said := false; ; {
 		goldens, err := a.Goldens(ctx, false, 100)
 		if err != nil {
@@ -345,7 +351,16 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, ou
 
 		if building == "" {
 			g, err := scheduler.Browsers().BuildGolden(ctx, DevGoldenImage, devSessionVCPU, devSessionMemory, devBy)
-			if err != nil {
+
+			switch {
+			case errors.Is(err, alloc.ErrNoCapacity) && time.Now().Before(nodeBy):
+				// THE NODE IN THIS PROCESS HAS NOT REGISTERED YET: asked again once it has.
+				if err := sleepCtx(ctx, 2*time.Second); err != nil {
+					return "", err
+				}
+
+				continue
+			case err != nil:
 				return "", err
 			}
 
@@ -368,15 +383,22 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, ou
 			return "", fmt.Errorf("app: the dev browser golden %s failed: %s", g.ID, g.Detail)
 		}
 
-		t := time.NewTimer(2 * time.Second)
-
-		select {
-		case <-ctx.Done():
-			t.Stop()
-
-			return "", ctx.Err()
-		case <-t.C:
+		if err := sleepCtx(ctx, 2*time.Second); err != nil {
+			return "", err
 		}
+	}
+}
+
+// sleepCtx waits d, or answers ctx's end.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
 	}
 }
 

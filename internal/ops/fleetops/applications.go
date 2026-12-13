@@ -492,9 +492,9 @@ func cmdApplicationsCreate(ctx context.Context, env cli.Env, args []string, reso
 		return nil
 	}
 
-	fmt.Fprintf(env.Stdout, "Registered application %s, %s, owned by %s (%d). Make it a key with `billet "+
+	fmt.Fprintf(env.Stdout, "Registered application %s, %s, owned by GitHub %s %s (%d). Make it a key with `billet "+
 		"applications keys create %s --scopes ...`.\n", created.ID, strconv.Quote(created.Name),
-		strconv.Quote(created.Owner.Login), created.Owner.ID, created.ID)
+		created.Owner.Type, strconv.Quote(created.Owner.Login), created.Owner.ID, created.ID)
 
 	return nil
 }

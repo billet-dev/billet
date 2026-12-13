@@ -968,12 +968,15 @@ export interface components {
             prefix: string;
             scopes: string[] | null;
         };
-        /** @description ApplicationOwner is a GitHub account. */
+        /** @description ApplicationOwner is a GitHub account, or, in `billet dev browsers`' own ledger, a developer's local name. */
         "api.ApplicationOwner": {
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description ID is GitHub's id for a User or an Organization, and 1 in its own space for a Local owner, never GitHub's: read Type first.
+             */
             id: number;
             login: string;
-            /** @description Type is User or Organization. */
+            /** @description Type is User or Organization, or Local for an application `billet dev browsers` made, owned by a developer's local name. */
             type: string;
         };
         /** @description ApplicationQuotas are an application's quotas. */

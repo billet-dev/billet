@@ -235,6 +235,19 @@ func OpenControlPlane(
 
 	db, err := OpenLedger(ctx, cfg, mode)
 
+	// A DEVELOPER'S LEDGER IS ITS OWN COMMAND'S (#1031): one holding an application `billet dev
+	// browsers` made, owned by a local name no GitHub account is, is opened by no other control
+	// plane, and a ledger that cannot say is not opened either. Read as part of the open, under its
+	// access, so what follows its release is the claim.
+	if err == nil && !opts.dev {
+		switch local, lerr := alloc.HoldsLocalApplications(ctx, db); {
+		case lerr != nil:
+			err = fmt.Errorf("whether this ledger is a developer's own: %w", lerr)
+		case local:
+			err = ErrDevLedger
+		}
+	}
+
 	// THE ACCESS ENDS WITH THE OPEN, whatever the open said: what follows waits
 	// on the claim, and nothing waits on a lock while it does.
 	//
@@ -261,19 +274,6 @@ func OpenControlPlane(
 		}, append(placementPolicies(cfg), steering.Allocator...)...)...)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("capacity allocator: %w", err), db.UnclaimedMove(), db.Close())
-	}
-
-	// A DEVELOPER'S LEDGER IS ITS OWN COMMAND'S (#1031): one holding an application `billet dev
-	// browsers` made, owned by a local name no GitHub account is, is opened by no other control
-	// plane, and a ledger that cannot say is not opened either.
-	if !opts.dev {
-		switch local, err := allocator.HoldsLocalApplications(ctx); {
-		case err != nil:
-			return nil, errors.Join(fmt.Errorf("app: whether this ledger is a developer's own: %w", err),
-				db.UnclaimedMove(), db.Close())
-		case local:
-			return nil, errors.Join(ErrDevLedger, db.UnclaimedMove(), db.Close())
-		}
 	}
 
 	// Everything billet.yaml says about the control plane, assembled in one place
