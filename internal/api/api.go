@@ -123,8 +123,9 @@ func baseRoutes() []Route {
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/trends", OperationID: "getJobTrends",
 			Summary: "How the jobs the caller may see that started in a window went over it, bucket by " +
-				"bucket: results, and wait and run at p50 and p90", Response: JobTrends{},
-			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+				"bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked",
+			Response:   JobTrends{},
+			Parameters: trendsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/energy", OperationID: "getJobEnergy",
 			Summary: "The energy of the jobs the caller may see that started in a window, each source apart: " +
 				"the whole window, bucket by bucket, and by tier, workflow, repository and host", Response: JobEnergy{},

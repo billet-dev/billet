@@ -392,7 +392,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+        /** How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked */
         get: operations["getJobTrends"];
         put?: never;
         post?: never;
@@ -1540,7 +1540,10 @@ export interface components {
             buckets: components["schemas"]["api.TrendBucket"][] | null;
             /** @description Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out. */
             partial: boolean;
+            series: components["schemas"]["api.TrendSeries"][];
             since: string;
+            /** @description Split is what the jobs are split by, tier or workflow, empty where no split was asked; Series is the split's busiest groups by jobs, at most eight, each over the same buckets as Buckets, busiest first, then the rest of the jobs as one series with Rest set, where there are more groups. Empty where no split was asked; every job of Total is in exactly one series. */
+            split: string;
             /** @description Total is the whole window, as one bucket starting at Since. */
             total: components["schemas"]["api.TrendBucket"];
             until: string;
@@ -1600,6 +1603,12 @@ export interface components {
             session_id?: string;
             slot: string;
         };
+        /** @description LogHistogram is a search's matches counted by stretch: BucketMillis each, the first from the window's start, the last holding any line that reached the control plane after its end; Counts add up to Matches. */
+        "api.LogHistogram": {
+            /** Format: int64 */
+            bucket_ms: number;
+            counts: number[];
+        };
         /** @description LogRange is an inclusive range of a job's line numbers. */
         "api.LogRange": {
             /** Format: int64 */
@@ -1610,6 +1619,8 @@ export interface components {
         /** @description LogSearch is what a search of the logs of the jobs the caller may see found: the lines that matched, newest first, each with the text its node gave back or why there is none. Every count is over the jobs the caller may see and nothing else. */
         "api.LogSearch": {
             at_least: boolean;
+            /** @description Histogram is the matches counted, stretch by stretch of the window, by when each line reached the control plane: an hour of a day, six hours of a week. Where the search stopped counting (AtLeast) or is partial, any stretch may hold more than it says: the search reads the index in its own order, which is not when the lines arrived, and a job left out may have written in any. */
+            histogram: components["schemas"]["api.LogHistogram"];
             lines: components["schemas"]["api.LogSearchLine"][] | null;
             /**
              * Format: int64
@@ -1943,6 +1954,13 @@ export interface components {
             succeeded: number;
             wait_p50_ms: number | null;
             wait_p90_ms: number | null;
+        };
+        /** @description TrendSeries is one group of a split: its name (a tier, or a workflow as owner/name/path), or the rest of the jobs, and its jobs over the window and bucket by bucket. */
+        "api.TrendSeries": {
+            buckets: components["schemas"]["api.TrendBucket"][] | null;
+            group: string;
+            rest: boolean;
+            total: components["schemas"]["api.TrendBucket"];
         };
         /** @description UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone. */
         "api.UsagePoint": {
@@ -5438,8 +5456,10 @@ export interface operations {
                 repository?: string;
                 /** @description only this tier */
                 tier?: string;
-                /** @description before: the same figures over the window just before this one, where they compare */
+                /** @description before, and nothing else, taken for the statistics' sake and changing nothing: the trends compare no window */
                 compare?: string;
+                /** @description tier or workflow, nothing else: the busiest eight groups of the jobs by it, each a series of the same buckets, and the rest of the jobs as one more */
+                split?: string;
             };
             header?: never;
             path?: never;
@@ -5447,7 +5467,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+            /** @description How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked */
             200: {
                 headers: {
                     [name: string]: unknown;

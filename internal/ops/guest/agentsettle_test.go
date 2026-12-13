@@ -301,14 +301,17 @@ func TestASettleReadsTheEndOfTheAttemptThatRuns(t *testing.T) {
 func TestTheCheckoutsServiceSettlesByTheAttempt(t *testing.T) {
 	t.Parallel()
 
+	// ITS AGENT IS checkoutAgent'S, whose settle's every hook TestTheCheckoutsAgentNamesWhatItEnds
+	// runs.
 	body := bodyOf(t, "checkout.go", "func checkoutServe(")
-	if !strings.Contains(body, "AttemptEnded: settle.attemptEnded, Restart: settle.startAgain") {
+	if !strings.Contains(body, "checkoutAgent(newAgentSettle(*systemctl, *agentUnit), *systemctl, *agentUnit, "+
+		"*home, *dir)") {
 		t.Error("billet guest checkout serve gives its agent no settle by the attempt")
 	}
 
 	settle := newAgentSettle("/usr/bin/systemctl", defaultAgentUnit)
 	if settle.attempt != defaultAgentAttempt || settle.state != defaultAgentState ||
-		settle.ticket != defaultAgentRestart {
+		settle.ticket != defaultAgentRestart || settle.note != defaultAgentSettleEnded {
 		t.Errorf("the settle reads %+v, want the start's own attempt, state and restart", settle)
 	}
 }
