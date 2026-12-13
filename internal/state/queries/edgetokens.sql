@@ -88,16 +88,14 @@ UPDATE edge_tokens
        ended_by = CAST(@ended_by AS TEXT)
  WHERE token_id = @token_id AND ended_at = '';
 
--- name: EndEdgeTokensOfSubject :many
--- Ends every standing grant of one person, by their login as a session records it, answering each
--- it ended (#1421).
+-- name: EndEdgeTokensOfSubject :execrows
+-- Ends every standing grant of one person, by their login as a session records it.
 UPDATE edge_tokens
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE subject = @subject AND ended_at = ''
-RETURNING token_id;
+ WHERE subject = @subject AND ended_at = '';
 
--- name: EndEdgeTokensOfSubjectID :many
+-- name: EndEdgeTokensOfSubjectID :execrows
 -- Ends every standing grant of one person made by @made_by, by GitHub's id for
 -- them: what ending a person's access asks, since a login can be renamed and
 -- taken. A grant made after it was proved by a later answer, which this end does
@@ -105,16 +103,14 @@ RETURNING token_id;
 UPDATE edge_tokens
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE subject_id = @subject_id AND ended_at = '' AND created_at <= CAST(@made_by AS TEXT)
-RETURNING token_id;
+ WHERE subject_id = @subject_id AND ended_at = '' AND created_at <= CAST(@made_by AS TEXT);
 
--- name: EndAllEdgeTokens :many
--- Ends every standing grant, answering each it ended (#1421).
+-- name: EndAllEdgeTokens :execrows
+-- Ends every standing grant.
 UPDATE edge_tokens
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE ended_at = ''
-RETURNING token_id;
+ WHERE ended_at = '';
 
 -- name: ListEdgeTokens :many
 -- The grants standing at @now (not ended, not expired), newest first, bounded:
@@ -157,3 +153,19 @@ SELECT token_id
    AND substr(token_id, 1, length(CAST(@prefix AS TEXT))) = CAST(@prefix AS TEXT)
  ORDER BY token_id
  LIMIT 2;
+
+-- name: ListEdgeTokenIDsOfSubject :many
+-- Every grant of one person by their login the ledger still keeps, ended or not: what revoking
+-- their tokens pauses the schedules of (#1421).
+SELECT token_id FROM edge_tokens WHERE subject = @subject;
+
+-- name: ListEdgeTokenIDsOfSubjectID :many
+-- Every grant of one person by GitHub's id made at or before @made_by the ledger still keeps, ended
+-- or not, as EndEdgeTokensOfSubjectID ends them (#1421).
+SELECT token_id FROM edge_tokens WHERE subject_id = @subject_id AND created_at <= CAST(@made_by AS TEXT);
+
+-- name: EdgeCredentialTokenStands :one
+-- Whether a grant by its id stands at @now: what a schedule's write by it asks in its own
+-- transaction (#1421).
+SELECT CAST(COUNT(*) AS BIGINT) FROM edge_tokens
+ WHERE token_id = @token_id AND ended_at = '' AND expires_at > CAST(@now AS TEXT);

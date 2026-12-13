@@ -23,8 +23,12 @@ type EdgeTokenEnd string
 // The ways a grant ends early (#517). Expiry writes nothing: a grant past its
 // expires_at is over whatever its row says.
 const (
-	// EdgeTokenRevoked is an operator's revocation, or the client's own.
+	// EdgeTokenRevoked is an operator's revocation, or its owner's, which pauses the schedules the
+	// grant made or last changed (#1421).
 	EdgeTokenRevoked EdgeTokenEnd = "revoked"
+	// EdgeTokenClientRevoked is the client's own revocation of its token (RFC 7009), a sign-out such
+	// as billet ws logout: an ordinary end, which pauses nothing (#1421).
+	EdgeTokenClientRevoked EdgeTokenEnd = "client_revoked"
 	// EdgeTokenRefreshReused is a refresh token a rotation had already replaced,
 	// presented again: a replay or a client racing itself, never told apart.
 	EdgeTokenRefreshReused EdgeTokenEnd = "refresh_reused"
@@ -389,11 +393,13 @@ func (a *Allocator) EndEdgeToken(ctx context.Context, id string, why EdgeTokenEn
 		}
 		ended = n
 
-		if n == 0 {
+		// WHETHER OR NOT THIS CALL ENDED IT (#1421): a grant that ended ordinarily first is revoked
+		// all the same.
+		if !why.pausesSchedules() {
 			return nil
 		}
 
-		return pauseSchedulesOfTokens(ctx, q, now, why, []string{id})
+		return pauseSchedulesOf(ctx, q, now, schedule.TokenCredential(id))
 	})
 
 	return ended > 0, err
@@ -412,15 +418,24 @@ func (a *Allocator) EndEdgeTokensOf(ctx context.Context, subject string, why Edg
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
 
-		ids, err := q.EndEdgeTokensOfSubject(ctx, ledgerdb.EndEdgeTokensOfSubjectParams{
+		n, err := q.EndEdgeTokensOfSubject(ctx, ledgerdb.EndEdgeTokensOfSubjectParams{
 			EndedAt: ts(now), EndedReason: string(why), EndedBy: by, Subject: subject,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end the tokens of %s: %w", subject, err)
 		}
-		ended = int64(len(ids))
+		ended = n
 
-		return pauseSchedulesOfTokens(ctx, q, now, why, ids)
+		if !why.pausesSchedules() {
+			return nil
+		}
+
+		ids, err := q.ListEdgeTokenIDsOfSubject(ctx, subject)
+		if err != nil {
+			return fmt.Errorf("alloc: read the tokens of %s: %w", subject, err)
+		}
+
+		return pauseSchedulesOfTokens(ctx, q, now, ids)
 	})
 
 	return ended, err
@@ -440,15 +455,26 @@ func (a *Allocator) EndEdgeTokensOfID(ctx context.Context, subjectID string, mad
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
 
-		ids, err := q.EndEdgeTokensOfSubjectID(ctx, ledgerdb.EndEdgeTokensOfSubjectIDParams{
+		n, err := q.EndEdgeTokensOfSubjectID(ctx, ledgerdb.EndEdgeTokensOfSubjectIDParams{
 			EndedAt: ts(now), EndedReason: string(why), EndedBy: by, SubjectID: subjectID, MadeBy: ts(madeBy),
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end the tokens of GitHub user %s: %w", subjectID, err)
 		}
-		ended = int64(len(ids))
+		ended = n
 
-		return pauseSchedulesOfTokens(ctx, q, now, why, ids)
+		if !why.pausesSchedules() {
+			return nil
+		}
+
+		ids, err := q.ListEdgeTokenIDsOfSubjectID(ctx, ledgerdb.ListEdgeTokenIDsOfSubjectIDParams{
+			SubjectID: subjectID, MadeBy: ts(madeBy),
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: read the tokens of GitHub user %s: %w", subjectID, err)
+		}
+
+		return pauseSchedulesOfTokens(ctx, q, now, ids)
 	})
 
 	return ended, err
@@ -461,15 +487,19 @@ func (a *Allocator) EndAllEdgeTokens(ctx context.Context, why EdgeTokenEnd, by s
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
 
-		ids, err := q.EndAllEdgeTokens(ctx, ledgerdb.EndAllEdgeTokensParams{
+		n, err := q.EndAllEdgeTokens(ctx, ledgerdb.EndAllEdgeTokensParams{
 			EndedAt: ts(now), EndedReason: string(why), EndedBy: by,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end every token: %w", err)
 		}
-		ended = int64(len(ids))
+		ended = n
 
-		return pauseSchedulesOfTokens(ctx, q, now, why, ids)
+		if !why.pausesSchedules() {
+			return nil
+		}
+
+		return pauseSchedulesOfKind(ctx, q, now, schedule.TokenCredentials)
 	})
 
 	return ended, err
@@ -583,21 +613,16 @@ func (a *Allocator) ForgetEdgeTokensBefore(ctx context.Context, before time.Time
 	return forgot, err
 }
 
-// pausesSchedules says an end of why is a revocation, or a reused refresh token's sign that it was
-// stolen, either of which pauses every schedule the token made or last changed (#1421): never an
-// expiry, its refreshes spent or its person's access lost, each a token's ordinary end.
+// pausesSchedules says an end of why is a revocation, or a reused refresh token's sign that the
+// grant was stolen, either of which pauses every schedule the grant made or last changed (#1421):
+// never its client's own revocation, an expiry, its refreshes spent or its person's access lost,
+// each an ordinary end.
 func (why EdgeTokenEnd) pausesSchedules() bool {
 	return why == EdgeTokenRevoked || why == EdgeTokenRefreshReused
 }
 
-// pauseSchedulesOfTokens pauses the schedules of each of the tokens ids, ended for why.
-func pauseSchedulesOfTokens(ctx context.Context, q state.WriteOps, now time.Time, why EdgeTokenEnd,
-	ids []string,
-) error {
-	if !why.pausesSchedules() {
-		return nil
-	}
-
+// pauseSchedulesOfTokens pauses the schedules each of the grants ids made or last changed.
+func pauseSchedulesOfTokens(ctx context.Context, q state.WriteOps, now time.Time, ids []string) error {
 	credentials := make([]string, len(ids))
 	for i, id := range ids {
 		credentials[i] = schedule.TokenCredential(id)

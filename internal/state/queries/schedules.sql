@@ -220,12 +220,27 @@ SELECT workspace_id, prompt, permission_mode, created_at
   FROM workspace_tasks WHERE workspace_id = @workspace_id;
 
 -- name: PauseWorkspaceSchedulesOfCredential :execrows
--- Pause every standing schedule made or last changed by @credential, which its revocation names
+-- Pause every schedule not deleted that @credential made or last changed, which its revocation names
 -- in the revocation's own transaction (#1421): a schedule outlives the grant that made it, so a
 -- revoked credential's recurring request stops with it until its owner resumes it by their own
--- hand.
+-- hand. One paused already keeps its pause's time and records the revocation too, so its owner
+-- reads it before they confirm it.
 UPDATE workspace_schedules
-   SET paused_at = @paused_at, updated_at = @paused_at, paused_by_revocation = @credential,
+   SET paused_at = CASE WHEN paused_at = '' THEN CAST(@paused_at AS TEXT) ELSE paused_at END,
+       updated_at = CAST(@paused_at AS TEXT), paused_by_revocation = CAST(@credential AS TEXT),
        epoch = epoch + 1
- WHERE paused_at = '' AND deleted_at = '' AND @credential <> ''
-   AND (made_by_credential = @credential OR changed_by_credential = @credential);
+ WHERE deleted_at = '' AND CAST(@credential AS TEXT) <> ''
+   AND (made_by_credential = CAST(@credential AS TEXT) OR changed_by_credential = CAST(@credential AS TEXT));
+
+-- name: PauseWorkspaceSchedulesOfCredentialKind :execrows
+-- Pause every schedule not deleted that any credential of one kind made or last changed, @kind its
+-- prefix and a wildcard ('session:%' or 'token:%'): what revoking every session or every token
+-- asks (#1421), named by the credential of that kind that last changed it, or else made it.
+UPDATE workspace_schedules
+   SET paused_at = CASE WHEN paused_at = '' THEN CAST(@paused_at AS TEXT) ELSE paused_at END,
+       updated_at = CAST(@paused_at AS TEXT),
+       paused_by_revocation = CASE WHEN changed_by_credential LIKE CAST(@kind AS TEXT) THEN changed_by_credential
+                                   ELSE made_by_credential END,
+       epoch = epoch + 1
+ WHERE deleted_at = ''
+   AND (made_by_credential LIKE CAST(@kind AS TEXT) OR changed_by_credential LIKE CAST(@kind AS TEXT));

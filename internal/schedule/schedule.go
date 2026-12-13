@@ -63,6 +63,29 @@ func SessionCredential(id string) string { return credentialSession + id }
 // TokenCredential is SessionCredential's for a token.
 func TokenCredential(id string) string { return credentialToken + id }
 
+// SessionCredentials and TokenCredentials match every credential of their kind, as a LIKE pattern:
+// what revoking every session or every token pauses the schedules of (#1421).
+const (
+	SessionCredentials = credentialSession + "%"
+	TokenCredentials   = credentialToken + "%"
+)
+
+// CredentialRow is the kind ("session" or "token") and the ledger row's id a recorded credential
+// names, false for none or one not of billet's grammar.
+func CredentialRow(c string) (string, string, bool) {
+	if checkCredential(c) != nil || c == "" {
+		return "", "", false
+	}
+
+	if id, ok := strings.CutPrefix(c, credentialSession); ok {
+		return "session", id, true
+	}
+
+	id, _ := strings.CutPrefix(c, credentialToken)
+
+	return "token", id, true
+}
+
 const (
 	credentialSession = "session:"
 	credentialToken   = "token:"

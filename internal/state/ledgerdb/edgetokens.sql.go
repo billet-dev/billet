@@ -123,12 +123,30 @@ func (q *Queries) DeleteRetiredEdgeTokensOfNoGrant(ctx context.Context) (int64, 
 	return result.RowsAffected()
 }
 
-const endAllEdgeTokens = `-- name: EndAllEdgeTokens :many
+const edgeCredentialTokenStands = `-- name: EdgeCredentialTokenStands :one
+SELECT CAST(COUNT(*) AS BIGINT) FROM edge_tokens
+ WHERE token_id = $1 AND ended_at = '' AND expires_at > CAST($2 AS TEXT)
+`
+
+type EdgeCredentialTokenStandsParams struct {
+	TokenID string
+	Now     string
+}
+
+// Whether a grant by its id stands at @now: what a schedule's write by it asks in its own
+// transaction (#1421).
+func (q *Queries) EdgeCredentialTokenStands(ctx context.Context, arg EdgeCredentialTokenStandsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, edgeCredentialTokenStands, arg.TokenID, arg.Now)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const endAllEdgeTokens = `-- name: EndAllEdgeTokens :execrows
 UPDATE edge_tokens
    SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
        ended_by = CAST($3 AS TEXT)
  WHERE ended_at = ''
-RETURNING token_id
 `
 
 type EndAllEdgeTokensParams struct {
@@ -137,28 +155,13 @@ type EndAllEdgeTokensParams struct {
 	EndedBy     string
 }
 
-// Ends every standing grant, answering each it ended (#1421).
-func (q *Queries) EndAllEdgeTokens(ctx context.Context, arg EndAllEdgeTokensParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, endAllEdgeTokens, arg.EndedAt, arg.EndedReason, arg.EndedBy)
+// Ends every standing grant.
+func (q *Queries) EndAllEdgeTokens(ctx context.Context, arg EndAllEdgeTokensParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, endAllEdgeTokens, arg.EndedAt, arg.EndedReason, arg.EndedBy)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var token_id string
-		if err := rows.Scan(&token_id); err != nil {
-			return nil, err
-		}
-		items = append(items, token_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected()
 }
 
 const endEdgeToken = `-- name: EndEdgeToken :execrows
@@ -190,12 +193,11 @@ func (q *Queries) EndEdgeToken(ctx context.Context, arg EndEdgeTokenParams) (int
 	return result.RowsAffected()
 }
 
-const endEdgeTokensOfSubject = `-- name: EndEdgeTokensOfSubject :many
+const endEdgeTokensOfSubject = `-- name: EndEdgeTokensOfSubject :execrows
 UPDATE edge_tokens
    SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
        ended_by = CAST($3 AS TEXT)
  WHERE subject = $4 AND ended_at = ''
-RETURNING token_id
 `
 
 type EndEdgeTokensOfSubjectParams struct {
@@ -205,15 +207,61 @@ type EndEdgeTokensOfSubjectParams struct {
 	Subject     string
 }
 
-// Ends every standing grant of one person, by their login as a session records it, answering each
-// it ended (#1421).
-func (q *Queries) EndEdgeTokensOfSubject(ctx context.Context, arg EndEdgeTokensOfSubjectParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, endEdgeTokensOfSubject,
+// Ends every standing grant of one person, by their login as a session records it.
+func (q *Queries) EndEdgeTokensOfSubject(ctx context.Context, arg EndEdgeTokensOfSubjectParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, endEdgeTokensOfSubject,
 		arg.EndedAt,
 		arg.EndedReason,
 		arg.EndedBy,
 		arg.Subject,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const endEdgeTokensOfSubjectID = `-- name: EndEdgeTokensOfSubjectID :execrows
+UPDATE edge_tokens
+   SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
+       ended_by = CAST($3 AS TEXT)
+ WHERE subject_id = $4 AND ended_at = '' AND created_at <= CAST($5 AS TEXT)
+`
+
+type EndEdgeTokensOfSubjectIDParams struct {
+	EndedAt     string
+	EndedReason string
+	EndedBy     string
+	SubjectID   string
+	MadeBy      string
+}
+
+// Ends every standing grant of one person made by @made_by, by GitHub's id for
+// them: what ending a person's access asks, since a login can be renamed and
+// taken. A grant made after it was proved by a later answer, which this end does
+// not undo.
+func (q *Queries) EndEdgeTokensOfSubjectID(ctx context.Context, arg EndEdgeTokensOfSubjectIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, endEdgeTokensOfSubjectID,
+		arg.EndedAt,
+		arg.EndedReason,
+		arg.EndedBy,
+		arg.SubjectID,
+		arg.MadeBy,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const listEdgeTokenIDsOfSubject = `-- name: ListEdgeTokenIDsOfSubject :many
+SELECT token_id FROM edge_tokens WHERE subject = $1
+`
+
+// Every grant of one person by their login the ledger still keeps, ended or not: what revoking
+// their tokens pauses the schedules of (#1421).
+func (q *Queries) ListEdgeTokenIDsOfSubject(ctx context.Context, subject string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listEdgeTokenIDsOfSubject, subject)
 	if err != nil {
 		return nil, err
 	}
@@ -235,34 +283,19 @@ func (q *Queries) EndEdgeTokensOfSubject(ctx context.Context, arg EndEdgeTokensO
 	return items, nil
 }
 
-const endEdgeTokensOfSubjectID = `-- name: EndEdgeTokensOfSubjectID :many
-UPDATE edge_tokens
-   SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
-       ended_by = CAST($3 AS TEXT)
- WHERE subject_id = $4 AND ended_at = '' AND created_at <= CAST($5 AS TEXT)
-RETURNING token_id
+const listEdgeTokenIDsOfSubjectID = `-- name: ListEdgeTokenIDsOfSubjectID :many
+SELECT token_id FROM edge_tokens WHERE subject_id = $1 AND created_at <= CAST($2 AS TEXT)
 `
 
-type EndEdgeTokensOfSubjectIDParams struct {
-	EndedAt     string
-	EndedReason string
-	EndedBy     string
-	SubjectID   string
-	MadeBy      string
+type ListEdgeTokenIDsOfSubjectIDParams struct {
+	SubjectID string
+	MadeBy    string
 }
 
-// Ends every standing grant of one person made by @made_by, by GitHub's id for
-// them: what ending a person's access asks, since a login can be renamed and
-// taken. A grant made after it was proved by a later answer, which this end does
-// not undo.
-func (q *Queries) EndEdgeTokensOfSubjectID(ctx context.Context, arg EndEdgeTokensOfSubjectIDParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, endEdgeTokensOfSubjectID,
-		arg.EndedAt,
-		arg.EndedReason,
-		arg.EndedBy,
-		arg.SubjectID,
-		arg.MadeBy,
-	)
+// Every grant of one person by GitHub's id made at or before @made_by the ledger still keeps, ended
+// or not, as EndEdgeTokensOfSubjectID ends them (#1421).
+func (q *Queries) ListEdgeTokenIDsOfSubjectID(ctx context.Context, arg ListEdgeTokenIDsOfSubjectIDParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listEdgeTokenIDsOfSubjectID, arg.SubjectID, arg.MadeBy)
 	if err != nil {
 		return nil, err
 	}

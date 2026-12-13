@@ -128,6 +128,10 @@ func (a *Allocator) CreateSchedule(ctx context.Context, req ScheduleRequest, quo
 			return err
 		}
 
+		if err := credentialStandsTx(ctx, q, s.MadeBy.Credential, a.now()); err != nil {
+			return err
+		}
+
 		return insertScheduleTx(ctx, q, &s)
 	})
 	if err != nil {
@@ -192,6 +196,12 @@ func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64, by
 		}
 
 		s.ChangedBy = by
+
+		// ONLY BY A CREDENTIAL THAT STANDS NOW (#1421), read in this transaction: one revoked since its
+		// edge last looked never resumes its own pause, nor writes itself onto a schedule again.
+		if err := credentialStandsTx(ctx, q, by.Credential, a.now()); err != nil {
+			return err
+		}
 
 		// PAUSED BY A REVOCATION, RESUMED ONLY BY ITS OWNER'S OWN HAND (#1421), which then clears it.
 		if before.PausedBy != "" && !s.Paused() {
@@ -1176,7 +1186,54 @@ func attributionFrom(client string, ownHand int64, credential string) schedule.A
 	return schedule.Attribution{Client: client, OwnHand: ownHand == 1, Credential: credential}
 }
 
-// pauseSchedulesOf pauses every standing schedule made or last changed by each of credentials, in
+// credentialStandsTx refuses a schedule's write by credential unless the session or token it names
+// stands at now (#1421); none named is a grant billet keeps no row of, which stands for its edge.
+func credentialStandsTx(ctx context.Context, q state.ReadOps, credential string, now time.Time) error {
+	if credential == "" {
+		return nil
+	}
+
+	kind, id, ok := schedule.CredentialRow(credential)
+	if !ok {
+		return fmt.Errorf("%w: %q is no session or token billet records", ErrScheduleRefused, credential)
+	}
+
+	var (
+		n   int64
+		err error
+	)
+
+	if kind == "session" {
+		n, err = q.EdgeCredentialSessionStands(ctx, ledgerdb.EdgeCredentialSessionStandsParams{SessionID: id,
+			Now: ts(now)})
+	} else {
+		n, err = q.EdgeCredentialTokenStands(ctx, ledgerdb.EdgeCredentialTokenStandsParams{TokenID: id,
+			Now: ts(now)})
+	}
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("alloc: whether %s stands: %w", credential, err)
+	case n == 0:
+		return fmt.Errorf("%w: the %s acting on the schedule has ended", ErrScheduleRefused, kind)
+	}
+
+	return nil
+}
+
+// pauseSchedulesOfKind pauses every schedule a credential of kind (schedule.SessionCredentials or
+// TokenCredentials) made or last changed: what revoking every session or every token asks (#1421).
+func pauseSchedulesOfKind(ctx context.Context, q state.WriteOps, now time.Time, kind string) error {
+	if _, err := q.PauseWorkspaceSchedulesOfCredentialKind(ctx, ledgerdb.PauseWorkspaceSchedulesOfCredentialKindParams{
+		Kind: kind, PausedAt: ts(now),
+	}); err != nil {
+		return fmt.Errorf("alloc: pause the schedules of every %s: %w", kind, err)
+	}
+
+	return nil
+}
+
+// pauseSchedulesOf pauses every schedule not deleted that each of credentials made or last changed, in
 // the transaction that revokes them (#1421), each naming the credential that paused it.
 func pauseSchedulesOf(ctx context.Context, q state.WriteOps, now time.Time, credentials ...string) error {
 	for _, c := range credentials {

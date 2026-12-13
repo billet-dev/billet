@@ -35,22 +35,19 @@ UPDATE edge_sessions
        ended_by = CAST(@ended_by AS TEXT)
  WHERE session_id = @session_id AND ended_at = '';
 
--- name: EndEdgeSessionsOf :many
--- Ends every standing session of one subject of one issuer, answering each it ended, whose
--- schedules a revocation pauses (#1421).
+-- name: EndEdgeSessionsOf :execrows
+-- Ends every standing session of one subject of one issuer.
 UPDATE edge_sessions
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE issuer = @issuer AND subject = @subject AND ended_at = ''
-RETURNING session_id;
+ WHERE issuer = @issuer AND subject = @subject AND ended_at = '';
 
--- name: EndAllEdgeSessions :many
--- Ends every standing session, answering each it ended (#1421).
+-- name: EndAllEdgeSessions :execrows
+-- Ends every standing session.
 UPDATE edge_sessions
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE ended_at = ''
-RETURNING session_id;
+ WHERE ended_at = '';
 
 -- name: ListEdgeSessions :many
 -- The sessions still standing at @now (not ended, not expired), newest first,
@@ -104,3 +101,16 @@ SELECT session_id
  WHERE ended_at = '' AND expires_at > CAST(@now AS TEXT) AND session_id > CAST(@after_id AS TEXT)
  ORDER BY session_id
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListEdgeSessionIDsOf :many
+-- Every session of one subject of one issuer the ledger still keeps, ended or not: what revoking
+-- that subject's sessions pauses the schedules of (#1421), so a session its holder ended first is
+-- reached too.
+SELECT session_id FROM edge_sessions WHERE issuer = @issuer AND subject = @subject;
+
+-- name: EdgeCredentialSessionStands :one
+-- Whether a session by its id stands at @now, whatever its kind: what a schedule's write by its
+-- grant asks in its own transaction, so a session revoked since its edge last looked writes
+-- nothing (#1421).
+SELECT CAST(COUNT(*) AS BIGINT) FROM edge_sessions
+ WHERE session_id = @session_id AND ended_at = '' AND expires_at > CAST(@now AS TEXT);

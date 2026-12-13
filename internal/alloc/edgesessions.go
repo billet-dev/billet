@@ -34,7 +34,12 @@ type EdgeSessionEnd string
 // expires_at is over whatever its row says.
 const (
 	EdgeSignedOut EdgeSessionEnd = "signed_out"
-	EdgeRevoked   EdgeSessionEnd = "revoked"
+	// EdgeRevoked is a revocation, its owner's or an operator's, which pauses the schedules the
+	// session made or last changed (#1421).
+	EdgeRevoked EdgeSessionEnd = "revoked"
+	// EdgeAccessLost is a session billet ended itself, GitHub no longer vouching for its person or
+	// the person seeing nothing it can serve: an ordinary end, which pauses nothing (#1421).
+	EdgeAccessLost EdgeSessionEnd = "access_lost"
 	// EdgeSuperseded is a session whose subject linked a GitHub account other
 	// than the one it carries, or carries none of, after it began.
 	EdgeSuperseded EdgeSessionEnd = "superseded"
@@ -269,7 +274,9 @@ func (a *Allocator) EndEdgeSession(ctx context.Context, id string, why EdgeSessi
 		}
 		ended = n
 
-		if n == 0 || !why.pausesSchedules() {
+		// WHETHER OR NOT THIS CALL ENDED IT (#1421): a session its holder ended first is revoked all
+		// the same, so signing out first never shelters what it made.
+		if !why.pausesSchedules() {
 			return nil
 		}
 
@@ -293,15 +300,30 @@ func (a *Allocator) EndEdgeSessionsOf(ctx context.Context, issuer, subject strin
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
 
-		ids, err := q.EndEdgeSessionsOf(ctx, ledgerdb.EndEdgeSessionsOfParams{
+		n, err := q.EndEdgeSessionsOf(ctx, ledgerdb.EndEdgeSessionsOfParams{
 			EndedAt: ts(now), EndedReason: string(why), EndedBy: by, Issuer: issuer, Subject: subject,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end the sessions of %s: %w", subject, err)
 		}
-		ended = int64(len(ids))
+		ended = n
 
-		return pauseSchedulesOfSessions(ctx, q, now, why, ids)
+		if !why.pausesSchedules() {
+			return nil
+		}
+
+		// EVERY SESSION OF THEIRS THE LEDGER KEEPS, ended already or not (#1421).
+		ids, err := q.ListEdgeSessionIDsOf(ctx, ledgerdb.ListEdgeSessionIDsOfParams{Issuer: issuer, Subject: subject})
+		if err != nil {
+			return fmt.Errorf("alloc: read the sessions of %s: %w", subject, err)
+		}
+
+		credentials := make([]string, len(ids))
+		for i, id := range ids {
+			credentials[i] = schedule.SessionCredential(id)
+		}
+
+		return pauseSchedulesOf(ctx, q, now, credentials...)
 	})
 
 	return ended, err
@@ -314,15 +336,19 @@ func (a *Allocator) EndAllEdgeSessions(ctx context.Context, why EdgeSessionEnd, 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
 
-		ids, err := q.EndAllEdgeSessions(ctx, ledgerdb.EndAllEdgeSessionsParams{
+		n, err := q.EndAllEdgeSessions(ctx, ledgerdb.EndAllEdgeSessionsParams{
 			EndedAt: ts(now), EndedReason: string(why), EndedBy: by,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end every session: %w", err)
 		}
-		ended = int64(len(ids))
+		ended = n
 
-		return pauseSchedulesOfSessions(ctx, q, now, why, ids)
+		if !why.pausesSchedules() {
+			return nil
+		}
+
+		return pauseSchedulesOfKind(ctx, q, now, schedule.SessionCredentials)
 	})
 
 	return ended, err
@@ -458,22 +484,7 @@ func (a *Allocator) ForgetEdgeSessionsBefore(ctx context.Context, before time.Ti
 }
 
 // pausesSchedules says an end of why is a revocation, which pauses every schedule the session made
-// or last changed (#1421): never a sign-out, a supersession or a lost link, each a session's
-// ordinary end, while each run proves its owner by GitHub's ids again anyway.
+// or last changed (#1421): never a sign-out, a supersession, a lost link or billet's own end of a
+// session GitHub no longer vouches for, each an ordinary end, while each run proves its owner by
+// GitHub's ids again anyway.
 func (why EdgeSessionEnd) pausesSchedules() bool { return why == EdgeRevoked }
-
-// pauseSchedulesOfSessions pauses the schedules of each of the sessions ids, ended for why.
-func pauseSchedulesOfSessions(ctx context.Context, q state.WriteOps, now time.Time, why EdgeSessionEnd,
-	ids []string,
-) error {
-	if !why.pausesSchedules() {
-		return nil
-	}
-
-	credentials := make([]string, len(ids))
-	for i, id := range ids {
-		credentials[i] = schedule.SessionCredential(id)
-	}
-
-	return pauseSchedulesOf(ctx, q, now, credentials...)
-}

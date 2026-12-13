@@ -74,6 +74,26 @@ func (q *Queries) DeleteEdgeSessionsBefore(ctx context.Context, before string) (
 	return result.RowsAffected()
 }
 
+const edgeCredentialSessionStands = `-- name: EdgeCredentialSessionStands :one
+SELECT CAST(COUNT(*) AS BIGINT) FROM edge_sessions
+ WHERE session_id = $1 AND ended_at = '' AND expires_at > CAST($2 AS TEXT)
+`
+
+type EdgeCredentialSessionStandsParams struct {
+	SessionID string
+	Now       string
+}
+
+// Whether a session by its id stands at @now, whatever its kind: what a schedule's write by its
+// grant asks in its own transaction, so a session revoked since its edge last looked writes
+// nothing (#1421).
+func (q *Queries) EdgeCredentialSessionStands(ctx context.Context, arg EdgeCredentialSessionStandsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, edgeCredentialSessionStands, arg.SessionID, arg.Now)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const edgeSessionStands = `-- name: EdgeSessionStands :one
 SELECT CAST(COUNT(*) AS BIGINT) FROM edge_sessions
  WHERE session_id = $1 AND kind = 'github' AND subject_id = $2 AND ended_at = ''
@@ -97,12 +117,11 @@ func (q *Queries) EdgeSessionStands(ctx context.Context, arg EdgeSessionStandsPa
 	return column_1, err
 }
 
-const endAllEdgeSessions = `-- name: EndAllEdgeSessions :many
+const endAllEdgeSessions = `-- name: EndAllEdgeSessions :execrows
 UPDATE edge_sessions
    SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
        ended_by = CAST($3 AS TEXT)
  WHERE ended_at = ''
-RETURNING session_id
 `
 
 type EndAllEdgeSessionsParams struct {
@@ -111,28 +130,13 @@ type EndAllEdgeSessionsParams struct {
 	EndedBy     string
 }
 
-// Ends every standing session, answering each it ended (#1421).
-func (q *Queries) EndAllEdgeSessions(ctx context.Context, arg EndAllEdgeSessionsParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, endAllEdgeSessions, arg.EndedAt, arg.EndedReason, arg.EndedBy)
+// Ends every standing session.
+func (q *Queries) EndAllEdgeSessions(ctx context.Context, arg EndAllEdgeSessionsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, endAllEdgeSessions, arg.EndedAt, arg.EndedReason, arg.EndedBy)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var session_id string
-		if err := rows.Scan(&session_id); err != nil {
-			return nil, err
-		}
-		items = append(items, session_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected()
 }
 
 const endEdgeSession = `-- name: EndEdgeSession :execrows
@@ -164,12 +168,11 @@ func (q *Queries) EndEdgeSession(ctx context.Context, arg EndEdgeSessionParams) 
 	return result.RowsAffected()
 }
 
-const endEdgeSessionsOf = `-- name: EndEdgeSessionsOf :many
+const endEdgeSessionsOf = `-- name: EndEdgeSessionsOf :execrows
 UPDATE edge_sessions
    SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
        ended_by = CAST($3 AS TEXT)
  WHERE issuer = $4 AND subject = $5 AND ended_at = ''
-RETURNING session_id
 `
 
 type EndEdgeSessionsOfParams struct {
@@ -180,16 +183,35 @@ type EndEdgeSessionsOfParams struct {
 	Subject     string
 }
 
-// Ends every standing session of one subject of one issuer, answering each it ended, whose
-// schedules a revocation pauses (#1421).
-func (q *Queries) EndEdgeSessionsOf(ctx context.Context, arg EndEdgeSessionsOfParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, endEdgeSessionsOf,
+// Ends every standing session of one subject of one issuer.
+func (q *Queries) EndEdgeSessionsOf(ctx context.Context, arg EndEdgeSessionsOfParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, endEdgeSessionsOf,
 		arg.EndedAt,
 		arg.EndedReason,
 		arg.EndedBy,
 		arg.Issuer,
 		arg.Subject,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const listEdgeSessionIDsOf = `-- name: ListEdgeSessionIDsOf :many
+SELECT session_id FROM edge_sessions WHERE issuer = $1 AND subject = $2
+`
+
+type ListEdgeSessionIDsOfParams struct {
+	Issuer  string
+	Subject string
+}
+
+// Every session of one subject of one issuer the ledger still keeps, ended or not: what revoking
+// that subject's sessions pauses the schedules of (#1421), so a session its holder ended first is
+// reached too.
+func (q *Queries) ListEdgeSessionIDsOf(ctx context.Context, arg ListEdgeSessionIDsOfParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listEdgeSessionIDsOf, arg.Issuer, arg.Subject)
 	if err != nil {
 		return nil, err
 	}

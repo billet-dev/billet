@@ -868,10 +868,11 @@ func (q *Queries) PauseUnreadableWorkspaceSchedule(ctx context.Context, arg Paus
 
 const pauseWorkspaceSchedulesOfCredential = `-- name: PauseWorkspaceSchedulesOfCredential :execrows
 UPDATE workspace_schedules
-   SET paused_at = $1, updated_at = $1, paused_by_revocation = $2,
+   SET paused_at = CASE WHEN paused_at = '' THEN CAST($1 AS TEXT) ELSE paused_at END,
+       updated_at = CAST($1 AS TEXT), paused_by_revocation = CAST($2 AS TEXT),
        epoch = epoch + 1
- WHERE paused_at = '' AND deleted_at = '' AND $2 <> ''
-   AND (made_by_credential = $2 OR changed_by_credential = $2)
+ WHERE deleted_at = '' AND CAST($2 AS TEXT) <> ''
+   AND (made_by_credential = CAST($2 AS TEXT) OR changed_by_credential = CAST($2 AS TEXT))
 `
 
 type PauseWorkspaceSchedulesOfCredentialParams struct {
@@ -879,12 +880,40 @@ type PauseWorkspaceSchedulesOfCredentialParams struct {
 	Credential string
 }
 
-// Pause every standing schedule made or last changed by @credential, which its revocation names
+// Pause every schedule not deleted that @credential made or last changed, which its revocation names
 // in the revocation's own transaction (#1421): a schedule outlives the grant that made it, so a
 // revoked credential's recurring request stops with it until its owner resumes it by their own
-// hand.
+// hand. One paused already keeps its pause's time and records the revocation too, so its owner
+// reads it before they confirm it.
 func (q *Queries) PauseWorkspaceSchedulesOfCredential(ctx context.Context, arg PauseWorkspaceSchedulesOfCredentialParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, pauseWorkspaceSchedulesOfCredential, arg.PausedAt, arg.Credential)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const pauseWorkspaceSchedulesOfCredentialKind = `-- name: PauseWorkspaceSchedulesOfCredentialKind :execrows
+UPDATE workspace_schedules
+   SET paused_at = CASE WHEN paused_at = '' THEN CAST($1 AS TEXT) ELSE paused_at END,
+       updated_at = CAST($1 AS TEXT),
+       paused_by_revocation = CASE WHEN changed_by_credential LIKE CAST($2 AS TEXT) THEN changed_by_credential
+                                   ELSE made_by_credential END,
+       epoch = epoch + 1
+ WHERE deleted_at = ''
+   AND (made_by_credential LIKE CAST($2 AS TEXT) OR changed_by_credential LIKE CAST($2 AS TEXT))
+`
+
+type PauseWorkspaceSchedulesOfCredentialKindParams struct {
+	PausedAt string
+	Kind     string
+}
+
+// Pause every schedule not deleted that any credential of one kind made or last changed, @kind its
+// prefix and a wildcard ('session:%' or 'token:%'): what revoking every session or every token
+// asks (#1421), named by the credential of that kind that last changed it, or else made it.
+func (q *Queries) PauseWorkspaceSchedulesOfCredentialKind(ctx context.Context, arg PauseWorkspaceSchedulesOfCredentialKindParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pauseWorkspaceSchedulesOfCredentialKind, arg.PausedAt, arg.Kind)
 	if err != nil {
 		return 0, err
 	}

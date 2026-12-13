@@ -304,6 +304,12 @@ type ReadOps interface {
 	CountStandingEdgeTokensOf(ctx context.Context, arg ledgerdb.CountStandingEdgeTokensOfParams) (int64, error)
 	CountRetiredEdgeTokensOf(ctx context.Context, tokenID string) (int64, error)
 	EdgeSessionStands(ctx context.Context, arg ledgerdb.EdgeSessionStandsParams) (int64, error)
+	// What a revocation pauses the schedules of, and whether a schedule's writer stands (#1421).
+	ListEdgeSessionIDsOf(ctx context.Context, arg ledgerdb.ListEdgeSessionIDsOfParams) ([]string, error)
+	EdgeCredentialSessionStands(ctx context.Context, arg ledgerdb.EdgeCredentialSessionStandsParams) (int64, error)
+	ListEdgeTokenIDsOfSubject(ctx context.Context, subject string) ([]string, error)
+	ListEdgeTokenIDsOfSubjectID(ctx context.Context, arg ledgerdb.ListEdgeTokenIDsOfSubjectIDParams) ([]string, error)
+	EdgeCredentialTokenStands(ctx context.Context, arg ledgerdb.EdgeCredentialTokenStandsParams) (int64, error)
 	ListEdgeTokens(ctx context.Context, arg ledgerdb.ListEdgeTokensParams) ([]ledgerdb.ListEdgeTokensRow, error)
 	ListEdgeTokensEndedSince(ctx context.Context,
 		arg ledgerdb.ListEdgeTokensEndedSinceParams) ([]ledgerdb.ListEdgeTokensEndedSinceRow, error)
@@ -722,8 +728,8 @@ type WriteOps interface {
 	RecordNodeUpgradeClaim(ctx context.Context, arg ledgerdb.RecordNodeUpgradeClaimParams) (int64, error)
 	CreateEdgeSession(ctx context.Context, arg ledgerdb.CreateEdgeSessionParams) error
 	EndEdgeSession(ctx context.Context, arg ledgerdb.EndEdgeSessionParams) (int64, error)
-	EndEdgeSessionsOf(ctx context.Context, arg ledgerdb.EndEdgeSessionsOfParams) ([]string, error)
-	EndAllEdgeSessions(ctx context.Context, arg ledgerdb.EndAllEdgeSessionsParams) ([]string, error)
+	EndEdgeSessionsOf(ctx context.Context, arg ledgerdb.EndEdgeSessionsOfParams) (int64, error)
+	EndAllEdgeSessions(ctx context.Context, arg ledgerdb.EndAllEdgeSessionsParams) (int64, error)
 	DeleteEdgeSessionsBefore(ctx context.Context, before string) (int64, error)
 	// The GitHub accounts people an issuer signed in have linked (migration 93).
 	UpsertEdgeGitHubLink(ctx context.Context, arg ledgerdb.UpsertEdgeGitHubLinkParams) error
@@ -735,9 +741,9 @@ type WriteOps interface {
 	CreateEdgeToken(ctx context.Context, arg ledgerdb.CreateEdgeTokenParams) error
 	RotateEdgeToken(ctx context.Context, arg ledgerdb.RotateEdgeTokenParams) (int64, error)
 	EndEdgeToken(ctx context.Context, arg ledgerdb.EndEdgeTokenParams) (int64, error)
-	EndEdgeTokensOfSubject(ctx context.Context, arg ledgerdb.EndEdgeTokensOfSubjectParams) ([]string, error)
-	EndEdgeTokensOfSubjectID(ctx context.Context, arg ledgerdb.EndEdgeTokensOfSubjectIDParams) ([]string, error)
-	EndAllEdgeTokens(ctx context.Context, arg ledgerdb.EndAllEdgeTokensParams) ([]string, error)
+	EndEdgeTokensOfSubject(ctx context.Context, arg ledgerdb.EndEdgeTokensOfSubjectParams) (int64, error)
+	EndEdgeTokensOfSubjectID(ctx context.Context, arg ledgerdb.EndEdgeTokensOfSubjectIDParams) (int64, error)
+	EndAllEdgeTokens(ctx context.Context, arg ledgerdb.EndAllEdgeTokensParams) (int64, error)
 	DeleteEdgeTokensBefore(ctx context.Context, before string) (int64, error)
 	RetireEdgeToken(ctx context.Context, arg ledgerdb.RetireEdgeTokenParams) error
 	DeleteRetiredEdgeTokensOfNoGrant(ctx context.Context) (int64, error)
@@ -891,6 +897,8 @@ type WriteOps interface {
 	SetWorkspaceSchedule(ctx context.Context, arg ledgerdb.SetWorkspaceScheduleParams) (int64, error)
 	PauseWorkspaceSchedulesOfCredential(ctx context.Context,
 		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialParams) (int64, error)
+	PauseWorkspaceSchedulesOfCredentialKind(ctx context.Context,
+		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialKindParams) (int64, error)
 	PauseUnreadableWorkspaceSchedule(ctx context.Context, arg ledgerdb.PauseUnreadableWorkspaceScheduleParams) (int64,
 		error)
 	InsertWorkspaceScheduleRun(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleRunParams) error
