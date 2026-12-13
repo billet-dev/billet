@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"unicode/utf8"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/regularfile"
@@ -154,7 +155,7 @@ func billetReader(named string) (func() ([]byte, error), error) {
 	}, nil
 }
 
-// localOwner is the developer's local name, which owns the dev application: at most maxOwner bytes,
+// localOwner is the developer's local name, which owns the dev application: at most alloc.MaxOwnerLogin bytes,
 // cut at a character's start, since an owner's login is held to GitHub's bound.
 func localOwner(env cli.Env) (string, error) {
 	name := ""
@@ -170,13 +171,10 @@ func localOwner(env cli.Env) (string, error) {
 		return "", errors.New("billet dev browsers: no local name to own its application")
 	}
 
-	for len(name) > maxOwner {
+	for len(name) > alloc.MaxOwnerLogin {
 		_, size := utf8.DecodeLastRuneInString(name)
 		name = name[:len(name)-size]
 	}
 
 	return name, nil
 }
-
-// maxOwner is the longest owner's login the ledger takes.
-const maxOwner = 39

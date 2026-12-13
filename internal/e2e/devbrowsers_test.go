@@ -69,7 +69,7 @@ func TestDevBrowsersServesASessionThroughTheAPI(t *testing.T) {
 		}
 	})
 
-	run := func(newKey bool) (app.DevBrowsersReady, func()) {
+	run := func(newKey bool, billet []byte) (app.DevBrowsersReady, *bytes.Buffer, func()) {
 		t.Helper()
 
 		listen := freeLoopback(t)
@@ -96,7 +96,7 @@ func TestDevBrowsersServesASessionThroughTheAPI(t *testing.T) {
 
 		select {
 		case r := <-readied:
-			return r, stop
+			return r, &out, stop
 		case err := <-done:
 			cancel()
 			t.Fatalf("billet dev browsers ended before it served: %v\n%s", err, out.String())
@@ -105,10 +105,10 @@ func TestDevBrowsersServesASessionThroughTheAPI(t *testing.T) {
 			t.Fatal("billet dev browsers did not serve within 25 minutes")
 		}
 
-		return app.DevBrowsersReady{}, nil
+		return app.DevBrowsersReady{}, nil, nil
 	}
 
-	ready, stop := run(false)
+	ready, _, stop := run(false, billet)
 
 	deployment, err := os.ReadFile(dir + "/server/deployment-id")
 	if err == nil {
@@ -204,8 +204,7 @@ func TestDevBrowsersServesASessionThroughTheAPI(t *testing.T) {
 	stop()
 
 	// A SECOND RUN KEEPS ITS APPLICATION AND GOLDEN, AND MINTS NO KEY UNASKED; the first key still serves.
-	again, stopAgain := run(false)
-	defer stopAgain()
+	again, _, stopAgain := run(false, billet)
 
 	if again.ApplicationID != ready.ApplicationID || again.Golden != ready.Golden || again.Key != "" {
 		t.Errorf("a second run served %+v, want application %s and golden %s again with no new key", again,
@@ -216,6 +215,23 @@ func TestDevBrowsersServesASessionThroughTheAPI(t *testing.T) {
 
 	if code, got := call(http.MethodGet, "/api/v1/browser/sessions/"+id, nil); code != http.StatusOK {
 		t.Errorf("the first key on a second run: %d %v", code, got)
+	}
+
+	stopAgain()
+
+	// ANOTHER BILLET (as an upgrade brings) IS NEVER RUN IN THE OLD IMAGE: a golden is built from it,
+	// and the one built from the old billet retired.
+	upgraded := append(bytes.Clone(billet), 0)
+
+	third, said, stopThird := run(false, upgraded)
+	defer stopThird()
+
+	if third.Golden == "" || third.Golden == ready.Golden {
+		t.Errorf("a run with another billet served golden %q, want a new one built from it", third.Golden)
+	}
+
+	if !strings.Contains(said.String(), "Retired browser golden "+ready.Golden) {
+		t.Errorf("a run with another billet did not retire golden %s:\n%s", ready.Golden, said.String())
 	}
 }
 

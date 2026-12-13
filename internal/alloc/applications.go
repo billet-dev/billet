@@ -178,6 +178,9 @@ var ownerTypes = []string{"User", "Organization"}
 // one, and a control plane that is not `billet dev browsers`' refuses a ledger holding one.
 const LocalOwnerType = "Local"
 
+// MaxOwnerLogin is the longest owner's login an application takes: GitHub's, and a Local owner's too.
+const MaxOwnerLogin = 39
+
 // LocalOwnerID is a Local owner's id: 1 in the Local owner's own space, since the ledger holds
 // every owner's id above zero (migration 98).
 const LocalOwnerID = 1
@@ -211,7 +214,7 @@ func CheckApplicationName(name string) error {
 // CreateApplication registers an application, refusing a name a standing one
 // holds, and records it, in one transaction.
 func (a *Allocator) CreateApplication(ctx context.Context, n NewApplication) (Application, error) {
-	if n.Owner.ID <= 0 || n.Owner.Login == "" || len(n.Owner.Login) > 39 || !slices.Contains(ownerTypes, n.Owner.Type) {
+	if n.Owner.ID <= 0 || n.Owner.Login == "" || len(n.Owner.Login) > MaxOwnerLogin || !slices.Contains(ownerTypes, n.Owner.Type) {
 		return Application{}, errors.New("alloc: an application's owner is a GitHub account by its numeric id, " +
 			"its login and its type")
 	}
@@ -225,7 +228,7 @@ func (a *Allocator) CreateApplication(ctx context.Context, n NewApplication) (Ap
 func (a *Allocator) CreateLocalApplication(ctx context.Context, name, login string, quotas,
 	ceilings application.Quotas, by string,
 ) (Application, error) {
-	if login == "" || len(login) > 39 || strings.ContainsAny(login, "\x00\r\n") {
+	if login == "" || len(login) > MaxOwnerLogin || strings.ContainsAny(login, "\x00\r\n") {
 		return Application{}, errors.New("alloc: a local application's owner is a local name of 1 to 39 bytes " +
 			"on one line")
 	}

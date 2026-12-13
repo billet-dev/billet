@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -41,6 +40,8 @@ const (
 	// devNodeWithin bounds the wait for the node in this process to register before a golden can
 	// be built on it.
 	devNodeWithin = 2 * time.Minute
+	// devBuildWithin bounds a golden's build, the first of which installs Chrome and takes minutes.
+	devBuildWithin = time.Hour
 )
 
 // DevBrowsersOptions are what `billet dev browsers` runs from.
@@ -97,11 +98,8 @@ func ServeDevBrowsers(ctx context.Context, o DevBrowsersOptions) error {
 		o.Out = io.Discard
 	}
 
-	dirs := devDirs(o.Dir)
-	for _, d := range []string{o.Dir, dirs.server, dirs.node, dirs.contexts, dirs.backend, dirs.profiles} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return fmt.Errorf("app: make %s: %w", d, err)
-		}
+	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
+		return fmt.Errorf("app: make %s: %w", o.Dir, err)
 	}
 
 	unlock, err := lockDevDir(o.Dir)
@@ -110,9 +108,17 @@ func ServeDevBrowsers(ctx context.Context, o DevBrowsersOptions) error {
 	}
 	defer unlock()
 
-	// A DIRECTORY IS DEV'S ONLY ONCE IT SAYS SO, so a deployment's own state is never opened here.
-	if err := claimDevDir(o.Dir, dirs.server); err != nil {
+	// A DIRECTORY IS DEV'S ONLY ONCE IT SAYS SO, before anything is made in it: a deployment's own state
+	// is never opened here, nor anything left in it.
+	if err := claimDevDir(o.Dir); err != nil {
 		return err
+	}
+
+	dirs := devDirs(o.Dir)
+	for _, d := range []string{dirs.server, dirs.node, dirs.contexts, dirs.backend, dirs.profiles} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return fmt.Errorf("app: make %s: %w", d, err)
+		}
 	}
 
 	// THE DEPLOYMENT'S IDENTITY BEFORE ITS BACKEND, which labels what it makes with it.
@@ -350,12 +356,17 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, re
 ) {
 	scope := workspace.BrowserScope(DevGoldenImage)
 
-	var building string
+	var building, requested string
 
-	// THE NODE REGISTERS BESIDE THIS: until it has, no host builds a golden.
-	nodeBy := time.Now().Add(devNodeWithin)
+	// THE NODE REGISTERS BESIDE THIS: until it has, no host builds a golden. AND A BUILD ENDS WITHIN
+	// ITS BOUND, so a golden whose builder nothing resolves never holds the command for ever.
+	nodeBy, builtBy := time.Now().Add(devNodeWithin), time.Now().Add(devBuildWithin)
 
 	for said := false; ; {
+		if time.Now().After(builtBy) {
+			return "", fmt.Errorf("app: no dev browser golden was published within %s", devBuildWithin)
+		}
+
 		goldens, err := a.Goldens(ctx, false, 100)
 		if err != nil {
 			return "", err
@@ -372,7 +383,7 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, re
 
 			switch {
 			case g.State == workspace.GoldenPublished && g.Evidence.Record == record:
-				return g.ID, nil
+				return g.ID, retireOtherDevGoldens(ctx, a, goldens, g.ID, out)
 			case g.State == workspace.GoldenBuilding || g.State == workspace.GoldenPublishing:
 				building = g.ID
 			}
@@ -393,7 +404,7 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, re
 				return "", err
 			}
 
-			building = g.ID
+			building, requested = g.ID, g.ID
 		}
 
 		if !said {
@@ -408,7 +419,9 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, re
 			return "", err
 		}
 
-		if g.State == workspace.GoldenFailed {
+		// A FAILED BUILD THIS START ASKED FOR ENDS IT; one an earlier process left (stopped mid-build)
+		// is passed over, and the next pass builds anew.
+		if g.State == workspace.GoldenFailed && g.ID == requested {
 			return "", fmt.Errorf("app: the dev browser golden %s failed: %s", g.ID, g.Detail)
 		}
 
@@ -416,6 +429,30 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, re
 			return "", err
 		}
 	}
+}
+
+// retireOtherDevGoldens retires every published dev golden but keep: one built from another billet or
+// Dockerfile, which no session starts from once retired, and a context pinned to moves forward from.
+func retireOtherDevGoldens(ctx context.Context, a *alloc.Allocator, goldens []workspace.Golden, keep string,
+	out io.Writer,
+) error {
+	scope := workspace.BrowserScope(DevGoldenImage)
+
+	for i := range goldens {
+		g := &goldens[i]
+
+		if g.ID == keep || g.Kind != workspace.GoldenBrowser || g.Scope != scope || g.State != workspace.GoldenPublished {
+			continue
+		}
+
+		if err := a.RetireGolden(ctx, g.ID); err != nil {
+			return fmt.Errorf("app: retire the superseded dev browser golden %s: %w", g.ID, err)
+		}
+
+		fmt.Fprintf(out, "Retired browser golden %s, built from another billet.\n", g.ID)
+	}
+
+	return nil
 }
 
 // sleepCtx waits d, or answers ctx's end.
@@ -464,13 +501,17 @@ func devConfig(o DevBrowsersOptions, dirs devDirectories, daemon docker.DaemonFa
 	}
 }
 
-// devMarker is the file that says a directory is `billet dev browsers`' own.
-const devMarker = "billet-dev-browsers"
+// devMarker is the file that says a directory is `billet dev browsers`' own, and devLock the one it
+// is held by.
+const (
+	devMarker = "billet-dev-browsers"
+	devLock   = ".lock"
+)
 
-// claimDevDir says dir is a dev deployment's: it holds devMarker already, or its server directory is
-// empty and the marker is written now. A server directory holding anything without the marker is
-// some other deployment's state, which dev never opens.
-func claimDevDir(dir, server string) error {
+// claimDevDir says dir is a dev deployment's: it holds devMarker already, or it holds nothing but its
+// lock and the marker is written now. A directory holding anything else without the marker is
+// someone else's (a deployment's state, a home), which dev never writes into.
+func claimDevDir(dir string) error {
 	switch info, err := os.Lstat(filepath.Join(dir, devMarker)); {
 	case err == nil && info.Mode().IsRegular():
 		return nil
@@ -480,14 +521,16 @@ func claimDevDir(dir, server string) error {
 		return fmt.Errorf("app: read %s's marker: %w", dir, err)
 	}
 
-	held, err := os.ReadDir(server)
+	held, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("app: read %s: %w", server, err)
+		return fmt.Errorf("app: read %s: %w", dir, err)
 	}
 
-	if len(held) > 0 {
-		return fmt.Errorf("app: %s holds state billet dev browsers did not make; it keeps a directory of its own, "+
-			"so name another with --dir", server)
+	for _, e := range held {
+		if e.Name() != devLock {
+			return fmt.Errorf("app: %s holds what billet dev browsers did not make (%s); it keeps a directory of "+
+				"its own, so name an empty one or none with --dir", dir, e.Name())
+		}
 	}
 
 	if _, err := (durablefile.Installer{}).InstallNew(dir, devMarker, 0o600, func(w io.Writer) error {
@@ -504,14 +547,9 @@ func claimDevDir(dir, server string) error {
 // devListen says addr is a loopback address by its IP, with a port: what the edge is served on and
 // what its origin names to every viewer.
 func devListen(addr string) bool {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
+	ap, err := netip.ParseAddrPort(addr)
 
-	ip, err := netip.ParseAddr(host)
-
-	return err == nil && ip.Unmap().IsLoopback() && port != "" && port != "0"
+	return err == nil && ap.Addr().Zone() == "" && ap.Addr().Unmap().IsLoopback() && ap.Port() != 0
 }
 
 // devAccess is the dev plane's identity exclusion, which lockDevDir already holds for the whole
@@ -522,7 +560,7 @@ func devAccess(context.Context, string) (func() error, error) {
 
 // lockDevDir holds dir for this process alone, refusing it when another holds it.
 func lockDevDir(dir string) (func(), error) {
-	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, devLock), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("app: open %s's lock: %w", dir, err)
 	}

@@ -178,6 +178,24 @@ func fieldOwner(obj types.Object) (string, bool) {
 		return "", false
 	}
 
+	// A FIELD OF AN INSTANTIATED GENERIC STRUCT is its declaration's.
+	field = field.Origin()
+
+	if named, ok := fieldOwners[field]; ok {
+		return named, named != ""
+	}
+
+	named := declaringStruct(field)
+	fieldOwners[field] = named
+
+	return named, named != ""
+}
+
+// fieldOwners are the fields already named, so each package's scope is walked once a field.
+var fieldOwners = map[*types.Var]string{}
+
+// declaringStruct names field by the named struct of its package that declares it, or "".
+func declaringStruct(field *types.Var) string {
 	scope := field.Pkg().Scope()
 
 	for _, name := range scope.Names() {
@@ -193,12 +211,12 @@ func fieldOwner(obj types.Object) (string, bool) {
 
 		for i := range st.NumFields() {
 			if st.Field(i) == field {
-				return field.Pkg().Path() + "." + tn.Name() + "." + field.Name(), true
+				return field.Pkg().Path() + "." + tn.Name() + "." + field.Name()
 			}
 		}
 	}
 
-	return "", false
+	return ""
 }
 
 // moduleRoot is the directory of billet's go.mod.

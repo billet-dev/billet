@@ -115,7 +115,8 @@ func TestTheDevPlaneServesItsShapes(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
 
-		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		client := &http.Client{Timeout: 10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 		resp, err := client.Do(req)
 		if err != nil {
@@ -154,6 +155,10 @@ func TestTheDevPlaneServesItsShapes(t *testing.T) {
 	// A KEY STANDS: none is minted unasked, and the one there still serves.
 	if _, again, err := devApplication(t.Context(), a, o); err != nil || again != "" {
 		t.Errorf("a dev application with a key: minted %q, %v", again, err)
+	}
+
+	if code := get("/api/v1/application", key.Reveal()); code != http.StatusOK {
+		t.Errorf("the standing key after a start that minted none answered %d", code)
 	}
 
 	// ASKED, A NEW ONE, AND THE OLD ONE REVOKED.
@@ -209,53 +214,65 @@ func TestTheDevPlaneServesItsShapes(t *testing.T) {
 func waitRevoked(t *testing.T, get func(path, key string) int, key webauth.Secret) {
 	t.Helper()
 
-	for deadline := time.Now().Add(30 * time.Second); get("/api/v1/application", key.Reveal()) == http.StatusOK; {
-		if time.Now().After(deadline) {
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		code := get("/api/v1/application", key.Reveal())
+
+		switch {
+		case code == http.StatusUnauthorized:
+			return
+		case code != http.StatusOK:
+			t.Fatalf("a revoked key answered %d, want 401", code)
+		case time.Now().After(deadline):
 			t.Fatal("a revoked key still served")
 		}
-
-		time.Sleep(100 * time.Millisecond)
 	}
 }
 
-// A DIRECTORY IS DEV'S ONLY ONCE IT SAYS SO (#1031): a fresh one is marked, a marked one is dev's
-// again, and one whose server directory holds state without the mark is refused, as a deployment's.
+// A DIRECTORY IS DEV'S ONLY ONCE IT SAYS SO, AND NOTHING IS MADE IN ONE THAT IS NOT (#1031): ServeDevBrowsers
+// on a deployment's state directory, or a directory holding anything else, refuses before it makes
+// anything there or asks any daemon; a fresh one is marked, and a marked one is dev's again.
 func TestADirectoryIsDevsOnlyOnceItSaysSo(t *testing.T) {
 	t.Parallel()
 
-	fresh := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(fresh, "server"), 0o700); err != nil {
-		t.Fatal(err)
+	for name, held := range map[string]string{"a deployment's state": "server/billet.db", "a home": ".bashrc"} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(held)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(dir, held), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		err := ServeDevBrowsers(t.Context(), DevBrowsersOptions{Dir: dir, Listen: "127.0.0.1:8411", Owner: "developer",
+			Billet: func() ([]byte, error) { return nil, nil }, Docker: filepath.Join(dir, "no-docker")})
+		if err == nil || !strings.Contains(err.Error(), "did not make") {
+			t.Errorf("%s: %v, want refused as not dev's", name, err)
+		}
+
+		for _, made := range []string{devMarker, "node", "contexts", "backend"} {
+			if _, err := os.Lstat(filepath.Join(dir, made)); err == nil {
+				t.Errorf("%s: a refused directory gained %s", name, made)
+			}
+		}
 	}
 
-	if err := claimDevDir(fresh, filepath.Join(fresh, "server")); err != nil {
+	fresh := t.TempDir()
+
+	if err := claimDevDir(fresh); err != nil {
 		t.Fatalf("a fresh directory: %v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(fresh, "server"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := os.WriteFile(filepath.Join(fresh, "server", "billet.db"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := claimDevDir(fresh, filepath.Join(fresh, "server")); err != nil {
+	if err := claimDevDir(fresh); err != nil {
 		t.Errorf("a directory dev marked, holding its ledger: %v", err)
-	}
-
-	deployment := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(deployment, "server"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(filepath.Join(deployment, "server", "billet.db"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := claimDevDir(deployment, filepath.Join(deployment, "server")); err == nil ||
-		!strings.Contains(err.Error(), "did not make") {
-		t.Errorf("a deployment's state directory: %v, want refused", err)
-	}
-
-	if _, err := os.Lstat(filepath.Join(deployment, devMarker)); err == nil {
-		t.Error("a refused directory was marked as dev's")
 	}
 }
 
@@ -265,7 +282,8 @@ func TestADevEdgeListensOnLoopbackByItsIP(t *testing.T) {
 
 	for addr, want := range map[string]bool{
 		"127.0.0.1:8411": true, "[::1]:8411": true,
-		"localhost:8411": false, "127.0.0.1:0": false, "0.0.0.0:8411": false, "192.168.1.2:8411": false, "8411": false,
+		"localhost:8411": false, "127.0.0.1:0": false, "127.0.0.1:00": false, "127.0.0.1:abc": false,
+		"[::1%lo0]:8411": false, "0.0.0.0:8411": false, "192.168.1.2:8411": false, "8411": false,
 	} {
 		if got := devListen(addr); got != want {
 			t.Errorf("devListen(%q) = %v, want %v", addr, got, want)
