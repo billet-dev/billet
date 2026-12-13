@@ -654,14 +654,21 @@ func (c *Config) ValidateNodeSection() error {
 // with ValidateNodeSection so the node-only judgement cannot admit a provider
 // the whole one refuses.
 func (c *Config) testOnlyNodeProvider() error {
-	if c.Node != nil && c.Node.Provider.TestOnly() {
-		return testOnlyProviderError("node.provider", c.Node.Provider)
+	if c.Node != nil && (c.Node.Provider.TestOnly() || c.Node.Provider.DevOnly()) {
+		return notConfiguredProviderError("node.provider", c.Node.Provider)
 	}
 
 	return nil
 }
 
-func testOnlyProviderError(where string, p ProviderKind) error {
+// notConfiguredProviderError refuses a backend no configuration may name: the test harness's,
+// or `billet dev browsers`' own.
+func notConfiguredProviderError(where string, p ProviderKind) error {
+	if p.DevOnly() {
+		return fmt.Errorf("%s: provider %q is a developer's local containers, built by `billet dev browsers` "+
+			"alone, and cannot be named in a configuration", where, p)
+	}
+
 	return fmt.Errorf("%s: provider %q starts no compute and fabricates completions; it exists for billet's own test "+
 		"harness and cannot be named in a configuration", where, p)
 }
