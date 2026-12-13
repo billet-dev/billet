@@ -2387,21 +2387,21 @@ const (
 	suspendRetryMost  = 5 * time.Minute
 )
 
-// paceSuspend sets when the suspend of workspace's generation, which its node did not answer, is
+// paceSuspend sets when the suspend of workspace id's generation, which its node did not answer, is
 // asked again, and answers it: a wait doubled from the last one of the same generation's, within
 // suspendRetryMost.
-func (c *Controller) paceSuspend(workspace, generation string) time.Time {
+func (c *Controller) paceSuspend(id, generation string) time.Time {
 	if c.suspendPaces == nil {
 		c.suspendPaces = map[string]suspendPace{}
 	}
 
 	wait := suspendRetryFirst
-	if prior, ok := c.suspendPaces[workspace]; ok && prior.generation == generation {
+	if prior, ok := c.suspendPaces[id]; ok && prior.generation == generation {
 		wait = min(2*prior.wait, suspendRetryMost)
 	}
 
 	next := c.now().Add(wait)
-	c.suspendPaces[workspace] = suspendPace{generation: generation, next: next, wait: wait}
+	c.suspendPaces[id] = suspendPace{generation: generation, next: next, wait: wait}
 
 	return next
 }

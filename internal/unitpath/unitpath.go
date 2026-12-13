@@ -217,7 +217,7 @@ func Exercise(ctx context.Context, n Need, marker string) (func() error, error) 
 			return nil, fmt.Errorf("open %s beneath the root, following no link: %w", n.Path, err)
 		}
 
-		return nil, nil
+		return NothingHeld, nil
 
 	case Lock:
 		if n.Take == nil {

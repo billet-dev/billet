@@ -61,12 +61,12 @@ func TestOpenDirBeneathRootFollowsNoLinkWithOrWithoutOpenat2(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	real := openat2
+	native := openat2
 
-	defer func() { openat2 = real }()
+	defer func() { openat2 = native }()
 
 	for _, mode := range []string{"openat2", "walk"} {
-		openat2 = real
+		openat2 = native
 		if mode == "walk" {
 			openat2 = func(int, string, *unix.OpenHow) (int, error) { return -1, unix.ENOSYS }
 		}
@@ -174,9 +174,9 @@ func TestOneComponentIsOpenedAsThatDirectoryFollowingNoLink(t *testing.T) {
 // walked; and ENOSYS for a path of more than one component answered, never walked. Not parallel: it
 // replaces openat2.
 func TestOpenDirBeneathRootWalksOnlyWhatItMay(t *testing.T) {
-	real := openat2
+	native := openat2
 
-	defer func() { openat2 = real }()
+	defer func() { openat2 = native }()
 
 	asked := 0
 	answer := unix.ENOSYS
