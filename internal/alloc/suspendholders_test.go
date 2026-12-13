@@ -98,7 +98,7 @@ func TestASuspendEndingItsHoldersIsTakenOnlyWhereTheWireCarriesIt(t *testing.T) 
 	}
 
 	// ONLY A SUSPEND ENDS HOLDERS.
-	if err := a.requestWorkspace(ctx, ws.ID, workspace.RequestDestroy, "octocat", false, true); !errors.Is(err,
+	if err := a.requestWorkspace(ctx, ws.ID, "", workspace.RequestDestroy, "octocat", false, true); !errors.Is(err,
 		ErrWorkspaceRefused) {
 		t.Errorf("a destroy ending its holders = %v, want refused", err)
 	}
