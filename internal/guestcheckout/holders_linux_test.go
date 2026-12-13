@@ -178,7 +178,7 @@ func holderRun(ctx context.Context, target string) error {
 	impostor.start++
 
 	endCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	if err := h.End(endCtx, id.mntID, []Holder{impostor}); err == nil {
+	if _, err := h.End(endCtx, id.mntID, []Holder{impostor}); err == nil {
 		cancel()
 
 		return errors.New("End answered nothing holds the home while the real holder runs")
@@ -202,7 +202,7 @@ func holderRun(ctx context.Context, target string) error {
 	keeping.Kept = []string{strings.TrimPrefix(strings.TrimSpace(string(own)), "0::/")}
 
 	endCtx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
-	if err := keeping.End(endCtx, id.mntID, got[i:i+1]); err == nil {
+	if _, err := keeping.End(endCtx, id.mntID, got[i:i+1]); err == nil {
 		cancel()
 
 		return errors.New("a holder in a kept cgroup was answered ended")
@@ -254,7 +254,7 @@ func holderRun(ctx context.Context, target string) error {
 	ordered := HomeHolders{Target: target, Proc: fake, Kept: []string{"kept.service"}}
 	kept := Holder{PID: maxPID, User: "root", Command: "kept", Path: target, start: 1}
 
-	if err := ordered.End(ctx, id.mntID, []Holder{got[i], kept}); err == nil ||
+	if _, err := ordered.End(ctx, id.mntID, []Holder{got[i], kept}); err == nil ||
 		!strings.Contains(err.Error(), "so no holder is ended") {
 		return fmt.Errorf("an end with a kept holder named last = %w", err)
 	}
@@ -265,7 +265,7 @@ func holderRun(ctx context.Context, target string) error {
 	default:
 	}
 
-	if err := h.End(ctx, id.mntID+1, got[i:i+1]); err == nil {
+	if _, err := h.End(ctx, id.mntID+1, got[i:i+1]); err == nil {
 		return errors.New("a holder was ended as another mount's than the one found")
 	}
 
@@ -283,7 +283,7 @@ func holderRun(ctx context.Context, target string) error {
 	reused := kept
 	reused.start = 2
 
-	if err := ordered.End(endCtx, id.mntID, []Holder{got[i], reused}); err != nil {
+	if _, err := ordered.End(endCtx, id.mntID, []Holder{got[i], reused}); err != nil {
 		return fmt.Errorf("End beside a holder whose pid was reused: %w", err)
 	}
 

@@ -465,6 +465,12 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 			cause = fmt.Errorf("%w: %w", cause, &provider.HoldersRefused{Holders: held})
 		}
 
+		// AN AGENT THAT DID NOT END IN TIME IS SAID SO (#1682), from the guest's closed set: the
+		// plane asks such a suspension again, once, a little later.
+		if report.State == guestcheckout.Unsettled && report.Why == guestcheckout.WhyAgent {
+			cause = fmt.Errorf("%w: %w", cause, provider.ErrSuspendAgentBusy)
+		}
+
 		// AND WHAT IT ENDED BEFORE IT WAS REFUSED (#1685), carried up as a suspension's ended holders are,
 		// and recorded as theirs are before anything else is done, since they are gone whatever the
 		// suspension became: an undo this process does not finish leaves them for the next ask.
@@ -479,12 +485,6 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 			if err := p.writeGenerationEnded(workspace, req.Generation, ended); err != nil {
 				return abort(errors.Join(cause, fmt.Errorf("keep the holders its guest ended: %w", err)))
 			}
-		}
-
-		// AN AGENT THAT DID NOT END IN TIME IS SAID SO (#1682), from the guest's closed set: the
-		// plane asks such a suspension again, once, a little later.
-		if report.State == guestcheckout.Unsettled && report.Why == guestcheckout.WhyAgent {
-			cause = fmt.Errorf("%w: %w", cause, provider.ErrSuspendAgentBusy)
 		}
 
 		return abort(cause)

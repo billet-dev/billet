@@ -124,9 +124,12 @@ type Journal struct {
 	AgentOwedKnown bool `json:"agent_owed_known,omitempty"`
 	AgentOwed      bool `json:"agent_owed,omitempty"`
 	// Ended are the holders of the home this suspend ended at its owner's asking, recorded
-	// before any was signalled, and EndedMore how many more there were.
-	Ended     []Holder `json:"ended,omitempty"`
-	EndedMore int      `json:"ended_more,omitempty"`
+	// before any was signalled, and EndedMore how many more there were. EndedProved says they are
+	// proved ended (#1685): once their end returned, or trimmed to those signalled and holding the
+	// home no more after an end that failed; never between the record and that proof.
+	Ended       []Holder `json:"ended,omitempty"`
+	EndedMore   int      `json:"ended_more,omitempty"`
+	EndedProved bool     `json:"ended_proved,omitempty"`
 	// HomeOp is a home operation ("unmount" or "remount") begun and not seen to return: a
 	// kernel operation that outlived its bound is left visible as needing recovery.
 	HomeOp string `json:"home_op,omitempty"`
@@ -329,7 +332,8 @@ type Home interface {
 	// EndHolders ends each of holders that still holds the home whose mount is mount,
 	// signalling only a process proved to be the one named and never one the barrier keeps
 	// running, and waits within ctx until nothing holds it.
-	EndHolders(ctx context.Context, mount uint64, holders []Holder) error
+	// EndHolders answers the holders it signalled, beside its error (#1685).
+	EndHolders(ctx context.Context, mount uint64, holders []Holder) ([]Holder, error)
 	// Unmount unmounts the home whose mount is mount, within ctx: none at the target and none
 	// left anywhere is done, and another mount at the target is refused, never unmounted. An
 	// error is a home that may still be mounted, or may have been detached.
@@ -817,21 +821,31 @@ func (r *barrierRun) holders(ctx context.Context, end bool) (Report, bool) {
 
 	// RECORDED BEFORE ANY IS SIGNALLED, beside any an earlier run of this attempt ended, so
 	// what a suspend ended is said whatever ends it.
-	if err := r.set(func(j *Journal) { j.Ended, j.EndedMore = mergeHolders(j.Ended, j.EndedMore, holders) }); err != nil {
+	if err := r.set(func(j *Journal) {
+		j.Ended, j.EndedMore = mergeHolders(j.Ended, j.EndedMore, holders)
+		j.EndedProved = false
+	}); err != nil {
 		r.s.logf("a suspend could not record the holders it ends", err)
 
 		return unsettled(WhyBarrier), false
 	}
 
 	endCtx, cancel := context.WithTimeout(ctx, HoldersBound)
-	ended := r.b.Home.EndHolders(endCtx, r.j.HomeMount, holders)
+	signalled, ended := r.b.Home.EndHolders(endCtx, r.j.HomeMount, holders)
 
 	cancel()
 
 	if ended != nil {
 		r.s.logf("the processes holding the owner's home could not all be ended", ended)
 
-		return r.endedPartly(ctx, named, more), false
+		return r.endedPartly(ctx, named, more, signalled), false
+	}
+
+	// PROVED ENDED: their end returned once none held the home.
+	if err := r.set(func(j *Journal) { j.EndedProved = true }); err != nil {
+		r.s.logf("a suspend could not record its holders ended", err)
+
+		return unsettled(WhyBarrier), false
 	}
 
 	// A UNIT WHOSE PROCESS WAS ENDED MAY BE STARTED AGAIN BY SYSTEMD, which runs, in a cgroup
@@ -863,34 +877,28 @@ func (r *barrierRun) holders(ctx context.Context, end bool) (Report, bool) {
 }
 
 // endedPartly is a holders refusal whose end of them failed partway (#1685): the holders listed again
-// are those it is refused for, and those it recorded and are listed no more are what it ended, which the
-// journal then names alone, so no process still running is said to be ended. A list that cannot be read
-// again says the holders as they were, and none ended, could-not-tell.
-func (r *barrierRun) endedPartly(ctx context.Context, named []Holder, more int) Report {
+// are those it is refused for, and those it signalled that hold the home no more are what it ended, the
+// journal then naming them alone, proved; never one it did not signal, nor one still holding it. A list
+// that cannot be read again says the holders as they were, and the journal none proved, could-not-tell;
+// a journal that cannot be written says none either, and the refusal for its holders stands.
+func (r *barrierRun) endedPartly(ctx context.Context, named []Holder, more int, signalled []Holder) Report {
 	listCtx, cancel := context.WithTimeout(ctx, HoldersBound)
 	left, err := r.b.Home.Holders(listCtx, r.j.HomeMount)
 
 	cancel()
 
-	var ended []Holder
-
-	if err == nil {
-		ended = slices.DeleteFunc(slices.Clone(r.j.Ended), func(h Holder) bool {
-			return slices.ContainsFunc(left, func(l Holder) bool { return l.PID == h.PID })
-		})
-	}
-
-	// THE COUNT BEYOND THE NAMES SAYS NOTHING OF WHICH ENDED, so none past them is claimed.
-	if serr := r.set(func(j *Journal) { j.Ended, j.EndedMore = ended, 0 }); serr != nil {
-		r.s.logf("a suspend could not record which holders it ended", serr)
-
-		return unsettled(WhyBarrier)
-	}
-
 	if err != nil {
 		r.s.logf("whether anything holds the owner's home once its end failed could not be told", err)
 
 		return Report{State: Unsettled, Why: WhyHolders, Holders: named, HoldersMore: more}
+	}
+
+	ended := slices.DeleteFunc(slices.Clone(signalled), func(h Holder) bool {
+		return slices.ContainsFunc(left, func(l Holder) bool { return l.PID == h.PID })
+	})
+
+	if serr := r.set(func(j *Journal) { j.Ended, j.EndedMore, j.EndedProved = ended, 0, true }); serr != nil {
+		r.s.logf("a suspend could not record which holders it ended", serr)
 	}
 
 	named, more = boundHolders(left)
@@ -900,7 +908,7 @@ func (r *barrierRun) endedPartly(ctx context.Context, named []Holder, more int) 
 
 // withEnded is why with what this attempt proved ended beside it, to a request that asked (#1685).
 func (r *barrierRun) withEnded(why Report) Report {
-	if r.saysEnded && why.State == Unsettled && (len(r.j.Ended) > 0 || r.j.EndedMore > 0) {
+	if r.saysEnded && r.j.EndedProved && why.State == Unsettled && (len(r.j.Ended) > 0 || r.j.EndedMore > 0) {
 		why.Ended, why.EndedMore = slices.Clone(r.j.Ended), r.j.EndedMore
 	}
 

@@ -200,6 +200,8 @@ type fakeHome struct {
 	expected                                                         []bool
 	// onEnd runs as holders are ended: a test starts a unit there, as systemd would.
 	onEnd func()
+	// signal is which of the holders asked an end signals, all of them where nil (#1685).
+	signal func(holders []Holder) []Holder
 	// leftElsewhere is what Unmounted answers with nothing at the target: a mount of a home's
 	// kind in another namespace, or one it could not read.
 	leftElsewhere error
@@ -235,7 +237,7 @@ func (h *fakeHome) Holders(_ context.Context, mount uint64) ([]Holder, error) {
 	return h.holders, h.holdersErr
 }
 
-func (h *fakeHome) EndHolders(_ context.Context, mount uint64, holders []Holder) error {
+func (h *fakeHome) EndHolders(_ context.Context, mount uint64, holders []Holder) ([]Holder, error) {
 	h.log.note("end-holders")
 
 	if mount != homeMountID {
@@ -256,7 +258,12 @@ func (h *fakeHome) EndHolders(_ context.Context, mount uint64, holders []Holder)
 
 	h.holders = h.afterEnd
 
-	return h.endErr
+	signalled := holders
+	if h.signal != nil {
+		signalled = h.signal(holders)
+	}
+
+	return signalled, h.endErr
 }
 
 func (h *fakeHome) Unmount(_ context.Context, mount uint64) error {
@@ -1962,13 +1969,16 @@ func TestARefusedSuspendSaysWhatItEndedWhenAsked(t *testing.T) {
 			"other ended", got)
 	}
 
-	// NOTHING ENDED, the end refused before it signalled any: none said ended.
+	// NOTHING SIGNALLED, the end refused before any for a kept cgroup's holder, while another let go of the
+	// home by itself: none is said ended, never the one that only stopped holding it.
 	g := newBarrierGuest(t)
-	g.home.holders, g.home.afterEnd, g.home.endErr = held, held, errors.New("a kept cgroup's")
+	g.home.holders, g.home.afterEnd, g.home.endErr = held, held[1:], errors.New("a kept cgroup's")
+	g.home.signal = func([]Holder) []Holder { return nil }
 
 	if got := g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true,
-		saysEnded: true}); len(got.Ended) != 0 || !reflect.DeepEqual(got.Holders, held) {
-		t.Errorf("a suspend whose end signalled none said %+v, want every holder refused for and none ended", got)
+		saysEnded: true}); len(got.Ended) != 0 || !reflect.DeepEqual(got.Holders, held[1:]) {
+		t.Errorf("a suspend whose end signalled none said %+v, want the one still there refused for and none ended",
+			got)
 	}
 
 	// ENDED WHOLE, THEN REFUSED FOR ANOTHER REASON: those it ended are said beside it.
@@ -2020,8 +2030,8 @@ func TestSaysEndedFollowsEndHoldersAlone(t *testing.T) {
 	}
 }
 
-// WHAT A REFUSAL ENDED IS READ ONLY BESIDE A HOLDERS REFUSAL, bounded as its holders are (#1685).
-func TestEndedHoldersAreReadOnlyBesideAHoldersRefusal(t *testing.T) {
+// WHAT A REFUSAL ENDED IS READ ONLY BESIDE A REFUSAL, bounded as its holders are (#1685).
+func TestEndedHoldersAreReadOnlyBesideARefusal(t *testing.T) {
 	t.Parallel()
 
 	one := []Holder{{PID: 101, User: "runner", Command: "vim", Path: "/var/lib/billet/home/.claude"}}
@@ -2040,5 +2050,30 @@ func TestEndedHoldersAreReadOnlyBesideAHoldersRefusal(t *testing.T) {
 		if err := c.r.Check(); (err == nil) != c.ok {
 			t.Errorf("%s: check = %v, want ok %t", name, err, c.ok)
 		}
+	}
+}
+
+// HOLDERS RECORDED BUT NEVER PROVED ENDED ARE NEVER SAID ENDED (#1685): a service started again after the
+// record and before their end returned, refused next, says none ended, since they may still run.
+func TestHoldersRecordedButNotProvedAreNeverSaidEnded(t *testing.T) {
+	t.Parallel()
+
+	recorded := []Holder{{PID: 101, User: "runner", Command: "vim", Path: "/var/lib/billet/home/.claude"}}
+
+	g := newBarrierGuest(t)
+	g.apps.targets = threeCgroups[:1]
+	g.apps.frozen[agentCgroup] = true
+	g.home.mounted = true
+	g.home.holders, g.home.holdersErr = recorded, errors.New("the mount table could not be read")
+
+	g.journal.set(t, Journal{Attempt: attemptA, Phase: PhaseFrozen, Frozen: []Cgroup{threeCgroups[0]},
+		AgentEnded: true, HomeKnown: true, HadHome: true, HomeMount: homeMountID, AgentOwedKnown: true,
+		AgentOwed: true, Ended: recorded})
+
+	g.restart()
+
+	got := g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true, saysEnded: true})
+	if got.State != Unsettled || len(got.Ended) != 0 || got.EndedMore != 0 {
+		t.Fatalf("a refusal with holders recorded and never proved ended said %+v, want none ended", got)
 	}
 }

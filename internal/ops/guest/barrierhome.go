@@ -313,8 +313,11 @@ func (h barrierHome) Holders(ctx context.Context, mount uint64) ([]guestcheckout
 	return h.holders.List(ctx, mount)
 }
 
-// EndHolders ends each of holders that still holds the home whose mount is mount.
-func (h barrierHome) EndHolders(ctx context.Context, mount uint64, holders []guestcheckout.Holder) error {
+// EndHolders ends each of holders that still holds the home whose mount is mount, and answers those
+// it signalled.
+func (h barrierHome) EndHolders(ctx context.Context, mount uint64, holders []guestcheckout.Holder) (
+	[]guestcheckout.Holder, error,
+) {
 	return h.holders.End(ctx, mount, holders)
 }
 

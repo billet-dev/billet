@@ -460,10 +460,10 @@ const endPoll = 50 * time.Millisecond
 // scan named (its pid and its start time) and still a holder, so a pid the kernel gave to
 // another process is never signalled; and waits, within ctx, until nothing holds the home,
 // the whole guest scanned again. A frozen process still dies of SIGKILL (cgroup v2).
-func (h HomeHolders) End(ctx context.Context, mount uint64, holders []Holder) error {
+func (h HomeHolders) End(ctx context.Context, mount uint64, holders []Holder) ([]Holder, error) {
 	id, err := h.mounted(mount)
 	if err != nil || !id.mounted {
-		return err
+		return nil, err
 	}
 
 	// A KEPT HOLDER REFUSES THE END BEFORE ANY HOLDER IS SIGNALLED, so nothing dies for an end
@@ -481,18 +481,27 @@ func (h HomeHolders) End(ctx context.Context, mount uint64, holders []Holder) er
 		}
 
 		if err != nil || kept {
-			return errors.Join(fmt.Errorf("guestcheckout: process %d holds the home and runs in a cgroup the "+
+			return nil, errors.Join(fmt.Errorf("guestcheckout: process %d holds the home and runs in a cgroup the "+
 				"barrier keeps running, so no holder is ended", hd.PID), err)
 		}
 	}
 
+	// signalled is each holder sent its end (#1685): what the barrier may say it ended, once it holds the
+	// home no more.
+	var signalled []Holder
+
 	for _, hd := range holders {
 		if err := ctx.Err(); err != nil {
-			return err
+			return signalled, err
 		}
 
-		if err := h.kill(ctx, hd, id); err != nil {
-			return err
+		sent, err := h.kill(ctx, hd, id)
+		if sent {
+			signalled = append(signalled, hd)
+		}
+
+		if err != nil {
+			return signalled, err
 		}
 	}
 
@@ -502,34 +511,34 @@ func (h HomeHolders) End(ctx context.Context, mount uint64, holders []Holder) er
 	for {
 		left, err := h.list(ctx, id)
 		if err != nil {
-			return err
+			return signalled, err
 		}
 
 		if len(left) == 0 {
-			return nil
+			return signalled, nil
 		}
 
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("guestcheckout: %d processes still hold the home: %w", len(left), ctx.Err())
+			return signalled, fmt.Errorf("guestcheckout: %d processes still hold the home: %w", len(left), ctx.Err())
 		case <-poll.C:
 		}
 	}
 }
 
 // kill signals hd's process through a pidfd, once the pidfd's process is proved the one the
-// scan named and still a holder. A holder the scan named with no start time is never
-// signalled.
-func (h HomeHolders) kill(ctx context.Context, hd Holder, id homeID) error {
+// scan named and still a holder, and says whether it was sent its end. A holder the scan named
+// with no start time is never signalled.
+func (h HomeHolders) kill(ctx context.Context, hd Holder, id homeID) (bool, error) {
 	if hd.start == 0 {
-		return fmt.Errorf("guestcheckout: process %d was named without what proves it the same process", hd.PID)
+		return false, fmt.Errorf("guestcheckout: process %d was named without what proves it the same process", hd.PID)
 	}
 
 	fd, err := unix.PidfdOpen(hd.PID, 0)
 	if gone(err) {
-		return nil
+		return false, nil
 	} else if err != nil {
-		return fmt.Errorf("guestcheckout: open process %d: %w", hd.PID, err)
+		return false, fmt.Errorf("guestcheckout: open process %d: %w", hd.PID, err)
 	}
 	defer func() { _ = unix.Close(fd) }()
 
@@ -537,37 +546,37 @@ func (h HomeHolders) kill(ctx context.Context, hd Holder, id homeID) error {
 	// and one reused after it is not the pidfd's process.
 	start, err := h.startOf(hd.PID)
 	if gone(err) {
-		return nil
+		return false, nil
 	} else if err != nil {
-		return err
+		return false, err
 	}
 
 	if start != hd.start {
-		return nil
+		return false, nil
 	}
 
 	_, held, err := h.holds(ctx, hd.PID, id)
 	if err != nil || !held {
-		return err
+		return false, err
 	}
 
 	// NEVER A PROCESS THE BARRIER KEEPS RUNNING: the end is refused, and the home stays held.
 	// One gone since holds nothing.
 	if kept, err := h.kept(hd.PID); gone(err) {
-		return nil
+		return false, nil
 	} else if err != nil || kept {
-		return errors.Join(fmt.Errorf("guestcheckout: process %d holds the home and runs in a cgroup the barrier "+
-			"keeps running, so it is not ended", hd.PID), err)
+		return false, errors.Join(fmt.Errorf("guestcheckout: process %d holds the home and runs in a cgroup the "+
+			"barrier keeps running, so it is not ended", hd.PID), err)
 	}
 
 	// THE LAST WORD IS THE BOUND'S: nothing is signalled after it.
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 
 	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil && !gone(err) {
-		return fmt.Errorf("guestcheckout: end process %d: %w", hd.PID, err)
+		return false, fmt.Errorf("guestcheckout: end process %d: %w", hd.PID, err)
 	}
 
-	return nil
+	return true, nil
 }
