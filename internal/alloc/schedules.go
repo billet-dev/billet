@@ -204,21 +204,33 @@ func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64, by
 			return err
 		}
 
-		// PAUSED BY A REVOCATION, RESUMED ONLY BY ITS OWNER'S OWN HAND (#1421), through a session or token
-		// made since the revocation, so nothing the revoked credential approved before it (a device
-		// grant a stolen session minted) resumes it; the resume then clears it.
-		if before.PausedBy != "" && !s.Paused() {
-			if !by.OwnHand || by.Credential == "" {
-				return fmt.Errorf("%w: schedule %s was paused when the credential that changed it was revoked; its "+
-					"owner resumes it by their own hand, from a session or token of theirs", ErrScheduleRefused, s.Name)
+		// PAUSED BY A REVOCATION, CHANGED ONLY THROUGH A SESSION OR TOKEN MADE SINCE (#1421), so nothing the
+		// revoked credential approved before it (a device grant a stolen session minted) rewrites what
+		// its owner later resumes; deleting it is never refused. RESUMED ONLY BY ITS OWNER'S OWN HAND,
+		// which then clears it.
+		if before.PausedBy != "" && !s.Deleted() {
+			if by.Credential == "" {
+				return fmt.Errorf("%w: schedule %s was paused when the credential that changed it was revoked; it is "+
+					"changed or resumed only from a session or token signed in since", ErrScheduleRefused, s.Name)
 			}
 
 			if err := credentialStandsTx(ctx, q, by.Credential, a.now(), before.RevokedAt); err != nil {
+				if !errors.Is(err, ErrScheduleRefused) {
+					return err
+				}
+
 				return fmt.Errorf("%w: schedule %s was paused when the credential that changed it was revoked; it is "+
-					"resumed from a sign-in made since", ErrScheduleRefused, s.Name)
+					"changed or resumed only from a sign-in made since", ErrScheduleRefused, s.Name)
 			}
 
-			s.PausedBy, s.RevokedAt = "", time.Time{}
+			if !s.Paused() {
+				if !by.OwnHand {
+					return fmt.Errorf("%w: schedule %s was paused when the credential that changed it was revoked; "+
+						"its owner resumes it by their own hand", ErrScheduleRefused, s.Name)
+				}
+
+				s.PausedBy, s.RevokedAt = "", time.Time{}
+			}
 		}
 
 		if err := checkSchedule(&s); err != nil {
@@ -268,6 +280,9 @@ type Firing struct {
 	// Guard, when set, refuses a run its owner asks now of the schedule as this transaction
 	// reads it: what a caller allows only of some schedules is judged where it is recorded.
 	Guard func(s schedule.Schedule) error
+	// By is the grant that asks a run now, held to the credential it names (#1421); the controller's
+	// firing names none.
+	By schedule.Attribution
 }
 
 // FireSlot fires schedule id's due slot, once, in one transaction. A schedule that would fail
@@ -396,6 +411,17 @@ func (a *Allocator) RunNow(ctx context.Context, id string, f Firing) (schedule.R
 
 		if s.Deleted() {
 			return fmt.Errorf("%w: schedule %s is deleted", ErrScheduleRefused, s.Name)
+		}
+
+		// NEVER A SCHEDULE A REVOCATION PAUSED (#1421), which is resumed first, from a sign-in since; and
+		// only by a credential that stands now.
+		if s.PausedBy != "" {
+			return fmt.Errorf("%w: schedule %s was paused when the credential that changed it was revoked; resume "+
+				"it first, from a sign-in made since", ErrScheduleRefused, s.Name)
+		}
+
+		if err := credentialStandsTx(ctx, q, f.By.Credential, a.now(), time.Time{}); err != nil {
+			return err
 		}
 
 		if f.Guard != nil {
@@ -1232,34 +1258,46 @@ func credentialStandsTx(ctx context.Context, q state.ReadOps, credential string,
 
 // pauseSchedulesOfKind pauses every schedule a credential of kind (schedule.SessionCredentials or
 // TokenCredentials) made or last changed: what revoking every session or every token asks (#1421).
-func pauseSchedulesOfKind(ctx context.Context, q state.WriteOps, now time.Time, kind string) (int64, error) {
-	n, err := q.PauseWorkspaceSchedulesOfCredentialKind(ctx, ledgerdb.PauseWorkspaceSchedulesOfCredentialKindParams{
+func pauseSchedulesOfKind(ctx context.Context, q state.WriteOps, now time.Time, kind string) ([]string, error) {
+	ids, err := q.PauseWorkspaceSchedulesOfCredentialKind(ctx, ledgerdb.PauseWorkspaceSchedulesOfCredentialKindParams{
 		Kind: kind, PausedAt: ts(now),
 	})
 	if err != nil {
-		return 0, fmt.Errorf("alloc: pause the schedules of every %s: %w", kind, err)
+		return nil, fmt.Errorf("alloc: pause the schedules of every %s: %w", kind, err)
 	}
 
-	return n, nil
+	return ids, nil
 }
 
 // pauseSchedulesOf pauses every schedule not deleted that each of credentials made or last changed, in
 // the transaction that revokes them (#1421), each naming the credential that paused it.
-func pauseSchedulesOf(ctx context.Context, q state.WriteOps, now time.Time, credentials ...string) (int64, error) {
-	var paused int64
+func pauseSchedulesOf(ctx context.Context, q state.WriteOps, now time.Time, credentials ...string) ([]string, error) {
+	var paused []string
 
 	for _, c := range credentials {
-		n, err := q.PauseWorkspaceSchedulesOfCredential(ctx, ledgerdb.PauseWorkspaceSchedulesOfCredentialParams{
+		ids, err := q.PauseWorkspaceSchedulesOfCredential(ctx, ledgerdb.PauseWorkspaceSchedulesOfCredentialParams{
 			Credential: c, PausedAt: ts(now),
 		})
 		if err != nil {
 			return paused, fmt.Errorf("alloc: pause the schedules of %s: %w", c, err)
 		}
 
-		paused += n
+		paused = mergeIDs(paused, ids)
 	}
 
 	return paused, nil
+}
+
+// mergeIDs is a and b's ids, each once (#1421): a schedule two revoked credentials made and changed
+// is one schedule paused.
+func mergeIDs(a, b []string) []string {
+	for _, id := range b {
+		if !slices.Contains(a, id) {
+			a = append(a, id)
+		}
+	}
+
+	return a
 }
 
 func runFrom(r *ledgerdb.WorkspaceScheduleRun) (schedule.Run, error) {

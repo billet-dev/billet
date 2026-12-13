@@ -383,16 +383,19 @@ func (a *Allocator) EndEdgeToken(ctx context.Context, id string, why EdgeTokenEn
 
 // RevokeEdgeToken revokes one grant (#1421): whether this call ended it, and how many schedules it
 // paused, which a grant ended before is revoked for all the same.
-func (a *Allocator) RevokeEdgeToken(ctx context.Context, id, by string) (bool, int64, error) {
+func (a *Allocator) RevokeEdgeToken(ctx context.Context, id, by string) (bool, []string, error) {
 	return a.endEdgeToken(ctx, id, EdgeTokenRevoked, by)
 }
 
-func (a *Allocator) endEdgeToken(ctx context.Context, id string, why EdgeTokenEnd, by string) (bool, int64, error) {
+func (a *Allocator) endEdgeToken(ctx context.Context, id string, why EdgeTokenEnd, by string) (bool, []string, error) {
 	if !edgeSessionID.MatchString(id) {
-		return false, 0, nil
+		return false, nil, nil
 	}
 
-	var ended, paused int64
+	var (
+		ended  int64
+		paused []string
+	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
@@ -406,8 +409,9 @@ func (a *Allocator) endEdgeToken(ctx context.Context, id string, why EdgeTokenEn
 		ended = n
 
 		// WHETHER OR NOT THIS CALL ENDED IT (#1421): a grant that ended ordinarily first is revoked
-		// all the same.
-		if !why.pausesSchedules() {
+		// all the same. A refresh token presented again pauses only where it ends a grant that stood: a
+		// client's own sign-out racing its refresh, or a stale client long after, is no theft.
+		if !why.pausesSchedules() || why == EdgeTokenRefreshReused && n == 0 {
 			return nil
 		}
 
@@ -430,17 +434,20 @@ func (a *Allocator) EndEdgeTokensOf(ctx context.Context, subject string, why Edg
 
 // RevokeEdgeTokensOf revokes every grant of one person by their login (#1421): how many standing ones
 // it ended, and how many schedules it paused, those of grants ended before among them.
-func (a *Allocator) RevokeEdgeTokensOf(ctx context.Context, subject, by string) (int64, int64, error) {
+func (a *Allocator) RevokeEdgeTokensOf(ctx context.Context, subject, by string) (int64, []string, error) {
 	return a.endEdgeTokensOf(ctx, subject, EdgeTokenRevoked, by)
 }
 
 func (a *Allocator) endEdgeTokensOf(ctx context.Context, subject string, why EdgeTokenEnd, by string,
-) (int64, int64, error) {
+) (int64, []string, error) {
 	if subject == "" {
-		return 0, 0, errors.New("alloc: ending a person's tokens names the person")
+		return 0, nil, errors.New("alloc: ending a person's tokens names the person")
 	}
 
-	var ended, paused int64
+	var (
+		ended  int64
+		paused []string
+	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
@@ -520,12 +527,15 @@ func (a *Allocator) EndAllEdgeTokens(ctx context.Context, why EdgeTokenEnd, by s
 
 // RevokeAllEdgeTokens revokes every grant (#1421): how many standing ones it ended, and how many
 // schedules any grant made or last changed it paused.
-func (a *Allocator) RevokeAllEdgeTokens(ctx context.Context, by string) (int64, int64, error) {
+func (a *Allocator) RevokeAllEdgeTokens(ctx context.Context, by string) (int64, []string, error) {
 	return a.endAllEdgeTokens(ctx, EdgeTokenRevoked, by)
 }
 
-func (a *Allocator) endAllEdgeTokens(ctx context.Context, why EdgeTokenEnd, by string) (int64, int64, error) {
-	var ended, paused int64
+func (a *Allocator) endAllEdgeTokens(ctx context.Context, why EdgeTokenEnd, by string) (int64, []string, error) {
+	var (
+		ended  int64
+		paused []string
+	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
@@ -668,7 +678,9 @@ func (why EdgeTokenEnd) pausesSchedules() bool {
 }
 
 // pauseSchedulesOfTokens pauses the schedules each of the grants ids made or last changed.
-func pauseSchedulesOfTokens(ctx context.Context, q state.WriteOps, now time.Time, ids []string) (int64, error) {
+func pauseSchedulesOfTokens(ctx context.Context, q state.WriteOps, now time.Time, ids []string) ([]string,
+	error,
+) {
 	credentials := make([]string, len(ids))
 	for i, id := range ids {
 		credentials[i] = schedule.TokenCredential(id)

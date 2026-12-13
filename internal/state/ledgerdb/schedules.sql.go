@@ -867,7 +867,7 @@ func (q *Queries) PauseUnreadableWorkspaceSchedule(ctx context.Context, arg Paus
 	return result.RowsAffected()
 }
 
-const pauseWorkspaceSchedulesOfCredential = `-- name: PauseWorkspaceSchedulesOfCredential :execrows
+const pauseWorkspaceSchedulesOfCredential = `-- name: PauseWorkspaceSchedulesOfCredential :many
 UPDATE workspace_schedules
    SET paused_at = CASE WHEN paused_at = '' THEN CAST($1 AS TEXT) ELSE paused_at END,
        updated_at = CAST($1 AS TEXT), paused_by_revocation = CAST($2 AS TEXT),
@@ -875,6 +875,7 @@ UPDATE workspace_schedules
  WHERE deleted_at = '' AND CAST($2 AS TEXT) <> ''
    AND (made_by_credential = CAST($2 AS TEXT) OR changed_by_credential = CAST($2 AS TEXT))
    AND paused_by_revocation <> CAST($2 AS TEXT)
+RETURNING id
 `
 
 type PauseWorkspaceSchedulesOfCredentialParams struct {
@@ -887,15 +888,30 @@ type PauseWorkspaceSchedulesOfCredentialParams struct {
 // revoked credential's recurring request stops with it until its owner resumes it by their own
 // hand. One paused already keeps its pause's time and records the revocation too, so its owner
 // reads it before they confirm it.
-func (q *Queries) PauseWorkspaceSchedulesOfCredential(ctx context.Context, arg PauseWorkspaceSchedulesOfCredentialParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, pauseWorkspaceSchedulesOfCredential, arg.PausedAt, arg.Credential)
+func (q *Queries) PauseWorkspaceSchedulesOfCredential(ctx context.Context, arg PauseWorkspaceSchedulesOfCredentialParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, pauseWorkspaceSchedulesOfCredential, arg.PausedAt, arg.Credential)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const pauseWorkspaceSchedulesOfCredentialKind = `-- name: PauseWorkspaceSchedulesOfCredentialKind :execrows
+const pauseWorkspaceSchedulesOfCredentialKind = `-- name: PauseWorkspaceSchedulesOfCredentialKind :many
 UPDATE workspace_schedules
    SET paused_at = CASE WHEN paused_at = '' THEN CAST($1 AS TEXT) ELSE paused_at END,
        updated_at = CAST($1 AS TEXT),
@@ -905,6 +921,7 @@ UPDATE workspace_schedules
  WHERE deleted_at = ''
    AND (made_by_credential LIKE CAST($2 AS TEXT) OR changed_by_credential LIKE CAST($2 AS TEXT))
    AND paused_by_revocation NOT LIKE CAST($2 AS TEXT)
+RETURNING id
 `
 
 type PauseWorkspaceSchedulesOfCredentialKindParams struct {
@@ -915,12 +932,27 @@ type PauseWorkspaceSchedulesOfCredentialKindParams struct {
 // Pause every schedule not deleted that any credential of one kind made or last changed, @kind its
 // prefix and a wildcard ('session:%' or 'token:%'): what revoking every session or every token
 // asks (#1421), named by the credential of that kind that last changed it, or else made it.
-func (q *Queries) PauseWorkspaceSchedulesOfCredentialKind(ctx context.Context, arg PauseWorkspaceSchedulesOfCredentialKindParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, pauseWorkspaceSchedulesOfCredentialKind, arg.PausedAt, arg.Kind)
+func (q *Queries) PauseWorkspaceSchedulesOfCredentialKind(ctx context.Context, arg PauseWorkspaceSchedulesOfCredentialKindParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, pauseWorkspaceSchedulesOfCredentialKind, arg.PausedAt, arg.Kind)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const readWorkspaceSchedule = `-- name: ReadWorkspaceSchedule :one

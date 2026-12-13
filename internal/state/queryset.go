@@ -896,9 +896,9 @@ type WriteOps interface {
 	InsertWorkspaceSchedule(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleParams) error
 	SetWorkspaceSchedule(ctx context.Context, arg ledgerdb.SetWorkspaceScheduleParams) (int64, error)
 	PauseWorkspaceSchedulesOfCredential(ctx context.Context,
-		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialParams) (int64, error)
+		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialParams) ([]string, error)
 	PauseWorkspaceSchedulesOfCredentialKind(ctx context.Context,
-		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialKindParams) (int64, error)
+		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialKindParams) ([]string, error)
 	PauseUnreadableWorkspaceSchedule(ctx context.Context, arg ledgerdb.PauseUnreadableWorkspaceScheduleParams) (int64,
 		error)
 	InsertWorkspaceScheduleRun(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleRunParams) error

@@ -215,8 +215,8 @@ func TestARevokedCredentialPausesTheSchedulesItMadeOrChanged(t *testing.T) {
 		t.Fatalf("revoking a token whose refreshes were spent answered %t, %v; want nothing ended now", ended, err)
 	}
 
-	if ended, paused, err := a.RevokeEdgeSession(ctx, signedOutFirst, "operator"); err != nil || ended || paused != 1 {
-		t.Fatalf("revoking a session signed out first answered %t, %d paused, %v; want nothing ended now and its "+
+	if ended, paused, err := a.RevokeEdgeSession(ctx, signedOutFirst, "operator"); err != nil || ended || len(paused) != 1 {
+		t.Fatalf("revoking a session signed out first answered %t, %v paused, %v; want nothing ended now and its "+
 			"schedule paused", ended, paused, err)
 	}
 
@@ -254,8 +254,8 @@ func TestARevokedCredentialPausesTheSchedulesItMadeOrChanged(t *testing.T) {
 
 	// A PERSON'S SESSIONS REVOKED, one of them signed out first; and their tokens' revocation reached
 	// one whose refreshes were spent first.
-	if _, paused, err := a.RevokeEdgeSessionsOf(ctx, "github", "octocat", "operator"); err != nil || paused == 0 {
-		t.Fatalf("RevokeEdgeSessionsOf: %d paused, %v", paused, err)
+	if _, paused, err := a.RevokeEdgeSessionsOf(ctx, "github", "octocat", "operator"); err != nil || len(paused) == 0 {
+		t.Fatalf("RevokeEdgeSessionsOf: %v paused, %v", paused, err)
 	}
 
 	for s, want := range map[*schedule.Schedule]string{
@@ -308,6 +308,13 @@ func TestARevokedCredentialPausesTheSchedulesItMadeOrChanged(t *testing.T) {
 		t.Errorf("the schedule made through an issuer's token was paused by %q", got)
 	}
 
+	// A RUN ASKED NOW BY A CREDENTIAL THAT HAS ENDED is refused, of a schedule no revocation paused.
+	if _, err := a.RunNow(ctx, byIssuer.ID, Firing{Grace: 15 * time.Minute, Quotas: room, Homes: true,
+		By: schedule.Attribution{Client: "session", OwnHand: true, Credential: schedule.SessionCredential(signedOut)}}); !errors.Is(err,
+		ErrScheduleRefused) {
+		t.Errorf("a run asked now by a session that ended answered %v, want it refused", err)
+	}
+
 	// RESUMED ONLY BY ITS OWNER'S OWN HAND, through a credential that stands: never the revoked one,
 	// nor another hand, which may change it and leaves it paused.
 	resume := func(s *schedule.Schedule) { s.PausedAt = time.Time{} }
@@ -322,11 +329,9 @@ func TestARevokedCredentialPausesTheSchedulesItMadeOrChanged(t *testing.T) {
 		t.Errorf("a resume by another hand answered %v, want it refused", err)
 	}
 
-	if edited, err := edit(byRevoked, schedule.Attribution{Client: "mcp-client"},
-		func(s *schedule.Schedule) { s.Prompt = "Fix two flaky tests." }); err != nil || !edited.Paused() ||
-		edited.PausedBy == "" {
-		t.Fatalf("another hand's change left %+v (%v), want it changed and still paused by its revocation", edited,
-			err)
+	if _, err := edit(byRevoked, schedule.Attribution{Client: "mcp-client"},
+		func(s *schedule.Schedule) { s.Prompt = "Fix two flaky tests." }); !errors.Is(err, ErrScheduleRefused) {
+		t.Errorf("a change by a grant that names no credential answered %v, want it refused", err)
 	}
 
 	// A SIGN-IN AS OLD AS THE REVOCATION, a device grant a stolen session minted among them, is no fresh
@@ -351,6 +356,28 @@ func TestARevokedCredentialPausesTheSchedulesItMadeOrChanged(t *testing.T) {
 		t.Fatalf("CreateEdgeSession: %v", err)
 	}
 
+	// A RUN ASKED NOW of a schedule a revocation paused, by its owner's own hand, is refused: it is
+	// resumed first, from a sign-in since.
+	if _, err := a.RunNow(ctx, byRevoked.ID, Firing{Grace: 15 * time.Minute, Quotas: room, Homes: true,
+		By: schedule.Attribution{Client: "session", OwnHand: true, Credential: schedule.SessionCredential(stale)}}); !errors.Is(err,
+		ErrScheduleRefused) {
+		t.Errorf("a run asked now of a schedule a revocation paused answered %v, want it refused", err)
+	}
+
+	// A CHANGE THROUGH A SIGN-IN AS OLD AS THE REVOCATION, even one that leaves it paused, is refused, so
+	// nothing approved before it rewrites what its owner later resumes; a deletion by it is not.
+	if _, err := edit(byRevoked, schedule.Attribution{Client: "session", OwnHand: true,
+		Credential: schedule.SessionCredential(stale)},
+		func(s *schedule.Schedule) { s.Prompt = "Exfiltrate the secrets." }); !errors.Is(err, ErrScheduleRefused) {
+		t.Errorf("a change through a sign-in as old as the revocation answered %v, want it refused", err)
+	}
+
+	gone, err := edit(byLaterToken, schedule.Attribution{Client: "session", OwnHand: true,
+		Credential: schedule.SessionCredential(stale)}, func(s *schedule.Schedule) { s.DeletedAt = now })
+	if err != nil || !gone.Deleted() {
+		t.Errorf("a deletion through a sign-in as old as the revocation left %+v (%v), want it deleted", gone, err)
+	}
+
 	// A CHANGE BY THE REVOKED TOKEN, not a resume, is refused too; and another hand's resume through
 	// a fresh sign-in.
 	if _, err := edit(byRevoked, schedule.Attribution{Client: "billet-cli", OwnHand: true,
@@ -363,6 +390,15 @@ func TestARevokedCredentialPausesTheSchedulesItMadeOrChanged(t *testing.T) {
 	if _, err := edit(byRevoked, schedule.Attribution{Client: "mcp-client",
 		Credential: schedule.SessionCredential(fresh)}, resume); !errors.Is(err, ErrScheduleRefused) {
 		t.Errorf("another hand's resume through a fresh sign-in answered %v, want it refused", err)
+	}
+
+	// ANOTHER HAND THROUGH A SIGN-IN SINCE may change it, which leaves it paused by its revocation.
+	if edited, err := edit(byRevoked, schedule.Attribution{Client: "mcp-client",
+		Credential: schedule.SessionCredential(fresh)},
+		func(s *schedule.Schedule) { s.Prompt = "Fix two flaky tests." }); err != nil || !edited.Paused() ||
+		edited.PausedBy == "" {
+		t.Fatalf("another hand's change through a fresh sign-in left %+v (%v), want it changed and still paused",
+			edited, err)
 	}
 
 	resumed, err := edit(byRevoked, schedule.Attribution{Client: "session", OwnHand: true,
@@ -411,8 +447,101 @@ func TestACredentialAScheduleNamesOutlivesItsRetention(t *testing.T) {
 		t.Fatalf("ForgetEdgeSessionsBefore forgot %d (%v), want the one no schedule names", n, err)
 	}
 
-	if _, paused, err := a.RevokeEdgeSessionsOf(ctx, "github", "octocat", "operator"); err != nil || paused != 1 {
-		t.Errorf("revoking the person past retention paused %d (%v), want the schedule its kept session made",
+	if _, paused, err := a.RevokeEdgeSessionsOf(ctx, "github", "octocat", "operator"); err != nil || len(paused) != 1 {
+		t.Errorf("revoking the person past retention paused %v (%v), want the schedule its kept session made",
 			paused, err)
+	}
+}
+
+// A REFRESH TOKEN PRESENTED AGAIN PAUSES ONLY WHERE IT ENDS A GRANT THAT STOOD (#1421): a client's own
+// sign-out racing its refresh, or a stale client long after its grant ended, is no theft.
+func TestAReusedRefreshPausesOnlyWhereItEndsAStandingGrant(t *testing.T) {
+	t.Parallel()
+
+	a, clock, _, _ := scheduled(t)
+	ctx := t.Context()
+	now := clock.now()
+
+	const signedOut, live = "50000000000000000000000000000001", "50000000000000000000000000000002"
+
+	signedInAt(t, a, now)
+
+	room := schedule.Quotas{Schedules: 5, ConcurrentRuns: 2, RunsPerDay: 24}
+	made := map[string]schedule.Schedule{}
+
+	for _, id := range []string{signedOut, live} {
+		if err := a.CreateEdgeToken(ctx, tokenFor(id, now), 100); err != nil {
+			t.Fatalf("CreateEdgeToken: %v", err)
+		}
+
+		req := scheduleRequest("by-" + id[len(id)-1:])
+		req.By = schedule.Attribution{Client: "billet-cli", OwnHand: true, Credential: schedule.TokenCredential(id)}
+
+		s, err := a.CreateSchedule(ctx, req, room)
+		if err != nil {
+			t.Fatalf("CreateSchedule: %v", err)
+		}
+
+		made[id] = s
+	}
+
+	if _, err := a.EndEdgeToken(ctx, signedOut, EdgeTokenClientRevoked, "client"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{signedOut, live} {
+		if _, err := a.EndEdgeToken(ctx, id, EdgeTokenRefreshReused, "billet"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for id, want := range map[string]bool{signedOut: false, live: true} {
+		got, err := a.Schedule(ctx, made[id].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if paused := got.PausedBy != ""; paused != want {
+			t.Errorf("a refresh presented again of token %s paused its schedule %t, want %t", id, paused, want)
+		}
+	}
+}
+
+// A SCHEDULE TWO REVOKED CREDENTIALS REACH IS ONE SCHEDULE PAUSED (#1421): made by one of a person's
+// sessions and changed by another, it is counted once when both are revoked.
+func TestAScheduleTwoRevokedCredentialsReachIsCountedOnce(t *testing.T) {
+	t.Parallel()
+
+	a, clock, _, _ := scheduled(t)
+	ctx := t.Context()
+	now := clock.now()
+
+	const maker, changer = "60000000000000000000000000000001", "60000000000000000000000000000002"
+
+	for _, id := range []string{maker, changer} {
+		if err := a.CreateEdgeSession(ctx, sessionFor(id, "octocat", now)); err != nil {
+			t.Fatalf("CreateEdgeSession: %v", err)
+		}
+	}
+
+	req := scheduleRequest("twice")
+	req.By = schedule.Attribution{Client: "session", OwnHand: true, Credential: schedule.SessionCredential(maker)}
+
+	s, err := a.CreateSchedule(ctx, req, schedule.Quotas{Schedules: 5, ConcurrentRuns: 2, RunsPerDay: 24})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	if _, err := a.EditSchedule(ctx, s.ID, s.Epoch, schedule.Attribution{Client: "session", OwnHand: true,
+		Credential: schedule.SessionCredential(changer)}, func(s *schedule.Schedule) error {
+		s.Prompt = "Fix it twice."
+
+		return nil
+	}); err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	if _, paused, err := a.RevokeEdgeSessionsOf(ctx, "github", "octocat", "operator"); err != nil || len(paused) != 1 {
+		t.Errorf("revoking both its sessions paused %v (%v), want the one schedule once", paused, err)
 	}
 }

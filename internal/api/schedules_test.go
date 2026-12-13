@@ -119,7 +119,7 @@ func (f *fakeSchedules) Edit(_ context.Context, id string, _ int64, by schedule.
 	return s, nil
 }
 
-func (f *fakeSchedules) RunNow(_ context.Context, id string, guard func(schedule.Schedule) error) (schedule.Run,
+func (f *fakeSchedules) RunNow(_ context.Context, id string, _ schedule.Attribution, guard func(schedule.Schedule) error) (schedule.Run,
 	error,
 ) {
 	if guard != nil {

@@ -59,7 +59,10 @@ type Schedules interface {
 		edit func(*schedule.Schedule) error) (schedule.Schedule, error)
 	// RunNow fires the schedule now, refused by guard, when set, as the schedule stands in
 	// the firing's own transaction.
-	RunNow(ctx context.Context, id string, guard func(schedule.Schedule) error) (schedule.Run, error)
+	// RunNow fires a schedule now for the grant by, which the backend holds to the credential it names
+	// (#1421).
+	RunNow(ctx context.Context, id string, by schedule.Attribution, guard func(schedule.Schedule) error) (
+		schedule.Run, error)
 	Runs(ctx context.Context, scheduleID string, limit int) ([]schedule.Run, error)
 	Run(ctx context.Context, id string) (schedule.Run, error)
 	// Timezone is the zone every schedule is read in, the deployment's.
@@ -380,7 +383,7 @@ func (o *ScheduleOps) RunNowGuarded(ctx context.Context, g *webauth.Grant, id st
 		}
 	}
 
-	run, err := o.s.RunNow(ctx, s.ID, check)
+	run, err := o.s.RunNow(ctx, s.ID, attributionOf(g), check)
 	if err != nil {
 		return RunResponse{}, scheduleRefusal(err)
 	}

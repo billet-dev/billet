@@ -84,7 +84,7 @@ func (b *schedulesBackend) Edit(_ context.Context, id string, _ int64, by schedu
 	return s, nil
 }
 
-func (b *schedulesBackend) RunNow(_ context.Context, id string, guard func(schedule.Schedule) error) (schedule.Run,
+func (b *schedulesBackend) RunNow(_ context.Context, id string, _ schedule.Attribution, guard func(schedule.Schedule) error) (schedule.Run,
 	error,
 ) {
 	b.mu.Lock()

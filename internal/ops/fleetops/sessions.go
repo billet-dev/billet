@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -211,14 +212,18 @@ func cmdSessionsRevoke(ctx context.Context, env cli.Env, args []string) error {
 		if err != nil {
 			return err
 		}
+		paused := pausedSchedules(sp, tp)
 		// NOBODY SIGNED IN IS WHAT --all ASKS FOR, so finding nobody is no failure;
 		// it is said rather than counted as zero revocations.
-		if n == 0 && t == 0 {
+		switch {
+		case n == 0 && t == 0 && paused == 0:
 			fmt.Fprintln(env.Stdout, "Nobody was signed in; nothing was revoked.")
-		} else {
+		case n == 0 && t == 0:
+			fmt.Fprintln(env.Stdout, "No session or token stood; those that had ended were revoked all the same.")
+		default:
 			fmt.Fprintf(env.Stdout, "Revoked %d sessions and %d tokens. Each is refused on its next request.\n", n, t)
 		}
-		saySchedulesPaused(env, sp+tp)
+		saySchedulesPaused(env, paused)
 	case given["subject"]:
 		// A GITHUB LOGIN IS KEPT LOWER-CASED, as GitHub compares it; an issuer's sub
 		// is the issuer's, compared exactly.
@@ -226,20 +231,22 @@ func cmdSessionsRevoke(ctx context.Context, env cli.Env, args []string) error {
 		if *issuer == "github" {
 			who = strings.ToLower(who)
 		}
-		n, paused, err := a.RevokeEdgeSessionsOf(ctx, *issuer, who, by)
+		n, sp, err := a.RevokeEdgeSessionsOf(ctx, *issuer, who, by)
 		if err != nil {
 			return err
 		}
+		var tp []string
 		// A GITHUB PERSON'S TOKENS GO WITH THEIR SESSIONS: an offboarding that left
 		// the clients they approved working would not be one.
 		if *issuer == "github" {
-			t, tp, err := a.RevokeEdgeTokensOf(ctx, who, by)
-			if err != nil {
+			var t int64
+			if t, tp, err = a.RevokeEdgeTokensOf(ctx, who, by); err != nil {
 				return err
 			}
-			n, paused = n+t, paused+tp
+			n += t
 		}
 		// WHAT THEY MADE IS PAUSED, ended credentials' too (#1421), and said even where nothing stood.
+		paused := pausedSchedules(sp, tp)
 		saySchedulesPaused(env, paused)
 		// NOTHING ENDED IS NOT SUCCESS: an operator offboarding someone under a
 		// spelling no session has must not read that they were signed out.
@@ -255,24 +262,24 @@ func cmdSessionsRevoke(ctx context.Context, env cli.Env, args []string) error {
 		if err != nil {
 			return err
 		}
-		ended, paused, err := a.RevokeEdgeSession(ctx, id, by)
+		ended, sp, err := a.RevokeEdgeSession(ctx, id, by)
 		if err != nil {
 			return err
 		}
 		what := "session"
+		var tp []string
 		// A TOKEN IS NAMED THE SAME WAY, from the same list, and ids of the two never
 		// collide: each is 128 random bits.
 		if !ended {
-			var tp int64
 			if ended, tp, err = a.RevokeEdgeToken(ctx, id, by); err != nil {
 				return err
 			}
 			if ended {
 				what = "token"
 			}
-			paused += tp
 		}
 		// A CREDENTIAL ENDED BEFORE IS REVOKED ALL THE SAME (#1421): what it made is paused.
+		paused := pausedSchedules(sp, tp)
 		saySchedulesPaused(env, paused)
 		if !ended {
 			if paused > 0 {
@@ -281,10 +288,11 @@ func cmdSessionsRevoke(ctx context.Context, env cli.Env, args []string) error {
 				return nil
 			}
 
-			return fmt.Errorf("billet sessions revoke: %s had already ended and made no schedule, or there is no "+
+			return fmt.Errorf("billet sessions revoke: %s had already ended and paused nothing more, or there is no "+
 				"session or token by that id", id)
 		}
-		fmt.Fprintf(env.Stdout, "Revoked %s %s. It is refused on its next request.\n", what, id)
+		fmt.Fprintf(env.Stdout, "Revoked %s %s. It is refused on its next request. A session's device grants "+
+			"stand until they are revoked themselves, or with --subject.\n", what, id)
 	}
 
 	return nil
@@ -328,9 +336,22 @@ func sessionNamed(ctx context.Context, a *alloc.Allocator, name string) (string,
 		"give more of it", name)
 }
 
+// pausedSchedules is how many schedules the sessions' and the tokens' revocations paused, each once.
+func pausedSchedules(sessions, tokens []string) int {
+	n := len(sessions)
+
+	for _, id := range tokens {
+		if !slices.Contains(sessions, id) {
+			n++
+		}
+	}
+
+	return n
+}
+
 // saySchedulesPaused says how many schedules a revocation paused (#1421), and nothing where it
 // paused none.
-func saySchedulesPaused(env cli.Env, n int64) {
+func saySchedulesPaused(env cli.Env, n int) {
 	if n > 0 {
 		fmt.Fprintf(env.Stdout, "Paused %d schedules the revoked credentials made or last changed; their "+
 			"owners resume them by their own hand.\n", n)

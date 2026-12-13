@@ -220,7 +220,7 @@ UPDATE workspace_computes SET epoch = epoch + 1 WHERE id = @id AND phase = 'plac
 SELECT workspace_id, prompt, permission_mode, created_at
   FROM workspace_tasks WHERE workspace_id = @workspace_id;
 
--- name: PauseWorkspaceSchedulesOfCredential :execrows
+-- name: PauseWorkspaceSchedulesOfCredential :many
 -- Pause every schedule not deleted that @credential made or last changed, which its revocation names
 -- in the revocation's own transaction (#1421): a schedule outlives the grant that made it, so a
 -- revoked credential's recurring request stops with it until its owner resumes it by their own
@@ -232,9 +232,10 @@ UPDATE workspace_schedules
        paused_by_revocation_at = CAST(@paused_at AS TEXT), epoch = epoch + 1
  WHERE deleted_at = '' AND CAST(@credential AS TEXT) <> ''
    AND (made_by_credential = CAST(@credential AS TEXT) OR changed_by_credential = CAST(@credential AS TEXT))
-   AND paused_by_revocation <> CAST(@credential AS TEXT);
+   AND paused_by_revocation <> CAST(@credential AS TEXT)
+RETURNING id;
 
--- name: PauseWorkspaceSchedulesOfCredentialKind :execrows
+-- name: PauseWorkspaceSchedulesOfCredentialKind :many
 -- Pause every schedule not deleted that any credential of one kind made or last changed, @kind its
 -- prefix and a wildcard ('session:%' or 'token:%'): what revoking every session or every token
 -- asks (#1421), named by the credential of that kind that last changed it, or else made it.
@@ -246,4 +247,5 @@ UPDATE workspace_schedules
        paused_by_revocation_at = CAST(@paused_at AS TEXT), epoch = epoch + 1
  WHERE deleted_at = ''
    AND (made_by_credential LIKE CAST(@kind AS TEXT) OR changed_by_credential LIKE CAST(@kind AS TEXT))
-   AND paused_by_revocation NOT LIKE CAST(@kind AS TEXT);
+   AND paused_by_revocation NOT LIKE CAST(@kind AS TEXT)
+RETURNING id;
