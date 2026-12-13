@@ -11,14 +11,18 @@
     "retiring": "control-a",
     "survivor": "control-b"
   },
-  "status": null,
+  "status": {
+    "phase": "intent",
+    "variant": "server-only",
+    "updated_at": "2026-09-11T10:00:00Z"
+  },
   "stage": "absent",
   "guard": "none",
   "marker": null,
   "row": null,
   "row_fact": "absent",
   "dispatch": "unknown-reservation",
-  "status_presence": "absent",
+  "status_presence": "present",
   "config": "present",
   "installed_roles": "server",
   "identity": "minted",

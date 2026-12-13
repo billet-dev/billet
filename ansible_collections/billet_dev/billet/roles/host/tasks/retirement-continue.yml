@@ -55,6 +55,34 @@
       changed_when: false
       become: true
 
+    # AN INTENT WHOSE STATUS WAS NEVER PUBLISHED (#1598): its request stopped between the
+    # journal and the status, so a key file made on this host since is judged again against
+    # the survivor's report before the status is published; every other continuation, its
+    # status published, carries none and contacts no other host.
+    - name: Judge whether this continuation carries the survivor's report
+      ansible.builtin.set_fact:
+        billet_retirement_continue_collects: >-
+          {{ billet_retirement_classification.journal.phase == 'intent'
+             and billet_retirement_classification.status_presence == 'absent' }}
+
+    - name: Collect the survivor's report for an intent whose status was never published
+      when: billet_retirement_continue_collects | bool
+      block:
+        - name: Start the continuation's collection empty
+          ansible.builtin.set_fact:
+            billet_retirement_reports: {}
+            billet_retirement_desired_nodes: {}
+
+        - name: Collect the journal's survivor through its own prepared answerer
+          ansible.builtin.include_tasks: retirement-collect-host.yml
+          vars:
+            billet_retirement_collect_host: "{{ billet_retirement_survivor }}"
+            billet_retirement_collect_vars: "{{ hostvars[billet_retirement_survivor] }}"
+            billet_retirement_collect_answerer: "{{ billet_retirement_collect_vars.billet_exclusion_answerer | default('') }}"
+            billet_retirement_collect_path: "{{ billet_retirement_collect_vars.billet_config_path | default('/etc/billet/billet.yaml') }}"
+            billet_retirement_collect_darwin: "{{ billet_retirement_collect_vars.billet_exclusion_darwin | default(false) | bool }}"
+            billet_retirement_node_hosts: []
+
     - name: Carry this host's continuation document
       ansible.builtin.set_fact:
         billet_retirement_document:
@@ -67,7 +95,7 @@
             collected_at: "{{ billet_retirement_clock.stdout | trim }}"
             inspect: "{{ billet_retirement_inspect_raw.stdout | billet_dev.billet.from_json_strict }}"
             status: null
-          survivor: null
+          survivor: "{{ billet_retirement_reports[billet_retirement_survivor] if billet_retirement_continue_collects | bool else none }}"
           nodes: {}
           desired: null
       no_log: true

@@ -35,7 +35,7 @@ ROLE_SHARDS = {
 }
 # Count invocations of the case runner, not protocol calls inside a case. The
 # settled parser has two batched cases; recovery keeps both passes in one case.
-ROLE_CASES = {'parser': 60, 'routes': 15, 'compatibility': 74,
+ROLE_CASES = {'parser': 60, 'routes': 16, 'compatibility': 74,
               'retained': 10, 'recovery': 21, 'settled': 14,
               'parity-basic': 8, 'parity-network': 8, 'parity-negative': 4, 'resume': 2,
               'request-evidence': 12, 'request-collection': 12,
