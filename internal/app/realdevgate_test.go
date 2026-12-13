@@ -70,7 +70,7 @@ func TestARealDevSessionReachesOnlyItsListThroughTheCommandsGateway(t *testing.T
 
 	ev := realDevGolden(t, d, buildName)
 
-	gate, l, err := devGateway(ctx, d, DevBrowsersOptions{Log: slog.New(slog.DiscardHandler)})
+	gate, l, err := devGateway(ctx, d, DevBrowsersOptions{Log: slog.New(slog.NewTextHandler(t.Output(), nil))})
 	if err != nil {
 		t.Fatalf("the command's gateway: %v", err)
 	}
@@ -126,9 +126,42 @@ func TestARealDevSessionReachesOnlyItsListThroughTheCommandsGateway(t *testing.T
 		Scale: 1, Device: guestbrowser.DeviceDesktop, Mode: guestbrowser.ModeHeadful,
 	}
 
-	// RECORDING THE HOSTS ITS PAGES NAME (#1587), which its proxy must leave as the origins' names.
+	inContainer := func(script string) (string, error) {
+		out, err := exec.CommandContext(ctx, "docker", "exec", inst.ID, "timeout", "10", "bash", "-c", script).CombinedOutput()
+
+		return string(out), err
+	}
+
+	// THE POSITIVE CONTROL: the same probe reaches its gateway, so the refusals below are the network's.
+	if out, err := inContainer("exec 3<>/dev/tcp/" + host.Addr().String() + "/" + strconv.Itoa(int(host.Port()))); err != nil {
+		t.Fatalf("the session's container could not reach its gateway: %v: %s", err, out)
+	}
+
+	// THE GATEWAY ITSELF, ASKED FROM THE CONTAINER: a listed name tunnelled, an unlisted one refused.
+	for name, want := range map[string]string{"example.com": " 200 ", "www.iana.org": " 403 "} {
+		out, err := inContainer("exec 3<>/dev/tcp/" + host.Addr().String() + "/" + strconv.Itoa(int(host.Port())) +
+			"; printf 'CONNECT " + name + ":443 HTTP/1.1\\r\\nHost: " + name + ":443\\r\\n\\r\\n' >&3; head -1 <&3")
+		if err != nil || !strings.Contains(out, want) {
+			t.Errorf("the container's CONNECT to %s through its gateway answered %q, %v; want%s", name, out, err, want)
+		}
+	}
+
+	// WHAT THE ENGINE SAID, where the test fails: its container's log.
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+
+		out, _ := exec.Command("docker", "logs", "--tail", "60", inst.ID).CombinedOutput() //nolint:noctx,errcheck // a failure's diagnostics
+		t.Logf("the session's container said:\n%s", out)
+	})
+
+	// STARTED AS THE NODE STARTS A LISTED SESSION, its list handed to its engine (whose policy turns
+	// Encrypted Client Hello off, whose outer name the gateway's tunnel check refuses, measured on
+	// example.com behind Cloudflare, 2026-12-13), and recording the hosts its pages name (#1587),
+	// which its proxy must leave as the origins' names.
 	conn := control()
-	started, err := guestbrowser.StartHeld(ctx, conn, id.Chosen(), true, nil, true, nil, 0)
+	started, err := guestbrowser.StartHeld(ctx, conn, id.Chosen(), true, []string{"example.com"}, true, nil, 0)
 	_ = conn.Close()
 
 	if err != nil {
@@ -178,17 +211,6 @@ func TestARealDevSessionReachesOnlyItsListThroughTheCommandsGateway(t *testing.T
 
 	if !answered {
 		t.Errorf("the proxied Chrome recorded %+v, want example.com answered", hosts)
-	}
-
-	inContainer := func(script string) (string, error) {
-		out, err := exec.CommandContext(ctx, "docker", "exec", inst.ID, "timeout", "10", "bash", "-c", script).CombinedOutput()
-
-		return string(out), err
-	}
-
-	// THE POSITIVE CONTROL: the same probe reaches its gateway, so the refusals below are the network's.
-	if out, err := inContainer("exec 3<>/dev/tcp/" + host.Addr().String() + "/" + strconv.Itoa(int(host.Port()))); err != nil {
-		t.Fatalf("the session's container could not reach its gateway: %v: %s", err, out)
 	}
 
 	for _, probe := range []string{"exec 3<>/dev/tcp/9.9.9.9/443", "exec 3<>/dev/tcp/1.1.1.1/53", "getent hosts example.com"} {
