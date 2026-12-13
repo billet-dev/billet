@@ -244,15 +244,16 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	}
 
 	// A UNIT FILE ANY ACCOUNT CAN WRITE (#2023), which a rollback from before #2011 left of a
-	// masked unit. Fatal on its own, and reported only in an upgrade's probe, whose verdict
-	// is the candidate's: a host carrying one would otherwise roll back every upgrade, the
-	// one that stops a rollback from making them included.
+	// masked unit. Fatal on its own, and reported only in maintenance: an upgrade's probe
+	// (the flag) and a rollback's validation (BILLET_MAINTENANCE, which the Ansible recovery
+	// sets for whichever billet it runs) judge the candidate and the snapshot, and a host
+	// carrying one would otherwise never finish an upgrade or a rollback, the upgrade that
+	// stops a rollback from making them included. Softening a verdict authorises no write.
 	var unitFailure error
 
 	if runtime.GOOS == "linux" {
-		if err := checkUnitFiles(env.Stdout, unitFileDirs, adminUnitDir); err != nil && !opts.maintenanceProbe {
-			unitFailure = err
-		}
+		unitFailure = checkUnitFiles(env.Stdout, unitFileDirs, adminUnitDir,
+			opts.maintenanceProbe || env.Getenv("BILLET_MAINTENANCE") == "1")
 	}
 
 	// THE FLAG ALONE, not BILLET_MAINTENANCE: an operator who exported that would
