@@ -17,6 +17,7 @@ const newestMigration = 150
 
 // undoPullRequestComments is what migration 150 added, taken back with its record.
 var undoPullRequestComments = []string{
+	`DROP TABLE pull_request_comment_refusals`,
 	`DROP TABLE pull_request_comments`,
 	`DROP INDEX run_pull_requests_base`,
 	`DROP TABLE run_pull_requests`,

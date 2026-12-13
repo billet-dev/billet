@@ -2,7 +2,6 @@ package prcomment
 
 import (
 	"fmt"
-	"html"
 	"regexp"
 	"strings"
 	"testing"
@@ -17,72 +16,75 @@ const (
 	leaseE = "4123456789abcdef0123456789abcdef"
 )
 
-// references is a numeric character reference, as Inert writes one.
-var references = regexp.MustCompile(`&#\d+;`)
-
 func dur(d time.Duration) *time.Duration { return &d }
 
-// A NAME IS INERT TEXT: nothing in it can make markup, a link, a mention, an issue reference or a table cell.
-func TestANameIsInertText(t *testing.T) {
+// span is a code span as Inert writes one: a fence, an optional pad, what it holds, the pad and the fence.
+var span = regexp.MustCompile("^(`+)( ?)(.*?)( ?)(`+)$")
+
+// unspan is what a code span holds as a reader sees it, and whether s is one Inert could have written: one
+// fence at each end of the same length, no run inside as long, no line break, and every pipe escaped.
+func unspan(s string) (string, bool) {
+	m := span.FindStringSubmatch(s)
+	if len(m) != 6 || m[1] != m[5] || m[2] != m[4] || strings.Contains(m[3], m[1]) || strings.ContainsAny(m[3], "\n\r") {
+		return "", false
+	}
+	for i := range len(m[3]) {
+		if m[3][i] == '|' && (i == 0 || m[3][i-1] != '\\') {
+			return "", false
+		}
+	}
+
+	return strings.ReplaceAll(m[3], `\|`, "|"), true
+}
+
+// A NAME IS A CODE SPAN, inside which GitHub reads nothing as markup, a link, a mention, a reference, a SHA or
+// an autolink; it reads as what was written, but for line breaks, which are spaces.
+func TestANameIsACodeSpan(t *testing.T) {
 	t.Parallel()
 
 	for name, in := range map[string]string{
-		"mention":       "@octocat please look",
-		"team mention":  "@acme/security",
-		"reference":     "fixes #123 and acme/other#4",
-		"link":          "see https://evil.example/x and www.evil.example",
-		"markdown link": "[click](https://evil.example)",
-		"image":         "![x](https://evil.example/p.png)",
-		"html":          "<img src=x onerror=alert(1)><!-- -->",
-		"table":         "a | b | c",
-		"emphasis":      "**bold** _it_ `code` ~~s~~",
-		"line break":    "one\ntwo\r\nthree\u2028four",
-		"backslash":     `\@octocat`,
-		"entity":        "&#64;octocat &amp;",
+		"mention":          "@octocat please look",
+		"reference":        "fixes #123 and acme/other#4",
+		"link":             "see https://evil.example/x and www.evil.example",
+		"markdown link":    "[click](https://evil.example)",
+		"html":             "<img src=x onerror=alert(1)><!-- -->",
+		"table":            "a | b || c",
+		"emphasis":         "**bold** _it_ ~~s~~",
+		"a sha":            "0123456789abcdef0123456789abcdef01234567",
+		"an autolink":      "TICKET-123",
+		"one backtick":     "a `b` c",
+		"backticks around": "`a`",
+		"three backticks":  "x ``` y",
 	} {
 		got := Inert(in)
-		// AS MARKUP: with every reference taken out, nothing is left that Markdown or HTML reads.
-		bare := references.ReplaceAllString(got, "")
-		for _, made := range []string{"[", "]", "<", ">", "|", "*", "`", "~", "\n", "\r", "\\", "&", "\u2028", "!", "#", "@", "_"} {
-			if strings.Contains(bare, made) {
-				t.Errorf("%s: %q renders %q, which holds %q outside a reference", name, in, got, made)
-			}
-		}
-		// AS TEXT: once its references are resolved, no mention, reference or link is spelled in it.
-		text := html.UnescapeString(got)
-		for _, made := range []string{"@o", "@a", "#1", "#4", "://", "www.e"} {
-			if strings.Contains(text, made) {
-				t.Errorf("%s: %q reads %q, which holds %q", name, in, text, made)
-			}
+		text, ok := unspan(got)
+		if !ok || text != in {
+			t.Errorf("%s: %q renders %q, which reads %q (a span: %v)", name, in, got, text, ok)
 		}
 	}
 
-	// EACH OF "@#:./" IS FOLLOWED BY A ZERO-WIDTH SPACE, as its reference.
-	if got := Inert("@a#1:/."); got != "&#64;&#8203;a&#35;&#8203;1&#58;&#8203;&#47;&#8203;&#46;&#8203;" {
-		t.Errorf("Inert(@a#1:/.) = %q", got)
+	if got, _ := unspan(Inert("one\ntwo\r\nthree\u2028four")); got != "one two  three four" {
+		t.Errorf("line breaks read %q", got)
 	}
-
-	// WHAT IS SAFE IS KEPT AS IT IS, so a usual name reads as itself.
-	if got := Inert("build (ubuntu-24, go-1)"); got != "build (ubuntu-24, go-1)" {
-		t.Errorf("a usual name changed: %q", got)
+	for _, empty := range []string{"", " \n ", "\t"} {
+		if got := Inert(empty); got != "(none)" {
+			t.Errorf("Inert(%q) = %q", empty, got)
+		}
 	}
-	if got := Inert(" \n "); got != "(none)" {
-		t.Errorf("an empty name: %q", got)
-	}
-	if got := Inert(strings.Repeat("a", 150)); got != strings.Repeat("a", maxName)+"&#8230;" {
+	if got := Inert(strings.Repeat("a", 150)); got != "`"+strings.Repeat("a", maxName)+"`…" {
 		t.Errorf("a long name is not cut at %d: %q", maxName, got)
 	}
-	if got := Inert("ok\xffok"); got != "ok&#65533;ok" {
+	if got := Inert("ok\xffok"); got != "`ok\uFFFDok`" {
 		t.Errorf("invalid UTF-8: %q", got)
 	}
 }
 
 // THE BODY: the marker first, a line of totals over these jobs alone, and a row a job, each state from its
-// closed words.
+// closed words and each name a span.
 func TestTheBodySaysEachJobInItsClosedWords(t *testing.T) {
 	t.Parallel()
 
-	body := Render(Comment{Edge: "https://billet.example.com", Jobs: []Job{
+	jobs := []Job{
 		{Workflow: "ci", Name: "test", Tier: "linux-4", State: Finished, Result: "succeeded",
 			Wait: dur(1500 * time.Millisecond), Run: dur(95 * time.Second), Lease: leaseA},
 		{Workflow: "ci", Name: "build", Tier: "linux-4", State: Finished, Result: "FAILED", Disrupted: true,
@@ -90,18 +92,19 @@ func TestTheBodySaysEachJobInItsClosedWords(t *testing.T) {
 		{Workflow: "ci", Name: "lint", Tier: "linux-2", State: Finished, Result: "some new word", Lease: leaseC},
 		{Workflow: "e2e", Name: "suite", Tier: "linux-8", State: Running, Wait: dur(-time.Second), Lease: "bad/lease"},
 		{Workflow: "e2e", Name: "late", Tier: "linux-8", State: "", Lease: leaseE},
-	}})
+	}
+	body := Render(Comment{Edge: "https://billet.example.com", Jobs: jobs})
 
 	if !strings.HasPrefix(body, Marker+"\n") {
 		t.Fatalf("the body does not open with the marker:\n%s", body)
 	}
 	for _, want := range []string{
 		"**billet** ran 5 jobs of this pull request: 1 succeeded, 1 failed, 1 finished (other), 1 running, 1 unknown.",
-		"| ci | [build](https://billet.example.com/jobs/" + leaseB + ") | linux-4 | failed, disrupted by billet, re-run | not measured | not measured |",
-		"| ci | [test](https://billet.example.com/jobs/" + leaseA + ") | linux-4 | succeeded | 2s | 1m35s |",
-		"| ci | [lint](https://billet.example.com/jobs/" + leaseC + ") | linux-2 | finished (other) |",
-		"| e2e | suite | linux-8 | running | not measured | not measured |",
-		"| e2e | [late](https://billet.example.com/jobs/" + leaseE + ") | linux-8 | unknown |",
+		"| `ci` | [`build`](https://billet.example.com/jobs/" + leaseB + ") | `linux-4` | failed, disrupted by billet, re-run | not measured | not measured |",
+		"| `ci` | [`test`](https://billet.example.com/jobs/" + leaseA + ") | `linux-4` | succeeded | 2s | 1m35s |",
+		"| `ci` | [`lint`](https://billet.example.com/jobs/" + leaseC + ") | `linux-2` | finished (other) |",
+		"| `e2e` | `suite` | `linux-8` | running | not measured | not measured |",
+		"| `e2e` | [`late`](https://billet.example.com/jobs/" + leaseE + ") | `linux-8` | unknown |",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the body does not say %q:\n%s", want, body)
@@ -112,21 +115,46 @@ func TestTheBodySaysEachJobInItsClosedWords(t *testing.T) {
 	}
 
 	// ORDERED BY WORKFLOW AND NAME, so one set of jobs is one body whatever order it was read in.
-	if strings.Index(body, "[build]") > strings.Index(body, "[lint]") ||
-		strings.Index(body, "[lint]") > strings.Index(body, "[test]") || strings.Index(body, "[test]") > strings.Index(body, "late") {
-		t.Errorf("the rows are not ordered by workflow and name:\n%s", body)
+	reversed := make([]Job, len(jobs))
+	for i := range jobs {
+		reversed[len(jobs)-1-i] = jobs[i]
 	}
-	reversed := Render(Comment{Edge: "https://billet.example.com", Jobs: []Job{
-		{Workflow: "e2e", Name: "late", Tier: "linux-8", State: "", Lease: leaseE},
-		{Workflow: "e2e", Name: "suite", Tier: "linux-8", State: Running, Wait: dur(-time.Second), Lease: "bad/lease"},
-		{Workflow: "ci", Name: "lint", Tier: "linux-2", State: Finished, Result: "some new word", Lease: leaseC},
-		{Workflow: "ci", Name: "build", Tier: "linux-4", State: Finished, Result: "FAILED", Disrupted: true,
-			Rerun: true, Lease: leaseB},
-		{Workflow: "ci", Name: "test", Tier: "linux-4", State: Finished, Result: "succeeded",
-			Wait: dur(1500 * time.Millisecond), Run: dur(95 * time.Second), Lease: leaseA},
-	}})
-	if reversed != body || Hash(reversed) != Hash(body) {
+	if again := Render(Comment{Edge: "https://billet.example.com", Jobs: reversed}); again != body || Hash(again) != Hash(body) {
 		t.Error("the same jobs in another order render another body")
+	}
+	if strings.Index(body, "[`build`]") > strings.Index(body, "[`lint`]") ||
+		strings.Index(body, "[`lint`]") > strings.Index(body, "[`test`]") {
+		t.Errorf("the rows are not ordered by name:\n%s", body)
+	}
+}
+
+// A RESULT IS NAMED ONLY FROM THE WORDS GITHUB'S COMPLETIONS ARE MEASURED TO SPELL, in any case.
+func TestAResultIsNamedOnlyFromItsMeasuredWords(t *testing.T) {
+	t.Parallel()
+
+	for result, want := range map[string]string{
+		"succeeded": "succeeded", "Succeeded": "succeeded", "failed": "failed", "FAILED": "failed",
+		"canceled": "cancelled", "Canceled": "cancelled",
+		"success": "finished (other)", "failure": "finished (other)", "skipped": "finished (other)", "": "finished (other)",
+	} {
+		if got := state(&Job{State: Finished, Result: result}); got != want {
+			t.Errorf("result %q reads %q, want %q", result, got, want)
+		}
+	}
+}
+
+// A STATE IS THE API'S RULE: GitHub's result first, then the lease's end, then its start.
+func TestStateOfIsTheAPIsRule(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		result             string
+		concluded, started bool
+		want               State
+	}{{"succeeded", true, true, Finished}, {"", true, true, Ended}, {"", false, true, Running}, {"", false, false, Waiting}} {
+		if got := StateOf(tc.result, tc.concluded, tc.started); got != tc.want {
+			t.Errorf("StateOf(%q, %v, %v) = %s, want %s", tc.result, tc.concluded, tc.started, got, tc.want)
+		}
 	}
 }
 
@@ -144,7 +172,7 @@ func TestAJobIsLinkedOnlyOnAnHTTPSOrigin(t *testing.T) {
 		"https://billet.example.com)[x](y": false,
 	} {
 		body := Render(Comment{Edge: edge, Jobs: []Job{{Workflow: "ci", Name: "test", State: Waiting, Lease: leaseA}}})
-		if got := strings.Contains(body, "/jobs/"+leaseA+""); got != linked {
+		if got := strings.Contains(body, "/jobs/"+leaseA); got != linked {
 			t.Errorf("edge %q: linked %v, want %v:\n%s", edge, got, linked, body)
 		}
 	}
@@ -162,30 +190,14 @@ func TestABodyWithNoJobsSaysSo(t *testing.T) {
 	}
 }
 
-// A RESULT IS NAMED ONLY FROM THE WORDS GITHUB'S COMPLETIONS ARE MEASURED TO SPELL, in any case; a guess at
-// another spelling is "other", never a name it might not mean.
-func TestAResultIsNamedOnlyFromItsMeasuredWords(t *testing.T) {
-	t.Parallel()
-
-	for result, want := range map[string]string{
-		"succeeded": "succeeded", "Succeeded": "succeeded", "failed": "failed", "FAILED": "failed",
-		"canceled": "cancelled", "Canceled": "cancelled",
-		"success": "finished (other)", "failure": "finished (other)", "skipped": "finished (other)", "": "finished (other)",
-	} {
-		if got := state(&Job{State: Finished, Result: result}); got != want {
-			t.Errorf("result %q reads %q, want %q", result, got, want)
-		}
-	}
-}
-
 // A BODY IS BOUNDED: rows stop before maxBody, the rest counted, and the totals still over every job.
 func TestABodyIsBounded(t *testing.T) {
 	t.Parallel()
 
-	hostile := strings.Repeat("@.", 200)
+	long := strings.Repeat("`|", 200)
 	jobs := make([]Job, 300)
 	for i := range jobs {
-		jobs[i] = Job{Workflow: hostile, Name: hostile, Tier: "linux-4", State: Waiting, Lease: leaseA}
+		jobs[i] = Job{Workflow: long, Name: long, Tier: "linux-4", State: Waiting, Lease: leaseA}
 	}
 
 	body := Render(Comment{Edge: "https://billet.example.com", Jobs: jobs})
@@ -196,8 +208,7 @@ func TestABodyIsBounded(t *testing.T) {
 		t.Errorf("the totals are not over every job:\n%.300s", body)
 	}
 	shown := strings.Count(body, "\n| ") - 1
-	if shown <= 0 || shown >= 300 || !strings.Contains(body, fmt.Sprintf("And %d jobs more, not shown.", 300-shown)) &&
-		!strings.Contains(body, fmt.Sprintf("And %d more, not shown.", 300-shown)) {
+	if shown <= 0 || shown >= 300 || !strings.Contains(body, fmt.Sprintf("And %d jobs more, not shown.", 300-shown)) {
 		t.Errorf("%d rows shown, and the rest not counted:\n%s", shown, body[len(body)-200:])
 	}
 }

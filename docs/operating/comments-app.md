@@ -46,7 +46,7 @@ One comment a pull request, edited in place as its jobs progress, at most once a
 
 A line of totals counts the pull request's own jobs and nothing else.
 
-It never shows anything a job wrote, a host, or a figure over more than the pull request's own jobs. Every name GitHub gave (a workflow's, a job's) is shown as inert text, so a name cannot mention anyone, reference an issue, or make a link.
+It never shows anything a job wrote, a host, or a figure over more than the pull request's own jobs. Every name GitHub gave (a workflow's, a job's) is shown as code, so a name cannot mention anyone, reference an issue or a commit, or make a link.
 
 **Whose jobs.** A job is shown only where all three hold:
 - its repository is proved by GitHub's ids from the record of the run it started in;
@@ -55,10 +55,13 @@ It never shows anything a job wrote, a host, or a figure over more than the pull
 
 The repository-id sweep reads that record already, through the runner App, and records the run's pull requests with its proof; the comments App never reads a run. A run proved before this was installed was never read for its pull requests, so a pull request is commented on from its next push. A fork's pull request is listed by no run of its base repository, so it gets no comment.
 
+**Never twice.** Every write first looks among the pull request's comments for the one the comments App wrote that opens with billet's marker, and edits that one; a comment is created only where there is none, and only once the create is recorded, so a controller that hands over mid-write leaves one comment, not two.
+
 **When nothing is written.**
-- A pull request the App's installation does not reach is left for an hour.
+- A body that has not changed is not sent, and a comment is written at most once a minute.
+- A pull request the App's installation does not reach, or whose conversation is locked, is left for an hour.
 - A body GitHub refused is not sent again.
-- A pull request whose jobs ran for two targets is commented on by neither.
+- A pull request whose jobs ran for two targets, or whose job's lease recorded another target than its tier maps to now, is commented on by neither.
 - A pull request holding two comments that look like billet's is left alone.
 
 ## What `billet check` says

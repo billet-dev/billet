@@ -230,6 +230,8 @@ func TestARunsPullRequestsAreReadBesideItsIDs(t *testing.T) {
 		"a base id 0":           {body: with(`"pull_requests":[{"number":7,"base":{"repo":{"id":0}}}],`)},
 		"not a list":            {body: with(`"pull_requests":{"number":7},`)},
 		"a number not a number": {body: with(`"pull_requests":[{"number":"7","base":{"repo":{"id":1428}}}],`)},
+		"a number named twice":  {body: with(`"pull_requests":[{"number":7,"number":8,"base":{"repo":{"id":1428}}}],`)},
+		"the list named twice":  {body: with(`"pull_requests":[{"number":7,"base":{"repo":{"id":1428}}}],"pull_requests":[],`)},
 		"too many": {body: with(`"pull_requests":[` + strings.Repeat(`{"number":7,"base":{"repo":{"id":1428}}},`, 64) +
 			`{"number":8,"base":{"repo":{"id":1428}}}],`)},
 	} {

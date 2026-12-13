@@ -50,19 +50,46 @@ func BuildPullRequestComments(cfg *config.Config, log *slog.Logger) *server.Pull
 // loop's own words.
 type pullRequestCommenter struct{ app github.CommentsApp }
 
-func (p pullRequestCommenter) WriteComment(ctx context.Context, ask server.PullRequestCommentAsk) (int64, error) {
-	id, err := p.app.WriteComment(ctx, github.CommentAsk{RepositoryID: ask.RepositoryID, Number: int(ask.Number),
-		Body: ask.Body, Marker: ask.Marker, CommentID: ask.CommentID})
+func (p pullRequestCommenter) Open(ctx context.Context, repositoryID int64) (server.PullRequestCommentSession, error) {
+	session, err := p.app.Open(ctx, repositoryID)
 	if err != nil {
-		return 0, commenterError(err)
+		return nil, commenterError(err)
 	}
 
-	return id, nil
+	return commentSession{session}, nil
 }
+
+func (p pullRequestCommenter) Settle(ctx context.Context) { p.app.Settle(ctx) }
+
+// commentSession is a comments App's session, its refusals in the loop's own words.
+type commentSession struct{ s *github.CommentSession }
+
+func (c commentSession) Find(ctx context.Context, number int64, marker string) (server.FoundComment, bool, error) {
+	found, ok, err := c.s.Find(ctx, number, marker)
+	if err != nil {
+		return server.FoundComment{}, false, commenterError(err)
+	}
+
+	return server.FoundComment{ID: found.ID, Body: found.Body}, ok, nil
+}
+
+func (c commentSession) Edit(ctx context.Context, id int64, body string) error {
+	return commenterError(c.s.Edit(ctx, id, body))
+}
+
+func (c commentSession) Create(ctx context.Context, number int64, body string) (int64, error) {
+	id, err := c.s.Create(ctx, number, body)
+
+	return id, commenterError(err)
+}
+
+func (c commentSession) Close(ctx context.Context) { c.s.Close(ctx) }
 
 // commenterError is a comments App's error in the loop's words, GitHub's kept beneath.
 func commenterError(err error) error {
 	switch {
+	case err == nil:
+		return nil
 	case errors.Is(err, github.ErrCommentRefused):
 		return fmt.Errorf("%w: %w", server.ErrCommentRefused, err)
 	case errors.Is(err, github.ErrNoSuchPullRequest), errors.Is(err, github.ErrNotCovered),

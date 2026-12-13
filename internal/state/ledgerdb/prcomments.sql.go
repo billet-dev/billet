@@ -9,8 +9,46 @@ import (
 	"context"
 )
 
+const clearRunPullRequests = `-- name: ClearRunPullRequests :exec
+DELETE FROM run_pull_requests
+ WHERE repository_id = CAST($1 AS BIGINT) AND run_id = CAST($2 AS BIGINT)
+`
+
+type ClearRunPullRequestsParams struct {
+	RepositoryID int64
+	RunID        int64
+}
+
+// What one run's last read listed, cleared before a read whole records what it lists now, in
+// the same transaction: a pull request the run no longer lists is no longer its.
+func (q *Queries) ClearRunPullRequests(ctx context.Context, arg ClearRunPullRequestsParams) error {
+	_, err := q.db.ExecContext(ctx, clearRunPullRequests, arg.RepositoryID, arg.RunID)
+	return err
+}
+
+const countPullRequestBodyRefusals = `-- name: CountPullRequestBodyRefusals :one
+SELECT CAST(COUNT(*) AS BIGINT)
+  FROM pull_request_comment_refusals
+ WHERE repository_id = CAST($1 AS BIGINT) AND number = CAST($2 AS BIGINT)
+   AND body_hash = CAST($3 AS TEXT)
+`
+
+type CountPullRequestBodyRefusalsParams struct {
+	RepositoryID int64
+	Number       int64
+	BodyHash     string
+}
+
+// Whether GitHub refused this body for this pull request before: one, or none.
+func (q *Queries) CountPullRequestBodyRefusals(ctx context.Context, arg CountPullRequestBodyRefusalsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPullRequestBodyRefusals, arg.RepositoryID, arg.Number, arg.BodyHash)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listPullRequestJobs = `-- name: ListPullRequestJobs :many
-SELECT h.lease_id, h.tier, h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt,
+SELECT h.lease_id, h.tier, h.github_target, h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt,
        CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
        CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
        h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
@@ -36,6 +74,7 @@ type ListPullRequestJobsParams struct {
 type ListPullRequestJobsRow struct {
 	LeaseID            string
 	Tier               string
+	GithubTarget       string
 	WorkflowRef        string
 	JobName            string
 	GithubRunID        int64
@@ -57,7 +96,8 @@ type ListPullRequestJobsRow struct {
 // record listed the pull request with this base repository, recorded under that
 // repository's id. Its proved ids are spelled as alloc's provedIDs rule states them, and
 // a job is the pull request's own only where its proved repository id is the base's,
-// which the caller holds it to.
+// which the caller holds it to. github_target is the target its lease held, empty while
+// it runs.
 func (q *Queries) ListPullRequestJobs(ctx context.Context, arg ListPullRequestJobsParams) ([]ListPullRequestJobsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPullRequestJobs, arg.RepositoryID, arg.Since, arg.Number)
 	if err != nil {
@@ -70,6 +110,7 @@ func (q *Queries) ListPullRequestJobs(ctx context.Context, arg ListPullRequestJo
 		if err := rows.Scan(
 			&i.LeaseID,
 			&i.Tier,
+			&i.GithubTarget,
 			&i.WorkflowRef,
 			&i.JobName,
 			&i.GithubRunID,
@@ -99,42 +140,55 @@ func (q *Queries) ListPullRequestJobs(ctx context.Context, arg ListPullRequestJo
 	return items, nil
 }
 
-const listPullRequestsWithJobs = `-- name: ListPullRequestsWithJobs :many
+const listPullRequestsDue = `-- name: ListPullRequestsDue :many
 SELECT p.base_repository_id, p.number, CAST(MAX(h.queued_at) AS TEXT) AS newest
   FROM run_pull_requests p
+  JOIN run_pull_request_reads r ON r.repository_id = p.repository_id AND r.run_id = p.run_id
   JOIN job_history h ON h.github_run_id = p.run_id AND h.repository_id = p.repository_id
+  LEFT JOIN pull_request_comments c ON c.repository_id = p.base_repository_id AND c.number = p.number
  WHERE p.repository_id = p.base_repository_id
    AND h.queued_at >= CAST($1 AS TEXT)
- GROUP BY p.base_repository_id, p.number
+   AND (c.repository_id IS NULL OR c.next_at <= CAST($2 AS TEXT))
+ GROUP BY p.base_repository_id, p.number, c.checked_at
+HAVING c.checked_at IS NULL
+    OR MAX(h.queued_at) > c.checked_at
+    OR MAX(COALESCE(h.assigned_at, '')) > c.checked_at
+    OR MAX(COALESCE(h.started_at, '')) > c.checked_at
+    OR MAX(COALESCE(h.finished_at, '')) > c.checked_at
+    OR MAX(h.result_at) > c.checked_at
+    OR MAX(h.github_queued_at) > c.checked_at
+    OR MAX(r.read_at) > c.checked_at
  ORDER BY newest DESC, p.base_repository_id, p.number
- LIMIT CAST($2 AS BIGINT)
+ LIMIT CAST($3 AS BIGINT)
 `
 
-type ListPullRequestsWithJobsParams struct {
+type ListPullRequestsDueParams struct {
 	Since    string
+	Now      string
 	RowLimit int64
 }
 
-type ListPullRequestsWithJobsRow struct {
+type ListPullRequestsDueRow struct {
 	BaseRepositoryID int64
 	Number           int64
 	Newest           string
 }
 
-// The pull requests of a repository's own runs that a job was assigned for at or after
-// @since, the newest first, at most @row_limit: those whose comment may be due. A pull
-// request is listed only for a run of its base repository (the run's repository is its
-// base), and only by the job's recorded repository id, a superset its jobs' read narrows
-// by their proved ids.
-func (q *Queries) ListPullRequestsWithJobs(ctx context.Context, arg ListPullRequestsWithJobsParams) ([]ListPullRequestsWithJobsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listPullRequestsWithJobs, arg.Since, arg.RowLimit)
+// The pull requests whose comment may be due at @now: of their repository's own runs (the run's
+// repository is its base), with a job assigned at or after @since, whose jobs or runs changed
+// since their comment was last checked (a job's every recorded time, and its run's read), and
+// not before their next time; the newest first, at most @row_limit. A pull request listed is
+// only a candidate: its jobs' read holds each to its proved ids. Times compare as the ledger
+// writes them, nine fractional digits, so a change in the second it was checked compares after.
+func (q *Queries) ListPullRequestsDue(ctx context.Context, arg ListPullRequestsDueParams) ([]ListPullRequestsDueRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPullRequestsDue, arg.Since, arg.Now, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListPullRequestsWithJobsRow
+	var items []ListPullRequestsDueRow
 	for rows.Next() {
-		var i ListPullRequestsWithJobsRow
+		var i ListPullRequestsDueRow
 		if err := rows.Scan(&i.BaseRepositoryID, &i.Number, &i.Newest); err != nil {
 			return nil, err
 		}
@@ -150,7 +204,7 @@ func (q *Queries) ListPullRequestsWithJobs(ctx context.Context, arg ListPullRequ
 }
 
 const readPullRequestComment = `-- name: ReadPullRequestComment :many
-SELECT comment_id, body_hash, written_at, refused_hash
+SELECT comment_id, body_hash, written_at, checked_at, next_at, create_asked_at
   FROM pull_request_comments
  WHERE repository_id = CAST($1 AS BIGINT) AND number = CAST($2 AS BIGINT)
 `
@@ -161,10 +215,12 @@ type ReadPullRequestCommentParams struct {
 }
 
 type ReadPullRequestCommentRow struct {
-	CommentID   int64
-	BodyHash    string
-	WrittenAt   string
-	RefusedHash string
+	CommentID     int64
+	BodyHash      string
+	WrittenAt     string
+	CheckedAt     string
+	NextAt        string
+	CreateAskedAt string
 }
 
 // billet's comment on one pull request, as the ledger recorded it: none, or one row.
@@ -181,7 +237,9 @@ func (q *Queries) ReadPullRequestComment(ctx context.Context, arg ReadPullReques
 			&i.CommentID,
 			&i.BodyHash,
 			&i.WrittenAt,
-			&i.RefusedHash,
+			&i.CheckedAt,
+			&i.NextAt,
+			&i.CreateAskedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -196,12 +254,39 @@ func (q *Queries) ReadPullRequestComment(ctx context.Context, arg ReadPullReques
 	return items, nil
 }
 
+const recordPullRequestBodyRefused = `-- name: RecordPullRequestBodyRefused :exec
+INSERT INTO pull_request_comment_refusals (repository_id, number, body_hash, refused_at)
+VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS TEXT),
+        CAST($4 AS TEXT))
+ON CONFLICT (repository_id, number, body_hash) DO NOTHING
+`
+
+type RecordPullRequestBodyRefusedParams struct {
+	RepositoryID int64
+	Number       int64
+	BodyHash     string
+	RefusedAt    string
+}
+
+// A body GitHub refused for one pull request, by its digest: none refused is sent again.
+func (q *Queries) RecordPullRequestBodyRefused(ctx context.Context, arg RecordPullRequestBodyRefusedParams) error {
+	_, err := q.db.ExecContext(ctx, recordPullRequestBodyRefused,
+		arg.RepositoryID,
+		arg.Number,
+		arg.BodyHash,
+		arg.RefusedAt,
+	)
+	return err
+}
+
 const recordPullRequestComment = `-- name: RecordPullRequestComment :exec
-INSERT INTO pull_request_comments (repository_id, number, comment_id, body_hash, written_at)
+INSERT INTO pull_request_comments (repository_id, number, comment_id, body_hash, written_at, checked_at, next_at,
+                                   create_asked_at)
 VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS BIGINT),
-        CAST($4 AS TEXT), CAST($5 AS TEXT))
+        CAST($4 AS TEXT), CAST($5 AS TEXT), CAST($6 AS TEXT), CAST($7 AS TEXT), '')
 ON CONFLICT (repository_id, number) DO UPDATE
-   SET comment_id = excluded.comment_id, body_hash = excluded.body_hash, written_at = excluded.written_at
+   SET comment_id = excluded.comment_id, body_hash = excluded.body_hash, written_at = excluded.written_at,
+       checked_at = excluded.checked_at, next_at = excluded.next_at, create_asked_at = ''
 `
 
 type RecordPullRequestCommentParams struct {
@@ -210,10 +295,12 @@ type RecordPullRequestCommentParams struct {
 	CommentID    int64
 	BodyHash     string
 	WrittenAt    string
+	CheckedAt    string
+	NextAt       string
 }
 
-// billet's comment on one pull request as GitHub answered its write: the comment's id, the
-// digest of the body written and when.
+// billet's comment on one pull request as GitHub holds it: its id, the digest of its body, when
+// that was written and checked, the soonest it is looked at again, and no create still asked.
 func (q *Queries) RecordPullRequestComment(ctx context.Context, arg RecordPullRequestCommentParams) error {
 	_, err := q.db.ExecContext(ctx, recordPullRequestComment,
 		arg.RepositoryID,
@@ -221,25 +308,57 @@ func (q *Queries) RecordPullRequestComment(ctx context.Context, arg RecordPullRe
 		arg.CommentID,
 		arg.BodyHash,
 		arg.WrittenAt,
+		arg.CheckedAt,
+		arg.NextAt,
 	)
 	return err
 }
 
-const recordPullRequestCommentRefused = `-- name: RecordPullRequestCommentRefused :exec
-INSERT INTO pull_request_comments (repository_id, number, refused_hash)
-VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS TEXT))
-ON CONFLICT (repository_id, number) DO UPDATE SET refused_hash = excluded.refused_hash
+const recordPullRequestCommentChecked = `-- name: RecordPullRequestCommentChecked :exec
+INSERT INTO pull_request_comments (repository_id, number, checked_at, next_at)
+VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS TEXT),
+        CAST($4 AS TEXT))
+ON CONFLICT (repository_id, number) DO UPDATE
+   SET checked_at = CASE WHEN excluded.checked_at = '' THEN pull_request_comments.checked_at
+                         ELSE excluded.checked_at END,
+       next_at = excluded.next_at
 `
 
-type RecordPullRequestCommentRefusedParams struct {
+type RecordPullRequestCommentCheckedParams struct {
 	RepositoryID int64
 	Number       int64
-	RefusedHash  string
+	CheckedAt    string
+	NextAt       string
 }
 
-// A body GitHub refused for one pull request, by its digest, which is not sent again.
-func (q *Queries) RecordPullRequestCommentRefused(ctx context.Context, arg RecordPullRequestCommentRefusedParams) error {
-	_, err := q.db.ExecContext(ctx, recordPullRequestCommentRefused, arg.RepositoryID, arg.Number, arg.RefusedHash)
+// A pull request's jobs checked against its comment at @checked_at (empty keeps the last), and
+// the soonest it is looked at again.
+func (q *Queries) RecordPullRequestCommentChecked(ctx context.Context, arg RecordPullRequestCommentCheckedParams) error {
+	_, err := q.db.ExecContext(ctx, recordPullRequestCommentChecked,
+		arg.RepositoryID,
+		arg.Number,
+		arg.CheckedAt,
+		arg.NextAt,
+	)
+	return err
+}
+
+const recordPullRequestCommentCreateAsked = `-- name: RecordPullRequestCommentCreateAsked :exec
+INSERT INTO pull_request_comments (repository_id, number, create_asked_at)
+VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS TEXT))
+ON CONFLICT (repository_id, number) DO UPDATE SET create_asked_at = excluded.create_asked_at
+`
+
+type RecordPullRequestCommentCreateAskedParams struct {
+	RepositoryID  int64
+	Number        int64
+	CreateAskedAt string
+}
+
+// billet is about to ask GitHub to create a pull request's comment: written, under the
+// controller's fence, before the create is sent.
+func (q *Queries) RecordPullRequestCommentCreateAsked(ctx context.Context, arg RecordPullRequestCommentCreateAskedParams) error {
+	_, err := q.db.ExecContext(ctx, recordPullRequestCommentCreateAsked, arg.RepositoryID, arg.Number, arg.CreateAskedAt)
 	return err
 }
 
@@ -280,7 +399,7 @@ SELECT CAST($1 AS BIGINT), CAST($2 AS BIGINT),
        CAST(substr(rec, 1, 19) AS BIGINT), CAST(substr(rec, 20, 19) AS BIGINT)
   FROM slot
  WHERE true
-ON CONFLICT (repository_id, run_id, number) DO NOTHING
+ON CONFLICT (repository_id, run_id, number, base_repository_id) DO NOTHING
 `
 
 type RecordRunPullRequestsParams struct {
@@ -293,7 +412,7 @@ type RecordRunPullRequestsParams struct {
 // The pull requests one run's record listed, up to 64 in one statement, packed by
 // internal/alloc packRunPullRequests as fixed-width records of 38 characters (the number
 // and the base repository's id, each 19 zero-padded digits), cut off the front one at a
-// step (RecordJobDestinations says why). A pull request recorded already is kept.
+// step (RecordJobDestinations says why).
 func (q *Queries) RecordRunPullRequests(ctx context.Context, arg RecordRunPullRequestsParams) error {
 	_, err := q.db.ExecContext(ctx, recordRunPullRequests,
 		arg.RepositoryID,

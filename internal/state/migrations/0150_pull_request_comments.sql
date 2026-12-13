@@ -1,6 +1,6 @@
 -- migration 150: pull_request_comments
 --
--- A PULL REQUEST'S COMMENT OF ITS OWN JOBS (#519). Three tables, none a column of
+-- A PULL REQUEST'S COMMENT OF ITS OWN JOBS (#519). Four tables, none a column of
 -- job_history.
 --
 -- run_pull_request_reads is each run whose pull requests GitHub's record of it was
@@ -15,9 +15,21 @@
 -- comment's repository, its run lists the pull request, and that listing's base
 -- repository is the same id, so no comment ever names another repository's job.
 --
+-- A run's pull requests are keyed by their number AND their base repository's id, since a
+-- number is its own repository's; a later read of the same run replaces what it listed.
+--
 -- pull_request_comments is billet's one comment on a pull request, by its repository's
 -- id and its number: the comment GitHub said billet wrote, the digest of the body
--- written, when, and the digest of a body GitHub refused, which is not sent again.
+-- written and when; when its jobs were last checked against it (checked_at, written
+-- with nine fractional digits, so a job's time in the same second compares after it,
+-- never before), the soonest it is looked at again (next_at: a minute after a write, an
+-- hour for a pull request the App does not reach), and when billet last asked GitHub to
+-- create it (create_asked_at), written under the controller's fence BEFORE the create
+-- is sent, so a successor that finds it and no comment waits rather than create a
+-- second.
+--
+-- pull_request_comment_refusals is every body GitHub refused for a pull request, by its
+-- digest: none of them is sent again.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
@@ -37,7 +49,7 @@ CREATE TABLE run_pull_requests (
     run_id INTEGER NOT NULL CHECK (run_id > 0),
     number INTEGER NOT NULL CHECK (number > 0),
     base_repository_id INTEGER NOT NULL CHECK (base_repository_id > 0),
-    PRIMARY KEY (repository_id, run_id, number)
+    PRIMARY KEY (repository_id, run_id, number, base_repository_id)
 ) STRICT
 -- +billet:end
 
@@ -52,7 +64,19 @@ CREATE TABLE pull_request_comments (
     comment_id INTEGER NOT NULL DEFAULT 0 CHECK (comment_id >= 0),
     body_hash TEXT NOT NULL DEFAULT '',
     written_at TEXT NOT NULL DEFAULT '',
-    refused_hash TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL DEFAULT '',
+    next_at TEXT NOT NULL DEFAULT '',
+    create_asked_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (repository_id, number)
+) STRICT
+-- +billet:end
+
+-- +billet:statement
+CREATE TABLE pull_request_comment_refusals (
+    repository_id INTEGER NOT NULL CHECK (repository_id > 0),
+    number INTEGER NOT NULL CHECK (number > 0),
+    body_hash TEXT NOT NULL,
+    refused_at TEXT NOT NULL,
+    PRIMARY KEY (repository_id, number, body_hash)
 ) STRICT
 -- +billet:end

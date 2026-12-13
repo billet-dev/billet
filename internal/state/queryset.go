@@ -215,8 +215,9 @@ type ReadOps interface {
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
 	ListJobSummaries(ctx context.Context,
 		arg ledgerdb.ListJobSummariesParams) ([]ledgerdb.ListJobSummariesRow, error)
-	ListPullRequestsWithJobs(ctx context.Context,
-		arg ledgerdb.ListPullRequestsWithJobsParams) ([]ledgerdb.ListPullRequestsWithJobsRow, error)
+	ListPullRequestsDue(ctx context.Context,
+		arg ledgerdb.ListPullRequestsDueParams) ([]ledgerdb.ListPullRequestsDueRow, error)
+	CountPullRequestBodyRefusals(ctx context.Context, arg ledgerdb.CountPullRequestBodyRefusalsParams) (int64, error)
 	ListPullRequestJobs(ctx context.Context,
 		arg ledgerdb.ListPullRequestJobsParams) ([]ledgerdb.ListPullRequestJobsRow, error)
 	ReadPullRequestComment(ctx context.Context,
@@ -643,8 +644,12 @@ type WriteOps interface {
 	RecordRepositoryProof(ctx context.Context, arg ledgerdb.RecordRepositoryProofParams) (int64, error)
 	RecordRunPullRequestRead(ctx context.Context, arg ledgerdb.RecordRunPullRequestReadParams) error
 	RecordRunPullRequests(ctx context.Context, arg ledgerdb.RecordRunPullRequestsParams) error
+	ClearRunPullRequests(ctx context.Context, arg ledgerdb.ClearRunPullRequestsParams) error
 	RecordPullRequestComment(ctx context.Context, arg ledgerdb.RecordPullRequestCommentParams) error
-	RecordPullRequestCommentRefused(ctx context.Context, arg ledgerdb.RecordPullRequestCommentRefusedParams) error
+	RecordPullRequestCommentChecked(ctx context.Context, arg ledgerdb.RecordPullRequestCommentCheckedParams) error
+	RecordPullRequestCommentCreateAsked(ctx context.Context,
+		arg ledgerdb.RecordPullRequestCommentCreateAskedParams) error
+	RecordPullRequestBodyRefused(ctx context.Context, arg ledgerdb.RecordPullRequestBodyRefusedParams) error
 	DecideStranded(ctx context.Context, arg ledgerdb.DecideStrandedParams) (int64, error)
 	DecideJobStranded(ctx context.Context, arg ledgerdb.DecideJobStrandedParams) (int64, error)
 	AskStrandedForTier(ctx context.Context, arg ledgerdb.AskStrandedForTierParams) error

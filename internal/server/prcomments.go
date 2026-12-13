@@ -17,26 +17,38 @@ import (
 // target its jobs ran for. It decides nothing.
 
 var (
-	// ErrCommentRefused is GitHub refusing a comment's body (too large, a conversation locked):
-	// that body is not sent again.
-	ErrCommentRefused = errors.New("server: GitHub refused the comment")
-	// ErrCommentNotReached is a pull request the comments App does not reach: a repository its
-	// installation does not cover (its owner did not opt it in), or no such pull request.
+	// ErrCommentRefused is GitHub refusing a comment's body itself: that body is not sent again.
+	ErrCommentRefused = errors.New("server: GitHub refused the comment's body")
+	// ErrCommentNotReached is a pull request the comments App does not reach now: a repository its
+	// installation does not cover (its owner did not opt it in), a conversation locked, or no such
+	// pull request.
 	ErrCommentNotReached = errors.New("server: the comments App does not reach the pull request")
 )
 
-// PullRequestCommenter writes billet's one comment on a pull request through a target's
-// comments App, and answers the comment's id.
+// PullRequestCommenter is a target's comments App: a session for one repository's comments, by
+// its id, and Settle, which asks again every revocation of a session's token GitHub did not confirm.
 type PullRequestCommenter interface {
-	WriteComment(ctx context.Context, ask PullRequestCommentAsk) (int64, error)
+	Open(ctx context.Context, repositoryID int64) (PullRequestCommentSession, error)
+	Settle(ctx context.Context)
 }
 
-// PullRequestCommentAsk is the comment to write: its pull request by its repository's id and
-// number, its body opening with its marker, and the comment billet recorded writing there, zero
-// for none.
-type PullRequestCommentAsk struct {
-	RepositoryID, Number, CommentID int64
-	Body, Marker                    string
+// PullRequestCommentSession is one repository's comments, written with one token for it, revoked by
+// Close.
+type PullRequestCommentSession interface {
+	// Find is the one comment on the pull request the App wrote that opens with marker, and whether
+	// there is one; anything it cannot tell is an error, never "none".
+	Find(ctx context.Context, number int64, marker string) (FoundComment, bool, error)
+	// Edit replaces the body of the comment id, which GitHub's answer must name.
+	Edit(ctx context.Context, id int64, body string) error
+	// Create writes a new comment on the pull request and answers its id.
+	Create(ctx context.Context, number int64, body string) (int64, error)
+	Close(ctx context.Context)
+}
+
+// FoundComment is billet's comment on a pull request as GitHub holds it.
+type FoundComment struct {
+	ID   int64
+	Body string
 }
 
 // PullRequestComments is `server.pull_request_comments` turned on: each target's comments App by
@@ -56,33 +68,35 @@ func WithPullRequestComments(c *PullRequestComments) ControlPlaneOption {
 }
 
 const (
-	// commentEvery is how often the loop looks for comments due: once a minute, so a pull
-	// request's comment is written at most once a minute.
+	// commentEvery is how often the loop looks for comments due, and how soon after a write a pull
+	// request is looked at again: its comment is written at most once a minute, a restart and a
+	// slow pass included, by its next time in the ledger.
 	commentEvery = time.Minute
 	// commentRecent is how far back a pull request's newest job makes its comment due.
 	commentRecent = 72 * time.Hour
 	// commentWindow is how far back a pull request's jobs are shown: the window its runs' pull
 	// requests are recorded in.
 	commentWindow = repositoryProofWindow
-	// commentsAPass is the most pull requests one pass looks at, the newest first.
+	// commentsAPass is the most pull requests one pass looks at, the newest due first: a pull
+	// request looked at is not due again until its jobs change, so the next pass reaches the rest.
 	commentsAPass = 50
 	// commentNotReachedFor is how long a pull request the App does not reach is left alone, and
 	// commentRetryFor one whose write failed otherwise.
 	commentNotReachedFor = time.Hour
 	commentRetryFor      = 5 * time.Minute
+	// commentCreateHold is how long a create asked and not found is waited on before it is asked
+	// again: longer than any request of it can take, so one sent by a controller that has since
+	// lost its claim is answered, or never will be, before a second is sent.
+	commentCreateHold = 5 * time.Minute
 )
-
-// commentHolds is the pull requests a pass leaves alone until a time.
-type commentHolds map[alloc.PullRequestRef]time.Time
 
 // writeComments writes the comments due until ctx ends.
 func (s *Server) writeComments(ctx context.Context, targets map[string]Target) {
-	holds := commentHolds{}
 	tick := time.NewTicker(commentEvery)
 	defer tick.Stop()
 
 	for {
-		s.writeCommentsOnce(ctx, targets, holds, time.Now())
+		s.writeCommentsOnce(ctx, targets, time.Now())
 
 		select {
 		case <-ctx.Done():
@@ -92,19 +106,17 @@ func (s *Server) writeComments(ctx context.Context, targets map[string]Target) {
 	}
 }
 
-// writeCommentsOnce is one pass: each pull request with a job recent enough, not held, whose body
-// changed since it was written and is not one GitHub refused, written through its jobs' target's
-// comments App.
-func (s *Server) writeCommentsOnce(ctx context.Context, targets map[string]Target, holds commentHolds, now time.Time) {
-	for pr, until := range holds {
-		if !now.Before(until) {
-			delete(holds, pr)
-		}
+// writeCommentsOnce is one pass: each pull request due, written through its jobs' target's comments
+// App where its body changed. A pull request whose write failed is looked at again only after a
+// while, by its next time in the ledger.
+func (s *Server) writeCommentsOnce(ctx context.Context, targets map[string]Target, now time.Time) {
+	for _, w := range s.comments.ByTarget {
+		w.Settle(ctx)
 	}
 
-	prs, err := s.alloc.PullRequestsWithJobs(ctx, now.Add(-commentRecent), commentsAPass)
+	prs, err := s.alloc.PullRequestsDue(ctx, now.Add(-commentRecent), now, commentsAPass)
 	if err != nil {
-		s.log.Warn("could not list the pull requests whose comments may be due; trying again", "error", err)
+		s.log.Warn("could not list the pull requests whose comments are due; trying again", "error", err)
 
 		return
 	}
@@ -113,64 +125,112 @@ func (s *Server) writeCommentsOnce(ctx context.Context, targets map[string]Targe
 		if ctx.Err() != nil {
 			return
 		}
-		if _, held := holds[pr]; held {
+		err := s.writeComment(ctx, targets, pr, now)
+		if err == nil {
 			continue
 		}
-		if err := s.writeComment(ctx, targets, pr); err != nil {
-			wait := commentRetryFor
-			if errors.Is(err, ErrCommentNotReached) {
-				wait = commentNotReachedFor
-			}
-			holds[pr] = now.Add(wait)
-			s.log.Info("a pull request's comment was not written; trying again later", "repository_id",
-				pr.RepositoryID, "number", pr.Number, "after", wait, "error", err)
+		wait := commentRetryFor
+		if errors.Is(err, ErrCommentNotReached) {
+			wait = commentNotReachedFor
+		}
+		s.log.Info("a pull request's comment was not written; trying again later", "repository_id",
+			pr.RepositoryID, "number", pr.Number, "after", wait, "error", err)
+		if err := s.alloc.RecordPullRequestCommentChecked(ctx, pr, time.Time{}, now.Add(wait)); err != nil {
+			s.log.Warn("could not record when to look at a pull request's comment again", "error", err)
 		}
 	}
 }
 
-// writeComment writes one pull request's comment if its body changed.
-func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr alloc.PullRequestRef) error {
-	jobs, err := s.alloc.PullRequestJobs(ctx, pr, time.Now().Add(-commentWindow))
-	if err != nil || len(jobs) == 0 {
+// writeComment checks one pull request's comment against its jobs at now, and writes it where its
+// body changed: billet's own comment found first and edited, or one created only where none is
+// found and no create asked recently is unanswered.
+func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr alloc.PullRequestRef,
+	now time.Time,
+) error {
+	next := now.Add(commentEvery)
+	checked := func() error { return s.alloc.RecordPullRequestCommentChecked(ctx, pr, now, next) }
+
+	jobs, err := s.alloc.PullRequestJobs(ctx, pr, now.Add(-commentWindow))
+	if err != nil {
 		return err
+	}
+	if len(jobs) == 0 {
+		return checked()
 	}
 
 	writer, ok := s.commenterOf(targets, jobs)
 	if !ok {
-		return nil
+		return s.alloc.RecordPullRequestCommentChecked(ctx, pr, now, now.Add(commentNotReachedFor))
 	}
 
 	body := prcomment.Render(prcomment.Comment{Jobs: commentJobs(jobs), Edge: s.comments.Edge})
 	hash := prcomment.Hash(body)
 
-	rec, found, err := s.alloc.ReadPullRequestComment(ctx, pr)
+	if refused, err := s.alloc.PullRequestBodyRefused(ctx, pr, hash); err != nil || refused {
+		if err != nil {
+			return err
+		}
+
+		return checked()
+	}
+	rec, _, err := s.alloc.ReadPullRequestComment(ctx, pr)
 	if err != nil {
 		return err
 	}
-	if found && (rec.BodyHash == hash || rec.RefusedHash == hash) {
-		return nil
+	if rec.CommentID > 0 && rec.BodyHash == hash {
+		return checked()
 	}
 
-	id, err := writer.WriteComment(ctx, PullRequestCommentAsk{RepositoryID: pr.RepositoryID, Number: pr.Number,
-		CommentID: rec.CommentID, Body: body, Marker: prcomment.Marker})
+	session, err := writer.Open(ctx, pr.RepositoryID)
+	if err != nil {
+		return err
+	}
+	defer session.Close(ctx)
+
+	found, ok, err := session.Find(ctx, pr.Number, prcomment.Marker)
+	if err != nil {
+		return err
+	}
+
+	id := found.ID
+	switch {
+	case ok && found.Body == body:
+		// THE COMMENT ALREADY SAYS IT: a create answered and never recorded, adopted as it stands.
+	case ok:
+		err = session.Edit(ctx, found.ID, body)
+	default:
+		// A CREATE ASKED AND NOT FOUND may still be in flight from a controller that lost its claim.
+		if asked, perr := time.Parse(time.RFC3339Nano, rec.CreateAskedAt); perr == nil && now.Before(asked.Add(commentCreateHold)) {
+			return s.alloc.RecordPullRequestCommentChecked(ctx, pr, time.Time{}, asked.Add(commentCreateHold))
+		}
+		if err := s.alloc.RecordPullRequestCommentCreateAsked(ctx, pr); err != nil {
+			return err
+		}
+		id, err = session.Create(ctx, pr.Number, body)
+	}
+
 	switch {
 	case errors.Is(err, ErrCommentRefused):
-		return s.alloc.RecordPullRequestCommentRefused(ctx, pr, hash)
+		return s.alloc.RecordPullRequestBodyRefused(ctx, pr, hash, now, next)
 	case err != nil:
 		return err
 	}
 
-	return s.alloc.RecordPullRequestComment(ctx, pr, id, hash)
+	return s.alloc.RecordPullRequestComment(ctx, pr, id, hash, now, next)
 }
 
-// commenterOf is the comments App of the one target every job ran for; none where the jobs ran
-// for more than one target, or for one holding no comments App, since which App speaks for the
-// pull request must not depend on the order its jobs were read.
+// commenterOf is the comments App of the one target every job ran for: each job's tier's target,
+// agreeing with the target its lease recorded where it recorded one. None where they disagree or
+// span targets, or where that target holds no comments App, since which App speaks for the pull
+// request must not depend on how a tier is mapped today or the order its jobs were read.
 func (s *Server) commenterOf(targets map[string]Target, jobs []alloc.JobSummary) (PullRequestCommenter, bool) {
 	name := ""
 	for i := range jobs {
 		t, ok := targets[jobs[i].Tier]
 		if !ok || (name != "" && t.Config.Name != name) {
+			return nil, false
+		}
+		if recorded := jobs[i].GitHubTarget; recorded != "" && !strings.EqualFold(recorded, t.Config.Path()) {
 			return nil, false
 		}
 		name = t.Config.Name
@@ -180,13 +240,13 @@ func (s *Server) commenterOf(targets map[string]Target, jobs []alloc.JobSummary)
 	return w, ok
 }
 
-// commentJobs is a pull request's jobs as its comment shows them: of each workflow, the jobs of
-// its newest run attempt alone, as the pull request now stands.
+// commentJobs is a pull request's jobs as its comment shows them: of each workflow, by its whole
+// path, the jobs of its newest run attempt alone, as the pull request now stands.
 func commentJobs(jobs []alloc.JobSummary) []prcomment.Job {
 	type attempt struct{ run, attempt int64 }
 	newest := map[string]attempt{}
 	for i := range jobs {
-		w, at := workflowOf(jobs[i].WorkflowRef), attempt{jobs[i].GitHubRunID, jobs[i].RunAttempt}
+		w, at := workflowPath(jobs[i].WorkflowRef), attempt{jobs[i].GitHubRunID, jobs[i].RunAttempt}
 		if n, ok := newest[w]; !ok || at.run > n.run || at.run == n.run && at.attempt > n.attempt {
 			newest[w] = at
 		}
@@ -195,11 +255,11 @@ func commentJobs(jobs []alloc.JobSummary) []prcomment.Job {
 	var out []prcomment.Job
 	for i := range jobs {
 		j := &jobs[i]
-		w := workflowOf(j.WorkflowRef)
+		w := workflowPath(j.WorkflowRef)
 		if (attempt{j.GitHubRunID, j.RunAttempt}) != newest[w] {
 			continue
 		}
-		job := prcomment.Job{Workflow: w, Name: j.JobName, Tier: j.Tier, Result: j.Result, Lease: j.LeaseID,
+		job := prcomment.Job{Workflow: workflowFile(w), Name: j.JobName, Tier: j.Tier, Result: j.Result, Lease: j.LeaseID,
 			State: prcomment.StateOf(j.Result, j.Conclusion != "", j.StartedAt != ""), Disrupted: j.Disruption != "",
 			Rerun: j.RunAttempt > 1}
 		if d, ok := j.Wait(); ok {
@@ -215,10 +275,16 @@ func commentJobs(jobs []alloc.JobSummary) []prcomment.Job {
 	return out
 }
 
-// workflowOf is a workflow's file, as its ref names it (owner/repository/.github/workflows/ci.yml@ref
-// is ci.yml), or the ref whole where it names none.
-func workflowOf(ref string) string {
+// workflowPath is a workflow's ref without its ref: owner/repository/.github/workflows/ci.yml, which
+// tells two repositories' ci.yml apart.
+func workflowPath(ref string) string {
 	path, _, _ := strings.Cut(ref, "@")
+
+	return path
+}
+
+// workflowFile is a workflow path's file, ci.yml, or the path whole where it names none.
+func workflowFile(path string) string {
 	if i := strings.LastIndex(path, "/"); i >= 0 && i+1 < len(path) {
 		return path[i+1:]
 	}

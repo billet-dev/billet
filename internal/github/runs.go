@@ -262,6 +262,11 @@ func (c *runnerGroupPolicyClient) RunIdentity(
 	}
 
 	pulls, read := runPullRequestsOf(body.PullRequests)
+	// A RECORD THAT SAYS TWO THINGS says nothing of the run's pull requests: a field named twice is
+	// one decoders keep either of. Its ids are held to the rule above all the same.
+	if repeatsAKey(raw) {
+		pulls, read = nil, false
+	}
 
 	return RunIdentity{ID: *body.ID, Repository: *body.Repository.FullName, RepositoryID: *body.Repository.ID,
 		OwnerID: *body.Repository.Owner.ID, PullRequests: pulls, PullRequestsRead: read}, nil

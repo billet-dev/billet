@@ -106,9 +106,16 @@ func (a *Allocator) RecordRepositoryProof(ctx context.Context, repository string
 			return nil
 		}
 		if err := q.RecordRunPullRequestRead(ctx, ledgerdb.RecordRunPullRequestReadParams{
-			RepositoryID: repositoryID, RunID: runID, ReadAt: a.now().UTC().Format(time.RFC3339Nano),
+			RepositoryID: repositoryID, RunID: runID, ReadAt: ts(a.now()),
 		}); err != nil {
 			return fmt.Errorf("alloc: record run %d's pull requests read: %w", runID, err)
+		}
+		// A READ WHOLE REPLACES WHAT THE LAST ONE LISTED: a pull request the run no longer lists is
+		// no longer its, and a list not read (above) leaves the last one standing.
+		if err := q.ClearRunPullRequests(ctx, ledgerdb.ClearRunPullRequestsParams{
+			RepositoryID: repositoryID, RunID: runID,
+		}); err != nil {
+			return fmt.Errorf("alloc: clear run %d's pull requests: %w", runID, err)
 		}
 		if rows == 0 {
 			return nil

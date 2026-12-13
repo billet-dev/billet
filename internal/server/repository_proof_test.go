@@ -141,7 +141,7 @@ func TestTheSweepRecordsARunsPullRequestsWithItsProof(t *testing.T) {
 	}
 
 	since := time.Now().Add(-time.Hour)
-	prs, err := p.a.PullRequestsWithJobs(t.Context(), since, 10)
+	prs, err := p.a.PullRequestsDue(t.Context(), since, time.Now(), 10)
 	if err != nil || len(prs) != 1 || prs[0] != (alloc.PullRequestRef{RepositoryID: 1428, Number: 7}) {
 		t.Fatalf("pull requests = %+v, %v; want acme/api's 7", prs, err)
 	}

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,14 +16,19 @@ const commentMarker = "<!-- billet:pull-request-comment v1 -->"
 // commentsStore is a pull request's comments as a fake GitHub keeps them.
 type commentsStore struct {
 	mu sync.Mutex
-	// comments in the order they were made; app is who wrote each.
+	// comments in the order they were made; app is who wrote each, zero a person.
 	comments []fakeComment
 	next     int64
 	posts    int
 	patches  []int64
-	bearers  []string
-	// postStatus, when set, answers every create.
-	postStatus int
+	// listRaw, when set, is answered to a list instead.
+	listRaw string
+	// writeStatus and writeBody, when set, answer every create and edit.
+	writeStatus int
+	writeBody   string
+	writeHeader http.Header
+	// answerID, when set, is the comment a write's answer names.
+	answerID int64
 	// foreignAnswer makes a write's answer name another App.
 	foreignAnswer bool
 }
@@ -33,15 +37,6 @@ type fakeComment struct {
 	id   int64
 	app  int64
 	body string
-}
-
-func (s *commentsStore) record(c fakeComment) map[string]any {
-	app := c.app
-	if s.foreignAnswer {
-		app = 99
-	}
-
-	return map[string]any{"id": c.id, "body": c.body, "performed_via_github_app": map[string]any{"id": app}}
 }
 
 func (s *commentsStore) handle(t *testing.T, mux *http.ServeMux) {
@@ -54,6 +49,17 @@ func (s *commentsStore) handle(t *testing.T, mux *http.ServeMux) {
 			t.Error(err)
 		}
 	}
+	record := func(c fakeComment) map[string]any {
+		app, id := c.app, c.id
+		if s.foreignAnswer {
+			app = 99
+		}
+		if s.answerID != 0 {
+			id = s.answerID
+		}
+
+		return map[string]any{"id": id, "body": c.body, "performed_via_github_app": map[string]any{"id": app}}
+	}
 	body := func(r *http.Request) string {
 		var in struct{ Body string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -63,11 +69,24 @@ func (s *commentsStore) handle(t *testing.T, mux *http.ServeMux) {
 		return in.Body
 	}
 	authorised := func(w http.ResponseWriter, r *http.Request) bool {
-		s.bearers = append(s.bearers, r.Header.Get("Authorization"))
 		if r.Header.Get("Authorization") != "Bearer "+mintedTok || r.PathValue("id") != strconv.Itoa(fakeRepoID) {
-			w.WriteHeader(http.StatusForbidden)
+			w.WriteHeader(http.StatusUnauthorized)
 
 			return false
+		}
+
+		return true
+	}
+	refused := func(w http.ResponseWriter) bool {
+		if s.writeStatus == 0 {
+			return false
+		}
+		for k, v := range s.writeHeader {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(s.writeStatus)
+		if _, err := w.Write([]byte(s.writeBody)); err != nil {
+			t.Error(err)
 		}
 
 		return true
@@ -80,15 +99,13 @@ func (s *commentsStore) handle(t *testing.T, mux *http.ServeMux) {
 			return
 		}
 		s.posts++
-		if s.postStatus != 0 {
-			reply(w, s.postStatus, map[string]any{"message": "Validation Failed"})
-
+		if refused(w) {
 			return
 		}
 		s.next++
 		c := fakeComment{id: 1000 + s.next, app: 7, body: body(r)}
 		s.comments = append(s.comments, c)
-		reply(w, http.StatusCreated, s.record(c))
+		reply(w, http.StatusCreated, record(c))
 	})
 	mux.HandleFunc("PATCH /repositories/{id}/issues/comments/{comment}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -98,10 +115,13 @@ func (s *commentsStore) handle(t *testing.T, mux *http.ServeMux) {
 		}
 		id, _ := strconv.ParseInt(r.PathValue("comment"), 10, 64) //nolint:errcheck // a bad id matches nothing.
 		s.patches = append(s.patches, id)
+		if refused(w) {
+			return
+		}
 		for i := range s.comments {
 			if s.comments[i].id == id {
 				s.comments[i].body = body(r)
-				reply(w, http.StatusOK, s.record(s.comments[i]))
+				reply(w, http.StatusOK, record(s.comments[i]))
 
 				return
 			}
@@ -114,10 +134,21 @@ func (s *commentsStore) handle(t *testing.T, mux *http.ServeMux) {
 		if !authorised(w, r) {
 			return
 		}
+		if s.listRaw != "" {
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write([]byte(s.listRaw)); err != nil {
+				t.Error(err)
+			}
+
+			return
+		}
 		list := []any{}
 		for _, c := range s.comments {
-			list = append(list, map[string]any{"id": c.id, "body": c.body,
-				"performed_via_github_app": map[string]any{"id": c.app}})
+			entry := map[string]any{"id": c.id, "body": c.body}
+			if c.app != 0 {
+				entry["performed_via_github_app"] = map[string]any{"id": c.app}
+			}
+			list = append(list, entry)
 		}
 		reply(w, http.StatusOK, list)
 	})
@@ -147,26 +178,30 @@ func commentsFake(t *testing.T, store *commentsStore) (*workspacesFake, Comments
 	return f, NewCommentsAppAt(srv.URL, OrganizationTarget("acme"), 7, 42, testAppKey())
 }
 
-func commentAsk(id int64) CommentAsk {
-	return CommentAsk{RepositoryID: fakeRepoID, Number: 31, Marker: commentMarker, Body: commentMarker + "\nhello",
-		CommentID: id}
+func open(t *testing.T, c CommentsApp) *CommentSession {
+	t.Helper()
+
+	s, err := c.Open(t.Context(), fakeRepoID)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	return s
 }
 
-// A PULL REQUEST'S FIRST COMMENT IS CREATED with a token for its one repository that may write pull requests
-// and nothing else, revoked once the write is answered.
-func TestAFirstCommentIsCreatedWithATokenOfItsOwn(t *testing.T) {
+// A SESSION'S TOKEN REACHES ITS ONE REPOSITORY AND MAY WRITE PULL REQUESTS ALONE, and is revoked when it closes.
+func TestASessionsTokenIsItsOwnAndRevoked(t *testing.T) {
 	t.Parallel()
 
 	store := &commentsStore{}
 	f, c := commentsFake(t, store)
+	s := open(t, c)
 
-	id, err := c.WriteComment(t.Context(), commentAsk(0))
-	if err != nil || id != 1001 {
-		t.Fatalf("WriteComment = %d, %v; want comment 1001", id, err)
+	id, err := s.Create(t.Context(), 31, commentMarker+"\nhello")
+	if err != nil || id != 1001 || store.posts != 1 {
+		t.Fatalf("Create = %d, %v with %d creates; want comment 1001", id, err, store.posts)
 	}
-	if store.posts != 1 || len(store.patches) != 0 || store.comments[0].body != commentMarker+"\nhello" {
-		t.Errorf("%d creates and %v edits, holding %+v; want one create", store.posts, store.patches, store.comments)
-	}
+	s.Close(t.Context())
 
 	f.mu.Lock()
 	asked, revoked := f.asked, slicesClone(f.revokedBearers)
@@ -182,105 +217,122 @@ func TestAFirstCommentIsCreatedWithATokenOfItsOwn(t *testing.T) {
 	}
 }
 
-// A COMMENT IS NEVER WRITTEN TWICE: a recorded one is edited; a recorded one gone, or one never recorded, is
-// found first among this App's own comments opening with the marker, and edited; another App's comment, and
-// this App's without the marker, are never taken for it.
-func TestACommentIsEditedWhereverItIsFound(t *testing.T) {
+// A REVOCATION GITHUB DID NOT CONFIRM IS ASKED AGAIN at the next Settle, and dropped once it is confirmed.
+func TestARevocationNotConfirmedIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	f, c := commentsFake(t, &commentsStore{})
+	f.revokeStatus = http.StatusBadGateway
+	open(t, c).Close(t.Context())
+
+	f.revokeStatus = http.StatusNoContent
+	c.Settle(t.Context())
+	c.Settle(t.Context())
+
+	f.mu.Lock()
+	revoked := slicesClone(f.revokedBearers)
+	f.mu.Unlock()
+	if len(revoked) != 2 {
+		t.Errorf("the token's revocation was asked %d times, want twice: refused, then confirmed once", len(revoked))
+	}
+}
+
+// BILLET'S OWN COMMENT IS FOUND BY THIS APP AND ITS MARKER ALONE, never a person's or another App's; and what
+// cannot be told (two of them, a list that is not one, an entry of this App's that cannot be read) is an error,
+// never "none".
+func TestBilletsCommentIsFoundOrCouldNotTell(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		held     []fakeComment
-		recorded int64
-		edited   []int64
+		store *commentsStore
+		want  int64
+		err   bool
 	}{
-		"recorded": {held: []fakeComment{{id: 500, app: 7, body: commentMarker + "\nold"}}, recorded: 500,
-			edited: []int64{500}},
-		"recorded and gone, found again": {held: []fakeComment{
-			{id: 501, app: 99, body: commentMarker + "\nanother App's"},
-			{id: 502, app: 7, body: "this App's, without the marker"},
-			{id: 503, app: 7, body: commentMarker + "\nold"},
-		}, recorded: 400, edited: []int64{400, 503}},
-		"never recorded": {held: []fakeComment{{id: 504, app: 7, body: commentMarker + "\nold"}}, edited: []int64{504}},
+		"none": {store: &commentsStore{comments: []fakeComment{
+			{id: 1, app: 0, body: commentMarker + "\na person's"},
+			{id: 2, app: 99, body: commentMarker + "\nanother App's"},
+			{id: 3, app: 7, body: "this App's, without the marker"},
+		}}},
+		"one":                {store: &commentsStore{comments: []fakeComment{{id: 4, app: 7, body: commentMarker}}}, want: 4},
+		"two":                {store: &commentsStore{comments: []fakeComment{{id: 5, app: 7, body: commentMarker}, {id: 6, app: 7, body: commentMarker}}}, err: true},
+		"null":               {store: &commentsStore{listRaw: `null`}, err: true},
+		"not a list":         {store: &commentsStore{listRaw: `{"id": 4}`}, err: true},
+		"no id":              {store: &commentsStore{listRaw: `[{"body":"` + commentMarker + `","performed_via_github_app":{"id":7}}]`}, err: true},
+		"no body":            {store: &commentsStore{listRaw: `[{"id":4,"performed_via_github_app":{"id":7}}]`}, err: true},
+		"a field twice":      {store: &commentsStore{listRaw: `[{"id":4,"id":5,"body":"x"}]`}, err: true},
+		"a person's, no app": {store: &commentsStore{listRaw: `[{"id":4,"body":"` + commentMarker + `"}]`}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			store := &commentsStore{comments: tc.held}
-			_, c := commentsFake(t, store)
-
-			id, err := c.WriteComment(t.Context(), commentAsk(tc.recorded))
-			want := tc.edited[len(tc.edited)-1]
-			if err != nil || id != want {
-				t.Fatalf("WriteComment = %d, %v; want %d", id, err, want)
-			}
-			if store.posts != 0 || len(store.patches) != len(tc.edited) || store.patches[len(store.patches)-1] != want {
-				t.Errorf("%d creates and edits %v; want edits %v and no create", store.posts, store.patches, tc.edited)
-			}
-			for _, cm := range store.comments {
-				if cm.id != want && strings.HasSuffix(cm.body, "hello") {
-					t.Errorf("comment %d was written over", cm.id)
-				}
-			}
-		})
-	}
-}
-
-// WHAT CANNOT BE TOLD WRITES NOTHING: two of this App's comments with the marker, an answer naming another
-// App's comment, or a refusal of the body, each without a create, and the token still revoked.
-func TestACommentNotToldWritesNothing(t *testing.T) {
-	t.Parallel()
-
-	two := &commentsStore{comments: []fakeComment{{id: 1, app: 7, body: commentMarker}, {id: 2, app: 7, body: commentMarker}}}
-	f, c := commentsFake(t, two)
-	if _, err := c.WriteComment(t.Context(), commentAsk(0)); !errors.Is(err, errNoAnswer) || two.posts != 0 ||
-		len(two.patches) != 0 {
-		t.Errorf("two of billet's comments: %v, %d creates, edits %v", err, two.posts, two.patches)
-	}
-	f.mu.Lock()
-	revoked := len(f.revokedBearers)
-	f.mu.Unlock()
-	if revoked != 1 {
-		t.Errorf("the token was revoked %d times after a write not made, want once", revoked)
-	}
-
-	foreign := &commentsStore{foreignAnswer: true}
-	_, c = commentsFake(t, foreign)
-	if _, err := c.WriteComment(t.Context(), commentAsk(0)); !errors.Is(err, errNoAnswer) {
-		t.Errorf("an answer naming another App's comment: %v", err)
-	}
-
-	refused := &commentsStore{postStatus: http.StatusUnprocessableEntity}
-	_, c = commentsFake(t, refused)
-	if _, err := c.WriteComment(t.Context(), commentAsk(0)); !errors.Is(err, ErrCommentRefused) {
-		t.Errorf("a 422: %v, want a refusal of the comment", err)
-	}
-
-	missing := &commentsStore{postStatus: http.StatusNotFound}
-	_, c = commentsFake(t, missing)
-	if _, err := c.WriteComment(t.Context(), commentAsk(0)); !errors.Is(err, ErrNoSuchPullRequest) {
-		t.Errorf("a 404 to the create: %v, want no such pull request", err)
-	}
-}
-
-// NOTHING IS MINTED FOR A COMMENT BILLET MAY NOT WRITE: a body without its marker, a repository by no id, or
-// one GitHub says is outside the target.
-func TestNothingIsMintedForACommentBilletMayNotWrite(t *testing.T) {
-	t.Parallel()
-
-	for name, ask := range map[string]CommentAsk{
-		"no marker":       {RepositoryID: fakeRepoID, Number: 31, Marker: commentMarker, Body: "hello"},
-		"no repository":   {Number: 31, Marker: commentMarker, Body: commentMarker},
-		"no pull request": {RepositoryID: fakeRepoID, Marker: commentMarker, Body: commentMarker},
-	} {
-		f, c := commentsFake(t, &commentsStore{})
-		if _, err := c.WriteComment(t.Context(), ask); err == nil || f.workspaceMints.Load() != 0 {
-			t.Errorf("%s: %v with %d mints", name, err, f.workspaceMints.Load())
+		_, c := commentsFake(t, tc.store)
+		found, ok, err := open(t, c).Find(t.Context(), 31, commentMarker)
+		switch {
+		case tc.err && (err == nil || !errors.Is(err, errNoAnswer)):
+			t.Errorf("%s: Find = %+v, %v, %v; want could-not-tell", name, found, ok, err)
+		case !tc.err && (err != nil || ok != (tc.want != 0) || found.ID != tc.want):
+			t.Errorf("%s: Find = %+v, %v, %v; want %d", name, found, ok, err, tc.want)
 		}
 	}
+}
+
+// AN EDIT'S ANSWER MUST NAME THE COMMENT EDITED, as this App's.
+func TestAnEditsAnswerNamesTheCommentEdited(t *testing.T) {
+	t.Parallel()
+
+	store := &commentsStore{comments: []fakeComment{{id: 4, app: 7, body: commentMarker}}}
+	_, c := commentsFake(t, store)
+	if err := open(t, c).Edit(t.Context(), 4, commentMarker+"\nnew"); err != nil || store.comments[0].body != commentMarker+"\nnew" {
+		t.Fatalf("Edit = %v, holding %+v", err, store.comments)
+	}
+
+	for name, s := range map[string]*commentsStore{
+		"another id":    {comments: []fakeComment{{id: 4, app: 7, body: commentMarker}}, answerID: 5},
+		"another App's": {comments: []fakeComment{{id: 4, app: 7, body: commentMarker}}, foreignAnswer: true},
+	} {
+		_, c := commentsFake(t, s)
+		if err := open(t, c).Edit(t.Context(), 4, commentMarker); !errors.Is(err, errNoAnswer) {
+			t.Errorf("%s: Edit = %v, want could-not-tell", name, err)
+		}
+	}
+}
+
+// GITHUB'S REFUSALS ARE TOLD APART: a 422 naming the body is a verdict on it; a throttle is a throttle, whatever
+// its status; a 403 or a 404 is a pull request not reached; any other 422 says nothing of the body.
+func TestACommentsRefusalsAreToldApart(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		status   int
+		body     string
+		header   http.Header
+		refused  bool
+		notReach bool
+	}{
+		"a body too long": {status: 422, body: `{"message":"Validation Failed","errors":[{"field":"body","code":"custom"}]}`,
+			refused: true},
+		"another 422":          {status: 422, body: `{"message":"Validation Failed","errors":[{"field":"issue"}]}`},
+		"locked":               {status: 403, body: `{"message":"Unable to create comment because issue is locked."}`, notReach: true},
+		"a secondary limit":    {status: 403, body: `{"message":"You have exceeded a secondary rate limit."}`},
+		"a primary limit":      {status: 403, body: `{"message":"API rate limit exceeded"}`, header: http.Header{"X-Ratelimit-Remaining": {"0"}}},
+		"no such pull request": {status: 404, body: `{"message":"Not Found"}`, notReach: true},
+	} {
+		_, c := commentsFake(t, &commentsStore{writeStatus: tc.status, writeBody: tc.body, writeHeader: tc.header})
+		_, err := open(t, c).Create(t.Context(), 31, commentMarker)
+		if err == nil || errors.Is(err, ErrCommentRefused) != tc.refused || errors.Is(err, ErrNoSuchPullRequest) != tc.notReach {
+			t.Errorf("%s: %v; want refused %v, not reached %v", name, err, tc.refused, tc.notReach)
+		}
+	}
+}
+
+// NOTHING IS MINTED FOR A REPOSITORY BILLET MAY NOT WRITE: one by no id, or one GitHub says is outside the target.
+func TestNothingIsMintedOutsideTheTarget(t *testing.T) {
+	t.Parallel()
 
 	f, c := commentsFake(t, &commentsStore{})
+	if _, err := c.Open(t.Context(), 0); err == nil || f.workspaceMints.Load() != 0 {
+		t.Errorf("no repository: %v with %d mints", err, f.workspaceMints.Load())
+	}
+
 	f.repo["full_name"] = "elsewhere/widgets"
-	if _, err := c.WriteComment(t.Context(), commentAsk(0)); !errors.Is(err, ErrOutsideTarget) || f.workspaceMints.Load() != 0 {
+	if _, err := c.Open(t.Context(), fakeRepoID); !errors.Is(err, ErrOutsideTarget) || f.workspaceMints.Load() != 0 {
 		t.Errorf("a repository outside the target: %v with %d mints", err, f.workspaceMints.Load())
 	}
 }

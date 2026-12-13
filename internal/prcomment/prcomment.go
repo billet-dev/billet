@@ -8,12 +8,12 @@
 // package renders what it is handed and nothing else.
 //
 // EVERY NAME GITHUB GAVE IS INERT TEXT. A workflow's or a job's name is chosen by
-// whoever wrote the workflow, so it is rendered with every character outside a small
-// safe set as a numeric character reference, which no Markdown or HTML is made of. AND
-// A REFERENCE ALONE IS NOT ENOUGH: a reference is resolved to its character before
-// GitHub finds mentions, issue references and bare links in the text, so each of '@',
-// '#', ':', '.' and '/' is followed by a zero-width space, which no mention, reference
-// or link runs across. Not yet measured on GitHub's renderer (#519).
+// whoever wrote the workflow, so it is rendered as a code span, inside which GitHub reads
+// no markup, HTML, link, @mention, issue reference, commit SHA or repository autolink:
+// characters escaped one by one, a reference resolved before GitHub looks for mentions,
+// still left a SHA or a configured autolink such as TICKET-123 a link. Its fence is longer
+// than any run of backticks inside it, a pipe is escaped for the table it sits in, and a
+// line break is a space. Not yet measured on GitHub's renderer (#519).
 package prcomment
 
 import (
@@ -95,13 +95,6 @@ var results = map[string]string{
 // maxBody is the most bytes a body's rows may take, under GitHub's limit on a comment's size (65,536
 // characters, not yet measured, #519); the rows past it are counted, not shown.
 const maxBody = 60_000
-
-// breakAfter is the characters a mention, an issue reference or a link is made across,
-// each followed by zeroWidthSpace.
-const breakAfter = "@#:./"
-
-// zeroWidthSpace is U+200B as a reference.
-const zeroWidthSpace = "&#8203;"
 
 // maxName is how many characters of a name are shown.
 const maxName = 100
@@ -249,39 +242,57 @@ func leaseID(s string) bool {
 	return true
 }
 
-// Inert is s as text nothing reads as markup: at most maxName characters, every control
-// and line break a space, every character but an ASCII letter or digit, a space, '-', ','
-// or a parenthesis written as a numeric character reference, and each of "@#:./"
-// followed by a zero-width space. An empty name reads "(none)".
+// Inert is s as a code span nothing in it is read out of: at most maxName characters, every
+// control and line break a space, every pipe escaped for a table, fenced by one backtick more than
+// the longest run inside and padded where it begins or ends with one. An empty name reads "(none)".
 func Inert(s string) string {
 	if !utf8.ValidString(s) {
-		s = strings.ToValidUTF8(s, "�")
+		s = strings.ToValidUTF8(s, "\uFFFD")
 	}
+
 	var b strings.Builder
-	n := 0
+	n, cut := 0, false
 	for _, r := range s {
 		if n == maxName {
-			b.WriteString("&#8230;")
+			cut = true
 
 			break
 		}
 		n++
 		switch {
-		case unicode.IsControl(r) || r == ' ' || r == ' ':
+		case unicode.IsControl(r) || r == '\u2028' || r == '\u2029':
 			b.WriteByte(' ')
-		case r < utf8.RuneSelf && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
-			strings.ContainsRune(" -,()", r)):
-			b.WriteRune(r)
+		case r == '|':
+			b.WriteString(`\|`)
 		default:
-			fmt.Fprintf(&b, "&#%d;", r)
-			if strings.ContainsRune(breakAfter, r) {
-				b.WriteString(zeroWidthSpace)
-			}
+			b.WriteRune(r)
 		}
 	}
-	if strings.TrimSpace(b.String()) == "" {
+
+	inner := b.String()
+	if strings.TrimSpace(inner) == "" {
 		return "(none)"
 	}
 
-	return b.String()
+	run, longest := 0, 0
+	for _, r := range inner {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(inner, "`") || strings.HasSuffix(inner, "`") || strings.HasPrefix(inner, " ") ||
+		strings.HasSuffix(inner, " ") {
+		inner = " " + inner + " "
+	}
+
+	out := fence + inner + fence
+	if cut {
+		out += "…"
+	}
+
+	return out
 }

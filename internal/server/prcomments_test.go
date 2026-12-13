@@ -13,41 +13,102 @@ import (
 	"github.com/billet-dev/billet/internal/prcomment"
 )
 
-// fakeCommenter is a target's comments App: it keeps what it was asked, and answers err or the next id.
+// fakeCommenter is a target's comments App over one pull request's comments: it keeps billet's comment as GitHub
+// would, what it was asked, and answers err where a test sets one.
 type fakeCommenter struct {
-	mu    sync.Mutex
-	asked []PullRequestCommentAsk
-	err   error
+	mu       sync.Mutex
+	comment  *FoundComment
+	next     int64
+	creates  []string
+	edits    []int64
+	opened   int
+	closed   int
+	settled  int
+	findErr  error
+	writeErr error
+	// createdAndLost answers a create with an error after GitHub holds the comment.
+	createdAndLost bool
 }
 
-func (f *fakeCommenter) WriteComment(_ context.Context, ask PullRequestCommentAsk) (int64, error) {
+func (f *fakeCommenter) Open(context.Context, int64) (PullRequestCommentSession, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.opened++
 
-	f.asked = append(f.asked, ask)
-	if f.err != nil {
-		return 0, f.err
+	return f, nil
+}
+
+func (f *fakeCommenter) Settle(context.Context) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settled++
+}
+
+func (f *fakeCommenter) Find(context.Context, int64, string) (FoundComment, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.findErr != nil {
+		return FoundComment{}, false, f.findErr
+	}
+	if f.comment == nil {
+		return FoundComment{}, false, nil
 	}
 
-	return 1000 + int64(len(f.asked)), nil
+	return *f.comment, true, nil
 }
 
-func (f *fakeCommenter) writes() []PullRequestCommentAsk {
+func (f *fakeCommenter) Edit(_ context.Context, id int64, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.edits = append(f.edits, id)
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	f.comment.Body = body
+
+	return nil
+}
+
+func (f *fakeCommenter) Create(_ context.Context, _ int64, body string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.creates = append(f.creates, body)
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+	f.next++
+	f.comment = &FoundComment{ID: 1000 + f.next, Body: body}
+	if f.createdAndLost {
+		return 0, errors.New("connection reset after the create")
+	}
+
+	return f.comment.ID, nil
+}
+
+func (f *fakeCommenter) Close(context.Context) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed++
+}
+
+func (f *fakeCommenter) counts() (creates, edits, opened, closed int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return append([]PullRequestCommentAsk(nil), f.asked...)
+	return len(f.creates), len(f.edits), f.opened, f.closed
 }
 
+var pr7 = alloc.PullRequestRef{RepositoryID: 1428, Number: 7}
+
 // commentStack is run 600's two jobs, proved acme/api's (1428), the run listing pull request 7 of the same
-// repository, and a control plane commenting through writer for target "acme".
+// repository, and a control plane commenting through writer for target "acme" (org acme).
 func commentStack(t *testing.T, writer PullRequestCommenter) (*Server, *alloc.Allocator, map[string]Target) {
 	t.Helper()
 
 	p, _, _ := startedInRun600(t)
 	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api",
 		pulls: alloc.RunPullRequests{Read: true, List: []alloc.RunPullRequest{{Number: 7, BaseRepositoryID: 1428}}}}
-	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
+	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: reader}}
 	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil, WithPullRequestComments(&PullRequestComments{
 		ByTarget: map[string]PullRequestCommenter{"acme": writer}, Edge: "https://billet.example.com"}))
 	s.proveRepositoriesOnce(t.Context(), targets, newRepositoryProofSweep(), time.Now())
@@ -55,73 +116,135 @@ func commentStack(t *testing.T, writer PullRequestCommenter) (*Server, *alloc.Al
 	return s, p.a, targets
 }
 
-// A PULL REQUEST'S COMMENT IS WRITTEN ONCE, AND AGAIN ONLY WHEN ITS BODY CHANGED (#519): by its repository's id
-// and number, its body billet's rendering of its own jobs, recorded with the comment's id, which the next write
-// edits.
+func succeedAll(t *testing.T, a *alloc.Allocator) {
+	t.Helper()
+
+	jobs, err := a.PullRequestJobs(t.Context(), pr7, time.Now().Add(-time.Hour))
+	if err != nil || len(jobs) == 0 {
+		t.Fatalf("pull request 7's jobs: %v, %v", jobs, err)
+	}
+	for i := range jobs {
+		if err := a.RecordJobResult(t.Context(), jobs[i].LeaseID, alloc.ResultSucceeded, jobs[i].GitHubRunID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A PULL REQUEST'S COMMENT IS CREATED ONCE, EDITED WHEN ITS BODY CHANGED, AND AT MOST ONCE A MINUTE (#519):
+// billet's own found first, its session closed every time, a restart's first pass bound by the same minute.
 func TestAPullRequestsCommentIsWrittenWhenItChanged(t *testing.T) {
 	t.Parallel()
 
 	writer := &fakeCommenter{}
 	s, a, targets := commentStack(t, writer)
-	pr := alloc.PullRequestRef{RepositoryID: 1428, Number: 7}
+	now := time.Now()
 
-	s.writeCommentsOnce(t.Context(), targets, commentHolds{}, time.Now())
-	got := writer.writes()
-	if len(got) != 1 || got[0].RepositoryID != 1428 || got[0].Number != 7 || got[0].CommentID != 0 ||
-		got[0].Marker != prcomment.Marker || !strings.HasPrefix(got[0].Body, prcomment.Marker) ||
-		!strings.Contains(got[0].Body, "ran 2 jobs of this pull request") {
-		t.Fatalf("the first pass wrote %+v; want pull request 7's comment of its two jobs", got)
+	s.writeCommentsOnce(t.Context(), targets, now)
+	if creates, edits, _, _ := writer.counts(); creates != 1 || edits != 0 ||
+		!strings.Contains(writer.creates[0], "ran 2 jobs of this pull request") ||
+		!strings.HasPrefix(writer.creates[0], prcomment.Marker) {
+		t.Fatalf("the first pass made %d creates and %d edits: %q", creates, edits, writer.creates)
 	}
-	rec, found, err := a.ReadPullRequestComment(t.Context(), pr)
-	if err != nil || !found || rec.CommentID != 1001 || rec.BodyHash != prcomment.Hash(got[0].Body) {
-		t.Fatalf("the comment's record = %+v, %v, %v", rec, found, err)
-	}
-
-	// NOTHING CHANGED, NOTHING WRITTEN.
-	s.writeCommentsOnce(t.Context(), targets, commentHolds{}, time.Now())
-	if n := len(writer.writes()); n != 1 {
-		t.Errorf("a pass with nothing changed wrote %d times", n-1)
+	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+	if err != nil || rec.CommentID != 1001 || rec.BodyHash != prcomment.Hash(writer.creates[0]) || rec.CreateAskedAt != "" {
+		t.Fatalf("the comment's record = %+v, %v", rec, err)
 	}
 
-	// A JOB'S RESULT CHANGES THE BODY, which edits the comment recorded.
-	for _, j := range jobsOf(t, a, pr) {
-		if err := a.RecordJobResult(t.Context(), j.LeaseID, alloc.ResultSucceeded, j.GitHubRunID); err != nil {
-			t.Fatal(err)
-		}
+	// NOTHING CHANGED, NOTHING WRITTEN, and no session opened: not due, and asked of itself, its body the one written.
+	s.writeCommentsOnce(t.Context(), targets, now.Add(2*time.Minute))
+	if err := s.writeComment(t.Context(), targets, pr7, now); err != nil {
+		t.Fatal(err)
 	}
-	s.writeCommentsOnce(t.Context(), targets, commentHolds{}, time.Now())
-	got = writer.writes()
-	if len(got) != 2 || got[1].CommentID != 1001 || !strings.Contains(got[1].Body, "2 succeeded") {
-		t.Errorf("a pass after the results wrote %+v; want comment 1001 edited to say both succeeded", got[1:])
+	if creates, edits, opened, _ := writer.counts(); creates != 1 || edits != 0 || opened != 1 {
+		t.Errorf("a pass with nothing changed made %d creates, %d edits, %d sessions", creates, edits, opened)
+	}
+
+	// CHANGED WITHIN THE MINUTE OF THE WRITE: nothing until the minute passed, even on a new control plane.
+	succeedAll(t, a)
+	again := New(a, nil, nil, "test", nil, WithPullRequestComments(s.comments))
+	again.writeCommentsOnce(t.Context(), targets, now.Add(30*time.Second))
+	if _, edits, _, _ := writer.counts(); edits != 0 {
+		t.Errorf("a pass within the minute of the last write edited %d times", edits)
+	}
+	again.writeCommentsOnce(t.Context(), targets, now.Add(3*time.Minute))
+	if creates, edits, opened, closed := writer.counts(); creates != 1 || edits != 1 || writer.edits[0] != 1001 ||
+		!strings.Contains(writer.comment.Body, "2 succeeded") || opened != closed {
+		t.Errorf("after the results: %d creates, edits %v, body %q, %d opened, %d closed", creates, writer.edits,
+			writer.comment.Body, opened, closed)
 	}
 }
 
-func jobsOf(t *testing.T, a *alloc.Allocator, pr alloc.PullRequestRef) []alloc.JobSummary {
-	t.Helper()
+// A COMMENT GITHUB HOLDS AND THE LEDGER LOST IS ADOPTED, never written again: as it stands where it says the
+// body, edited where it does not.
+func TestACommentTheLedgerLostIsAdopted(t *testing.T) {
+	t.Parallel()
 
-	jobs, err := a.PullRequestJobs(t.Context(), pr, time.Now().Add(-time.Hour))
-	if err != nil || len(jobs) == 0 {
-		t.Fatalf("pull request %+v's jobs: %v, %v", pr, jobs, err)
+	writer := &fakeCommenter{createdAndLost: true}
+	s, a, targets := commentStack(t, writer)
+	now := time.Now()
+
+	s.writeCommentsOnce(t.Context(), targets, now)
+	if creates, _, _, _ := writer.counts(); creates != 1 {
+		t.Fatalf("the first pass made %d creates", creates)
+	}
+	if rec, _, err := a.ReadPullRequestComment(t.Context(), pr7); err != nil || rec.CommentID != 0 || rec.CreateAskedAt == "" {
+		t.Fatalf("a create answered with an error was recorded as %+v (%v); want asked and not recorded", rec, err)
 	}
 
-	return jobs
+	// THE NEXT PASS, past its retry: GitHub holds the body it would write, which is adopted as it stands.
+	writer.createdAndLost = false
+	s.writeCommentsOnce(t.Context(), targets, now.Add(commentRetryFor+time.Second))
+	creates, edits, _, _ := writer.counts()
+	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+	if creates != 1 || edits != 0 || err != nil || rec.CommentID != 1001 || rec.CreateAskedAt != "" {
+		t.Errorf("recovery made %d creates and %d edits, recording %+v (%v); want 1001 adopted", creates, edits, rec, err)
+	}
 }
 
-// A BODY GITHUB REFUSED IS NOT SENT AGAIN, and a pull request the App does not reach, or whose write failed, is
-// left alone for a while, never asked again on every pass.
+// A CREATE ASKED AND NOT FOUND IS WAITED ON before it is asked again, so a controller that lost its claim with
+// one in flight never leaves two comments.
+func TestACreateAskedIsWaitedOn(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{}
+	s, a, targets := commentStack(t, writer)
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+
+	s.writeCommentsOnce(t.Context(), targets, now)
+	if creates, _, _, _ := writer.counts(); creates != 0 {
+		t.Fatalf("a create asked a moment ago was asked again (%d)", creates)
+	}
+	s.writeCommentsOnce(t.Context(), targets, now.Add(commentCreateHold-time.Minute))
+	if creates, _, _, _ := writer.counts(); creates != 0 {
+		t.Errorf("a create asked was asked again within its hold (%d)", creates)
+	}
+	s.writeCommentsOnce(t.Context(), targets, now.Add(commentCreateHold+time.Minute))
+	if creates, _, _, _ := writer.counts(); creates != 1 {
+		t.Errorf("a create asked and never answered was not asked again past its hold (%d)", creates)
+	}
+}
+
+// A BODY GITHUB REFUSED IS NOT SENT AGAIN, every refused one kept; a pull request the App does not reach, or whose
+// write failed, is left alone for a while by its next time, whatever control plane looks.
 func TestACommentNotWrittenIsNotAskedOnEveryPass(t *testing.T) {
 	t.Parallel()
 
-	refused := &fakeCommenter{err: ErrCommentRefused}
+	refused := &fakeCommenter{writeErr: ErrCommentRefused}
 	s, a, targets := commentStack(t, refused)
-	s.writeCommentsOnce(t.Context(), targets, commentHolds{}, time.Now())
-	s.writeCommentsOnce(t.Context(), targets, commentHolds{}, time.Now())
-	if n := len(refused.writes()); n != 1 {
-		t.Errorf("a refused body was sent %d times", n)
+	now := time.Now()
+	s.writeCommentsOnce(t.Context(), targets, now)
+	// ASKED OF THE PULL REQUEST ITSELF, past the due list, which would not list it unchanged.
+	if err := s.writeComment(t.Context(), targets, pr7, now.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
 	}
-	if rec, _, err := a.ReadPullRequestComment(t.Context(), alloc.PullRequestRef{RepositoryID: 1428, Number: 7}); err != nil ||
-		rec.RefusedHash == "" || rec.CommentID != 0 {
-		t.Errorf("the refusal's record = %+v, %v", rec, err)
+	if creates, _, opened, _ := refused.counts(); creates != 1 || opened != 1 {
+		t.Errorf("a refused body was sent %d times through %d sessions", creates, opened)
+	}
+	if got, err := a.PullRequestBodyRefused(t.Context(), pr7, prcomment.Hash(refused.creates[0])); err != nil || !got {
+		t.Errorf("the refusal was not recorded: %v, %v", got, err)
 	}
 
 	for name, tc := range map[string]struct {
@@ -131,51 +254,90 @@ func TestACommentNotWrittenIsNotAskedOnEveryPass(t *testing.T) {
 		"not reached": {ErrCommentNotReached, commentNotReachedFor},
 		"failed":      {errors.New("connection reset"), commentRetryFor},
 	} {
-		writer := &fakeCommenter{err: tc.err}
+		writer := &fakeCommenter{findErr: tc.err}
 		s, _, targets := commentStack(t, writer)
-		holds, now := commentHolds{}, time.Now()
-		s.writeCommentsOnce(t.Context(), targets, holds, now)
-		s.writeCommentsOnce(t.Context(), targets, holds, now.Add(tc.wait-time.Second))
-		if n := len(writer.writes()); n != 1 {
-			t.Errorf("%s: asked %d times within its wait", name, n)
+		now := time.Now()
+		s.writeCommentsOnce(t.Context(), targets, now)
+		s.writeCommentsOnce(t.Context(), targets, now.Add(tc.wait-time.Second))
+		if _, _, opened, _ := writer.counts(); opened != 1 {
+			t.Errorf("%s: asked %d times within its wait", name, opened)
 		}
-		s.writeCommentsOnce(t.Context(), targets, holds, now.Add(tc.wait))
-		if n := len(writer.writes()); n != 2 {
-			t.Errorf("%s: asked %d times once its wait passed, want 2", name, n)
+		s.writeCommentsOnce(t.Context(), targets, now.Add(tc.wait+time.Second))
+		if _, _, opened, _ := writer.counts(); opened != 2 {
+			t.Errorf("%s: asked %d times once its wait passed, want 2", name, opened)
 		}
 	}
 }
 
-// A PULL REQUEST WHOSE JOBS RAN FOR A TARGET WITH NO COMMENTS APP IS NOT COMMENTED ON.
-func TestNoCommentWithoutTheTargetsCommentsApp(t *testing.T) {
+// A PULL REQUEST WHOSE JOBS ARE NOT ONE TARGET'S BY BOTH ITS TIERS AND ITS LEASES IS NOT COMMENTED ON: a target
+// with no comments App, jobs of two targets, or a job whose lease recorded another target than its tier maps to.
+func TestNoCommentWithoutOneTargetsCommentsApp(t *testing.T) {
 	t.Parallel()
 
 	writer := &fakeCommenter{}
-	s, _, targets := commentStack(t, writer)
+	s, a, targets := commentStack(t, writer)
+	jobs, err := a.PullRequestJobs(t.Context(), pr7, time.Now().Add(-time.Hour))
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("pull request 7's jobs: %v, %v", jobs, err)
+	}
+
+	if _, ok := s.commenterOf(targets, jobs); !ok {
+		t.Fatal("the pull request's own target's App was not chosen")
+	}
+
+	other := map[string]Target{}
+	for k, v := range targets {
+		other[k] = v
+	}
+	split := append([]alloc.JobSummary(nil), jobs...)
+	split[1].Tier = "elsewhere"
+	other["elsewhere"] = Target{Config: config.GitHubTarget{Name: "beta", Org: "beta"}}
+	if _, ok := s.commenterOf(other, split); ok {
+		t.Error("jobs of two targets chose an App")
+	}
+
+	recorded := append([]alloc.JobSummary(nil), jobs...)
+	recorded[0].GitHubTarget = "beta"
+	if _, ok := s.commenterOf(targets, recorded); ok {
+		t.Error("a job whose lease recorded another target chose its tier's App")
+	}
+	recorded[0].GitHubTarget = "ACME"
+	if _, ok := s.commenterOf(targets, recorded); !ok {
+		t.Error("a job whose lease recorded its target in another case was refused")
+	}
+
 	s.comments.ByTarget = map[string]PullRequestCommenter{"other": writer}
-	s.writeCommentsOnce(t.Context(), targets, commentHolds{}, time.Now())
-	if n := len(writer.writes()); n != 0 {
-		t.Errorf("a pull request of a target with no comments App was commented on %d times", n)
+	s.writeCommentsOnce(t.Context(), targets, time.Now())
+	if _, _, opened, _ := writer.counts(); opened != 0 {
+		t.Errorf("a pull request of a target with no comments App was asked of %d times", opened)
 	}
 }
 
-// A COMMENT SHOWS EACH WORKFLOW'S NEWEST RUN ATTEMPT ALONE, by its file's name.
+// A COMMENT SHOWS EACH WORKFLOW'S NEWEST RUN ATTEMPT ALONE, a workflow by its whole path, so two repositories'
+// ci.yml are two workflows.
 func TestACommentShowsEachWorkflowsNewestAttempt(t *testing.T) {
 	t.Parallel()
 
+	ref := func(repo, file string) string { return repo + "/.github/workflows/" + file + "@refs/pull/7/merge" }
 	jobs := []alloc.JobSummary{
-		{LeaseID: "a", WorkflowRef: "acme/api/.github/workflows/ci.yml@refs/pull/7/merge", JobName: "test",
-			GitHubRunID: 600, RunAttempt: 1, Result: "failed"},
-		{LeaseID: "b", WorkflowRef: "acme/api/.github/workflows/ci.yml@refs/pull/7/merge", JobName: "test",
-			GitHubRunID: 600, RunAttempt: 2, StartedAt: "2026-12-13T10:00:00Z"},
-		{LeaseID: "c", WorkflowRef: "acme/api/.github/workflows/lint.yml@refs/pull/7/merge", JobName: "lint",
-			GitHubRunID: 601, RunAttempt: 1, Result: "succeeded"},
-		{LeaseID: "d", WorkflowRef: "acme/api/.github/workflows/lint.yml@refs/pull/7/merge", JobName: "lint",
-			GitHubRunID: 599, RunAttempt: 3, Result: "failed"},
+		{LeaseID: "a", WorkflowRef: ref("acme/api", "ci.yml"), JobName: "test", GitHubRunID: 600, RunAttempt: 1,
+			Result: "failed"},
+		{LeaseID: "b", WorkflowRef: ref("acme/api", "ci.yml"), JobName: "test", GitHubRunID: 600, RunAttempt: 2,
+			StartedAt: "2026-12-13T10:00:00Z"},
+		{LeaseID: "c", WorkflowRef: ref("acme/api", "lint.yml"), JobName: "lint", GitHubRunID: 601, RunAttempt: 1,
+			Result: "succeeded"},
+		{LeaseID: "d", WorkflowRef: ref("acme/api", "lint.yml"), JobName: "lint", GitHubRunID: 599, RunAttempt: 3,
+			Result: "failed"},
+		{LeaseID: "e", WorkflowRef: ref("acme/shared", "ci.yml"), JobName: "shared", GitHubRunID: 598, RunAttempt: 1,
+			Result: "failed"},
 	}
 	got := commentJobs(jobs)
-	if len(got) != 2 || got[0].Lease != "b" || got[0].Workflow != "ci.yml" || got[0].State != prcomment.Running ||
-		!got[0].Rerun || got[1].Lease != "c" || got[1].Workflow != "lint.yml" || got[1].State != prcomment.Finished {
-		t.Errorf("commentJobs = %+v; want ci.yml's second attempt and lint.yml's newest run", got)
+	leases := []string{}
+	for _, j := range got {
+		leases = append(leases, j.Lease)
+	}
+	if strings.Join(leases, ",") != "b,c,e" || got[0].Workflow != "ci.yml" || got[0].State != prcomment.Running ||
+		!got[0].Rerun || got[2].Workflow != "ci.yml" {
+		t.Errorf("commentJobs = %+v; want ci.yml's second attempt, lint.yml's newest run and the shared ci.yml", got)
 	}
 }

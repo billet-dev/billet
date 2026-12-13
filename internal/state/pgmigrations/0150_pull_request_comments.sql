@@ -20,7 +20,7 @@ CREATE TABLE run_pull_requests (
     run_id bigint NOT NULL CHECK (run_id > 0),
     number bigint NOT NULL CHECK (number > 0),
     base_repository_id bigint NOT NULL CHECK (base_repository_id > 0),
-    PRIMARY KEY (repository_id, run_id, number)
+    PRIMARY KEY (repository_id, run_id, number, base_repository_id)
 );
 -- +billet:end
 
@@ -35,7 +35,19 @@ CREATE TABLE pull_request_comments (
     comment_id bigint NOT NULL DEFAULT 0 CHECK (comment_id >= 0),
     body_hash text NOT NULL DEFAULT '',
     written_at text NOT NULL DEFAULT '',
-    refused_hash text NOT NULL DEFAULT '',
+    checked_at text NOT NULL DEFAULT '',
+    next_at text NOT NULL DEFAULT '',
+    create_asked_at text NOT NULL DEFAULT '',
     PRIMARY KEY (repository_id, number)
+);
+-- +billet:end
+
+-- +billet:statement
+CREATE TABLE pull_request_comment_refusals (
+    repository_id bigint NOT NULL CHECK (repository_id > 0),
+    number bigint NOT NULL CHECK (number > 0),
+    body_hash text NOT NULL,
+    refused_at text NOT NULL,
+    PRIMARY KEY (repository_id, number, body_hash)
 );
 -- +billet:end

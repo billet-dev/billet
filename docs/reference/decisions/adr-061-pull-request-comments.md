@@ -21,7 +21,8 @@ A comment must also be about the right jobs. A job's repository was recorded by 
 
 **Which pull request a run belongs to is read once, by the runner App, from the read it already makes.**
 - The repository-id sweep records the run's pull requests (number, base repository id) in the same transaction as its proof, with the run's read (migration 150).
-- A run read listing none has a read and no pull request. A run with no read was never read, which is never "none": a list absent, malformed or past 64 records nothing and proves the run's ids all the same.
+- A run read listing none has a read and no pull request. A run with no read was never read, which is never "none": a list absent, malformed, naming a field twice or past 64 records nothing and proves the run's ids all the same.
+- A run read whole again replaces what it listed, so a pull request it no longer lists is no longer its. Each listing is keyed by its number and its base repository's id, since a number is its own repository's.
 - The comments App never reads a run: it would need `actions: read`.
 
 **No comment names another repository's job.** A job is in a pull request's comment only where all three hold:
@@ -33,20 +34,25 @@ A fork's pull request is listed by no run's record of its base repository (GitHu
 
 **Everything by id.** Every request names the repository by its id (`/repositories/{id}/…`), read by it, so a rename never redirects a comment.
 
-**Each write has a token of its own:** one repository, `pull_requests: write` alone. It is minted through the workspaces App's hardened minter and revoked once the write is answered.
+**Each pull request's write has a session of its own:** one token for its one repository, `pull_requests: write` alone, minted through the workspaces App's hardened minter and revoked when the session closes. A revocation GitHub does not confirm, and every token a refused mint carried, is asked again on every pass until the token expires.
 
-**One comment per pull request, edited in place.** The ledger keeps its id and its body's digest.
-- A comment recorded is edited.
-- One gone, or never recorded (a crash between GitHub's answer and the ledger), is found again among the comments this App wrote that open with billet's marker before anything is created.
-- Two such comments are could-not-tell, and nothing is written.
-- A body GitHub refused is recorded by its digest and not sent again.
+**One comment per pull request, edited in place, found by GitHub's word every time.** The ledger keeps its id and its body's digest, and a body unchanged sends nothing. Every write first lists the pull request's comments for the one this App wrote that opens with billet's marker, so a recorded id never points an edit at a comment that is not billet's:
+- one found that already says the body is adopted as it stands (a create answered and never recorded);
+- one found otherwise is edited, and GitHub's answer must name that same comment;
+- none found is created, but only after the create is recorded in the ledger under the controller's fence: a controller that lost its claim sends nothing, and a successor that finds a create asked in the last five minutes and no comment waits, so two controllers never each create one;
+- two found, a list that is not one, or an entry of this App's that cannot be read, is could-not-tell, and nothing is written.
+
+Only a 422 naming the body is a refusal of it: that body is recorded by its digest, every refused one kept, and none is sent again. A throttle, at any status, backs off; a 403 or a 404 is a pull request the App does not reach now.
 
 **What it says, and never says.** For each workflow's newest run attempt, it shows each job's name, tier, state, wait and run time (by the API's rules), and whether billet disrupted it. It adds a line of totals over the pull request's own jobs, and a link to each job's page on the edge when the edge is https.
 - It never includes anything a job wrote, a host, or a figure over more than the pull request's jobs.
-- Every name GitHub gave is inert text: each character outside a small safe set is a numeric reference, and each of `@ # : . /` is followed by a zero-width space, so no markup, mention, reference or link is made of it.
+- Every name GitHub gave is a code span, inside which GitHub reads no markup, link, mention, issue reference, commit SHA or repository autolink. Characters escaped one by one were not enough: a reference is resolved before mentions are found, and a SHA or a configured autolink such as `TICKET-123` needs no punctuation.
+- A workflow is told apart by its whole path, so two repositories' `ci.yml` are two workflows; only its file is shown.
 - The body is bounded under GitHub's size and the rest counted.
 
-**When.** A controller-only loop, once a minute, looks at the pull requests with a job in the last three days, newest first, at most fifty a pass. It writes a comment only when its body changed. A pull request the App does not reach is left an hour, and one whose write failed five minutes.
+**When.** A controller-only loop, once a minute, looks at the pull requests that are due, newest first, at most fifty a pass: with a job in the last three days, whose jobs or runs changed since their comment was last checked, and not before their next time. Both times are the ledger's, so a pull request looked at is not looked at again until it changes, and the rest are reached on the next pass. A write sets the next time a minute on, so a comment is written at most once a minute, a restart included. A pull request the App does not reach is left an hour, and one whose write failed five minutes.
+
+**Which App.** The target each job's tier maps to, which must agree with the target its lease recorded, where it recorded one, and be the same for every job.
 
 ## Consequences
 
@@ -58,4 +64,4 @@ A fork's pull request is listed by no run's record of its base repository (GitHu
   - whether the escaping holds in GitHub's renderer.
 - **Two kinds of run are never commented on.** A run proved before migration 150 was never read for its pull requests, so a pull request open across the upgrade is commented on from its next push. A pull request opened after its run's proof is listed by that run's next read alone, which does not happen, so it is commented on from its next push too.
 - **The key is file-only**, as a workspaces App's is: refused under `aws-ssm` and `token_broker`, not archived ([#991](https://github.com/billet-dev/billet/issues/991)).
-- **A pull request whose jobs ran for two targets** is commented on by neither, since which App speaks for it must not depend on the order its jobs were read.
+- **A pull request whose jobs ran for two targets**, or one whose job's lease recorded another target than its tier maps to now, is commented on by neither, since which App speaks for it must not depend on the order its jobs were read or on how a tier is mapped today.
