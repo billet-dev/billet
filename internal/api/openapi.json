@@ -2131,6 +2131,28 @@
         ],
         "type": "object"
       },
+      "api.LogHistogram": {
+        "additionalProperties": false,
+        "description": "LogHistogram is a search's matches counted by stretch: BucketMillis each, the first from the window's start, the last holding any line that reached the control plane after its end; Counts add up to Matches.",
+        "properties": {
+          "bucket_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "counts": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bucket_ms",
+          "counts"
+        ],
+        "type": "object"
+      },
       "api.LogRange": {
         "additionalProperties": false,
         "description": "LogRange is an inclusive range of a job's line numbers.",
@@ -2156,6 +2178,14 @@
         "properties": {
           "at_least": {
             "type": "boolean"
+          },
+          "histogram": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/api.LogHistogram"
+              }
+            ],
+            "description": "Histogram is the matches counted, stretch by stretch of the window, by when each line reached the control plane: an hour of a day, six hours of a week. Where the search stopped counting (AtLeast) or is partial, any stretch may hold more than it says: the search reads the index in its own order, which is not when the lines arrived, and a job left out may have written in any."
           },
           "lines": {
             "items": {
@@ -2190,6 +2220,7 @@
         },
         "required": [
           "at_least",
+          "histogram",
           "lines",
           "matches",
           "notice",

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
+import { stretchWords } from "../src/screens/overview";
 import { busiestWords, LogSearchScreen, matchWords, unreadWords, type LogSearch, type LogSearchLine } from "../src/screens/logsearch";
 
 const lease = (n: number) => n.toString(16).padStart(32, "0");
@@ -165,7 +166,9 @@ describe("the matches over time", () => {
     const height = (part: string) => Number(parts().get(part)?.height);
     expect(height("stretch-20") / height("stretch-3")).toBeCloseTo(0.5);
     expect(parts().has("stretch-4")).toBe(false);
-    expect(screen.getByLabelText(/^Matches over the window: most matches .*: 4$/)).toBeTruthy();
+    // THE BUSIEST STRETCH BY ITS START, the window's fourth hour.
+    const fourth = new Date(new Date("2026-12-07T12:00:00Z").getTime() + 3 * 3_600_000).toISOString();
+    expect(screen.getByLabelText(`Matches over the window: most matches ${stretchWords(fourth, 3_600_000, "24h")}: 4`)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "About a cut histogram" })).toBeNull();
   });
 
@@ -180,6 +183,15 @@ describe("the matches over time", () => {
     await searchFor("error");
     await screen.findByText("No line of a job you may see matched.");
     expect(screen.queryByLabelText(/^Matches over the window/)).toBeNull();
+  });
+
+  it("draws a stretch that matched however few beside the busiest, and none for one that did not", async () => {
+    const cp = aControlPlane(200, aSearch({ matches: 10_000, histogram: { bucket_ms: 3_600_000, counts: [9_999, 1, ...Array(22).fill(0)] } }));
+    await render(<LogSearchScreen api={cp.api} ask={(c) => answer(c)} />);
+    await searchFor("error");
+    await screen.findByText(/top 9,999/);
+    expect(Number(parts().get("stretch-1")?.height)).toBeGreaterThanOrEqual(1);
+    expect(parts().has("stretch-2")).toBe(false);
   });
 
   it("says the busiest stretch, or none", () => {

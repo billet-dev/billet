@@ -60,7 +60,7 @@ function MatchHistogram({ found }: { found: LogSearch }) {
       <View style={styles.histogramHead}>
         <Text style={styles.summaryText}>{`when they reached billet, in stretches of ${h.bucket_ms >= 6 * 3_600_000 ? "6 hours" : "an hour"} · top ${grouped(top)}`}</Text>
         {cut ? (
-          <Hint about="a cut histogram">The search counts newest first, so where it stopped counting or is partial, the earlier stretches may hold more matches than they show.</Hint>
+          <Hint about="a cut histogram">This search stopped counting at its bound or is partial, so any stretch may hold more matches than it shows: the search reads lines in its own order, not as they arrived, and a job it left out may have written in any.</Hint>
         ) : null}
       </View>
       <View role="img" aria-label={`Matches over the window: ${busiestWords(h, found.since, found.window)}`} style={styles.plot}>
@@ -69,7 +69,8 @@ function MatchHistogram({ found }: { found: LogSearch }) {
             if (c <= 0) {
               return null;
             }
-            const bh = (c / top) * (hh - 4);
+            // A STRETCH THAT MATCHED IS SEEN, however few beside the busiest.
+            const bh = Math.max(1, (c / top) * (hh - 4));
 
             return <rect key={i} data-part={`stretch-${i}`} x={i * step + step * 0.15} y={hh - bh} width={step * 0.7} height={bh} style={{ fill: colors.accent }} />;
           })}
@@ -77,7 +78,7 @@ function MatchHistogram({ found }: { found: LogSearch }) {
       </View>
       <View style={styles.axis}>
         <Text style={styles.axisText}>{bucketWords(found.since, found.window)}</Text>
-        <Text style={styles.axisText}>now</Text>
+        <Text style={styles.axisText}>{bucketWords(found.until, found.window)}</Text>
       </View>
     </View>
   );
