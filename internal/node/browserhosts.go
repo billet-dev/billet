@@ -43,8 +43,12 @@ func (r *Runner) browserHosts(ctx context.Context, cmd nodeapi.WorkspaceCommand,
 	})
 
 	switch {
-	case errors.Is(err, guestbrowser.ErrEngineTooOld), errors.Is(err, guestbrowser.ErrNotRecording):
+	case errors.Is(err, guestbrowser.ErrEngineTooOld):
 		out.Hosts = &nodeapi.BrowserHosts{Hosts: []nodeapi.BrowserHost{}, Unrecorded: nodeapi.HostsUnrecordedEngineTooOld}
+
+		return nil
+	case errors.Is(err, guestbrowser.ErrNotRecording):
+		out.Hosts = &nodeapi.BrowserHosts{Hosts: []nodeapi.BrowserHost{}, Unrecorded: nodeapi.HostsUnrecordedNotRecording}
 
 		return nil
 	case err != nil:

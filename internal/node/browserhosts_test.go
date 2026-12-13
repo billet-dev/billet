@@ -55,7 +55,7 @@ func TestARecordingSessionsHostsAreReadFromItsLaunch(t *testing.T) {
 	}
 
 	none := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserHosts, hostsOf, false)
-	if !none.OK || none.Workspace.Hosts == nil || none.Workspace.Hosts.Unrecorded != nodeapi.HostsUnrecordedEngineTooOld {
+	if !none.OK || none.Workspace.Hosts == nil || none.Workspace.Hosts.Unrecorded != nodeapi.HostsUnrecordedNotRecording {
 		t.Errorf("a launch recording none answered %+v (%s); want unrecorded", none.Workspace.Hosts, none.Error)
 	}
 

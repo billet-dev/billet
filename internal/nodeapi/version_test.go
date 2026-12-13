@@ -322,8 +322,10 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			alloc.RecordHostsWireVersion)
 	}
 
-	if guestbrowser.MaxRecordedHosts < 1 {
-		t.Errorf("guestbrowser.MaxRecordedHosts = %d", guestbrowser.MaxRecordedHosts)
+	if MaxBrowserHosts != guestbrowser.MaxRecordedHosts {
+		t.Errorf("nodeapi.MaxBrowserHosts = %d, guestbrowser.MaxRecordedHosts = %d: a record the engine keeps "+
+			"whole would be refused by the plane, or the plane would read one the engine never keeps",
+			MaxBrowserHosts, guestbrowser.MaxRecordedHosts)
 	}
 
 	if MaxProfile != guestbrowser.MaxPack {

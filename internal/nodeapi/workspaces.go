@@ -1924,9 +1924,50 @@ type WorkspaceHolder struct {
 	Path    string `json:"path"`
 }
 
-// HostsUnrecordedEngineTooOld is a recording session whose golden's engine cannot record
-// (#1587): started without recording, never refused for it.
-const HostsUnrecordedEngineTooOld = "engine_too_old"
+// Why a recording session's engine answered no record (#1587), a closed set this version
+// fixes, which a later reason widens only at a later version.
+const (
+	// HostsUnrecordedEngineTooOld is a session whose golden's engine cannot record: started
+	// without recording, never refused for it.
+	HostsUnrecordedEngineTooOld = "engine_too_old"
+	// HostsUnrecordedNotRecording is a session whose running engine says its launch records
+	// nothing (an engine started again without recording).
+	HostsUnrecordedNotRecording = "not_recording"
+)
+
+// MaxBrowserHosts is the most hosts a session's record names (guestbrowser.MaxRecordedHosts,
+// held equal by the version test); past it the engine counts them as dropped.
+const MaxBrowserHosts = 256
+
+// maxBrowserHostName is the longest name a record holds: a DNS name's 253 bytes.
+const maxBrowserHostName = 253
+
+// ValidBrowserHosts says whether h is a record the plane may read (#1587): within the
+// engine's bound, each host named once with a count of at least one request and no more than
+// a name's length, counters never negative, and an unrecorded answer one of the closed reasons
+// with no host. It holds a host to its length alone; what the ledger keeps is held to the
+// allowed-host grammar there.
+func ValidBrowserHosts(h BrowserHosts) bool {
+	switch {
+	case h.NotHostnames < 0 || h.Dropped < 0 || len(h.Hosts) > MaxBrowserHosts:
+		return false
+	case h.Unrecorded != "":
+		return (h.Unrecorded == HostsUnrecordedEngineTooOld || h.Unrecorded == HostsUnrecordedNotRecording) &&
+			len(h.Hosts) == 0 && h.NotHostnames == 0 && h.Dropped == 0
+	}
+
+	seen := make(map[string]bool, len(h.Hosts))
+
+	for _, host := range h.Hosts {
+		if host.Host == "" || len(host.Host) > maxBrowserHostName || host.Requests < 1 || seen[host.Host] {
+			return false
+		}
+
+		seen[host.Host] = true
+	}
+
+	return true
+}
 
 // BrowserHosts is a browser session's record of the hostnames its requests named (#1587),
 // as its engine kept them (guestbrowser.RecordedHosts): each host once, sorted, with how many
