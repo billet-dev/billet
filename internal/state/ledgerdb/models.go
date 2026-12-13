@@ -743,6 +743,7 @@ type WorkspaceScheduleRun struct {
 	Publish                string
 	PublishDetail          string
 	PublishSince           string
+	StartCommit            string
 }
 
 type WorkspaceSecretEvent struct {

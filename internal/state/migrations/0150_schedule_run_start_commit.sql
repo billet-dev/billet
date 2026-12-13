@@ -1,0 +1,23 @@
+-- migration 150: schedule_run_start_commit
+--
+-- A SCHEDULED RUN'S PULL REQUEST IS ITS OWN (#1425). billet publishes a finished run's branch
+-- (ADR-056) only where GitHub holds it at the very commit the checkout's is, which proves the
+-- branch is the checkout's, never that the run made it: an agent that only checked out a
+-- teammate's branch would have that teammate's pull request recorded as its result, or one opened
+-- for it under the schedule.
+--
+-- start_commit is the commit the run's ref named when the run started, read from GitHub (the
+-- default branch's head where the schedule names no ref), written once with the run's start. Its
+-- publish then asks GitHub to compare the branch with it, and publishes only a branch that holds
+-- it and adds commits, each authored or committed under the identity the run's guest commits as.
+-- Empty is a run started before this migration, or one never started: nothing proves its branch
+-- its own, so its publish is refused.
+--
+-- Nothing is written to a row here, and no row is backfilled.
+--
+-- Everything between the markers below is PUBLISHED BYTES; the prose is not.
+-- Reformat one tab and every ledger that applied this migration refuses to open.
+
+-- +billet:statement
+ALTER TABLE workspace_schedule_runs ADD COLUMN start_commit TEXT NOT NULL DEFAULT ''
+-- +billet:end

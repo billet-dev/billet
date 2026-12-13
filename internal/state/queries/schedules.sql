@@ -91,7 +91,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs WHERE id = @id;
 
 -- name: ListWorkspaceScheduleRuns :many
@@ -101,7 +101,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE schedule_id = @schedule_id
  ORDER BY created_at DESC, id
@@ -114,7 +114,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE state <> 'ended'
  ORDER BY created_at, id;
@@ -126,7 +126,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE remove_after <> '' AND remove_after <= @now AND removal = ''
  ORDER BY remove_after, id;
@@ -139,7 +139,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE suspension IN ('due', 'requested', 'refused')
  ORDER BY created_at, id;
@@ -151,7 +151,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE removal = 'requested'
  ORDER BY created_at, id;
@@ -196,7 +196,7 @@ UPDATE workspace_schedule_runs
        removal = @removal, remove_after = @remove_after, removal_detail = @removal_detail,
        suspension = @suspension, agent_restarts = @agent_restarts, agent_owner_starts = @agent_owner_starts,
        agent_owner_start_request = @agent_owner_start_request, pr_by = @pr_by, publish = @publish,
-       publish_detail = @publish_detail, publish_since = @publish_since,
+       publish_detail = @publish_detail, publish_since = @publish_since, start_commit = @start_commit,
        epoch = epoch + 1
  WHERE id = @id AND epoch = @epoch;
 

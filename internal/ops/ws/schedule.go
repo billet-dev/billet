@@ -788,6 +788,9 @@ func publishWords(detail string) string {
 		return "its node is too old to publish; an operator upgrades it"
 	case "no_write_access":
 		return "GitHub no longer lets you write the repository"
+	case "not_the_runs":
+		return "GitHub does not show its branch as the run's own: built on the commit the run started from, every " +
+			"commit it adds made under your identity"
 	default:
 		return "for a reason this billet does not name"
 	}

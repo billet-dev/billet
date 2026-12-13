@@ -102,6 +102,36 @@ type PullRequest struct {
 type PullRequests interface {
 	Find(ctx context.Context, repository string, repositoryID int64, branch string) PullRequest
 	Open(ctx context.Context, ask OpenAsk) Opened
+	// StartOf is the commit ref names in the repository now, the default branch's head where ref
+	// is empty (#1425).
+	StartOf(ctx context.Context, repository string, repositoryID int64, ref string) Start
+	// Compare is GitHub's comparison of branch with start, the commit its run started from
+	// (#1425).
+	Compare(ctx context.Context, repository string, repositoryID int64, start, branch string) Compared
+}
+
+// Start is the commit a schedule's ref names on GitHub as its run starts (#1425): Told false is
+// could-not-tell.
+type Start struct {
+	Told   bool
+	Commit string
+}
+
+// Compared is GitHub's comparison of a run's branch with the commit the run started from (#1425):
+// Told false is could-not-tell; Status GitHub's word (ahead, identical, behind, diverged); Listed
+// that Commits is every commit the branch adds.
+type Compared struct {
+	Told    bool
+	Status  string
+	Listed  bool
+	Commits []CommitBy
+}
+
+// CommitBy is who made one commit a run's branch adds: the emails git recorded for its author and
+// its committer, and the GitHub accounts GitHub maps them to, zero for none.
+type CommitBy struct {
+	AuthorEmail, CommitterEmail string
+	AuthorID, CommitterID       int64
 }
 
 // Controller is the schedule controller.
@@ -542,6 +572,23 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 
 		return nil
 	}
+
+	// THE COMMIT ITS REF NAMES NOW (#1425), which its branch must hold and add to before billet
+	// publishes it: GitHub's word, and could-not-tell holds the run, asked again next pass until
+	// its deadline, as its proof's does.
+	startCtx, cancelStart := context.WithTimeout(ctx, githubBound)
+	from := c.prs.StartOf(startCtx, s.Repository, s.RepositoryID, s.Ref)
+
+	cancelStart()
+
+	if !from.Told {
+		c.log.Info("the commit a scheduled run starts from could not be read now; asked again next pass", "run",
+			run.ID)
+
+		return nil
+	}
+
+	start.StartCommit = from.Commit
 
 	// THE PROOF IS OF THIS REVISION OF THE SCHEDULE, and the start refuses another, so an
 	// edit between the two is proved again rather than started from both.

@@ -205,6 +205,10 @@ type Run struct {
 	// PRBy is who opened the pull request it records (#1321): PRByBillet only from GitHub's
 	// own 201 to billet's open, PRByFound for one GitHub already had open for the branch.
 	PRBy PRBy
+	// StartCommit is the commit the run's ref named on GitHub when the run started (#1425), which
+	// its branch must hold and add to before billet publishes it; empty for a run started before it
+	// was recorded, whose branch is never published.
+	StartCommit string
 	// Publish is what billet's publish of a finished run's branch came to, PublishDetail why
 	// it refused (a closed reason), and PublishSince when it began, which bounds how long the
 	// run is held in ending while it cannot be told.
@@ -272,6 +276,11 @@ const (
 	PublishNodeTooOld = "node_too_old"
 	// PublishNoWriteAccess is an owner GitHub no longer lets write the repository.
 	PublishNoWriteAccess = "no_write_access"
+	// PublishNotTheRuns is a branch billet cannot prove the run's own (#1425): GitHub's comparison
+	// with the commit the run started from is not ahead, lists less than all it adds, or holds a
+	// commit neither authored nor committed under the identity the run's guest commits as; or the
+	// run's start was never recorded.
+	PublishNotTheRuns = "not_the_runs"
 )
 
 // What GitHub said of a run's branch.
