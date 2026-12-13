@@ -48,8 +48,15 @@ describe("the command palette", () => {
     expect(onGo).toHaveBeenCalledWith("/logs");
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    await fireEvent.press(screen.getByLabelText("Logs, CI"));
-    expect(onGo).toHaveBeenLastCalledWith("/logs");
+  });
+
+  it("goes to a choice pressed, not the first, and closes", async () => {
+    const onGo = jest.fn();
+    const onClose = jest.fn();
+    await render(<Palette fleet={false} onGo={onGo} onClose={onClose} />);
+    await fireEvent.press(screen.getByLabelText("Sizing, CI"));
+    expect(onGo.mock.calls).toEqual([["/sizing"]]);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("moves between its choices with the arrows, and closes on Escape", async () => {
@@ -59,10 +66,15 @@ describe("the command palette", () => {
     const input = screen.getByLabelText("Go to");
     await fireEvent.changeText(input, "s");
     // JOBS, STATISTICS, CACHES, SIZING, ...: down twice, up once and down again is Caches.
-    await fireEvent(input, "keyPress", { nativeEvent: { key: "ArrowDown" } });
-    await fireEvent(input, "keyPress", { nativeEvent: { key: "ArrowDown" } });
-    await fireEvent(input, "keyPress", { nativeEvent: { key: "ArrowUp" } });
-    await fireEvent(input, "keyPress", { nativeEvent: { key: "ArrowDown" } });
+    const arrow = (key: string, isComposing = false) =>
+      fireEvent(input, "keyPress", { nativeEvent: { key, isComposing }, preventDefault: () => {} });
+    await arrow("ArrowDown");
+    await arrow("ArrowDown");
+    await arrow("ArrowUp");
+    await arrow("ArrowDown");
+    // A KEY WHILE COMPOSING moves nothing.
+    await arrow("ArrowDown", true);
+    expect(screen.getByText("Enter goes to Caches")).toBeTruthy();
     const selected = (label: string) => {
       const p = screen.getByLabelText(label).props;
 
@@ -85,6 +97,10 @@ describe("the command palette", () => {
     expect(screen.getByText("Nothing by that name.")).toBeTruthy();
     await fireEvent(screen.getByLabelText("Go to"), "submitEditing");
     expect(onGo).not.toHaveBeenCalled();
+    // KEPT FOCUSED, so a correction is typed at once.
+    expect(screen.getByLabelText("Go to").props.blurOnSubmit).toBe(false);
+    await fireEvent.changeText(screen.getByLabelText("Go to"), "logs");
+    expect(screen.getByText("Enter goes to Logs")).toBeTruthy();
   });
 });
 
@@ -123,6 +139,11 @@ describe("the palette's key", () => {
     await k.press({ key: "k", ctrlKey: true, shiftKey: true });
     await k.press({ key: "k", metaKey: true, altKey: true });
     await k.press({ key: "j", ctrlKey: true });
+    // BOTH CTRL AND ⌘, a key already handled, and Ctrl+K typed into a field are not the palette's.
+    await k.press({ key: "k", ctrlKey: true, metaKey: true });
+    await k.press({ key: "k", ctrlKey: true, defaultPrevented: true });
+    await k.press({ key: "k", ctrlKey: true, target: { tagName: "input" } });
+    await k.press({ key: "k", ctrlKey: true, target: { isContentEditable: true } });
     expect(screen.getByText("opened 2")).toBeTruthy();
     expect(k.prevented()).toBe(2);
 

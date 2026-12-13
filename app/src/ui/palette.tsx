@@ -3,7 +3,7 @@
 // owner/name#123. It decides nothing: each choice is a link to a page that asks the API itself, so
 // a lease or a run the person may not see answers there as one that does not exist.
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { account, fleetGroup, groups } from "./shell";
 import { colors, radius, space, type } from "./theme";
@@ -61,7 +61,17 @@ export interface PaletteKey {
   metaKey: boolean;
   altKey: boolean;
   shiftKey: boolean;
+  defaultPrevented?: boolean;
+  target?: unknown;
   preventDefault(): void;
+}
+
+// editable says a key was pressed in something the person types into, whose own Ctrl+K is theirs.
+function editable(target: unknown): boolean {
+  const el = target as { tagName?: string; isContentEditable?: boolean } | null | undefined;
+  const tag = el?.tagName?.toUpperCase();
+
+  return el?.isContentEditable === true || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
 const browserKeys = (): KeyTarget | undefined =>
@@ -74,7 +84,8 @@ export function usePaletteKey(open: () => void, target: KeyTarget | undefined = 
       return;
     }
     const onKey = (e: PaletteKey) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+      // EXACTLY ONE OF CTRL AND ⌘, and never a key already handled or typed into a field.
+      if (e.metaKey !== e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !e.defaultPrevented && !editable(e.target)) {
         e.preventDefault();
         open();
       }
@@ -114,20 +125,29 @@ export function Palette({ fleet, onGo, onClose }: { fleet: boolean; onGo: (href:
             setAt(0);
           }}
           onKeyPress={(e) => {
-            const key = e.nativeEvent.key;
+            const { key, isComposing } = e.nativeEvent as { key: string; isComposing?: boolean };
+            // A KEY WHILE AN INPUT METHOD COMPOSES is its own: Escape cancels a candidate, the arrows choose one.
+            if (isComposing) {
+              return;
+            }
             if (key === "Escape") {
               onClose();
-            } else if (key === "ArrowDown") {
-              setAt(Math.min(chosen + 1, choices.length - 1));
-            } else if (key === "ArrowUp") {
-              setAt(Math.max(chosen - 1, 0));
+            } else if (key === "ArrowDown" || key === "ArrowUp") {
+              // THE CHOICE MOVES, never the caret as well.
+              e.preventDefault();
+              setAt(key === "ArrowDown" ? Math.min(chosen + 1, choices.length - 1) : Math.max(chosen - 1, 0));
             }
           }}
+          // KEPT FOCUSED on Enter, so a person goes on typing where nothing matched.
+          blurOnSubmit={false}
           onSubmitEditing={() => go(choices[chosen])}
           style={styles.input}
         />
-        {choices.length === 0 ? <Text style={styles.none}>Nothing by that name.</Text> : null}
-        <View role="list" aria-label="Choices">
+        {/* WHERE ENTER GOES, said to everyone and told to a screen reader as it changes. */}
+        <Text aria-live="polite" style={styles.none}>
+          {choices.length === 0 ? "Nothing by that name." : `Enter goes to ${choices[chosen]!.label}`}
+        </Text>
+        <ScrollView role="list" aria-label="Choices" style={styles.list} keyboardShouldPersistTaps="handled">
           {choices.map((c, i) => (
             <Pressable
               key={c.href}
@@ -141,7 +161,7 @@ export function Palette({ fleet, onGo, onClose }: { fleet: boolean; onGo: (href:
               {c.hint ? <Text style={styles.hint}>{c.hint}</Text> : null}
             </Pressable>
           ))}
-        </View>
+        </ScrollView>
       </View>
     </View>
   );
@@ -153,6 +173,8 @@ const styles = StyleSheet.create({
   box: {
     width: "90%",
     maxWidth: 560,
+    // NEVER TALLER THAN THE WINDOW LEAVES IT, its choices scrolling within it.
+    maxHeight: "80%",
     gap: space.xs,
     padding: space.s,
     borderWidth: 1,
@@ -168,7 +190,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.line,
   },
-  none: { fontSize: type.small, color: colors.muted, padding: space.m },
+  none: { fontSize: type.small, color: colors.muted, paddingHorizontal: space.m, paddingVertical: space.xs },
+  list: { flexShrink: 1 },
   choice: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: space.s, paddingHorizontal: space.m, borderRadius: radius },
   chosen: { backgroundColor: colors.accentSoft },
   label: { fontSize: type.body, color: colors.text },
