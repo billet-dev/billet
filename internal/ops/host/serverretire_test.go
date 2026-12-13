@@ -697,6 +697,9 @@ func TestServerRetireDryRunReportsWithoutALock(t *testing.T) {
 		mustOK(t, db.ReleaseRetirement(t.Context(), f.identity, "control-a", "ci-1"))
 	})
 	f.journalAt(t, retirement.PhaseIntent, "ci-1")
+	// ITS STATUS PUBLISHED, as a request leaves an intent: an intent with none is the one
+	// continuation that collects (#1598), and this one is about its dispatch.
+	mustOK(t, retirement.WriteStatus(retirement.PhaseIntent, retirement.VariantServerOnly, retireNow()))
 
 	out, code = f.run(t, "", "--dry-run", "--retiring-host", "control-a")
 	m = expectRetire(t, out, code, "dry-run-unknown-journal", retireOutcomeReported, "")
