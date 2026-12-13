@@ -716,6 +716,14 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			}
 		}
 
+		// A LAMBDA-MICROVM NODE'S GATEWAY, CONNECTOR AND IMAGE BUILDER, by the provider's own proofs
+		// (ADR-057): a node of any of them unproved serves no session.
+		if cfg.Node.Provider == config.ProviderLambdaMicroVM && cfg.Node.LambdaMicroVM != nil {
+			if err := checkLambdaMicroVM(ctx, env, cfg, skipNetworkProbes); err != nil {
+				return report, errors.Join(cacheFailure, err)
+			}
+		}
+
 		// WHAT GUESTS WRITE TO BILLET'S DISKS STAYS OUT OF THE HOST'S STORAGE TOOLS (#1719),
 		// judged before the storage, which can return early, and deferred with the cache's
 		// verdict so nothing after it hides either; said rather than failed in the upgrade's

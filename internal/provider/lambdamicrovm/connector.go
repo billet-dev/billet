@@ -25,72 +25,104 @@ type Network interface {
 // cannot carry one: a proof that it may not be run, never could-not-tell.
 var ErrConnectorRefused = errors.New("lambdamicrovm: the egress connector is refused")
 
-// proveConnector proves the deployment's egress connector before a session's run is recorded
-// (ADR-057), and answers the qualified ARN of the version it proved, which the run names, since an
-// unqualified one follows the connector's latest version: the latest version is learned, then that
-// version is read and judged (proveVersion). A read that fails is could-not-tell and refuses the
-// run as well, never answered as a proof.
+// ConnectorReader reads a connector's version; awsmicrovm.Client is one.
+type ConnectorReader interface {
+	GetConnector(ctx context.Context, arn string) (awsmicrovm.Connector, error)
+}
+
+// ConnectorProof is what proving the deployment's egress connector reads: the connector Lambda
+// answers, the network EC2 answers for it, and the gateway a session's forwarder dials. The
+// provider proves with its own before every run, and `billet check` with a node's configuration's,
+// reading what the provider reads and holding nothing of a run's.
+type ConnectorProof struct {
+	Lambda  ConnectorReader
+	Network Network
+	// Egress is the deployment's egress connectors, by their unqualified ARNs: exactly one.
+	Egress  []string
+	Gateway netip.AddrPort
+}
+
+// connectorProof is the provider's own.
+func (p *Provider) connectorProof() ConnectorProof {
+	return ConnectorProof{Lambda: p.cfg.Lambda, Network: p.cfg.Network, Egress: p.cfg.Egress, Gateway: p.cfg.GatewayAddress}
+}
+
+// proveConnector is the provider's proof of its egress connector (ConnectorProof.Prove).
 func (p *Provider) proveConnector(ctx context.Context) (string, error) {
-	if len(p.cfg.Egress) != 1 {
+	return p.connectorProof().Prove(ctx)
+}
+
+// proveVersion is the provider's proof of one version of its egress connector.
+func (p *Provider) proveVersion(ctx context.Context, versionARN string) error {
+	return p.connectorProof().ProveVersion(ctx, versionARN)
+}
+
+// Prove proves the deployment's egress connector before a session's run is recorded (ADR-057), and
+// answers the qualified ARN of the version it proved, which the run names, since an unqualified
+// one follows the connector's latest version: the latest version is learned, then that version is
+// read and judged (ProveVersion). A read that fails is could-not-tell and refuses the run as well,
+// never answered as a proof.
+func (c ConnectorProof) Prove(ctx context.Context) (string, error) {
+	if len(c.Egress) != 1 {
 		return "", fmt.Errorf("%w: a run names exactly one egress connector, and %d are configured",
-			ErrConnectorRefused, len(p.cfg.Egress))
+			ErrConnectorRefused, len(c.Egress))
 	}
 
-	latest, err := p.cfg.Lambda.GetConnector(ctx, p.cfg.Egress[0])
+	latest, err := c.Lambda.GetConnector(ctx, c.Egress[0])
 	if err != nil {
 		return "", fmt.Errorf("lambdamicrovm: read the egress connector: %w", err)
 	}
 
-	if err := p.proveVersion(ctx, latest.VersionARN); err != nil {
+	if err := c.ProveVersion(ctx, latest.VersionARN); err != nil {
 		return "", err
 	}
 
 	return latest.VersionARN, nil
 }
 
-// proveVersion proves one version of the egress connector, by its qualified ARN, as a run naming
+// ProveVersion proves one version of the egress connector, by its qualified ARN, as a run naming
 // it would find it now: ACTIVE, its interfaces in one VPC, that VPC's DNS support off (a security
 // group does not govern the VPC's resolver, measured), and its groups together letting out nothing
 // but TCP to the gateway's own address and port, a /32 (or a /128), never another group or a
 // prefix list. A version's DNS and its groups' rules are not the version's own, so it is proved
 // again before each run that names it is sent. Every subnet and group the version names is held
 // to an answer for it.
-func (p *Provider) proveVersion(ctx context.Context, versionARN string) error {
-	c, err := p.cfg.Lambda.GetConnector(ctx, versionARN)
+func (c ConnectorProof) ProveVersion(ctx context.Context, versionARN string) error {
+	v, err := c.Lambda.GetConnector(ctx, versionARN)
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: read the egress connector's version: %w", err)
 	}
 
-	if c.VersionARN != versionARN {
-		return fmt.Errorf("lambdamicrovm: the egress connector's read answered %s, not %s", c.VersionARN, versionARN)
+	if v.VersionARN != versionARN {
+		return fmt.Errorf("lambdamicrovm: the egress connector's read answered %s, not %s", v.VersionARN, versionARN)
 	}
 
 	// A VERSION NOT ACTIVE CANNOT CARRY A RUN NOW, which refuses it as surely as an open group.
-	if c.State != awsmicrovm.ConnectorActive {
-		return fmt.Errorf("%w: it is %s, not %s", ErrConnectorRefused, c.State, awsmicrovm.ConnectorActive)
+	if v.State != awsmicrovm.ConnectorActive {
+		return fmt.Errorf("%w: it is %s, not %s", ErrConnectorRefused, v.State, awsmicrovm.ConnectorActive)
 	}
 
-	vpcs, err := p.cfg.Network.SubnetVPCs(ctx, c.Subnets)
+	vpcs, err := c.Network.SubnetVPCs(ctx, v.Subnets)
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: read the egress connector's subnets: %w", err)
 	}
 
 	var vpc string
 
-	for _, id := range c.Subnets {
-		v := vpcs[id]
+	for _, id := range v.Subnets {
+		in := vpcs[id]
 
 		switch {
-		case v == "":
+		case in == "":
 			return fmt.Errorf("lambdamicrovm: the egress connector's subnet %s was answered no VPC", id)
 		case vpc == "":
-			vpc = v
-		case v != vpc:
+			vpc = in
+		case in != vpc:
 			return fmt.Errorf("%w: its subnets are in more than one VPC", ErrConnectorRefused)
 		}
 	}
 
-	dns, err := p.cfg.Network.DNSSupport(ctx, vpc)
+	dns, err := c.Network.DNSSupport(ctx, vpc)
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: read the egress connector's VPC: %w", err)
 	}
@@ -99,18 +131,18 @@ func (p *Provider) proveVersion(ctx context.Context, versionARN string) error {
 		return fmt.Errorf("%w: its VPC %s answers DNS, a way out no security group governs", ErrConnectorRefused, vpc)
 	}
 
-	rules, err := p.cfg.Network.Egress(ctx, c.Groups)
+	rules, err := c.Network.Egress(ctx, v.Groups)
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: read the egress connector's security groups: %w", err)
 	}
 
-	for _, id := range c.Groups {
+	for _, id := range v.Groups {
 		if _, ok := rules[id]; !ok {
 			return fmt.Errorf("lambdamicrovm: the egress connector's security group %s was not answered", id)
 		}
 	}
 
-	return judgeEgress(rules, p.cfg.GatewayAddress)
+	return judgeEgress(rules, c.Gateway)
 }
 
 // judgeEgress refuses groups whose egress, taken together, reaches anything but gateway by TCP, or
