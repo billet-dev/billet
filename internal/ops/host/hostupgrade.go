@@ -3387,12 +3387,21 @@ func copyFile(from, to string) error {
 // Mode, owner and contents are all on the staging file before it is synced and
 // renamed, so what the rename publishes is durable in every respect at once.
 func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
-	body, err := os.ReadFile(from)
+	// THE SOURCE IS STREAMED, NEVER HELD (#1595): a rollback copies the ledger snapshot
+	// through here, a reference controller's ledger is 1,169,920,000 bytes on a host of
+	// 2 GiB, and the copy runs while the services are stopped. One descriptor gives both
+	// the bytes and the mode, so the mode is the file's whose bytes were copied. It is
+	// opened as os.ReadFile opened it, following a link and taking a device: a unit
+	// masked by a link to /dev/null is among the preserved paths, and refusing it would
+	// leave that host unable to upgrade.
+	src, err := os.Open(from)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", from, err)
 	}
 
-	info, err := os.Stat(from)
+	defer func() { _ = src.Close() }()
+
+	info, err := src.Stat()
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", from, err)
 	}
@@ -3433,6 +3442,17 @@ func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
 		}
 	}()
 
+	// A COPY THAT FAILED TAKES ITS STAGING FILE WITH IT: a ledger's copy that ran out of
+	// space would otherwise hold up to its whole size in the identity directory until
+	// the next attempt cleared the name.
+	published := false
+
+	defer func() {
+		if !published {
+			_ = os.Remove(staging)
+		}
+	}()
+
 	st, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("stat the staged %s: %w", to, err)
@@ -3442,7 +3462,7 @@ func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
 		return fmt.Errorf("stage %s: %s is not a regular file", to, staging)
 	}
 
-	if _, err := f.Write(body); err != nil {
+	if _, err := io.Copy(f, src); err != nil {
 		return fmt.Errorf("write %s: %w", staging, err)
 	}
 
@@ -3481,6 +3501,8 @@ func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
 	if err := os.Rename(staging, to); err != nil {
 		return fmt.Errorf("publish %s: %w", to, err)
 	}
+
+	published = true
 
 	// THE DIRECTORY TOO, AND OMITTING IT DEFEATED THE JOURNAL.
 	//
