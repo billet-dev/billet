@@ -241,7 +241,7 @@ func newWarmGuest(t *testing.T) *aWarmGuest {
 			return "", nil
 		case restarts(name, args, "cron.service"):
 			g.wmu.Lock()
-			g.events = append(g.events, "restart together")
+			g.events = append(g.events, "restart together "+strings.Join(args[1:], " "))
 			g.wmu.Unlock()
 
 			return output(ctx, bound, name, args...)
@@ -411,8 +411,18 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 	}
 
 	// THE UNITS RESTARTED TOGETHER FIRST, then the engine's, whose rank is after theirs (#939).
-	if want := []string{"restart together", "restart containerd", "restart docker", "docker restart " + dbID}; !slices.Equal(g.events, want) {
+	together := "restart together rsyslog.service systemd-journald.service cron.service systemd-networkd.service " +
+		"systemd-timesyncd.service"
+	if want := []string{together, "restart containerd", "restart docker", "docker restart " + dbID}; !slices.Equal(g.events, want) {
 		t.Errorf("the engine came back as %q, want %q", g.events, want)
+	}
+
+	// NO WARM CONTAINER'S SCOPE AMONG THE UNITS RESTARTED TOGETHER, nor killed whole: a container comes
+	// back through dockerd, and a kept one keeps its process.
+	for _, id := range []string{dbID, cacheID} {
+		if kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + scopeOf(id) + "/cgroup.kill")); err != nil || string(kill) == "1" {
+			t.Errorf("the scope of container %.12s was killed whole (%q, %v)", id, kill, err)
+		}
 	}
 
 	// THE WARM STACK'S RETURN TIMED AS A PART OF RESTART'S OWN (#1986).

@@ -2127,14 +2127,29 @@ func (b *Barrier) systemdHolds(ctx context.Context) error {
 // killUnit kills every process in a unit's cgroup at once. A unit with no cgroup holds
 // none.
 func (b *Barrier) killUnit(ctx context.Context, p string) error {
+	group, err := b.groupOf(ctx, p)
+	if err != nil {
+		return err
+	}
+
+	return b.killFound(p, group)
+}
+
+// groupOf is the cgroup systemd names as a unit's own, read before it is killed.
+func (b *Barrier) groupOf(ctx context.Context, p string) (string, error) {
 	name := filepath.Base(p)
 
 	group, err := b.output(ctx, commandBound, "systemctl", "show", "--property=ControlGroup", "--value", name)
 	if err != nil {
-		return fmt.Errorf("find %s's cgroup: %w", name, err)
+		return "", fmt.Errorf("find %s's cgroup: %w", name, err)
 	}
 
-	group = strings.TrimSpace(group)
+	return strings.TrimSpace(group), nil
+}
+
+// killFound kills every process in the unit's cgroup group, as systemd named it (groupOf).
+func (b *Barrier) killFound(p, group string) error {
+	name := filepath.Base(p)
 
 	// A UNIT SYSTEMD GIVES NO CGROUP holds no process only if the cgroup the barrier found
 	// is gone or empty: one systemd does not own is not one it ended.
@@ -2773,15 +2788,13 @@ func (b *Barrier) stillActive(ctx context.Context, paths []string) error {
 	return nil
 }
 
-// rank orders the restarts by a unit's path: the bus, then systemd, then the rest, then,
-// under a warm stack, containerd and dockerd, which start again on everything else of the
-// fork's and keep its containers.
 // inOrder answers paths ordered so that each unit follows every unit among them it is ordered
 // After= (systemd holds a Before= as its inverse's After=), and otherwise as given. One restart
 // call holds After= only between the units it names in that order: a dependent killed, as the
 // barrier kills it, and named before what it waits for starts beside it (measured 2026-12-13 on
-// Ubuntu 24.04's systemd 255.4, #939). The units of a cycle among them follow every unit that is
-// free, in the order given, and systemd breaks the cycle as it would at a boot.
+// Ubuntu 24.04's systemd 255.4, #939). Where none is free, a cycle is broken at its first unit as
+// given among those whose every wait is within its own cycle, so no wait out of a cycle is broken,
+// and systemd orders the cycle as it would at a boot.
 func (b *Barrier) inOrder(ctx context.Context, paths []string) ([]string, error) {
 	names := make([]string, len(paths))
 	member := make(map[string]int, len(paths))
@@ -2827,18 +2840,10 @@ func (b *Barrier) inOrder(ctx context.Context, paths []string) ([]string, error)
 	ordered := make([]string, 0, len(paths))
 
 	for len(ordered) < len(paths) {
-		first, free := -1, -1
+		free := -1
 
 		for i := range paths {
-			if placed[i] {
-				continue
-			}
-
-			if first < 0 {
-				first = i
-			}
-
-			if !slices.ContainsFunc(waits[i], func(j int) bool { return !placed[j] }) {
+			if !placed[i] && !slices.ContainsFunc(waits[i], func(j int) bool { return !placed[j] }) {
 				free = i
 
 				break
@@ -2846,7 +2851,7 @@ func (b *Barrier) inOrder(ctx context.Context, paths []string) ([]string, error)
 		}
 
 		if free < 0 {
-			free = first
+			free = sinkCycle(waits, placed)
 		}
 
 		placed[free] = true
@@ -2854,6 +2859,54 @@ func (b *Barrier) inOrder(ctx context.Context, paths []string) ([]string, error)
 	}
 
 	return ordered, nil
+}
+
+// sinkCycle answers the first unit not placed, as given, every unit of whose waits among those not
+// placed can reach it back: a unit of a cycle no wait leads out of. Where no unit not placed is free
+// each waits for another not placed, so one such cycle is always there.
+func sinkCycle(waits [][]int, placed []bool) int {
+	reach := func(from int) []bool {
+		seen := make([]bool, len(waits))
+		next := []int{from}
+
+		for len(next) > 0 {
+			i := next[len(next)-1]
+			next = next[:len(next)-1]
+
+			for _, j := range waits[i] {
+				if !placed[j] && !seen[j] {
+					seen[j] = true
+					next = append(next, j)
+				}
+			}
+		}
+
+		return seen
+	}
+
+	for i := range waits {
+		if placed[i] {
+			continue
+		}
+
+		from := reach(i)
+		sink := true
+
+		for j, reached := range from {
+			if reached && !reach(j)[i] {
+				sink = false
+
+				break
+			}
+		}
+
+		if sink {
+			return i
+		}
+	}
+
+	// UNREACHABLE where nothing is free, as above; the first not placed keeps the order whole.
+	return slices.Index(placed, false)
 }
 
 // batched says p is restarted with the rest of its rank: a unit of rank 2 that is neither the
@@ -2876,10 +2929,21 @@ func (b *Barrier) restartTogether(ctx context.Context, paths []string, lap *time
 
 	b.part("restart", "batch-order", lap)
 
+	// EVERY CGROUP READ BEFORE ANY IS KILLED, then each killed with nothing between, so no unit
+	// lies dead while the others' cgroups are asked for: one whose Restart= brings it back first
+	// would be restarted by its main process alone, and a KillMode=process unit's children left.
+	groups := make([]string, len(paths))
+
+	for i, p := range paths {
+		if groups[i], err = b.groupOf(ctx, p); err != nil {
+			return err
+		}
+	}
+
 	names := make([]string, 0, len(paths))
 
-	for _, p := range paths {
-		if err := b.killUnit(ctx, p); err != nil {
+	for i, p := range paths {
+		if err := b.killFound(p, groups[i]); err != nil {
 			return err
 		}
 
@@ -2888,7 +2952,10 @@ func (b *Barrier) restartTogether(ctx context.Context, paths []string, lap *time
 
 	b.part("restart", "batch-kill", lap)
 
-	if err := b.run(ctx, "systemctl", append([]string{"restart"}, names...)...); err != nil {
+	// AS LONG AS THE UNITS RESTARTED ONE AFTER ANOTHER WERE GIVEN, since an After= chain among them
+	// starts one after another still; the barrier's own deadline bounds it whole.
+	bound := time.Duration(len(names)) * commandBound
+	if _, err := b.output(ctx, bound, "systemctl", append([]string{"restart"}, names...)...); err != nil {
 		return fmt.Errorf("restart %s: %w", strings.Join(names, " "), err)
 	}
 
@@ -2905,6 +2972,9 @@ func (b *Barrier) restartTogether(ctx context.Context, paths []string, lap *time
 	return nil
 }
 
+// rank orders the restarts by a unit's path: the bus, then systemd, then the rest, then,
+// under a warm stack, containerd and dockerd, which start again on everything else of the
+// fork's and keep its containers.
 func rank(p string, stack *warmStack) int {
 	switch {
 	case p == "system.slice/"+busService:
