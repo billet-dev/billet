@@ -46,13 +46,20 @@ func FollowStart(ctx context.Context, request string, show func(context.Context)
 // which is could-not-tell. A backend without it starts no agent.
 type AgentStarter interface {
 	ProveAgentStart(ctx context.Context, ws workspace.Workspace, shared bool) error
-	StartAgent(ctx context.Context, ws workspace.Workspace, restart bool) (string, error)
+	// StartAgent asks the start, on a new conversation the backend chooses and records where
+	// fresh (#1526).
+	StartAgent(ctx context.Context, ws workspace.Workspace, restart, fresh bool) (string, error)
 }
 
 // refuseAccessMoved is a start whose caller's access, or whose workspace's compute, changed while
 // its owner was proved again: asked again, it is judged afresh.
 var refuseAccessMoved = &Refusal{http.StatusConflict, CodeConflict,
 	"the workspace, or your access to it, changed while its agent's start was asked; try again"}
+
+// refuseNewConversationNotOwners is a collaborator's new conversation (#1526): the workspace's
+// conversation is its owner's, as a resume is (#1037), and only they begin another.
+var refuseNewConversationNotOwners = &Refusal{http.StatusForbidden, CodeForbidden,
+	"only the workspace's owner begins a new conversation for its agent"}
 
 // refuseNoAgentStart is a control plane whose backend starts no agent.
 var refuseNoAgentStart = &Refusal{http.StatusNotImplemented, CodeNotOffered,
@@ -64,11 +71,15 @@ var refuseNoAgentStart = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 // the guest is asked only while it is what it was (the person's basis and share, the workspace's
 // compute) and the request and its grant still hold: a share revoked, or a workspace moved, while
 // GitHub was asked starts nothing.
-func (o *WorkspaceOps) StartAgent(ctx context.Context, g *webauth.Grant, id string, restart bool,
+func (o *WorkspaceOps) StartAgent(ctx context.Context, g *webauth.Grant, id string, restart, fresh bool,
 ) (StartAgentResponse, *Refusal) {
 	a, refused := o.Attachable(ctx, g, id)
 	if refused != nil {
 		return StartAgentResponse{}, refused
+	}
+
+	if fresh && !a.Owner() {
+		return StartAgentResponse{}, refuseNewConversationNotOwners
 	}
 
 	starter, ok := o.ws.(AgentStarter)
@@ -86,7 +97,8 @@ func (o *WorkspaceOps) StartAgent(ctx context.Context, g *webauth.Grant, id stri
 	}
 
 	if again.Basis != a.Basis || again.Via != a.Via || again.Version != a.Version ||
-		again.Workspace.CurrentCompute != a.Workspace.CurrentCompute {
+		again.Workspace.CurrentCompute != a.Workspace.CurrentCompute ||
+		fresh && (!again.Owner() || again.Workspace.Conversation != a.Workspace.Conversation) {
 		return StartAgentResponse{}, refuseAccessMoved
 	}
 
@@ -98,12 +110,13 @@ func (o *WorkspaceOps) StartAgent(ctx context.Context, g *webauth.Grant, id stri
 		return StartAgentResponse{}, asRefusal(proved)
 	}
 
-	request, err := starter.StartAgent(ctx, again.Workspace, restart)
+	request, err := starter.StartAgent(ctx, again.Workspace, restart, fresh)
 	if err != nil {
 		return StartAgentResponse{}, asRefusal(err)
 	}
 
-	return StartAgentResponse{Workspace: a.Workspace.ID, Restart: restart, Request: request}, nil
+	return StartAgentResponse{Workspace: a.Workspace.ID, Restart: restart, NewConversation: fresh, Request: request},
+		nil
 }
 
 // startAgent is the route's handler: a body is optional, none at all being a start, and one given is
@@ -135,7 +148,7 @@ func (a *API) startAgent(w http.ResponseWriter, r *http.Request, g *webauth.Gran
 		}
 	}
 
-	started, refused := a.workspaces.StartAgent(r.Context(), g, r.PathValue("id"), req.Restart)
+	started, refused := a.workspaces.StartAgent(r.Context(), g, r.PathValue("id"), req.Restart, req.NewConversation)
 	if refused != nil {
 		a.writeRefusal(w, refused)
 

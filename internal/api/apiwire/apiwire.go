@@ -292,9 +292,13 @@ const (
 // StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a
 // collaborator's of one shared with them: by default the start of an agent that has ended, on
 // its conversation; with Restart, the end of a running one's session first, a hung agent's
-// among them, and its start on the same conversation. A body is optional.
+// among them, and its start on the same conversation. With NewConversation, its owner's alone
+// (#1526), the agent begins a new conversation billet chooses and records as the workspace's,
+// and the one it held stays resumable by a create (resume); a running agent's is asked with
+// Restart. A body is optional.
 type StartAgentRequest struct {
-	Restart bool `json:"restart,omitempty"`
+	Restart         bool `json:"restart,omitempty"`
+	NewConversation bool `json:"new_conversation,omitempty"`
 }
 
 // StartAgentResponse is a start its workspace's guest accepted: Request is the identity it is
@@ -303,7 +307,10 @@ type StartAgentRequest struct {
 type StartAgentResponse struct {
 	Workspace string `json:"workspace"`
 	Restart   bool   `json:"restart"`
-	Request   string `json:"request"`
+	// NewConversation says the start begins a new conversation (#1526), which the workspace's
+	// show names as its conversation.
+	NewConversation bool   `json:"new_conversation,omitempty"`
+	Request         string `json:"request"`
 }
 
 // GiveTaskRequest is a workspace's owner's task for its running agent (#1623): Prompt is asked

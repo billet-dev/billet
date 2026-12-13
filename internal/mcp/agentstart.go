@@ -16,8 +16,9 @@ import (
 // the tool's bound passes, so a caller gets a final answer where one comes in time.
 
 type startAgentArgs struct {
-	ID      string `json:"id" jsonschema:"the workspace's id, 32 lowercase hexadecimal digits"`
-	Restart bool   `json:"restart,omitempty" jsonschema:"true ends the agent's session first, a hung agent's among them, and starts it again on the same conversation; without it, only an agent that has ended is started"`
+	ID              string `json:"id" jsonschema:"the workspace's id, 32 lowercase hexadecimal digits"`
+	Restart         bool   `json:"restart,omitempty" jsonschema:"true ends the agent's session first, a hung agent's among them, and starts it again on the same conversation; without it, only an agent that has ended is started"`
+	NewConversation bool   `json:"new_conversation,omitempty" jsonschema:"true starts the agent on a new conversation, which becomes the workspace's; the one it held stays resumable by a new workspace; your own workspace's alone, never while a scheduled run holds it, and a running agent's with restart"`
 }
 
 // StartAgentResult is a start its workspace's guest accepted, and what became of it as the
@@ -64,7 +65,7 @@ func startAgentTool(ops *api.WorkspaceOps) tool {
 		func(ctx context.Context, g *webauth.Grant, in startAgentArgs) (StartAgentResult, *api.Refusal) {
 			deadline := time.Now().Add(startCallFor)
 
-			started, refused := ops.StartAgent(ctx, g, in.ID, in.Restart)
+			started, refused := ops.StartAgent(ctx, g, in.ID, in.Restart, in.NewConversation)
 			if refused != nil {
 				return StartAgentResult{}, refused
 			}

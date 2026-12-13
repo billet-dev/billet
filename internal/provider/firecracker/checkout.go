@@ -34,14 +34,24 @@ func (p *Provider) OpenCheckoutReport(ctx context.Context, instance string) (io.
 }
 
 // OpenAgentStart asks instance's guest for its owner's start of its agent, a restart when
-// restart, and answers the connection its answer comes on, unread.
-func (p *Provider) OpenAgentStart(ctx context.Context, instance string, restart bool) (io.ReadWriteCloser, error) {
-	request := guestcheckout.RequestStartAgent
-	if restart {
-		request = guestcheckout.RequestRestartAgent
-	}
+// restart, on the new conversation conversation names where it names one (#1526), and answers the
+// connection its answer comes on, unread. A fork whose golden's guest cannot begin one is refused
+// before anything is asked.
+func (p *Provider) OpenAgentStart(ctx context.Context, instance string, restart bool, conversation string) (
+	io.ReadWriteCloser, error,
+) {
+	return p.askCheckoutServiceFor(ctx, instance, func(res *resources) (string, error) {
+		if conversation != "" && (res.Unique == nil || !guesthold.BeginsConversation(res.Unique.Barrier)) {
+			return "", fmt.Errorf("firecracker: %w: %s", provider.ErrGuestCannotBeginConversation, instance)
+		}
 
-	return p.askCheckoutService(ctx, instance, request)
+		request, err := guestcheckout.StartRequest(restart, conversation)
+		if err != nil {
+			return "", fmt.Errorf("firecracker: %w", err)
+		}
+
+		return request, nil
+	})
 }
 
 // OpenAgentTask asks instance's guest for its owner's task for its agent (#1623), and answers the

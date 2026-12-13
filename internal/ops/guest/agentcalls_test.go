@@ -157,9 +157,14 @@ func TestAnOwnersStartUsesItsCheckedPieces(t *testing.T) {
 	for _, want := range []string{"agent_lineage=${BILLET_AGENT_LINEAGE_FILE:-" + defaultAgentLineage + "}",
 		"agent_owner_start=${BILLET_AGENT_OWNER_START_FILE:-" + defaultAgentOwnerStart + "}",
 		"agent_finished=${BILLET_AGENT_FINISHED_FILE:-" + defaultAgentFinished + "}",
+		// AND AN OWNER'S NEW CONVERSATION (#1526), a snapshot's its source's.
+		"agent_conversation=${BILLET_AGENT_CONVERSATION_FILE:-" + defaultAgentConversation + "}",
 		// REMOVED WITH THE ATTEMPT, one rm whose failure starts no agent.
 		`! rm -f -- "$agent_supervision" "$agent_restart" "$agent_lineage" \` +
-			"\n\t\t\t\"$agent_owner_start\" \"$agent_finished\" || ! clear_agent_records; then"} {
+			"\n\t\t\t\"$agent_owner_start\" \"$agent_finished\" \"$agent_conversation\" || ! clear_agent_records; then",
+		// AND WITH AN EARLIER START'S REQUEST, before this start writes its own.
+		`rm -f "$request" "$request.tmp" "$request.prompt" \` +
+			"\n\t\t\"${BILLET_AGENT_CONVERSATION_FILE:-" + defaultAgentConversation + "}\"; then"} {
 		if !strings.Contains(string(image), want) {
 			t.Errorf("the image's workspace start does not remove %s", want)
 		}

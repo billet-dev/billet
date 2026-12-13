@@ -14,7 +14,7 @@ import (
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
-// A PERSON'S HOME IS REMOVED THROUGH A RECORD OF ITS REMOVAL (#1465, migration 152). The
+// A PERSON'S HOME IS REMOVED THROUGH A RECORD OF ITS REMOVAL (#1465, migration 153). The
 // record is admitted in one transaction with what refuses it: a workspace of the owner's
 // that is neither destroyed nor failed, which holds or may again hold the home, and a
 // compute key to the home still owed its revocation. It stays open until its backend

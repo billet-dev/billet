@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -35,8 +37,15 @@ type edgeWorkspaces struct {
 	// (#1324); nil is a control plane that serves no node wire to ask through.
 	agent func(ctx context.Context, ws workspace.Workspace) api.AgentState
 	// agentStart asks a running workspace's guest for its owner's start of its agent (#1462),
-	// its owner already proved; nil is a control plane that serves no node wire.
-	agentStart func(ctx context.Context, ws workspace.Workspace, restart bool) (string, error)
+	// its owner already proved, on the new conversation conversation names where it names one
+	// (#1526); nil is a control plane that serves no node wire.
+	agentStart func(ctx context.Context, ws workspace.Workspace, restart bool, conversation string) (string, error)
+	// log says what a person's act left that the person is not told: a new conversation whose
+	// put-back failed (#1526). nil is slog's default.
+	log *slog.Logger
+	// fresh is each workspace's one new conversation under way (#1526), by its id, under freshMu.
+	freshMu sync.Mutex
+	fresh   map[string]bool
 	// setup reads what became of a running workspace's repository's setup, as its guest
 	// reports it (#1588); nil is a control plane that serves no node wire to ask through.
 	setup func(ctx context.Context, ws workspace.Workspace) api.SetupState

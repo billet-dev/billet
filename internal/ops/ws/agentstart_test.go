@@ -27,6 +27,7 @@ func TestAgentStartSaysWhatBecameOfTheStart(t *testing.T) {
 		byAccess bool
 		agent    *apiwire.AgentState
 		restart  bool
+		fresh    bool
 		ok       bool
 		says     string
 	}{
@@ -49,6 +50,15 @@ func TestAgentStartSaysWhatBecameOfTheStart(t *testing.T) {
 			Workspace: id, Restart: true, Request: request}, agent: &apiwire.AgentState{Read: apiwire.AgentRead,
 			Session: "up", State: "none", StartRequest: request, StartOutcome: apiwire.AgentStartStarted},
 			restart: true, ok: true, says: "accepted the restart"},
+		// A NEW CONVERSATION (#1526), asked as one and answered as one, or not this ask.
+		"a new conversation": {args: []string{"agent", "start", id, "--restart", "--new-conversation"},
+			answer: apiwire.StartAgentResponse{Workspace: id, Restart: true, NewConversation: true, Request: request},
+			agent: &apiwire.AgentState{Read: apiwire.AgentRead, Session: "up", State: "none", StartRequest: request,
+				StartOutcome: apiwire.AgentStartStarted}, restart: true, fresh: true, ok: true,
+			says: "on a new conversation"},
+		"a new conversation answered as none": {args: []string{"agent", "start", id, "--restart", "--new-conversation"},
+			answer:  apiwire.StartAgentResponse{Workspace: id, Restart: true, Request: request},
+			restart: true, fresh: true, says: "whether it was asked is not known"},
 		"ended": {args: []string{"agent", "start", id}, answer: apiwire.StartAgentResponse{Workspace: id,
 			Request: request}, agent: &apiwire.AgentState{Read: apiwire.AgentRead, Session: "exited", State: "none",
 			Exit: "crashed", StartRequest: request, StartOutcome: apiwire.AgentStartEnded}, says: "ended as it started"},
@@ -97,8 +107,8 @@ func TestAgentStartSaysWhatBecameOfTheStart(t *testing.T) {
 			sent, sentFor := e.started, e.startedFor
 			e.mu.Unlock()
 
-			if sent.Restart != tc.restart {
-				t.Errorf("the edge was sent %+v, want restart %t", sent, tc.restart)
+			if sent.Restart != tc.restart || sent.NewConversation != tc.fresh {
+				t.Errorf("the edge was sent %+v, want restart %t and a new conversation %t", sent, tc.restart, tc.fresh)
 			}
 
 			if tc.answer.Request != "" && sentFor != id {

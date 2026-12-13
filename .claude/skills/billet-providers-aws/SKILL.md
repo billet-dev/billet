@@ -82,6 +82,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 - **A new MicroVM is listed and read at once, and TERMINATED comes in under two seconds.**
 - **A session is registered at the gateway only once its fork is proved and its forwarder holds its grant.**
 - **The agent's own state is root's alone under parents any account may search, and a session's start proves the engine's way to its forwarder.**
+- **A lambda-microvm node's parts and its gateway's refusals are proved by `billet check`, the refusals from inside the gateway's own unit.**
 - **A session's guest says what became of it only on its log stream, and only to a reader that asked.**
 - **The gateway's registrations are held by the node, since the gateway keeps them in memory.**
 - **One bridge connection of a class a session.**

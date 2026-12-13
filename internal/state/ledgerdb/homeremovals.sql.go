@@ -42,7 +42,7 @@ type CountLiveWorkspacesOfHomeParams struct {
 	UserID int64
 }
 
-// A person's credential home removed (migration 152, #1465): a removal is recorded in the
+// A person's credential home removed (migration 153, #1465): a removal is recorded in the
 // transaction that admits it, open while the home is not proved gone, and kept once it
 // is as the removal's audit.
 // How many of an owner's workspaces in one organisation are neither destroyed nor failed:

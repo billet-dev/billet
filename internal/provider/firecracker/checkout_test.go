@@ -603,7 +603,7 @@ func TestAnAgentStartStreamAsksTheStartAlone(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		h, g, _ := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
 
-		stream, err := h.p.OpenAgentStart(t.Context(), theInstance, restart)
+		stream, err := h.p.OpenAgentStart(t.Context(), theInstance, restart, "")
 		if err != nil {
 			t.Fatalf("OpenAgentStart: %v", err)
 		}
@@ -629,7 +629,7 @@ func TestAnAgentStartStreamAsksTheStartAlone(t *testing.T) {
 	}
 
 	h, _ := checkoutHarness(t)
-	if _, err := h.p.OpenAgentStart(t.Context(), theInstance, false); !errors.Is(err, provider.ErrNotWorkspace) {
+	if _, err := h.p.OpenAgentStart(t.Context(), theInstance, false, ""); !errors.Is(err, provider.ErrNotWorkspace) {
 		t.Fatal("an agent's start reached a jail that is no workspace's running VMM")
 	}
 }
