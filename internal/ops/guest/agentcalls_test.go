@@ -102,7 +102,8 @@ func TestAnOwnersStartUsesItsCheckedPieces(t *testing.T) {
 	admitted := bodyOf(t, "agent.go", "func startAdmitted(")
 
 	ends, running := strings.Index(admitted, "endSession(ctx, c, account, environment, ticket.Attempt)"),
-		strings.Index(admitted, "running, err := agentRunning(ctx, c, account, environment)")
+		strings.Index(admitted, "ask := func(ctx context.Context) (bool, error) { return agentRunning(ctx, c, account, "+
+			"environment) }")
 	if ends < 0 || running < 0 || ends > running || !strings.Contains(admitted, "if ticket.Owner && ticket.Stop {") {
 		t.Errorf("startAdmitted does not end an owner's restart's session before it asks whether one runs:\n%s",
 			admitted)

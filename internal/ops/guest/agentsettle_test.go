@@ -626,7 +626,8 @@ func TestAWaitsBoundHoldsItsQuestions(t *testing.T) {
 
 		asks := 0
 		laterBlocks := func(ctx context.Context) (bool, error) {
-			if asks++; asks > 1 {
+			asks++
+			if asks > 1 {
 				return blocks(ctx)
 			}
 
