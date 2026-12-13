@@ -379,12 +379,13 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 		g.sockets[args[1]] = map[string]string{"stop": "inactive", "start": "active"}[args[0]]
 	case line == "systemctl show --property=Accept --property=Triggers ssh.socket":
 		return "Accept=no\nTriggers=ssh.service\n", nil
-	case name == "systemctl" && len(args) > 4 && args[0] == "show" && args[1] == "--property=Id" &&
-		args[2] == "--property=After" && args[3] == "--property=KillMode":
+	case name == "systemctl" && len(args) > 6 && args[0] == "show" && args[1] == "--property=Id" &&
+		args[2] == "--property=After" && args[3] == "--property=KillMode" && args[4] == "--property=SendSIGKILL" &&
+		args[5] == "--property=FinalKillSignal":
 		// EVERY UNIT ASKED, BY NAME, with its After= as unitsAfter gives it and its KillMode as
 		// unitsKillMode does.
-		blocks := make([]string, 0, len(args)-4)
-		for _, unit := range args[4:] {
+		blocks := make([]string, 0, len(args)-6)
+		for _, unit := range args[6:] {
 			after, ok := unitsAfter[unit]
 			if !ok {
 				after = "sysinit.target system.slice"
@@ -395,7 +396,7 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 				mode = "control-group"
 			}
 
-			blocks = append(blocks, "Id="+unit+"\nAfter="+after+"\nKillMode="+mode+"\n")
+			blocks = append(blocks, "Id="+unit+"\nAfter="+after+"\nKillMode="+mode+"\nSendSIGKILL=yes\nFinalKillSignal=9\n")
 		}
 
 		return strings.Join(blocks, "\n"), nil
@@ -672,7 +673,7 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 			"systemctl reset-failed snapd.service"},
 		// CRON AFTER JOURNALD, as its After= says, the rest as found; cron, whose KillMode leaves its
 		// children, restarted alone at its place between the two runs restarted together.
-		[]string{"systemctl show --property=Id --property=After --property=KillMode cron.service rsyslog.service " +
+		[]string{"systemctl show --property=Id --property=After --property=KillMode --property=SendSIGKILL --property=FinalKillSignal cron.service rsyslog.service " +
 			"systemd-journald.service systemd-networkd.service systemd-timesyncd.service"},
 		together("rsyslog.service", "systemd-journald.service"),
 		again("cron.service"),
@@ -693,12 +694,12 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 		t.Errorf("ran\n%s\nwant\n%s", strings.Join(g.ran, "\n"), strings.Join(wantRan, "\n"))
 	}
 
-	// THE UNITS RESTARTED TOGETHER GIVEN AS LONG AS THEIR LONGEST After= CHAIN, cron after journald,
-	// which starts in turn.
+	// THE UNITS RESTARTED TOGETHER GIVEN AS LONG AS THE LONGEST After= CHAIN AMONG THEM: cron's after
+	// journald is no run's, since cron is restarted alone.
 	for _, batch := range []string{"systemctl restart rsyslog.service systemd-journald.service",
 		"systemctl restart systemd-networkd.service systemd-timesyncd.service"} {
-		if bound := g.bounds[batch]; bound != 2*commandBound {
-			t.Errorf("%q was bounded by %s, want %s", batch, bound, 2*commandBound)
+		if bound := g.bounds[batch]; bound != commandBound {
+			t.Errorf("%q was bounded by %s, want %s", batch, bound, commandBound)
 		}
 	}
 
@@ -2301,7 +2302,9 @@ func TestAUnitTheBarrierDoesNotKnowRefuses(t *testing.T) {
 		"systemctl show --property=ControlGroup --value systemd-journald.service",
 		"systemctl show --property=ControlGroup --value systemd-timesyncd.service",
 		"systemctl restart rsyslog.service systemd-journald.service",
-		"systemctl show --property=Id --property=After --property=KillMode cron.service rsyslog.service systemd-journald.service " +
+		// CRON, RESTARTED ALONE: its restart, and its proof.
+		"systemctl restart cron.service", "systemctl is-active --quiet cron.service",
+		"systemctl show --property=Id --property=After --property=KillMode --property=SendSIGKILL --property=FinalKillSignal cron.service rsyslog.service systemd-journald.service " +
 			"systemd-networkd.service systemd-timesyncd.service"} {
 		g = newGuest(t)
 		output := g.b.output
@@ -2339,7 +2342,8 @@ func TestAUnitTheBarrierDoesNotKnowRefuses(t *testing.T) {
 		}
 
 		// A UNIT NOT RUNNING AFTER ITS RESTART REFUSES THERE, before what came is looked for.
-		if failing == "systemctl is-active --quiet systemd-journald.service" &&
+		if (failing == "systemctl is-active --quiet systemd-journald.service" ||
+			failing == "systemctl restart cron.service" || failing == "systemctl is-active --quiet cron.service") &&
 			slices.Contains(g.ran, "systemctl list-jobs --no-legend --no-pager") {
 			t.Errorf("%s failing: the barrier went on past the restart", failing)
 		}
@@ -3054,7 +3058,7 @@ func TestTheUnitsRestartedTogetherAreNamedInTheirOwnOrder(t *testing.T) {
 	answer := func(after ...string) string {
 		var blocks []string
 		for i, unit := range []string{"a.service", "b.service", "c.service"} {
-			blocks = append(blocks, "Id="+unit+"\nAfter="+after[i]+"\nKillMode=control-group\n")
+			blocks = append(blocks, "Id="+unit+"\nAfter="+after[i]+"\nKillMode=control-group\nSendSIGKILL=yes\nFinalKillSignal=9\n")
 		}
 
 		return strings.Join(blocks, "\n")
@@ -3084,14 +3088,25 @@ func TestTheUnitsRestartedTogetherAreNamedInTheirOwnOrder(t *testing.T) {
 			want: []string{"b.service", "c.service", "a.service"}},
 		// A WHOLE ANSWER BESIDE AN ERROR is no order: systemctl answered it failing.
 		"no answer": {shown: answer("", "", ""), err: errors.New("failed"), refused: "read the order"},
-		"a unit missing": {shown: "Id=a.service\nAfter=\nKillMode=mixed\n\nId=b.service\nAfter=\nKillMode=mixed\n",
+		"a unit missing": {shown: "Id=a.service\nAfter=\nKillMode=mixed\nSendSIGKILL=yes\nFinalKillSignal=9\n\n" +
+			"Id=b.service\nAfter=\nKillMode=mixed\nSendSIGKILL=yes\nFinalKillSignal=9\n",
 			refused: "did not answer the order of every unit"},
 		"another unit": {shown: strings.Replace(answer("", "", ""), "Id=b.service", "Id=d.service", 1),
 			refused: "is not whole"},
 		"its After= gone": {shown: strings.Replace(answer("", "", ""), "Id=c.service\nAfter=\n", "Id=c.service\n", 1),
 			refused: "is not whole"},
-		"its KillMode gone": {shown: strings.Replace(answer("", "", ""), "After=\nKillMode=control-group\n\nId=b", "After=\n\nId=b", 1),
+		"its KillMode gone": {shown: strings.Replace(answer("", "", ""), "KillMode=control-group\nSendSIGKILL=yes\nFinalKillSignal=9\n\nId=b",
+			"SendSIGKILL=yes\nFinalKillSignal=9\n\nId=b", 1), refused: "is not whole"},
+		"its SendSIGKILL gone": {shown: strings.Replace(answer("", "", ""), "SendSIGKILL=yes\nFinalKillSignal=9\n\nId=b",
+			"FinalKillSignal=9\n\nId=b", 1), refused: "is not whole"},
+		"its FinalKillSignal gone": {shown: strings.Replace(answer("", "", ""), "FinalKillSignal=9\n\nId=b", "\nId=b", 1),
 			refused: "is not whole"},
+		"a FinalKillSignal that is no signal": {shown: strings.Replace(answer("", "", ""), "FinalKillSignal=9",
+			"FinalKillSignal=SIGKILL", 1), refused: "FinalKillSignal"},
+		"a FinalKillSignal of nothing": {shown: strings.Replace(answer("", "", ""), "FinalKillSignal=9",
+			"FinalKillSignal=0", 1), refused: "FinalKillSignal"},
+		"a SendSIGKILL the barrier does not know": {shown: strings.Replace(answer("", "", ""), "SendSIGKILL=yes",
+			"SendSIGKILL=maybe", 1), refused: "SendSIGKILL"},
 		"a KillMode the barrier does not know": {shown: strings.Replace(answer("", "", ""), "KillMode=control-group",
 			"KillMode=whatever", 1), refused: "kill mode"},
 		"another property in its After='s place": {shown: strings.Replace(answer("", "", ""), "Id=c.service\nAfter=\n",
@@ -3109,7 +3124,7 @@ func TestTheUnitsRestartedTogetherAreNamedInTheirOwnOrder(t *testing.T) {
 		}}
 
 		got, err := b.inOrder(t.Context(), paths)
-		if want := "systemctl show --property=Id --property=After --property=KillMode a.service b.service c.service"; strings.Join(asked, " ") != want {
+		if want := "systemctl show --property=Id --property=After --property=KillMode --property=SendSIGKILL --property=FinalKillSignal a.service b.service c.service"; strings.Join(asked, " ") != want {
 			t.Errorf("%s: asked %q, want %q", name, asked, want)
 		}
 
@@ -3152,14 +3167,20 @@ func TestTheOrderSaysWhatIsRestartedAloneAndHowLongAChainIs(t *testing.T) {
 		"system.slice/d.service"}
 
 	for name, c := range map[string]struct {
-		after, modes []string
-		alone        []bool
-		chain        int
+		after, modes, kills, finals []string
+		alone                       []bool
+		chain                       int
 	}{
 		"none waiting, none leaving its children": {after: []string{"", "", "", ""},
 			modes: []string{"control-group", "mixed", "control-group", "mixed"}, alone: []bool{false, false, false, false}, chain: 1},
 		"process and none leave their children": {after: []string{"", "", "", ""},
 			modes: []string{"process", "control-group", "none", "mixed"}, alone: []bool{true, false, true, false}, chain: 1},
+		"a stop sending no SIGKILL leaves them too": {after: []string{"", "", "", ""},
+			modes: []string{"mixed", "control-group", "control-group", "mixed"}, kills: []string{"no", "yes", "no", "yes"},
+			alone: []bool{true, false, true, false}, chain: 1},
+		"a last signal not SIGKILL leaves them too": {after: []string{"", "", "", ""},
+			modes: []string{"mixed", "control-group", "control-group", "mixed"}, finals: []string{"9", "3", "9", "15"},
+			alone: []bool{false, true, false, true}, chain: 1},
 		// ORDERED b, c, a, d: a after c after b; the alone marks follow the units to their places.
 		"a chain of three, against the names": {after: []string{"c.service", "", "b.service", ""},
 			modes: []string{"process", "control-group", "control-group", "control-group"},
@@ -3171,7 +3192,17 @@ func TestTheOrderSaysWhatIsRestartedAloneAndHowLongAChainIs(t *testing.T) {
 	} {
 		var blocks []string
 		for i, unit := range []string{"a.service", "b.service", "c.service", "d.service"} {
-			blocks = append(blocks, "Id="+unit+"\nAfter="+c.after[i]+"\nKillMode="+c.modes[i]+"\n")
+			kill, final := "yes", "9"
+			if c.kills != nil {
+				kill = c.kills[i]
+			}
+
+			if c.finals != nil {
+				final = c.finals[i]
+			}
+
+			blocks = append(blocks, "Id="+unit+"\nAfter="+c.after[i]+"\nKillMode="+c.modes[i]+"\nSendSIGKILL="+kill+
+				"\nFinalKillSignal="+final+"\n")
 		}
 
 		b := &Barrier{output: func(context.Context, time.Duration, string, ...string) (string, error) {
@@ -3185,9 +3216,9 @@ func TestTheOrderSaysWhatIsRestartedAloneAndHowLongAChainIs(t *testing.T) {
 			continue
 		}
 
-		if !slices.Equal(got.alone, c.alone) || got.chain != c.chain || got.cyclic {
+		if chain := got.chain([]int{0, 1, 2, 3}); !slices.Equal(got.alone, c.alone) || chain != c.chain || got.cyclic {
 			t.Errorf("%s: alone %v, chain %d, cyclic %t; want alone %v, chain %d, no cycle", name, got.alone,
-				got.chain, got.cyclic, c.alone, c.chain)
+				chain, got.cyclic, c.alone, c.chain)
 		}
 	}
 }
@@ -3216,11 +3247,24 @@ func TestACycleAmongTheUnitsRestartsEachAlone(t *testing.T) {
 		t.Fatalf("a fork whose units' After= holds a cycle: Prove refused %q", refusal)
 	}
 
+	// EACH RESTARTED ALONE AND PROVED BEFORE THE NEXT RESTART, or what came is looked for.
 	for _, unit := range []string{"cron.service", "rsyslog.service", "systemd-journald.service",
 		"systemd-networkd.service", "systemd-timesyncd.service"} {
 		restart := slices.Index(g.ran, "systemctl restart "+unit)
-		if restart < 0 || slices.Index(g.ran, "systemctl is-active --quiet "+unit) < restart {
-			t.Errorf("%s was not restarted alone and proved after: the barrier ran %v", unit, g.ran)
+		next := len(g.ran)
+
+		if restart >= 0 {
+			if i := slices.IndexFunc(g.ran[restart+1:], func(line string) bool {
+				return strings.HasPrefix(line, "systemctl restart ") || line == "systemctl list-jobs --no-legend --no-pager"
+			}); i >= 0 {
+				next = restart + 1 + i
+			}
+		}
+
+		proved := slices.Index(g.ran, "systemctl is-active --quiet "+unit)
+		if restart < 0 || proved < restart || proved > next {
+			t.Errorf("%s restarted at %d, proved at %d, the next at %d: the barrier ran %v", unit, restart, proved,
+				next, g.ran)
 		}
 	}
 
@@ -3244,5 +3288,135 @@ func TestACycleIsBrokenWhereNoWaitLeadsOut(t *testing.T) {
 
 	if got := sinkCycle(waits, []bool{false, false, false, true}); got != 1 {
 		t.Errorf("broken at %d, want 1: a, whose cycle with b no wait leads out of", got)
+	}
+}
+
+// A RUN AFTER A UNIT RESTARTED ALONE HAS ITS OWN CHAIN (#939): its units' bound is the longest After=
+// chain among them, not the rank's.
+func TestARunsChainIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	// a; b after a; c, restarted alone, after b; d after c; e.
+	o := unitOrder{waits: [][]int{nil, {0}, {1}, {2}, nil}}
+
+	for name, c := range map[string]struct {
+		run  []int
+		want int
+	}{
+		"the run before":                        {[]int{0, 1}, 2},
+		"the run after":                         {[]int{3, 4}, 1},
+		"the rank whole":                        {[]int{0, 1, 2, 3, 4}, 4},
+		"one waiting on what is not in its run": {[]int{3}, 1},
+	} {
+		if got := o.chain(c.run); got != c.want {
+			t.Errorf("%s: chain %d, want %d", name, got, c.want)
+		}
+	}
+}
+
+// A UNIT RESTARTED ALONE IS KILLED ONLY AT ITS PLACE (#939): once the run before it is proved running,
+// and before the run after it is killed.
+func TestAUnitRestartedAloneIsKilledOnlyAtItsPlace(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	killed := func(unit string) bool {
+		raw, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/" + unit + "/cgroup.kill"))
+
+		return err != nil || string(raw) == "1"
+	}
+
+	var cronAtRun, networkdAtCron, asked bool
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		switch strings.Join(append([]string{cmd}, args...), " ") {
+		case "systemctl is-active --quiet systemd-journald.service":
+			if !asked {
+				asked = true
+				cronAtRun = killed("cron.service")
+			}
+		case "systemctl restart cron.service":
+			networkdAtCron = killed("systemd-networkd.service")
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	if !asked || cronAtRun {
+		t.Errorf("cron was killed before the run before it was proved running (asked %t)", asked)
+	}
+
+	if networkdAtCron {
+		t.Error("networkd, of the run after cron, was killed before cron was restarted")
+	}
+
+	if !killed("cron.service") {
+		t.Error("cron was never killed whole")
+	}
+}
+
+// A RUN IS NAMED IN ITS OWN ORDER, NEVER BY NAME (#939): networkd ordered after timesyncd, whose name
+// sorts after its, is named after it in the one call that restarts them.
+func TestARunIsNamedInItsOwnOrder(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		answer, err := output(ctx, bound, cmd, args...)
+		if len(args) > 3 && args[0] == "show" && args[3] == "--property=KillMode" {
+			answer = strings.Replace(answer, "Id=systemd-networkd.service\nAfter=sysinit.target system.slice",
+				"Id=systemd-networkd.service\nAfter=systemd-timesyncd.service", 1)
+		}
+
+		return answer, err
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	if want := "systemctl restart systemd-timesyncd.service systemd-networkd.service"; !slices.Contains(g.ran, want) {
+		t.Errorf("no %q: the barrier ran %v", want, g.ran)
+	}
+
+	// ITS CHAIN IS TWO, which start in turn.
+	if bound := g.bounds["systemctl restart systemd-timesyncd.service systemd-networkd.service"]; bound != 2*commandBound {
+		t.Errorf("the run was bounded by %s, want %s", bound, 2*commandBound)
+	}
+}
+
+// A UNIT SYSTEMD GAVE NO CGROUP WHEN ITS RUN WAS READ IS ASKED AGAIN AT ITS KILL (#939): it may have
+// started since, and then its own answer says the cgroup is its.
+func TestAnEmptyCgroupIsAskedAgainAtTheKill(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	asked := 0
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value rsyslog.service" {
+			asked++
+			if asked == 1 {
+				return "\n", nil
+			}
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("a unit that started between its run's read and its kill: Prove refused %q", refusal)
+	}
+
+	if asked < 2 {
+		t.Errorf("rsyslog's cgroup was asked %d times, want again at its kill", asked)
 	}
 }
