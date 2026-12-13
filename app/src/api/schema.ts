@@ -392,7 +392,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+        /** How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked */
         get: operations["getJobTrends"];
         put?: never;
         post?: never;
@@ -1540,7 +1540,10 @@ export interface components {
             buckets: components["schemas"]["api.TrendBucket"][] | null;
             /** @description Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out. */
             partial: boolean;
+            series: components["schemas"]["api.TrendSeries"][];
             since: string;
+            /** @description Split is what the jobs are split by, tier or workflow, empty where no split was asked; Series is the split's busiest groups by jobs, at most eight, each over the same buckets as Buckets, busiest first, then the rest of the jobs as one series with Rest set, where there are more groups. Empty where no split was asked; every job of Total is in exactly one series. */
+            split: string;
             /** @description Total is the whole window, as one bucket starting at Since. */
             total: components["schemas"]["api.TrendBucket"];
             until: string;
@@ -1943,6 +1946,13 @@ export interface components {
             succeeded: number;
             wait_p50_ms: number | null;
             wait_p90_ms: number | null;
+        };
+        /** @description TrendSeries is one group of a split: its name (a tier, or a workflow as owner/name/path), or the rest of the jobs, and its jobs over the window and bucket by bucket. */
+        "api.TrendSeries": {
+            buckets: components["schemas"]["api.TrendBucket"][] | null;
+            group: string;
+            rest: boolean;
+            total: components["schemas"]["api.TrendBucket"];
         };
         /** @description UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone. */
         "api.UsagePoint": {
@@ -5438,8 +5448,10 @@ export interface operations {
                 repository?: string;
                 /** @description only this tier */
                 tier?: string;
-                /** @description before: the same figures over the window just before this one, where they compare */
+                /** @description before, and nothing else, taken for the statistics' sake and changing nothing: the trends compare no window */
                 compare?: string;
+                /** @description tier or workflow, nothing else: the busiest eight groups of the jobs by it, each a series of the same buckets, and the rest of the jobs as one more */
+                split?: string;
             };
             header?: never;
             path?: never;
@@ -5447,7 +5459,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+            /** @description How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked */
             200: {
                 headers: {
                     [name: string]: unknown;
