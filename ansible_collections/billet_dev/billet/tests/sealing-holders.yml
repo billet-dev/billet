@@ -59,6 +59,43 @@
         loop_var: billet_scenario_case
         label: "{{ billet_scenario_case.name }}"
 
+# THE BATCH'S FIRST HOST MAY BE ONE THE IMPORT PASSES OVER (a node prepared for join, a
+# retiring host): the judgement is still made, by the first host the tasks run on.
+- name: Judge when the batch's first host is not one the tasks run on
+  hosts: control-a:control-b
+  gather_facts: false
+  vars:
+    billet_server_environment_path: /nonexistent/billet-scenario-server.env
+    billet_sealing_keys_lost: []
+  tasks:
+    - name: Give both controllers an answerer that lacks the key
+      ansible.builtin.set_fact:
+        billet_exclusion_answerer: "{{ billet_scenario_dir }}/lacks"
+
+    - name: Run the role's tasks on the second host alone
+      block:
+        - name: Judge on the second host alone
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/../roles/host/tasks/sealing-holders.yml"
+          when: inventory_hostname == 'control-b'
+
+        - name: Record that the judgement passed
+          ansible.builtin.set_fact:
+            billet_scenario_first_failed: false
+      rescue:
+        - name: Record that the judgement failed, and on which host
+          ansible.builtin.set_fact:
+            billet_scenario_first_failed: true
+            billet_scenario_first_why: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: Require the second host to have judged, and failed on the unheld key
+      ansible.builtin.assert:
+        that:
+          - hostvars['control-b'].billet_scenario_first_failed | default(false)
+          - "'k1' in hostvars['control-b'].billet_scenario_first_why | default('')"
+          - not hostvars['control-a'].billet_scenario_first_failed | default(false)
+        fail_msg: "the judgement was not made where the tasks ran: {{ hostvars['control-b'] | dict2items | selectattr('key', 'match', 'billet_scenario_first') | list }}"
+      run_once: true
+
 - name: Remove the scenario's workspace
   hosts: localhost
   connection: local

@@ -52,6 +52,8 @@ def _report(result):
             return None, "its report names a key that has no id, or one twice"
         if not isinstance(k.get("waited_on"), bool) or not isinstance(k.get("recorded"), str):
             return None, "its billet does not say which keys values wait on"
+        if "fingerprint" not in k:
+            return None, "its report carries no fingerprint for key %s" % k["id"]
         out[k["id"]] = k
     return out, None
 

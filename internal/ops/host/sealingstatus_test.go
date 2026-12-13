@@ -56,7 +56,23 @@ func TestBilletStatusWarnsOfAWaitedOnKeyThisHostLacks(t *testing.T) {
 			t.Fatalf("a host holding its key said:\n%s", out.String())
 		}
 
-		if err := os.Remove(filepath.Join(sealing.Dir(cfg.Server.IdentityDir), sealing.FileName(id))); err != nil {
+		file := filepath.Join(sealing.Dir(cfg.Server.IdentityDir), sealing.FileName(id))
+
+		// A FILE IT CANNOT READ IS COULD-NOT-TELL, never absent.
+		if os.Geteuid() != 0 {
+			if err := os.Chmod(file, 0); err != nil {
+				t.Fatal(err)
+			}
+
+			out.Reset()
+			PrintUnheldSealingKeys(ctx, cli.Env{Stdout: &out}, cfg, db)
+
+			if !strings.Contains(out.String(), "could not be read here") || strings.Contains(out.String(), "not held") {
+				t.Fatalf("a host that could not read its key said:\n%s", out.String())
+			}
+		}
+
+		if err := os.Remove(file); err != nil {
 			t.Fatal(err)
 		}
 

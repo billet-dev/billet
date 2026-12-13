@@ -102,6 +102,7 @@ func TestRolloutStatusReportsTheKeyFilesThisHostHolds(t *testing.T) {
 	}
 
 	recorded := map[string]string{}
+	retired := ""
 
 	statusPlane(t, stateDir, func(db *state.DB) {
 		if _, err := db.ClaimController(t.Context(), "control-01", deployment); err != nil {
@@ -130,11 +131,20 @@ func TestRolloutStatusReportsTheKeyFilesThisHostHolds(t *testing.T) {
 
 		for i := range keys {
 			recorded[keys[i].ID] = keys[i].Fingerprint
+
+			// THE ROTATED-OUT KEY WRAPS NOTHING, so it may be retired, and nothing waits on it.
+			if keys[i].State == alloc.SealingKeyPrevious {
+				if err := a.RetireSealingKey(t.Context(), keys[i].ID, "operator test"); err != nil {
+					t.Fatalf("RetireSealingKey: %v", err)
+				}
+
+				retired = keys[i].ID
+			}
 		}
 	})
 
-	if len(recorded) != 2 {
-		t.Fatalf("the ledger registers %v, want two keys", recorded)
+	if len(recorded) != 2 || retired == "" {
+		t.Fatalf("the ledger registers %v, retired %q, want two keys, one retired", recorded, retired)
 	}
 
 	_, raw, out := statusJSON(t, cfgPath)
@@ -145,10 +155,12 @@ func TestRolloutStatusReportsTheKeyFilesThisHostHolds(t *testing.T) {
 			t.Errorf("key %s is reported %v, and its file holds %s\n%s", id, got[id], fp, out)
 		}
 
-		// A KEY WHOSE USE THE REGISTRY DOES NOT SAY IS WAITED ON, and its recorded print is the ledger's.
-		if statusSealingMember(t, raw, id, "recorded") != fp || statusSealingMember(t, raw, id, "waited_on") != true {
-			t.Errorf("key %s is reported recorded %v, waited on %v; want %s and true\n%s", id,
-				statusSealingMember(t, raw, id, "recorded"), statusSealingMember(t, raw, id, "waited_on"), fp, out)
+		// THE CURRENT KEY IS WAITED ON AND THE RETIRED ONE, WRAPPING NOTHING, IS NOT; each one's
+		// recorded print is the ledger's.
+		if statusSealingMember(t, raw, id, "recorded") != fp || statusSealingMember(t, raw, id, "waited_on") != (id != retired) {
+			t.Errorf("key %s is reported recorded %v, waited on %v; want %s and %t\n%s", id,
+				statusSealingMember(t, raw, id, "recorded"), statusSealingMember(t, raw, id, "waited_on"), fp,
+				id != retired, out)
 		}
 	}
 
