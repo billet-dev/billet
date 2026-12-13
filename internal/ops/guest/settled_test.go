@@ -2,14 +2,17 @@ package guest
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
 // THE AGENT'S START REFUSES WHILE ITS HOME IS SETTLED FOR A STOP, and only until the
@@ -126,5 +129,114 @@ func TestARestartASettleHoldsBackAnswersItsAsker(t *testing.T) {
 
 	if raw, err := os.ReadFile(marker); err != nil || string(raw) != held {
 		t.Errorf("the held restart left the marker %q (%v), want it as the settle wrote it, owing nothing", raw, err)
+	}
+}
+
+// A START HELD AT THE SETTLE'S MARKER IS AN AGENT STARTING TO A SETTLE (#1463, #1508): the start's
+// own lock is held from before it reads the marker until it answers, so a settle that reads the
+// agent's attempt meanwhile takes it for an agent starting, never for one whose end its attempt
+// recorded, and reads it ended once the start let go. Run as the guest's boot start runs, held at
+// the marker's lock. Not parallel: it names the start's marker and who may write what it reads.
+func TestAStartHeldAtTheSettlesMarkerIsAnAgentStarting(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "agent-settled")
+
+	// THE START'S OWN HOLD, as the guest runs it: the tests' holdStart holds the fork lock for
+	// writing as it waits (forksafe_test.go), which the probe takes for reading, so the probe would
+	// wait behind the start it asks about. Not parallel, so no other test forks meanwhile.
+	before, roots, hold := settledMarker, startRoots, holdStart
+	settledMarker, startRoots, holdStart = marker, func(os.FileInfo) bool { return true }, guestcheckout.HoldStart
+
+	t.Cleanup(func() { settledMarker, startRoots, holdStart = before, roots, hold })
+
+	run := t.TempDir()
+	c := agentServeConfig{attempt: filepath.Join(run, "agent-attempt"), state: filepath.Join(run, "agent"),
+		rootOnly: startRoots}
+
+	if err := os.MkdirAll(c.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// AN ATTEMPT WHOSE END IS RECORDED, which a settle reads as no agent unless a start is under way.
+	a := started(t, c)
+	if err := writeAgentExit(c.state, agentExit{Attempt: a.id}); err != nil {
+		t.Fatal(err)
+	}
+
+	settle := agentSettle{attempt: c.attempt, state: c.state, rootOnly: startRoots,
+		unitState: func(context.Context) (string, error) { return unitActive, nil }}
+
+	if ended, err := settle.attemptEnded(t.Context()); err != nil || !ended {
+		t.Fatalf("before the start the settle read its attempt ended %t (%v), want ended", ended, err)
+	}
+
+	deadline := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
+	if err := os.WriteFile(marker, []byte(deadline+" idle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE MARKER'S LOCK HELD, as a settle holds it, so the start waits at it with its own lock taken.
+	syscall.ForkLock.RLock()
+	lock, err := os.OpenFile(marker+".lock", os.O_CREATE|os.O_RDWR|syscall.O_CLOEXEC, 0o600)
+	syscall.ForkLock.RUnlock()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		env := cli.Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Stdin: strings.NewReader("")}
+		done <- agentStart(t.Context(), env, []string{"--checkout", t.TempDir(), "--name", "feature-x",
+			"--claude", installedAgent(t), "--user", "nobody-billet-test", "--attempt", c.attempt,
+			"--state", c.state})
+	}()
+
+	// UNDER WAY AS IT WAITS: asked until the start took its lock, within the marker lock's own bound.
+	waited := time.Now()
+	for {
+		starting, err := agentStarting(c.attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if starting {
+			break
+		}
+
+		select {
+		case err := <-done:
+			t.Fatalf("the start answered %v before it was seen waiting at the settle's marker", err)
+		default:
+		}
+
+		if time.Since(waited) > time.Second {
+			t.Fatal("the start never took its lock as it waited at the settle's marker")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	ended, err := settle.attemptEnded(t.Context())
+
+	if cerr := lock.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+
+	if err != nil || ended {
+		t.Errorf("as the start waited at the marker the settle read its attempt ended %t (%v), want an agent "+
+			"starting", ended, err)
+	}
+
+	if err := <-done; err != nil {
+		t.Fatalf("the start held back at boot answered %v, want it done", err)
+	}
+
+	if ended, err := settle.attemptEnded(t.Context()); err != nil || !ended {
+		t.Errorf("once the start let go the settle read its attempt ended %t (%v), want ended", ended, err)
 	}
 }
