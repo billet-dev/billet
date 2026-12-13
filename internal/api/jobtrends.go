@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -15,6 +18,14 @@ var trendBuckets = map[string]time.Duration{"24h": time.Hour, "7d": 6 * time.Hou
 
 // trendsPerMinute is how often one person asks for trends a minute, apart from the statistics.
 const trendsPerMinute = 30
+
+// trendSeries is how many of a split's busiest groups are a series each; the rest are one more.
+const trendSeries = 8
+
+// trendsParameters is the statistics' parameters and split.
+var trendsParameters = append(slices.Clone(statsParameters), Parameter{Name: "split",
+	Description: "tier or workflow: the busiest eight groups of the jobs by it, each a series of the same " +
+		"buckets, and the rest of the jobs as one more"})
 
 // JobTrends is how the jobs the caller may see that started in a window went over it, bucket by
 // bucket: each bucket's jobs by GitHub's result, and how long they waited and ran at p50 and p90,
@@ -30,6 +41,21 @@ type JobTrends struct {
 	// Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out.
 	Partial bool `json:"partial"`
 	// Total is the whole window, as one bucket starting at Since.
+	Total   TrendBucket   `json:"total"`
+	Buckets []TrendBucket `json:"buckets"`
+	// Split is what the jobs are split by, tier or workflow, empty where no split was asked; Series
+	// is the split's busiest groups by jobs, at most eight, each over the same buckets as Buckets,
+	// busiest first, then the rest of the jobs as one series with Rest set, where there are more
+	// groups. Empty where no split was asked; every job of Total is in exactly one series.
+	Split  string        `json:"split"`
+	Series []TrendSeries `json:"series" nullable:"false"`
+}
+
+// TrendSeries is one group of a split: its name (a tier, or a workflow as owner/name/path), or the
+// rest of the jobs, and its jobs over the window and bucket by bucket.
+type TrendSeries struct {
+	Group   string        `json:"group"`
+	Rest    bool          `json:"rest"`
 	Total   TrendBucket   `json:"total"`
 	Buckets []TrendBucket `json:"buckets"`
 }
@@ -55,7 +81,11 @@ var refuseTrendsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyReques
 
 // jobTrends answers the trends of the jobs the grant sees, from the statistics' shared read.
 func (a *API) jobTrends(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
-	q, err := readStatsQuery(r)
+	q, err := readStatsQueryOf(r, trendsParameters,
+		"a parameter the trends do not take is given; they take window, repository, tier, compare and split")
+	if err == nil {
+		err = q.readSplit(r)
+	}
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
 
@@ -102,35 +132,97 @@ func (a *API) jobTrends(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		// trends alike.
 		defer func() { <-a.stats.computing }()
 
-		return trendsOf(q.window, trendBuckets[q.window], read, seenFacts(g, q, read))
+		return trendsOf(q.window, trendBuckets[q.window], q.split, read, seenFacts(g, q, read))
 	}()
 
 	WriteJSON(w, http.StatusOK, out)
 }
 
-// trendsOf is the trends of the jobs seen, from a read, in buckets of bucket from its start.
-func trendsOf(window string, bucket time.Duration, read statsRead, seen []*alloc.JobFact) JobTrends {
-	n := int((read.until.Sub(read.since) + bucket - 1) / bucket)
-	out := JobTrends{Window: window, Since: read.since.Format(time.RFC3339), Until: read.until.Format(time.RFC3339),
-		BucketMillis: bucket.Milliseconds(), Partial: read.partial, Buckets: make([]TrendBucket, 0, n)}
+// readSplit reads a trends request's split: none, tier or workflow.
+func (q *statsQuery) readSplit(r *http.Request) error {
+	s, ok := given(r.URL.Query(), "split")
+	switch {
+	case !ok:
+		return nil
+	case s != "tier" && s != "workflow":
+		return errors.New("split must be tier or workflow")
+	}
+	q.split = s
 
-	groups := make([][]*alloc.JobFact, n)
-	var all []*alloc.JobFact
+	return nil
+}
+
+// trendsOf is the trends of the jobs seen, from a read, in buckets of bucket from its start, and split
+// by split where it names one.
+func trendsOf(window string, bucket time.Duration, split string, read statsRead, seen []*alloc.JobFact) JobTrends {
+	out := JobTrends{Window: window, Since: read.since.Format(time.RFC3339), Until: read.until.Format(time.RFC3339),
+		BucketMillis: bucket.Milliseconds(), Partial: read.partial, Split: split, Series: []TrendSeries{}}
+
+	// A JOB OUTSIDE THE WINDOW'S ENDS is in no bucket and no series, whatever the read gave.
+	var in []*alloc.JobFact
 	for _, f := range seen {
-		// A JOB OUTSIDE THE WINDOW'S ENDS is in no bucket, whatever the read gave.
-		if f.StartedAt.Before(read.since) || !f.StartedAt.Before(read.until) {
+		if !f.StartedAt.Before(read.since) && f.StartedAt.Before(read.until) {
+			in = append(in, f)
+		}
+	}
+	out.Total, out.Buckets = bucketsOf(read, bucket, in)
+	if split == "" {
+		return out
+	}
+
+	byGroup := map[string][]*alloc.JobFact{}
+	for _, f := range in {
+		key := f.Tier
+		if split == "workflow" {
+			key = f.Workflow()
+		}
+		byGroup[key] = append(byGroup[key], f)
+	}
+	groups := make([]string, 0, len(byGroup))
+	for k := range byGroup {
+		groups = append(groups, k)
+	}
+	// BUSIEST FIRST, then by name, so the same window answers the same order.
+	slices.SortFunc(groups, func(a, b string) int {
+		if d := len(byGroup[b]) - len(byGroup[a]); d != 0 {
+			return d
+		}
+
+		return strings.Compare(a, b)
+	})
+
+	var rest []*alloc.JobFact
+	for i, k := range groups {
+		if i >= trendSeries {
+			rest = append(rest, byGroup[k]...)
+
 			continue
 		}
-		i := int(f.StartedAt.Sub(read.since) / bucket)
-		groups[i] = append(groups[i], f)
-		all = append(all, f)
+		total, buckets := bucketsOf(read, bucket, byGroup[k])
+		out.Series = append(out.Series, TrendSeries{Group: k, Total: total, Buckets: buckets})
 	}
-	for i, g := range groups {
-		out.Buckets = append(out.Buckets, bucketOf(read.since.Add(time.Duration(i)*bucket), g))
+	if len(rest) > 0 {
+		total, buckets := bucketsOf(read, bucket, rest)
+		out.Series = append(out.Series, TrendSeries{Rest: true, Total: total, Buckets: buckets})
 	}
-	out.Total = bucketOf(read.since, all)
 
 	return out
+}
+
+// bucketsOf is facts, each inside read's window, as the whole window and bucket by bucket.
+func bucketsOf(read statsRead, bucket time.Duration, facts []*alloc.JobFact) (TrendBucket, []TrendBucket) {
+	n := int((read.until.Sub(read.since) + bucket - 1) / bucket)
+	groups := make([][]*alloc.JobFact, n)
+	for _, f := range facts {
+		i := int(f.StartedAt.Sub(read.since) / bucket)
+		groups[i] = append(groups[i], f)
+	}
+	buckets := make([]TrendBucket, 0, n)
+	for i, g := range groups {
+		buckets = append(buckets, bucketOf(read.since.Add(time.Duration(i)*bucket), g))
+	}
+
+	return bucketOf(read.since, facts), buckets
 }
 
 // bucketOf is one bucket's figures, by the rules every billet report counts them by.

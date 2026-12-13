@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { colors } from "../src/ui/theme";
+import { scaleOf, seriesName, seriesWords, type Series, type Trends } from "../src/screens/statsplit";
 import {
   bucketNames,
   compareWords,
@@ -18,6 +19,43 @@ import {
 } from "../src/screens/jobstats";
 
 const lease = (n: number) => n.toString(16).padStart(32, "0");
+
+const emptyBucket = (start: string) => ({
+  start,
+  jobs: 0,
+  succeeded: 0,
+  failed: 0,
+  cancelled: 0,
+  other: 0,
+  wait_p50_ms: null,
+  wait_p90_ms: null,
+  run_p50_ms: null,
+  run_p90_ms: null,
+});
+
+function someSeries(group: string, jobs: number, failed: number, over: Partial<Series> = {}): Series {
+  const b = { ...emptyBucket("2026-12-12T00:00:00Z"), jobs, succeeded: jobs - failed, failed, run_p50_ms: 60_000, run_p90_ms: 120_000 };
+
+  return { group, rest: false, total: b, buckets: [emptyBucket("2026-12-11T00:00:00Z"), b], ...over };
+}
+
+function someTrends(over: Partial<Trends> = {}): Trends {
+  const series = [someSeries("tier-alpha", 7, 1), someSeries("tier-beta", 3, 0), someSeries("", 2, 2, { rest: true })];
+  const total = { ...emptyBucket("2026-12-06T00:00:00Z"), jobs: 12, succeeded: 9, failed: 3 };
+
+  return {
+    window: "7d",
+    since: "2026-12-06T00:00:00Z",
+    until: "2026-12-13T00:00:00Z",
+    bucket_ms: 21_600_000,
+    partial: false,
+    total,
+    buckets: [emptyBucket("2026-12-11T00:00:00Z"), total],
+    split: "tier",
+    series,
+    ...over,
+  };
+}
 const edges = [5000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000];
 const none = { count: 0, p50_ms: null, p50_lease: "", p90_ms: null, p90_lease: "", p99_ms: null, p99_lease: "" };
 
@@ -78,11 +116,19 @@ function someStats(over: Partial<JobStats> = {}): JobStats {
   };
 }
 
-function aControlPlane(status: number, body: unknown) {
+function aControlPlane(status: number, body: unknown, trends: unknown = someTrends()) {
   const asked: URL[] = [];
+  const trendsAsked: URL[] = [];
   let answerWith = { status, body };
   const fetchImpl = (async (req: Request) => {
-    asked.push(new URL(req.url));
+    const url = new URL(req.url);
+    // THE TRENDS ARE ASKED AND ANSWERED APART, the statistics' answer being the test's.
+    if (url.pathname === "/api/v1/jobs/trends") {
+      trendsAsked.push(url);
+
+      return new Response(JSON.stringify(trends), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    asked.push(url);
 
     return new Response(JSON.stringify(answerWith.body), {
       status: answerWith.status,
@@ -92,6 +138,7 @@ function aControlPlane(status: number, body: unknown) {
 
   return {
     asked,
+    trendsAsked,
     answer: (s: number, b: unknown) => {
       answerWith = { status: s, body: b };
     },
@@ -284,5 +331,54 @@ describe("the jobs' statistics", () => {
     expect(compareWords({ state: "not_in_time", ...at }, "7d").short).toBe("not compared yet");
     expect(compareWords({ state: "unrecorded", ...at }, "7d").long).toMatch(/before the 7d before this one/);
     expect(compareWords(null, "7d").short).toBe("not compared");
+  });
+});
+
+describe("the jobs over time", () => {
+  it("asks for the trends split by tier after the figures, and by workflow when chosen, over what the figures are over", async () => {
+    const cp = aControlPlane(200, someStats());
+    await render(<JobStatsScreen api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("Everything else");
+
+    expect(cp.asked[0]!.pathname).toBe("/api/v1/jobs/stats");
+    const trendsAsks = () => cp.trendsAsked.map((u) => Object.fromEntries(u.searchParams));
+    expect(trendsAsks()).toEqual([{ window: "7d", split: "tier" }]);
+    expect(screen.getByText("tier-alpha")).toBeTruthy();
+    expect(screen.getByText("7 jobs · 1 failed · run p50 1m00s · p90 2m00s")).toBeTruthy();
+    expect(screen.getByText("2 jobs · 2 failed · run p50 1m00s · p90 2m00s")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(screen.getByRole("button", { name: "Workflow" }));
+    });
+    expect(trendsAsks()).toEqual([
+      { window: "7d", split: "tier" },
+      { window: "7d", split: "workflow" },
+    ]);
+    // THE SPLIT SHOWN is never asked again.
+    await act(async () => {
+      fireEvent.press(screen.getByRole("button", { name: "Workflow" }));
+    });
+    expect(trendsAsks()).toHaveLength(2);
+  });
+
+  it("says a window with no job as none, never empty charts", async () => {
+    const empty = someTrends({ total: { ...someTrends().total, jobs: 0, succeeded: 0, failed: 0 }, series: [] });
+    const cp = aControlPlane(200, someStats(), empty);
+    await render(<JobStatsScreen api={cp.api} ask={(c) => answer(c)} />);
+    expect(await screen.findAllByText("No job you may see started in this window.")).toBeTruthy();
+  });
+
+  it("names each series, the rest and a group with no name, and draws every chart to one scale", () => {
+    expect(seriesName(someSeries("small", 1, 0), "tier")).toBe("small");
+    expect(seriesName(someSeries("", 1, 0, { rest: true }), "tier")).toBe("Everything else");
+    expect(seriesName(someSeries("", 1, 0), "tier")).toBe("no tier recorded");
+    expect(seriesName(someSeries("", 1, 0), "workflow")).toBe("no workflow recorded");
+    expect(seriesWords(someSeries("small", 1, 0))).toBe("1 job · 0 failed · run p50 1m00s · p90 2m00s");
+    // THE BUSIEST STRETCH OF ANY GROUP, and the longest run p90 of any, with room above it.
+    expect(scaleOf([someSeries("a", 7, 1), someSeries("b", 3, 0, { buckets: [{ ...emptyBucket("x"), jobs: 3, run_p90_ms: 600_000 }] })])).toEqual({
+      jobs: 7,
+      run: 660_000,
+    });
+    expect(scaleOf([])).toEqual({ jobs: 1, run: 0 });
   });
 });

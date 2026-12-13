@@ -14,6 +14,7 @@ import { grouped, shortDuration } from "../jobs/words";
 import { Chips, colors, Hint, Loading, Refused, Screen, Title, ToolbarField } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { radius, space, type } from "../ui/theme";
+import { type Split, splitChoices, SplitView } from "./statsplit";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
@@ -55,6 +56,25 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
 
     return { asked, value };
   }, [asked]);
+
+  // THE JOBS OVER TIME, split as chosen, over what the figures above are over; asked after them.
+  const [split, setSplit] = useState<Split>("tier");
+  const [trends, reloadTrends] = useLoad(
+    () =>
+      ask(
+        api.GET("/api/v1/jobs/trends", {
+          params: {
+            query: {
+              window: asked.window,
+              split,
+              ...(asked.repository ? { repository: asked.repository } : {}),
+              ...(asked.tier ? { tier: asked.tier } : {}),
+            },
+          },
+        }),
+      ),
+    [asked, split],
+  );
 
   // A FILTER ALREADY SHOWN is never asked for again.
   const apply = () => {
@@ -100,6 +120,29 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
       {stats.state === "loading" ? <Loading /> : null}
       {stats.state === "refused" ? <Refused refusal={stats.refusal} retry={reload} /> : null}
       {stats.state === "ok" ? <StatsView stats={stats.value.value} asked={stats.value.asked} again={refresh} /> : null}
+
+      <View style={styles.overTime}>
+        <View style={styles.titleRow}>
+          <Text role="heading" aria-level={2} style={styles.section}>
+            Over time
+          </Text>
+          <Hint about="the jobs over time">
+            {
+              "The jobs you may see that started in the window, split by tier or by workflow: the eight busiest each have a chart of their jobs by result and of their run at p50 and p90, and the rest of the jobs share one more. Every chart is drawn to the same scale, so two read against each other."
+            }
+          </Hint>
+        </View>
+        <Chips
+          label="Split by"
+          options={splitChoices}
+          chosen={split}
+          // THE SPLIT SHOWN is never asked for again.
+          onChoose={(s) => setSplit((now) => (now === s || (s !== "tier" && s !== "workflow") ? now : s))}
+        />
+        {trends.state === "loading" ? <Loading /> : null}
+        {trends.state === "refused" ? <Refused refusal={trends.refusal} retry={reloadTrends} /> : null}
+        {trends.state === "ok" ? <SplitView trends={trends.value} /> : null}
+      </View>
     </Screen>
   );
 }
@@ -389,6 +432,7 @@ function Histogram({ title, tier, counts, names, p, tone }: { title: string; tie
 }
 
 const styles = StyleSheet.create({
+  overTime: { gap: space.m, marginTop: space.xl },
   header: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: space.s, zIndex: 3 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: space.s },
   link: { fontSize: 13, color: colors.accent },
