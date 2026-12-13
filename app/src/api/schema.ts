@@ -1780,6 +1780,8 @@ export interface components {
         "api.ScopeResponse": {
             owners: string[] | null;
             repositories: string[] | null;
+            /** @description Unresolved is those of them GitHub has given no id for (#1996): an identity provider's names whose lookup has not been answered within the time an answer is believed. Their jobs are left out of every list and figure until GitHub answers, and one job of them answers that it could not be told. Never null; empty for a sign-in with GitHub, whose every name comes with its id. */
+            unresolved: string[] | null;
         };
         /** @description SecretDeclaration is one declaration as the API answers it: what a workspace receives and the state of its value, never the value. */
         "api.SecretDeclaration": {

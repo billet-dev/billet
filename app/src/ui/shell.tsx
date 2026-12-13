@@ -147,21 +147,51 @@ function Foot({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
 }
 
 // Shell is the frame around every screen, on the window's width.
-export function Shell({ path, fleet = false, children }: { path: string; fleet?: boolean; children: ReactNode }) {
+export function Shell({
+  path,
+  fleet = false,
+  unresolved = [],
+  children,
+}: {
+  path: string;
+  fleet?: boolean;
+  unresolved?: string[];
+  children: ReactNode;
+}) {
   const { width } = useWindowDimensions();
 
   return (
-    <Frame path={path} wide={width >= wideFrom} fleet={fleet}>
+    <Frame path={path} wide={width >= wideFrom} fleet={fleet} unresolved={unresolved}>
       {children}
     </Frame>
   );
+}
+
+// unresolvedWords says which of the names a person may see GitHub has not resolved to its ids, and
+// what that leaves out (#1996).
+export function unresolvedWords(names: string[]): string {
+  const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+  return `GitHub has not said which ${names.length === 1 ? "account or repository" : "accounts or repositories"} ${listed} ${names.length === 1 ? "is" : "are"} now, so ${names.length === 1 ? "its" : "their"} jobs are left out of every list and figure until it does.`;
 }
 
 // Frame is the sidebar beside the screen when wide, a top bar with a menu above it when not.
 // THE SCREEN KEEPS ONE PLACE IN BOTH, by its key, so a window crossing wideFrom (a resize, a
 // zoom, a tablet turned) never mounts it again and loses what it held: a form half typed, an open
 // terminal.
-export function Frame({ path, wide, fleet = false, children }: { path: string; wide: boolean; fleet?: boolean; children: ReactNode }) {
+export function Frame({
+  path,
+  wide,
+  fleet = false,
+  unresolved = [],
+  children,
+}: {
+  path: string;
+  wide: boolean;
+  fleet?: boolean;
+  unresolved?: string[];
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
 
   // THE MENU CLOSES ON ANY MOVE, its own links', a link in a screen's or the browser's back.
@@ -196,6 +226,11 @@ export function Frame({ path, wide, fleet = false, children }: { path: string; w
         </View>
       ) : null}
       <View key="main" style={styles.main}>
+        {unresolved.length > 0 ? (
+          <View role="status" style={styles.unresolved}>
+            <Text style={styles.unresolvedText}>{unresolvedWords(unresolved)}</Text>
+          </View>
+        ) : null}
         {children}
       </View>
     </View>
@@ -203,6 +238,14 @@ export function Frame({ path, wide, fleet = false, children }: { path: string; w
 }
 
 const styles = StyleSheet.create({
+  unresolved: {
+    backgroundColor: colors.warnSoft,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.warn,
+    paddingVertical: space.s,
+    paddingHorizontal: space.l,
+  },
+  unresolvedText: { color: colors.text, fontSize: type.body },
   frame: { flex: 1, flexDirection: "row", backgroundColor: colors.page },
   narrow: { flex: 1, backgroundColor: colors.page },
   side: {

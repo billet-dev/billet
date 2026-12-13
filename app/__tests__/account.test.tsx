@@ -10,7 +10,7 @@ function session(over: Partial<Session> = {}): Session {
     kind: "github",
     linked: false,
     fleet: false,
-    scope: { owners: ["acme"], repositories: ["globex/api"] },
+    scope: { owners: ["acme"], repositories: ["globex/api"], unresolved: [] },
     session_id: "s-1",
     subject: "octocat",
     github_login: "octocat",
@@ -44,7 +44,7 @@ describe("the account screen", () => {
   });
 
   it("says a session that sees nothing, never an empty list", async () => {
-    await render(<AccountView session={session({ scope: { owners: null, repositories: null } })} onSignOut={() => {}} />);
+    await render(<AccountView session={session({ scope: { owners: null, repositories: null, unresolved: null } })} onSignOut={() => {}} />);
 
     expect(screen.getByText("No repository this control plane serves.")).toBeTruthy();
   });

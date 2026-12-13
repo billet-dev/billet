@@ -576,6 +576,40 @@ func TestTheSessionRouteSaysWhoAndWhat(t *testing.T) {
 	}
 }
 
+// THE SESSION ROUTE NAMES WHAT GITHUB HAS NOT RESOLVED (#1996): a name the grant holds without GitHub's
+// ids, an owner whole or a single repository, is listed; one with its ids is not, and a grant of none is
+// an empty list, never null.
+func TestTheSessionRouteNamesWhatGitHubHasNotResolved(t *testing.T) {
+	t.Parallel()
+
+	a := newAPI(t, &fakeJobs{})
+	session := func(scope webauth.Scope) api.SessionResponse {
+		t.Helper()
+		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+			Subject: "octocat", SessionID: lease(997)}, scope, now.Add(time.Hour))
+		t.Cleanup(g.End)
+		code, body := get(t, a, g, "/api/v1/session", "/api/v1/session")
+		var s api.SessionResponse
+		if err := json.Unmarshal(body, &s); err != nil || code != http.StatusOK {
+			t.Fatalf("%d %v %s", code, err, body)
+		}
+		if !strings.Contains(string(body), `"unresolved":[`) {
+			t.Errorf("unresolved is not a list: %s", body)
+		}
+
+		return s
+	}
+
+	mixed := webauth.NewScopeOf([]webauth.Owner{{Name: "Globex"}, {Name: "acme", ID: 10}},
+		[]webauth.Repository{{Name: "acme/api", ID: 501, OwnerID: 10}, {Name: "initech/app"}})
+	if got := session(mixed).Scope.Unresolved; strings.Join(got, ",") != "globex,initech/app" {
+		t.Errorf("unresolved = %v; want globex and initech/app", got)
+	}
+	if got := session(testScope(nil, []string{"acme/api"})).Scope.Unresolved; len(got) != 0 {
+		t.Errorf("a grant whose every name has its ids: unresolved = %v; want none", got)
+	}
+}
+
 // THE SESSION ROUTE NAMES THE GITHUB PERSON THE REQUEST COUNTS AS: a GitHub
 // person themselves, an issuer's subject by the account it linked, and nobody
 // for an unlinked one.

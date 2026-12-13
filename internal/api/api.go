@@ -692,6 +692,11 @@ type SessionResponse struct {
 type ScopeResponse struct {
 	Owners       []string `json:"owners"`
 	Repositories []string `json:"repositories"`
+	// Unresolved is those of them GitHub has given no id for (#1996): an identity provider's names
+	// whose lookup has not been answered within the time an answer is believed. Their jobs are left
+	// out of every list and figure until GitHub answers, and one job of them answers that it could not
+	// be told. Never null; empty for a sign-in with GitHub, whose every name comes with its id.
+	Unresolved []string `json:"unresolved"`
 }
 
 func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {
@@ -700,7 +705,8 @@ func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {
 
 	out := SessionResponse{Kind: string(p.Kind), Issuer: p.Issuer, Subject: p.Subject,
 		DisplayName: p.DisplayName, SessionID: p.SessionID, ExpiresAt: g.ExpiresAt.UTC().Format(time.RFC3339),
-		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories()}, Fleet: a.seesFleet(g)}
+		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories(),
+			Unresolved: scope.UnresolvedNames()}, Fleet: a.seesFleet(g)}
 	if id, ok := p.GitHubID(); ok {
 		out.GitHubID = id
 		out.GitHubLogin, _ = p.GitHubLogin()

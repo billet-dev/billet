@@ -6,7 +6,7 @@ import { Pressable, Text, View } from "react-native";
 
 import { rangeTop, RangeBar, share } from "../src/ui/charts";
 import { Hint } from "../src/ui/kit";
-import { AppearanceSwitch, Frame, Nav } from "../src/ui/shell";
+import { AppearanceSwitch, Frame, Nav, unresolvedWords } from "../src/ui/shell";
 import { jobStatus, StatusMark, workspaceStatus, type StatusKind } from "../src/ui/status";
 import { appearanceKey, appearanceOf, applyAppearance, chooseAppearance, colors, readAppearance } from "../src/ui/theme";
 
@@ -295,6 +295,29 @@ describe("the frame", () => {
       </Frame>,
     );
     expect(screen.getByText("held 1")).toBeTruthy();
+  });
+
+  it("says which names GitHub has not resolved while there are any, and nothing when there are none", async () => {
+    const { rerender } = await render(
+      <Frame path="/jobs" wide unresolved={["globex", "initech/app"]}>
+        <Held />
+      </Frame>,
+    );
+    expect(
+      screen.getByText(
+        "GitHub has not said which accounts or repositories globex and initech/app are now, so their jobs are left out of every list and figure until it does.",
+      ),
+    ).toBeTruthy();
+    await rerender(
+      <Frame path="/jobs" wide unresolved={[]}>
+        <Held />
+      </Frame>,
+    );
+    expect(screen.queryByText(/GitHub has not said/)).toBeNull();
+    expect(unresolvedWords(["acme"])).toBe(
+      "GitHub has not said which account or repository acme is now, so its jobs are left out of every list and figure until it does.",
+    );
+    expect(unresolvedWords(["a", "b", "c"])).toContain("a, b and c are now");
   });
 
   it("closes the narrow menu on any move, not only its own links", async () => {
