@@ -435,11 +435,12 @@ func realDevGatedSession(t *testing.T, d *DevBrowsers, ev provider.SnapshotEvide
 		t.Fatal(err)
 	}
 
-	_, err = guestbrowser.StartLearning(ctx, conn, id, nil, 0)
+	// RECORDING THE HOSTS ITS PAGES NAME (#1587), which its proxy must leave as the origins' names.
+	started, err := guestbrowser.StartHeld(ctx, conn, id.Chosen(), true, nil, true, nil, 0)
 	_ = conn.Close()
 
 	if err != nil {
-		t.Fatalf("start Chrome through the engine: %v", err)
+		t.Fatalf("start a recording Chrome through the engine: %v", err)
 	}
 
 	cdp, err := d.DialBrowser(ctx, name, session, guestbrowser.CDPPort)
@@ -469,6 +470,33 @@ func realDevGatedSession(t *testing.T, d *DevBrowsers, ev provider.SnapshotEvide
 	}
 
 	_ = cdpConn.Close()
+
+	// THE PROXIED CHROME RECORDS ITS ORIGINS BY NAME, a listed one answered.
+	recorded, err := d.dial(ctx, name, session, guestbrowser.ControlPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hosts, err := guestbrowser.HostsOn(ctx, recorded, started.Launch)
+	_ = recorded.Close()
+
+	if err != nil {
+		t.Fatalf("read the hosts the proxied Chrome recorded: %v", err)
+	}
+
+	answered := false
+
+	for _, h := range hosts.Hosts {
+		if h.Host == "example.com" && h.Answered {
+			answered = true
+		}
+	}
+
+	if !answered {
+		t.Errorf("the proxied Chrome recorded %+v, want example.com answered", hosts)
+	}
+
+	t.Logf("the proxied Chrome recorded %+v", hosts)
 
 	// THE POSITIVE CONTROL: the same probe reaches its gateway, so the refusals below are the network's.
 	gatewayPort := strconv.Itoa(int(netip.MustParseAddrPort(l.Addr().String()).Port()))
