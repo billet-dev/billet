@@ -178,7 +178,11 @@ type RunResponse struct {
 	// workspace its run suspended stays, counted against its owner's workspace cap, until
 	// they resume or remove it.
 	Suspension string `json:"suspension,omitempty"`
-	CreatedAt  string `json:"created_at"`
+	// SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459):
+	// no_sealing_key, the deployment holding no sealing key, which an operator makes with billet
+	// sealing key init.
+	SuspensionDetail string `json:"suspension_detail,omitempty"`
+	CreatedAt        string `json:"created_at"`
 }
 
 // RunList is one schedule's runs, newest first.

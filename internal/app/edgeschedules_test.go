@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -272,5 +273,45 @@ func TestASchedulesSuspendedCapIsHeldWithinTheWorkspaceCap(t *testing.T) {
 		case want:
 			s = got
 		}
+	}
+}
+
+// THE EDGE SAYS A DEPLOYMENT HOLDS NO SEALING KEY ONLY ON THE LEDGER'S WORD (#1459): true with none,
+// false once one is made.
+func TestTheEdgeSaysAMissingSealingKeyOnTheLedgersWord(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	e := &edgeSchedules{a: a}
+
+	if !e.NoSealingKey(ctx) {
+		t.Error("a ledger with no sealing key was not said to hold none")
+	}
+
+	// A READ THAT FAILS IS COULD-NOT-TELL, never a key said missing.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+
+	if e.NoSealingKey(gone) {
+		t.Error("a read that failed said the ledger holds no sealing key")
+	}
+
+	sealable(t, a)
+
+	if e.NoSealingKey(ctx) {
+		t.Error("a ledger holding a sealing key was said to hold none")
 	}
 }
