@@ -334,6 +334,9 @@ func (e *edgeWorkspaces) startOnNewConversation(ctx context.Context, ws workspac
 	case errors.Is(err, alloc.ErrNoConversation):
 		return "", refuseConversationNone
 	case err != nil:
+		// ITS COMMIT MAY HAVE LANDED, its answer lost: put back where it did, as a start never asked.
+		e.putBack(ctx, ws, conversation)
+
 		return "", refuseConversationUnrecorded
 	}
 
@@ -342,19 +345,25 @@ func (e *edgeWorkspaces) startOnNewConversation(ctx context.Context, ws workspac
 		return request, nil
 	}
 
-	// NOT IN ITS ASK'S CONTEXT, which a person's closed connection ends: a put-back left undone leaves
-	// the workspace naming a conversation its agent never began.
+	e.putBack(ctx, ws, conversation)
+
+	return "", err
+}
+
+// putBack puts back the conversation ws held in place of conversation, where the workspace still
+// records it on the compute its start was asked of, NOT IN THE ASK'S CONTEXT, which a person's closed
+// connection ends: a put-back left undone leaves the workspace naming a conversation its agent never
+// began. One that finds nothing to put back is said, and changes nothing.
+func (e *edgeWorkspaces) putBack(ctx context.Context, ws workspace.Workspace, conversation string) {
 	putBack, cancel := context.WithTimeout(context.WithoutCancel(ctx), putBackWait)
 	defer cancel()
 
-	if perr := e.a.PutBackConversation(putBack, ws.ID, conversation, ws.Conversation, ws.CurrentCompute); perr != nil {
-		e.logger().Warn("a new conversation whose start was not accepted was not put back: the workspace names a "+
-			"conversation its agent may never have begun, and holds the one it held until it is removed; a new "+
+	if err := e.a.PutBackConversation(putBack, ws.ID, conversation, ws.Conversation, ws.CurrentCompute); err != nil {
+		e.logger().Warn("a new conversation whose start was not accepted was not put back: the workspace may name a "+
+			"conversation its agent never began, and holds the one it held until it is removed; a new "+
 			"conversation or the workspace's removal clears it", "workspace", ws.ID, "conversation", conversation,
-			"error", perr)
+			"error", err)
 	}
-
-	return "", err
 }
 
 // beginning takes workspace id's one new conversation at a time, answering false where one is under

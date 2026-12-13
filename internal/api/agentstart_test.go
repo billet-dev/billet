@@ -156,6 +156,31 @@ func TestAnOwnersStartIsAuthorisedAsATerminalIs(t *testing.T) {
 	}
 }
 
+// A NEW CONVERSATION ASKED OVER A CONVERSATION THAT CHANGED WHILE ITS OWNER WAS PROVED IS ASKED OF
+// NOTHING (#1526): the workspace is read again once GitHub answers, and one now on another
+// conversation is refused as changed, its backend never asked.
+func TestANewConversationOverAConversationThatChangedIsRefused(t *testing.T) {
+	t.Parallel()
+
+	ws := &startingWorkspaces{fakeWorkspaces: backend(), answer: startRequest,
+		duringProof: func(s *startingWorkspaces) {
+			row := s.rows[wsID(1)]
+			row.Conversation = "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"
+			s.rows[wsID(1)] = row
+		}}
+	a := workspacesAPI(t, ws)
+
+	code, body := send(t, a, theOwner(t), http.MethodPost, "/api/v1/workspaces/{id}/agent/start",
+		"/api/v1/workspaces/"+wsID(1)+"/agent/start", `{"restart":true,"new_conversation":true}`)
+	if code != http.StatusConflict {
+		t.Fatalf("answered %d, want 409: %s", code, body)
+	}
+
+	if asked := ws.askedOf(); len(asked) != 0 {
+		t.Fatalf("the backend was asked %v, want nothing", asked)
+	}
+}
+
 // WHAT THE BACKEND REFUSES IS ANSWERED IN ITS WORDS, anything else as could-not-tell, and a
 // backend that starts no agent says so.
 func TestAnOwnersStartIsAnsweredAsItsBackendSays(t *testing.T) {
