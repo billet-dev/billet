@@ -110,7 +110,8 @@ const (
 	// RequestStartAgent is the workspace's owner's start of a coding agent that has ended, on
 	// its conversation (#1462), and RequestRestartAgent the same of one that may still run,
 	// whose session is ended first. Each is answered Accepted at once, its start carried out
-	// after the answer, or Unsettled for a closed reason.
+	// after the answer, or Unsettled for a closed reason. Either may name a new conversation
+	// after its word (#1526, StartRequest), which the agent begins on instead.
 	RequestStartAgent   = "start-agent"
 	RequestRestartAgent = "restart-agent"
 )
@@ -1004,6 +1005,11 @@ func (s *Server) Answer(ctx context.Context, stream io.ReadWriter) error {
 		return s.write(stream, d, s.outsideBarrier(func() Report { return s.resumeAgent(ctx) }))
 	case RequestStartAgent, RequestRestartAgent:
 		return s.carryStart(ctx, stream, d, StartAsk{Restart: string(line) == RequestRestartAgent})
+	}
+
+	// A START THAT NAMES A NEW CONVERSATION (#1526), its id after the start's word.
+	if ask, ok := parseStartLine(string(line)); ok {
+		return s.carryStart(ctx, stream, d, ask)
 	}
 
 	// A SUSPEND, A WAKE AND AN UNSUSPEND CARRY THEIR ATTEMPT, and nothing else but a

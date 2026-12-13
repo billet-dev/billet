@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +31,7 @@ type fakeStarter struct {
 
 	mu            sync.Mutex
 	restarts      []bool
+	conversations []string
 	tasks         []*Task
 	deadline      time.Time
 	admitDeadline time.Time
@@ -40,6 +42,7 @@ type fakeStarter struct {
 func (f *fakeStarter) Admit(ctx context.Context, ask StartAsk) Admission {
 	f.mu.Lock()
 	f.restarts = append(f.restarts, ask.Restart)
+	f.conversations = append(f.conversations, ask.Conversation)
 	f.tasks = append(f.tasks, ask.Task)
 	f.admitDeadline, _ = ctx.Deadline()
 	f.mu.Unlock()
@@ -625,6 +628,78 @@ func TestAnAcceptedAnswerIsHeldToItsShape(t *testing.T) {
 		`{"state":"saved","request":""}`} {
 		if _, err := ReadReport(strings.NewReader(raw + "\n")); !errors.Is(err, ErrMalformed) {
 			t.Fatalf("%s was read (%v)", raw, err)
+		}
+	}
+}
+
+// AN OWNER'S START NAMING A NEW CONVERSATION (#1526) is asked by its word and the conversation's id,
+// and admitted with it; a line naming anything else is no start at all.
+func TestAnOwnersStartNamesANewConversation(t *testing.T) {
+	t.Parallel()
+
+	const id = "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"
+
+	for _, restart := range []bool{false, true} {
+		line, err := StartRequest(restart, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		starter := &fakeStarter{}
+		srv := &Server{Checkout: &fakeCheckout{report: Report{State: Saved}}, Starter: starter}
+		conn, done := serve(t, t.Context(), srv)
+
+		if got := ask(t, conn, line); got.State != Accepted {
+			t.Fatalf("%q answered %+v, want accepted", line, got)
+		}
+
+		if err := <-done; err != nil {
+			t.Fatalf("the exchange ended %v", err)
+		}
+
+		srv.WaitStarts()
+
+		starter.mu.Lock()
+		restarts, conversations := starter.restarts, starter.conversations
+		starter.mu.Unlock()
+
+		if !slices.Equal(restarts, []bool{restart}) || !slices.Equal(conversations, []string{id}) {
+			t.Errorf("%q was admitted as restarts %v on conversations %q, want [%t] on [%s]", line, restarts,
+				conversations, restart, id)
+		}
+	}
+
+	// THE PLAIN WORDS NAME NONE, as before.
+	for _, restart := range []bool{false, true} {
+		if line, err := StartRequest(restart, ""); err != nil || line != map[bool]string{false: RequestStartAgent,
+			true: RequestRestartAgent}[restart] {
+			t.Errorf("StartRequest(%t, \"\") = %q, %v", restart, line, err)
+		}
+	}
+
+	for _, bad := range []string{"0C9E6A52-4B1F-4E8D-9A3C-7F2D1E5B8A60", "not-a-uuid", id + " ", id + "\n" + RequestReport} {
+		if line, err := StartRequest(false, bad); err == nil {
+			t.Errorf("StartRequest(false, %q) = %q, want refused", bad, line)
+		}
+	}
+
+	// A LINE THAT IS NOT ONE IS NO START: answered as a request the guest does not know.
+	for _, line := range []string{RequestStartAgent + " " + strings.ToUpper(id), RequestStartAgent + "  " + id,
+		RequestStartAgent + " " + id + " " + id, RequestReport + " " + id, RequestStartAgent + " " + id[:35]} {
+		starter := &fakeStarter{}
+		srv := &Server{Checkout: &fakeCheckout{report: Report{State: Saved}}, Starter: starter}
+		conn, done := serve(t, t.Context(), srv)
+
+		if got := ask(t, conn, line); got.State != Unread || got.Why != WhyRequest {
+			t.Errorf("%q answered %+v, want unread, %s", line, got, WhyRequest)
+		}
+
+		if err := <-done; err != nil {
+			t.Fatalf("the exchange ended %v", err)
+		}
+
+		if got := starter.asked(); len(got) != 0 {
+			t.Errorf("%q was admitted: %v", line, got)
 		}
 	}
 }

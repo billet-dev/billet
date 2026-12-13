@@ -334,6 +334,8 @@ func (r *Runner) openWorkspaceAgentStart(ctx context.Context, open nodeapi.Strea
 		"error", err)
 
 	switch {
+	case errors.Is(err, provider.ErrGuestCannotBeginConversation):
+		return nil, refuse(nodeapi.StreamGoldenTooOld, "the workspace's golden cannot begin a new conversation")
 	case errors.Is(err, provider.ErrNoGuestListener):
 		return nil, refuse(nodeapi.StreamNoListener, "nothing in the workspace is serving its agent's start")
 	case errors.Is(err, provider.ErrWorkspaceNotRunning):
@@ -356,7 +358,7 @@ func (r *Runner) askAgent(ctx context.Context, instance string, open nodeapi.Str
 			return nil, refuse(nodeapi.StreamUnavailable, "this node's backend cannot start a workspace's agent")
 		}
 
-		return starter.OpenAgentStart(ctx, instance, open.Kind == nodeapi.StreamWorkspaceAgentRestart)
+		return starter.OpenAgentStart(ctx, instance, open.Kind == nodeapi.StreamWorkspaceAgentRestart, open.Conversation)
 	}
 
 	if open.Task == nil {

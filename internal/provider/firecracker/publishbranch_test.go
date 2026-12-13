@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"bufio"
 	"errors"
 	"testing"
 
@@ -69,5 +70,78 @@ func TestAPublishStreamAsksForTheJailsRepository(t *testing.T) {
 
 	if requests, _ := g.asked(); len(requests) != 0 {
 		t.Errorf("a branch no request takes asked the guest %q", requests)
+	}
+}
+
+// AN OWNER'S START NAMING A NEW CONVERSATION ASKS ITS LINE (#1526), the start's word and the id, of a
+// fork whose golden begins one; a fork below the revision that does, or an id no start takes, is
+// refused before anything is dialled.
+func TestAnAgentStartNamingAConversationAsksItsLine(t *testing.T) {
+	t.Parallel()
+
+	const id = "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"
+
+	for restart, want := range map[bool]string{false: "start-agent " + id, true: "restart-agent " + id} {
+		h, g, _ := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
+
+		stream, err := h.p.OpenAgentStart(t.Context(), theInstance, restart, id)
+		if err != nil {
+			t.Fatalf("OpenAgentStart: %v", err)
+		}
+
+		// A GUEST GIVEN NO STARTER answers no agent, handed back unread.
+		if rep, err := guestcheckout.ReadReport(bufio.NewReader(stream)); err != nil || rep.Why != guestcheckout.WhyNoAgent {
+			t.Fatalf("the start's answer read %+v, %v", rep, err)
+		}
+
+		_ = stream.Close()
+
+		if requests, frozen := g.asked(); len(requests) != 1 || requests[0] != want || frozen != 0 {
+			t.Fatalf("the guest was asked %q and froze %d times, want %q once", requests, frozen, want)
+		}
+	}
+
+	h, _, launch := secretsHarness(t)
+
+	h.hold.mu.Lock()
+	h.hold.revision = guesthold.ConversationRevision - 1
+	h.hold.mu.Unlock()
+
+	if _, err := launch(aCheckoutSpec(t)); err != nil {
+		t.Fatalf("LaunchWorkspace: %v", err)
+	}
+
+	g := &fakeCheckoutGuest{report: guestcheckout.Report{State: guestcheckout.Saved}, thawed: make(chan bool, 4),
+		jailDir: h.p.jailFor(theInstance).dir()}
+	h.p.checkoutDialer = g.dial
+
+	if _, err := h.p.OpenAgentStart(t.Context(), theInstance, false, id); !errors.Is(err,
+		provider.ErrGuestCannotBeginConversation) {
+		t.Errorf("a fork below the conversation's revision was asked to begin one: %v", err)
+	}
+
+	// THE SAME FORK IS STILL ASKED A START ON ITS OWN CONVERSATION.
+	stream, err := h.p.OpenAgentStart(t.Context(), theInstance, false, "")
+	if err != nil {
+		t.Fatalf("a fork below the conversation's revision was not asked a plain start: %v", err)
+	}
+
+	if _, err := guestcheckout.ReadReport(bufio.NewReader(stream)); err != nil {
+		t.Fatalf("the plain start's answer: %v", err)
+	}
+
+	_ = stream.Close()
+
+	if requests, _ := g.asked(); len(requests) != 1 || requests[0] != guestcheckout.RequestStartAgent {
+		t.Errorf("a fork that cannot begin a conversation was asked %q, want the plain start alone", requests)
+	}
+
+	h, g, _ = checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
+	if _, err := h.p.OpenAgentStart(t.Context(), theInstance, false, "NOT-A-UUID"); err == nil {
+		t.Error("a conversation no start takes was asked")
+	}
+
+	if requests, _ := g.asked(); len(requests) != 0 {
+		t.Errorf("a conversation no start takes asked the guest %q", requests)
 	}
 }
