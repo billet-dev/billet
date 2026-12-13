@@ -479,6 +479,10 @@ func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 			name += " (no longer running the run's agent; if suspended, counts against your cap)"
 		case "refused":
 			name += " (not suspended yet: it cannot be suspended now)"
+			if r.SuspensionDetail == "no_sealing_key" {
+				name += " (this deployment holds no sealing key, so no workspace can be suspended; an operator " +
+					"makes one with billet sealing key init)"
+			}
 		}
 
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Slot, r.State, outcome, name, pr, session)
