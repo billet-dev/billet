@@ -18,7 +18,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -97,18 +96,23 @@ func (r *Registry) Register(registrant string, d Digest, rule Rule) error {
 	// returns: a cancel's close runs on a goroutine of its own, after Register returned, and a
 	// tunnel opened under the old list carried meanwhile (CI's run on main, 2026-12-13; 96 of 3,200
 	// runs under -race and load), as Forget's did (#1957).
-	for conn, cancel := range ends {
-		cancel()
+	for _, e := range ends {
+		e.cancel()
 
-		_ = conn.Close()
+		_ = e.conn.Close()
 	}
 
 	return err
 }
 
-// register is Register under the lock, answering the connections a changed rule ends, each with
-// its cancel.
-func (r *Registry) register(registrant string, d Digest, rule Rule) (map[net.Conn]context.CancelFunc, error) {
+// held is a connection a session holds, with its own cancel.
+type held struct {
+	conn   net.Conn
+	cancel context.CancelFunc
+}
+
+// register is Register under the lock, answering the connections a changed rule ends.
+func (r *Registry) register(registrant string, d Digest, rule Rule) ([]held, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -127,7 +131,12 @@ func (r *Registry) register(registrant string, d Digest, rule Rule) (map[net.Con
 
 	s.rule = rule
 
-	return maps.Clone(s.conns), nil
+	ends := make([]held, 0, len(s.conns))
+	for conn, cancel := range s.conns {
+		ends = append(ends, held{conn: conn, cancel: cancel})
+	}
+
+	return ends, nil
 }
 
 // Registered is every session registrant holds, in its digests' order: what a node reads back
