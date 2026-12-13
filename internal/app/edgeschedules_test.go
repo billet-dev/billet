@@ -274,3 +274,35 @@ func TestASchedulesSuspendedCapIsHeldWithinTheWorkspaceCap(t *testing.T) {
 		}
 	}
 }
+
+// THE EDGE SAYS A DEPLOYMENT HOLDS NO SEALING KEY ONLY ON THE LEDGER'S WORD (#1459): true with none,
+// false once one is made.
+func TestTheEdgeSaysAMissingSealingKeyOnTheLedgersWord(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	e := &edgeSchedules{a: a}
+
+	if !e.NoSealingKey(ctx) {
+		t.Error("a ledger with no sealing key was not said to hold none")
+	}
+
+	sealable(t, a)
+
+	if e.NoSealingKey(ctx) {
+		t.Error("a ledger holding a sealing key was said to hold none")
+	}
+}
