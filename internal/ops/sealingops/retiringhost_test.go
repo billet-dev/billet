@@ -18,10 +18,10 @@ import (
 // refuses, naming it; a status that cannot be read refuses as could-not-tell. NOT
 // PARALLEL: retirement.Root is the package's.
 func TestAKeyFileIsRefusedOnARetiringHost(t *testing.T) {
-	old := retirement.Root
-	retirement.Root = t.TempDir()
+	old, oldHere := retirement.Root, retirementHere
+	retirement.Root, retirementHere = t.TempDir(), func() bool { return true }
 
-	t.Cleanup(func() { retirement.Root = old })
+	t.Cleanup(func() { retirement.Root, retirementHere = old, oldHere })
 
 	if err := refuseOnRetiringHost(); err != nil {
 		t.Fatalf("a host with no retirement refused: %v", err)
@@ -88,6 +88,10 @@ func TestBothKeyFilePathsAskWhetherTheHostIsRetiringFirst(t *testing.T) {
 		call, ok := first.Init.(*ast.AssignStmt).Rhs[0].(*ast.CallExpr)
 		if id, isIdent := call.Fun.(*ast.Ident); !ok || !isIdent || id.Name != "refuseOnRetiringHost" {
 			t.Fatalf("%s does not begin with refuseOnRetiringHost", name)
+		}
+
+		if _, returns := first.Body.List[0].(*ast.ReturnStmt); !returns || len(first.Body.List) != 1 {
+			t.Fatalf("%s does not return at refuseOnRetiringHost's refusal", name)
 		}
 	}
 }

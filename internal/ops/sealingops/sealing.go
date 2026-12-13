@@ -786,6 +786,10 @@ func dash(s string) string {
 	return s
 }
 
+// retirementHere is whether this platform has the global exclusion a retirement needs: a
+// variable so a test on a platform without it still reads the status.
+var retirementHere = retirement.SupportedHere
+
 // errRetiringHost refuses a key file made on a host a retirement is taking out of service.
 var errRetiringHost = errors.New("this host is retiring")
 
@@ -799,6 +803,12 @@ var errRetiringHost = errors.New("this host is retiring")
 // What cannot be read refuses, as a host whose retirement could not be told; --not-the-
 // controller does not lift it.
 func refuseOnRetiringHost() error {
+	// A PLATFORM WITHOUT THE GLOBAL EXCLUSION HAS NO RETIREMENT to publish a status, as the
+	// authority's own admission reads it.
+	if !retirementHere() {
+		return nil
+	}
+
 	st, presence, err := retirement.ReadStatus()
 
 	switch presence {

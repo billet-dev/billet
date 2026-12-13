@@ -68,7 +68,37 @@ func TestTheRequestHoldsTheGlobalLockFromItsKeyJudgementThroughItsIntent(t *test
 		}
 
 		for _, arg := range c.Args {
-			if lit, ok := arg.(*ast.FuncLit); ok && calls(lit, "judgeRetireRequest") && calls(lit, "applyRetireIntent") {
+			lit, ok := arg.(*ast.FuncLit)
+			if !ok {
+				continue
+			}
+
+			// IN THAT ORDER, AND IN THE CALLBACK'S OWN BODY: not deferred, nor in a goroutine.
+			var judged, applied token.Pos
+
+			for _, stmt := range lit.Body.List {
+				ast.Inspect(stmt, func(n ast.Node) bool {
+					switch n.(type) {
+					case *ast.FuncLit, *ast.GoStmt, *ast.DeferStmt:
+						return false
+					}
+
+					if c, ok := n.(*ast.CallExpr); ok {
+						if id, ok := c.Fun.(*ast.Ident); ok {
+							switch id.Name {
+							case "judgeRetireRequest":
+								judged = c.Pos()
+							case "applyRetireIntent":
+								applied = c.Pos()
+							}
+						}
+					}
+
+					return true
+				})
+			}
+
+			if judged.IsValid() && applied.IsValid() && judged < applied {
 				held = true
 			}
 		}
