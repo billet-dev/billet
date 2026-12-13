@@ -138,23 +138,9 @@ func readSupervision(path string, rootOnly func(iofs.FileInfo) bool) (agentSuper
 // reached without following a link, of at most maxSupervision bytes, exactly one object of
 // members. os.ErrNotExist when there is none.
 func readRootRecord(path string, rootOnly func(iofs.FileInfo) bool, members map[string]bool, v any) error {
-	f, st, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
+	raw, err := readRootBytes(path, rootOnly)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return os.ErrNotExist
-		}
-
 		return err
-	}
-	defer f.Close()
-
-	if !rootOnly(st) {
-		return fmt.Errorf("%s is not a file root alone may write", path)
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(f, maxSupervision+1))
-	if err != nil || len(raw) > maxSupervision {
-		return fmt.Errorf("%s could not be read whole", path)
 	}
 
 	if !decodeExact(raw, members, v) {
@@ -162,6 +148,31 @@ func readRootRecord(path string, rootOnly func(iofs.FileInfo) bool, members map[
 	}
 
 	return nil
+}
+
+// readRootBytes is the record at path whole, which must be root's alone: os.ErrNotExist where
+// there is none.
+func readRootBytes(path string, rootOnly func(iofs.FileInfo) bool) ([]byte, error) {
+	f, st, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, os.ErrNotExist
+		}
+
+		return nil, err
+	}
+	defer f.Close()
+
+	if !rootOnly(st) {
+		return nil, fmt.Errorf("%s is not a file root alone may write", path)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxSupervision+1))
+	if err != nil || len(raw) > maxSupervision {
+		return nil, fmt.Errorf("%s could not be read whole", path)
+	}
+
+	return raw, nil
 }
 
 // writeRootRecord installs v at path whole, root's, readable by the state service and the
@@ -697,7 +708,7 @@ func (s *agentSupervisor) settling() bool {
 func (s *agentSupervisor) stoppedBySettle(attempt string) bool {
 	end, err := readAgentExit(s.c.state, attempt)
 
-	return err == nil && bySettle(s.settleNote, end.At, s.c.rootOnly)
+	return err == nil && bySettle(s.settleNote, attempt, end.At, s.c.rootOnly)
 }
 
 // settledDuring says a settle signalled the agent's unit while a reload ran, from asked to
