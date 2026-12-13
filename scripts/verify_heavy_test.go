@@ -447,7 +447,7 @@ func TestRaced(t *testing.T) {
 		}
 	}
 
-	t.Run("the race detector takes every changed package again, under the lock", func(t *testing.T) {
+	t.Run("the race detector takes every package whose own Go changed again, under the lock", func(t *testing.T) {
 		t.Parallel()
 
 		dir, bin, lock, log := fixture(t, heavyList)
@@ -455,12 +455,36 @@ func TestRaced(t *testing.T) {
 
 		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
 		wantVerify(t, out, code, 0, "$ go test -p 2 ./b\n", "$ flock -o -n -E 75 "+lock+" go test -p 2 ./h\n",
-			"the race detector, on the root module's changed packages: ./b ./h",
+			"the race detector, on the root module's packages whose own non-test Go changed: ./b ./h",
 			"$ flock -o -n -E 75 "+lock+" env CGO_ENABLED=1 go test -race -timeout 35m -p 2 ./b ./h\n",
 			"every check that ran passed")
 
 		if got, want := probed(t, log), "b held=false,b held=true,b raced cgo=1,h held=true,h held=true,h raced cgo=1"; got != want {
 			t.Errorf("the probes said %q, want %q (b outside the lock, h under it, then both raced under it)\n%s", got, want, out)
+		}
+	})
+
+	// A PACKAGE WHOSE OWN NON-TEST GO DID NOT CHANGE IS NOT RACED (#2068): h's change here is
+	// its test alone, as a migration or a query is internal/state's file alone, so h is
+	// tested, under the lock, and only b is raced.
+	t.Run("a package whose change is its tests alone is tested but not raced", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+		hookWrite(t, dir, "h/h.go", "package h\n")
+		hookGit(t, dir, "add", "h/h.go")
+		hookGit(t, dir, "commit", "-q", "-m", "h's code, on the base")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 0, "$ flock -o -n -E 75 "+lock+" go test -p 2 ./h\n",
+			"the race detector, on the root module's packages whose own non-test Go changed: ./b\n",
+			"$ flock -o -n -E 75 "+lock+" env CGO_ENABLED=1 go test -race -timeout 35m -p 2 ./b\n",
+			"every check that ran passed")
+
+		if got, want := probed(t, log), "b held=false,b held=true,b raced cgo=1,h held=true"; got != want {
+			t.Errorf("the probes said %q, want %q (h tested under the lock and never raced)\n%s", got, want, out)
 		}
 	})
 
