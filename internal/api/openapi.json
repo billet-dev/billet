@@ -4468,6 +4468,10 @@
           "repository": {
             "type": "string"
           },
+          "revocation_note": {
+            "description": "RevocationNote is said beside a schedule billet paused when the session or token that made or last changed it was revoked (#1421), naming that credential: it runs nothing until its owner resumes it by their own hand.",
+            "type": "string"
+          },
           "rule": {
             "$ref": "#/components/schemas/apiwire.ScheduleRule"
           },

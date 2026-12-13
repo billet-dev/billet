@@ -1,4 +1,4 @@
--- migration 148: pool_join_token_release
+-- migration 149: pool_join_token_release
 --
 -- A POOL HOST ENROLLS ONLY UNDER A TOKEN ITS ENROLLING PLANE'S OWN RELEASE MINTED (#1591).
 --

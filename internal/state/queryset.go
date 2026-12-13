@@ -304,6 +304,12 @@ type ReadOps interface {
 	CountStandingEdgeTokensOf(ctx context.Context, arg ledgerdb.CountStandingEdgeTokensOfParams) (int64, error)
 	CountRetiredEdgeTokensOf(ctx context.Context, tokenID string) (int64, error)
 	EdgeSessionStands(ctx context.Context, arg ledgerdb.EdgeSessionStandsParams) (int64, error)
+	// What a revocation pauses the schedules of, and whether a schedule's writer stands (#1421).
+	ListEdgeSessionIDsOf(ctx context.Context, arg ledgerdb.ListEdgeSessionIDsOfParams) ([]string, error)
+	EdgeCredentialSessionStands(ctx context.Context, arg ledgerdb.EdgeCredentialSessionStandsParams) (int64, error)
+	ListEdgeTokenIDsOfSubject(ctx context.Context, subject string) ([]string, error)
+	ListEdgeTokenIDsOfSubjectID(ctx context.Context, arg ledgerdb.ListEdgeTokenIDsOfSubjectIDParams) ([]string, error)
+	EdgeCredentialTokenStands(ctx context.Context, arg ledgerdb.EdgeCredentialTokenStandsParams) (int64, error)
 	ListEdgeTokens(ctx context.Context, arg ledgerdb.ListEdgeTokensParams) ([]ledgerdb.ListEdgeTokensRow, error)
 	ListEdgeTokensEndedSince(ctx context.Context,
 		arg ledgerdb.ListEdgeTokensEndedSinceParams) ([]ledgerdb.ListEdgeTokensEndedSinceRow, error)
@@ -889,6 +895,10 @@ type WriteOps interface {
 	PruneBrowserKeepAliveRuns(ctx context.Context, before string) error
 	InsertWorkspaceSchedule(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleParams) error
 	SetWorkspaceSchedule(ctx context.Context, arg ledgerdb.SetWorkspaceScheduleParams) (int64, error)
+	PauseWorkspaceSchedulesOfCredential(ctx context.Context,
+		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialParams) ([]string, error)
+	PauseWorkspaceSchedulesOfCredentialKind(ctx context.Context,
+		arg ledgerdb.PauseWorkspaceSchedulesOfCredentialKindParams) ([]string, error)
 	PauseUnreadableWorkspaceSchedule(ctx context.Context, arg ledgerdb.PauseUnreadableWorkspaceScheduleParams) (int64,
 		error)
 	InsertWorkspaceScheduleRun(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleRunParams) error

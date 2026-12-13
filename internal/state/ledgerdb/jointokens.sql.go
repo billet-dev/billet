@@ -32,7 +32,7 @@ type InsertJoinTokenParams struct {
 // every statement here takes a hash rather than a secret.
 // Mint one join token. pool_order is the order a pool minted it for, and empty for
 // one an operator minted (migration 76); minted_release is the build of the plane that
-// minted a pool's, and empty for an operator's (migration 148).
+// minted a pool's, and empty for an operator's (migration 149).
 func (q *Queries) InsertJoinToken(ctx context.Context, arg InsertJoinTokenParams) error {
 	_, err := q.db.ExecContext(ctx, insertJoinToken,
 		arg.TokenSha256,

@@ -1,6 +1,6 @@
--- migration 148: pool_join_token_release, for PostgreSQL
+-- migration 149: pool_join_token_release, for PostgreSQL
 --
--- The twin of migrations/0148_pool_join_token_release.sql.
+-- The twin of migrations/0149_pool_join_token_release.sql.
 --
 -- It carries that file's statements with SQLite's spellings translated and
 -- nothing else changed, so the two read side by side. The reasoning lives

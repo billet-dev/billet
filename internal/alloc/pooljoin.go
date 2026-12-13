@@ -30,7 +30,7 @@ var ErrPoolJoinHeld = errors.New("alloc: this pool order's join is held for a pe
 var ErrPoolTokenRelease = errors.New("alloc: this pool order's join token was minted under another release")
 
 // PoolTokenReleaseError says which release minted a pool order's token and which plane
-// refused it. Minted is empty for a token from before migration 148.
+// refused it. Minted is empty for a token from before migration 149.
 type PoolTokenReleaseError struct {
 	Order, Minted, Plane string
 }

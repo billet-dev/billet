@@ -108,7 +108,7 @@ func TestAPoolTokenIsSpentOnlyUnderTheReleaseThatMintedIt(t *testing.T) {
 }
 
 // A TOKEN FROM BEFORE TOKENS RECORDED THEIR RELEASE IS REFUSED (#1591): only a plane from
-// before migration 148 minted one, so an older release than any plane that reads it.
+// before migration 149 minted one, so an older release than any plane that reads it.
 func TestAPoolTokenMintedBeforeItsReleaseWasRecordedIsRefused(t *testing.T) {
 	t.Parallel()
 
