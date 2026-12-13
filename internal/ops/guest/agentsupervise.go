@@ -612,6 +612,15 @@ func (s *agentSupervisor) carry(ctx context.Context, attempt string) {
 		s.say("the agent's restart was held back by a settle for its VM's stop; asked again once it lets go")
 
 		return
+	case p.asked && s.settleTook(p):
+		// A SETTLE'S START AGAIN OF THIS ATTEMPT TOOK ITS PLACE (#1508), its ticket the one the reload
+		// answered on or the one still waiting to be read: that start is this restart, so it is
+		// charged nothing more and taken up once it begins an attempt. Asked again only past that
+		// start's own bound, so its ticket is never overwritten while its reload may yet read it.
+		p.asked, p.due = false, time.Now().Add(settleStartWait)
+		s.say("the agent's restart was taken up by a settle's start again of the same attempt")
+
+		return
 	case p.asked:
 		// ITS RELOAD BEGAN NO ATTEMPT (refused, or refused by systemd): one more end of the same
 		// agent, judged again at the next step.
@@ -729,6 +738,24 @@ func (s *agentSupervisor) heldBack(p *pendingRestart) bool {
 
 	return r.Request == p.request && r.Attempt == p.attempt && r.Held && !r.Settle && !r.Owner
 }
+
+// settleTook says a settle's start again of p's attempt took the place of p's restart (#1508): the
+// answer its reload left, or the ticket it was to act on, is a settle's naming that attempt. A
+// ticket that cannot be read is none: the supervisor's own, unreadable, would otherwise be asked
+// again uncharged for good, and an answer that cannot be read is heldBack's.
+func (s *agentSupervisor) settleTook(p *pendingRestart) bool {
+	for _, path := range []string{heldPath(s.restartFile), s.restartFile} {
+		if r, err := readRestart(path, s.c.rootOnly); err == nil && r.Settle && r.Attempt == p.attempt {
+			return true
+		}
+	}
+
+	return false
+}
+
+// settleStartWait is how long a settle's start again may take to act on its ticket: a start's
+// bound, and the wait a settle's restart adds to it.
+const settleStartWait = agentStartBound + agentEndWait
 
 // scheduled says the agent's start is a scheduled run's (#1464), its request carrying a prompt: a
 // request that cannot be read may be one, so its count is never cleared on a guess.
