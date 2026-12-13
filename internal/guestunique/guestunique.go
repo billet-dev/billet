@@ -634,8 +634,8 @@ func checkOf(err error, fallback string) (string, string) {
 	check, unit := fallback, ""
 
 	for e := err; e != nil; {
-		var ce *checkError
-		if !errors.As(e, &ce) {
+		ce, ok := errors.AsType[*checkError](e)
+		if !ok {
 			break
 		}
 

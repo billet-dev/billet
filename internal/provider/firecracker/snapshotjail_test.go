@@ -1082,18 +1082,20 @@ func TestARefusedForkIsAskedOnlyWithTimeToSpare(t *testing.T) {
 		"a deadline too near":   {left: 900 * time.Millisecond, want: 450 * time.Millisecond},
 		"a deadline already up": {left: -time.Second, want: -500 * time.Millisecond},
 	} {
-		ctx := context.Background()
+		func() {
+			ctx := t.Context()
 
-		if !c.none {
-			var cancel context.CancelFunc
+			if !c.none {
+				var cancel context.CancelFunc
 
-			ctx, cancel = context.WithDeadline(ctx, now.Add(c.left))
-			defer cancel()
-		}
+				ctx, cancel = context.WithDeadline(ctx, now.Add(c.left))
+				defer cancel()
+			}
 
-		if got, ask := refusalBudget(ctx, now); got != c.want || ask != c.ask {
-			t.Errorf("%s: a budget of %s, asked %t; want %s, %t", name, got, ask, c.want, c.ask)
-		}
+			if got, ask := refusalBudget(ctx, now); got != c.want || ask != c.ask {
+				t.Errorf("%s: a budget of %s, asked %t; want %s, %t", name, got, ask, c.want, c.ask)
+			}
+		}()
 	}
 }
 

@@ -374,19 +374,18 @@ type RefusalError struct {
 // SaidByGuest reports whether err is a refusal the guest's own line said, not one this node judged
 // on what the guest answered (#2065): only that guest's barrier has a check to be asked of.
 func SaidByGuest(err error) bool {
-	var r *RefusalError
+	r, ok := errors.AsType[*RefusalError](err)
 
-	return errors.As(err, &r) && !r.judged
+	return ok && !r.judged
 }
 
 // judgedRefusal is a refusal this node judged, for reason, on what the guest answered.
 func judgedRefusal(err error, reason string) error {
-	r, ok := refusalOf(err, reason).(*RefusalError)
-	if ok {
-		r.judged = true
+	if !refusals[reason] {
+		reason = "unknown"
 	}
 
-	return r
+	return &RefusalError{err: err, Reason: reason, judged: true}
 }
 
 func (e *RefusalError) Error() string { return fmt.Sprintf("%s (%s)", e.err, e.Reason) }
