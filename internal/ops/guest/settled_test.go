@@ -2,14 +2,17 @@ package guest
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
 // THE AGENT'S START REFUSES WHILE ITS HOME IS SETTLED FOR A STOP, and only until the
@@ -126,5 +129,106 @@ func TestARestartASettleHoldsBackAnswersItsAsker(t *testing.T) {
 
 	if raw, err := os.ReadFile(marker); err != nil || string(raw) != held {
 		t.Errorf("the held restart left the marker %q (%v), want it as the settle wrote it, owing nothing", raw, err)
+	}
+}
+
+// A START HELD AT THE SETTLE'S MARKER IS AN AGENT STARTING TO A SETTLE (#1463, #1508): the start's
+// own lock is held from before it reads the marker until it answers, so a settle that reads the
+// agent's attempt meanwhile takes it for an agent starting, never for one whose end its attempt
+// recorded, and reads it ended once the start let go. Run as the guest's boot start runs, stopped as
+// it enters its hold. Not parallel: it names the start's marker, its hold, its owner's paths and who
+// may write what it reads.
+func TestAStartHeldAtTheSettlesMarkerIsAnAgentStarting(t *testing.T) {
+	run := t.TempDir()
+	marker := filepath.Join(run, "agent-settled")
+	entered, release := make(chan struct{}), make(chan struct{})
+
+	var once sync.Once
+
+	let := func() { once.Do(func() { close(release) }) }
+
+	// ITS HOLD STOPPED AS IT ENTERS, and then the guest's own: the tests' holdStart holds the fork lock
+	// for writing, which the probe takes for reading, so the probe would wait behind the start it asks
+	// about. Not parallel, so no other test forks meanwhile.
+	before, roots, hold, ticket, record := settledMarker, startRoots, holdStart, ownerTicket, ownerStartRecord
+	settledMarker, startRoots = marker, func(os.FileInfo) bool { return true }
+	ownerTicket, ownerStartRecord = filepath.Join(run, "agent-restart"), filepath.Join(run, "agent-owner-start")
+	holdStart = func(path string, now func() time.Time, owe bool) (time.Time, bool, error) {
+		close(entered)
+		<-release
+
+		return guestcheckout.HoldStart(path, now, owe)
+	}
+
+	t.Cleanup(func() {
+		settledMarker, startRoots, holdStart, ownerTicket, ownerStartRecord = before, roots, hold, ticket, record
+	})
+
+	c := agentServeConfig{attempt: filepath.Join(run, "agent-attempt"), state: filepath.Join(run, "agent"),
+		rootOnly: startRoots}
+
+	if err := os.MkdirAll(c.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// AN ATTEMPT WHOSE END IS RECORDED, which a settle reads as no agent unless a start is under way.
+	a := started(t, c)
+	if err := writeAgentExit(c.state, agentExit{Attempt: a.id}); err != nil {
+		t.Fatal(err)
+	}
+
+	settle := agentSettle{attempt: c.attempt, state: c.state, rootOnly: startRoots,
+		unitState: func(context.Context) (string, error) { return unitActive, nil }}
+
+	if ended, err := settle.attemptEnded(t.Context()); err != nil || !ended {
+		t.Fatalf("before the start the settle read its attempt ended %t (%v), want ended", ended, err)
+	}
+
+	deadline := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
+	if err := os.WriteFile(marker, []byte(deadline+" idle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, checkout, claude := t.Context(), t.TempDir(), installedAgent(t)
+	done, finished := make(chan error, 1), make(chan struct{})
+
+	go func() {
+		defer close(finished)
+
+		env := cli.Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Stdin: strings.NewReader("")}
+		done <- agentStart(ctx, env, []string{"--checkout", checkout, "--name", "feature-x", "--claude", claude,
+			"--user", "nobody-billet-test", "--attempt", c.attempt, "--state", c.state})
+	}()
+
+	// JOINED BEFORE ITS GLOBALS ARE PUT BACK, whatever ends the test: cleanups run last first.
+	t.Cleanup(func() {
+		let()
+		<-finished
+	})
+
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("the start answered %v before it entered its hold", err)
+	case <-time.After(time.Minute):
+		t.Fatal("the start never entered its hold")
+	}
+
+	starting, serr := agentStarting(c.attempt)
+	ended, err := settle.attemptEnded(t.Context())
+
+	let()
+
+	if serr != nil || !starting || err != nil || ended {
+		t.Errorf("as the start entered its hold its lock was held %t (%v) and the settle read its attempt ended "+
+			"%t (%v), want held and an agent starting", starting, serr, ended, err)
+	}
+
+	if err := <-done; err != nil {
+		t.Fatalf("the start held back at boot answered %v, want it done", err)
+	}
+
+	if ended, err := settle.attemptEnded(t.Context()); err != nil || !ended {
+		t.Errorf("once the start let go the settle read its attempt ended %t (%v), want ended", ended, err)
 	}
 }
