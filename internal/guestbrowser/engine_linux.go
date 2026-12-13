@@ -2737,11 +2737,11 @@ func (e *Engine) setupWorker(ctx context.Context, b *browser, session string, wa
 	defer cancel()
 
 	if b.rec != nil {
-		_ = b.cdp.Call(wctx, session, "Network.enable", nil, nil)
+		_ = b.cdp.Call(wctx, session, "Network.enable", nil, nil) //nolint:errcheck // a worker not recorded still runs; the record is the guest's word
 	}
 
 	if waiting {
-		_ = b.cdp.Call(wctx, session, "Runtime.runIfWaitingForDebugger", nil, nil)
+		_ = b.cdp.Call(wctx, session, "Runtime.runIfWaitingForDebugger", nil, nil) //nolint:errcheck // a worker that cannot be let run is its page's to find out, as Chrome's own
 	}
 }
 

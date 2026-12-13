@@ -142,7 +142,8 @@ func cmdApplicationsHosts(ctx context.Context, env cli.Env, args []string) error
 
 	if *asJSON {
 		out := make([]hostRecordJSON, 0, len(recs))
-		for _, r := range recs {
+		for i := range recs {
+			r := &recs[i]
 			j := hostRecordJSON{Session: r.SessionID, CreatedAt: r.CreatedAt, State: hostsStateWord(r.State),
 				Reason: r.Reason, Hosts: []hostJSON{}, NotHostnames: r.NotHostnames, Dropped: r.Dropped}
 			if !r.ReadAt.IsZero() {
@@ -172,7 +173,8 @@ func cmdApplicationsHosts(ctx context.Context, env cli.Env, args []string) error
 
 	answered := map[string]bool{}
 
-	for _, r := range recs {
+	for i := range recs {
+		r := &recs[i]
 		fmt.Fprintf(env.Stdout, "session %s, started %s: %s\n", r.SessionID,
 			r.CreatedAt.UTC().Format(time.RFC3339), hostsRecordWords(r))
 
@@ -223,7 +225,7 @@ func hostsStateWord(state string) string {
 }
 
 // hostsRecordWords is what a record says of itself.
-func hostsRecordWords(r alloc.SessionHostRecord) string {
+func hostsRecordWords(r *alloc.SessionHostRecord) string {
 	switch r.State {
 	case alloc.HostsRecorded:
 		words := fmt.Sprintf("%d hosts", len(r.Hosts))

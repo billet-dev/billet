@@ -114,8 +114,8 @@ func TestASessionRecordsItsHostsOnlyInsideItsApplicationsWindow(t *testing.T) {
 		t.Errorf("a session made after the window closed has a record: %t, %v", ok, err)
 	}
 
-	if _, ok, _ := a.SessionHostRecordOf(ctx, inside.ID); !ok {
-		t.Error("closing the window took a recording session's record")
+	if _, ok, err := a.SessionHostRecordOf(ctx, inside.ID); err != nil || !ok {
+		t.Errorf("closing the window took a recording session's record: %t, %v", ok, err)
 	}
 
 	// A WINDOW THAT HAS PASSED records no session either.
