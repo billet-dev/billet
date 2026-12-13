@@ -11,14 +11,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A PATH IS OPENED BENEATH ITS DIRECTORY FOLLOWING NO LINK, by openat2 and, where a sandbox answers
-// openat2 ENOSYS as systemd's RestrictSUIDSGID= does, by the walk, the same: a directory and a file
-// are opened, a link anywhere on the way, a link at the end, a magic link and a climb out refused.
-// Not parallel: it replaces openat2.
-func TestOpenNoLinksFollowsNoLinkWithOrWithoutOpenat2(t *testing.T) {
+// A DIRECTORY IS OPENED BENEATH THE ROOT FOLLOWING NO LINK, by openat2 and, where a sandbox answers
+// openat2 ENOSYS as systemd's RestrictSUIDSGID= does, by the walk, the same: a directory is opened,
+// and a link on the way or at the end, a file, and a path naming "." or ".." are refused, each with
+// the same errno either way. Not parallel: it replaces openat2.
+func TestOpenDirBeneathRootFollowsNoLinkWithOrWithoutOpenat2(t *testing.T) {
 	root := t.TempDir()
 
-	for _, dir := range []string{"a/b", "other"} {
+	for _, dir := range []string{"a/b", "c"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -28,18 +28,11 @@ func TestOpenNoLinksFollowsNoLinkWithOrWithoutOpenat2(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for link, to := range map[string]string{"a/link": "b", "a/b/tolink": "file", "a/proc": "/proc/self/root"} {
+	for link, to := range map[string]string{"a/link": "b", "a/b/tolink": "../b", "a/self": "/proc/self"} {
 		if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
 			t.Fatal(err)
 		}
 	}
-
-	dir, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	defer func() { _ = unix.Close(dir) }()
 
 	real := openat2
 
@@ -51,18 +44,10 @@ func TestOpenNoLinksFollowsNoLinkWithOrWithoutOpenat2(t *testing.T) {
 			openat2 = func(int, string, *unix.OpenHow) (int, error) { return -1, unix.ENOSYS }
 		}
 
-		for _, ok := range []struct {
-			path  string
-			flags int
-		}{
-			{"a/b", unix.O_PATH | unix.O_DIRECTORY},
-			{"/a/b/", unix.O_PATH | unix.O_DIRECTORY},
-			{"a/b/file", unix.O_RDONLY},
-			{"", unix.O_PATH | unix.O_DIRECTORY},
-		} {
-			fd, err := OpenNoLinks(dir, ok.path, ok.flags)
+		for _, ok := range []string{root + "/a/b", root + "/a/b/", root, "/"} {
+			fd, err := OpenDirBeneathRoot(ok)
 			if err != nil {
-				t.Errorf("%s: OpenNoLinks(%q) = %v, want it opened", mode, ok.path, err)
+				t.Errorf("%s: OpenDirBeneathRoot(%q) = %v, want it opened", mode, ok, err)
 
 				continue
 			}
@@ -70,29 +55,26 @@ func TestOpenNoLinksFollowsNoLinkWithOrWithoutOpenat2(t *testing.T) {
 			_ = unix.Close(fd)
 		}
 
-		for _, bad := range []struct {
-			path  string
-			flags int
-		}{
-			{"a/link/file", unix.O_RDONLY},
-			{"a/link", unix.O_PATH | unix.O_DIRECTORY},
-			{"a/b/tolink", unix.O_PATH},
-			{"a/proc", unix.O_PATH},
-			{"a/../../etc", unix.O_PATH | unix.O_DIRECTORY},
+		for path, want := range map[string]error{
+			root + "/a/link/b":   unix.ELOOP,
+			root + "/a/link":     unix.ELOOP,
+			root + "/a/b/tolink": unix.ELOOP,
+			root + "/a/self/fd":  unix.ELOOP,
+			root + "/a/b/file":   unix.ENOTDIR,
+			root + "/a/../c":     unix.EXDEV,
+			root + "/a/b/..":     unix.EXDEV,
+			root + "/a/./b":      unix.EXDEV,
+			root + "/a/b/file/.": unix.EXDEV,
+			"..":                 unix.EXDEV,
 		} {
-			fd, err := OpenNoLinks(dir, bad.path, bad.flags)
+			fd, err := OpenDirBeneathRoot(path)
 			if err == nil {
 				_ = unix.Close(fd)
+			}
 
-				t.Errorf("%s: OpenNoLinks(%q) opened it, want it refused", mode, bad.path)
+			if !errors.Is(err, want) {
+				t.Errorf("%s: OpenDirBeneathRoot(%q) = %v, want %v", mode, path, err, want)
 			}
 		}
-	}
-
-	// THE WALK SAYS WHY AS openat2 WOULD: a link is ELOOP.
-	openat2 = func(int, string, *unix.OpenHow) (int, error) { return -1, unix.ENOSYS }
-
-	if _, err := OpenNoLinks(dir, "a/b/tolink", unix.O_PATH); !errors.Is(err, unix.ELOOP) {
-		t.Errorf("the walk opening a link answered %v, want ELOOP", err)
 	}
 }

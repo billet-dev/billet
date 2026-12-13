@@ -495,6 +495,7 @@ func (c *Controller) workspaces(ctx context.Context) error {
 	}
 
 	c.pruneRecoveries(open)
+	c.pruneSuspendPaces(open)
 
 	return errors.Join(errs...)
 }
@@ -653,7 +654,10 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 	res, _, err := c.Ask(ctx, cmp.Node, nodeapi.CommandWorkspaceSuspend, body,
 		nodeplane.WorkspaceDispatch{Provider: cmp.Provider})
 	if err != nil {
-		return err
+		// A DELIVERY NOT ANSWERED is asked again at the same pace: its node may be carrying it out.
+		next := c.paceSuspend(ws.ID, gen.ID)
+
+		return fmt.Errorf("%w; asked again from %s", err, next.UTC().Format(time.RFC3339))
 	}
 
 	// WHAT THE NODE SAID IS RECORDED AND LOGGED BELOW, and never with the key it was sent.
@@ -668,6 +672,8 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 	}
 
 	if res.Workspace.Aborted {
+		delete(c.suspendPaces, ws.ID)
+
 		// AN ABORTED SUSPEND STOPPED NOTHING: what its home held before is what it holds.
 		c.keepHome(ctx, ws)
 
@@ -2388,4 +2394,22 @@ func (c *Controller) paceSuspend(workspace, generation string) time.Time {
 	c.suspendPaces[workspace] = suspendPace{generation: generation, next: next, wait: wait}
 
 	return next
+}
+
+// pruneSuspendPaces forgets the pace of every workspace no longer suspending among open, so one
+// removed, or suspended or resumed some other way, leaves nothing behind.
+func (c *Controller) pruneSuspendPaces(open []workspace.Workspace) {
+	suspending := map[string]bool{}
+
+	for idx := range open {
+		if open[idx].State == workspace.StateSuspending || open[idx].Request == workspace.RequestSuspend {
+			suspending[open[idx].ID] = true
+		}
+	}
+
+	for id := range c.suspendPaces {
+		if !suspending[id] {
+			delete(c.suspendPaces, id)
+		}
+	}
 }
