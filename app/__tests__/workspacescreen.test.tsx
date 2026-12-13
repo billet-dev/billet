@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { followFor, WorkspaceScreen } from "../src/screens/workspacescreen";
+import { followFor, runningEvery, WorkspaceScreen } from "../src/screens/workspacescreen";
 import type { AgentState, Workspace } from "../src/workspaces/words";
 import { aWorkspace } from "./fixtures";
 
@@ -10,11 +10,25 @@ function aControlPlane() {
   const asked: { method: string; path: string; body: string }[] = [];
   let ws: Workspace = aWorkspace();
   const staged = new Map<string, { status: number; body: unknown }>();
+  // held is a request kept unanswered until the test lets it go.
+  const held = new Map<string, Promise<void>>();
+  // as runs as a request is sent, before anything of it is answered.
+  const as = new Map<string, () => void>();
 
   const fetchImpl = (async (req: Request) => {
     const url = new URL(req.url);
     const key = `${req.method} ${url.pathname}${url.search}`;
+    const hook = as.get(key);
+    if (hook) {
+      as.delete(key);
+      hook();
+    }
     asked.push({ method: req.method, path: url.pathname + url.search, body: req.method === "GET" ? "" : await req.text() });
+    const gate = held.get(key);
+    if (gate) {
+      held.delete(key);
+      await gate;
+    }
     const answerOf = staged.get(key);
     if (answerOf) {
       return new Response(JSON.stringify(answerOf.body), {
@@ -32,6 +46,14 @@ function aControlPlane() {
   return {
     asked,
     stage: (key: string, status: number, body: unknown) => staged.set(key, { status, body }),
+    unstage: (key: string) => staged.delete(key),
+    as: (key: string, hook: () => void) => as.set(key, hook),
+    hold: (key: string) => {
+      let release = () => {};
+      held.set(key, new Promise<void>((r) => (release = r)));
+
+      return () => release();
+    },
     set: (next: Partial<Workspace>) => {
       ws = { ...ws, ...next };
     },
@@ -124,6 +146,192 @@ describe("a workspace's screen with its asks", () => {
 
     expect(cp.asked.find((a) => a.path === `${path}/fork`)?.body).toBe('{"name":"fix-2"}');
     expect(open).toHaveBeenCalledWith("fffffffffffffffffffffffffffffff1");
+  });
+
+  it("reads a running workspace again every thirty seconds with nothing asked, so its node's closing it and restoring it are said", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "", egress_closed: "", egress_closed_since: "" });
+    await mount(cp);
+    const reads = () => cp.asked.filter((a) => a.method === "GET").length;
+    const mounted = reads();
+    expect(screen.queryByText("Network")).toBeNull();
+
+    const closed = "closed by its node: its node could not read what its network rules should be; it reaches nothing until its node can serve its rules again, and is not ended for it";
+    cp.set({ egress_closed: closed, egress_closed_since: "2026-12-13T09:30:00Z" });
+    // NOT A READ BEFORE THIRTY SECONDS, and one at them.
+    await act(async () => jest.advanceTimersByTime(29_999));
+    expect(reads()).toBe(mounted);
+    await act(async () => jest.advanceTimersByTime(1));
+    expect(reads()).toBe(mounted + 1);
+    expect(screen.getByText("Network")).toBeTruthy();
+
+    cp.set({ egress_closed: "", egress_closed_since: "" });
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(screen.queryByText("Network")).toBeNull();
+  });
+
+  it("keeps the page when a timed read fails, saying it may be out of date, and shows it no longer on a 404", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+
+    cp.stage(`GET ${path}`, 503, { error: { code: "unavailable", message: "the workspace could not be read" } });
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(screen.getByText("fix-login")).toBeTruthy();
+    expect(screen.getByText(/could not be read again just now/)).toBeTruthy();
+
+    cp.stage(`GET ${path}`, 404, { error: { code: "not_found", message: "no workspace you may see has that id" } });
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(screen.queryByText("fix-login")).toBeNull();
+    expect(screen.getByText(/no workspace you may see has that id/)).toBeTruthy();
+
+    // GONE STAYS GONE: no read on its own after it, so a later failure never shows the old workspace again.
+    const after = cp.asked.length;
+    cp.stage(`GET ${path}`, 503, { error: { code: "unavailable", message: "the workspace could not be read" } });
+    await act(async () => jest.advanceTimersByTime(runningEvery * 2));
+    expect(cp.asked.length).toBe(after);
+    expect(screen.queryByText("fix-login")).toBeNull();
+  });
+
+  it("shows a workspace no longer once a timed read says its reader may not see it (403)", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+    cp.stage(`GET ${path}`, 403, { error: { code: "forbidden", message: "you may no longer see it" } });
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(screen.queryByText("fix-login")).toBeNull();
+    expect(screen.getByText(/you may no longer see it/)).toBeTruthy();
+  });
+
+  it("starts no timed read while an action, or the read after it, is in flight", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+    const reads = () => cp.asked.filter((x) => x.method === "GET").length;
+
+    // THE SUSPEND HELD across a timed read's deadline: no read starts.
+    const sent = cp.hold(`POST ${path}/suspend`);
+    await press("Suspend");
+    const before = reads();
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(reads()).toBe(before);
+
+    // ITS OWN READ HELD across the next deadline: still only that one read.
+    const followed = cp.hold(`GET ${path}`);
+    await act(async () => {
+      sent();
+    });
+    expect(reads()).toBe(before + 1);
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(reads()).toBe(before + 1);
+    await act(async () => {
+      followed();
+    });
+  });
+
+  it("counts a denial from a read whose answer another read replaced", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+
+    // A TIMED READ HELD, then an action and its own read answered over it.
+    const poll = cp.hold(`GET ${path}`);
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    cp.set({ name: "fix-login-later" });
+    await press("Suspend");
+    expect(screen.getByText("fix-login-later")).toBeTruthy();
+
+    // THE HELD READ ANSWERS 403 after the later one: the page is gone all the same.
+    cp.stage(`GET ${path}`, 403, { error: { code: "forbidden", message: "you may no longer see it" } });
+    await act(async () => {
+      poll();
+    });
+    expect(screen.queryByText("fix-login-later")).toBeNull();
+    expect(screen.getByText(/you may no longer see it/)).toBeTruthy();
+  });
+
+  it("reads nothing after an action once a read said the workspace is gone, until asked again", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+    const reads = () => cp.asked.filter((x) => x.method === "GET").length;
+
+    const poll = cp.hold(`GET ${path}`);
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    const sent = cp.hold(`POST ${path}/suspend`);
+    await press("Suspend");
+    cp.stage(`GET ${path}`, 404, { error: { code: "not_found", message: "no workspace you may see has that id" } });
+    await act(async () => {
+      poll();
+    });
+    expect(screen.getByText(/no workspace you may see has that id/)).toBeTruthy();
+
+    // THE ACTION'S ANSWER COMES AFTER: no read follows it, and none on a timer.
+    const before = reads();
+    await act(async () => {
+      sent();
+    });
+    await act(async () => jest.advanceTimersByTime(runningEvery * 2));
+    expect(reads()).toBe(before);
+
+    // ASKED AGAIN AND DENIED AGAIN, it stays gone, with the way to ask once more.
+    await press("Read it again");
+    expect(reads()).toBe(before + 1);
+    expect(screen.getByRole("button", { name: "Read it again" })).toBeTruthy();
+
+    // ASKED AGAIN AND UNANSWERED, it says so, and shows nothing of the workspace it was denied.
+    cp.stage(`GET ${path}`, 503, { error: { code: "unavailable", message: "the workspace could not be read" } });
+    await press("Read it again");
+    expect(screen.getByText(/the workspace could not be read/)).toBeTruthy();
+    expect(screen.queryByText("fix-login")).toBeNull();
+
+    // ASKED AGAIN AND ANSWERED, the page is back on that read's own answer.
+    cp.unstage(`GET ${path}`);
+    await press("Try again");
+    expect(reads()).toBe(before + 3);
+    expect(screen.getByText("fix-login")).toBeTruthy();
+  });
+
+  it("starts no timed read between an action's send and its render", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+    const reads = () => cp.asked.filter((x) => x.method === "GET").length;
+    const before = reads();
+
+    // THE DEADLINE PASSES AS THE SUSPEND IS SENT, before React has rendered it busy; counted once all it
+    // began has drained, the suspend still unanswered.
+    let fired = false;
+    cp.as(`POST ${path}/suspend`, () => {
+      jest.advanceTimersByTime(runningEvery);
+      fired = true;
+    });
+    const sent = cp.hold(`POST ${path}/suspend`);
+    await press("Suspend");
+    await act(async () => {});
+    expect(fired).toBe(true);
+    expect(reads()).toBe(before);
+    await act(async () => {
+      sent();
+    });
+  });
+
+  it("asks nothing on its own while another screen covers it", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await render(<WorkspaceScreen id={aWorkspace().id} api={cp.api} ask={(call) => answer(call)} open={jest.fn()} active={false} />);
+    await screen.findByText("fix-login");
+    const reads = cp.asked.length;
+    await act(async () => jest.advanceTimersByTime(runningEvery * 3));
+    expect(cp.asked.length).toBe(reads);
   });
 
   it("follows its own agent start until its guest says, and says a later start replaced it", async () => {
