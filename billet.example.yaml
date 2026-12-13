@@ -629,6 +629,16 @@ github:
   #   app_id: 0
   #   installation_id: 0
   #   private_key_path: /etc/billet/workspaces-app-private-key.pem
+  # The target's comments App (#519): a THIRD App, with pull requests write
+  # alone, that billet comments on a pull request through to say how its own
+  # jobs ran. GitHub's grant also reads every pull request's patches, which
+  # billet never does. It comments only on the repositories it is installed on.
+  # `billet github-app create --comments --config <this file>` creates it and
+  # writes this block. File identity only, and not in backups yet (#991).
+  # comments_app:
+  #   app_id: 0
+  #   installation_id: 0
+  #   private_key_path: /etc/billet/comments-app-private-key.pem
 
 # Further targets, each an organization or a repository with its own App, or a
 # further repository served by the App another target holds for its owner. One

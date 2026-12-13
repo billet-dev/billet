@@ -349,9 +349,19 @@ func verifyAppAt(
 // differ from the workspaces set, in both directions and exactly: a workspaces App
 // holding anything else, `actions` included, holds more than any workspace needs.
 func (i *Installation) WorkspacesPermissionMismatches() []string {
-	var problems []string
+	return i.exactMismatches(workspacesPermissionSet(), "a workspaces App")
+}
 
-	want := workspacesPermissionSet()
+// CommentsPermissionMismatches reports every way the installation's permissions differ from the comments
+// set, in both directions and exactly, as WorkspacesPermissionMismatches does for a workspaces App.
+func (i *Installation) CommentsPermissionMismatches() []string {
+	return i.exactMismatches(commentsPermissionSet(), "a comments App")
+}
+
+// exactMismatches is every way the installation's permissions differ from want, which an App of its own
+// exact set holds, named by who in its refusals; `members: read` alone is tolerated.
+func (i *Installation) exactMismatches(want map[string]string, who string) []string {
+	var problems []string
 
 	for name, level := range want {
 		got, ok := i.Permissions[name]
@@ -373,7 +383,7 @@ func (i *Installation) WorkspacesPermissionMismatches() []string {
 		if name == membersPermission && got == "read" {
 			continue
 		}
-		problems = append(problems, fmt.Sprintf("%s: granted %s, but a workspaces App never needs it", name, got))
+		problems = append(problems, fmt.Sprintf("%s: granted %s, but %s never needs it", name, got, who))
 	}
 
 	sort.Strings(problems)
@@ -403,6 +413,32 @@ func VerifyWorkspacesAppAt(ctx context.Context, client *http.Client, base string
 		return nil, fmt.Errorf("github: the workspaces App's installation holds other permissions than a "+
 			"workspace needs; every mismatch matters — a missing one refuses every workspace token, an "+
 			"extra one is a grant no workspace uses. Review them at %s:\n  %s",
+			SettingsURL(target.Owner, OwnerType(inst.Account.Type)), strings.Join(problems, "\n  "))
+	}
+
+	return inst, nil
+}
+
+// VerifyCommentsAppAt proves a target's comments App LIVE, as VerifyWorkspacesAppAt proves its workspaces
+// App: the key signs a JWT GitHub accepts, the App is installed on the target's owner and not suspended, the
+// installation is the one the config names, and its permissions are exactly the comments set. A failure that
+// says nothing about the App wraps ErrAppUnverifiable. An empty base means the real GitHub.
+func VerifyCommentsAppAt(ctx context.Context, client *http.Client, base string, appID int64,
+	privateKeyPEM []byte, target Target, installationID int64,
+) (*Installation, error) {
+	if base == "" {
+		base = apiBase
+	}
+
+	inst, err := installedAt(ctx, client, base, appID, privateKeyPEM, target, installationID)
+	if err != nil {
+		return nil, err
+	}
+
+	if problems := inst.CommentsPermissionMismatches(); len(problems) > 0 {
+		return nil, fmt.Errorf("github: the comments App's installation holds other permissions than a "+
+			"comment needs; every mismatch matters — a missing one refuses every comment, an extra one is a "+
+			"grant no comment uses. Review them at %s:\n  %s",
 			SettingsURL(target.Owner, OwnerType(inst.Account.Type)), strings.Join(problems, "\n  "))
 	}
 

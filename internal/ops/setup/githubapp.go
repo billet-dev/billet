@@ -111,11 +111,25 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 			"pull requests) and record it as the target's workspaces_app; needs --config, and takes its scope "+
 			"from the --target block")
 
+	comments := fs.Bool("comments", false,
+		"create the target's comments App (pull requests write, for billet to comment on a pull request how its "+
+			"own jobs ran; GitHub's grant also reads every pull request's patches) and record it as the target's "+
+			"comments_app; needs --config, and takes its scope from the --target block")
+
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 
-	if *workspaces {
+	if *workspaces && *comments {
+		return errors.New("--workspaces and --comments each create an App of their own; pass one")
+	}
+
+	if *workspaces || *comments {
+		k := workspacesApp
+		if *comments {
+			k = commentsApp
+		}
+
 		// THE SCOPE IS THE TARGET'S, and the set is fixed: a flag that would say
 		// otherwise is refused by its name rather than ignored.
 		var refused error
@@ -123,8 +137,9 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
 			case "org", "repository", "actions-read", "actions-write", "pull-requests-read", "app", "new-app":
-				refused = errors.Join(refused, fmt.Errorf("--%s does not go with --workspaces: a workspaces App "+
-					"takes its scope from the --target block, and asks for no actions permission", f.Name))
+				refused = errors.Join(refused, fmt.Errorf("--%s does not go with %s: a %s "+
+					"takes its scope from the --target block, and asks for no actions permission", f.Name, k.flag,
+					k.noun))
 			}
 		})
 
@@ -132,8 +147,8 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 			return refused
 		}
 
-		return githubAppCreateWorkspaces(ctx, env, workspacesCreate{cfgPath: *cfgPath, target: *targetName,
-			name: *name, keyPath: *keyPath, noBrowser: *noBrowser, port: *port})
+		return githubAppCreateSecond(ctx, env, workspacesCreate{cfgPath: *cfgPath, target: *targetName,
+			name: *name, keyPath: *keyPath, noBrowser: *noBrowser, port: *port}, k)
 	}
 
 	if *shareFrom != "" && *newApp {
