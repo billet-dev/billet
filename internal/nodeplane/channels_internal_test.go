@@ -659,6 +659,67 @@ func TestAnAgentStartStreamGoesOnlyToAProcessThatAsksIt(t *testing.T) {
 	}
 }
 
+// AN OWNER'S START NAMING A NEW CONVERSATION GOES ONLY TO A PROCESS THAT WRITES IT TO ITS GUEST
+// (VersionAgentConversation, #1526), either kind: one below it, which would ignore the field and start
+// the agent on its old conversation while the plane records the new one, is refused before anything
+// is opened; the same process is still asked a start that names none; one at it is sent ONE open.
+func TestAnAgentStartNamingAConversationGoesOnlyToAProcessThatWritesIt(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []nodeapi.StreamKind{nodeapi.StreamWorkspaceAgentStart, nodeapi.StreamWorkspaceAgentRestart} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+
+			open := nodeapi.StreamOpen{Kind: kind, Compute: "compute-1",
+				Conversation: "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"}
+
+			p := aPlaneWithNode()
+			p.nodes["n1"].wireVersion = nodeapi.VersionAgentConversation - 1
+			p.publishRegistration(p.nodes["n1"])
+
+			c, node := dialled(t, "incarnation-1")
+			p.channels.install(t.Context(), interactive, c, p.registrationOf("n1"))
+
+			if _, err := p.OpenNodeStream(t.Context(), "n1", open); !errors.Is(err, ErrChannelTooOld) {
+				t.Errorf("a new conversation's start to a process below its wire answered %v, want ErrChannelTooOld",
+					err)
+			}
+
+			if n := node.opens.Load(); n != 0 {
+				t.Errorf("a process below the wire was sent %d opens, want none", n)
+			}
+
+			plain := open
+			plain.Conversation = ""
+
+			stream, err := p.OpenNodeStream(t.Context(), "n1", plain)
+			if err != nil {
+				t.Fatalf("a start naming no conversation to the same process: %v", err)
+			}
+
+			_ = stream.Close()
+
+			p = aPlaneWithNode()
+			p.nodes["n1"].wireVersion = nodeapi.VersionAgentConversation
+			p.publishRegistration(p.nodes["n1"])
+
+			c, node = dialled(t, "incarnation-1")
+			p.channels.install(t.Context(), interactive, c, p.registrationOf("n1"))
+
+			stream, err = p.OpenNodeStream(t.Context(), "n1", open)
+			if err != nil {
+				t.Fatalf("a new conversation's start to a process at its wire: %v", err)
+			}
+
+			_ = stream.Close()
+
+			if n := node.opens.Load(); n != 1 {
+				t.Errorf("one ask sent %d opens, want one", n)
+			}
+		})
+	}
+}
+
 // AN OWNER'S TASK IS ASKED ONLY OF A PROCESS THAT TAKES IT (VersionAgentTask, #1623): one below it,
 // whose mux would end its whole channel on an open past 4 KiB, is refused before anything is
 // opened, so the plane says the node is too old; one at it is sent ONE open carrying a task past
