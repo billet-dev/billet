@@ -92,6 +92,9 @@ type Engine struct {
 	// which every launch is held to.
 	namespaced bool
 	browser    ids
+	// freshBoot is a container started fresh from its image (newFreshEngine), which no fork's
+	// engine is: nothing it holds was any other guest's, so a start asks no fork's proof of it.
+	freshBoot bool
 	// observedBy and exitedBy are the real tests' views: what a verification read, with
 	// the Accept-Language header Chrome sent for it, and
 	// a profile after its browser exited cleanly and before it is packed.
@@ -476,17 +479,19 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 	// MicroVM the barrier is the agent's proof of a fork, which it makes before it starts the
 	// engine at all (guestmicrovm); a marker of root's could not be told from another's there.
 	switch {
-	case e.cfg.FreshBoot && e.cfg.Launches == "":
+	case e.cfg.Launches != "":
+		if !e.namespaced {
+			e.cfg.Log.Warn("a MicroVM's engine not proved in its agent's namespace starts nothing")
+
+			return Started{}, ErrInternal
+		}
+	case e.freshBoot:
 		// A CONTAINER STARTED FRESH FROM ITS IMAGE (ServeFresh) shares no snapshot with any other
 		// guest: there is no fork to prove unique.
-	case e.cfg.Launches == "":
+	default:
 		if err := proveUnique(e.marker, e.markerOwner); err != nil {
 			return Started{}, err
 		}
-	case !e.namespaced:
-		e.cfg.Log.Warn("a MicroVM's engine not proved in its agent's namespace starts nothing")
-
-		return Started{}, ErrInternal
 	}
 
 	b, add, err := e.admit(id, learn, hosts)
@@ -2688,64 +2693,161 @@ func Serve(ctx context.Context, cfg Config) error {
 	return ServeOn(ctx, NewEngine(cfg), ls)
 }
 
-// ServeFresh serves the engine of a container started fresh from its image (`billet dev browsers`,
-// cfg.FreshBoot): its four ports as Unix sockets in dir, which the host mounts into the container
-// and its node dials, since a container has no vsock.
+// The refusals of a fresh container's engine, each before anything listens.
+var (
+	// ErrFreshMicroVM is a fresh start asked of a MicroVM's engine.
+	ErrFreshMicroVM = errors.New("guestbrowser: a fresh container's engine is no MicroVM's")
+	// ErrFreshSockets is a directory for the sockets that is not one the engine makes and
+	// trusts: not absolute and clean, writable by another account, or holding something other
+	// than a socket under a socket's name.
+	ErrFreshSockets = errors.New("guestbrowser: not a directory a fresh engine's sockets are made in")
+	// ErrFreshHeld is a directory another engine serves from.
+	ErrFreshHeld = errors.New("guestbrowser: another engine serves from this directory")
+)
+
+// freshLock is the file in a fresh engine's directory it holds locked while it serves.
+const freshLock = "lock"
+
+// ServeFresh serves the engine of a container started fresh from its image, for local development:
+// never a fork of a snapshot, so nothing it holds was any other guest's and ADR-042's proof that a
+// fork was made unique has nothing to prove. Its four ports are Unix sockets in dir, which it makes
+// root's alone; a container has no vsock, and its node reaches them through the container.
 func ServeFresh(ctx context.Context, cfg Config, dir string) error {
+	return serveFresh(ctx, cfg, dir, 0, ServeOn)
+}
+
+// serveFresh is ServeFresh, with dir's owner and what serves the engine its caller's.
+func serveFresh(ctx context.Context, cfg Config, dir string, owner uint32,
+	serve func(context.Context, *Engine, Listeners) error,
+) error {
 	if cfg.Launches != "" {
-		return errors.New("guestbrowser: a fresh container's engine is no MicroVM's")
+		return ErrFreshMicroVM
 	}
 
-	ls, err := freshListeners(ctx, dir)
+	fresh, err := freshListeners(ctx, dir, owner)
 	if err != nil {
 		return err
 	}
+	defer fresh.unlock()
 
-	cfg.FreshBoot = true
-
-	return ServeOn(ctx, NewEngine(cfg), ls)
+	return serve(ctx, newFreshEngine(cfg), fresh.ls)
 }
 
-// freshListeners makes a fresh container's four sockets in dir, an absolute, clean directory, each
-// made afresh and its owner's alone.
-func freshListeners(ctx context.Context, dir string) (Listeners, error) {
-	var ls Listeners
+// newFreshEngine is a fresh container's engine: the only engine a start asks no fork's proof of.
+func newFreshEngine(cfg Config) *Engine {
+	e := NewEngine(cfg)
+	e.freshBoot = true
 
+	return e
+}
+
+// freshSockets are a fresh engine's listeners and the lock it serves its directory under.
+type freshSockets struct {
+	ls   Listeners
+	lock *os.File
+}
+
+// unlock closes the listeners' lock, once they are closed.
+func (f freshSockets) unlock() { _ = f.lock.Close() }
+
+// freshListeners makes a fresh container's four sockets in dir, an absolute, clean directory it
+// makes owner's alone and proves no other account can write, or any directory above it, under a
+// lock no other engine holds; each socket made afresh, a stale one cleared and anything else
+// under its name refused.
+func freshListeners(ctx context.Context, dir string, owner uint32) (freshSockets, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
-		return ls, fmt.Errorf("guestbrowser: %q is no absolute, clean directory for the engine's sockets", dir)
+		return freshSockets{}, fmt.Errorf("%w: %q is not absolute and clean", ErrFreshSockets, dir)
 	}
+
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return freshSockets{}, fmt.Errorf("guestbrowser: make %s: %w", filepath.Dir(dir), err)
+	}
+
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return freshSockets{}, fmt.Errorf("guestbrowser: make %s: %w", dir, err)
+	}
+
+	// NO OTHER ACCOUNT CAN CHANGE WHAT IT HOLDS, nor what leads to it, before anything in it is
+	// trusted; then nobody else may reach in at all.
+	if err := trusted(dir, owner); err != nil {
+		return freshSockets{}, fmt.Errorf("%w: %w", ErrFreshSockets, err)
+	}
+
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return freshSockets{}, fmt.Errorf("guestbrowser: hold %s to its owner: %w", dir, err)
+	}
+
+	lock, err := os.OpenFile(filepath.Join(dir, freshLock), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return freshSockets{}, fmt.Errorf("guestbrowser: open %s's lock: %w", dir, err)
+	}
+
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = lock.Close()
+
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return freshSockets{}, fmt.Errorf("%w: %s", ErrFreshHeld, dir)
+		}
+
+		return freshSockets{}, fmt.Errorf("guestbrowser: lock %s: %w", dir, err)
+	}
+
+	f := freshSockets{lock: lock}
 
 	sockets := []struct {
 		name string
 		into *net.Listener
-	}{{FreshControlSocket, &ls.Control}, {FreshCDPSocket, &ls.CDP}, {FreshViewSocket, &ls.View}, {FreshInputSocket, &ls.Input}}
+	}{{FreshControlSocket, &f.ls.Control}, {FreshCDPSocket, &f.ls.CDP}, {FreshViewSocket, &f.ls.View}, {FreshInputSocket, &f.ls.Input}}
 
 	for _, s := range sockets {
 		path := filepath.Join(dir, s.name)
 
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			closeListeners(&ls)
+		if err := clearSocket(path); err != nil {
+			closeListeners(&f.ls)
+			f.unlock()
 
-			return Listeners{}, fmt.Errorf("guestbrowser: clear %s: %w", path, err)
+			return freshSockets{}, err
 		}
 
 		l, err := (&net.ListenConfig{}).Listen(ctx, "unix", path)
 		if err != nil {
-			closeListeners(&ls)
+			closeListeners(&f.ls)
+			f.unlock()
 
-			return Listeners{}, fmt.Errorf("guestbrowser: listen on %s: %w", path, err)
+			return freshSockets{}, fmt.Errorf("guestbrowser: listen on %s: %w", path, err)
 		}
 
 		*s.into = l
 
 		if err := os.Chmod(path, 0o600); err != nil {
-			closeListeners(&ls)
+			closeListeners(&f.ls)
+			f.unlock()
 
-			return Listeners{}, fmt.Errorf("guestbrowser: hold %s to its owner: %w", path, err)
+			return freshSockets{}, fmt.Errorf("guestbrowser: hold %s to its owner: %w", path, err)
 		}
 	}
 
-	return ls, nil
+	return f, nil
+}
+
+// clearSocket removes what an earlier engine's socket left at path, and refuses anything else there.
+func clearSocket(path string) error {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("guestbrowser: read %s: %w", path, err)
+	case info.Mode().Type() != fs.ModeSocket:
+		return fmt.Errorf("%w: %s is no socket", ErrFreshSockets, path)
+	}
+
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("guestbrowser: clear %s: %w", path, err)
+	}
+
+	return nil
 }
 
 // closeListeners closes whichever of ls were made.

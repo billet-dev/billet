@@ -20,6 +20,7 @@ package guest
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -690,8 +691,8 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if *freshBoot || *sockets != "" {
-		if !*freshBoot || *sockets == "" || *microvm || *narrowed {
-			return errors.New("--fresh-boot and --sockets go together, and with no --microvm")
+		if err := freshFlags(fs, *freshBoot, *sockets); err != nil {
+			return err
 		}
 
 		ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
@@ -721,6 +722,32 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 		State:  *state,
 		Log:    slog.New(slog.NewTextHandler(env.Stderr, nil)),
 	})
+}
+
+// errFreshFlags is a fresh container's engine asked with what is not its own: --fresh-boot without
+// --sockets or the other way round, or with a MicroVM's flags.
+var errFreshFlags = errors.New("--fresh-boot and --sockets go together, with none of --microvm's flags")
+
+// freshFlags refuses a fresh engine's flags unless both are given and none of a MicroVM's is.
+func freshFlags(fs *flag.FlagSet, freshBoot bool, sockets string) error {
+	if !freshBoot || sockets == "" {
+		return errFreshFlags
+	}
+
+	var microvm []string
+
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "microvm", "narrowed", "browser-dir", "launches", "devtools-port", "egress-port", "egress-socket":
+			microvm = append(microvm, "--"+f.Name)
+		}
+	})
+
+	if len(microvm) > 0 {
+		return fmt.Errorf("%w: %s", errFreshFlags, strings.Join(microvm, ", "))
+	}
+
+	return nil
 }
 
 // browserHarden is `billet guest browser harden`: Chrome's path taken for the engine, as
