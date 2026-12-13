@@ -305,6 +305,44 @@ func (p mintedPulls) Find(ctx context.Context, repository string, repositoryID i
 		Open: got.PROpen, DefaultBranch: defaultBranch}
 }
 
+// StartOf reads the run's start as production does once its token is minted (#1425), with
+// production's own read (github.CommitOfWith).
+func (p mintedPulls) StartOf(ctx context.Context, repository string, repositoryID int64, ref string,
+) schedulectl.Start {
+	if !strings.EqualFold(repository, p.m.Repository) || repositoryID != p.m.RepositoryID {
+		return schedulectl.Start{}
+	}
+
+	commit, err := github.CommitOfWith(ctx, githubHTTP, "", p.tokenFor(p.m.ReadToken), ref)
+	if err != nil {
+		return schedulectl.Start{}
+	}
+
+	return schedulectl.Start{Told: true, Commit: commit}
+}
+
+// Compare compares the run's branch's commit with another as production does once its token is
+// minted (#1425), with production's own read (github.RunCommitsWith).
+func (p mintedPulls) Compare(ctx context.Context, repository string, repositoryID int64, from, head string,
+) schedulectl.Compared {
+	if !strings.EqualFold(repository, p.m.Repository) || repositoryID != p.m.RepositoryID {
+		return schedulectl.Compared{}
+	}
+
+	got, err := github.RunCommitsWith(ctx, githubHTTP, "", p.tokenFor(p.m.ReadToken), from, head)
+	if err != nil {
+		return schedulectl.Compared{}
+	}
+
+	out := schedulectl.Compared{Told: true, Status: got.Status, Listed: got.Listed}
+	for _, c := range got.Commits {
+		out.Commits = append(out.Commits, schedulectl.CommitBy{AuthorEmail: c.AuthorEmail,
+			CommitterEmail: c.CommitterEmail, AuthorID: c.AuthorID, CommitterID: c.CommitterID})
+	}
+
+	return out
+}
+
 // Open opens the run's pull request as production does once its owner is proved and its token
 // minted: into the schedule's ref where GitHub says it is a branch, else the default branch.
 func (p mintedPulls) Open(ctx context.Context, ask schedulectl.OpenAsk) schedulectl.Opened {

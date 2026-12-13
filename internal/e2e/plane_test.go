@@ -1013,8 +1013,12 @@ func newStackIn(t *testing.T, dir string, p *plane, opts ...stackOpt) *stack {
 	if sc.now != nil {
 		steering.Browsers = append(steering.Browsers, browserctl.WithClock(sc.now))
 	}
-	// AND FOR THE SCHEDULE CONTROLLER (#1321), at a pace a test can wait out.
-	steering.Schedules = append(steering.Schedules, schedulectl.WithInterval(100*time.Millisecond))
+	// AND FOR THE SCHEDULE CONTROLLER (#1321), at a pace a test can wait out. THE STACK RUNS NO
+	// GITHUB OF WORKSPACES here either: a run's start is answered by a stand-in, and the reads of
+	// its branch could-not-tell, which internal/github and app test (#1425); a test's own steering,
+	// after it, replaces it.
+	steering.Schedules = append(steering.Schedules, schedulectl.WithInterval(100*time.Millisecond),
+		schedulectl.WithPullRequests(stackPulls{}))
 	steering.Schedules = append(steering.Schedules, sc.schedules...)
 	if sc.now != nil {
 		steering.Schedules = append(steering.Schedules, schedulectl.WithClock(sc.now))
