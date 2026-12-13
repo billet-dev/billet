@@ -92,6 +92,8 @@ internal/imagesource/testdata/signed-manifest.json	scripts/verifyguestset
 internal/imagesource/testdata/signed-manifest.sigstore.json	scripts/verifyguestset
 internal/imagesource/trustedroot/LICENSE	scripts/mknotices
 internal/imagesource/trustedroot/trusted_root.json	scripts/mknotices
+internal/provider/docker/devseccomp/LICENSE	scripts/mknotices
+internal/provider/docker/devseccomp/default.json	scripts/mknotices
 internal/nodeapi/testdata/wire/	internal/nodeplane
 internal/notices/THIRD_PARTY_NOTICES	scripts/mknotices
 internal/provider/firecracker/	internal/app

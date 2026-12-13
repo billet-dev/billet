@@ -27,6 +27,15 @@
     "ships_in": ["the billet binary"]
   },
   {
+    "name": "moby/profiles seccomp/default.json",
+    "source": "https://github.com/moby/profiles",
+    "pin": "9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae",
+    "license": "Apache-2.0",
+    "license_files": ["internal/provider/docker/devseccomp/LICENSE"],
+    "copies": ["internal/provider/docker/devseccomp/default.json"],
+    "ships_in": ["the billet binary"]
+  },
+  {
     "name": "actions/runner-container-hooks",
     "source": "https://github.com/actions/runner-container-hooks",
     "pin": "v0.8.1, the release asset internal/guestassets/container-hook.pin names by digest",
