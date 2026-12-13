@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { followFor, WorkspaceScreen } from "../src/screens/workspacescreen";
+import { followFor, runningEvery, WorkspaceScreen } from "../src/screens/workspacescreen";
 import type { AgentState, Workspace } from "../src/workspaces/words";
 import { aWorkspace } from "./fixtures";
 
@@ -124,6 +124,24 @@ describe("a workspace's screen with its asks", () => {
 
     expect(cp.asked.find((a) => a.path === `${path}/fork`)?.body).toBe('{"name":"fix-2"}');
     expect(open).toHaveBeenCalledWith("fffffffffffffffffffffffffffffff1");
+  });
+
+  it("reads a running workspace again with nothing asked, so its node's closing it and restoring it are said", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "", egress_closed: "", egress_closed_since: "" });
+    await mount(cp);
+    expect(screen.queryByText("Network")).toBeNull();
+
+    const closed = "closed by its node: its node could not read what its network rules should be";
+    cp.set({ egress_closed: closed, egress_closed_since: "2026-12-13T09:30:00Z" });
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(screen.getByText("Network")).toBeTruthy();
+    expect(screen.getByText(new RegExp(`^${closed} \\(since `))).toBeTruthy();
+
+    cp.set({ egress_closed: "", egress_closed_since: "" });
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(screen.queryByText("Network")).toBeNull();
   });
 
   it("follows its own agent start until its guest says, and says a later start replaced it", async () => {

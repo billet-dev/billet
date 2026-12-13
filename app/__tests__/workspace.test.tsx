@@ -125,25 +125,29 @@ describe("a workspace's screen", () => {
     expect(screen.getByText("its VMM was lost")).toBeTruthy();
   });
 
-  it("says what its start waits for, its node's closing it and its last suspend's refusal, each with when it began", async () => {
-    const at = "2026-12-13T09:30:00Z";
-    const local = new Date(at).toLocaleString();
-    await view(
-      aWorkspace({
-        start_waiting: "its host's node is older than a start that carries its conversation",
-        start_waiting_since: at,
-        egress_closed: "closed by its node: its node could not read what its network rules should be",
-        egress_closed_since: at,
-        suspend_refusal: "its host no longer suspends a workspace; ask again once it does",
-      }),
-    );
+  it("says what its start waits for, its node's closing it and its last suspend's refusal, each under its own label with when it began", async () => {
+    const waitAt = "2026-12-13T09:30:00Z";
+    const closedAt = "2026-12-13T11:45:00Z";
+    const wait = "its host's node is older than a start that carries its conversation";
+    const closed = "closed by its node: its node could not read what its network rules should be";
+    const refused = "its host no longer suspends a workspace; ask again once it does";
 
-    expect(screen.getByText(`its host's node is older than a start that carries its conversation (since ${local})`)).toBeTruthy();
-    expect(screen.getByText(`closed by its node: its node could not read what its network rules should be (since ${local})`)).toBeTruthy();
-    expect(screen.getByText("its host no longer suspends a workspace; ask again once it does")).toBeTruthy();
-    expect(screen.getByText("Waiting to start")).toBeTruthy();
+    // A RESUMING WORKSPACE WAITS; a running one may be closed and refused a suspend: never both at once.
+    expect(notes(aWorkspace({ state: "resuming", start_waiting: wait, start_waiting_since: waitAt }))).toEqual([
+      ["Waiting to start", `${wait} (since ${new Date(waitAt).toLocaleString()})`],
+    ]);
+    expect(
+      notes(aWorkspace({ state: "running", egress_closed: closed, egress_closed_since: closedAt, suspend_refusal: refused })),
+    ).toEqual([
+      ["Network", `${closed} (since ${new Date(closedAt).toLocaleString()})`],
+      ["Last suspend", refused],
+    ]);
+
+    await view(aWorkspace({ state: "running", egress_closed: closed, egress_closed_since: closedAt, suspend_refusal: refused }));
     expect(screen.getByText("Network")).toBeTruthy();
+    expect(screen.getByText(`${closed} (since ${new Date(closedAt).toLocaleString()})`)).toBeTruthy();
     expect(screen.getByText("Last suspend")).toBeTruthy();
+    expect(screen.queryByText("Waiting to start")).toBeNull();
   });
 
   it("says nothing of a wait, a closure or a refusal the API did not record, and words without a time alone", () => {

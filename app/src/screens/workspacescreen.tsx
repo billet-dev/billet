@@ -26,6 +26,9 @@ function asRefusal(err: unknown): Refusal {
   return err instanceof Refusal ? err : new Refusal(0, "failed", "The request could not be made.");
 }
 
+// runningEvery is how often a running workspace's page is read again with nothing asked.
+export const runningEvery = 30_000;
+
 export function WorkspaceScreen({
   id,
   api,
@@ -52,7 +55,14 @@ export function WorkspaceScreen({
     [],
   );
 
-  usePoll(ws.state === "ok" && (moving(ws.value) || start !== null), reload, start ? 3000 : 5000);
+  // READ AGAIN WHILE IT MOVES, and while it runs at a slower pace, since its node may close or restore
+  // its network, or its agent change, with nothing asked.
+  const running = ws.state === "ok" && ws.value.state === "running";
+  usePoll(
+    ws.state === "ok" && (moving(ws.value) || start !== null || running),
+    reload,
+    start ? 3000 : ws.state === "ok" && moving(ws.value) ? 5000 : runningEvery,
+  );
 
   // A DISCARD IS OFFERED FOR THE WORKSPACE AS IT WAS REFUSED: one that moved on since asks again.
   const state = ws.state === "ok" ? `${ws.value.state}/${ws.value.request}` : "";
