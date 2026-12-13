@@ -1933,6 +1933,21 @@ tiers:
 #     vcpu: 4
 #     memory: 16GiB
 #     image: ubuntu-2404-x64@g1
+#
+# Or list several, in the order the tier fills them (#1541): a job goes to the
+# first listed site with room, and only then to the next, with `placement`
+# deciding among the hosts of one site. Under `pack`, a smaller host at a second
+# site would otherwise win while the first is idle, starting every job there
+# with cold caches. A provider's preference still ranks above a site's; `sites`
+# and `site` are never written together, and a site the list leaves out is never
+# a fallback:
+#
+#   - label: billet-4vcpu-ubuntu-2404
+#     provider: firecracker
+#     sites: [home, aws-us-west-2]
+#     vcpu: 4
+#     memory: 16GiB
+#     image: ubuntu-2404-x64@g1
 
 # ── images ───────────────────────────────────────────────────────────────────
 #

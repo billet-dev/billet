@@ -100,6 +100,12 @@ type Tier struct {
 	// The reason to reach for it is data rather than hardware: a job that must not
 	// leave a location, or one whose cache exists in only one place.
 	Site string `yaml:"site,omitempty"`
+	// Sites confines this tier to the sites it lists, as Site confines it to one, and
+	// orders them (#1541): a job goes to the first listed site with room, and only then to
+	// the next, with server.placement applied within a site, so pack can stay on while an
+	// overflow site warms only from overflow. Provider preference still ranks above it.
+	// Exclusive with Site.
+	Sites []string `yaml:"sites,omitempty"`
 	// RunnerGroup is the GitHub runner group this tier's scale set belongs to. Empty
 	// means GitHub's "default" group.
 	//
@@ -1554,4 +1560,34 @@ func (t Tier) RunnerCommand() []string {
 	}
 
 	return []string{"./run.sh"}
+}
+
+// AllowsSite reports whether this tier may be placed on a host at site: any host where it
+// names no site, the one it names (Site), or one it lists (Sites).
+func (t Tier) AllowsSite(site string) bool {
+	switch {
+	case t.Site != "":
+		return site == t.Site
+	case len(t.Sites) > 0:
+		return slices.Contains(t.Sites, site)
+	}
+
+	return true
+}
+
+// SiteRank is where site stands in this tier's site preference (Sites), first being 0,
+// and 0 for a tier that lists none: placement ranks a host by its provider's preference,
+// then by this, then by server.placement. A site the tier does not allow is also 0, so a
+// caller asks AllowsSite first, as placement's eligibility does.
+func (t Tier) SiteRank(site string) int {
+	if i := slices.Index(t.Sites, site); i > 0 {
+		return i
+	}
+
+	return 0
+}
+
+// SitePreferences is how many site ranks this tier has, at least one.
+func (t Tier) SitePreferences() int {
+	return max(len(t.Sites), 1)
 }
