@@ -45,9 +45,11 @@ func (c *clock) advance(d time.Duration) {
 
 // memStore is a session store in memory, which can be made to fail.
 type memStore struct {
-	mu        sync.Mutex
-	byHash    map[string]*Session
-	byID      map[string]*Session
+	mu     sync.Mutex
+	byHash map[string]*Session
+	byID   map[string]*Session
+	// why is each session's end as it was written, by its id (#1421).
+	why       map[string]string
 	now       func() time.Time
 	readErr   error
 	createErr error
@@ -322,7 +324,7 @@ func (m *memStore) Read(_ context.Context, hash string) (Session, error) {
 	return row, nil
 }
 
-func (m *memStore) End(_ context.Context, id, _, _ string) (bool, error) {
+func (m *memStore) End(_ context.Context, id, why, _ string) (bool, error) {
 	m.mu.Lock()
 	before := m.beforeEnd
 	m.beforeEnd = nil
@@ -348,6 +350,11 @@ func (m *memStore) End(_ context.Context, id, _, _ string) (bool, error) {
 		return false, nil
 	}
 	s.EndedAt = m.now()
+
+	if m.why == nil {
+		m.why = map[string]string{}
+	}
+	m.why[id] = why
 
 	return true, nil
 }
@@ -1348,6 +1355,17 @@ func TestWhatAPersonMaySeeIsReadAgain(t *testing.T) {
 	if rec := r.do(http.MethodGet, "/api/v1/x", b.send); rec.Code != http.StatusUnauthorized ||
 		codeOf(rec) != "sign_in_again" || r.store.only().EndedAt.IsZero() {
 		t.Errorf("a token GitHub refused: %d %s, ended %v", rec.Code, codeOf(rec), r.store.only().EndedAt)
+	}
+
+	// BILLET'S OWN END, never a revocation, which would pause what the session made (#1421).
+	id := r.store.only().ID
+
+	r.store.mu.Lock()
+	why := r.store.why[id]
+	r.store.mu.Unlock()
+
+	if why != EndAccessLost {
+		t.Errorf("a session GitHub no longer vouches for ended %q, want %q", why, EndAccessLost)
 	}
 
 	n := newRig(t, nil)

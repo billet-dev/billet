@@ -95,6 +95,19 @@ describe("a schedule's screen", () => {
     expect(a.onPause).toHaveBeenCalledWith(false);
   });
 
+  it("says which revoked credential paused a schedule", async () => {
+    const revoked: Schedule = {
+      ...s,
+      paused: true,
+      revocation_note: "billet paused this schedule when the token t1 that made or last changed it was revoked.",
+    };
+    await render(<ScheduleView schedule={revoked} runs={[]} busy="" refusal={null} actions={actions()} />);
+
+    expect(
+      screen.getByText("billet paused this schedule when the token t1 that made or last changed it was revoked."),
+    ).toBeTruthy();
+  });
+
   it("says its runs are being read while they are, never that it has none", async () => {
     await render(<ScheduleView schedule={s} runs={null} busy="" refusal={null} actions={actions()} />);
 
