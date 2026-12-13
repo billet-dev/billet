@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"slices"
@@ -177,4 +178,31 @@ func TestAnAllocatorWithNoReleaseMintsAndSpendsNoPoolToken(t *testing.T) {
 	if _, err := bare.RequestEnrollmentWithToken(t.Context(), PoolNodeName("pa"), "SHA256:k", "csr", tok); !errors.Is(err, errNoRelease) {
 		t.Fatalf("spend with no release = %v, want errNoRelease", err)
 	}
+}
+
+// A HOLD THAT FAILED IS NOT ANSWERED AS THE REFUSAL (#1591): the host stops asking at a
+// refusal, so an order left unheld would be counted as on its way for good. The hold's
+// failure is answered instead, which the host asks again after.
+func TestAFailedHoldIsNotAnsweredAsTheRefusal(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	a := poolAllocator(t, &now)
+	placedOrder(t, a, "pa")
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	refusal := &PoolTokenReleaseError{Order: "pa", Minted: "v0.0.0-older", Plane: testRelease}
+
+	err := a.heldForOtherRelease(cancelled, refusal)
+	if err == nil || errors.Is(err, ErrPoolTokenRelease) {
+		t.Fatalf("a hold that could not be written answered %v, want its failure and not the refusal", err)
+	}
+
+	if err := a.heldForOtherRelease(t.Context(), refusal); !errors.Is(err, ErrPoolTokenRelease) {
+		t.Fatalf("a hold that was written answered %v, want the refusal", err)
+	}
+
+	requireHeldForRelease(t, a, "v0.0.0-older", testRelease)
 }

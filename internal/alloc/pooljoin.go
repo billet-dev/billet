@@ -527,7 +527,6 @@ func openPoolOrderTx(ctx context.Context, q state.WriteOps, id string) (ledgerdb
 	return row, nil
 }
 
-// spendPoolJoinTokenTx consumes one use of a live token of this order.
 // requireTokenReleaseTx refuses a pool order's token minted under a release other than
 // this allocator's, naming both (#1591): its host was booted held to the release that
 // minted it (#1558), so this plane changed release while the host prepared. A token that
@@ -582,7 +581,8 @@ func (a *Allocator) holdForOtherRelease(ctx context.Context, refusal *PoolTokenR
 		if _, err := q.HoldPoolOrderJoin(ctx, ledgerdb.HoldPoolOrderJoinParams{
 			OrderID: refusal.Order, UpdatedAt: ts(a.now().UTC()), Seen: row.UpdatedAt,
 			JoinHold: fmt.Sprintf("its host's join token was minted under %s, and this control plane is %s, so "+
-				"its billet is held to another release than the plane's", minted, refusal.Plane),
+				"its billet is held to another release than the plane's; the host was refused and asks no more, so "+
+				"release it or replace it rather than lifting this hold", minted, refusal.Plane),
 		}); err != nil {
 			return fmt.Errorf("alloc: hold pool order %s: %w", refusal.Order, err)
 		}
@@ -592,7 +592,9 @@ func (a *Allocator) holdForOtherRelease(ctx context.Context, refusal *PoolTokenR
 }
 
 // heldForOtherRelease is err, with the order held when err refuses a token of another
-// release.
+// release. A HOLD THAT FAILED IS NOT THE REFUSAL: the host stops asking at a refusal, and
+// an order left unheld would be counted as on its way, so the hold's failure is answered
+// instead, which the host asks again after, and the next ask holds it.
 func (a *Allocator) heldForOtherRelease(ctx context.Context, err error) error {
 	refusal, ok := errors.AsType[*PoolTokenReleaseError](err)
 	if !ok {
@@ -600,12 +602,15 @@ func (a *Allocator) heldForOtherRelease(ctx context.Context, err error) error {
 	}
 
 	if herr := a.holdForOtherRelease(ctx, refusal); herr != nil {
-		return errors.Join(err, herr)
+		return fmt.Errorf("alloc: pool order %s's host presented a token of another release, and its order "+
+			"could not be held: %w", refusal.Order, herr)
 	}
 
 	return err
 }
 
+// spendPoolJoinTokenTx consumes one use of a live token of this order, minted under this
+// allocator's release.
 func (a *Allocator) spendPoolJoinTokenTx(ctx context.Context, tx *sql.Tx, order, token string) error {
 	if token == "" {
 		return ErrBadJoinToken
