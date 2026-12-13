@@ -1871,15 +1871,43 @@ func digest(s string) string {
 // re-executed, then the rest, then the engine's units (containerd, then dockerd), then
 // the warm stack's containers through dockerd. It answers what of the warm stack the
 // sweep is to leave.
+//
+// THE REST TOGETHER (#939): the units of one rank after the bus and systemd's re-exec are
+// each killed whole, then restarted in one systemctl call, whose jobs systemd runs at once
+// as each unit's own order allows, and each is then proved active on its own; but for one
+// whose stop can leave its children (its KillMode, SendSIGKILL or FinalKillSignal) or that
+// requires another of them active (Requisite), and every one where their After= holds a cycle,
+// restarted alone at its place (restartTogether). Restarted one
+// after another they took about two seconds of the barrier, some seventeen units at 36 to
+// 197 ms each (measured 2026-12-13 on v0.72's guest image, #1986).
 func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack, mark uint64) (warm, error) {
 	order := slices.Clone(paths)
 	slices.SortStableFunc(order, func(x, y string) int { return rank(x, stack) - rank(y, stack) })
 
-	// EACH UNIT TIMED (#1986), its kill, its restart and its proof together, by its name.
+	// EACH UNIT TIMED (#1986), its kill, its restart and its proof together, by its name; the
+	// units restarted together by their kills, their restart and their proofs.
 	lap := time.Now()
+
+	var batch []string
 
 	for _, p := range order {
 		name := filepath.Base(p)
+
+		// A UNIT OF A LATER RANK waits for the batch before it; one of the batch's own rank restarted
+		// alone (an ended unit, the agent, a warm container) needs no order against it.
+		if len(batch) > 0 && rank(p, stack) != rank(batch[0], stack) {
+			if err := b.restartTogether(ctx, batch, &lap); err != nil {
+				return warm{}, err
+			}
+
+			batch = nil
+		}
+
+		if batched(p, stack) && !ended[name] {
+			batch = append(batch, p)
+
+			continue
+		}
 
 		switch {
 		case p == agentPath:
@@ -1929,6 +1957,12 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 		}
 
 		b.part("restart", name, &lap)
+	}
+
+	if len(batch) > 0 {
+		if err := b.restartTogether(ctx, batch, &lap); err != nil {
+			return warm{}, err
+		}
 	}
 
 	var kept warm
@@ -2096,14 +2130,40 @@ func (b *Barrier) systemdHolds(ctx context.Context) error {
 // killUnit kills every process in a unit's cgroup at once. A unit with no cgroup holds
 // none.
 func (b *Barrier) killUnit(ctx context.Context, p string) error {
+	group, err := b.groupOf(ctx, p)
+	if err != nil {
+		return err
+	}
+
+	return b.killFound(p, group)
+}
+
+// groupOf is the cgroup systemd names as a unit's own, read before it is killed, or none. One
+// that is not the one the barrier found refuses at once, so a run's reads refuse before any of
+// it is killed.
+func (b *Barrier) groupOf(ctx context.Context, p string) (string, error) {
 	name := filepath.Base(p)
 
 	group, err := b.output(ctx, commandBound, "systemctl", "show", "--property=ControlGroup", "--value", name)
 	if err != nil {
-		return fmt.Errorf("find %s's cgroup: %w", name, err)
+		return "", fmt.Errorf("find %s's cgroup: %w", name, err)
 	}
 
 	group = strings.TrimSpace(group)
+
+	// THE CGROUP SYSTEMD NAMES IS THE ONE FOUND, or the barrier would kill one cgroup and
+	// judge another.
+	if group != "" && group != "/"+p {
+		return "", fmt.Errorf("systemd's cgroup for %s is not the one the barrier found", name)
+	}
+
+	return group, nil
+}
+
+// killFound kills every process in the unit's cgroup group, as systemd named it: groupOf's
+// answer, which is the one the barrier found or none.
+func (b *Barrier) killFound(p, group string) error {
+	name := filepath.Base(p)
 
 	// A UNIT SYSTEMD GIVES NO CGROUP holds no process only if the cgroup the barrier found
 	// is gone or empty: one systemd does not own is not one it ended.
@@ -2120,12 +2180,6 @@ func (b *Barrier) killUnit(ctx context.Context, p string) error {
 		}
 
 		return nil
-	}
-
-	// THE CGROUP SYSTEMD NAMES IS THE ONE FOUND, or the barrier would kill one cgroup and
-	// judge another.
-	if group != "/"+p {
-		return fmt.Errorf("systemd's cgroup for %s is not the one the barrier found", name)
 	}
 
 	if err := killGroup(b.path(filepath.Join(cgroupRoot, group))); err != nil {
@@ -2703,8 +2757,7 @@ func (b *Barrier) newcomers(ctx context.Context, names []string, settled uint64)
 
 		name := filepath.Base(p)
 
-		group, err := b.output(ctx, commandBound, "systemctl", "show", "--property=ControlGroup", "--value", name)
-		if err != nil || strings.TrimSpace(group) != "/"+p {
+		if group, err := b.groupOf(ctx, p); err != nil || group == "" {
 			return fmt.Errorf("systemd's cgroup for %s is not the one the barrier found", name)
 		}
 
@@ -2738,6 +2791,327 @@ func (b *Barrier) stillActive(ctx context.Context, paths []string) error {
 			}
 		}
 	}
+
+	return nil
+}
+
+// unitOrder is the order the units of one rank are restarted in (inOrder).
+type unitOrder struct {
+	// paths is each unit after every one among them it is ordered After=.
+	paths []string
+	// alone says, by place in paths, the unit is restarted alone, at its place: its KillMode
+	// (process, none), or a stop whose last signal is not SIGKILL, can leave its children to a
+	// restart, or it requires another of them active at its start (Requisite), so it is killed
+	// only once everything before it is running again, as the serial loop killed every unit.
+	alone []bool
+	// cyclic says the units' After= holds a cycle: their jobs pending at once could wait for each
+	// other for good, or be refused by systemd, so every one is restarted alone.
+	cyclic bool
+}
+
+// inOrder answers how paths are restarted: ordered so that each unit follows every unit among them
+// it is ordered After= (systemd holds a Before= as its inverse's After=), and otherwise as given,
+// with each one whose stop can leave children (its KillMode, SendSIGKILL or FinalKillSignal),
+// or that requires another among them active at its start (Requisite), marked to restart
+// alone, as is every one such a unit requires among them. One restart call holds After= only
+// between the units it names in that order: a
+// dependent killed, as the barrier kills it, and named before what it waits for starts beside
+// it (measured 2026-12-13 on Ubuntu 24.04's systemd 255.4, #939). Where none is free, a cycle
+// is broken at its first unit as given among those whose every wait is within its own cycle,
+// so no wait out of a cycle is broken, and the order is cyclic.
+func (b *Barrier) inOrder(ctx context.Context, paths []string) (unitOrder, error) {
+	names := make([]string, len(paths))
+	member := make(map[string]int, len(paths))
+
+	for i, p := range paths {
+		names[i] = filepath.Base(p)
+		member[names[i]] = i
+	}
+
+	shown, err := b.output(ctx, commandBound, "systemctl",
+		append([]string{"show", "--property=Id", "--property=After", "--property=KillMode",
+			"--property=SendSIGKILL", "--property=FinalKillSignal", "--property=Requisite"}, names...)...)
+	if err != nil {
+		return unitOrder{}, fmt.Errorf("read the order of the units restarted together: %w", err)
+	}
+
+	blocks, err := properties(shown)
+	if err != nil {
+		return unitOrder{}, err
+	}
+
+	// EVERY UNIT ANSWERED, BY NAME, WITH ITS ORDER AND HOW ITS STOP KILLS: a unit or a property
+	// missing is not one that waits for nothing, nor one whose restart ends all it runs.
+	if len(blocks) != len(names) {
+		return unitOrder{}, errors.New("systemd did not answer the order of every unit restarted together")
+	}
+
+	waits := make([][]int, len(names))
+	leaves := make([]bool, len(names))
+
+	for i, block := range blocks {
+		after, ok := block["After"]
+		requisite, rok := block["Requisite"]
+		if block["Id"] != names[i] || !ok || !rok || len(block) != 6 {
+			return unitOrder{}, fmt.Errorf("systemd's order for %s is not whole", names[i])
+		}
+
+		switch block["KillMode"] {
+		case "control-group", "mixed":
+		case "process", "none":
+			leaves[i] = true
+		default:
+			return unitOrder{}, fmt.Errorf("systemd's kill mode for %s is not one the barrier knows", names[i])
+		}
+
+		// A STOP WHOSE LAST SIGNAL IS NOT SIGKILL leaves what ignores what it sends, whatever the kill
+		// mode: none sent (SendSIGKILL=no), or another (FinalKillSignal, a number, 9 by default;
+		// measured 2026-12-13 on systemd 255.4).
+		switch block["SendSIGKILL"] {
+		case "yes":
+		case "no":
+			leaves[i] = true
+		default:
+			return unitOrder{}, fmt.Errorf("systemd's SendSIGKILL for %s is not one the barrier knows", names[i])
+		}
+
+		final, err := strconv.Atoi(block["FinalKillSignal"])
+		if err != nil || final <= 0 {
+			return unitOrder{}, fmt.Errorf("systemd's FinalKillSignal for %s is not one the barrier knows", names[i])
+		}
+
+		if final != int(syscall.SIGKILL) {
+			leaves[i] = true
+		}
+
+		// ONE THAT REQUIRES ANOTHER AMONG THEM ACTIVE (Requisite=) at its start fails it where that
+		// one was killed with it and is not started yet, and so does a start of it systemd makes
+		// itself when one of those it requires restarts (RequisiteOf=) while another is killed: it
+		// and every one it requires among them are restarted alone, so none is down with another.
+		for _, unit := range strings.Fields(requisite) {
+			if j, among := member[unit]; among && j != i {
+				leaves[i] = true
+				leaves[j] = true
+			}
+		}
+
+		for _, unit := range strings.Fields(after) {
+			if j, ok := member[unit]; ok && j != i {
+				waits[i] = append(waits[i], j)
+			}
+		}
+	}
+
+	order := unitOrder{paths: make([]string, 0, len(paths)), alone: make([]bool, 0, len(paths))}
+	placed := make([]bool, len(paths))
+
+	for len(order.paths) < len(paths) {
+		free := -1
+
+		for i := range paths {
+			if !placed[i] && !slices.ContainsFunc(waits[i], func(j int) bool { return !placed[j] }) {
+				free = i
+
+				break
+			}
+		}
+
+		if free < 0 {
+			free = sinkCycle(waits, placed)
+			order.cyclic = true
+		}
+
+		placed[free] = true
+		order.paths = append(order.paths, paths[free])
+		order.alone = append(order.alone, leaves[free])
+	}
+
+	return order, nil
+}
+
+// sinkCycle answers the first unit not placed, as given, every unit of whose waits among those not
+// placed can reach it back: a unit of a cycle no wait leads out of. Where no unit not placed is free
+// each waits for another not placed, so one such cycle is always there.
+func sinkCycle(waits [][]int, placed []bool) int {
+	reach := func(from int) []bool {
+		seen := make([]bool, len(waits))
+		next := []int{from}
+
+		for len(next) > 0 {
+			i := next[len(next)-1]
+			next = next[:len(next)-1]
+
+			for _, j := range waits[i] {
+				if !placed[j] && !seen[j] {
+					seen[j] = true
+					next = append(next, j)
+				}
+			}
+		}
+
+		return seen
+	}
+
+	for i := range waits {
+		if placed[i] {
+			continue
+		}
+
+		from := reach(i)
+		sink := true
+
+		for j, reached := range from {
+			if reached && !reach(j)[i] {
+				sink = false
+
+				break
+			}
+		}
+
+		if sink {
+			return i
+		}
+	}
+
+	// UNREACHABLE where nothing is free, as above; the first not placed keeps the order whole.
+	return slices.Index(placed, false)
+}
+
+// batched says p is restarted with the rest of its rank: a unit of rank 2 that is neither the
+// agent, a warm container's scope, nor the engine's units under a warm stack, which come back in
+// an order of their own.
+func batched(p string, stack *warmStack) bool {
+	return rank(p, stack) == 2 && p != agentPath && p != systemdScope && !stack.scope(p)
+}
+
+// restartTogether restarts the units of paths in their order (inOrder): each run of those whose
+// restart ends all they run killed whole and restarted in one systemctl call, whose jobs systemd runs
+// at once as that order allows, and each that leaves its children or requires another of them
+// active restarted alone at its place, as is every one where their After= holds a cycle; each proved active on its own, since systemctl
+// is-active succeeds when any one it is given is. Containerd under a warm stack is never among them
+// (its rank is its own).
+func (b *Barrier) restartTogether(ctx context.Context, paths []string, lap *time.Time) error {
+	order, err := b.inOrder(ctx, paths)
+	if err != nil {
+		return err
+	}
+
+	b.part("restart", "batch-order", lap)
+
+	var run []int
+
+	together := func() error {
+		paths := make([]string, len(run))
+		for i, place := range run {
+			paths[i] = order.paths[place]
+		}
+
+		return b.restartRun(ctx, paths, lap)
+	}
+
+	for place, p := range order.paths {
+		if !order.cyclic && !order.alone[place] {
+			run = append(run, place)
+
+			continue
+		}
+
+		if err := together(); err != nil {
+			return err
+		}
+
+		run = nil
+
+		if err := b.restartAlone(ctx, p); err != nil {
+			return err
+		}
+
+		b.part("restart", filepath.Base(p), lap)
+	}
+
+	return together()
+}
+
+// restartAlone kills a unit whole, restarts it and proves it active, as the serial loop did.
+func (b *Barrier) restartAlone(ctx context.Context, p string) error {
+	name := filepath.Base(p)
+
+	if err := b.killUnit(ctx, p); err != nil {
+		return err
+	}
+
+	if err := b.run(ctx, "systemctl", "restart", name); err != nil {
+		return fmt.Errorf("restart %s: %w", name, err)
+	}
+
+	if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
+		return fmt.Errorf("%s is not running after its restart: %w", name, err)
+	}
+
+	return nil
+}
+
+// restartRun kills each unit of run whole and restarts them in one call, then proves each active.
+// Every cgroup is read before any is killed, then each killed with nothing between, so no unit lies
+// dead while the others' cgroups are asked for: one whose Restart= brought it back first would be
+// restarted by its main process alone. A run with a unit systemd named no cgroup, which may start
+// at any moment, is restarted one unit at a time instead, each asked again at its own kill. The call
+// is given as long as its units one after another were, the serial loop's tolerance, since jobs
+// started at once share the guest; the barrier's own deadline bounds it whole.
+func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) error {
+	if len(run) == 0 {
+		return nil
+	}
+
+	groups := make([]string, len(run))
+
+	for i, p := range run {
+		var err error
+		if groups[i], err = b.groupOf(ctx, p); err != nil {
+			return err
+		}
+	}
+
+	b.part("restart", "batch-read", lap)
+
+	if slices.Contains(groups, "") {
+		for _, p := range run {
+			if err := b.restartAlone(ctx, p); err != nil {
+				return err
+			}
+
+			b.part("restart", filepath.Base(p), lap)
+		}
+
+		return nil
+	}
+
+	names := make([]string, 0, len(run))
+
+	for i, p := range run {
+		if err := b.killFound(p, groups[i]); err != nil {
+			return err
+		}
+
+		names = append(names, filepath.Base(p))
+	}
+
+	b.part("restart", "batch-kill", lap)
+
+	bound := time.Duration(len(names)) * commandBound
+	if _, err := b.output(ctx, bound, "systemctl", append([]string{"restart"}, names...)...); err != nil {
+		return fmt.Errorf("restart %s: %w", strings.Join(names, " "), err)
+	}
+
+	b.part("restart", "batch-restart", lap)
+
+	for _, name := range names {
+		if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
+			return fmt.Errorf("%s is not running after its restart: %w", name, err)
+		}
+	}
+
+	b.part("restart", "batch-prove", lap)
 
 	return nil
 }
