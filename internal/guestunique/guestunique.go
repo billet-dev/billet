@@ -3054,10 +3054,14 @@ func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 // restartRun kills each unit of run whole and restarts them in one call, then proves each active.
 // Every cgroup is read before any is killed, then each killed with nothing between, so no unit lies
 // dead while the others' cgroups are asked for: one whose Restart= brought it back first would be
-// restarted by its main process alone. A run with a unit systemd named no cgroup, which may start
-// at any moment, is restarted one unit at a time instead, each asked again at its own kill. The call
-// is given as long as its units one after another were, the serial loop's tolerance, since jobs
-// started at once share the guest; the barrier's own deadline bounds it whole.
+// restarted by its main process alone. A unit systemd named no cgroup, which may start at any
+// moment, is restarted alone at its place, its cgroup asked again at its own kill, and the run is
+// split there (#939): the units before it together, then it, then the units after it, so its
+// order holds and a bus-activated unit that exited when idle, which a fork commonly holds, does not
+// send every other unit of its run one at a time (measured on v0.73's image, 2026-12-13: every
+// restore fell back so). Each call is given as long as its units one after another were, the serial
+// loop's tolerance, since jobs started at once share the guest; the barrier's own deadline bounds
+// it whole.
 func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) error {
 	if len(run) == 0 {
 		return nil
@@ -3074,15 +3078,34 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 
 	b.part("restart", "batch-read", lap)
 
-	if slices.Contains(groups, "") {
-		for _, p := range run {
-			if err := b.restartAlone(ctx, p); err != nil {
-				return err
-			}
+	from := 0
 
-			b.part("restart", filepath.Base(p), lap)
+	for i, p := range run {
+		if groups[i] != "" {
+			continue
 		}
 
+		if err := b.restartBatch(ctx, run[from:i], groups[from:i], lap); err != nil {
+			return err
+		}
+
+		if err := b.restartAlone(ctx, p); err != nil {
+			return err
+		}
+
+		b.part("restart", filepath.Base(p), lap)
+
+		from = i + 1
+	}
+
+	return b.restartBatch(ctx, run[from:], groups[from:], lap)
+}
+
+// restartBatch kills each unit of run whole by the cgroup read for it, with nothing between,
+// restarts them in one call and proves each active. A batch of one is restarted as a batch all the
+// same, its cgroup the one read with the rest of its run.
+func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *time.Time) error {
+	if len(run) == 0 {
 		return nil
 	}
 

@@ -3703,3 +3703,59 @@ func TestANewcomerSystemdNamesNoCgroupRefuses(t *testing.T) {
 		t.Errorf("a unit that came with no cgroup of systemd's: Prove = %q, want %q", refusal, guesthold.RefusedServices)
 	}
 }
+
+// A UNIT SYSTEMD NAMES NO CGROUP SPLITS ITS RUN, NEVER UNDOES IT (#939): restarted alone at its place,
+// its cgroup asked again at its own kill, the units before it still restarted together and every
+// later run too. Measured on v0.73's image (2026-12-13): every restore's run held one, and the whole
+// run went one unit at a time.
+func TestAUnitWithNoCgroupSplitsItsRunAtItsPlace(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	asked := 0
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		if strings.Join(append([]string{cmd}, args...), " ") ==
+			"systemctl show --property=ControlGroup --value systemd-journald.service" {
+			asked++
+			if asked == 1 {
+				return "\n", nil
+			}
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	var restart []string
+
+	for _, p := range g.b.Parts() {
+		if p.Step == "restart" {
+			restart = append(restart, p.Name)
+		}
+	}
+
+	// RSYSLOG, BEFORE IT, AS A BATCH; JOURNALD ALONE; THE NEXT RUN STILL TOGETHER.
+	if want := []string{"dbus.service", "systemd-reexec", "snapd.service", "batch-order", "batch-read", "batch-kill",
+		"batch-restart", "batch-prove", "systemd-journald.service", "cron.service", "batch-read", "batch-kill",
+		"batch-restart", "batch-prove", "what-came", "own-files"}; !slices.Equal(restart, want) {
+		t.Errorf("restart's parts were %v, want %v", restart, want)
+	}
+
+	if asked != 2 {
+		t.Errorf("journald's cgroup was asked %d times, want twice: with its run, and again at its own kill", asked)
+	}
+
+	journald := slices.Index(g.ran, "systemctl restart systemd-journald.service")
+	rsyslog := slices.Index(g.ran, "systemctl restart rsyslog.service")
+	together := slices.Index(g.ran, "systemctl restart systemd-networkd.service systemd-timesyncd.service")
+
+	if rsyslog < 0 || journald < 0 || together < 0 || rsyslog > journald || journald > together {
+		t.Errorf("rsyslog restarted at %d, journald alone at %d, the next run together at %d: the barrier ran %v",
+			rsyslog, journald, together, g.ran)
+	}
+}
