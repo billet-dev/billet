@@ -111,6 +111,8 @@ func (b *schedulesBackend) Run(context.Context, string) (schedule.Run, error) {
 
 func (b *schedulesBackend) Timezone() string { return "UTC" }
 
+func (*schedulesBackend) NoSealingKey(context.Context) bool { return false }
+
 func (*schedulesBackend) GoldenTooOld(context.Context, *schedule.Schedule) bool {
 	return false
 }

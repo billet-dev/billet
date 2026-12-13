@@ -157,6 +157,13 @@ func (e *edgeSchedules) Edit(ctx context.Context, id string, epoch int64, by sch
 	})
 }
 
+// NoSealingKey says the ledger holds no current sealing key (#1459), false where it cannot tell.
+func (e *edgeSchedules) NoSealingKey(ctx context.Context) bool {
+	_, err := e.a.CurrentSealingKey(ctx)
+
+	return errors.Is(err, alloc.ErrNoSealingKey)
+}
+
 // RunNow fires the schedule now, judged as the controller judges a slot.
 func (e *edgeSchedules) RunNow(ctx context.Context, id string, by schedule.Attribution,
 	guard func(schedule.Schedule) error,
