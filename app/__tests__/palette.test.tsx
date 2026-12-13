@@ -66,15 +66,19 @@ describe("the command palette", () => {
     const input = screen.getByLabelText("Go to");
     await fireEvent.changeText(input, "s");
     // JOBS, STATISTICS, CACHES, SIZING, ...: down twice, up once and down again is Caches.
-    const arrow = (key: string, isComposing = false) =>
-      fireEvent(input, "keyPress", { nativeEvent: { key, isComposing }, preventDefault: () => {} });
+    const prevented = jest.fn();
+    const arrow = (key: string, composing: { isComposing?: boolean; keyCode?: number } = {}) =>
+      fireEvent(input, "keyPress", { nativeEvent: { key, ...composing }, preventDefault: prevented });
     await arrow("ArrowDown");
     await arrow("ArrowDown");
     await arrow("ArrowUp");
     await arrow("ArrowDown");
-    // A KEY WHILE COMPOSING moves nothing.
-    await arrow("ArrowDown", true);
+    // A KEY WHILE COMPOSING moves nothing and is left to the input method, however the browser says so.
+    await arrow("ArrowDown", { isComposing: true });
+    await arrow("ArrowDown", { keyCode: 229 });
     expect(screen.getByText("Enter goes to Caches")).toBeTruthy();
+    // EACH ARROW THAT MOVED THE CHOICE KEPT THE CARET STILL, the composing ones never.
+    expect(prevented).toHaveBeenCalledTimes(4);
     const selected = (label: string) => {
       const p = screen.getByLabelText(label).props;
 
@@ -172,5 +176,20 @@ describe("the palette's button", () => {
     await fireEvent.press(screen.getByLabelText("Go to a page, a job or a run"));
     expect(opened).toHaveBeenCalledTimes(2);
     expect(screen.queryByText("Statistics")).toBeNull();
+  });
+});
+
+describe("the palette's choice", () => {
+  it("never strays below the first when the list was empty and fills again, and follows focus", async () => {
+    const { rerender } = await render(<Palette fleet={false} onGo={() => {}} onClose={() => {}} />);
+    const input = screen.getByLabelText("Go to");
+    await fireEvent.changeText(input, "cap");
+    await fireEvent(input, "keyPress", { nativeEvent: { key: "ArrowDown" }, preventDefault: () => {} });
+    await rerender(<Palette fleet onGo={() => {}} onClose={() => {}} />);
+    expect(screen.getByText("Enter goes to Capacity")).toBeTruthy();
+
+    await fireEvent.changeText(input, "s");
+    await fireEvent(screen.getByLabelText("Schedules, Workspaces"), "focus");
+    expect(screen.getByText("Enter goes to Schedules")).toBeTruthy();
   });
 });

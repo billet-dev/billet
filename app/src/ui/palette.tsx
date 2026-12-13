@@ -2,7 +2,7 @@
 // to a page by its name, a job by its lease, or a run by its repository and number, typed as
 // owner/name#123. It decides nothing: each choice is a link to a page that asks the API itself, so
 // a lease or a run the person may not see answers there as one that does not exist.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { account, fleetGroup, groups } from "./shell";
@@ -102,7 +102,17 @@ export function Palette({ fleet, onGo, onClose }: { fleet: boolean; onGo: (href:
   const [typed, setTyped] = useState("");
   const [at, setAt] = useState(0);
   const choices = paletteChoices(typed, fleet);
-  const chosen = Math.min(at, Math.max(0, choices.length - 1));
+  // NEVER BELOW THE FIRST NOR PAST THE LAST, whatever the list became since the arrows moved.
+  const chosen = Math.max(0, Math.min(at, choices.length - 1));
+  // THE CHOSEN ROW KEPT IN SIGHT as the arrows move it, by where each row was laid out.
+  const list = useRef<ComponentRef<typeof ScrollView>>(null);
+  const rows = useRef<number[]>([]);
+  useEffect(() => {
+    const y = rows.current[chosen];
+    if (y !== undefined) {
+      list.current?.scrollTo({ y: Math.max(0, y - 8), animated: false });
+    }
+  }, [chosen]);
   const go = (c: Choice | undefined) => {
     if (c) {
       onClose();
@@ -125,9 +135,10 @@ export function Palette({ fleet, onGo, onClose }: { fleet: boolean; onGo: (href:
             setAt(0);
           }}
           onKeyPress={(e) => {
-            const { key, isComposing } = e.nativeEvent as { key: string; isComposing?: boolean };
+            const { key, isComposing, keyCode } = e.nativeEvent as { key: string; isComposing?: boolean; keyCode?: number };
             // A KEY WHILE AN INPUT METHOD COMPOSES is its own: Escape cancels a candidate, the arrows choose one.
-            if (isComposing) {
+            // Browsers say so by isComposing or by keyCode 229.
+            if (isComposing || keyCode === 229) {
               return;
             }
             if (key === "Escape") {
@@ -147,7 +158,7 @@ export function Palette({ fleet, onGo, onClose }: { fleet: boolean; onGo: (href:
         <Text aria-live="polite" style={styles.none}>
           {choices.length === 0 ? "Nothing by that name." : `Enter goes to ${choices[chosen]!.label}`}
         </Text>
-        <ScrollView role="list" aria-label="Choices" style={styles.list} keyboardShouldPersistTaps="handled">
+        <ScrollView ref={list} role="list" aria-label="Choices" style={styles.list} keyboardShouldPersistTaps="handled">
           {choices.map((c, i) => (
             <Pressable
               key={c.href}
@@ -155,6 +166,11 @@ export function Palette({ fleet, onGo, onClose }: { fleet: boolean; onGo: (href:
               aria-selected={i === chosen}
               aria-label={`${c.label}${c.hint ? `, ${c.hint}` : ""}`}
               onPress={() => go(c)}
+              // A CHOICE FOCUSED IS THE CHOICE, so the line says where Enter goes from there.
+              onFocus={() => setAt(i)}
+              onLayout={(e) => {
+                rows.current[i] = e.nativeEvent.layout.y;
+              }}
               style={[styles.choice, i === chosen ? styles.chosen : null]}
             >
               <Text style={styles.label}>{c.label}</Text>
