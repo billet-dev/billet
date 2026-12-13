@@ -28,15 +28,19 @@
 #     embeds it, its tests' embeds included, and each package that imports one
 #     of those and builds on this host, read from `go list -test` for this host,
 #     darwin/arm64, linux/amd64 and linux/arm64 (#1161: internal/provider/ec2
-#     reads build-guest-image.sh through package scripts, which embeds it); a
+#     reads build-guest-image.sh through package scripts, which embeds it), and
+#     only for a file some directory at or above it in its module holds Go
+#     beside, since an embed names nothing above its package; a
 #     deleted file, every package whose embed pattern matches it or a
-#     directory above it. Past
-#     VERIFY_MAX_IMPORTERS (10) importers of one embedder, they are CI's, as are
+#     directory above it, and could-not-tell where a pattern escapes inside a
+#     class, which this does not translate. Past
+#     VERIFY_MAX_IMPORTERS (10, a number or the run fails) importers of one embedder, they are CI's, as are
 #     an importer's importers: internal/state, which embeds the migrations, has
 #     26, and an embedded unit file reaches 52 of the module's 160 packages
 #     transitively (measured 2026-12-02). And it selects what
 #     scripts/verify-readers.tsv says reads it by a path, which the go tool
-#     cannot see; a session's instructions are never such a read, and a
+#     cannot see, and for a file that is gone, what the merge base's declaration
+#     says reads it; a session's instructions are never such a read, and a
 #     checkout without the file is a failure. A listing that fails or names a
 #     package error is could-not-tell. go test runs without -race, with the
 #     ordinary test cache, at -p 2 and GOMAXPROCS=4: -race made internal/alloc
@@ -186,6 +190,18 @@ fail() {
 	failed+=("$1")
 }
 
+# HOW MANY IMPORTERS OF ONE EMBEDDER ARE TESTED HERE, past which they are CI's: a
+# number, or the run fails and the default bounds it, since awk would compare
+# anything else as a string (#1294).
+max_importers=${VERIFY_MAX_IMPORTERS:-10}
+case "$max_importers" in
+'' | *[!0-9]* | ??????????*)
+	say "VERIFY_MAX_IMPORTERS is a number of importers, at most nine digits: $max_importers; 10 bounds this run"
+	fail "VERIFY_MAX_IMPORTERS (not a number)"
+	max_importers=10
+	;;
+esac
+
 # THE TIMING-SENSITIVE PACKAGES, read only where a lock is named for them: each line
 # of scripts/verify-heavy.tsv is a package's directory, a tab and why it is there. A
 # list that cannot be read leaves them tested with the rest and fails the run, since
@@ -282,6 +298,43 @@ outside_testdata() {
 	d="$d/"
 	d=${d%%/testdata/*}
 	printf '%s' "${d%/}"
+}
+
+# match_readers DECLARATION PATHS prints, for each line of PATHS a line of the
+# declaration names (the path itself, or a directory ending in / above it), the path,
+# a tab and the reader; and for a declaration line that is not two fields, BAD, a tab
+# and its number. The declaration is told from the paths by its name, never by
+# NR == FNR, which an empty declaration would read the paths as (#1294).
+match_readers() {
+	awk -F '\t' -v declaration="$1" '
+		FILENAME == declaration {
+			if ($0 ~ /^[ \t]*(#|$)/) next
+			if (NF != 2 || $1 == "" || $2 == "") { print "BAD\t" FNR; next }
+			n++; key[n] = $1; reader[n] = $2
+			next
+		}
+		{
+			for (i = 1; i <= n; i++) {
+				k = key[i]
+				if ($0 == k || (substr(k, length(k)) == "/" && index($0, k) == 1)) print $0 "\t" reader[i]
+			}
+		}' "$1" "$2"
+}
+
+# embeddable PATH MODULE says whether a package of MODULE could embed PATH: an embed
+# names files at or below its package's directory, so only a directory from PATH's
+# own up to the module's holding Go can (#1294: a docs or skill edit listed every
+# platform's packages for nothing).
+embeddable() {
+	local d
+	d=$(dirname "$1")
+	while :; do
+		has_go "$d" && return 0
+		if [ "$d" = "$2" ] || [ "$d" = . ]; then
+			return 1
+		fi
+		d=$(dirname "$d")
+	done
 }
 
 # module_of DIR prints the nearest directory at or above DIR holding a go.mod.
@@ -388,6 +441,21 @@ buildable() {
 		contains "$pkg" ${excluded[@]+"${excluded[@]}"} || printf '%s\n' "$pkg"
 	done
 	return "$status"
+}
+
+# pkgs_for TEXT sets got to TEXT's lines, buildable's answer.
+got=()
+pkgs_for() {
+	local text=$1 line
+	got=()
+	while [ -n "$text" ]; do
+		line=${text%%$'\n'*}
+		case "$text" in
+		*$'\n'*) text=${text#*$'\n'} ;;
+		*) text= ;;
+		esac
+		[ -n "$line" ] && got+=("$line")
+	done
 }
 
 go_files=()
@@ -551,19 +619,7 @@ if [ "${#embed_paths[@]}" -gt 0 ]; then
 		esac
 	done >"$work/read-paths"; then
 		cannot_tell "could not write the changed paths for $readers_map"
-	elif ! awk -F '\t' '
-		NR == FNR {
-			if ($0 ~ /^[ \t]*(#|$)/) next
-			if (NF != 2 || $1 == "" || $2 == "") { print "BAD\t" FNR; next }
-			n++; key[n] = $1; reader[n] = $2
-			next
-		}
-		{
-			for (i = 1; i <= n; i++) {
-				k = key[i]
-				if ($0 == k || (substr(k, length(k)) == "/" && index($0, k) == 1)) print $0 "\t" reader[i]
-			}
-		}' "$readers_map" "$work/read-paths" >"$work/readers"; then
+	elif ! match_readers "$readers_map" "$work/read-paths" >"$work/readers"; then
 		cannot_tell "could not read $readers_map"
 	else
 		while IFS=$'\t' read -r path reader; do
@@ -586,6 +642,40 @@ if [ "${#embed_paths[@]}" -gt 0 ]; then
 			fi
 		done <"$work/readers"
 	fi
+
+	# A PATH THAT IS GONE IS ALSO READ BY WHAT THE MERGE BASE DECLARED (#1294): a
+	# fixture deleted together with its line here leaves a reader that still opens
+	# it, which the declaration as it stands no longer names. A reader that is gone
+	# too reads nothing; a base declaration that cannot be read is could-not-tell.
+	gone=()
+	for path in "${embed_paths[@]}"; do
+		[ -e "$path" ] || [ -L "$path" ] || gone+=("$path")
+	done
+	if [ -n "$base" ] && [ "${#gone[@]}" -gt 0 ]; then
+		if ! declared=$(git ls-tree --name-only "$base" -- "$readers_map"); then
+			cannot_tell "could not ask whether $base declares what reads a path ($readers_map)"
+		elif [ -n "$declared" ]; then
+			if ! git show "$base:$readers_map" >"$work/base-readers"; then
+				cannot_tell "could not read $readers_map as $base has it"
+			elif ! printf '%s\n' "${gone[@]}" >"$work/gone-paths"; then
+				cannot_tell "could not write the paths that are gone"
+			elif ! match_readers "$work/base-readers" "$work/gone-paths" >"$work/base-read"; then
+				cannot_tell "could not read $readers_map as $base has it"
+			fi
+			while IFS=$'\t' read -r path reader; do
+				[ "$path" = BAD ] && continue
+				while case "$reader" in ./?*) true ;; *) false ;; esac do
+					reader=${reader#./}
+				done
+				while case "$reader" in ?*/) true ;; *) false ;; esac do
+					reader=${reader%/}
+				done
+				if has_go "$reader"; then
+					add_pkg "$reader" "$path is gone, and $readers_map at the merge base says it reads it" "$path"
+				fi
+			done <"$work/base-read"
+		fi
+	fi
 fi
 
 # WHAT EMBEDS A CHANGED FILE, AND WHAT IMPORTS THAT, read from the go tool with
@@ -600,7 +690,7 @@ fi
 embed_modules=()
 not_here=()
 for path in ${embed_paths[@]+"${embed_paths[@]}"}; do
-	if m=$(module_of "$(dirname "$path")"); then
+	if m=$(module_of "$(dirname "$path")") && embeddable "$path" "$m"; then
 		contains "$m" ${embed_modules[@]+"${embed_modules[@]}"} || embed_modules+=("$m")
 	fi
 done
@@ -651,7 +741,7 @@ for m in ${embed_modules[@]+"${embed_modules[@]}"}; do
 		fail "$label: what embeds the changed files"
 		continue
 	fi
-	if ! awk -F '\t' -v mod="$modpath" -v mdir="$m" -v max="${VERIFY_MAX_IMPORTERS:-10}" '
+	if ! awk -F '\t' -v mod="$modpath" -v mdir="$m" -v max="$max_importers" '
 		function dirof(ip, rest) {
 			if (ip == mod) return mdir
 			rest = substr(ip, length(mod) + 2)
@@ -661,12 +751,17 @@ for m in ${embed_modules[@]+"${embed_modules[@]}"}; do
 			for (i = length(path); i > 0; i--) if (substr(path, i, 1) == "/") return substr(path, 1, i - 1)
 			return "."
 		}
-		# globre is an embed pattern (path.Match) as an anchored regular expression.
+		# globre is an embed pattern (path.Match) as an anchored regular expression. An
+		# escape inside a class sets unread rather than being translated: path.Match
+		# takes [\-a] as - or a, and POSIX ERE takes a backslash in a bracket as itself,
+		# where awks differ (#1294). A ] first in a class needs nothing, since
+		# path.Match refuses [], so go list names that pattern an error.
 		function globre(p, i, c, out, inclass) {
 			out = "^"
 			for (i = 1; i <= length(p); i++) {
 				c = substr(p, i, 1)
 				if (c == "\\" && i < length(p)) {
+					if (inclass) unread = 1
 					i++
 					c = substr(p, i, 1)
 					out = out (index("\\.+()|{}^$*?[]", c) > 0 ? "\\" c : c)
@@ -724,7 +819,12 @@ for m in ${embed_modules[@]+"${embed_modules[@]}"}; do
 			for (i = 1; i <= np; i++) {
 				pat = pats[i]
 				sub(/^all:/, "", pat)
-				if (pat != "") patterns[ip] = patterns[ip] "\037" globre(pat)
+				if (pat == "") continue
+				unread = 0
+				re = globre(pat)
+				# ONCE A PACKAGE, though each platform lists it.
+				if (unread && index(unreadpats[ip] " ", " " pat " ") == 0) unreadpats[ip] = unreadpats[ip] " " pat
+				else patterns[ip] = patterns[ip] "\037" re
 			}
 		}
 		END {
@@ -735,6 +835,12 @@ for m in ${embed_modules[@]+"${embed_modules[@]}"}; do
 			# directory above it that the pattern embedded whole.
 			for (full in want) {
 				if (exists[full] == 1) continue
+				# A PATTERN THIS CANNOT MATCH, of a package above the path, leaves
+				# whether it embedded the path unknown.
+				for (ip in unreadpats) {
+					prefix = dir[ip] == "." ? "" : dir[ip] "/"
+					if (prefix == "" || index(full, prefix) == 1) print "UNREAD\t" full "\t" dir[ip] "\t" substr(unreadpats[ip], 2)
+				}
 				for (ip in patterns) {
 					prefix = dir[ip] == "." ? "" : dir[ip] "/"
 					if (prefix != "" && index(full, prefix) != 1) continue
@@ -780,6 +886,10 @@ for m in ${embed_modules[@]+"${embed_modules[@]}"}; do
 			fail "$label: what embeds the changed files"
 			;;
 		NOTHERE) not_here+=("$path") ;;
+		UNREAD)
+			say "$label: $pkg embeds by a pattern this check cannot match ($rule), so whether it embedded $path is not known"
+			fail "$label: what embeds the changed files"
+			;;
 		SEL) add_pkg "$pkg" "$path changed, and $pkg $rule" "$path" ;;
 		*)
 			say "$path changed, and $pkg $rule; CI tests it, not this check"
@@ -810,6 +920,61 @@ if [ "${#not_here[@]}" -gt 0 ] && [ "${#pkg_dirs[@]}" -gt 0 ]; then
 			kept_dirs+=("${pkg_dirs[$i]}")
 			kept_why+=("${pkg_why[$i]}")
 		fi
+	done
+	pkg_dirs=(${kept_dirs[@]+"${kept_dirs[@]}"})
+	pkg_why=(${kept_why[@]+"${kept_why[@]}"})
+fi
+
+# IN THE REPORT, WHAT BUILDS ON THIS HOST IS ASKED OF THE GO TOOL whatever else
+# changed: the listing above runs only for a path a package could embed, so a
+# Linux-only package changed by a Go edit alone was reported selected on a Mac and
+# the same package beside a changed asset was not (#1294). A check takes this from
+# its own listing per platform, below.
+if [ "$select_only" -eq 1 ] && [ "${#pkg_dirs[@]}" -gt 0 ]; then
+	if ! host_env=$(go env GOHOSTOS GOHOSTARCH) || [ -z "$host_env" ]; then
+		cannot_tell "go env could not name this host's platform"
+	fi
+	host_os=${host_env%%$'\n'*}
+	host_arch=${host_env#*$'\n'}
+	report_modules=()
+	for d in "${pkg_dirs[@]}"; do
+		if m=$(module_of "$d"); then
+			contains "$m" ${report_modules[@]+"${report_modules[@]}"} || report_modules+=("$m")
+		fi
+	done
+	kept_dirs=()
+	kept_why=()
+	for m in ${report_modules[@]+"${report_modules[@]}"}; do
+		rels=()
+		for d in "${pkg_dirs[@]}"; do
+			[ "$(module_of "$d")" = "$m" ] || continue
+			if [ "$d" = "$m" ]; then
+				rels+=(.)
+			elif [ "$m" = . ]; then
+				rels+=("./$d")
+			else
+				rels+=("./${d#"$m"/}")
+			fi
+		done
+		if ! built=$(cd "$m" && buildable "$host_os" "$host_arch" "${rels[@]}"); then
+			fail "which packages build on this host ($host_os/$host_arch)"
+		fi
+		pkgs_for "$built"
+		for i in "${!pkg_dirs[@]}"; do
+			d=${pkg_dirs[$i]}
+			[ "$(module_of "$d")" = "$m" ] || continue
+			if [ "$d" = "$m" ]; then
+				rel=.
+			elif [ "$m" = . ]; then
+				rel=./$d
+			else
+				rel=./${d#"$m"/}
+			fi
+			if contains "$rel" ${got[@]+"${got[@]}"}; then
+				kept_dirs+=("$d")
+				kept_why+=("${pkg_why[$i]}")
+			fi
+		done
 	done
 	pkg_dirs=(${kept_dirs[@]+"${kept_dirs[@]}"})
 	pkg_why=(${kept_why[@]+"${kept_why[@]}"})
@@ -915,21 +1080,6 @@ if [ "${#modules[@]}" -gt 0 ]; then
 		[ "$platform" = "$run_platform" ] || other_platforms+=("$platform")
 	done
 fi
-
-# pkgs_for TEXT sets got to TEXT's lines, buildable's answer.
-got=()
-pkgs_for() {
-	local text=$1 line
-	got=()
-	while [ -n "$text" ]; do
-		line=${text%%$'\n'*}
-		case "$text" in
-		*$'\n'*) text=${text#*$'\n'} ;;
-		*) text= ;;
-		esac
-		[ -n "$line" ] && got+=("$line")
-	done
-}
 
 # list_for PLATFORM sets got to the packages of this module with files for PLATFORM,
 # as the module's one listing for it said. A platform with no listing is a failure,
