@@ -73,7 +73,7 @@ const KeepAliveWireVersion = 91
 // RecordHostsWireVersion is the oldest wire a browser session that records its hostnames is
 // placed on (nodeapi.VersionBrowserRecordHosts, #1587, mirrored and held equal by the same
 // test): an older node would start it recording nothing, in silence.
-const RecordHostsWireVersion = 120
+const RecordHostsWireVersion = 121
 
 // BrowserHostsWireVersion is the oldest wire a browser session held to a list of allowed hosts is
 // placed on (nodeapi.VersionBrowserHosts, #1031, mirrored and held equal by the same test): an

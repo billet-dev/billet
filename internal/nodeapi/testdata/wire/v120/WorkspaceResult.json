@@ -98,8 +98,7 @@
     "product": "WorkspaceResult.browser.product",
     "identity": "WorkspaceResult.browser.identity",
     "restore_ms": 104586563,
-    "start_ms": 744841421,
-    "hosts_unrecorded": "WorkspaceResult.browser.hosts_unrecorded"
+    "start_ms": 744841421
   },
   "saved": {
     "profile": {
@@ -111,18 +110,6 @@
   "probed": {
     "answer": "WorkspaceResult.probed.answer",
     "reason": "WorkspaceResult.probed.reason"
-  },
-  "hosts": {
-    "hosts": [
-      {
-        "host": "WorkspaceResult.hosts.hosts[0].host",
-        "requests": 1080648547,
-        "answered": true
-      }
-    ],
-    "not_hostnames": 879367457,
-    "dropped": 1356980492,
-    "unrecorded": "WorkspaceResult.hosts.unrecorded"
   },
   "profile_absent": true,
   "secrets_not_received": true,

@@ -22,3 +22,5 @@ StreamOpen.task.prompt string
 StreamOpen.task.mode string
 StreamOpen.task.interrupt tag omitempty
 StreamOpen.task.interrupt bool
+StreamOpen.conversation tag omitempty
+StreamOpen.conversation string

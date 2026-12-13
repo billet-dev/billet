@@ -5,5 +5,3 @@ BrowserStarted.restore_ms tag omitempty
 BrowserStarted.restore_ms int64
 BrowserStarted.start_ms tag omitempty
 BrowserStarted.start_ms int64
-BrowserStarted.hosts_unrecorded tag omitempty
-BrowserStarted.hosts_unrecorded string

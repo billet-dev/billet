@@ -14,6 +14,5 @@
     "signed_in": "BrowserStart.probe.signed_in",
     "signed_out": "BrowserStart.probe.signed_out",
     "within_ms": 1894682253
-  },
-  "record_hosts": true
+  }
 }

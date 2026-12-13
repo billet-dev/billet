@@ -45,12 +45,15 @@ func (s *startingWorkspaces) ProveAgentStart(_ context.Context, ws workspace.Wor
 	return s.proofErr
 }
 
-func (s *startingWorkspaces) StartAgent(_ context.Context, ws workspace.Workspace, restart bool) (string, error) {
+func (s *startingWorkspaces) StartAgent(_ context.Context, ws workspace.Workspace, restart, fresh bool) (string,
+	error,
+) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.asked = append(s.asked, ws.ID+map[bool]string{true: " shared", false: ""}[len(s.proved) > 0 &&
-		strings.HasSuffix(s.proved[len(s.proved)-1], " shared")]+map[bool]string{true: " restart", false: ""}[restart])
+		strings.HasSuffix(s.proved[len(s.proved)-1], " shared")]+map[bool]string{true: " restart", false: ""}[restart]+
+		map[bool]string{true: " new", false: ""}[fresh])
 
 	return s.answer, s.err
 }
@@ -91,6 +94,11 @@ func TestAnOwnersStartIsAuthorisedAsATerminalIs(t *testing.T) {
 		"the owner, a restart":     {backend: backend(), as: "octocat", id: wsID(1), body: `{"restart":true}`, want: http.StatusAccepted, asked: wsID(1) + " restart"},
 		"the owner, an empty body": {backend: backend(), as: "octocat", id: wsID(1), body: "{}", want: http.StatusAccepted, asked: wsID(1)},
 		"a collaborator":           {backend: collaborator, as: "hubot", id: wsID(1), want: http.StatusAccepted, asked: wsID(1) + " shared"},
+		// A NEW CONVERSATION (#1526), ITS OWNER'S ALONE: a collaborator's refused before any owner is proved.
+		"the owner, a new conversation": {backend: backend(), as: "octocat", id: wsID(1),
+			body: `{"restart":true,"new_conversation":true}`, want: http.StatusAccepted, asked: wsID(1) + " restart new"},
+		"a collaborator, a new conversation": {backend: collaborator, as: "hubot", id: wsID(1),
+			body: `{"new_conversation":true}`, want: http.StatusForbidden},
 		"a viewer":                 {backend: viewer, as: "hubot", id: wsID(1), want: http.StatusForbidden},
 		"a stranger":               {backend: collaborator, as: "monalisa", id: wsID(1), want: http.StatusNotFound},
 		"another's workspace":      {backend: backend(), as: "octocat", id: wsID(2), want: http.StatusNotFound},
@@ -140,10 +148,36 @@ func TestAnOwnersStartIsAuthorisedAsATerminalIs(t *testing.T) {
 
 			var got api.StartAgentResponse
 			if err := json.Unmarshal(body, &got); err != nil || got.Workspace != tc.id || got.Request != startRequest ||
-				got.Restart != strings.Contains(tc.asked, "restart") {
+				got.Restart != strings.Contains(tc.asked, "restart") ||
+				got.NewConversation != strings.HasSuffix(tc.asked, " new") {
 				t.Fatalf("answered %+v (%v)", got, err)
 			}
 		})
+	}
+}
+
+// A NEW CONVERSATION ASKED OVER A CONVERSATION THAT CHANGED WHILE ITS OWNER WAS PROVED IS ASKED OF
+// NOTHING (#1526): the workspace is read again once GitHub answers, and one now on another
+// conversation is refused as changed, its backend never asked.
+func TestANewConversationOverAConversationThatChangedIsRefused(t *testing.T) {
+	t.Parallel()
+
+	ws := &startingWorkspaces{fakeWorkspaces: backend(), answer: startRequest,
+		duringProof: func(s *startingWorkspaces) {
+			row := s.rows[wsID(1)]
+			row.Conversation = "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"
+			s.rows[wsID(1)] = row
+		}}
+	a := workspacesAPI(t, ws)
+
+	code, body := send(t, a, theOwner(t), http.MethodPost, "/api/v1/workspaces/{id}/agent/start",
+		"/api/v1/workspaces/"+wsID(1)+"/agent/start", `{"restart":true,"new_conversation":true}`)
+	if code != http.StatusConflict {
+		t.Fatalf("answered %d, want 409: %s", code, body)
+	}
+
+	if asked := ws.askedOf(); len(asked) != 0 {
+		t.Fatalf("the backend was asked %v, want nothing", asked)
 	}
 }
 

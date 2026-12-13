@@ -168,8 +168,6 @@ CommandResult.workspace.browser.restore_ms tag omitempty
 CommandResult.workspace.browser.restore_ms int64
 CommandResult.workspace.browser.start_ms tag omitempty
 CommandResult.workspace.browser.start_ms int64
-CommandResult.workspace.browser.hosts_unrecorded tag omitempty
-CommandResult.workspace.browser.hosts_unrecorded string
 CommandResult.workspace.saved tag omitempty
 CommandResult.workspace.saved pointer
 CommandResult.workspace.saved.profile tag omitempty
@@ -183,19 +181,6 @@ CommandResult.workspace.probed pointer
 CommandResult.workspace.probed.answer string
 CommandResult.workspace.probed.reason tag omitempty
 CommandResult.workspace.probed.reason string
-CommandResult.workspace.hosts tag omitempty
-CommandResult.workspace.hosts pointer
-CommandResult.workspace.hosts.hosts slice
-CommandResult.workspace.hosts.hosts[].host string
-CommandResult.workspace.hosts.hosts[].requests int
-CommandResult.workspace.hosts.hosts[].answered tag omitempty
-CommandResult.workspace.hosts.hosts[].answered bool
-CommandResult.workspace.hosts.not_hostnames tag omitempty
-CommandResult.workspace.hosts.not_hostnames int
-CommandResult.workspace.hosts.dropped tag omitempty
-CommandResult.workspace.hosts.dropped int
-CommandResult.workspace.hosts.unrecorded tag omitempty
-CommandResult.workspace.hosts.unrecorded string
 CommandResult.workspace.profile_absent tag omitempty
 CommandResult.workspace.profile_absent bool
 CommandResult.workspace.secrets_not_received tag omitempty

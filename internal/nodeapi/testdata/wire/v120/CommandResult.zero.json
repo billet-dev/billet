@@ -103,14 +103,6 @@
     "probed": {
       "answer": ""
     },
-    "hosts": {
-      "hosts": [
-        {
-          "host": "",
-          "requests": 0
-        }
-      ]
-    },
     "secrets_held": {
       "epoch": 0,
       "sequence": 0

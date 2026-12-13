@@ -204,8 +204,7 @@
       "signed_in": "WorkspaceCommand.browser.probe.signed_in",
       "signed_out": "WorkspaceCommand.browser.probe.signed_out",
       "within_ms": 39429009
-    },
-    "record_hosts": true
+    }
   },
   "home_probe": {
     "efs": {

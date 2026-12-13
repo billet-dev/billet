@@ -15,7 +15,8 @@
     "task": {
       "prompt": "StreamOpen.task.prompt",
       "mode": "StreamOpen.task.mode"
-    }
+    },
+    "conversation": "StreamOpen.conversation"
   },
   "StreamOpen.task.interrupt": {
     "kind": "StreamOpen.kind",
@@ -33,6 +34,7 @@
       "prompt": "StreamOpen.task.prompt",
       "mode": "StreamOpen.task.mode",
       "interrupt": true
-    }
+    },
+    "conversation": "StreamOpen.conversation"
   }
 }

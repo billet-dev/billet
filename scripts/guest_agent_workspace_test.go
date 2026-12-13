@@ -427,6 +427,7 @@ echo after >>"$CALLS"
 			// start is its own test's (guest_agent_home_test.go).
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CALLS="+calls,
 				"BILLET_AGENT_CLAUDE="+filepath.Join(dir, "no-claude"), "BILLET_AGENT_REQUEST="+request,
+				"BILLET_AGENT_CONVERSATION_FILE="+filepath.Join(dir, "run", "billet", "agent-conversation"),
 				"BILLET_PREVIEWS_DIR="+filepath.Join(dir, "run", "billet"),
 				"BILLET_DESCRIPTOR_DIR="+filepath.Join(dir, "run", "billet"),
 				// NEVER THE HOST'S AGENT RECORDS: the agent's state and its supervisor's, in the test's

@@ -134,8 +134,7 @@
       "product": "CommandResult.workspace.browser.product",
       "identity": "CommandResult.workspace.browser.identity",
       "restore_ms": 1763809836,
-      "start_ms": 1652642483,
-      "hosts_unrecorded": "CommandResult.workspace.browser.hosts_unrecorded"
+      "start_ms": 1652642483
     },
     "saved": {
       "profile": {
@@ -147,18 +146,6 @@
     "probed": {
       "answer": "CommandResult.workspace.probed.answer",
       "reason": "CommandResult.workspace.probed.reason"
-    },
-    "hosts": {
-      "hosts": [
-        {
-          "host": "CommandResult.workspace.hosts.hosts[0].host",
-          "requests": 2077141856,
-          "answered": true
-        }
-      ],
-      "not_hostnames": 2065540172,
-      "dropped": 1812280927,
-      "unrecorded": "CommandResult.workspace.hosts.unrecorded"
     },
     "profile_absent": true,
     "secrets_not_received": true,

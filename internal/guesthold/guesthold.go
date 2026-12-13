@@ -174,8 +174,9 @@ const ClockTolerance = time.Second
 // (RunsScheduled); 14, its hold answering how long each step of its barrier took
 // (StepsRevision, #1910); 15, its hold answering how long each part of its barrier's identity and
 // restart took (PartsRevision, #1986); 16, its checkout service saying the holders a suspend ended
-// beside those it was refused for (SaysEndedRevision, #1685).
-const BarrierRevision = 16
+// beside those it was refused for (SaysEndedRevision, #1685); 17, its owner's start of its agent
+// beginning a new conversation the control plane names (BeginsConversation, #1526).
+const BarrierRevision = 17
 
 // PartsRevision is the first revision whose hold answers Parts (#1986): a node asks it of no fork
 // whose proof names less, since an older guest's hold would not answer it.
@@ -306,6 +307,15 @@ func Suspends(revision int) bool { return revision >= SuspendRevision }
 // of its owner's home and refused partway, says the holders it did end beside those it was refused for
 // (#1685), when asked to.
 const SaysEndedRevision = 16
+
+// ConversationRevision is the first revision whose checkout service takes an owner's start of the
+// agent naming a new conversation (#1526) and whose agent begins on it and goes on with it at every
+// later start. An older guest answers the start's line as a request it does not know.
+const ConversationRevision = 17
+
+// BeginsConversation reports whether a fork whose barrier ran revision begins a new conversation
+// its owner's start names.
+func BeginsConversation(revision int) bool { return revision >= ConversationRevision }
 
 // SaysEnded reports whether a guest whose barrier ran revision may be asked to say what a refused
 // suspend ended: one that may not refuses the request whole.
