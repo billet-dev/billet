@@ -35,7 +35,7 @@ name=r3-intent-unpublished
 r_plant "$name"
 a "$name" -e billet_gate_survivor_answerer=true
 r_answers "$name" 'control-a:classify:1:dry-run-continue-unpublished.json:0;control-a:request:1:retired-settled.json:0'
-e "$name" "BILLET_GATE_REPORT_ANSWERS=control-b:release:1:$here/fixtures/release-inspect/postgres-controller-guarded.json:0;control-b:status:1:$here/fixtures/rollout-status/no-rollout.json:0"
+e "$name" "BILLET_GATE_REPORT_ANSWERS=control-a:release:1:$here/fixtures/release-inspect/postgres-controller-guarded.json:0;control-b:release:1:$here/fixtures/release-inspect/postgres-controller-guarded.json:0;control-b:status:1:$here/fixtures/rollout-status/no-rollout.json:0"
 r_run "$name"
 expect_allowed "$name"
 expect_no_ordinary "$name"
