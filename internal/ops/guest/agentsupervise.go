@@ -612,6 +612,15 @@ func (s *agentSupervisor) carry(ctx context.Context, attempt string) {
 		s.say("the agent's restart was held back by a settle for its VM's stop; asked again once it lets go")
 
 		return
+	case p.asked && s.settleTook(p):
+		// A SETTLE'S START AGAIN OF THIS ATTEMPT TOOK ITS PLACE (#1508), its ticket the one the reload
+		// answered on or the one still waiting to be read: that start is this restart, so it is
+		// charged nothing more, taken up once it begins an attempt, and asked again only once due
+		// with none begun, when a start of the settle's that began one meanwhile refuses it.
+		p.asked = false
+		s.say("the agent's restart was taken up by a settle's start again of the same attempt")
+
+		return
 	case p.asked:
 		// ITS RELOAD BEGAN NO ATTEMPT (refused, or refused by systemd): one more end of the same
 		// agent, judged again at the next step.
@@ -728,6 +737,25 @@ func (s *agentSupervisor) heldBack(p *pendingRestart) bool {
 	}
 
 	return r.Request == p.request && r.Attempt == p.attempt && r.Held && !r.Settle && !r.Owner
+}
+
+// settleTook says a settle's start again of p's attempt took the place of p's restart (#1508): the
+// answer its reload left, or the ticket it was to act on, is a settle's naming that attempt. A
+// ticket that cannot be read may be one, so it charges nothing either.
+func (s *agentSupervisor) settleTook(p *pendingRestart) bool {
+	for _, path := range []string{heldPath(s.restartFile), s.restartFile} {
+		r, err := readRestart(path, s.c.rootOnly)
+
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			return true
+		case r.Settle && r.Attempt == p.attempt:
+			return true
+		}
+	}
+
+	return false
 }
 
 // scheduled says the agent's start is a scheduled run's (#1464), its request carrying a prompt: a

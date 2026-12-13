@@ -538,6 +538,12 @@ func TestARestartASettleHeldBackIsAskedAgainUncharged(t *testing.T) {
 		// settles a settle's marker left holding, signals a settle's note that it signalled the unit;
 		// stale an answer left from an earlier request.
 		answers, garbles, settles, signals, stale, signalsAfter bool
+		// settleTicket is a settle's ticket for the same attempt taking the place of the supervisor's
+		// before its reload read it, and settleAnswered its reload answering held on it (#1508).
+		settleTicket, settleAnswered bool
+		// settleSpent is the settle's ticket gone once its answer was written, and settleOther one naming
+		// another attempt, which is no start of this one's.
+		settleSpent, settleOther bool
 		// reloads is how many reloads the supervisor asks over the case, charged how many restarts.
 		reloads, charged int
 	}{
@@ -553,6 +559,14 @@ func TestARestartASettleHeldBackIsAskedAgainUncharged(t *testing.T) {
 		"a settle that signalled after it answered": {signalsAfter: true, reloads: 2, charged: 2},
 		// AN ANSWER LEFT FROM AN EARLIER REQUEST never stands for this one, whatever it says.
 		"an answer left from before": {stale: true, reloads: 2, charged: 2},
+		// A SETTLE'S START AGAIN OF THE SAME ATTEMPT is this restart, whether its reload answered on
+		// the settle's ticket or the settle's waits to be read: charged nothing more (#1508).
+		"its reload answered on a settle's ticket": {settleTicket: true, settleAnswered: true, reloads: 2,
+			charged: 1},
+		"a settle's ticket waiting": {settleTicket: true, reloads: 2, charged: 1},
+		"its reload answered on a settle's ticket, since spent": {settleTicket: true, settleAnswered: true,
+			settleSpent: true, reloads: 2, charged: 1},
+		"a settle's ticket for another attempt": {settleTicket: true, settleOther: true, reloads: 2, charged: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -583,6 +597,36 @@ func TestARestartASettleHeldBackIsAskedAgainUncharged(t *testing.T) {
 					if c.garbles {
 						if err := os.WriteFile(heldPath(sv.s.restartFile), []byte("{"), 0o644); err != nil {
 							return err
+						}
+					}
+
+					if c.settleTicket {
+						r, err := readRestart(sv.s.restartFile, sv.c.rootOnly)
+						if err != nil {
+							return err
+						}
+
+						r.Request, r.Settle = "0123456789abcdef0123456789abcdef", true
+						if c.settleOther {
+							r.Attempt = "fedcba9876543210fedcba9876543210"
+						}
+
+						if err := writeRootRecord(sv.s.restartFile, r); err != nil {
+							return err
+						}
+
+						if c.settleAnswered {
+							r.Held = true
+
+							if err := writeRootRecord(heldPath(sv.s.restartFile), r); err != nil {
+								return err
+							}
+						}
+
+						if c.settleSpent {
+							if err := os.Remove(sv.s.restartFile); err != nil {
+								return err
+							}
 						}
 					}
 
