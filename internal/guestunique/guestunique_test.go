@@ -3712,16 +3712,19 @@ func batchedCron(t *testing.T, after func(cmd string, args []string) (string, bo
 
 	g := newGuest(t)
 	asked := 0
-	restarted := false
+	restarted, before := false, false
 
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
 		line := strings.Join(append([]string{cmd}, args...), " ")
 
 		switch {
+		case line == "systemctl restart rsyslog.service systemd-journald.service":
+			before = true
 		case line == "systemctl show --property=ControlGroup --value cron.service":
+			// NO CGROUP UNTIL THE UNITS BEFORE IT ARE RESTARTED: its own kill's read comes after them.
 			asked++
-			if asked == 1 {
+			if !before {
 				return "\n", nil
 			}
 		case line == "systemctl restart cron.service":
@@ -3794,14 +3797,15 @@ func TestAUnitWithNoCgroupSplitsItsRunAtItsPlace(t *testing.T) {
 }
 
 // THE UNITS AFTER A SPLIT ARE READ AGAIN BEFORE ANY IS KILLED (#939): one the restarts since moved to
-// another cgroup refuses the fork, and nothing of it is killed by the cgroup read before them.
+// another cgroup refuses the fork, and nothing of the rest is killed by the cgroup read before them,
+// the unit before it in the rest among them, so the rest is read whole before any of it is killed.
 func TestTheUnitsAfterASplitAreReadAgain(t *testing.T) {
 	t.Parallel()
 
 	g, _ := batchedCron(t, func(cmd string, args []string) (string, bool) {
 		if strings.Join(append([]string{cmd}, args...), " ") ==
-			"systemctl show --property=ControlGroup --value systemd-networkd.service" {
-			return "/other.slice/systemd-networkd.service\n", true
+			"systemctl show --property=ControlGroup --value systemd-timesyncd.service" {
+			return "/other.slice/systemd-timesyncd.service\n", true
 		}
 
 		return "", false
