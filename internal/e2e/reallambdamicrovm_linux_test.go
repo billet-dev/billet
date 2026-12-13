@@ -66,9 +66,9 @@ func requireRealMicroVM(t *testing.T) realMicroVMEnv {
 // EC2, S3 and a running gateway, a golden built as an image of this deployment's, a session of an
 // application listed for example.com alone, its listed page loaded and an unlisted one refused
 // through its own CDP, then released on AWS's TERMINATED; the test's cleanup deletes its images.
-// IT DOES NOT PASS YET (measured 2026-12-12, docs/reference/records/managed-browser-backends.md):
-// the node cannot build a golden's image under its grant, and a session's forwarder never reached
-// the gateway.
+// It passed against AWS on 2026-12-13 (docs/reference/records/managed-browser-backends.md), in
+// 227 s; on 2026-12-12 it failed, its golden's image unbuildable under the node's grant and its
+// session's forwarder unreachable, both since fixed (#1984, #2035).
 func TestRealLambdaMicroVMRunsASessionHeldToItsHosts(t *testing.T) {
 	env := requireRealMicroVM(t)
 

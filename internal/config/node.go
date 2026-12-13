@@ -658,10 +658,6 @@ func (c *Config) testOnlyNodeProvider() error {
 		return testOnlyProviderError("node.provider", c.Node.Provider)
 	}
 
-	if c.Node != nil && c.Node.Provider == ProviderLambdaMicroVM {
-		return lambdaMicroVMUnavailable("node.provider")
-	}
-
 	return nil
 }
 
