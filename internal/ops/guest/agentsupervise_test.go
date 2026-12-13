@@ -663,15 +663,23 @@ func TestARestartASettleHeldBackIsAskedAgainUncharged(t *testing.T) {
 func TestAStopASettleNamedIsTheSettlesHoweverLateItIsSeen(t *testing.T) {
 	t.Parallel()
 
-	for name, c := range map[string]struct{ named, stopped bool }{
+	for name, c := range map[string]struct {
+		named, stopped bool
+		// drained is the attempt the note names once the settle's cgroup drained (#1508): "" none,
+		// "its" this one, and "another" an earlier one, which a refused removal's start replaced.
+		drained string
+	}{
 		"named by the settle": {named: true}, "named by nothing": {},
 		// A PERSON'S STOP OF THE UNIT within the settle's window is never the settle's.
-		"named, the unit stopped": {named: true, stopped: true},
+		"named, the unit stopped":    {named: true, stopped: true},
+		"named, its attempt drained": {named: true, drained: "its"},
+		// A PERSON'S KILL OF THE AGENT A REFUSED REMOVAL STARTED AGAIN, within the window, is theirs.
+		"named, another attempt drained": {named: true, drained: "another"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			named := c.named && !c.stopped
+			named := c.named && !c.stopped && c.drained != "another"
 
 			synctest.Test(t, func(t *testing.T) {
 				sv := newSupervised(t)
@@ -681,7 +689,9 @@ func TestAStopASettleNamedIsTheSettlesHoweverLateItIsSeen(t *testing.T) {
 				a := sv.ended(t, nil)
 
 				if c.named {
-					if err := writeRootRecord(sv.s.settleNote, agentSettleEnded{At: time.Now().UTC()}); err != nil {
+					note := agentSettleEnded{At: time.Now().UTC(),
+						Attempt: map[string]string{"its": a.id, "another": "an-earlier-attempt"}[c.drained]}
+					if err := writeRootRecord(sv.s.settleNote, note); err != nil {
 						t.Fatal(err)
 					}
 				}

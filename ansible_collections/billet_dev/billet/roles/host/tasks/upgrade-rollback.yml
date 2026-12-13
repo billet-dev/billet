@@ -172,12 +172,25 @@
 # A HOST WHOSE PREVIOUS CONFIGURATION RUNS NO SERVER HAS NO LEDGER TO VALIDATE (#1621), as
 # the Go transaction's ledgerHost says (every step a no-op without a server section):
 # validating its server directory would ask `billet.previous check` for a server the
-# configuration never had. The directory is still put back as it was, since the
+# configuration never had. NOR DOES ONE WHOSE SERVER'S LEDGER IS POSTGRESQL (#1628), as the
+# Go transaction restores a ledger only where it is not external: its ledger is a database,
+# not the snapshot's directory, so `check` would open it through a DSN its environment names,
+# which this command does not carry, and would read the live database rather than the
+# snapshot even where it did. Only a backend written exactly `postgres` is passed over;
+# anything else is checked, so a configuration config refuses stops the rollback here,
+# before the executable is hidden. The directory is still put back as it was, since the
 # configuration the candidate brought may have named a server that wrote there.
-- name: Judge whether the previous configuration runs the server whose ledger is recovered
+- name: Judge whether the previous configuration runs a SQLite server whose ledger is recovered
   ansible.builtin.set_fact:
-    billet_recovery_previous_runs_server: >-
-      {{ ((billet_recovery_previous_config_file.content | b64decode | from_yaml) or {}).get('server') is mapping }}
+    billet_recovery_previous_sqlite_server: >-
+      {{
+        (((billet_recovery_previous_config_file.content | b64decode | from_yaml) or {}).get('server') is mapping)
+        and not (
+          ((billet_recovery_previous_config_file.content | b64decode | from_yaml).server.get('state') is mapping)
+          and (billet_recovery_previous_config_file.content | b64decode | from_yaml).server.state.get('backend')
+              == 'postgres'
+        )
+      }}
   when: billet_recovery_previous_config_file.content is defined
 
 - name: Point recovery validation at the durable ledger snapshot
@@ -204,7 +217,7 @@
       {{ (billet_recovery_previous_config_file.content | b64decode | from_yaml).server }}
   when:
     - billet_recovery_previous_config_file.content is defined
-    - billet_recovery_previous_runs_server | bool
+    - billet_recovery_previous_sqlite_server | bool
 
 - name: Write the isolated recovery validation configuration
   ansible.builtin.copy:
