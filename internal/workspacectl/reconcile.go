@@ -663,12 +663,13 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 	// WHAT THE NODE SAID IS RECORDED AND LOGGED BELOW, and never with the key it was sent.
 	res.Error = scrubbedCommand(res.Error, body)
 
-	// AN ANSWER THAT SETTLED NOTHING IS PACED BEFORE ANYTHING OF IT IS RECORDED, so a record that
-	// fails does not send the same suspend every pass.
+	// AN ANSWER THAT PROVED NO STOP IS PACED BEFORE ANYTHING OF IT IS RECORDED, so a record that
+	// fails, or evidence the ledger refuses, does not send the same suspend every pass; only a
+	// proved stop, or an abort, clears it below.
 	var next time.Time
 
 	unsettled := !res.Workspace.Aborted && (!res.OK || res.Workspace.Generation == nil)
-	if unsettled {
+	if !res.Workspace.Aborted && (unsettled || !res.Workspace.Stopped) {
 		next = c.paceSuspend(ws.ID, gen.ID)
 	}
 
@@ -749,11 +750,9 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		}
 	}
 
-	// A CAPTURE WHOSE STOP WAS NOT PROVED is asked again at the same pace: its node's stop may go on
-	// failing, and would be asked every pass.
+	// A CAPTURE WHOSE STOP WAS NOT PROVED is asked again at the pace set above: its node's stop may
+	// go on failing, and would be asked every pass.
 	if !res.Workspace.Stopped {
-		c.paceSuspend(ws.ID, gen.ID)
-
 		return nil
 	}
 

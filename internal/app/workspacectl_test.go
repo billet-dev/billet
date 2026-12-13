@@ -322,7 +322,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 
 	if w.badSuspend && kind == nodeapi.CommandWorkspaceSuspend {
 		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{
-			Stopped: true, Generation: &nodeapi.GenerationEvidence{
+			Stopped: !w.suspendNotStopped, Generation: &nodeapi.GenerationEvidence{
 				Workspace: body.Workspace, Generation: strings.Repeat("e", 32), Source: body.Compute,
 				Fingerprint: "sha256:fp", Record: "r", State: "s", Memory: "m", SystemSnap: "sys", VolumeSnap: "vol",
 			},

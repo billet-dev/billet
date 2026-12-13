@@ -86,3 +86,43 @@ func suspendPaced(t *testing.T, mode string) {
 		t.Fatalf("the workspace is %s once its node answered, want suspended", got.State)
 	}
 }
+
+// A CAPTURE WHOSE EVIDENCE THE LEDGER REFUSES AND WHOSE STOP IS NOT PROVED IS PACED TOO (#2071): the
+// pace is set before the evidence is recorded, so its refusal does not send the suspend every pass.
+func TestARefusedCaptureNotStoppedIsPaced(t *testing.T) {
+	t.Parallel()
+
+	clock := &tokenClock{t: time.Date(2026, 12, 13, 20, 30, 0, 0, time.UTC)}
+
+	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
+		workspacectl.WithClock(clock.now))
+
+	ws := runningWorkspace(t, ctl, a)
+	sealable(t, a)
+
+	wire.mu.Lock()
+	wire.badSuspend, wire.suspendNotStopped = true, true
+	wire.mu.Unlock()
+
+	if err := ctl.Request(t.Context(), ws.ID, workspace.RequestSuspend, "test"); err != nil {
+		t.Fatalf("request a suspend: %v", err)
+	}
+
+	passes(t, ctl, 1)
+
+	asked := wire.count(nodeapi.CommandWorkspaceSuspend)
+
+	passes(t, ctl, 3)
+
+	if n := wire.count(nodeapi.CommandWorkspaceSuspend) - asked; n != 0 {
+		t.Fatalf("a refused capture not stopped was asked %d more times within its pace", n)
+	}
+
+	clock.advance(5 * time.Second)
+	passes(t, ctl, 1)
+
+	if n := wire.count(nodeapi.CommandWorkspaceSuspend) - asked; n != 1 {
+		t.Fatalf("a refused capture not stopped was asked %d more times at its pace, want once", n)
+	}
+}

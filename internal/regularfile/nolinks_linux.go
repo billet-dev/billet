@@ -67,6 +67,11 @@ func ProbeDirBeneathRoot(path string) error {
 // beneathRoot is path relative to the root, "." for the root itself, refused where any of its
 // components is "." or "..".
 func beneathRoot(path string) (string, error) {
+	// NO PATH IS NO DIRECTORY, never the root, which is named "/".
+	if path == "" {
+		return "", fmt.Errorf("regularfile: no path names no directory: %w", unix.ENOENT)
+	}
+
 	for _, part := range strings.Split(path, "/") {
 		if part == "." || part == ".." {
 			return "", fmt.Errorf("regularfile: %s names %q, which a path beneath the root never does: %w", path,

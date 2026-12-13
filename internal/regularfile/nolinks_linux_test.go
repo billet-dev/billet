@@ -168,3 +168,57 @@ func TestOneComponentIsOpenedAsThatDirectoryFollowingNoLink(t *testing.T) {
 		}
 	}
 }
+
+// THE PUBLIC OPEN, UNPRIVILEGED, THROUGH ITS SEAM (#2071): "." or ".." refused EXDEV and no path
+// ENOENT before openat2 is asked; a refusal of openat2's other than ENOSYS answered as it is, never
+// walked; and ENOSYS for a path of more than one component answered, never walked. Not parallel: it
+// replaces openat2.
+func TestOpenDirBeneathRootWalksOnlyWhatItMay(t *testing.T) {
+	real := openat2
+
+	defer func() { openat2 = real }()
+
+	asked := 0
+	answer := unix.ENOSYS
+	openat2 = func(int, string, *unix.OpenHow) (int, error) {
+		asked++
+
+		return -1, answer
+	}
+
+	for _, path := range []string{"/tmp/..", "..", "/./tmp", ""} {
+		asked = 0
+
+		_, err := OpenDirBeneathRoot(path)
+		if (path == "" && !errors.Is(err, unix.ENOENT)) || (path != "" && !errors.Is(err, unix.EXDEV)) || asked != 0 {
+			t.Errorf("OpenDirBeneathRoot(%q) = %v after %d asks of openat2, want refused before any", path, err, asked)
+		}
+	}
+
+	answer = unix.EPERM
+
+	if fd, err := OpenDirBeneathRoot("/tmp"); !errors.Is(err, unix.EPERM) {
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+
+		t.Errorf("an openat2 refused EPERM answered %v, want EPERM, never a walk", err)
+	}
+
+	answer = unix.ENOSYS
+
+	if fd, err := OpenDirBeneathRoot("/proc/self"); !errors.Is(err, unix.ENOSYS) {
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+
+		t.Errorf("a path of two components where openat2 is refused answered %v, want ENOSYS, never walked", err)
+	}
+
+	fd, err := OpenDirBeneathRoot("/tmp")
+	if err != nil {
+		t.Fatalf("one component where openat2 is refused answered %v, want it opened", err)
+	}
+
+	_ = unix.Close(fd)
+}
