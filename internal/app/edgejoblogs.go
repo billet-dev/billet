@@ -248,7 +248,7 @@ func (l *edgeJobLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.L
 	bounded, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
-	var found api.LogSearchFound
+	found := api.LogSearchFound{Counts: make([]int, spec.Buckets())}
 	seen := map[string]bool{}
 
 	cut, err := state.SearchLogIndex(bounded, l.dir, state.LogSearch{Match: match, Since: spec.Since,
@@ -266,6 +266,7 @@ func (l *edgeJobLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.L
 			seen[key] = true
 
 			found.Matches++
+			spec.Count(found.Counts, h.ReceivedAt)
 			if len(found.Hits) < spec.MaxHits {
 				found.Hits = append(found.Hits, api.FoundLine{Lease: h.Lease, Line: h.Line, Level: h.Level.String(),
 					Step: h.Step, StepName: h.StepName, ReceivedAt: h.ReceivedAt})

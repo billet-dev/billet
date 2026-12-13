@@ -663,15 +663,23 @@ func TestARestartASettleHeldBackIsAskedAgainUncharged(t *testing.T) {
 func TestAStopASettleNamedIsTheSettlesHoweverLateItIsSeen(t *testing.T) {
 	t.Parallel()
 
-	for name, c := range map[string]struct{ named, stopped bool }{
+	for name, c := range map[string]struct {
+		named, stopped bool
+		// drained is the attempt the note names once the settle's cgroup drained (#1508): "" none,
+		// "its" this one, and "another" an earlier one, which a refused removal's start replaced.
+		drained string
+	}{
 		"named by the settle": {named: true}, "named by nothing": {},
 		// A PERSON'S STOP OF THE UNIT within the settle's window is never the settle's.
-		"named, the unit stopped": {named: true, stopped: true},
+		"named, the unit stopped":    {named: true, stopped: true},
+		"named, its attempt drained": {named: true, drained: "its"},
+		// A PERSON'S KILL OF THE AGENT A REFUSED REMOVAL STARTED AGAIN, within the window, is theirs.
+		"named, another attempt drained": {named: true, drained: "another"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			named := c.named && !c.stopped
+			named := c.named && !c.stopped && c.drained != "another"
 
 			synctest.Test(t, func(t *testing.T) {
 				sv := newSupervised(t)
@@ -681,7 +689,9 @@ func TestAStopASettleNamedIsTheSettlesHoweverLateItIsSeen(t *testing.T) {
 				a := sv.ended(t, nil)
 
 				if c.named {
-					if err := writeRootRecord(sv.s.settleNote, agentSettleEnded{At: time.Now().UTC()}); err != nil {
+					note := agentSettleEnded{At: time.Now().UTC(),
+						Attempt: map[string]string{"its": a.id, "another": "an-earlier-attempt"}[c.drained]}
+					if err := writeRootRecord(sv.s.settleNote, note); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -1754,6 +1764,121 @@ func TestARestartOfAScheduledRunGoesOnUnlessItFinished(t *testing.T) {
 			if err != nil || got.continued != c.want || !got.resume || got.prompt != "" {
 				t.Errorf("the restart is %+v (%v), want a resume, continued %t", got, err, c.want)
 			}
+		})
+	}
+}
+
+// A RESTART A SETTLE'S START AGAIN OF THE SAME ATTEMPT TOOK OVER IS CHARGED ONCE (#1508): whether
+// its reload answered on the settle's ticket or the settle's waits to be read, the settle's start
+// is this restart, taken up once it begins the next attempt, and asked again only past that start's
+// bound where it began none. A settle's ticket for another attempt, or a ticket that cannot be
+// read, is no such start, and charges as a reload that began nothing does.
+func TestARestartASettlesStartTookOverIsChargedOnce(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		// ticket is what the supervisor's reload left: "settle" a settle's ticket for its attempt in
+		// its place, "other" a settle's for another attempt, "garbled" one that cannot be read.
+		ticket string
+		// answered is its reload answering held on the settle's ticket, spent the ticket gone after,
+		// and begins the settle's start beginning the next attempt.
+		answered, spent, begins bool
+		reloads, charged        int
+	}{
+		"answered on the settle's ticket, its start begins the next": {ticket: "settle", answered: true,
+			begins: true, reloads: 1, charged: 1},
+		"the settle's ticket waiting, its start begins the next": {ticket: "settle", begins: true, reloads: 1,
+			charged: 1},
+		"answered, the ticket since spent, its start begins the next": {ticket: "settle", answered: true,
+			spent: true, begins: true, reloads: 1, charged: 1},
+		"the settle's start began none":         {ticket: "settle", reloads: 1, charged: 1},
+		"a settle's ticket for another attempt": {ticket: "other", reloads: 2, charged: 2},
+		"a ticket that cannot be read":          {ticket: "garbled", reloads: 2, charged: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				sv := newSupervised(t)
+				recovered := sv.start
+
+				sv.start = func() error {
+					sv.start = recovered
+
+					if c.ticket == "garbled" {
+						if err := os.WriteFile(sv.s.restartFile, []byte("{"), 0o644); err != nil {
+							return err
+						}
+
+						return errors.New("the restart could not be read")
+					}
+
+					r, err := readRestart(sv.s.restartFile, sv.c.rootOnly)
+					if err != nil {
+						return err
+					}
+
+					r.Request, r.Settle = "0123456789abcdef0123456789abcdef", true
+					if c.ticket == "other" {
+						r.Attempt = "fedcba9876543210fedcba9876543210"
+					}
+
+					if err := writeRootRecord(sv.s.restartFile, r); err != nil {
+						return err
+					}
+
+					if c.answered {
+						r.Held = true
+
+						if err := writeRootRecord(heldPath(sv.s.restartFile), r); err != nil {
+							return err
+						}
+					}
+
+					if c.spent {
+						if err := os.Remove(sv.s.restartFile); err != nil {
+							return err
+						}
+					}
+
+					return errors.New("held back by a settle")
+				}
+
+				sv.ended(t, &agentExit{Code: 1})
+
+				for len(sv.reloaded()) == 0 {
+					sv.s.step(t.Context())
+					time.Sleep(superviseEvery)
+				}
+
+				sv.ticks(t.Context(), 1)
+
+				// THE SETTLE'S OWN START begins the next attempt, as its reload does.
+				if c.begins {
+					started(t, sv.c)
+					withEvents(t, sv.c, "populated 1\n")
+				}
+
+				sv.ticks(t.Context(), 8)
+
+				if got := sv.reloaded(); len(got) != c.reloads || sv.s.restarts != c.charged {
+					t.Fatalf("the agent was reloaded %d times with %d counted, want %d with %d", len(got),
+						sv.s.restarts, c.reloads, c.charged)
+				}
+
+				// PAST THE SETTLE'S START'S BOUND with none begun, its restart is asked again, uncharged.
+				if c.ticket == "settle" && !c.begins {
+					time.Sleep(settleStartWait)
+					sv.ticks(t.Context(), 8)
+
+					if got := sv.reloaded(); len(got) != 2 || sv.s.restarts != 1 {
+						t.Fatalf("past the settle's start's bound the agent was reloaded %d times with %d counted, "+
+							"want twice with 1", len(got), sv.s.restarts)
+					}
+				}
+
+				sv.leftAlone(t, c.charged)
+			})
 		})
 	}
 }

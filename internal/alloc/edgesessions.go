@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/schedule"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
@@ -33,7 +34,12 @@ type EdgeSessionEnd string
 // expires_at is over whatever its row says.
 const (
 	EdgeSignedOut EdgeSessionEnd = "signed_out"
-	EdgeRevoked   EdgeSessionEnd = "revoked"
+	// EdgeRevoked is a revocation, its owner's or an operator's, which pauses the schedules the
+	// session made or last changed (#1421).
+	EdgeRevoked EdgeSessionEnd = "revoked"
+	// EdgeAccessLost is a session billet ended itself, GitHub no longer vouching for its person or
+	// the person seeing nothing it can serve: an ordinary end, which pauses nothing (#1421).
+	EdgeAccessLost EdgeSessionEnd = "access_lost"
 	// EdgeSuperseded is a session whose subject linked a GitHub account other
 	// than the one it carries, or carries none of, after it began.
 	EdgeSuperseded EdgeSessionEnd = "superseded"
@@ -251,25 +257,53 @@ func (a *Allocator) EdgeSession(ctx context.Context, tokenHash string) (EdgeSess
 // EndEdgeSession ends one session now, once, saying why and who; it answers
 // whether this call ended it, false for one already ended or unknown.
 func (a *Allocator) EndEdgeSession(ctx context.Context, id string, why EdgeSessionEnd, by string) (bool, error) {
+	ended, _, err := a.endEdgeSession(ctx, id, why, by)
+
+	return ended, err
+}
+
+// RevokeEdgeSession revokes one session, by its owner or an operator (#1421): it answers whether
+// this call ended it and how many schedules it paused, which a session ended before is revoked for
+// all the same.
+func (a *Allocator) RevokeEdgeSession(ctx context.Context, id, by string) (bool, []string, error) {
+	return a.endEdgeSession(ctx, id, EdgeRevoked, by)
+}
+
+func (a *Allocator) endEdgeSession(ctx context.Context, id string, why EdgeSessionEnd, by string) (bool, []string,
+	error,
+) {
 	if !edgeSessionID.MatchString(id) {
-		return false, nil
+		return false, nil, nil
 	}
 
-	var ended int64
+	var (
+		ended  int64
+		paused []string
+	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := state.WriteQueries(tx).EndEdgeSession(ctx, ledgerdb.EndEdgeSessionParams{
-			EndedAt: ts(a.now()), EndedReason: string(why), EndedBy: by, SessionID: id,
+		q, now := state.WriteQueries(tx), a.now()
+
+		n, err := q.EndEdgeSession(ctx, ledgerdb.EndEdgeSessionParams{
+			EndedAt: ts(now), EndedReason: string(why), EndedBy: by, SessionID: id,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end session %s: %w", id, err)
 		}
 		ended = n
 
-		return nil
+		// WHETHER OR NOT THIS CALL ENDED IT (#1421): a session its holder ended first is revoked all
+		// the same, so signing out first never shelters what it made.
+		if !why.pausesSchedules() {
+			return nil
+		}
+
+		paused, err = pauseSchedulesOf(ctx, q, now, schedule.SessionCredential(id))
+
+		return err
 	})
 
-	return ended > 0, err
+	return ended > 0, paused, err
 }
 
 // EndEdgeSessionsOf ends every standing session of one subject of one issuer,
@@ -277,44 +311,103 @@ func (a *Allocator) EndEdgeSession(ctx context.Context, id string, why EdgeSessi
 func (a *Allocator) EndEdgeSessionsOf(ctx context.Context, issuer, subject string, why EdgeSessionEnd,
 	by string,
 ) (int64, error) {
+	ended, _, err := a.endEdgeSessionsOf(ctx, issuer, subject, why, by)
+
+	return ended, err
+}
+
+// RevokeEdgeSessionsOf revokes every session of one subject of one issuer (#1421): it answers how many
+// standing ones it ended and how many schedules it paused, those of sessions ended before among them.
+func (a *Allocator) RevokeEdgeSessionsOf(ctx context.Context, issuer, subject, by string) (int64, []string, error) {
+	return a.endEdgeSessionsOf(ctx, issuer, subject, EdgeRevoked, by)
+}
+
+func (a *Allocator) endEdgeSessionsOf(ctx context.Context, issuer, subject string, why EdgeSessionEnd,
+	by string,
+) (int64, []string, error) {
 	if issuer == "" || subject == "" {
-		return 0, errors.New("alloc: ending a subject's sessions names the issuer and the subject")
+		return 0, nil, errors.New("alloc: ending a subject's sessions names the issuer and the subject")
 	}
 
-	var ended int64
+	var (
+		ended  int64
+		paused []string
+	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := state.WriteQueries(tx).EndEdgeSessionsOf(ctx, ledgerdb.EndEdgeSessionsOfParams{
-			EndedAt: ts(a.now()), EndedReason: string(why), EndedBy: by, Issuer: issuer, Subject: subject,
+		q, now := state.WriteQueries(tx), a.now()
+
+		n, err := q.EndEdgeSessionsOf(ctx, ledgerdb.EndEdgeSessionsOfParams{
+			EndedAt: ts(now), EndedReason: string(why), EndedBy: by, Issuer: issuer, Subject: subject,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end the sessions of %s: %w", subject, err)
 		}
 		ended = n
 
-		return nil
+		if !why.pausesSchedules() {
+			return nil
+		}
+
+		// EVERY SESSION OF THEIRS THE LEDGER KEEPS, ended already or not (#1421).
+		ids, err := q.ListEdgeSessionIDsOf(ctx, ledgerdb.ListEdgeSessionIDsOfParams{Issuer: issuer, Subject: subject})
+		if err != nil {
+			return fmt.Errorf("alloc: read the sessions of %s: %w", subject, err)
+		}
+
+		credentials := make([]string, len(ids))
+		for i, id := range ids {
+			credentials[i] = schedule.SessionCredential(id)
+		}
+
+		paused, err = pauseSchedulesOf(ctx, q, now, credentials...)
+
+		return err
 	})
 
-	return ended, err
+	return ended, paused, err
 }
 
 // EndAllEdgeSessions ends every standing session, and answers how many.
 func (a *Allocator) EndAllEdgeSessions(ctx context.Context, why EdgeSessionEnd, by string) (int64, error) {
-	var ended int64
+	ended, _, err := a.endAllEdgeSessions(ctx, why, by)
+
+	return ended, err
+}
+
+// RevokeAllEdgeSessions revokes every session (#1421): it answers how many standing ones it ended and
+// how many schedules any session made or last changed it paused.
+func (a *Allocator) RevokeAllEdgeSessions(ctx context.Context, by string) (int64, []string, error) {
+	return a.endAllEdgeSessions(ctx, EdgeRevoked, by)
+}
+
+func (a *Allocator) endAllEdgeSessions(ctx context.Context, why EdgeSessionEnd, by string) (int64, []string, error) {
+	var (
+		ended  int64
+		paused []string
+	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := state.WriteQueries(tx).EndAllEdgeSessions(ctx, ledgerdb.EndAllEdgeSessionsParams{
-			EndedAt: ts(a.now()), EndedReason: string(why), EndedBy: by,
+		q, now := state.WriteQueries(tx), a.now()
+
+		n, err := q.EndAllEdgeSessions(ctx, ledgerdb.EndAllEdgeSessionsParams{
+			EndedAt: ts(now), EndedReason: string(why), EndedBy: by,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end every session: %w", err)
 		}
 		ended = n
 
-		return nil
+		if !why.pausesSchedules() {
+			return nil
+		}
+
+		paused, err = pauseSchedulesOfKind(ctx, q, now, schedule.SessionCredentials)
+
+		return err
 	})
 
-	return ended, err
+	return ended, paused, err
 }
 
 // EdgeSessions is the sessions standing at now, newest first, at most limit.
@@ -445,3 +538,9 @@ func (a *Allocator) ForgetEdgeSessionsBefore(ctx context.Context, before time.Ti
 
 	return forgot, err
 }
+
+// pausesSchedules says an end of why is a revocation, which pauses every schedule the session made
+// or last changed (#1421): never a sign-out, a supersession, a lost link or billet's own end of a
+// session GitHub no longer vouches for, each an ordinary end, while each run proves its owner by
+// GitHub's ids again anyway.
+func (why EdgeSessionEnd) pausesSchedules() bool { return why == EdgeRevoked }

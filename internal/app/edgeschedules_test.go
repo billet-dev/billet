@@ -1,6 +1,9 @@
 package app
 
 import (
+	"database/sql"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +71,32 @@ func TestAnEditedRuleIsReadInTheDeploymentsTimezoneNow(t *testing.T) {
 	if err != nil || moved.Timezone != "Europe/London" {
 		t.Errorf("an edit of the rule recorded the zone %q (%v), want the deployment's now", moved.Timezone, err)
 	}
+
+	// A ZONE THAT NO LONGER LOADS (#1424), which billet paused the schedule for: its owner's save of
+	// anything takes the deployment's zone, so it resumes.
+	if err := db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspace_schedules SET timezone = 'Nowhere/Nothing' WHERE id = $1`,
+			s.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	unloaded, err := a.Schedule(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resaved, err := e.Edit(ctx, s.ID, unloaded.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.Prompt = "Fix the flaky test again."
+
+		return nil
+	})
+	if err != nil || resaved.Timezone != "Europe/London" {
+		t.Errorf("a save of a schedule whose zone no longer loads recorded %q (%v), want the deployment's",
+			resaved.Timezone, err)
+	}
 }
 
 // A SCHEDULE THE API ASKS PAUSED IS RECORDED PAUSED BY THE LEDGER (#1321): what a schedule in auto
@@ -125,5 +154,56 @@ func TestAScheduleAskedPausedIsRecordedPaused(t *testing.T) {
 			t.Errorf("%s: the ledger records it made by %+v and changed by %+v; want %+v for both", name,
 				got.MadeBy, got.ChangedBy, by[paused])
 		}
+	}
+}
+
+// A RUN ASKED NOW CARRIES ITS CALLER'S GRANT TO THE LEDGER (#1421): the edge's backend hands the
+// allocator the credential, so a session that has ended asks no run, while one that stands does.
+func TestARunNowCarriesItsCallersGrant(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	s, err := a.CreateSchedule(ctx, alloc.ScheduleRequest{
+		Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, Repository: "acme/test",
+		RepositoryID: 7777, Name: "nightly", Prompt: "Fix the flaky test.", Agent: schedule.AgentClaudeCode,
+		PermissionMode: schedule.PermissionAcceptEdits, TimeLimit: time.Hour, End: schedule.EndDestroy,
+		Rule:     schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 9 * 60},
+		Timezone: "UTC", CreatedBy: "octocat", By: cliHand,
+	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	const ended = "70000000000000000000000000000001"
+
+	now := time.Now()
+	if err := a.CreateEdgeSession(ctx, alloc.NewEdgeSession{ID: ended, TokenHash: strings.Repeat("a", 64),
+		CSRFHash: strings.Repeat("b", 64), Kind: alloc.EdgeSessionGitHub, Issuer: "github", Subject: "octocat",
+		SubjectID: "583231", DisplayName: "octocat", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatalf("CreateEdgeSession: %v", err)
+	}
+
+	if _, err := a.EndEdgeSession(ctx, ended, alloc.EdgeSignedOut, "octocat"); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &edgeSchedules{a: a, settings: config.ScheduleSettings{Timezone: "UTC", Grace: 15 * time.Minute}}
+
+	if _, err := e.RunNow(ctx, s.ID, schedule.Attribution{Client: "session", OwnHand: true,
+		Credential: schedule.SessionCredential(ended)}, nil); !errors.Is(err, alloc.ErrScheduleRefused) {
+		t.Errorf("a run now by a session that ended answered %v, want it refused", err)
 	}
 }

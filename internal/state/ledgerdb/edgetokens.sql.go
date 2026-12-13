@@ -96,11 +96,15 @@ func (q *Queries) CreateEdgeToken(ctx context.Context, arg CreateEdgeTokenParams
 
 const deleteEdgeTokensBefore = `-- name: DeleteEdgeTokensBefore :execrows
 DELETE FROM edge_tokens
- WHERE expires_at < CAST($1 AS TEXT)
-    OR (ended_at <> '' AND ended_at < CAST($1 AS TEXT))
+ WHERE (expires_at < CAST($1 AS TEXT) OR (ended_at <> '' AND ended_at < CAST($1 AS TEXT)))
+   AND NOT EXISTS (SELECT 1 FROM workspace_schedules
+                    WHERE deleted_at = ''
+                      AND (made_by_credential = 'token:' || edge_tokens.token_id
+                           OR changed_by_credential = 'token:' || edge_tokens.token_id))
 `
 
-// Forgets grants that expired, or ended, before @before.
+// Forgets grants that expired, or ended, before @before: never one a schedule not deleted names as
+// its maker or its last changer, which revoking its person must still reach (#1421).
 func (q *Queries) DeleteEdgeTokensBefore(ctx context.Context, before string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteEdgeTokensBefore, before)
 	if err != nil {
@@ -121,6 +125,27 @@ func (q *Queries) DeleteRetiredEdgeTokensOfNoGrant(ctx context.Context) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const edgeCredentialTokenStands = `-- name: EdgeCredentialTokenStands :one
+SELECT CAST(COUNT(*) AS BIGINT) FROM edge_tokens
+ WHERE token_id = $1 AND ended_at = '' AND expires_at > CAST($2 AS TEXT)
+   AND created_at > CAST($3 AS TEXT)
+`
+
+type EdgeCredentialTokenStandsParams struct {
+	TokenID   string
+	Now       string
+	MadeAfter string
+}
+
+// Whether a grant by its id stands at @now and was made after @made_after: what a schedule's write
+// by it asks in its own transaction (#1421).
+func (q *Queries) EdgeCredentialTokenStands(ctx context.Context, arg EdgeCredentialTokenStandsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, edgeCredentialTokenStands, arg.TokenID, arg.Now, arg.MadeAfter)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const endAllEdgeTokens = `-- name: EndAllEdgeTokens :execrows
@@ -233,6 +258,69 @@ func (q *Queries) EndEdgeTokensOfSubjectID(ctx context.Context, arg EndEdgeToken
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const listEdgeTokenIDsOfSubject = `-- name: ListEdgeTokenIDsOfSubject :many
+SELECT token_id FROM edge_tokens WHERE subject = $1
+`
+
+// Every grant of one person by their login the ledger still keeps, ended or not: what revoking
+// their tokens pauses the schedules of (#1421).
+func (q *Queries) ListEdgeTokenIDsOfSubject(ctx context.Context, subject string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listEdgeTokenIDsOfSubject, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var token_id string
+		if err := rows.Scan(&token_id); err != nil {
+			return nil, err
+		}
+		items = append(items, token_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEdgeTokenIDsOfSubjectID = `-- name: ListEdgeTokenIDsOfSubjectID :many
+SELECT token_id FROM edge_tokens WHERE subject_id = $1 AND created_at <= CAST($2 AS TEXT)
+`
+
+type ListEdgeTokenIDsOfSubjectIDParams struct {
+	SubjectID string
+	MadeBy    string
+}
+
+// Every grant of one person by GitHub's id made at or before @made_by the ledger still keeps, ended
+// or not, as EndEdgeTokensOfSubjectID ends them (#1421).
+func (q *Queries) ListEdgeTokenIDsOfSubjectID(ctx context.Context, arg ListEdgeTokenIDsOfSubjectIDParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listEdgeTokenIDsOfSubjectID, arg.SubjectID, arg.MadeBy)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var token_id string
+		if err := rows.Scan(&token_id); err != nil {
+			return nil, err
+		}
+		items = append(items, token_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listEdgeTokens = `-- name: ListEdgeTokens :many

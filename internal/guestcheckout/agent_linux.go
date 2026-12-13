@@ -43,6 +43,10 @@ type SystemdAgent struct {
 	// Ending names the attempt that runs as one this settle ends, before it is signalled, so its
 	// supervisor takes its stop as the settle's however late it looks (#1463). Nil names none.
 	Ending func() error
+	// Ended names the attempt recorded once the unit's cgroup is seen empty as the one this settle
+	// ended (#1508), only where Ending named one: a start a refused removal begins later is never
+	// it, so a stop of that start is never taken for the settle's. Nil names none.
+	Ended func() error
 	// syncDir writes back a directory's filesystem, syncfs unless a test says otherwise.
 	syncDir func(dir string) error
 }
@@ -119,8 +123,10 @@ func (a SystemdAgent) End(ctx context.Context) error {
 	// AN AGENT THIS SETTLE ENDS IS NAMED FIRST, for its supervisor alone, which would otherwise
 	// take a stop it saw late for its owner's: a name that could not be written changes nothing
 	// of the settle, whose end and sync come first.
+	named := false
 	if !none && a.Ending != nil {
-		_ = a.Ending() //nolint:errcheck // best effort: the settle's end and sync never wait on its supervisor's word
+		// BEST EFFORT: the settle's end and sync never wait on its supervisor's word.
+		named = a.Ending() == nil
 	}
 
 	// THE WHOLE CGROUP, the tmux server and every agent it holds: each is told to end, and
@@ -129,6 +135,8 @@ func (a SystemdAgent) End(ctx context.Context) error {
 	if out, err := exec.CommandContext(ctx, a.Systemctl, "kill", "--signal=SIGTERM", "--", a.Unit).
 		CombinedOutput(); err != nil {
 		if empty, readErr := a.ended(); readErr == nil && empty {
+			a.drained(named)
+
 			return nil
 		}
 
@@ -145,6 +153,8 @@ func (a SystemdAgent) End(ctx context.Context) error {
 		}
 
 		if empty {
+			a.drained(named)
+
 			return nil
 		}
 
@@ -153,6 +163,14 @@ func (a SystemdAgent) End(ctx context.Context) error {
 			return fmt.Errorf("guestcheckout: the coding agent did not end: %w", ctx.Err())
 		case <-tick.C:
 		}
+	}
+}
+
+// drained names the attempt this settle ended, once its unit's cgroup is seen empty, where it
+// named one before its signal: best effort, as that name is.
+func (a SystemdAgent) drained(named bool) {
+	if named && a.Ended != nil {
+		_ = a.Ended() //nolint:errcheck // best effort: the settle's end and sync never wait on its supervisor's word
 	}
 }
 

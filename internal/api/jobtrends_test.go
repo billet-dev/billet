@@ -215,7 +215,8 @@ func TestTrendsRefuseWhatTheyCannotAnswer(t *testing.T) {
 
 	jobs := &fakeJobs{}
 	a, _ := statsAPI(t, jobs)
-	for _, target := range []string{"?window=1y", "?bucket=1h", "?repository=acme"} {
+	for _, target := range []string{"?window=1y", "?bucket=1h", "?repository=acme", "?split=repository",
+		"?split=tier&split=workflow", "?split=%ZZ", "?split=tier&split=%ZZ"} {
 		code, body := get(t, a, grantFor(t, "acme/api"), trendsPath, trendsPath+target)
 		if code != http.StatusBadRequest || codeOf(t, body) != api.CodeBadRequest {
 			t.Errorf("%s: %d %s; want 400", target, code, body)
@@ -236,4 +237,98 @@ func TestTrendsRefuseWhatTheyCannotAnswer(t *testing.T) {
 	if code, body := get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats"); code != http.StatusOK {
 		t.Errorf("statistics after the trends' limit: %d %s; want answered", code, body)
 	}
+}
+
+// A SPLIT IS THE BUSIEST EIGHT GROUPS AND THE REST (#519): split by tier, ten tiers answer the eight
+// busiest, busiest first and a tie by name (so the eighth is c, not d, though both ran 3), each over the
+// same buckets as the whole, and the last two as one series of the rest; every job is in exactly one
+// series, so the series add up to the whole, bucket by bucket. Without a split there is none.
+func TestASplitIsTheBusiestEightGroupsAndTheRest(t *testing.T) {
+	t.Parallel()
+
+	since := now.Add(-24 * time.Hour)
+	tiers := []struct {
+		name string
+		jobs int
+	}{{"a", 1}, {"c", 3}, {"d", 3}, {"e", 4}, {"f", 5}, {"g", 6}, {"h", 7}, {"i", 8}, {"j", 9}, {"k", 10}}
+	var facts []alloc.JobFact
+	n := 0
+	for _, tier := range tiers {
+		for j := range tier.jobs {
+			n++
+			f := startedAt(n, "acme/api", since.Add(time.Duration(j)*time.Hour+time.Minute), time.Second, time.Minute,
+				map[bool]string{true: "failed", false: "succeeded"}[j%3 == 0])
+			f.Tier = tier.name
+			facts = append(facts, f)
+		}
+	}
+	a, _ := statsAPI(t, &fakeJobs{facts: facts})
+	g := grantFor(t, "acme/api")
+
+	tr := askTrends(t, a, g, trendsPath+"?window=24h&split=tier")
+	if tr.Split != "tier" || len(tr.Series) != 9 {
+		t.Fatalf("split by tier = %q with %d series; want tier and 9", tr.Split, len(tr.Series))
+	}
+	want := []struct {
+		name string
+		jobs int
+	}{{"k", 10}, {"j", 9}, {"i", 8}, {"h", 7}, {"g", 6}, {"f", 5}, {"e", 4}, {"c", 3}}
+	for i, w := range want {
+		if s := tr.Series[i]; s.Group != w.name || s.Rest || s.Total.Jobs != w.jobs {
+			t.Errorf("series %d = %q rest %t with %d jobs; want %s with %d", i, s.Group, s.Rest, s.Total.Jobs, w.name, w.jobs)
+		}
+	}
+	if rest := tr.Series[8]; !rest.Rest || rest.Group != "" || rest.Total.Jobs != 4 {
+		t.Errorf("the rest = %+v; want d's 3 jobs and a's 1 as the rest", rest.Total)
+	}
+	for b := range tr.Buckets {
+		jobs, failed := 0, 0
+		for _, s := range tr.Series {
+			if len(s.Buckets) != len(tr.Buckets) || s.Buckets[b].Start != tr.Buckets[b].Start {
+				t.Fatalf("series %q has buckets unlike the whole's", s.Group)
+			}
+			jobs, failed = jobs+s.Buckets[b].Jobs, failed+s.Buckets[b].Failed
+		}
+		if jobs != tr.Buckets[b].Jobs || failed != tr.Buckets[b].Failed {
+			t.Errorf("bucket %d: the series hold %d jobs, %d failed; the whole %d, %d", b, jobs, failed,
+				tr.Buckets[b].Jobs, tr.Buckets[b].Failed)
+		}
+	}
+
+	// BY WORKFLOW, a workflow by its repository and path.
+	byWorkflow := askTrends(t, a, g, trendsPath+"?window=24h&split=workflow")
+	if len(byWorkflow.Series) != 1 || byWorkflow.Series[0].Group != "acme/api/.github/workflows/ci.yml" ||
+		byWorkflow.Series[0].Total.Jobs != n {
+		t.Errorf("split by workflow = %+v; want one series of all %d jobs", byWorkflow.Series, n)
+	}
+
+	none := askTrends(t, a, g, trendsPath+"?window=24h")
+	if none.Split != "" || none.Series == nil || len(none.Series) != 0 {
+		t.Errorf("no split = %q, %v; want none and an empty list", none.Split, none.Series)
+	}
+}
+
+// A SPLIT IS OF WHAT THE CALLER MAY SEE (#519): another repository's tier is no group.
+func TestASplitIsOfWhatTheCallerMaySee(t *testing.T) {
+	t.Parallel()
+
+	since := now.Add(-24 * time.Hour)
+	mine := startedAt(1, "acme/api", since.Add(time.Hour), time.Second, time.Minute, "succeeded")
+	theirs := startedAt(2, "acme/secret", since.Add(time.Hour), time.Second, time.Minute, "succeeded")
+	theirs.Tier = "secret-tier"
+	a, _ := statsAPI(t, &fakeJobs{facts: []alloc.JobFact{mine, theirs}})
+
+	tr := askTrends(t, a, grantFor(t, "acme/api"), trendsPath+"?window=24h&split=tier")
+	if len(tr.Series) != 1 || tr.Series[0].Group != "small" {
+		t.Errorf("series = %+v; want acme/api's tier alone", tr.Series)
+	}
+}
+
+// askTrends is the trends a asks of g for target.
+func askTrends(t *testing.T, a *api.API, g *webauth.Grant, target string) api.JobTrends {
+	t.Helper()
+
+	code, body := get(t, a, g, trendsPath, target)
+
+	return trendsOf(t, code, body)
 }

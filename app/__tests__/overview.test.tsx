@@ -24,6 +24,8 @@ const aTrends = (over: Partial<Trends> = {}): Trends => ({
   until: "2026-12-08T12:00:00Z",
   bucket_ms: 3_600_000,
   partial: false,
+  split: "",
+  series: [],
   total: bucket("2026-12-07T12:00:00Z", { jobs: 12, succeeded: 8, failed: 2, cancelled: 2, wait_p50_ms: 2000, wait_p90_ms: 30_000, run_p50_ms: 240_000, run_p90_ms: 540_000 }),
   buckets: [
     bucket("2026-12-08T09:00:00Z", { jobs: 4, succeeded: 3, failed: 1, wait_p50_ms: 1000, wait_p90_ms: 4000, run_p50_ms: 60_000, run_p90_ms: 120_000 }),

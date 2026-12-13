@@ -173,8 +173,9 @@ const ClockTolerance = time.Second
 // run's branch (PublishesBranch); 13, its start running a scheduled run as this billet does
 // (RunsScheduled); 14, its hold answering how long each step of its barrier took
 // (StepsRevision, #1910); 15, its hold answering how long each part of its barrier's identity and
-// restart took (PartsRevision, #1986).
-const BarrierRevision = 15
+// restart took (PartsRevision, #1986); 16, its checkout service saying the holders a suspend ended
+// beside those it was refused for (SaysEndedRevision, #1685).
+const BarrierRevision = 16
 
 // PartsRevision is the first revision whose hold answers Parts (#1986): a node asks it of no fork
 // whose proof names less, since an older guest's hold would not answer it.
@@ -300,6 +301,15 @@ const SuspendRevision = 11
 // Suspends reports whether a guest whose barrier ran revision can be suspended: one that
 // cannot is refused a suspend in words, its golden to be built again.
 func Suspends(revision int) bool { return revision >= SuspendRevision }
+
+// SaysEndedRevision is the first revision whose checkout service, asked a suspend that ends the holders
+// of its owner's home and refused partway, says the holders it did end beside those it was refused for
+// (#1685), when asked to.
+const SaysEndedRevision = 16
+
+// SaysEnded reports whether a guest whose barrier ran revision may be asked to say what a refused
+// suspend ended: one that may not refuses the request whole.
+func SaysEnded(revision int) bool { return revision >= SaysEndedRevision }
 
 // MinBarrierRevision is the least a node accepts: a fork whose barrier proves less is
 // refused for good (RefusedUnsupported), and its golden must be captured again.

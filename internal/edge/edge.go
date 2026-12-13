@@ -130,6 +130,9 @@ type EndedSession struct {
 const (
 	EndSignedOut = "signed_out"
 	EndRevoked   = "revoked"
+	// EndAccessLost is a session the edge ended itself, GitHub no longer vouching for its person
+	// or the person seeing nothing billet serves: an ordinary end, unlike a revocation (#1421).
+	EndAccessLost = "access_lost"
 	// EndLinkUnconfirmed is a session whose link write may or may not have
 	// committed: it is ended, and the person signs in again to a session whose row
 	// says which.

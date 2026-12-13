@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
 
 import { Refusal } from "../src/api/client";
-import { WorkspaceView, type WorkspaceActions } from "../src/screens/workspace";
+import { notes, since, WorkspaceView, type WorkspaceActions } from "../src/screens/workspace";
+import type { Workspace } from "../src/workspaces/words";
 import { aWorkspace } from "./fixtures";
 
 function actions(): WorkspaceActions & { [k: string]: jest.Mock } {
@@ -125,6 +126,44 @@ describe("a workspace's screen", () => {
     expect(screen.getByText("its VMM was lost")).toBeTruthy();
   });
 
+  it("says what its start waits for, its node's closing it and its last suspend's refusal, each under its own label with when it began", async () => {
+    const waitAt = "2026-12-13T09:30:00Z";
+    const closedAt = "2026-12-13T11:45:00Z";
+    // THE CONTROLLER'S OWN WORDS (internal/workspacectl's startWaitingWords, internal/workspace's
+    // EgressRecordUnread), as the API answers them.
+    const wait = "its host has not taken it, which happens while the host has no room for its scratch or takes no work; it is asked again, less often, and never given up";
+    const closed = "closed by its node: its node could not read what its network rules should be; it reaches nothing until its node can serve its rules again, and is not ended for it";
+    const refused = "its host no longer suspends a workspace; ask again once it does";
+
+    // A RESUMING WORKSPACE WAITS; a running one may be closed and refused a suspend: never both at once.
+    expect(notes(aWorkspace({ state: "resuming", start_waiting: wait, start_waiting_since: waitAt }))).toEqual([
+      ["Waiting to start", `${wait} (since ${new Date(waitAt).toLocaleString()})`],
+    ]);
+    expect(
+      notes(aWorkspace({ state: "running", egress_closed: closed, egress_closed_since: closedAt, suspend_refusal: refused })),
+    ).toEqual([
+      ["Network", `${closed} (since ${new Date(closedAt).toLocaleString()})`],
+      ["Last suspend", refused],
+    ]);
+
+    await view(aWorkspace({ state: "resuming", start_waiting: wait, start_waiting_since: waitAt }));
+    expect(screen.getByText("Waiting to start")).toBeTruthy();
+    expect(screen.getByText(`${wait} (since ${new Date(waitAt).toLocaleString()})`)).toBeTruthy();
+    await screen.unmount();
+
+    await view(aWorkspace({ state: "running", egress_closed: closed, egress_closed_since: closedAt, suspend_refusal: refused }));
+    expect(screen.getByText("Network")).toBeTruthy();
+    expect(screen.getByText(`${closed} (since ${new Date(closedAt).toLocaleString()})`)).toBeTruthy();
+    expect(screen.getByText("Last suspend")).toBeTruthy();
+    expect(screen.queryByText("Waiting to start")).toBeNull();
+  });
+
+  it("says nothing of a wait, a closure or a refusal the API did not record, and words without a time alone", () => {
+    expect(notes(aWorkspace({}))).toEqual([]);
+    expect(since("held", undefined)).toBe("held");
+    expect(since(undefined, "2026-12-13T09:30:00Z")).toBeUndefined();
+  });
+
   it("gives its owner's task in the mode chosen, interrupting only when asked", async () => {
     const a = await view();
 
@@ -202,5 +241,68 @@ describe("a workspace's screen", () => {
 
     expect(screen.queryByText("Fix the flaky test.")).toBeNull();
     expect(button("Confirm the task")).toBeNull();
+  });
+});
+
+describe("a waiting task's controls", () => {
+  it("carry nothing armed for one task to the next a read shows", async () => {
+    const task = (id: string) => ({
+      id,
+      prompt: `do ${id}`,
+      asked_by: "client",
+      asked_at: "2026-12-13T09:30:00Z",
+      permission_mode: "default",
+      state: "waiting",
+    });
+    const a = actions();
+    const ws = aWorkspace({ state: "running", waiting_task: task("t-1") as Workspace["waiting_task"] });
+    const { rerender } = await render(<WorkspaceView ws={ws} busy="" refusal={null} offerDiscard={false} startOutcome="" actions={a} />);
+    await fireEvent.press(screen.getByRole("button", { name: "Discard the task" }));
+    expect(screen.getByRole("button", { name: "Press again to discard" })).toBeTruthy();
+
+    await rerender(
+      <WorkspaceView
+        ws={{ ...ws, waiting_task: task("t-2") as Workspace["waiting_task"] }}
+        busy=""
+        refusal={null}
+        offerDiscard={false}
+        startOutcome=""
+        actions={a}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Press again to discard" })).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "Discard the task" }));
+    expect(a.onDiscardTask).not.toHaveBeenCalled();
+  });
+
+  it("send an interrupt chosen for one task with that task alone", async () => {
+    const task = (id: string) => ({
+      id,
+      prompt: `do ${id}`,
+      asked_by: "client",
+      asked_at: "2026-12-13T09:30:00Z",
+      permission_mode: "default",
+      state: "waiting",
+    });
+    const a = actions();
+    const ws = aWorkspace({ state: "running", waiting_task: task("t-1") as Workspace["waiting_task"] });
+    const { rerender } = await render(<WorkspaceView ws={ws} busy="" refusal={null} offerDiscard={false} startOutcome="" actions={a} />);
+    await fireEvent.press(screen.getByRole("button", { name: "Interrupt what it is doing" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Confirm the task" }));
+    expect(a.onConfirmTask).toHaveBeenCalledWith("t-1", true);
+    await fireEvent.press(screen.getByRole("button", { name: "Interrupt what it is doing" }));
+
+    await rerender(
+      <WorkspaceView
+        ws={{ ...ws, waiting_task: task("t-2") as Workspace["waiting_task"] }}
+        busy=""
+        refusal={null}
+        offerDiscard={false}
+        startOutcome=""
+        actions={a}
+      />,
+    );
+    await fireEvent.press(screen.getByRole("button", { name: "Confirm the task" }));
+    expect(a.onConfirmTask).toHaveBeenCalledWith("t-2", false);
   });
 });

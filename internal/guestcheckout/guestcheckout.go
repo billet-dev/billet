@@ -90,6 +90,11 @@ const (
 	// RequestEndHolders follows a suspend's attempt when its owner asked for the processes
 	// that hold the home to be ended rather than named (#514).
 	RequestEndHolders = "end-holders"
+	// RequestSaysEnded follows a suspend's RequestEndHolders when its node reads what a refused suspend
+	// ended (#1685): the answer of one refused for holders then names, beside them, those it ended
+	// (Report.Ended). A guest older than it refuses the request whole, so a node asks it only of one at
+	// guesthold.SaysEndedRevision.
+	RequestSaysEnded = "says-ended"
 	// RequestWake, followed by its attempt and the node's time in Unix nanoseconds, releases
 	// a restored suspension once the node has pushed it its new compute's home: the home
 	// proved mounted, the clock set to the node's when it is off, the agent started, and the
@@ -276,6 +281,11 @@ type Report struct {
 	// were. Only a suspend's answer names any, and every one is the guest's word.
 	Holders     []Holder `json:"holders,omitempty"`
 	HoldersMore int      `json:"holders_more,omitempty"`
+	// Ended are the holders a refused suspend proved it ended before it was refused, and EndedMore
+	// how many more (#1685): beside a refusal alone, and only to a node that asked (RequestSaysEnded),
+	// since a reader older than it refuses the member. Every one is the guest's word.
+	Ended     []Holder `json:"ended,omitempty"`
+	EndedMore int      `json:"ended_more,omitempty"`
 	// Request is an Accepted start's own identity, 32 lower-case hexadecimal digits, which
 	// the agent's state names its outcome by (#1462), beside Accepted alone.
 	Request string `json:"request,omitempty"`
@@ -348,6 +358,23 @@ func (r Report) Check() error {
 	// HOLDERS ONLY IN A SUSPEND'S ANSWER: those it ended, or those it refused for.
 	if holders && r.State != Suspended && (r.State != Unsettled || r.Why != WhyHolders) {
 		return fmt.Errorf("%w: holders named in an answer that is not a suspend's", ErrMalformed)
+	}
+
+	// WHAT A REFUSED SUSPEND ENDED, beside a refusal alone, bounded as its holders are.
+	switch ended := len(r.Ended) > 0 || r.EndedMore != 0; {
+	case ended && r.State != Unsettled:
+		return fmt.Errorf("%w: ended holders named beside anything but a refusal", ErrMalformed)
+	case r.EndedMore < 0 || r.EndedMore > MaxCount || len(r.Ended) > MaxHolders:
+		return fmt.Errorf("%w: more than %d ended holders named, or a count of them below zero or past %d",
+			ErrMalformed, MaxHolders, MaxCount)
+	case r.EndedMore > 0 && len(r.Ended) < MaxHolders:
+		return fmt.Errorf("%w: ended holders counted beyond fewer than %d named", ErrMalformed, MaxHolders)
+	}
+
+	for _, h := range r.Ended {
+		if err := h.check(); err != nil {
+			return err
+		}
 	}
 
 	for _, names := range [][]string{r.Uncommitted, r.Unpushed} {
@@ -466,7 +493,8 @@ func Encode(r Report) ([]byte, error) {
 // reportMembers are a report's members, as its JSON names them.
 var reportMembers = map[string]bool{
 	"state": true, "uncommitted": true, "uncommitted_more": true, "unpushed": true, "unpushed_more": true,
-	"why": true, "branch": true, "holders": true, "holders_more": true, "request": true,
+	"why": true, "branch": true, "holders": true, "holders_more": true, "ended": true, "ended_more": true,
+	"request": true,
 }
 
 // ReadReport reads one answer from r: one line of at most maxAnswer bytes, one JSON
@@ -633,11 +661,16 @@ func Ask(stream io.ReadWriter, request string) (Report, error) {
 
 // Suspend asks the guest on stream to prepare for attempt's capture (RequestSuspend),
 // ending the holders of its owner's home rather than refusing for them when endHolders, and
-// reads its answer. The caller bounds the time: a suspend takes at most SuspendBound.
-func Suspend(stream io.ReadWriter, attempt string, endHolders bool) (Report, error) {
+// reads its answer. saysEnded asks a refusal to say what it ended (RequestSaysEnded), only beside
+// endHolders. The caller bounds the time: a suspend takes at most SuspendBound.
+func Suspend(stream io.ReadWriter, attempt string, endHolders, saysEnded bool) (Report, error) {
 	line := RequestSuspend + " " + attempt
 	if endHolders {
 		line += " " + RequestEndHolders
+
+		if saysEnded {
+			line += " " + RequestSaysEnded
+		}
 	}
 
 	return askBarrier(stream, line, attempt)
@@ -992,8 +1025,10 @@ type barrierRequest struct {
 	kind       string
 	attempt    string
 	endHolders bool
-	at         time.Time
-	received   time.Time
+	// saysEnded asks a holders refusal to say what it ended (RequestSaysEnded, #1685).
+	saysEnded bool
+	at        time.Time
+	received  time.Time
 }
 
 // parseBarrierRequest reads line as a suspend, a wake or an unsuspend: its word, an
@@ -1013,6 +1048,8 @@ func parseBarrierRequest(line string) (barrierRequest, bool) {
 		case len(fields) == 2:
 		case len(fields) == 3 && fields[2] == RequestEndHolders:
 			req.endHolders = true
+		case len(fields) == 4 && fields[2] == RequestEndHolders && fields[3] == RequestSaysEnded:
+			req.endHolders, req.saysEnded = true, true
 		default:
 			return barrierRequest{}, false
 		}

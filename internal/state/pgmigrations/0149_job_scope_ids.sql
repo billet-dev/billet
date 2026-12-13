@@ -1,6 +1,6 @@
--- migration 148: job_scope_ids, for PostgreSQL
+-- migration 149: job_scope_ids, for PostgreSQL
 --
--- The twin of migrations/0148_job_scope_ids.sql.
+-- The twin of migrations/0149_job_scope_ids.sql.
 --
 -- It carries that file's statements with SQLite's spellings translated and
 -- nothing else changed, so the two read side by side. The reasoning lives
