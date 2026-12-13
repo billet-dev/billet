@@ -223,6 +223,14 @@ func ownPrivateDir(dir string) error {
 // Backend is config.HomesCephFS.
 func (*CephFSHomes) Backend() string { return config.HomesCephFS }
 
+// Close takes away the ceph.conf copy every command named, for a command that builds these
+// homes and is done with them; the controller's live as long as its process.
+func (h *CephFSHomes) Close() {
+	if h.conf != nil {
+		h.conf.remove()
+	}
+}
+
 // RenewAfter is zero: a cephfs home's key does not lapse; it is revoked.
 func (*CephFSHomes) RenewAfter() time.Duration { return 0 }
 

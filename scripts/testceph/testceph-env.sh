@@ -29,7 +29,7 @@ TC_ENTITY_PREFIX=billet-home-$TC_FS-$TC_GROUP-
 TC_HOMES_MON="allow r, allow command \"auth get\" with entity prefix client.$TC_ENTITY_PREFIX"
 TC_HOMES_MGR=""
 for c in "fs subvolume create" "fs subvolume info" "fs subvolume authorize" "fs subvolume deauthorize" \
-	"fs subvolume evict" "fs subvolumegroup getpath"; do
+	"fs subvolume evict" "fs subvolume rm" "fs subvolumegroup getpath"; do
 	g="allow command \"$c\" with vol_name=$TC_FS group_name=$TC_GROUP"
 	[ "$c" = "fs subvolume authorize" ] && g="$g auth_id prefix $TC_ENTITY_PREFIX"
 	TC_HOMES_MGR="${TC_HOMES_MGR:+$TC_HOMES_MGR, }$g"

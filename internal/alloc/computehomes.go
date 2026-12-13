@@ -54,6 +54,18 @@ func (a *Allocator) RecordComputeHome(ctx context.Context, compute, place, entit
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
+		// NO KEY UNDER A REMOVAL (#1465), decided in the transaction that would record it: a
+		// removal refuses while a key is owed, and a key recorded after its admission would
+		// outlive the home, beyond anything of billet's to revoke.
+		open, err := q.ReadOpenHomeRemoval(ctx, ledgerdb.ReadOpenHomeRemovalParams{OrgID: org, UserID: user})
+
+		switch {
+		case err == nil:
+			return fmt.Errorf("%w: removal %s", ErrHomeRemovalOpen, open.ID)
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", org, user, err)
+		}
+
 		c, err := readComputeTx(ctx, q, compute)
 		if err != nil {
 			return err

@@ -43,6 +43,9 @@ type homesFake struct {
 	// revoked is set by a deauthorize, after which `auth get` of a home's key
 	// answers that the entity does not exist, as Ceph does.
 	revoked bool
+	// removed are the subvolumes an `rm` took, whose info then answers ENOENT, as Ceph's
+	// does once a subvolume is in its trash.
+	removed map[string]bool
 	// answer overrides a command's answer by its joined words after --format json.
 	answer map[string]reply
 }
@@ -62,6 +65,8 @@ func newHomesFake() *homesFake {
 		poolQuota: "536870912",
 		release:   "20.2.0",
 		answer:    map[string]reply{},
+		// THE REMOVAL PROBE'S NAME IS NO SUBVOLUME, as on a real cluster.
+		removed: map[string]bool{removalProbeName: true},
 	}
 }
 
@@ -83,8 +88,19 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 	switch {
 	// AN AUTHORIZE OUTSIDE THE HOMES' PREFIX, refused by the cap, as on 20.2.0.
 	case strings.HasPrefix(key, "fs subvolume authorize homes billet-check-absent "),
-		key == "auth get client.billet-home-homes-billetx-probe", key == "fs subvolumegroup getpath homes billetx":
+		key == "auth get client.billet-home-homes-billetx-probe", key == "fs subvolumegroup getpath homes billetx",
+		key == "fs subvolume rm homes billet-check-absent --group_name billetx":
 		return nil, cacheExitError{code: exitEACCES, message: "exit status 13: Error EACCES: access denied"}
+	case key == "fs subvolume rm homes "+removalProbeName+" --group_name billet":
+		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: subvolume does not exist"}
+	case strings.HasPrefix(key, "fs subvolume rm homes "):
+		f.mu.Lock()
+		f.removed[words[4]] = true
+		f.mu.Unlock()
+
+		return nil, nil
+	case strings.HasPrefix(key, "fs subvolume info") && f.isRemoved(words[4]):
+		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: subvolume does not exist"}
 	case strings.HasPrefix(key, "fs subvolume create"), strings.HasPrefix(key, "fs subvolume authorize"),
 		strings.HasPrefix(key, "fs subvolumegroup getpath"):
 		return nil, nil
@@ -139,6 +155,13 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 	}
 
 	return nil, fmt.Errorf("homesFake: no answer for %q", key)
+}
+
+func (f *homesFake) isRemoved(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.removed[name]
 }
 
 func (f *homesFake) commands() []string {
@@ -741,7 +764,7 @@ func TestTheProvisioningCapsAreTheMeasuredOnes(t *testing.T) {
 		t.Errorf("mon caps %q", mon)
 	}
 
-	for _, c := range []string{"create", "info", "deauthorize", "evict"} {
+	for _, c := range []string{"create", "info", "deauthorize", "evict", "rm"} {
 		if !strings.Contains(mgr, `allow command "fs subvolume `+c+`" with vol_name=homes group_name=billet,`) {
 			t.Errorf("mgr caps lack %s: %s", c, mgr)
 		}
@@ -759,7 +782,22 @@ func TestTheProvisioningCapsAreTheMeasuredOnes(t *testing.T) {
 		}
 	}
 
-	if strings.Contains(mgr, "rm") || strings.Contains(mgr, "allow *") {
+	// THE CAPS FROM BEFORE REMOVAL ARE THE ONES DEPLOYMENTS WERE GRANTED, pinned as written,
+	// so a change to the current set cannot move them too.
+	if _, before := ProvisioningCapsBeforeRemoval("homes", "billet"); before != `allow command "fs subvolume create" `+
+		`with vol_name=homes group_name=billet, allow command "fs subvolume info" with vol_name=homes `+
+		`group_name=billet, allow command "fs subvolume authorize" with vol_name=homes group_name=billet auth_id `+
+		`prefix billet-home-homes-billet-, allow command "fs subvolume deauthorize" with vol_name=homes `+
+		`group_name=billet, allow command "fs subvolume evict" with vol_name=homes group_name=billet, allow `+
+		`command "fs subvolumegroup getpath" with vol_name=homes group_name=billet, allow command "fs `+
+		`subvolumegroup ls" with vol_name=homes, allow command "fs subvolume ls" with vol_name=homes` {
+		t.Errorf("the caps before removal are not the ones deployments hold: %s", before)
+	}
+
+	// A REMOVAL ONLY IN ITS OWN GROUP (#1465), and nothing granted volume-wide but the two
+	// listings.
+	if strings.Contains(mgr, `"fs subvolume rm" with vol_name=homes,`) || strings.Contains(mgr, "allow *") ||
+		strings.Count(mgr, "allow command") != len(provisioningCommands)+len(volumeCommands) {
 		t.Errorf("mgr caps grant more than provisioning: %s", mgr)
 	}
 }
@@ -843,6 +881,14 @@ func TestTheRoleGrantsTheProvisioningCaps(t *testing.T) {
 
 	if got := render(folded("billet_homes_mgr_caps")); got != mgr {
 		t.Errorf("the role's mgr caps are\n%s\nand a node needs\n%s", got, mgr)
+	}
+
+	// THE CAPS FROM BEFORE A HOME COULD BE REMOVED (#1465), which the role accepts and
+	// never changes, are exactly the earlier set.
+	previousMon, previous := ProvisioningCapsBeforeRemoval("FS", "GROUP")
+	if got := render(folded("billet_homes_mgr_caps_before_removal")); got != previous || previousMon != mon ||
+		strings.Contains(previous, "fs subvolume rm") || !strings.Contains(mgr, "fs subvolume rm") {
+		t.Errorf("the role's mgr caps from before removal are\n%s\nand were\n%s", got, previous)
 	}
 }
 
