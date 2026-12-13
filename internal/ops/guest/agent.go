@@ -852,12 +852,13 @@ func startAdmitted(ctx context.Context, env cli.Env, c agentStartConfig, ticket 
 	// A SETTLE'S RESTART WAITS OUT THE AGENT ITS SETTLE ENDED (#1463), whose end its own bound may
 	// not have seen: a session still ending is no agent that runs, and a restart that gave up on it
 	// would leave it ended with nothing to start it again. Bounded, past the agent's command's own
-	// grace.
-	running, err := agentRunning(ctx, c, account, environment)
+	// grace, its first question within the bound (#1508).
+	ask := func(ctx context.Context) (bool, error) { return agentRunning(ctx, c, account, environment) }
+
+	var running bool
+
 	if ticket.Settle {
-		running, err = settleWaits(ctx, running, err, func(ctx context.Context) (bool, error) {
-			return agentRunning(ctx, c, account, environment)
-		})
+		running, err = settleWaits(ctx, ask)
 
 		// AN EXIT ITS OWNER CHOSE AS IT WAITED stands: its session gone, its end is recorded.
 		if err == nil && !running && ticket.Attempt != "" {
@@ -865,6 +866,8 @@ func startAdmitted(ctx context.Context, env cli.Env, c agentStartConfig, ticket 
 				return err
 			}
 		}
+	} else {
+		running, err = ask(ctx)
 	}
 
 	if err != nil || running {
@@ -1514,33 +1517,39 @@ func ownerChose(ctx context.Context, state, attempt string) error {
 	return nil
 }
 
-// settleWaits asks running again, every agentWatchEvery, while it answers a session that runs,
-// for at most agentEndWait and within ctx, from what was first answered: a settle's restart waits
-// out the session its settle ended, past the agent's command's own grace.
-func settleWaits(ctx context.Context, running bool, err error, ask func(context.Context) (bool, error)) (bool,
-	error,
-) {
-	// ITS BOUND HOLDS EVERY QUESTION ASKED IN IT, never one begun just before it ends.
-	ctx, cancel := context.WithTimeout(ctx, agentEndWait)
+// settleWaits asks running, then again every agentWatchEvery while it answers a session that
+// runs, for at most agentEndWait and within ctx: a settle's restart waits out the session its
+// settle ended, past the agent's command's own grace. A session that runs at the bound runs; a
+// question the bound or ctx ended, or a wait ctx ended, could not tell (#1508).
+func settleWaits(ctx context.Context, ask func(context.Context) (bool, error)) (bool, error) {
+	// ITS BOUND HOLDS EVERY QUESTION ASKED IN IT, the first among them, never one begun just before
+	// it ends.
+	bounded, cancel := context.WithTimeout(ctx, agentEndWait)
 	defer cancel()
 
 	tick := time.NewTicker(agentWatchEvery)
 	defer tick.Stop()
 
-	for err == nil && running {
+	for {
+		running, err := ask(bounded)
+
+		switch {
+		case err != nil && bounded.Err() != nil:
+			return false, fmt.Errorf("could not tell whether the agent's session ended within its wait: %w", err)
+		case err != nil || !running:
+			return running, err
+		}
+
 		select {
-		case <-ctx.Done():
-			return running, nil
+		case <-bounded.Done():
+			if err := ctx.Err(); err != nil {
+				return false, fmt.Errorf("could not tell whether the agent's session ended: %w", err)
+			}
+
+			return true, nil
 		case <-tick.C:
 		}
-
-		running, err = ask(ctx)
-		if err != nil && ctx.Err() != nil {
-			return true, nil
-		}
 	}
-
-	return running, err
 }
 
 // agentWatch is how long a started agent must stay up to be reported started, and how

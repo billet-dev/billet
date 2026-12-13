@@ -487,27 +487,34 @@ func TestASettlesRestartWaitsOutAnEndingSession(t *testing.T) {
 		asks := 0
 		ending := func(context.Context) (bool, error) { asks++; return asks < 4, nil }
 
-		if running, err := settleWaits(t.Context(), true, nil, ending); err != nil || running {
+		if running, err := settleWaits(t.Context(), ending); err != nil || running {
 			t.Errorf("a session that ends within the bound answered running %t (%v), want ended", running, err)
 		}
 
 		began := time.Now()
 		stays := func(context.Context) (bool, error) { return true, nil }
 
-		if running, err := settleWaits(t.Context(), true, nil, stays); err != nil || !running ||
+		if running, err := settleWaits(t.Context(), stays); err != nil || !running ||
 			time.Since(began) < agentEndWait {
 			t.Errorf("a session that stays answered running %t (%v) after %v, want running once %v passed",
 				running, err, time.Since(began), agentEndWait)
 		}
 
-		if running, err := settleWaits(t.Context(), false, nil, stays); err != nil || running {
-			t.Errorf("no session answered running %t (%v), want none, never asked again", running, err)
+		asks = 0
+		gone := func(context.Context) (bool, error) { asks++; return false, nil }
+
+		if running, err := settleWaits(t.Context(), gone); err != nil || running || asks != 1 {
+			t.Errorf("no session answered running %t (%v) after %d questions, want none, asked once", running, err,
+				asks)
 		}
 	})
 
+	// ITS FIRST QUESTION IS ITS WAIT'S (#1508): a settle's restart asks nothing before it.
 	body := agentStartBody(t)
-	if !strings.Contains(body, "if ticket.Settle {\n\t\trunning, err = settleWaits(") {
-		t.Error("a settle's restart does not wait out the session its settle ended")
+	if !strings.Contains(body, "if ticket.Settle {\n\t\trunning, err = settleWaits(ctx, ask)") ||
+		strings.Count(body, "agentRunning(") != 1 || strings.Count(body, "ask(ctx)") != 1 ||
+		!strings.Contains(body, "} else {\n\t\trunning, err = ask(ctx)\n\t}") {
+		t.Error("a settle's restart does not wait out the session its settle ended, its first question within its wait")
 	}
 }
 
@@ -598,7 +605,8 @@ func testAnExitChosenAsTheRestartWaitedStands(t *testing.T) {
 	}
 }
 
-// EACH WAIT'S BOUND HOLDS ITS QUESTIONS (#1463): one asked as the bound nears ends with it.
+// EACH WAIT'S BOUND HOLDS ITS QUESTIONS (#1463), its first among them (#1508): one the bound ends,
+// or a wait its caller ended, could not tell, never a session that runs.
 func TestAWaitsBoundHoldsItsQuestions(t *testing.T) {
 	t.Parallel()
 
@@ -610,10 +618,31 @@ func TestAWaitsBoundHoldsItsQuestions(t *testing.T) {
 		}
 
 		began := time.Now()
-		if running, err := settleWaits(t.Context(), true, nil, blocks); err != nil || !running ||
+		if running, err := settleWaits(t.Context(), blocks); err == nil || running ||
 			time.Since(began) > agentEndWait {
-			t.Errorf("a session asked as the bound neared answered running %t (%v) after %v, want running within %v",
-				running, err, time.Since(began), agentEndWait)
+			t.Errorf("a first question the bound ended answered running %t (%v) after %v, want could-not-tell "+
+				"within %v", running, err, time.Since(began), agentEndWait)
+		}
+
+		asks := 0
+		laterBlocks := func(ctx context.Context) (bool, error) {
+			if asks++; asks > 1 {
+				return blocks(ctx)
+			}
+
+			return true, nil
+		}
+
+		if running, err := settleWaits(t.Context(), laterBlocks); err == nil || running {
+			t.Errorf("a later question the bound ended answered running %t (%v), want could-not-tell", running, err)
+		}
+
+		short, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		stays := func(context.Context) (bool, error) { return true, nil }
+		if running, err := settleWaits(short, stays); err == nil || running {
+			t.Errorf("a wait its caller ended answered running %t (%v), want could-not-tell", running, err)
 		}
 
 		st := newSettled(t, unitActive)
