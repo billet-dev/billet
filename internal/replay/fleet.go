@@ -75,6 +75,9 @@ type TierShape struct {
 	// Arch is the tier's `arch`, or empty for none. A pool grows only for a tier
 	// naming one.
 	Arch config.Arch
+	// Sites is the tier's `sites`, the sites it may run at in the order it fills them
+	// (#1541); empty places it at any site.
+	Sites []string
 }
 
 // TargetShape is one GitHub target of the fleet.
@@ -278,6 +281,7 @@ func (f Fleet) tiers(trace Trace) []config.Tier {
 			Target:      shape.Target,
 			Reserved:    shape.Reserved,
 			Arch:        shape.Arch,
+			Sites:       shape.Sites,
 		})
 	}
 

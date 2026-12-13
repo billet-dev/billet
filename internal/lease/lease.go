@@ -126,9 +126,9 @@ type Lease struct {
 	ActionsCache    ActionsCache `json:"ActionsCache"`
 	// BuildCaches is what the node observed each build cache do for this job.
 	BuildCaches
-	// PreferenceRank is the chosen target provider's position in the tier's
-	// preference list. It orders unbound listener escrow so a shrink releases
-	// fallback capacity before preferred capacity. Unbound capacity is not adopted
+	// PreferenceRank is the chosen target's position in the tier's preference: its
+	// provider's, then its site's within the provider (#1541). It orders unbound
+	// listener escrow so a shrink releases fallback capacity before preferred capacity. Unbound capacity is not adopted
 	// across a listener restart, so this runtime ordering fact is not persisted.
 	PreferenceRank int `json:"PreferenceRank"`
 	// HeldSince is set when the lease enters custody or an unconfirmed teardown.

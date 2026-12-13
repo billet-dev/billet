@@ -149,7 +149,78 @@ func (c *Config) validateSites() []error {
 		errs = append(errs, siteRefError(where, c.Tiers[i].Site, declared, len(c.Sites) > 0)...)
 	}
 
+	errs = append(errs, c.tierSitesErrors(declared, refused)...)
+
 	return append(errs, c.browserSiteErrors(declared, refused)...)
+}
+
+// tierSitesErrors checks tiers[].sites (#1541): exclusive with site, a list naming none
+// refused rather than read as every site or as none, every entry a declared site and each
+// once, and, as with site, no codebuild beside it, which declares no site and so could
+// never be placed.
+func (c *Config) tierSitesErrors(declared, refused map[string]bool) []error {
+	var errs []error
+
+	for i := range c.Tiers {
+		t := &c.Tiers[i]
+		if t.Sites == nil {
+			continue
+		}
+
+		where := fmt.Sprintf("tiers[%d] (%s): sites", i, t.Label)
+
+		switch {
+		case t.Site != "":
+			errs = append(errs, fmt.Errorf("%s and site both confine this tier; write one: site names one "+
+				"place, sites lists several in the order it fills them", where))
+
+			continue
+		case len(t.Sites) == 0:
+			errs = append(errs, fmt.Errorf("%s names no site; remove it to place this tier at any site, or list "+
+				"the sites in the order it fills them", where))
+
+			continue
+		}
+
+		if slices.Contains(t.AcceptableProviders(), ProviderCodeBuild) {
+			errs = append(errs, fmt.Errorf("%s confines this tier to nodes at those sites, but its providers "+
+				"include codebuild, and a codebuild node cannot declare a site, so codebuild could never be "+
+				"placed for this tier; drop the sites or drop codebuild from providers", where))
+		}
+
+		seen := map[string]bool{}
+
+		for j, site := range t.Sites {
+			at := fmt.Sprintf("%s[%d]", where, j)
+
+			if site == "" {
+				errs = append(errs, fmt.Errorf("%s names no site", at))
+
+				continue
+			}
+
+			if err := checkIdentityPadding(at, site); err != nil {
+				errs = append(errs, err)
+
+				continue
+			}
+
+			if seen[site] {
+				errs = append(errs, fmt.Errorf("%s names %q again; list each site once, in the order this tier "+
+					"fills them", at, site))
+
+				continue
+			}
+
+			seen[site] = true
+
+			if !refused[site] {
+				errs = append(errs, siteRefError(at, site, declared, len(c.Sites) > 0)...)
+			}
+		}
+	}
+
+	return errs
 }
 
 // browserSiteErrors checks server.browsers.sites: every entry a declared site, each once, and

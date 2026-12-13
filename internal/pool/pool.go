@@ -885,7 +885,7 @@ func (p *Pool) servesPool(t *config.Tier) bool {
 	}
 	// NOR IS A TIER CONFINED TO ANOTHER SITE: the pool's hosts join at its own, and would
 	// place none of its work.
-	if t.Site != "" && t.Site != p.cfg.Site {
+	if !t.AllowsSite(p.cfg.Site) {
 		return false
 	}
 	// NOR IS A TIER NO CHOICE'S HOST COULD EVER PLACE (one wider than every pool host, which

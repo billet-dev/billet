@@ -16,7 +16,7 @@ func guestImagesAsked(tiers []config.Tier, req nodeapi.RegisterRequest) []string
 	mine := make([]config.Tier, 0, len(tiers))
 	for i := range tiers {
 		t := &tiers[i]
-		if (t.Node != "" && t.Node != req.Node) || (t.Site != "" && t.Site != req.Site) {
+		if (t.Node != "" && t.Node != req.Node) || !t.AllowsSite(req.Site) {
 			continue
 		}
 		mine = append(mine, *t)
