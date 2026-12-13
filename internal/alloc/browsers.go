@@ -233,6 +233,10 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// with its bounds being past its backend's life.
 		tooLong := false
 
+		// wireOf is each admitted host's wire, which decides whether a recording session's node
+		// records (#1587).
+		wireOf := map[string]int{}
+
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
 				could := couldOn(func(node string) bool { return matching[node] }, n, c)
@@ -247,6 +251,8 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 
 					return false
 				}
+
+				wireOf[n.name] = n.wire
 
 				return true
 			})
@@ -324,6 +330,12 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			AllowedHosts: strings.Join(hosts, " "),
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser session %s: %w", s.ID, err)
+		}
+
+		// WHETHER IT RECORDS ITS HOSTS IS DECIDED HERE, ONCE (#1587), from its application's window
+		// as it stands now.
+		if _, err := recordsHostsTx(ctx, q, s.ID, s.ApplicationID, now, wireOf[node]); err != nil {
+			return err
 		}
 
 		// AUDITED WHERE IT IS RECORDED (#1029): its start, and the context's saved version

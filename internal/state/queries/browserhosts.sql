@@ -64,14 +64,15 @@ SELECT session_id, application_id, state, reason, not_hostnames, dropped, create
 
 -- name: ForgetBrowserSessionHostsBefore :execrows
 -- Forgets the hosts of at most @max_rows sessions that ended before @before, or whose session
--- row is gone and whose record was made before it.
+-- row is gone and whose record was made before it, among those with hosts left.
 DELETE FROM browser_session_hosts
  WHERE session_id IN (
     SELECT r.session_id
       FROM browser_session_host_records r
       LEFT JOIN browser_sessions s ON s.id = r.session_id
-     WHERE (s.id IS NULL AND r.created_at < CAST(@before AS TEXT))
-        OR (s.ended_at <> '' AND s.ended_at < CAST(@before AS TEXT))
+     WHERE ((s.id IS NULL AND r.created_at < CAST(@before AS TEXT))
+        OR (s.ended_at <> '' AND s.ended_at < CAST(@before AS TEXT)))
+       AND EXISTS (SELECT 1 FROM browser_session_hosts h WHERE h.session_id = r.session_id)
      LIMIT CAST(@max_rows AS BIGINT));
 
 -- name: ForgetBrowserSessionHostRecordsBefore :execrows

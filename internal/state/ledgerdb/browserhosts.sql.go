@@ -55,8 +55,9 @@ DELETE FROM browser_session_hosts
     SELECT r.session_id
       FROM browser_session_host_records r
       LEFT JOIN browser_sessions s ON s.id = r.session_id
-     WHERE (s.id IS NULL AND r.created_at < CAST($1 AS TEXT))
-        OR (s.ended_at <> '' AND s.ended_at < CAST($1 AS TEXT))
+     WHERE ((s.id IS NULL AND r.created_at < CAST($1 AS TEXT))
+        OR (s.ended_at <> '' AND s.ended_at < CAST($1 AS TEXT)))
+       AND EXISTS (SELECT 1 FROM browser_session_hosts h WHERE h.session_id = r.session_id)
      LIMIT CAST($2 AS BIGINT))
 `
 
@@ -66,7 +67,7 @@ type ForgetBrowserSessionHostsBeforeParams struct {
 }
 
 // Forgets the hosts of at most @max_rows sessions that ended before @before, or whose session
-// row is gone and whose record was made before it.
+// row is gone and whose record was made before it, among those with hosts left.
 func (q *Queries) ForgetBrowserSessionHostsBefore(ctx context.Context, arg ForgetBrowserSessionHostsBeforeParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, forgetBrowserSessionHostsBefore, arg.Before, arg.MaxRows)
 	if err != nil {
