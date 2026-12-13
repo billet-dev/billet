@@ -435,8 +435,8 @@ func TestAPoolJoinFallsToTheOrdinaryPathOnlyWhereItShould(t *testing.T) {
 
 // THE LEDGER'S REFUSALS OF A POOL JOIN ARE ANSWERED BY WHAT THE HOST SHOULD DO, on
 // either path: an order not yet placed is asked again, a held order or a conflict waits
-// as pending, a closed one is refused, and a token of the order that lapsed on its way
-// is asked again; none quotes what the ledger said.
+// as pending, a closed one or a token of another release is refused, and a token of the
+// order that lapsed on its way is asked again; none quotes what the ledger said.
 func TestAPoolJoinsRefusalsAreAnsweredByWhatTheHostDoes(t *testing.T) {
 	t.Parallel()
 	type want struct {
@@ -453,6 +453,9 @@ func TestAPoolJoinsRefusalsAreAnsweredByWhatTheHostDoes(t *testing.T) {
 		"closed":                    {fmt.Errorf("%w: the secret reason", alloc.ErrPoolOrderClosed), want{http.StatusConflict, "", "admits no node"}},
 		"a token lapsed on its way": {alloc.ErrBadJoinToken, want{http.StatusServiceUnavailable, "", "join waits"}},
 		"a conflict":                {fmt.Errorf("%w: the secret key", alloc.ErrEnrollmentConflict), want{http.StatusOK, alloc.EnrollPending, ""}},
+		// A TOKEN OF ANOTHER RELEASE (#1591) is refused, naming neither release to the host.
+		"a token of another release": {&alloc.PoolTokenReleaseError{Order: "pa", Minted: "v-secret-1", Plane: "v-secret-2"},
+			want{http.StatusConflict, "", "minted under another release"}},
 	}
 	for name, c := range cases {
 		t.Run("recording "+name, func(t *testing.T) {
