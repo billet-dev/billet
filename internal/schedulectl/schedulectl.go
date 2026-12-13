@@ -1111,10 +1111,11 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 		return
 	case ws.State == workspace.StateDestroying && endedByBillet(ws):
 		// BILLET IS DESTROYING A START OF THE RUN'S THAT NEVER RAN (#1431): recorded removed once it
-		// is. An owner's removal of a workspace a recovery left its reason on is not, which the run's
-		// compute tells, refused only where its start never ran; could-not-tell waits.
+		// is, or unread past unreadFor, since its storage's settling may wait on a host. An owner's
+		// removal of a workspace a recovery left its reason on is not, which the run's compute tells,
+		// refused only where its start never ran; could-not-tell waits.
 		refused, err := c.startRefused(ctx, run)
-		if err != nil || refused {
+		if err != nil || refused && c.now().Sub(run.EndedAt) < unreadFor {
 			return
 		}
 

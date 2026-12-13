@@ -2106,9 +2106,10 @@ func TestAnUnattemptedStartAfterItsRunEndedIsReleased(t *testing.T) {
 	}
 }
 
-// AN OWNER'S GUARDED REMOVAL IS ANSWERED BY ITS OWN PATH FIRST (#1431): a compute placed again under it
-// is not released by the run, whose end is still recorded.
-func TestAnUnsentComputeUnderAGuardedRemovalIsLeftToIt(t *testing.T) {
+// AN OWNER'S GUARDED REMOVAL IS ANSWERED BY ITS OWN PATH FIRST (#1431): a compute its host did not
+// attempt after its run ended, under that removal, is left to it, and released once the removal is
+// refused, never sent again with no run to bound it.
+func TestAnUnsentComputeUnderAGuardedRemovalIsReleasedOnceItIsRefused(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, schedule.EndDestroy, 0)
@@ -2134,21 +2135,69 @@ func TestAnUnsentComputeUnderAGuardedRemovalIsLeftToIt(t *testing.T) {
 		t.Fatalf("RequestRemovalOn: %v", err)
 	}
 
-	if err := h.a.MarkComputeUnattempted(ctx, cmp.ID, launching); err != nil {
-		t.Fatalf("MarkComputeUnattempted: %v", err)
-	}
-
 	h.clock.set(run.StartBy.Add(time.Second))
-	h.pass(t)
-	h.clock.set(run.StartBy.Add(time.Minute))
 	h.pass(t)
 
 	if run = h.only(t); run.State != schedule.RunEnded || run.Reason != schedule.ReasonStartTimeout {
 		t.Fatalf("past its start bound the run is %+v, want ended start_timeout", run)
 	}
 
+	if err := h.a.MarkComputeUnattempted(ctx, cmp.ID, launching); err != nil {
+		t.Fatalf("MarkComputeUnattempted: %v", err)
+	}
+
+	ws, err := h.a.Workspace(ctx, run.WorkspaceID)
+	if err != nil || ws.State != workspace.StateCreating || !ws.GuardedRemoval() {
+		t.Fatalf("the workspace is %s guarded %t (%v), want creating under its owner's guarded removal", ws.State,
+			ws.GuardedRemoval(), err)
+	}
+
 	if cmp, err = h.a.WorkspaceCompute(ctx, run.ComputeID); err != nil || cmp.Phase != workspace.PhasePlaced {
-		t.Errorf("a compute under its owner's guarded removal is %s (%v), want left placed", cmp.Phase, err)
+		t.Fatalf("a compute under its owner's guarded removal is %s (%v), want left placed", cmp.Phase, err)
+	}
+
+	// REFUSED AS THE WORKSPACE CONTROLLER REFUSES ONE ON A WORKSPACE NOT RUNNING.
+	if err := h.a.RefuseRemoval(ctx, ws.ID, ws.Epoch, workspace.RemovalNotRunning); err != nil {
+		t.Fatalf("RefuseRemoval: %v", err)
+	}
+
+	if cmp, err = h.a.WorkspaceCompute(ctx, run.ComputeID); err != nil || cmp.Phase != workspace.PhaseRefused {
+		t.Errorf("once its owner's removal is refused the compute is %s (%v), want refused", cmp.Phase, err)
+	}
+
+	if ws, err = h.a.Workspace(ctx, run.WorkspaceID); err != nil || ws.State != workspace.StateDestroying {
+		t.Errorf("once its owner's removal is refused the workspace is %s (%v), want destroying", ws.State, err)
+	}
+}
+
+// A BILLET DESTROY WHOSE STORAGE NEVER SETTLES LEAVES THE RUN'S REMOVAL UNREAD AFTER AN HOUR (#1431): its
+// discard may wait on a host for good, and the run's record never waits with it.
+func TestABilletDestroyThatNeverSettlesIsUnreadAfterAnHour(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+
+	run := h.only(t)
+
+	h.clock.set(run.StartBy.Add(time.Second))
+	h.pass(t)
+
+	h.clock.set(run.StartBy.Add(30 * time.Minute))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != "" {
+		t.Fatalf("within its hour the run's removal is %q, want none yet", run.Removal)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Hour + 2*time.Second))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalUnread {
+		t.Errorf("past its hour the run's removal is %q, want unread", run.Removal)
 	}
 }
 
@@ -2175,6 +2224,12 @@ func TestAKeepingRunReleasesItsNeverSentWorkspaceAtItsEnd(t *testing.T) {
 
 	if cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID); err != nil || cmp.Phase != workspace.PhaseRefused {
 		t.Errorf("a keeping run's never-sent compute is %s (%v) at its end, want refused", cmp.Phase, err)
+	}
+
+	if ws, err := h.a.Workspace(ctx, run.WorkspaceID); err != nil || ws.State != workspace.StateDestroying ||
+		ws.Request == workspace.RequestSuspend || run.Suspension != "" {
+		t.Errorf("a keeping run's never-sent workspace is %s asking %q, its run's suspension %q (%v), want "+
+			"destroying, nothing suspended", ws.State, ws.Request, run.Suspension, err)
 	}
 }
 

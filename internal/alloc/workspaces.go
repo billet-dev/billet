@@ -2326,7 +2326,23 @@ func (a *Allocator) RefuseRemoval(ctx context.Context, id string, epoch int64, w
 			return fmt.Errorf("alloc: record why the removal of %s was refused: %w", ws.ID, err)
 		}
 
-		return nil
+		// A SCHEDULED RUN'S COMPUTE NEVER SENT, LEFT TO THIS REMOVAL (#1431), whose run has ended, is
+		// released now that it is answered: nothing would ask it again but a start with no run.
+		if ws.CurrentCompute == "" {
+			return nil
+		}
+
+		c, err := readComputeTx(ctx, q, ws.CurrentCompute)
+		if err != nil {
+			return err
+		}
+
+		ended, err := runEndedOfComputeTx(ctx, q, c)
+		if err != nil || !ended {
+			return err
+		}
+
+		return a.refuseUnsentTx(ctx, q, c.ID, ws.ID)
 	})
 }
 
