@@ -43,7 +43,9 @@ type Host struct {
 	// serves only tiers naming none (ADR-022).
 	Arch config.Arch
 	// Joined and Left bound when the host was there, zero for the whole replay: a
-	// host a pool ordered joined part way through, and one it released left.
+	// host a pool ordered joined part way through, and one it released left. A fixed
+	// host may name Joined, its node then starting at that instant (#1533: a site that
+	// is down until then), and never Left.
 	Joined, Left time.Time
 }
 
@@ -179,6 +181,10 @@ func (f Fleet) validate(trace Trace) error {
 
 		if h.VCPU <= 0 || h.Memory <= 0 {
 			errs = append(errs, fmt.Errorf("replay: host %q needs positive vcpu and memory", h.Name))
+		}
+
+		if !h.Left.IsZero() {
+			errs = append(errs, fmt.Errorf("replay: host %q names when it left; only a pool's hosts leave", h.Name))
 		}
 	}
 
